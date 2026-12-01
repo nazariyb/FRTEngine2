@@ -1,7 +1,7 @@
 # Assets
 
 FRTEngine2's asset system is being built in milestones (M0-M13). This file describes what exists, briefly and
-structurally; every milestone updates it. Today, after **M7 (materials as assets; game module ABI 9 unchanged)**,
+structurally; every milestone updates it. Today, after **M8 (textures as assets; game module ABI 9 unchanged)**,
 shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
 builds learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed
 tags, dependencies - for queries from `FRT.bat assets` and the editor's Assets, Asset problems and Data Browser panels.
@@ -19,8 +19,13 @@ payloads ("Loading at run time (M6)" and the sections after it). Since M7 materi
 `.frt` documents, built by the `Material` builder and loaded through the streamable manager into the one live
 `SMaterial` per material that `CMaterialLibrary`, now a façade, hands out as before; `FRT.bat assets migrate` turned the
 engine's and the templates' legacy `.frtmat.yml` files into documents, nothing loads a `.frtmat.yml` any more, nothing at
-run time writes a material file, and packages ship materials cooked ("Materials (M7)"). Textures, models and input
-files still load by path (M8-M10), and no runtime code or package reads a meta.
+run time writes a material file, and packages ship materials cooked ("Materials (M7)"). Since M8 textures are assets as
+well: every image is a `frt.Texture`, built once by the `Texture` builder into RGBA8 mip chains in the D3D12 copy layout,
+loaded through the streamable manager and written by DirectStorage, from memory, into the renderer's `GpuTextures` pool,
+which replaced `CTextureManager`; a texture's colour space is its asset's (`FRT.bat assets migrate texture-colorspaces`
+wrote the templates' into their metas), no host decodes an image on a warm start, and packages ship textures cooked
+instead of their images ("Textures (M8)"). Models and input files still load by path (M9a-M10), and no runtime code or
+package reads a meta.
 
 ## Where it is going
 
@@ -123,9 +128,11 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
 - **Companions**: files a record's importer reads besides its own (a glTF's `.bin` buffers) have class `Companion` and
   no record; they return to `Unclaimed` when no record names them.
 - **Importers' Analyze** (cheap facts of the source, never a build): `Texture` (`stbi_info` on a header prefix: Width,
-  Height, Channels, HasAlpha), `Model.Gltf` (cgltf on the JSON chunk: counts, `mesh:`/`material:`/`image:` sub-entries,
-  external URIs as `Build|Path|Declared` edges, buffers as companions), `Material.Legacy` (`.frtmat.yml`, for the
-  migrations and `MIG002` since M7: below), `Input.Legacy` (`.frtinputmap`: Actions, an edge per action, Primary;
+  Height, Channels, HasAlpha; since M8 a `variant:<Space>` sub-entry, typed `frt.Texture`, per name its
+  `Settings.Variants` lists: "Textures (M8)"), `Model.Gltf` (cgltf on the JSON chunk: counts,
+  `mesh:`/`material:`/`image:` sub-entries, external URIs as `Build|Path|Declared` edges, buffers as companions),
+  `Material.Legacy` (`.frtmat.yml`, for the migrations and `MIG002` since M7: below), `Input.Legacy` (`.frtinputmap`:
+  Actions, an edge per action, Primary;
   `.frtinputaction`: ValueType), `Raw`; since M5 `Document` (`.frt` data assets and tables, since M7 `frt.Material`
   documents too, "Documents" below) and
   `DataTable.Csv` (a `.csv` a rule or its meta claims, "Data tables" below); since M6 a game module's own importers
@@ -145,8 +152,9 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   the templates have none since M7's content migrations.
 - **Builds** (M7 decision 21). Every importer names its own builds (`IAssetImporter::GetBuilds`), game and Core
   importers alike: `Raw` → `Raw`; `Document` → the routed asset type's `DocumentBuilder` (`DataAsset`, `DataTable`,
-  `Material`); `DataTable.Csv` → `DataTable`; `Material.Legacy` → none since M7. `Texture`, `Model.Gltf` and
-  `Input.Legacy` name none until M8, M9a and M10.
+  `Material`); `DataTable.Csv` → `DataTable`; `Material.Legacy` → none since M7; `Texture` → `Texture` since M8, for
+  the file and for each of its `variant:<Space>` sub-assets (a target without an RHI, `Win64-Headless`, has no texture
+  build: M8 decision 29). `Model.Gltf` and `Input.Legacy` name none until M9a and M10.
 - **Two types per record** (M5): an asset type (how it loads: `CAssetTypeRegistry`, `Assets/AssetTypes.h`, indexed by
   `EAssetTypeIndex`: `frt.Unknown`, `frt.Raw`, `frt.Texture`, `frt.Model`, `frt.Mesh`, `frt.Material`,
   `frt.InputActionMap`, `frt.InputAction`, `frt.DataAsset`, `frt.DataTable`) and a reflected type (what its data is: the
@@ -174,15 +182,19 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
 - M3 deviations from the design: `Scan.Quiet` alone makes an unclaimed file quiet - a file of an excluded or
   unavailable importer (`Texture.Psd`, `Texture.Krita`, `Model.Blender`; `Document` and `DataTable.Csv` are available
   since M5) stays `Unclaimed` and raises `RULE002` unless quiet; `Type`/`Label` rules may not set the importer or an
-  Analyze-relevant setting; `Validation.Naming`, `Cook` and `PrimaryAssetTypes` are validated and listed, never acted
-  on; `Safety` is a mount's own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle.
-  `Types` and `Type` selectors name reflected types (M5), derived types included through `BaseName`; a name no module
+  Analyze-relevant setting (since M8 every texture setting is one, so a `Type` or `Label` rule that sets a texture
+  setting, inline or through a preset, is `RULE001`, as one that sets a CSV setting); `Validation.Naming`, `Cook` and
+  `PrimaryAssetTypes` are validated and listed, never acted on; `Safety` is a mount's own (`CRulesEngine::GetSafety`,
+  `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle. `Types` and `Type` selectors name reflected types (M5),
+  derived types included through `BaseName`; a name no module
   has registered yet is kept and matches nothing until a module registers it, and the semantics hash hashes the names,
   never runtime TypeIds. Importer settings are reflected `ImporterSettings` types (`frt.TextureSettings`,
   `frt.GltfSettings`, `frt.CsvTableSettings`; M5): rules, metas and `explain` read their fields, defaults and enum
   values from the type registry, as rule-file text, so every hash stayed as it was. A field marked
-  `meta::AnalyzeRelevant` enters the `AnalyzeHash`: today only the four `frt.CsvTableSettings` fields, so a CSV setting
-  edit re-analyzes exactly the files it applies to, and a texture or glTF settings edit still never re-analyzes; an
+  `meta::AnalyzeRelevant` enters the `AnalyzeHash`: the four `frt.CsvTableSettings` fields and, since M8, every
+  `frt.TextureSettings` field (`ColorSpace`, `Mips`, `Compression`, `MaxSize`, `Variants`; M8 decision 25), so a CSV or
+  texture setting edit re-analyzes exactly the files it applies to (for a texture a `stbi_info` over its header prefix,
+  which reaches the catalog's `InputsOf`, so a loaded texture reloads), and a glTF settings edit never re-analyzes; an
   `Importer:` or `Scan.Raw` change does. So does a `Types` or `Validation:` edit
   that changes what they filter, for the files under it: a record keeps its sub-entries and Analyze problems as they
   were filtered, so each record's `AnalyzeStamp` covers the effective type filter and Validation overrides of its
@@ -233,7 +245,7 @@ and `Registry`, whose severities are fixed.
 | `VCS003` | an asset and its meta tracked differently ("generated locally: commit it") | warning | Lifecycle (a meta this process created), `validate` (every pair, one `StatusOf` per provider) |
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires (since M7 also `material-refs` and `documents.material`); or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
-| `MIG002` | a leftover legacy pattern: from M7 a `.frtmat.yml` asset in a repository root whose `Schemas/Migrations.yml` records `documents.material` (one merged from an old branch, say); from M9a `<stem>_mat<N>` beside a model without `SubAssets.Remap`; from M8, in a root whose file records `texture-colorspaces`, a material document's texture field (albedo and emissive `Srgb`, metallic-roughness `Linear`, normal `Normal`; occlusion has no slot) whose reference names a texture built in another space than the slot's: the main asset's effective `ColorSpace` (rules plus meta), or the variant's space for `sub: "variant:<Space>"` (on the document, `FieldPath` the field); at run time the GPU scene logs the same code once per texture and slot space when a claim's texture is published in another space (a default-string use no document shows) | warning; the message is the fix-it: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents` (`documents` alone for a file at the legacy header's `version: 4`, the only one it takes; `--engine` on `/Engine`); for a colour space, run `FRT.bat assets migrate texture-colorspaces` (for a texture of another repository root, whose own step counts only that root's uses: list the slot's space in its meta's `Settings.Variants` and claim it with `sub: "variant:<Space>"`, or use a texture of this root) | `validate` (not `--quick`, but for the paths asked for), the Asset problems panel; the GPU scene (run time) |
+| `MIG002` | a leftover legacy pattern: from M7 a `.frtmat.yml` asset in a repository root whose `Schemas/Migrations.yml` records `documents.material` (one merged from an old branch, say); from M9a `<stem>_mat<N>` beside a model without `SubAssets.Remap`; for a texture's colour space, in a root whose file records `texture-colorspaces`, a material document's texture field (albedo and emissive `Srgb`, metallic-roughness `Linear`, normal `Normal`; occlusion has no slot) whose reference names a texture built in another space than the slot's: the main asset's effective `ColorSpace` (rules plus meta), or the variant's space for `sub: "variant:<Space>"` (on the document, `FieldPath` the field); at run time the GPU scene logs the same code once per texture and slot space when a claim's texture is published in another space (a default-string use no document shows) | warning; the message is the fix-it: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents` (`documents` alone for a file at the legacy header's `version: 4`, the only one it takes; `--engine` on `/Engine`); for a colour space, run `FRT.bat assets migrate texture-colorspaces` (for a texture of another repository root, whose own step counts only that root's uses: list the slot's space in its meta's `Settings.Variants` and claim it with `sub: "variant:<Space>"`, or use a texture of this root) | `validate` (not `--quick`, but for the paths asked for), the Asset problems panel; the GPU scene (run time) |
 | `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type (`frt.InputActionMap` and `frt.InputAction`, whose documents arrive in M10; `frt.Material` is a document type since M7), or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze (`Document`, `DataTable.Csv` at `Settings.RowType`); `validate`'s one info per project whose game module is not loaded ("N document(s) not checked") |
 | `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused, or an enum entry's former name reused (another entry's name or former name) | error | `schema-lock`, `validate` (the project's lock), Core-Test (Core's, `CoreSchemaLockTest`) |
 | `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze (once per CSV column, at its header cell) |
@@ -255,18 +267,19 @@ and `Registry`, whose severities are fixed.
 | `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
 | `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry (at commit, on both assets) |
 | `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | `validate` (`fix` appends the missing entries; the owner editor appends them when idle) |
-| `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a DDC read that missed twice in one load, a type gone after a module reload (or no runtime loader for it), an asset gone or now of another type while its slot loads, an unknown id or name once the initial scan is complete (dev), a typed handle of the wrong type; the line says which. Since M7 also a material the façade cannot load - not found (a standalone caller's; a model's missing material is one `[assets]` Info line instead), a record that is no material, a failed build or reload, a `.frtmat.yml` (which has no build) - which keeps the caller's default or its last good values | error (logged once, with the instigator chain) | the streamable manager and the slot API at run time (M6); the material façade (M7) |
+| `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a DDC read that missed twice in one load, a type gone after a module reload (or no runtime loader for it), an asset gone or now of another type while its slot loads, an unknown id or name once the initial scan is complete (dev), a typed handle of the wrong type; the line says which. Since M7 also a material the façade cannot load - not found (a standalone caller's; a model's missing material is one `[assets]` Info line instead), a record that is no material, a failed build or reload, a `.frtmat.yml` (which has no build) - which keeps the caller's default or its last good values. Since M8 also a texture whose GPU writes failed or were refused (dev builds answer it with the generated checker, and the GPU scene adds a line per claiming material and slot; a reload's failure keeps the texture published before) and a texture that finalizes where no GPU pool is installed ("frt.Texture has no GPU pool in this host"; a headless host never gets that far: its texture has no build, or is not cooked) | error (logged once, with the instigator chain) | the streamable manager and the slot API at run time (M6); the material façade (M7) |
 | `LOAD002` | a synchronous load outside a loading phase (since M7 also the material façade's wait for a material requested outside one) | warning; error with `SyncLoadPolicy=Fail` | the streamable manager at run time (M6) |
-| `LOAD003` | an asset not in the package: the cooked catalog does not hold the id or name, or a loose chunk failed to read | error | the streamable manager over a cooked catalog (M6) |
+| `LOAD003` | an asset not in the package: the cooked catalog does not hold the id or name, or a loose chunk failed to read; since M8 also a packaged texture whose GPU writes failed or were refused, or one that finalizes where no GPU pool is installed (as `LOAD001` in dev) | error | the streamable manager over a cooked catalog (M6) |
 | `LOAD004` | a cooked stream that does not read: an import index outside the cooked import table, or bytes the type cannot take (an import the catalog cannot resolve is no failure: it keeps its authored id) | error | the data, table and raw decoders (M6) |
 | `LOAD005` | a loose cook's cooked registry does not match the executable: a missing file, a registry of an older format (format 1, before M7's raw records: package again), an unknown type name, a `TypeVersion`, `SchemaHash`, `DefaultsHash` or (rows loaded in place) `LayoutHash` mismatch, a bad header or section hash, `CookId` or `Target`, a malformed section | fatal | the cooked-registry mount at start-up (Release, M6) |
-| `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain (`<instigator> → <referrer>.<field> → <target>: <reason>`); since M7 also a record whose importer names no build (a leftover `.frtmat.yml`) and a model's `material:` sub-asset (cooked from M9a) | error | `cook` (M6) |
+| `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain (`<instigator> → <referrer>.<field> → <target>: <reason>`); since M7 also a record whose importer names no build (a leftover `.frtmat.yml`) and a model's `material:` sub-asset (cooked from M9a); since M8 a sub-asset of a cooked kind that nothing builds (a glTF's `image:`, until M9a), and an import of a cooked Header that no reference of the asset makes (a material's textures from its `base:`) and that is neither cooked nor target-excluded, reported on the importer with the import and why | error | `cook` (M6) |
 | `COOK002` | an `SAssetId64` or path-hash collision in the cook (two different texts with one hash) | error | `cook` (M6) |
-| `BUILD001` | a build step failed or crashed; the builder or the scheduler says why (a material's `base:` that names nothing, is no material, is a model's material sub-asset before M9a, or whose output the build service cannot hand over (built in memory only, or gone from the DDC); a cycle; an input with no build step) | error | the build service and its builders (M6; material bases M7); `cook`: every failed build step of a cooked asset, the builder's or the scheduler's (`cycle: ...`, `its input '...' failed`, `needs '...', and there is no build step for it`), as `its build failed: <the step's failure text>`, a failed rebuild after a DDC value that could not be copied included, and an importer this build does not have (M7); `--keep-going` lists every one |
+| `BUILD001` | a build step failed or crashed; the builder or the scheduler says why (a material's `base:` that names nothing, is no material, is a model's material sub-asset before M9a, or whose output the build service cannot hand over (built in memory only, or gone from the DDC); since M8 a `base:` that names a texture, whose Header the Material builder refuses ("base: the output of <id> is no cooked Header: a reflected payload has bulk chunks"), an image that does not decode, and one whose sides pass 16384 once `MaxSize` is applied; a cycle; an input with no build step) | error | the build service and its builders (M6; material bases M7); `cook`: every failed build step of a cooked asset, the builder's or the scheduler's (`cycle: ...`, `its input '...' failed`, `needs '...', and there is no build step for it`), as `its build failed: <the step's failure text>`, a failed rebuild after a DDC value that could not be copied included, and an importer this build does not have (M7); `--keep-going` lists every one |
 | `DATA010` | a cross-asset validator (`IDataValidator`) reported a problem; the message starts with the validator's name | the validator's; error by default (a folder's `Validation:` list applies) | `validate`, the Asset problems panel and `cook` (M6; never the editor's commit path) |
 
-The engine and the templates are clean of PATH001-003, RULE001-002 and errors, since M7 of `REF007` and `MIG002` too,
-and every file of theirs that takes a meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a
+The engine and the templates are clean of PATH001-003, RULE001-002 and errors, since M7 of `REF007` and `MIG002` too
+(since M8 of `MIG002`'s colour-space pattern as well, statically and in every run), and every file of theirs that takes
+a meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a
 metaless file is a `META001` error there), and `FRT.bat verify` runs `validate --ci` on each, with each template's game
 module built and loaded.
 
@@ -298,7 +311,9 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
   M11's.
 - System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`,
   `$Size`, `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`,
-  `$Chunk`, `$PrimaryName`; tag keys per type (`frt.Texture`: Width, Height, Channels, HasAlpha; `frt.Model`:
+  `$Chunk`, `$PrimaryName`; tag keys per type (`frt.Texture`: Width, Height, Channels, HasAlpha - its colour space,
+  mips and mean colour are its build's and its payload's, `graphics::STexture` since M8, not tags; `MeanColor` comes
+  with its first reader, M11; `frt.Model`:
   MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount; `frt.Mesh`: VertexCount, TriangleCount;
   `frt.InputActionMap`: Actions; `frt.InputAction`: ValueType; since M5 these come from Core's import-facts reflected
   types, key for key as before, and a reflected data or row type adds a key per searchable field path, see "Types and
@@ -714,12 +729,13 @@ registered.
 From M6 data assets, tables and raw files (the engine's fonts) load at run time through one streamable manager, in every
 host and configuration: in Debug, Development and Development-Headless from the values the build service puts in the
 derived-data cache, in a package from the cook's loose chunks, through the same decoders (design §8). Since M7
-materials load through it too, into the live objects the material façade hands out ("Materials (M7)"); textures, models
-and input still load by path (M8-M10).
+materials load through it too, into the live objects the material façade hands out ("Materials (M7)"), and since M8
+textures, into the renderer's `GpuTextures` pool ("Textures (M8)"); models and input still load by path (M9a-M10).
 
 - **The asset stage** (`CAssetStage`, `Engine/AssetStage.{h,cpp}`) owns the asset runtime of a host: the registry (dev),
   the build service (dev), the I/O backend, the dispatcher and its chunk source, the streamable manager, the asset
-  manager, the `CpuData` pool, the data, table, raw and (M7) material asset types, the material bridge it installs, and
+  manager, the `CpuData` pool, the data, table, raw, (M7) material and (M8) texture asset types (the texture type's pool
+  is the renderer's, installed at its attach), the material bridge it installs, and
   the Global and `ModuleAssets` sets. `CEngine` holds
   one; its accessors keep their signatures (`GetAssetRegistry` forwards to the stage, null where the stage has no project
   registry) and add `GetAssets()` (`CAssetManager&`), `GetModuleAssets()` and `GetAssetStage()`. It runs in one of three
@@ -740,7 +756,7 @@ and input still load by path (M8-M10).
   the world being built or played) and `ModuleAssets` (the module's own set, cleared by the barrier), and
   `SGameTypeRegistrar` gains `AssetTypes`, `Importers`, `Builders` and `Validators`, each registering one object with
   `Add` (`Importers`, `Builders` and `Validators` are null in Release; `AssetTypes` refuses every registration until ABI
-  10, since `IAssetType` changes in M8 and M9a: game importers and builders make records of Core's asset types). It can
+  10, since `IAssetType` changed in M8 (its contexts' owner slot) and changes again in M9a: game importers and builders make records of Core's asset types). It can
   request, wait, read and query, never pump or reconfigure: `Pump`, `TickGpu`, `RegisterPool`, `AttachGpuDevice`,
   `SetDeterministic` and the barrier hooks are on `CStreamableManager::CEngineAccess`, which only `CAssetStage`,
   `CRenderer` and the tests construct.
@@ -822,11 +838,15 @@ and input still load by path (M8-M10).
   the fonts and the first world load deterministically too): loads publish in request order, closures in post-order
   (dependencies first), `Pump` step 4 waits until everything issued up to `Frame - LatencyFrames` (0) is decoded, a
   table finalizes in the `Pump` that starts it, and what publishes in which frame depends only on the requests, not on
-  I/O timing or the backend. Textures keep `CTextureManager::SetDeterministic` until M8. The capture gate also waits
-  for `Assets.IsIdle()`.
+  I/O timing or the backend. Since M8 the `GpuTextures` pool follows the same mode (`CTextureManager::SetDeterministic`
+  is gone): it publishes in issue order and, after each tick's writes, waits until the backend reported them (M8
+  decision 9, "Textures (M8)"). The capture gate is `CGpuScene::IsStreamingIdle()`, which is `Assets.IsIdle()` (every
+  registered pool's `IsIdle` folded in) once the first frame ran.
 - **Placeholders** (design §8.9): a data asset's Loading and Failed placeholder is its type's default instance; a
   table's is an engine-owned empty table of its row type (made on first use); a raw asset's is an empty span; a
-  material's (M7) is one engine-owned `SMaterial` whose GPU table values equal the GPU scene's slot 0.
+  material's (M7) is one engine-owned `SMaterial` whose GPU table values equal the GPU scene's slot 0; a texture's (M8)
+  is `graphics::STexture{}`, and on the GPU a loading texture has no SRV (its material renders the factors) and a failed
+  one, in dev builds, the pool's generated checker ("Textures (M8)").
   `Payload` is always valid: a payload, a placeholder or, after a module release, the Unbound sentinel.
 - **The `CpuData` pool** (`Assets/Runtime/CpuDataPool.h`), the manager's first residency pool: it charges each slot with
   the TLSF bytes its `Finalize` allocated plus its decode output's `CAssetHeap` bytes, keeps Cached slots as a soft cache
@@ -839,16 +859,26 @@ and input still load by path (M8-M10).
   ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
   (`Off`, or `Auto`; `Off` until M12), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
   in dev hosts only (Release ignores it with one line), `RecordMaterialUses=<file>` (the material-use recording, in
-  "Materials (M7)"). M7's `Loader` key (the material bypass) is gone since M8.
+  "Materials (M7)"). Since M8 (decision 35) the `GpuTextures` pool's: `UploadBudgetMB` (96: the tight bytes the pool
+  writes per frame, at least one texture), `DeterministicGpuBudgetMB` (2048: the GPU total in every mode until M13) and
+  `GpuTextureShare` (0.7, clamped to 0..1: the pool's share of that total less `IoStagingMB`), which the stage puts in
+  `SStreamableDesc::Gpu` for the renderer; a host with a GPU pool warns once at start-up when `IoStagingMB` is below 16
+  (a texture chunk may be 16 MiB, and a larger write than the staging buffer takes is refused). `GpuMemoryFraction` is
+  M13's (the DXGI budget). `Core/Config/Engine.ini` has no `[Assets]` section: every key has its code default. M7's
+  `Loader` key (the material bypass) is gone since M8.
 - **Fonts** (design §14.6): the UI's four fonts are `frt.Raw` assets, `CImGuiLayer::StartUp(Window, Renderer,
   CAssetManager&, IniPath)` reads them with `ReadRaw` in its "UI start-up" loading phase (`CFontSet::AddTo` takes their
   bytes), and on a cold start they wait for their own records. Without a DDC in dev or a cook in Release no font
   reads, and the UI falls back to ImGui's built-in font (a missing fallback is left out).
-- **The renderer's attach point** (`CRenderer::AttachAssets`, decisions 6, 10, 40): it hands the backend's native device
-  (`IGpuBackend::GetNativeDeviceForIo`) to the manager's I/O backend and makes `CGpuScene::Update` call the manager's GPU
-  residency tick (empty until M8). `AttachAssets(nullptr)` waits up to 10 s for the manager to be idle (a Frame-scope
-  wait), then detaches; a wait that times out logs `[assets] exit: not idle after 10 s` with `DumpLoaded`, one that
-  cannot progress `[assets] exit: not idle, the wait cannot progress (<s> s)`. Headless hosts attach nothing.
+- **The renderer's attach point** (`CRenderer::AttachAssets(CAssetManager*)`, decisions 6, 10, 40; M8 decisions 5, 10,
+  16): it hands the backend's native device (`IGpuBackend::GetNativeDeviceForIo`) to the manager's I/O backend, makes
+  `CGpuScene::Update` call the manager's GPU residency tick, and since M8 registers the scene's `GpuTextures` pool with
+  the manager, attaches it to the manager's dispatcher and GPU settings, installs it for the texture type and lets the
+  scene claim material textures through the manager. `AttachAssets(nullptr)` has the scene drop its claims, drains the
+  pool (M8), waits up to 10 s for the manager to be idle (a Frame-scope wait), then uninstalls and empties the pool,
+  flushes the queue and detaches the device; a wait that times out logs `[assets] exit: not idle after 10 s` with
+  `DumpLoaded`, one that cannot progress `[assets] exit: not idle, the wait cannot progress (<s> s)`. Headless hosts
+  attach nothing.
 - **The slot table and the heap** (design §8.2): `CSlotTable` (`Assets/Runtime/SlotTable.h`) reserves 4M slots and
   commits each column in 64 KiB steps; a drop of a slot's counts to zero only enqueues it, and the next `Pump` decides;
   after `CAssetStage::ShutDown` every exported slot function is a no-op. `CAssetHeap` (`Assets/Runtime/AssetHeap.h`)
@@ -857,14 +887,20 @@ and input still load by path (M8-M10).
 - **Stable log lines** (for smoke runs and verify): `[assets] stage: backend=<DirectStorage|Blocking> target=<T>
   source=<ddc|loose>` at start-up; `[assets] gpu device: attached` where a renderer runs; the registry's `[assets] initial
   scan: ...` before the first `BuildWorld` (dev); `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material
-  <m>), failed <x>, sync loads <k>` once, when the loads are first idle after the first `BuildWorld` (since M7 `m` counts
-  the façade's materials loaded through the manager: Demo 34, Blank 3);
+  <m>, texture <t>), failed <x>, sync loads <k>` once, when the loads are first idle after the first `BuildWorld` (since
+  M7 `m` counts the façade's materials loaded through the manager: Demo 34, Blank 3; since M8 `t` the textures the
+  world's materials claim: Demo 73, Blank 0; the line waits for the second `Pump` after the world's build, since the
+  renderer's first frame takes the claims);
   `[module] reload: resident <a> -> <b>, builds <n>, reads <m>` after every module reload; `[assets] exit: released <n>
   game payloads, <m> leaked` once per run; a leak as `[assets] leaked <k> public ref(s) of <name> (first requested at
   <file>:<line>...)`, a warning; and since M7, from every dev stage with a build service at its `ShutDown`, `[assets]
-  builds: <b> run, <d> ddc hits, <s> state hits, <a> state appends` and, with `-Ddc:Verify` above 0, `[assets] ddc
-  verify: <n> checked, <m> differed (BUILD002)` (decision 31: verify's evidence that a warm run built nothing and a
-  read-only run appended no `BuildState` record).
+  builds: <b> run, <d> ddc hits, <s> state hits (<m> main thread), <a> state appends, <i> images decoded` (the
+  parenthesis and the decode count since M8: `<m>` the main thread's fast path, "Builders and BuildState (M6)", and `<i>`
+  the texture kernel's count, 0 on a warm start) and, with `-Ddc:Verify` above 0, `[assets] ddc verify: <n> checked, <m>
+  differed (BUILD002)` (decision 31: verify's evidence that a warm run built nothing and a read-only run appended no
+  `BuildState` record); since M8, from a dev host whose renderer installed the `GpuTextures` pool, `[assets] textures:
+  claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>, issue-order breaks <o>, claim-order breaks
+  <k>, uploaded <u> MiB, peak staging <s> MiB` at exit ("Textures (M8)").
 - **`[Automation] ReloadGameModuleAtFrame=<n>`** (decision 27): at frame n the Launcher reloads its game module as a
   newer build would (`EndPlay`, the game and the world reset, the barrier, the load, `BuildWorld`, `BeginPlay`), with no
   file touched, logs `[launcher] reloading game module '<name>' at frame <n> ([Automation] ReloadGameModuleAtFrame)` and
@@ -877,8 +913,11 @@ and input still load by path (M8-M10).
   game and editor host, Development-Headless included; `CBlockingIoBackend` (`Platform/BlockingIoBackend.h`;
   `CreateBlockingIoBackend`) serves AssetTool, the cooker and Core-Test: one `CBlockingFileReader` per open file, no
   cache, every group reported before `Issue` returns. Both read stored bytes into CPU memory, and the decoders
-  decompress zstd (decompression has one site, the decoder); GPU destinations and memory sources (M8) and GDeflate (M12)
-  fail their group. `Issue` takes per-asset groups (each group, one asset, reports on its own) and per-request cancel
+  decompress zstd (decompression has one site, the decoder). Since M8 DirectStorage also writes GPU textures from
+  memory (memory-source, GPU-destination requests: "Queues and thread" below), which `CBlockingIoBackend` refuses, as
+  both refuse GDeflate (M12): a refused group carries `SIoGroupStatus::bRefused`, and the manager fails its load at once
+  (`LOAD001`, `LOAD003` in a package) instead of rebuilding it as a DDC miss (M8 decision 17). `Issue` takes per-asset
+  groups (each group, one asset, reports on its own) and per-request cancel
   tags (`(LoadEpoch << 32) | Slot`); the sink posts to the dispatcher and wakes the owner's wait.
 - **`CIoDispatcher`** (`Assets/Io/IoTypes.h`) resolves chunks through one `IChunkSource` - `CDdcChunkSource` (dev: the
   DDC value locations the build service publishes; a DDC read failure is a miss, never a failure) or `CLooseChunkSource`
@@ -888,7 +927,11 @@ and input still load by path (M8-M10).
   blocks without a copy, and hands every finished group back to the main thread through `DrainCompletions`, cancelled
   and stale ones included, for the manager to discard; `DrainForBarrier` returns only once the backend has reported
   everything it was given. `CDerivedDataCache::LocateValue` gives a value's on-disk location for the runtime, and
-  `DeleteRecord` removes a record with its value files (the miss path, decision 36).
+  `DeleteRecord` removes a record with its value files (the miss path, decision 36). Since M8 the dispatcher is also
+  the one door for GPU writes: `IssueGpuWrites` hands the backend one batch of `platform::SIoRead`s with a memory
+  source and a native GPU resource (the `GpuTextures` pool's tick: one group a texture, one write a chunk), and
+  `GetGpuFence` names the fence and value a reported GPU batch reached (the latest 4096 batches), which the renderer's
+  queue waits on.
 - **Distribution.** DirectStorage 1.3.0 is vendored in `ThirdParty/DirectStorage/`. The prebuild copies `dstorage.dll`
   and `dstoragecore.dll` beside every executable, with `NOTICES.txt` as `DirectStorage-NOTICES.txt`; a package ships all
   three beside the game. The backend loads `<exe dir>/dstorage.dll` by full path and takes its entry points through
@@ -906,14 +949,27 @@ and input still load by path (M8-M10).
   the OS cache serves the DDC's small files.
 - **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer. DirectStorage fails a read
   larger than it, so the dispatcher splits every chunk into reads of at most 16 MiB (§8.6's `MaxRequestBytes`) or the
-  staging buffer, whichever is smaller: a DDC value or cooked chunk loads under any setting, short of a group of more
-  than about 4093 reads (one slice's entries; a value near the 4 GiB importer cap at `IoStagingMB=1`), which DirectStorage
-  refuses and decision 36's delete-and-rebuild path then handles.
+  staging buffer, whichever is smaller: a DDC value or cooked chunk loads into memory under any setting, short of a group
+  of more than about 4093 reads (one slice's entries; a value near the 4 GiB importer cap at `IoStagingMB=1`), which
+  DirectStorage refuses and decision 36's delete-and-rebuild path then handles. A texture's GPU write is never split (M8
+  decisions 3, 17): each of its chunks goes from memory into its resource in one request, and a chunk may be 16 MiB, so
+  below `IoStagingMB=16` a texture with a chunk larger than the staging buffer fails (`LOAD001` in dev builds, `LOAD003`
+  in Release, naming the key), which the host's start-up warning announces (the `[Assets]` keys, above).
 - **Queues and thread.** Four file queues (Background..Critical, mapped to Low..Realtime) of 8192 entries each, with
-  CPU destinations and no D3D12 device: the renderer's device (`AttachAssets`) is only stored until M8. One thread, "FRT
-  I/O", submits slices of whole groups below the auto-submit point; each group gets its own status entry, so a failure
-  fails one asset. A cancelled group always fails, and its destination stays the caller's until its status has
-  completed.
+  CPU destinations. One thread, "FRT I/O", submits slices of whole groups below the auto-submit point; each group gets
+  its own status entry, so a failure fails one asset. A cancelled group always fails, and its destination stays the
+  caller's until its status has completed. Since M8 (decisions 3, 9, 17) the backend also makes, on the device the
+  renderer attached, a memory-source queue with GPU destinations per priority, when its first GPU batch arrives. Each
+  GPU write is checked before DirectStorage sees it - a 2D texture of the attached device, a subresource range inside
+  it, a band (a `TEXTURE_REGION` of whole rows) inside its subresource, the size its footprint total - and one that
+  fails fails its group alone without `bRefused` (one bad GPU request makes DirectStorage fail every later GPU write of
+  the factory). A GPU batch is reported only once its fence has reached the batch's value and every status entry
+  completed (the backend enqueues a signal and a set-event after the batch), so the pool may publish it at once; cancels
+  reach file queues only (a queued GPU write lands whole); a removed device fails its batches within 10 s. DirectStorage
+  1.3.0 races when a device's first GPU queue is made while file reads are in flight (it registers its staging buffers
+  on the file-read ring and can take a read's completion as its own, which crashed `dstoragecore.dll`): the backend
+  therefore holds new file slices until the reads in flight drained, then makes the queue. `AttachGpuDevice(nullptr)`
+  waits until every GPU batch reported (about 12 s at most) and destroys the GPU queues.
 - **Share mode.** A DirectStorage handle shares reading only, so while it is open nothing can replace or delete the
   file. Under DirectStorage the dispatcher therefore closes a DDC file as soon as its groups have reported: it keeps no
   idle DDC handle, and every load pass opens every file it reads. Loose cooked chunks, and every source under the
@@ -948,10 +1004,10 @@ and input still load by path (M8-M10).
   most 3 times). Builders run on workers and never create a typed instance: `WriteCookedFromTree` cooks from the
   registry's defaults tree (decision 15).
 - **Builders and importers register at run time** (`CBuilderRegistry`, `Assets/Pipeline/BuilderRegistry.h`): Core's
-  (`Raw`, `DataAsset`, `DataTable` and, since M7, `Material`; each with a `BuilderVersions.inl` row whose GUID equals its
-  version) and a game's
-  through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null in Release), released with their module. A
-  game importer's files are analyzed by its module's importer (`FindAssetImporter` falls back to the game rows), never
+  (`Raw`, `DataAsset`, `DataTable`, since M7 `Material` and since M8 `Texture`; each with a `BuilderVersions.inl` row
+  whose GUID equals its version) and a game's through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null
+  in Release), released with their module. A game importer's files are analyzed by its module's importer
+  (`FindAssetImporter` falls back to the game rows), never
   recorded `ImporterUnavailable`; a game builder's key always carries its module's CodeStamp for the running
   configuration (decision 55), so its outputs rebuild after every module rebuild and are never shared: after a hot
   reload under another CodeStamp the build service names those outputs to the streamable manager (`DrainChanged`),
@@ -959,13 +1015,21 @@ and input still load by path (M8-M10).
   Typed access to an unknown id or path gives an empty handle (or null), with only the failure's own `LOAD001`. Targets
   (`Assets/Targets.inl`: `Win64-D3D12`, `Win64-Headless`) give each facet only its part: a facet-`None` step keys alike
   for both targets.
-- **`BuildState` live** (`Local/Assets/BuildState.log`, format 2, `FRTBSLG2`): each step's entry holds its KeyBlob,
-  inputs, Key, status, diagnostics, the DDC value locations of its outputs (`SDdcValueLocation`: DDC-relative file,
-  offset, sizes, codec, raw hash; in chunk order, Values[0] the Header) and its source's stamp (hash, size, write time,
-  file identity). A warm start resolves a load with no record parse on the main thread: it recomputes the StaticKey,
-  compares the recorded inputs and publishes the recorded locations into `CDdcChunkSource`. A version-1 log is started
-  anew with an Info line (no host used it before M6). Only the `Owner.lock` holder appends to `BuildState.log` and
-  `BuildJournal.log`; read-only, guest and scripted runs keep their additions in memory.
+- **`BuildState` live** (`Local/Assets/BuildState.log`, format 3, `FRTBSLG3`, since M8; format 2 from M6): each
+  step's entry holds its KeyBlob, inputs, Key, status, diagnostics, the DDC value locations of its outputs
+  (`SDdcValueLocation`: DDC-relative file, offset, sizes, codec, raw hash; in chunk order, Values[0] the Header), its
+  source's stamp (hash, size, write time, file identity) and, since M8, the AnalyzeStamp of the settings it was keyed
+  with (M8 decision 25). A warm start resolves a load with no record parse on the main thread: it recomputes the
+  StaticKey, compares the recorded inputs and publishes the recorded locations into `CDdcChunkSource`. That fast path
+  skipped every importer with settings until M8; since M8 it also takes a step whose importer's settings are all
+  Analyze-relevant (`SSettingsSchema::bAllAnalyzeRelevant`: textures and CSV tables) when the record's AnalyzeStamp
+  equals the entry's, recomputing the StaticKey with the entry's own Settings record, with no I/O (the KeyBlobs come
+  from the one read that loads the index); an entry without a stamp goes to a worker once and is recorded again with
+  one. The builds line's `(<m> main thread)` counts these hits. A version-2 log is read with every stamp 0, and its
+  owner rewrites it in version 3, keeping each step's latest record; a version-1 log is started anew with an Info line.
+  A step record may grow at its end (a later field must be optional): a version-3 reader skips bytes it does not know.
+  A pre-M8 build cannot read version 3 ("First start after M8"). Only the `Owner.lock` holder appends to
+  `BuildState.log` and `BuildJournal.log`; read-only, guest and scripted runs keep their additions in memory.
 - **Crashed and failed builds** (decision 54). Every build step appends `B <step>` (with its StaticKey) before it runs and
   `E <step> <result>` after it, so a `B` with no `E` at start-up marks the step crashed: `Ensure` answers Failed with an
   error naming it until a Retry (`IBuildProvider::Retry`: the Loaded assets window's Retry, `assets build --retry`) or a
@@ -1106,19 +1170,22 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   material's and its table row what `WriteMaterialData` writes of the current values (texture indices aside); an entry
   of a material no longer drawn keeps its last `Version` and is counted apart as undrawn, not compared. The editor smoke
   test runs it on the first frame after a rendered update that followed the world's build, each module reload and the
-  material reload, and prints `[smoke] ok material entries: <n> checked after <what>`, whose count, the entries
-  compared, verify requires to be every drawn bridge material (Demo 34, Blank 3 today: each template draws all of its
-  bridge materials).
-- **Texture paths until M8** (decision 10). `SMaterial`'s texture strings still feed `CTextureManager` by path: for each
-  texture the asset decides, Finalize writes the referenced texture's absolute file path (empty for a null reference or
-  an id nothing resolves, which renders the factors alone, as a missing file did); a field it does not decide keeps the
-  default's string, which the façade first makes absolute against the folder of the path the caller asked for (a
-  model's defaults are relative to the model's folder), so dev and a package open the same file even after the
-  material's document moved through its FormerPaths; `SourcePath` (the material's current file in dev, the requested
-  path in a package) no longer decides a texture. Ids become paths through `assets::IRawFilePaths` (`Assets/Catalog/RawFilePaths.h`), which the stage installs
-  into the bridge: in dev the registry's record and the mount table, in a package the cooked registry's raw records and
-  the package's mount table ("Cooking and packages (M6)"). It exists for the raw-copied kinds alone, until M8 claims
-  textures by handle.
+  material reload, and prints `[smoke] ok material entries: <n> checked after <what>, <u> undrawn` (the undrawn count
+  since M8), whose count, the entries compared, verify requires to be every drawn bridge material (Demo 34, Blank 3
+  today: each template draws all of its bridge materials).
+- **Textures by id since M8** (decision 10 of M7; M8 decisions 10, 11). For each texture the asset decides, Finalize
+  writes an empty string into `SMaterial`'s texture field: the texture is the bridge entry's id, which the GPU scene
+  claims through the streamable manager ("Textures (M8)"), a null reference or an id nothing resolves claiming nothing
+  (the factors render alone, as a missing file did). A field it does not decide keeps the default's string, which the
+  façade first makes absolute against the folder of the path the caller asked for (a model's defaults are relative to
+  the model's folder), and which the GPU scene resolves as a mount path (its `variant:<Space>` of the slot's space
+  first) until M9a deletes the default strings; `SourcePath` (the material's current file in dev, the requested path in
+  a package) decides no texture. `Flags`' `UseBaseColorTexture` is derived as before: set when the base colour field
+  names a texture that resolves (a decided id that had a record at the material's last Finalize, or a non-empty
+  default string: `ApplyMaterialData`'s `TextureExists`), so every material field and capture stays as it was.
+  `assets::IRawFilePaths`, which turned ids back into files until M8, is gone with
+  `CTextureManager`; a game sees only the strings' changed meaning (ABI 9's layout is unchanged: no template, frozen
+  template or test game reads them).
 - **The package mount table** (decision 7). Release installs `CMountTable::ForPackage` at start-up (`/Engine` at
   `<package>/Engine/Content`, `/Project` at `<package>/Content`; no rule files, no plugins, no disk access), so
   `paths::ToMountPath` and `FromMountPath` work in every host; `CEngine::ShutDown` uninstalls the table in every
@@ -1139,7 +1206,9 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   resolved texture files and `Flags`) of every committed material per recorded use, as the legacy runtime read them; its
   test wrote it from the `.frtmat.yml` files and keeps it as a frozen record since the migrations, and
   `MaterialFieldEqualTest` (verification V1) requires every material, built and loaded through the builder, the decode
-  and the bridge, to give those fields bit for bit for each recorded use.
+  and the bridge, to give those fields bit for bit for each recorded use (since M8 a decided texture field is read from
+  the bridge entry's id and present mask and turned into its file's mount path through the template's registry, which
+  is what the golden's resolved file is).
 - **Legacy materials.** After M7 nothing loads a `.frtmat.yml` ("Mounts, records and ids"): a project made before M7 is
   `MIG001` and opens read-only until `FRT.bat assets migrate --all` ("The meta verbs"), and until then its legacy
   materials render the caller's defaults, with one `LOAD001` each; a `.frtmat.yml` left in a migrated root is `MIG002`.
@@ -1158,16 +1227,199 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   each pass a new stage, and guards `LoadMs`, `MainThreadUsPerMaterial` and `FinalizeUsPerMaterial` in Development
   (decision 41).
 
+## Textures (M8)
+
+Since M8 a texture is an asset: every image a material uses is a `frt.Texture` (the `Texture` importer, its settings from
+rules and metas), built once by the `Texture` builder into RGBA8 mips in the D3D12 copy layout - DDC values in dev, loose
+cooked chunks in a package - loaded through the streamable manager like any asset, and written by DirectStorage from
+memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` with its decode, worker and path map
+(design §14.2; M8 decisions 3-35). A warm start decodes no image, and a package none at all. Game code is unchanged
+(ABI 9).
+
+- **The kernel** (`Assets/Pipeline/Builders/TextureKernel.h`; decision 20): the one image decoder and mip filter, pure
+  (spans in, `std::vector` out). `DecodeTextureImage` is stb_image's `stbi_load_from_memory` with 4 channels
+  (`TextureKernel.cpp` holds stb's implementation, with `STBI_NO_HDR`, `STBI_NO_LINEAR` and `STBI_NO_STDIO`), counted by
+  `GetImagesDecodedCount` (the builds line's `images decoded`); `BuildTextureMips` is the pre-M8 runtime's box chain
+  (colour filtered in linear space, normals renormalised, alpha linear; `min(ComputeTextureMipCount, 16)` mips), its mean
+  colour (the 1x1 mip: `Srgb` through the sRGB table, `Linear` and `Normal` raw / 255), then the `MaxSize` and `Mips`
+  cut. The sRGB conversions are committed tables (256 floats, and 256 thresholds, each the smallest float the pre-M8
+  `std::pow` formula maps to its byte), so no CRT transcendental lies on an output path (design §7.7 rule 2;
+  `CheckPipeline.py` gates `pow`, `exp`, `log`, `sin` and the rest in every builder row's sources): `TextureKernelTest`
+  checks every threshold with the 64 floats on either side and every table entry in every configuration, and its
+  `DISABLED_LinearToSrgbTableEqualsPowForEveryFloat` every float of [0, 1] (`verify --nightly` runs it in Release).
+  `Core-Test/Assets/Golden/TextureKernel-Demo.txt` is a frozen record of the pre-M8 runtime's decode, written once at
+  810fe8d: one line per Demo image and colour space (size, mips, the BLAKE3-160 of the tight mips, the mean colour's
+  bits; 237 lines for 79 images). `TextureKernelGoldenTest` reproduces it through the kernel in every configuration;
+  with `FRT_UPDATE_GOLDENS=1` it fails by design and writes nothing, since the kernel cannot vouch for itself.
+- **Settings and variants** (`frt.TextureSettings`; decisions 21, 25, 26): `ColorSpace` (`Srgb`, `Linear`, `Normal`:
+  the one enum, `assets::ETextureColorSpace` in `Assets/Types/TextureTypes.h`, reflected as `frt.TextureColorSpace`;
+  the engine's preset `Texture/Color` gives every image `Srgb`), `Mips` (`Box`, or `None`: mip 0 alone), `Compression`
+  (`None`; BCn is M13's), `MaxSize` (0; above 0, whole top mips are dropped until mip 0 fits on both axes - no resize
+  filter) and `Variants`, a string of space-separated colour spaces besides `ColorSpace` (`Variants: Linear`,
+  `Variants: "Linear Normal"`; its one parser, `ParseTextureVariants`, refuses an unknown, repeated or main name as an
+  Analyze error naming the setting). Each name declares a sub-asset `variant:<Space>`, typed `frt.Texture` and built in
+  that space; a material document claims one as `{ $asset: <guid>, sub: "variant:Linear", path }`, and a default string
+  by the slot's space. Identical chunks are one content-addressed DDC value (a variant's mip 0 is its main asset's, when
+  it has a chunk of its own); each variant is its own cooked asset with its own chunk file.
+  Every field is Analyze-relevant ("Rules"): a rule or meta edit re-analyzes the file and reloads a loaded texture. The
+  templates have no texture used in two spaces.
+- **The `Texture` builder** (`Assets/Pipeline/Builders/TextureBuilder.h`; decisions 22, 23, 47; registered in dev hosts
+  and AssetTool): name and bucket `Texture`, facet `Rhi` (a target without an RHI, `Win64-Headless`, builds none: `assets
+  build` skips it and `dump asset` says it has no build), deterministic, thread-safe, cache `Store`. It reads the source
+  bytes through its context (the build hashes exactly the bytes it decodes), runs the kernel in the main asset's resolved
+  `ColorSpace` or the variant's space, lays the mips out and writes the values `Header`, then in chunk order `Mip<k>`,
+  `Mip<k>Band<b>` and `Tail`, each bulk value an `EOutputDestination::GpuTexture`. Its key settings (baseline omission,
+  enums by name): `ColorSpace` (`Srgb`), `Mips` (`Box`), `MaxSize` (0), `Compression` (`None`); `Variants` decides which
+  steps exist and is no key field, and a variant step is keyed by its label (`variant:<Space>`) and carries the file's
+  `ColorSpace` in its Settings record, so a main colour space edit rebuilds a variant into the same bytes. An image that
+  does not decode, or whose sides pass 16384 once `MaxSize` is applied, is `BUILD001` (checked before the kernel runs
+  when `MaxSize` leaves the source at its own size; when `MaxSize` cuts the chain, on the cut chain after the kernel).
+  `TextureBuilderGoldenTest` builds every Demo image in each space through the real build service against the kernel's
+  golden, and `TextureFootprintWarpTest` checks every planned range against WARP's `GetCopyableFootprints`.
+- **The cooked format** (`TextureTypes.h`, `Assets/Types/CookedLayout.h`; decision 23): a §11.3 container (`'FRTC'`,
+  container version 1, `TypeVersion` 1, no imports) whose bulk table lists one `GpuTexture` chunk per entry, then the
+  payload `SCookedTexture` - FRT's own format enum (`Rgba8Unorm` = 1, never a DXGI value), colour space, mip count, size,
+  the mean colour's four float bit patterns, `TightBytes` and `FootprintBytes` - and a 32-byte `SCookedTextureMip` per
+  mip (size, row pitch, rows, first chunk, chunk count, rows per band, offset in its chunk), little endian, fixed width.
+  Each mip is in the D3D12 copy layout (rows padded to 256 bytes, subresources at 512-byte offsets within a chunk); the
+  mips whose footprint is under 64 KiB share the `Tail`, one chunk from offset 0; a mip over 16 MiB is cut into bands of
+  whole rows (Demo has none: its largest mip, 2048², is 16 MiB exactly); each chunk's size is its range's footprint
+  total, as DirectStorage requires. `ReadCookedContainer` and `WriteCookedContainer` (`CookedLayout.h`) are the generic
+  container reader and writer: the builder writes through them, the texture type, `dump asset` and the cooker's
+  raw-record pass read through them, and M9a's meshes will. The data containers' and Raw's codecs stay as they are, a
+  recorded exception, until a milestone bumps those builders' rows anyway (M10 at the latest); `CookedLayoutTest` proves
+  the three agree. Hence a material whose `base:` names a texture fails with `BUILD001` ("base: the output of <id> is no
+  cooked Header: a reflected payload has bulk chunks").
+- **The texture type** (`Assets/Types/TextureType.h`; decision 4): `frt.Texture` registers with Core's asset types in
+  every host. Its header and bulk are read together into CPU memory by the load pipeline, decompressed by the decoder and
+  hash-checked in dev (decision 3: the integrity rule fix A rests on, "Derived-data cache"). `Decode` (a worker) checks
+  the cooked header against the layout rules and passes the bulk blocks through; `Finalize` makes the payload,
+  `graphics::STexture` (`Graphics/Render/TextureAsset.h`: size, mips, colour space, format, mean colour, tight and
+  footprint bytes; no GPU object, so Ready means CPU-finalized), charges its footprint bytes to the slot table's
+  `GpuTextures` column and hands the mip table and the bulk blocks to the installed pool (`ITexturePool::Admit`, under
+  the load's owner slot and issue order). With no pool installed it fails with `LOAD001` (`LOAD003` in a package),
+  "frt.Texture has no GPU pool in this host". A texture's bulk waits in CPU memory for its upload turn, counted in the
+  pool's staging figure (Demo about 500 MiB at start-up, as the pre-M8 decoded mips were), and is freed once written.
+- **The pool** (`CGpuTexturePool`, `Graphics/Render/Scene/GpuTexturePool.h`; decisions 5-7): owned by the GPU scene,
+  keyed by the owner slot's `HAsset`, registered, attached and installed by `CRenderer::AttachAssets`; asset code, the
+  asset stage and the Loaded assets window see it only as `assets::ITexturePool`. Its GPU tick, where `CGpuScene::Update`
+  ticked the texture manager, walks its queue in first-claim order, which is the loads' issue order: it charges each
+  texture its tight bytes against `[Assets] UploadBudgetMB` (96), always takes the first and stops at the first that
+  does not fit; creates each texture in `COMMON` (RGBA8 typeless, an `SRGBA8` SRV for `Srgb` and `RGBA8` otherwise,
+  named after its mount path) and has the dispatcher write its chunks from memory (`IssueGpuWrites`: one batch a tick at
+  Normal priority, one group a texture, so a failed texture fails alone). It publishes in issue order once the backend
+  reported a batch, which it does only after the batch's fence was reached: the direct queue waits on that fence
+  (`IGpuBackend::QueueWaitExternal`, before the frame's `executeCommandList`), `CBarrierBatch` moves the texture to
+  `ShaderResource`, and then its SRV and mean colour become visible and the residency epoch moves. A write a barrier
+  cancelled (`bCancelled`) goes back into the queue at its place with its blocks; any other failure fails the texture.
+  `CDevice::UploadTexture` stays for ImGui and the dev checker; no asset texture takes it.
+- **Budgets** (decisions 8, 33, 49): until M13 the GPU total is `[Assets] DeterministicGpuBudgetMB` (2048) in every
+  mode, and the pool's budget is (that − `IoStagingMB`) × `GpuTextureShare` = (2048 − 128) × 0.7 = 1344 MiB, against
+  Demo's about 500 MiB. A texture is charged its footprint bytes from `Finalize` until its unload. The streamable manager,
+  not the pool, evicts Cached textures while the pool is over budget, in design §8.7's order (load priority, last-used
+  frame, footprint bytes smallest first, id) and as a real slot unload (the resource goes through `DeferRelease` in the
+  next tick; a request later loads it again from the DDC), and it holds a Normal or Background request for a texture
+  while the pool is over budget (a deterministic wait escalates it to High, which is admitted with one overrun line).
+  There is no opportunistic trim. Known limits until M13: no DXGI budget, so a GPU with less memory than the fixed
+  total is not protected, and when every claimed texture is referenced and the total is passed, held claims render
+  their factors until admitted.
+- **Deterministic mode** (decision 9): the pool takes the manager's mode. A texture claimed in frame N is issued by
+  `Pump(N+1)`, finalized in its step 4 and written and published by that frame's tick, as the pre-M8 runtime made it
+  resident. After issuing, the tick waits on the CPU until every batch it issued this frame is reported, at most 30 s a
+  batch: past that, `[assets] error: GPU texture writes not reported after 30 s: batch <n> of <t> texture(s), ...` once,
+  the batch publishes whenever it reports, and a scripted run ends with exit code 1 (`STexturePoolStats::ReportTimeouts`
+  counts these timeouts alone, never a detach's drain, and starts at 0 at each attach).
+  The wait depends only on the I/O thread, which waits only on DirectStorage. In interactive mode the tick publishes at
+  its start every reported batch in issue order and stops at the first that is not.
+- **Claims** (`CGpuScene::EnsureMaterial`; decisions 10-13): when a material entry is new, its `Version` moved or its
+  claims were released, the scene claims its textures in slot order and space - base colour `Srgb`, normal `Normal`,
+  metallic-roughness `Linear`, emissive `Srgb`; occlusion has no slot - each a `CStreamableHandle` of
+  `Request(id, Normal)` the entry holds: for a field the material asset decides, the bridge entry's id
+  (`CMaterialBridge::FindByLive`); otherwise the field's default string, resolved as a mount path with
+  `#variant:<slot space>` first, then without (until M9a ends the default strings). An empty string or a null reference
+  is no claim (no SRV and a white mean colour: the factors render); a default string that resolves to nothing logs one
+  `[assets]` Info line per path and is tried again in every Update that draws the entry, so an image added while running
+  is picked up. After a `Version` change the new handles are taken before the old ones go (an unchanged id stays
+  resident; a superseded texture is Cached), and an entry not drawn for 600 Updates releases its claims and takes the
+  same ids again silently when drawn: so the textures of the scene's unused models become evictable. A claim the budget
+  holds has no slot until admitted, and its row follows. Rows follow the pool's residency epoch, which moves with every
+  publication, replacement and removal of a published resource (and in dev builds when a failed texture starts answering
+  the checker), never with a claim released to Cached; it replaced the resident count in the emissive-light hash, so
+  captures stay byte-exact.
+- **The colour space is the asset's** (decisions 27, 28): a texture is built in its own space, which `migrate
+  texture-colorspaces` wrote into the templates' metas from their material documents and recorded uses ("The meta
+  verbs"). When a claim's texture is published in another space than its slot's (a use no document shows), the GPU
+  scene logs `MIG002` once per texture and slot space, so a wrong space never shades silently; no template run logs one.
+- **Placeholders and failures** (decision 18): a texture loading has no SRV (its material renders the factors); a failed
+  one answers, in dev builds, a generated 8x8 magenta and black checker (an engine object, made through
+  `CDevice::UploadTexture` at the first failure, so runs where nothing fails take no extra bindless slot), and no SRV in
+  Release; the mean colour stays white for both. A failure is one `LOAD001` (`LOAD003` in a package) with the texture's
+  first requester, and dev builds add one line per claiming material and slot (`texture <path>, whose GPU writes failed,
+  is claimed by material '<name>' for <slot> ...`). A write larger than the I/O backend takes in one request is refused
+  and fails its texture, the line naming its size and "[Assets] IoStagingMB must be at least 16".
+- **Reload** (decision 19): a saved image reloads through the pipeline (the registry's change, a shadow load at High,
+  `Finalize`, the swap at `Pump` step 7). The shadow admits under its owner slot, which the pool treats as a
+  replacement: the old texture stays published until the new one is written under the upload budget and published, then
+  the SRV switches, the epoch moves (every row follows) and the old resource goes through `DeferRelease`. A shadow
+  superseded or failed before its swap cancels its replacement (`ITexturePool::CancelReplacement`), and a failed rebuild
+  keeps the published texture with one `LOAD001`.
+- **Idle, detach and exit** (decisions 15, 16): the pool is idle when nothing is queued, being written or reported and
+  unpublished; `CGpuScene::IsStreamingIdle()` is `Assets.IsIdle()` once the first frame ran, and the capture gate is that
+  check alone (texture bytes no longer pass through the frame's upload pool, so its trim, which no gate or smoke run
+  fired before M8, still never fires: no `[rhi] upload pool replaced` line). `CRenderer::AttachAssets(nullptr)` first
+  has the scene drop every claim, then drains the pool (queued writes dropped, issued batches waited for up to 10 s,
+  `Admit` refused from then on), waits up to 10 s for the manager to be idle, unregisters and uninstalls the pool,
+  releases every resource, flushes the queue and only then detaches the I/O backend's device.
+  `CEngine::UnloadGameModuleForExit` calls
+  `CRenderer::ReleaseAssetClaims()` first, so the renderer's claims are no leak. A detach is final for the manager's
+  textures in M8: attached again, its Ready and Cached textures would render factors until loaded anew, which the scene
+  names in one `[assets] error` line; every host attaches once.
+- **Headless** (decisions 29, 34): `Development-Headless` and `Release-Headless` install no pool and claim nothing, and
+  materials still load; a texture a headless host's data references hard fails once (it has no build there, or is not
+  cooked). A `Win64-Headless` cook converts no texture and its package ships no image ("Cooking and packages (M6)").
+- **Host lines** (decision 31; dev hosts): the builds line's `(<m> main thread)` and `<i> images decoded`, the idle
+  line's `texture <t>` and the exit's `[assets] textures: claimed <c> (distinct), published <p> (distinct), replaced
+  <r>, failed <f>, issue-order breaks <o>, claim-order breaks <k>, uploaded <u> MiB, peak staging <s> MiB`
+  ("Loading at run time (M6)"), its figures from `ITexturePool::GetStats`: `claimed` and `published` count distinct
+  textures (a module reload's re-claims and a reload's re-publication do not count twice; `replaced` counts the
+  latter), `uploaded` the tight bytes of writes that landed (a failed write counts none); `issue-order breaks`
+  (publications below an earlier one's issue order) is 0 by construction, and `claim-order breaks` (issues below an
+  earlier one's first claim) is 0 in deterministic mode and informational in interactive runs, where a texture not yet
+  finalized is legitimately passed by. Dev builds' `CGpuScene::CheckTextureClaims()` compares each drawn entry's claims,
+  their requests and slots, and its row with decision 10's rule and the pool: `[assets] texture claims: <n> checked,
+  <s> stale` (the smoke's check).
+- **Tests and benchmarks.** `TextureKernelTest`, `TextureKernelGoldenTest`, `TextureBuilderTest`,
+  `TextureBuildServiceTest` (the real build service: cached values, variants, the warm step as a main-thread state hit
+  with no source read), `TextureBuilderGoldenTest`, `TextureFootprintWarpTest`, `TextureTypesTest`, `CookedLayoutTest`,
+  `TextureImporterTest`, `TextureTypeTest`, `GpuTexturePoolTest` (the pool over `Core-Test/Graphics/FakeTextureDevice.h`,
+  no GPU: budgets, order, replacements, the detach, the budget pressure of decision 33), `IoDispatcherGpuWriteTest`,
+  `DirectStorageIoBackendTest`'s GPU cases (WARP, normal suite) and the hardware pair `DirectStorageGpuTest`
+  (`FRT_GPU_TESTS=1`, verify's `Core-Test GPU tests` step), `MaterialBridgeTest`'s, `AssetStageTest`'s and
+  `WatchedReloadTest`'s texture cases, `MigrateTextures`, `CookTextureTest`. `TextureStreamingBenchmarkTest`:
+  `SixtyFourTexturesLoadThroughThePoolFromAWarmDdc` (dev builds: `LoadMs`, `MainThreadUsPerTexture`,
+  `FinalizeUsPerTexture`, `IssueUsPerTexture`), and `SixtyFourCookedTexturesLoadThroughThePool` and
+  `IdlePumpWithTwoHundredResidentTextures` (Release-capable, over loose cooked chunks and the fake device; in the nightly,
+  new figures judged from M9a) report their figures and guard none of them yet: decision 42's guards come from runs on
+  the merged tip, in a commit of their own; `TextureBuildBenchmarkTest.BuildsDemoSizedTexturesAtAFixedRate`
+  (`DecodeMipsMsPerMiB`) is guarded in Development. `FinalizeUsPerTexture` is reported against the design target of
+  200 us.
+
 ## Cooking and packages (M6)
 
 - **Cook v0** (design §11; `Assets/Cook/Cooker.h`; `assets cook`) cooks `frt.DataAsset`, `frt.DataTable`, `frt.Raw`
-  (the engine's fonts) and, since M7, `frt.Material` into `Local/Cooked/<Target>/`:
-  - `Content/Chunks/<aa>/<AssetId64>.chunk`, one file per asset, the Header chunk at 0 and each bulk chunk at a 4 KiB
-    boundary, the DDC's stored bytes unchanged; every asset in chunk 0 (M6);
-  - `Content/AssetRegistry.bin`, the cooked registry, format 2 since M7 (raw records, below);
+  (the engine's fonts), since M7 `frt.Material` and since M8 `frt.Texture`, with every sub-asset of a cooked kind that
+  its importer names a build for (M8 decision 29: a texture's `variant:<Space>`; M9a's mesh and material sub-assets
+  later), into `Local/Cooked/<Target>/`:
+  - `Content/Chunks/<aa>/<AssetId64>.chunk`, one file per asset (a cooked sub-asset's its own), the Header chunk at 0 and
+    each bulk chunk at a 4 KiB boundary, the DDC's stored bytes unchanged (a texture's mips as the builder stored them,
+    zstd where that saves 5% or more); every asset in chunk 0 (M6);
+  - `Content/AssetRegistry.bin`, the cooked registry, format 2 since M7 (raw records, below; M8's cooked sub-assets need
+    no new format);
   - `Metadata/CookReport.json` (per asset its sizes and first instigator; raw references; totals; no time, no absolute
-    path) and `Metadata/CookedSources.txt` (the converted sources' mount paths, for the packager; since M7 the
-    materials', so no material source ships).
+    path) and `Metadata/CookedSources.txt` (for the packager: the mount paths of every file whose main asset the cook
+    converted or the target excludes - since M7 the materials', since M8 the images, and for `Win64-Headless`, which
+    builds no texture, every image as excluded - so no material source and no image ships; a file whose main asset is
+    copied raw is never listed for a sub-asset cooked from it, so it ships).
 
   Everything is written into `<Target>.tmp` and moved into place only when the whole cook succeeds. A failed cook moves
   nothing. If the move into place fails, the last good cook is put back; if even that fails, or the cook stopped between
@@ -1177,9 +1429,13 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   `MAX_PATH`.
 - **What it cooks** (decision 32): every included asset of those kinds minus `Cook: Never`, `EditorOnly`, without
   `--development-content` `DevelopmentOnly`, and target-excluded ones (the target's `Targets:` blocks and the meta
-  applied). A reference to anything but a cooked, target-excluded or raw-copied asset (textures, models, meshes and
-  input still ship raw, `raw` in the report) is `COOK001` with its instigator chain, an id or path-hash collision
-  `COOK002`. A cooked asset's error-severity problem fails the cook, and so does a build that fails, even when
+  applied). A reference to anything but a cooked, target-excluded or raw-copied asset (models, meshes and input still
+  ship raw, `raw` in the report; textures did until M8) is `COOK001` with its instigator chain, and so, since M8, is a
+  reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:`, until M9a) and an import of a cooked
+  Header that no reference of the asset makes (a material's textures from its `base:`) unless it is cooked or
+  target-excluded: reported on the importer, with the import and why it is not cooked; an import some reference of the
+  asset reaches stays the closure's, so a `meta::NoCook` field's reference is never required cooked. An id or path-hash
+  collision is `COOK002`. A cooked asset's error-severity problem fails the cook, and so does a build that fails, even when
   the build service keeps the asset's last good output for the editor (decision 54). The cook fails on every
   error-severity `DATA010`, whichever record it is reported on (a result about several records is reported on one of
   them; one about an id the registry does not hold, on none), with the severity `validate` gives it: a folder's
@@ -1206,17 +1462,20 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   `ROWTABLES` a cooked `ResolveRow` or `path#key` answers the derived id of a key the table lacks, where dev answers
   nothing; for a renamed row's old key that is the row itself (its `$id` pin).
 - **Raw records** (M7 decision 11; format 2). A package cannot turn an id back into a path for a kind the cook copies
-  raw, so `RECORDS` also holds a raw record for every asset of a raw-copied kind (Texture, Model, Mesh, InputActionMap,
-  InputAction, until their milestones) that a cooked asset's Header imports (its `SCookedImport` table: one generic
-  rule, no type check): no chunk (`FirstChunk` ~0), its asset and reflected types, `Flags` bit 2 (`RecordFlagRaw`), its
-  mount path in `NAMES` whatever the debug-names switch says (a sub-asset's as `file#label`), and its own `PATHS` entry
-  (left out when the owner file's path is ambiguous); aliases are kept for raw records too. The writer and the mount
-  refuse a raw record with a chunk or without its mount path, and a registry of format 1 is `LOAD005` naming `FRT.bat
-  package`. `CCookedRegistry::FindRawMountPath` reads a raw record, and the cooked `IRawFilePaths`
-  (`CreateCookedRawFilePaths`) resolves an alias, then the raw record - a sub-asset to its file where its label gives
-  its SubId, a renamed one to the longest file part the package ships - then the package's mount table, which is how a
-  cooked material's textures become the package's files. `dump cooked-registry` prints `raw <mount path>` and the
-  record count's `(N raw)`; the cook prints its raw record count.
+  raw, so `RECORDS` also holds a raw record for every asset of a raw-copied kind (Model, Mesh, InputActionMap and
+  InputAction until their milestones; Texture until M8) that a cooked asset's Header imports (its `SCookedImport`
+  table: one generic rule, no type check; since M8 every Header is read through `ReadCookedContainer`, a texture's
+  bulk-bearing one included): no chunk (`FirstChunk` ~0), its asset and reflected types, `Flags` bit 2
+  (`RecordFlagRaw`), its mount path in `NAMES` whatever the debug-names switch says (a sub-asset's as `file#label`), and
+  its own `PATHS` entry (left out when the owner file's path is ambiguous); aliases are kept for raw records too. The
+  writer and the mount refuse a raw record with a chunk or without its mount path, and a registry of format 1 is
+  `LOAD005` naming `FRT.bat package`. `CCookedRegistry::FindRawMountPath` reads a raw record; since M8 no runtime code
+  calls it (a cooked material's textures are cooked assets, claimed by id), and it stays for `dump cooked-registry` and
+  the raw kinds of M9a and M10. A texture has no raw record since M8. `dump cooked-registry` prints `raw <mount path>`
+  and the record count's `(N raw)`; the cook prints its raw record count.
+- **Cooked sub-assets** (M8 decision 29; format 2). A cooked sub-asset (a texture's `variant:<Space>`) is a record of its
+  own with its own chunks, its file's cook rule and flags, and a `PATHS` entry `file#label` for each of its file's paths
+  (a former path dev resolves to the file included), so a package resolves `path#variant:Linear` as dev does.
 - **`FRT.bat package`** (design §11.7) builds the game module and AssetTool in Development, cooks the project with
   `AssetTool -Project=<p> -Run=Cook -Target=<T> --loose` (`Win64-D3D12`; `Win64-Headless` for Release-Headless; any exit
   code but 0 ends the package before anything is written, and a failed Development build says to close the editor,
@@ -1227,11 +1486,19 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   (whenever the checkout vendors `ThirdParty/DirectStorage/`), the cook's `Content/Chunks/` and `Content/AssetRegistry.bin`,
   the raw `Content/` and the engine's shaders (a Release-Headless package has no renderer and, since M7, no
   `Engine/Content/Shaders`) without metas and without every source in the cook's `Metadata/CookedSources.txt` (Lua
-  copies the list C++ wrote; since M7 the materials'), `Config/`, `Engine/Config/Engine.ini`,
+  copies the list C++ wrote; since M7 the materials', since M8 the images), `Config/`, `Engine/Config/Engine.ini`,
   `Engine/Content/Fonts/` without the fonts, which ship cooked (`OFL.txt`, `Roboto-LICENSE.txt` and `README.md`: the
   fonts' licenses), and the `.frtpackage` marker. Nothing of `Local/` is copied, and an `--output` inside
   `Local/Cooked` is refused. A packaged run mounts the cook (`[assets] stage: ... source=loose`), installs the package's
-  mount table ("Materials (M7)") and reads the data assets, tables, materials and fonts from its chunks.
+  mount table ("Materials (M7)") and reads the data assets, tables, materials, textures (M8) and fonts from its chunks;
+  it decodes no image. Packaged Release still runs Assimp on `.gltf` until M9a: Assimp's glTF importer records image
+  URIs without opening them, and a model's default texture strings resolve through the cooked `PATHS`.
+- **Package size** (M8 decision 30; design §18 D4). Since M8 a package ships each texture's cooked RGBA8 mip chain in
+  place of its image: Demo's 79 textures are about 500 MiB raw and about 186 MiB stored, where its images were about
+  56 MB, so packages grow until BCn (M13). `FRT.bat assets size` renders `CookReport.json` (bytes per asset type and
+  chunk, and the largest assets, textures among them), and `assets size --ddc` the DDC values a project's `BuildState`
+  points at, per asset type, each value once (design §11.7's DDC half). Verify's package step prints each package's
+  size and texture bytes.
 
 ## The inspector (M6)
 
@@ -1279,7 +1546,8 @@ first requester), filtered by name or Failed only and sorted by slot, name, stat
 rows are formatted; and for the selected slot its `ExplainResidency`, Retry on a slot whose build failed (the build
 service's Retry, then the asset loaded again inside a loading phase; a Retry whose wait times out stops a load nothing
 else holds) and, where editor data is compiled, its payload read-only (a data asset's fields, a table's selected row, a
-raw file's size, a material's bridge entry; a placeholder is named as one). "Dump loaded" writes `DumpLoaded` to the log.
+raw file's size, a material's bridge entry, since M8 a texture's payload and its state in the GPU pool; a placeholder is
+named as one). "Dump loaded" writes `DumpLoaded` to the log.
 The window holds no request or ref of the manager between frames, only its link. The Stats panel itself shows one line:
 "Streaming: N slot(s), N ready, N failed; CpuData x of y MiB".
 
@@ -1289,6 +1557,16 @@ decides by key path (`albedo.texture, roughness`) and where the other fields com
 `SMaterial`'s). A material that is not resident says handles get the placeholder and still shows its entry; one the
 façade registered that no Finalize filled says nothing is decoded yet. The view follows the live `Version` and the
 installed bridge, so a late default's re-apply shows.
+
+A texture slot (`frt.Texture`, M8; editor-data builds) shows a note of two lines: its `graphics::STexture` payload
+(`frt.Texture: 256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.027, 0.250, 0.500, 1.000); 174764 tight bytes, 180228
+footprint bytes`, the mean colour also drawn as a swatch) and the installed pool's state for it, read through
+`assets::ITexturePool::GetSlotState` (`GpuTextures: published; SRV 1000; 180228 bytes charged`, or `queued`, `written`,
+`failed; no SRV; 0 bytes charged`, `no entry for it`, `no GPU pool is installed in this host`); a reload's shadow shows
+the payload its load finalized and says whose replacement it is. The view is rebuilt when the pool's state for the slot,
+the installed pool or the payload changes. The stats add the pool's figures: published textures and bytes, pending,
+staging and its peak, the charge against the budget, claimed, published, replaced, failed, uploaded, the order breaks
+and report timeouts, or a greyed line when no GPU pool is installed.
 
 `StreamableBenchmarkTest` (`Core-Test/Assets/Runtime/DataAssetFixture.h`'s set, built cold once per Core-Test process)
 measures the warm-DDC load of 1k small data assets (normal suite, Development; its figures guarded) and of 10k (nightly,
@@ -1322,11 +1600,15 @@ Every game-module reload and every exit runs the module barrier (design §6.7) w
   + 1); a failed reload keeps the old payload with one `LOAD001`, a reload whose build fails while its last good output
   stays in service (decision 54) included: a first load takes that output, a reload lists no change. An asset whose
   type changed cannot swap: `LOAD001`, the old payload kept until released.
-- **The exit order** (decision 6): `CAssetStage::UnloadGameModuleForExit` first - the build service quiesces, then the
-  registry (the exit snapshot written while the game's types are bound), the stage's module set and, since M7, its
+- **The exit order** (decision 6): `CAssetStage::UnloadGameModuleForExit` first - since M8 `CEngine` has the
+  renderer's GPU scene drop its texture claims before it (`CRenderer::ReleaseAssetClaims`), so they are no leak, and the
+  stage prints the `GpuTextures` pool's textures line while the pool is still installed (dev) - the build service
+  quiesces, then the registry (the exit snapshot written while the game's types are bound), the stage's module set and,
+  since M7, its
   Global set (the material façade's materials) are cleared, the leak report names what a game-module static still
   holds, and the module unloads through the barrier, so soft-cached game payloads never outlive their
-  code - then the UI, input, the renderer (`AttachAssets(nullptr)` after its idle wait) and the window, and last
+  code - then the UI, input, the renderer (`AttachAssets(nullptr)`: since M8 the pool's drain, then its idle wait,
+  "Textures (M8)") and the window, and last
   `CAssetStage::ShutDown` (once, idempotent; it quiesces the build service and the registry if no exit barrier did):
   the stage's sets cleared, the leak report, the drains, every remaining slot unloaded (dependents first; in Release the
   only release of game payloads, as monolithic Release runs no barrier), the material bridge (M7; the one found
@@ -1393,6 +1675,48 @@ state analyzes all 129, in 28 ms. Over the same snapshot in another checkout (ev
 first M7 scan analyzed 125 records (every project record; `/Engine`'s had its own snapshot) and hashed 46, in 25 ms:
 textures are analyzed without being hashed.
 
+## First start after M8
+
+M8 changes what Analyze makes of textures and no snapshot layout (M8 decisions 25, 37): the `Texture` importer has a
+new version (its Analyze declares variants) and every texture setting became Analyze-relevant, so the first start of an
+M8 build over a snapshot an earlier build wrote analyzes every texture record once again (a `stbi_info` over a header
+prefix each; Demo: 79); no tag schema moved, so nothing else is analyzed or re-gathered, but the project's other records
+are re-evaluated once in memory (the rules' semantics hash, which a snapshot stores in its RulesBasis, covers the
+importer table's settings, which M8 changed: glob matching, no file read; Demo: 46), and from the second start on
+nothing is analyzed, hashed or re-evaluated. `BuildState.log` moved to format 3 (`FRTBSLG3`, "Builders and BuildState
+(M6)"): the first owner start reads an M7 log (format 2) with every AnalyzeStamp 0 and rewrites it in format 3, keeping
+each step's latest record, so each step with settings (a CSV table's; an M7 log has no texture step, since the
+`Texture` importer named no build before M8) goes to a worker once (a state hit, no rebuild) while every other keeps the
+main-thread fast path; a read-only run over a log not yet rewritten does that on every run and writes nothing. A pre-M8
+build (M7, or `main` before M8's merge) cannot read format 3: its owner starts that log anew, and its `assets ddc gc`
+keeps none of that log's values, so a pre-M8 `ddc gc` must not run while M8 trees hold format-3 logs. On the build side
+every texture builds once on its first claim (Demo about 73 builds, each a decode, its mips, zstd and a store), where an
+M7 build decoded every image at every start; a texture whose settings M8's content migration changed (Demo: 48, 45 by
+`migrate texture-colorspaces` and 3 by hand) has a new key, so a DDC warmed before the migration builds it again.
+
+A project made before M8 is behind (`MIG001`: its `Schemas/Migrations.yml` lacks `texture-colorspaces`): it opens
+read-only until `FRT.bat assets migrate --all`, and, while it holds a glTF model, the step needs `--material-uses`
+(record the uses with `-Assets:RecordMaterialUses=<file>` in a run of the project, then `FRT.bat assets migrate --all
+--material-uses=<file>`): the project manager's Migrate and Open runs `migrate --all` without it, which the step refuses
+for such a project, naming the models and this remedy, so the project stays `MIG001`. Until it is migrated its textures
+load in the colour spaces its rules and metas give (`Srgb` from the engine's rules), so a normal or metallic-roughness
+map shades wrongly and the GPU scene logs a run-time `MIG002` for each.
+
+Measured on Demo (decision 37; Development) in one tree: a scratch copy of Demo given an M7 build's state (the snapshot,
+a format-2 `BuildState.log` of 39 steps - Demo's 35 materials and the engine's 4 fonts - and their DDC values, written
+by M7's `assets scan` and `assets build`), then M8's 48 changed metas and its `Schemas/Migrations.yml`, as a checkout
+from M7 to M8 leaves them; the counts are N8's runs, the times the orchestrator's, taken alone. The first M8 `assets
+scan` analyzed the 79 texture records, hashed none and re-evaluated the other 46, in [[orchestrator: ms]]; the second
+analyzed, hashed and re-evaluated none, in [[orchestrator: ms]]. The first M8 owner start over that state (the editor
+on the copy, closed through its window once idle, as verify's owner restart runs it) analyzed the same 79 records,
+rewrote the log's 39 steps in format 3 and printed `builds: 73 run, 0 ddc hits, 38 state hits (34 main thread), 77
+state appends, 73 images decoded`: each of the 73 textures the world claims built once, the 34 materials it loads were
+state hits on the main thread, and the engine's 4 fonts were state hits on a worker, recorded again, only because the
+copy's M7 records named the other checkout's font files (in one checkout they keep the main thread); start to first
+frame [[orchestrator: ms]], time to idle [[orchestrator: ms]]. The second owner start analyzed nothing and printed
+`builds: 0 run, 0 ddc hits, 111 state hits (111 main thread), 0 state appends, 0 images decoded`; start to first frame
+[[orchestrator: ms]], time to idle [[orchestrator: ms]].
+
 ## Version control (M4, `Assets/Vcs/`)
 
 FRT is not a version-control client: it never commits, syncs or reverts. `IVcsProvider` (`Assets/Vcs/VcsProvider.h`) is what
@@ -1453,8 +1777,9 @@ the clone's own `pre-commit` once its checks passed. It parses no YAML and repor
 3. exactly one valid `Guid:` line per staged meta, and no conflict markers (`META004`), reading only the staged metas,
    whose blobs are always local;
 4. on staged names, case-only collisions in the index and between index and disk (`PATH001`), and illegal names (`PATH002`);
-5. `FRT.bat check-builders`, in an engine checkout, when a staged path is under `Core/Source` (`BUILD003`): a builder's
-   sources lie wherever its code is (the shader builder's are in `Core/Source/Graphics`), and the check is one process;
+5. `FRT.bat check-builders`, in an engine checkout, when a staged path is under `Core/Source` or, since M8, `ThirdParty`
+   (`BUILD003`): a builder's sources lie wherever its code is (the shader builder's are in `Core/Source/Graphics`, and
+   the Texture builder's decoder is `ThirdParty/Stb/stb_image.h`), and the check is one process;
 6. `validate --staged --quick --ci` through `AssetTool-Development-Default.exe` when it is built, never `FRT.bat assets`,
    which may start a build. Skipped with a message when the tool is not built, or was built before it knew the verb; any
    other refusal of the tool, a usage error included (a project it cannot use), refuses the commit. It validates
@@ -1669,8 +1994,13 @@ meta.
   (resolved as the rules engine will) and the planned documents (their emitted bytes read back): any mismatch aborts the
   root. Metas and documents are written as one journalled operation of the root (one `CheckOut` of every file), printed
   as `wrote` (`would write` with `--dry-run`, which writes nothing), with a summary of the textures used, written and
-  already right; a second run changes nothing. Expected on Demo with its golden recordings: about 45 metas (`Normal` and
-  `Linear`), no variant and no document; on the engine and Blank, no file.
+  already right; a second run changes nothing. M8's content migration ran it on the engine, Blank and Demo, in a commit
+  of its own before the commit that made the step available: Demo 45 metas (25 `Normal`, 20 `Linear`: 44 Sponza images
+  and Skull's normal map, the one use only a recorded default string shows; 73 textures used, 28 already `Srgb`), no
+  variant and no document; the engine and Blank, no file. The step sees a glTF model's materials only through the
+  recordings: Demo's `Lantern.gltf` and `Cube.gltf`, which no world loads, got their three normal and
+  metallic-roughness maps' spaces by hand from their glTF material slots (so Demo has 48 non-`Srgb` textures), and
+  reading glTF slots directly is M9a's.
 - **The `MIG001` gate** (design §14.8; `FindMigrationGap`, `IsMigrationGateOn` in `Migrations.h`). A root behind the
   engine (its file missing, malformed, or without a step this engine has) is written by nothing but its migration.
   `CEngine::StartUp` opens a project behind read-only, as `[Assets] ReadOnly=1` does (no lock, no registry file, no
@@ -1678,7 +2008,11 @@ meta.
   until M10), says so in an asset writer's window title, logs `MIG001`, and keeps engine-owner mode out of an engine
   behind. Only the interactive editor asks, in a blocking
   dialog: Yes opens the project manager with Migrate and Open (`FRT.bat assets migrate --all`, then the editor), No
-  opens the project read-only; a scripted run, a headless host and the launcher only log. The project manager marks
+  opens the project read-only; a scripted run, a headless host and the launcher only log. Since M8 a project behind that
+  holds a glTF model cannot be brought current that way: `texture-colorspaces` refuses it without `--material-uses`,
+  naming the models and the remedy, and the project stays behind; run the project once with
+  `-Assets:RecordMaterialUses=<file>` (read-only is fine), then `FRT.bat assets migrate --all --material-uses=<file>`.
+  The project manager marks
   each project of this engine that is behind and offers Migrate and Open for it. AssetTool, for the run's own root
   (the project's, the engine's with `--engine`): a run that would write ends before the lock with exit code 1 and
   `MIG001` (`{"error":...,"exitCode":1,"code":"MIG001",...}` with `--json`); `migrate` runs, and so does `lock`, which
@@ -1812,18 +2146,18 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `explain <file>` | a file's importer, class, settings, cook rule, chunk and labels (the meta's marked authored), each with the rule file and line or the meta that set it (`Content/Art/Assets.yml:4 (rule 2)`, `Content/Art/Rock.png.meta:5`), the rule files consulted, notes, its meta (file, state, GUID), and the aliases and former paths that resolve to its record; `<file>` is a mount path or a disk path (absolute or relative to the working directory) |
 | `list-rules` | every rule file of the mounts with its normalised entries; with `--json` exactly Rules.cache's lines (it writes no Rules.cache: an M3 deviation, only the lock holder writes it) |
 | `dump registry [--text\|--json] [--mount=<name>,...]` | the deterministic registry dump (design §5.3; the golden files), of every mount or the ones named |
-| `dump asset <asset> [--target=<T>]`, `dump chunk <file>`, `dump cooked-registry <file>` | (M6) an asset built through the build service, each chunk read back from the DDC and checked against its raw hash, with its §11.3 container (versions, type id, imports, bulk values) and, for a data asset, its payload read back through the reflected cooked reader and written as its document (since M7 a material's as `present mask <hex>: <the decided leaves' key paths>` and then its stream read back with `ReadCookedTree` and written as its document, its texture references by GUID); a loose cook's chunk file (`Content/Chunks/<aa>/<id>.chunk`), each chunk checked against the `CHUNKS` entry of the cooked registry beside it; a cooked registry's deterministic dump (header, sections with their hashes, types, records with their chunks and hard dependencies - since M7 a raw record as `raw <mount path>`, and the record count with `(N raw)` -, aliases, paths, primary names) and whether this executable would mount it (`LOAD005` otherwise). Exit 1 when a chunk does not match its hash or the file is no cooked registry |
+| `dump asset <asset> [--target=<T>]`, `dump chunk <file>`, `dump cooked-registry <file>` | (M6) an asset built through the build service, each chunk read back from the DDC and checked against its raw hash, with its §11.3 container (versions, type id, imports, bulk values) and, for a data asset, its payload read back through the reflected cooked reader and written as its document (since M7 a material's as `present mask <hex>: <the decided leaves' key paths>` and then its stream read back with `ReadCookedTree` and written as its document, its texture references by GUID; since M8 a texture's header - format, size, colour space, mip count, mean colour as floats and bit patterns, tight and footprint bytes - and its mip table: each mip's size, row pitch, rows, its chunk or its bands' chunks with the rows a band holds, and its offset there; every container is read through `ReadCookedContainer`, which refuses one of another version with its reason, and a texture for a target without an RHI is one with no build); a loose cook's chunk file (`Content/Chunks/<aa>/<id>.chunk`), each chunk checked against the `CHUNKS` entry of the cooked registry beside it; a cooked registry's deterministic dump (header, sections with their hashes, types, records with their chunks and hard dependencies - since M7 a raw record as `raw <mount path>`, and the record count with `(N raw)` -, aliases, paths, primary names) and whether this executable would mount it (`LOAD005` otherwise). Exit 1 when a chunk does not match its hash or the file is no cooked registry |
 | `validate [paths] [--staged] [--quick] [--fix] [--ci]` | design §13.4 over the run's own mounts (below): the registry's problems, the lifecycle's, and the rules only it runs. `--staged`: the files the VCS has staged (Git), a mount under `None` whole; `--quick`: the lifecycle hashes nothing (no new file is paired or given a meta by content) and no text source is read but the paths asked for; the scan still analyzes, and so hashes, new and changed files; `--fix`: `fix` first. Since M5 also the documents' and tables' problems (`TYPE001`-`005`, `DATA001`-`009`, `ROW001`, `REF002`-`004`, `REF009`, `NAME001`), `META010` (a root whose mounts have `Safety.IdLedger` on and whose `Schemas/Ids.lock.yml` lacks a live redirect), a table meta's `SubAssets.Renamed` written without `row:` (a warning), and the project's schema lock against the game module's types (`TYPE002`; in a whole-project run, or with `--staged` when the lock itself is staged). Without the game module (not built, or it does not load) a document or table whose type is not registered is not reported: one `TYPE001` info on `/Project` says how many were not checked and that the lock was not either, so a fresh clone passes `--ci`. Exit 1 on an error, with `--ci` also on a warning (infos pass) |
 | `fix [paths]` | `validate --fix` under another name: the safe repairs (create a missing meta, restore a verified copy, fix a meta's case, re-GUID duplicates while `Safety.AutoResolveDuplicates` is on; a `.frt` copy's `$asset` references to the other copies of its batch follow their new GUIDs, in the same op), then (M5) the row pin of each `REF002` that names the row which took the lost id's place (`$id` written into that row of the `.frt` table: the problems panel's Apply), and the id ledger of each root whose mounts have `Safety.IdLedger` on gets the redirects it lacks; then what remains. Never a relink, "keep A, alias B" or a canonical rewrite |
 | `new-meta <file...>` | a meta now for each file named, with the GUID automatic creation derives (not gated by `Safety.AutoRepairMetas`); a file that has a meta, or takes none, is an error, and then nothing is written. Exit 1 then |
-| `migrate <step>\|--all [--dry-run] [--material-uses=<file>[,<file>...]]` | content migrations (design §14.8) through the step table (`Migrations.h`; M7 decisions 17-19): `metas`, `material-refs`, `documents`, `texture-colorspaces`, `model-materials`, in that order, each a function; a step this engine cannot run yet is refused naming the milestone that brings it (exit 2). A step records itself in the root's `Schemas/Migrations.yml` once it is complete (nothing refused, no error); `documents` records each of its available parts instead (`documents.material` from M7, `documents.input` from M10). A named step runs whatever the root records; `--all` runs every pending step (one whose names the file lacks) in order and names the ones it records already. `metas`: a meta for every included file that has none, with reproducible GUIDs; recorded once no file is left without one (exit 1 until then). `texture-colorspaces` (M8; available from C8's commit): each used texture's colour space written into its meta (`Settings.ColorSpace`, and `Settings.Variants` for a texture used in two or more spaces, whose documents' fields then claim `sub: "variant:<Space>"`), from the material documents' texture fields and, with `--material-uses`, the recorded default-string uses; refused while the root does not record `material-refs`, while a `REF007` remains, and in a root with a glTF model but no `--material-uses`. `--material-uses` names the material-use recordings (§14.1; comma-separated, each relative to the working directory unless absolute) that the material steps compare over and from which `texture-colorspaces` takes the default-string uses; an empty list or a missing file is a usage error. `--dry-run` writes nothing, neither content nor the registry's own `Local/Assets` files: it is read-only by request, as `--ci` is, so it takes no lock and runs beside an open editor. Its preview is the run's: a file or meta with the read-only attribute, which the run leaves without a meta, is listed as refused. A dry run previews each step over the tree as it is, so once one step would write files the steps after it are not previewed (`not previewed`: each waits for that step, whose run they would build on, and counts neither way); run that step, then preview again. A root whose `Schemas/Migrations.yml` cannot be read (malformed, or a newer engine's) runs no step (exit 1). Exit 0 when every step that ran is complete, 1 when one left a file for a person or failed (its problems alone decide neither its record nor the exit code), 2 for a usage error, 3 for an internal error |
+| `migrate <step>\|--all [--dry-run] [--material-uses=<file>[,<file>...]]` | content migrations (design §14.8) through the step table (`Migrations.h`; M7 decisions 17-19): `metas`, `material-refs`, `documents`, `texture-colorspaces`, `model-materials`, in that order, each a function; a step this engine cannot run yet is refused naming the milestone that brings it (exit 2). A step records itself in the root's `Schemas/Migrations.yml` once it is complete (nothing refused, no error); `documents` records each of its available parts instead (`documents.material` from M7, `documents.input` from M10). A named step runs whatever the root records; `--all` runs every pending step (one whose names the file lacks) in order and names the ones it records already. `metas`: a meta for every included file that has none, with reproducible GUIDs; recorded once no file is left without one (exit 1 until then). `texture-colorspaces` (M8): each used texture's colour space written into its meta (`Settings.ColorSpace`, and `Settings.Variants` for a texture used in two or more spaces, whose documents' fields then claim `sub: "variant:<Space>"`), from the material documents' texture fields and, with `--material-uses`, the recorded default-string uses (a glTF model's materials are seen only through recordings until M9a); refused while the root does not record `material-refs`, while a `REF007` remains, and in a root with a glTF model but no `--material-uses`. `--material-uses` names the material-use recordings (§14.1; comma-separated, each relative to the working directory unless absolute) that the material steps compare over and from which `texture-colorspaces` takes the default-string uses; an empty list or a missing file is a usage error. `--dry-run` writes nothing, neither content nor the registry's own `Local/Assets` files: it is read-only by request, as `--ci` is, so it takes no lock and runs beside an open editor. Its preview is the run's: a file or meta with the read-only attribute, which the run leaves without a meta, is listed as refused. A dry run previews each step over the tree as it is, so once one step would write files the steps after it are not previewed (`not previewed`: each waits for that step, whose run they would build on, and counts neither way); run that step, then preview again. A root whose `Schemas/Migrations.yml` cannot be read (malformed, or a newer engine's) runs no step (exit 1). Exit 0 when every step that ran is complete, 1 when one left a file for a person or failed (its problems alone decide neither its record nor the exit code), 2 for a usage error, 3 for an internal error |
 | `resave --metas` | every meta that parses and is not canonical (`META005`), rewritten as the emitter writes it, as its own commit; a broken meta is left alone, and so is one a newer engine wrote (a `FormatVersion` past this build's). There is no `--references`: `migrate material-refs` converts legacy material references (M7 decision 17) |
 | `resave --type=<T>\|--redirected [--drop-unknown=Type.Field]` | the `.frt` documents of a reflected type (a data asset of `T`, a table whose `$rowType` is `T`, every table for `frt.DataTable`; the name or a former name in any case, or a unique short name: decision 28), or those `is:redirected` lists, brought to their type's current version and names (upgraders, `FormerTypeNames`, `FormerNames`) and written through the one document writer (canonical bytes; references kept as read), only where those bytes differ, through the VCS and the op journal, as their own commit: a second run writes nothing. `--drop-unknown` (comma-separated) removes a key that is no field of `Type` any more from every object of that type; it never takes a `$`-key (`$id`, `$note`). Only assets are read: a `.frt` the rules exclude is never written. A document a newer build wrote (`TYPE005`) and one the importer reports as `TYPE001` (its type or row type not registered, e.g. without the game module; no `$type` or `$rowType`; a type that is no document type, such as a row type written as `$type`) are left as they are and listed; a rewrite past the op journal's 16 MiB per step is refused alone (exit 1) and the others are written; a CSV table `is:redirected` lists is a person's edit |
 | `types [--markdown]` | every named reflected type (structs, enums, flag enums, custom value types: Core's, and the game module's when it loads) with its kind, role, version, module, base, former names, fields (type, flags, former names), enum entries and computed tags, then the asset types; `--markdown` writes the same as a Markdown reference. Without the module it lists Core's types and says so on stderr. No writer lock |
 | `schemas [--check]` | the one JSON Schema of `.frt` documents (design §6.8): with `--engine` Core's types into the committed `Schemas/frt.schema.json` (through the VCS provider: `CheckOut`, then an atomic write); for a project Core's and the game module's types into `Local/Schemas/frt.schema.json` (Core's only, with a warning, when the module is not built or does not load). Written only when its bytes change. `--check` writes nothing and exits 1 when the file is missing or differs from what the code gives (CRLF in the working copy is no difference); for a project without its module it says what it did not check and exits 0. Needs a build with editor data (not Release); no writer lock; with `--ci` (a read-only run) a write is a usage error (exit 2), `--check` is allowed |
 | `schema-lock [--update]` | the module's schema lock (design §6.6): with `--engine` `Schemas/Core.types.lock.yml`, for a project `Schemas/<Module>.types.lock.yml`. Without `--update` it checks the committed lock against the code and exits 1 on `TYPE002` (a missing lock of a module with types included); a lock that holds but does not list types or fields added since says so and passes. `--update` writes the code's lock through the VCS provider (and removes it, through the provider, for a module with no named types), noting each `TYPE002` it writes over; it refuses (exit 1), writing nothing, without the game module, when the type registry refused one of the module's types (at registration or at finalize), or while the code itself breaks a lock rule (a former type name that a live type has, or that two types share: `TYPE002`, which no lock fixes); with `--ci` (a read-only run) it is a usage error (exit 2). A project's check without its module says so and exits 0. No writer lock |
-| `build [--target=<T>] [--determinism-check] [--retry] [query]` | the outputs of the assets a query matches (the search syntax of `query`; every record without one) built into the derived-data cache through the build service every host shares (M6), for this build's target or the one named (`Win64-D3D12`, `Win64-Headless`); a record whose importer names no build (a texture until M8, a table's row, a `.frtmat.yml` since M7) is skipped. Prints each failure (a step that failed again while its last good output stays in service too), then the counts: built (builder runs), hit (DDC and `BuildState` hits), failed, skipped. `--retry` clears crashed and failed steps first; `--determinism-check` builds each step twice with the DDC bypassed and compares the bytes, a difference being `BUILD002`, and writes nothing; `-Ddc:Verify=<percent>` rebuilds that share of the DDC hits and compares them (`BUILD002`). Appends `Local/Assets/BuildState.log` and `BuildJournal.log` only under the writer lock; `--ci` and a guest keep them in memory. Exit 1 on a failed step or `BUILD002`, 2 on an unknown target or a query that does not parse |
-| `cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]` | (M6, cook v0, design §11) the data assets, tables, materials (M7) and raw files (fonts) of the run's mounts, cooked for each target named (a target, or a platform: `Win64` is every target of it; default this build's own) into `Local/Cooked/<Target>/`: `Content/Chunks/<aa>/<AssetId64>.chunk` (one file per asset, the Header chunk first and each bulk chunk at a 4 KiB boundary, the DDC's stored bytes unchanged), `Content/AssetRegistry.bin` (the cooked registry, with its `CHUNKS` section; since M7 format 2, with a raw record for each raw-copied asset a cooked asset imports), `Metadata/CookReport.json` (per asset its sizes and first instigator; raw references; totals; no time, no absolute path) and `Metadata/CookedSources.txt` (the converted sources' mount paths, for the packager). Everything is written into `<Target>.tmp` and moved into place only when the whole cook succeeds. The cook set is every included asset of those kinds minus `Cook: Never`, `EditorOnly` and, without `--development-content`, `DevelopmentOnly` (the target's `Targets:` blocks and the meta applied) and target-excluded ones; a reference that reaches anything but a cooked, target-excluded or raw-copied asset (textures, models, meshes and input still ship raw) is `COOK001` with its instigator chain, an id or path-hash collision `COOK002`, and a cooked asset's error (its record's problems, a validator's `DATA010`) or failed build (`BUILD001`, with the step's failure text, the scheduler's failures included) fails the cook; a record whose importer names no build (a leftover `.frtmat.yml`) is excluded, with the reason. Prints the raw record count. `--keep-going` lists every failure instead of the first; `--verify` cooks twice into `Local/Cooked/<Target>.verify/`, each from an empty DDC of its own, and compares the bytes (kept when they differ; an earlier verify's directory is deleted first). `--loose` is M6's only layout (the `.frtpak` container is M12's). Builds append `BuildState` only under the writer lock. Exit 1 on a failed cook or a `--verify` difference, 2 on an unknown target, 3 when an earlier verify's directory cannot be deleted |
+| `build [--target=<T>] [--determinism-check] [--retry] [query]` | the outputs of the assets a query matches (the search syntax of `query`; every record without one) built into the derived-data cache through the build service every host shares (M6), for this build's target or the one named (`Win64-D3D12`, `Win64-Headless`); a record with no build is skipped: one whose importer names none (a table's row, a `.frtmat.yml` since M7; a texture until M8), and since M8 a texture for a target without an RHI (`Win64-Headless`), whose builder needs one. Prints each failure (a step that failed again while its last good output stays in service too), then the counts: built (builder runs), hit (DDC and `BuildState` hits), failed, skipped. `--retry` clears crashed and failed steps first; `--determinism-check` builds each step twice with the DDC bypassed and compares the bytes, a difference being `BUILD002`, and writes nothing; `-Ddc:Verify=<percent>` rebuilds that share of the DDC hits and compares them (`BUILD002`). Appends `Local/Assets/BuildState.log` and `BuildJournal.log` only under the writer lock; `--ci` and a guest keep them in memory. Exit 1 on a failed step or `BUILD002`, 2 on an unknown target or a query that does not parse |
+| `cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]` | (M6, cook v0, design §11) the data assets, tables, materials (M7), textures (M8: every included image, and each `variant:<Space>` sub-asset as its own asset with its own chunk file and `PATHS` entry `file#variant:<Space>`) and raw files (fonts) of the run's mounts, cooked for each target named (a target, or a platform: `Win64` is every target of it; default this build's own) into `Local/Cooked/<Target>/`: `Content/Chunks/<aa>/<AssetId64>.chunk` (one file per asset, the Header chunk first and each bulk chunk at a 4 KiB boundary, the DDC's stored bytes unchanged), `Content/AssetRegistry.bin` (the cooked registry, with its `CHUNKS` section; since M7 format 2, with a raw record for each raw-copied asset a cooked asset imports), `Metadata/CookReport.json` (per asset its sizes and first instigator; raw references; totals; no time, no absolute path) and `Metadata/CookedSources.txt` (for the packager: the mount paths of every file whose main asset the cook converted or the target excludes - for `Win64-Headless`, which builds no texture, every image, which it needs in no form -; a file whose main asset is copied raw is never listed for a sub-asset cooked from it or excluded by the target, so it ships). Everything is written into `<Target>.tmp` and moved into place only when the whole cook succeeds. The cook set is every included asset of those kinds minus `Cook: Never`, `EditorOnly` and, without `--development-content`, `DevelopmentOnly` (the target's `Targets:` blocks and the meta applied) and target-excluded ones; a reference that reaches anything but a cooked, target-excluded or raw-copied asset (models, meshes and input still ship raw) is `COOK001` with its instigator chain, and so is one to a sub-asset of a cooked kind that nothing builds (a glTF's `image:`, until M9a) and (M8) an import of a cooked Header that no reference of the asset makes - a material imports the textures its `base:` gives it - unless it is cooked or target-excluded, named on the importer with the import and why (an import some reference reaches stays the closure's: a `meta::NoCook` field's reference is imported and never required cooked); an id or path-hash collision is `COOK002`, and a cooked asset's error (its record's problems, a validator's `DATA010`) or failed build (`BUILD001`, with the step's failure text, the scheduler's failures included) fails the cook; a record whose importer names no build (a leftover `.frtmat.yml`) is excluded, with the reason. Prints the raw record count. `--keep-going` lists every failure instead of the first; `--verify` cooks twice into `Local/Cooked/<Target>.verify/`, each from an empty DDC of its own, and compares the bytes (kept when they differ; an earlier verify's directory is deleted first), and since M8 reads every chunk of the first cook back from its chunk file and checks it against the raw hash and size of the DDC value the build service located for it (M8 decision 2's package-side check; a failure is a difference). `--loose` is M6's only layout (the `.frtpak` container is M12's). Builds append `BuildState` only under the writer lock. Exit 1 on a failed cook or a `--verify` difference, 2 on an unknown target, 3 when an earlier verify's directory cannot be deleted |
 | `why <asset>` | (M6) what the last builds and cooks know of an asset: each `BuildState` step (status, key, inputs, diagnostics), then per target its first instigator chain and rule source in the last cook (`CookReport.json`), or why that cook left it out (excluded, copied raw) |
 | `size [--target=<T>] [--top=N]`, `size --ddc` | (M6) each cook's size from its `CookReport.json`: assets, raw, stored and chunk-file bytes, totals per asset type and per chunk (textures among them from M8: raw, their RGBA8 mip chains; stored, after zstd), the N largest assets (default 20). `--ddc` (M8, design §11.7's DDC half) prints instead, per asset type, the derived-data-cache values the mount's `BuildState` points at - every step's latest record, a failed step's last good values included, whichever target built it - each value once by its raw hash (count, stored and raw bytes), then their total; it takes no `--target` or `--top` (exit 2), and with no `BuildState.log` yet it says so and exits 0 |
 
@@ -1838,16 +2172,16 @@ not parse or compile, and an `<asset>` that names no record or several, exit wit
 | `scan` | one: `verb`, `mounts`, `owner` (`Project`/`Engine`), `writer`, `files`, `records`, `subEntries`, `folders`, `analyzed`, `hashed`, `reEvaluated`, `scanned`, `committed`, `loadMs`, `totalMs`, `errors`, `warnings`, `infos` (`errors` counts `MIG001`), `snapshot` (the file written, else ""), `migration` (while the `MIG001` gate is on and the root is behind the engine: its message, else "") |
 | `status` | `{"kind":"scan"}` (`mounts`, `state`, `files`, `records`, `subEntries`, `folders`, `totalMs`, `analyzed`, `hashed`), one `{"kind":"mount"}` per mount (`mount`, `provider`: `Git` or `None`, `pendingMetas`), one `{"kind":"problems"}` per (`code`, `severity`, `source`) with `count` (a root behind the engine while the `MIG001` gate is on: `MIG001`, `error`, `Lifecycle`, 1), one `{"kind":"unclaimed"}` per (`folder`, `extension`) with `count`, `{"kind":"ddc"}` (`ddc`, `exists`, `error`, `contentBytes`, `totalBytes`, `files`), one `{"kind":"build"}` per failed or crashed step (`status`: `Failed` or `Crashed`, `step`, `asset`, `builder`, `label`, `target`, `diagnostics`), `{"kind":"summary"}` (`errors`, `warnings`, `infos`) |
 | `build` | one `{"kind":"build"}` per asset whose step failed (`asset`, `result`: `failed`, or `failed-kept-last-good` when its last good output stays in service, `message`), then `{"kind":"summary"}` (`target`, `assets`, `built`, `hit`, `ddcHits`, `stateHits`, `failed`, `skipped`, `checked` and `differed` of `--determinism-check`, `verifyMismatches` of `-Ddc:Verify`, `writer`) |
-| `cook` | one `{"kind":"problem"}` per failure (as `validate`'s; a failed build has `"code":""` in M6 and `"code":"BUILD001"` since M7), then per target `{"kind":"cook"}` (`target`, `succeeded`, `output`, `assets`, `problems`, `chunkFileBytes`, `registryBytes`, `cookId`, `built`, `hit`, `ddcHits`, `stateHits`, `retried`, `raw`, `rawRecords` (M7), `excluded`, `milliseconds`); `--verify`: one `{"kind":"difference"}` per difference (`target`, `message`) and per target `{"kind":"verify"}` (`target`, `files`, `differences`, `cookId`, `milliseconds`) |
+| `cook` | one `{"kind":"problem"}` per failure (as `validate`'s; a failed build has `"code":""` in M6 and `"code":"BUILD001"` since M7), then per target `{"kind":"cook"}` (`target`, `succeeded`, `output`, `assets`, `problems`, `chunkFileBytes`, `registryBytes`, `cookId`, `built`, `hit`, `ddcHits`, `stateHits`, `retried`, `raw`, `rawRecords` (M7), `excluded`, `milliseconds`); `--verify`: one `{"kind":"difference"}` per difference (`target`, `message`; a failed package-side check's message starts "the first cook's") and per target `{"kind":"verify"}` (`target`, `files`, `differences`, `cookId`, `milliseconds`, and since M8 `assetsChecked` and `chunksChecked`, the first cook's assets and chunks read back against their DDC values) |
 | `why` | one `{"kind":"step"}` per `BuildState` step of the asset (`asset`, `builder`, `label`, `target`, `status`, `key`, `inputs`, `diagnostics`), one `{"kind":"cook"}` per target (`asset`, `target`, `state`, `chain`) |
 | `size` | per cook `{"kind":"cook"}` (`target`, `assets`, `rawBytes`, `storedBytes`, `fileBytes`, `cookId`), one `{"kind":"type"}` per asset type and one `{"kind":"chunk"}` per chunk (`target`, `assetType` or `chunk`, `assets`, `rawBytes`, `storedBytes`), one `{"kind":"asset"}` per largest asset (`target`, `path`, `assetType`, `storedBytes`, `rawBytes`); `--ddc`: `{"kind":"ddc"}` (`buildState`, `steps`, `values`, `storedBytes`, `rawBytes`: the total, each value once) and one `{"kind":"ddcType"}` per asset type (`assetType`, `values`, `storedBytes`, `rawBytes`; `(no record)` for steps of assets the registry no longer has) |
-| `dump asset`, `dump chunk`, `dump cooked-registry` | `asset`: one `{"kind":"chunk"}` per chunk (`index`, `codec`, `offset`, `storedBytes`, `rawBytes`, `rawHash`, `decoded`, `hashMatches`) and, for a reflected payload, `{"kind":"payload"}` (`type`, `document`; a material's also `presentMask`, 16 hex, and `decided`, its leaves' key paths); `cooked-registry`: `{"kind":"cooked-registry"}` (`target`, `cookId`, `records`, `types`, `chunks`, `bytes`, `mountsHere`, `refusal`) and one `{"kind":"record"}` per record (`id`, `guid`, `assetType`, `type`, `name`, `chunks`, `raw`: true for a raw record, whose `name` is its mount path) |
+| `dump asset`, `dump chunk`, `dump cooked-registry` | `asset`: one `{"kind":"chunk"}` per chunk (`index`, `codec`, `offset`, `storedBytes`, `rawBytes`, `rawHash`, `decoded`, `hashMatches`) and, for a reflected payload, `{"kind":"payload"}` (`type`, `document`; a material's also `presentMask`, 16 hex, and `decided`, its leaves' key paths); for a texture (M8) `{"kind":"texture"}` (`format`, `width`, `height`, `colorSpace`, `mips`, `meanColor` as four floats, `meanColorBits` as four 8-digit hex words, `tightBytes`, `footprintBytes`, `chunks`) and one `{"kind":"mip"}` per mip (`mip`, `width`, `height`, `rowPitch`, `rowCount`, `firstChunk`, `chunks`, `rowsPerBand`, `offset`, `chunkNames`); `cooked-registry`: `{"kind":"cooked-registry"}` (`target`, `cookId`, `records`, `types`, `chunks`, `bytes`, `mountsHere`, `refusal`) and one `{"kind":"record"}` per record (`id`, `guid`, `assetType`, `type`, `name`, `chunks`, `raw`: true for a raw record, whose `name` is its mount path) |
 | `query` | one per record: a field per column (`$Size` -> `size`, `$ImportStatus` -> `importStatus`, a tag key as named; counts as numbers, `$Labels` and multi-value tags as arrays), then `{"matched","shown"}` |
 | `refs`, `referencers` | one per edge: `from`, `target` (as written), `resolved` (the record reached, else ""), `flags` (array), `field`, `state` (`Resolved`, `Unresolved`, `Ambiguous`, `Companion`); `referencers --transitive`: one per record, `path`, `type` |
 | `explain` | one: `path`, `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths` |
 | `validate`, `fix` | `fix`: one `{"kind":"repair"}` per planned repair (`action`, `path`, `to`, `outcome`: `applied`, `refused` (the VCS or the writer refused it: `VCS002`, nothing written) or `not-run`, `guid` of a meta it created, "" unless applied); the text line of one not applied says so; both: one `{"kind":"problem"}` per problem (`code`, `severity`, `subject`, `file`, `line`, `column`, `field`, `message`), then `{"kind":"summary"}` (`verb`, `errors`, `warnings`, `infos`, `clean`, `staged`, `quick`, `repaired`, `refused`); `fix` also: `{"kind":"repair","action":"PinRow"}` per row pin (`path`, `row`, `pin`, `outcome`, `reason` of one not applied; the pins of one table go in as one op) and `{"kind":"ledger"}` per id ledger (`file`, `added`, `written`, `error`) |
 | `new-meta` | one `{"kind":"meta"}` per meta created (`path` of the source, `meta`, `guid`), the problems, `{"kind":"summary"}` (`verb`, `created`, `refused`) |
-| `migrate` | per step, its own lines (`metas`: one `{"kind":"meta"}` per meta created or, with `--dry-run`, to create: `path`, `meta`, `guid`: `random` with `Safety.DerivedAutoGuids: false`, `dryRun`; `material-refs`: one `{"kind":"material"}` per file converted or to convert: `step`, `path`, `guid`, `from` (its version), `compared` (the defaults the reads agreed over), `completedColours`, `blendEnabled`, `dryRun`; `documents.material`: one `{"kind":"material"}` per file renamed or to rename: `step`, `path`, `to`, `guid`, `compared`, `name`, `nameIsStem`, `dryRun`, and one `{"kind":"hints"}` per referrer whose hints it refreshed: `step`, `path`, `dryRun`), then one `{"kind":"refused"}` per file it left for a person (`step`, `path`; for `metas` a file still without a meta), its problems, and `{"kind":"summary"}` (`step`, `root`: `/Project` or `/Engine`, `changed`: files written or to write, `refused`, `complete`, `recorded`, `skipped`, `waitsFor`, `dryRun`); with `--all`, a step the root records already is one summary with `skipped` true; a step a dry run did not preview is one summary with `skipped` true, `complete` false and `waitsFor` the step that would write first (`""` on every other summary) |
+| `migrate` | per step, its own lines (`metas`: one `{"kind":"meta"}` per meta created or, with `--dry-run`, to create: `path`, `meta`, `guid`: `random` with `Safety.DerivedAutoGuids: false`, `dryRun`; `material-refs`: one `{"kind":"material"}` per file converted or to convert: `step`, `path`, `guid`, `from` (its version), `compared` (the defaults the reads agreed over), `completedColours`, `blendEnabled`, `dryRun`; `documents.material`: one `{"kind":"material"}` per file renamed or to rename: `step`, `path`, `to`, `guid`, `compared`, `name`, `nameIsStem`, `dryRun`, and one `{"kind":"hints"}` per referrer whose hints it refreshed: `step`, `path`, `dryRun`; `texture-colorspaces` (M8): one `{"kind":"texture"}` per meta written or to write: `step`, `path`, `meta`, `from` (its effective space before), `colorSpace`, `variants`, `dryRun`, and one `{"kind":"document"}` per document rewritten or to rewrite: `step`, `path`, `fields`, `dryRun`), then one `{"kind":"refused"}` per file it left for a person (`step`, `path`; for `metas` a file still without a meta), its problems, and `{"kind":"summary"}` (`step`, `root`: `/Project` or `/Engine`, `changed`: files written or to write, `refused`, `complete`, `recorded`, `skipped`, `waitsFor`, `dryRun`); with `--all`, a step the root records already is one summary with `skipped` true; a step a dry run did not preview is one summary with `skipped` true, `complete` false and `waitsFor` the step that would write first (`""` on every other summary) |
 | `resave` | `--metas`: one `{"kind":"meta"}` per meta rewritten, left broken or left newer (`path`, `rewritten`, `broken`, `newer`), the problems, `{"kind":"summary"}` (`verb`, `rewritten`, `canonical`, `broken`, `newer`); `--type`/`--redirected`: one `{"kind":"document"}` per document rewritten or left newer (`path`, `rewritten`, `newer`), a `{"kind":"problem"}` per document left as it is, then `{"kind":"summary"}` (`verb`, `mode`, `rewritten`, `canonical`, `newer`, `skipped`, `dropped`) |
 | `list-rules` | Rules.cache's lines (see Rules above) |
 | `dump registry` | one per mount, rule file, folder, file, record and problem, `kind` first: `mount`; `rules` (`folder`, `level`, `hash`: the file named by folder and level as Rules.cache names it - a mount's `Config/Assets.yml` is the mount root with level `Mount` - since the registry knows no disk layout; `list-rules` gives its `file`); `folder` (`path`); `file` (`path`, `class`, `size`, and `meta` unless PendingMeta); `record` (`path`, `guid` when a meta gave it, `type`, `importer`, `status`, `stamp`, `cook`, `chunk`, `flags`, `primary`, `labels`, `tags`, `subEntries`, `edges` - `redirected` when resolved through an alias or a former path -, `companions`); `redirects` after a record that has any (`path`, `aliases`, `formerPaths`); `problem` (`code`, `severity`, `source`, `subject`, `file`, `line`, `column`, `field`, `message`) |
@@ -1875,7 +2209,9 @@ strict submission order, when it pumps (`PumpCompletions`, `PumpUntil`); a wait 
 block. `BumpEpoch` discards completions of older work; `CancelAllAndDrain` is the barrier a game-module reload uses.
 `NotifyExternal()` (M6) wakes a waiting owner from any thread: the I/O dispatcher's sink calls it, so the streamable
 manager's one wait (`PumpUntil`) also wakes for a finished read.
-`CEngine` owns one pool (`GetWorkerPool()`, pumped in `BeginFrame`); texture decoding runs on it. Workers never touch
+`CEngine` owns one pool (`GetWorkerPool()`, pumped in `BeginFrame`); the build service's steps (the Texture builder's
+decodes among them) and the loads' decodes run on it, and since M8 no host decodes an image at run time. Workers never
+touch
 TLSF, `TArray` or `TRefShared`: in Debug, `CMemoryPool` asserts when another thread uses it.
 
 ### Derived-data cache (`Assets/DerivedDataCache.h`)
@@ -1889,12 +2225,22 @@ worktree on the machine shares it, without locks.
   was looked for and not found) are known only after it: `Manifests/<StaticKey>` keeps up to four input sets with the
   Key each gave, so editing an include misses and reverting it hits again. `Key = BLAKE3-160(StaticKey ‖ inputs)`.
 - **Layout.** `Manifests/`, `Records/<Bucket>/` (small values inlined, up to 64 KiB each and 256 KiB per record),
-  `Values/` (large values, zstd when it saves 5% or more), `Tmp/`, `Access/` logs for LRU. Writes go to `Tmp/`, are
-  flushed, then renamed: large values, record, manifest, so a crash leaves only unreferenced files. Every record and
-  manifest ends in a checksum, every value's raw hash is checked on read: anything that fails is a miss and is deleted.
+  `Values/` (large values, zstd when it saves 5% or more), `Tmp/`, `Access/` logs for LRU. Writes go to `Tmp/` and are
+  renamed into place in order: large values, record, manifest, so a crash leaves only unreferenced files. Since M8
+  (decision 2, "fix A") they are written by `platform::WriteFileAtomicVia` with `EWriteDurability::Fast`: an atomic
+  rename with no flush (`FORMAT` alone is written durably), as UE's file cache store does, so a store is a page-cache
+  copy (Demo's empty-DDC `BuildWorld` fell from about 355 ms to about 68 ms at M8's S0 gate). Without the flushes a power
+  loss can leave a renamed file zero-filled or torn, which costs a rebuild, never a bad hit: every record and manifest
+  ends in a checksum, and every value's raw hash is checked when it is read in a dev build (the load pipeline's decoder,
+  the DDC's own reads, the cooker's chunk writer), so anything that fails is a miss and is deleted. After a failed read
+  the build service trusts no value file on disk: it deletes the value files that fail a read-back check
+  (`DeleteValueFileIfDamaged`) and rebuilds with `EPutValues::Overwrite`, so a same-size damaged file is rewritten, never
+  skipped; an upstream a step finds unreadable gets the same repair. A content-addressed value whose replace fails
+  because another writer stored the same bytes counts as stored.
 - **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
-  status; since M6 format 2 with each step's value locations and source stamp) and `Local/Assets/BuildJournal.log` (a
+  status; since M6 format 2 with each step's value locations and source stamp, since M8 format 3 with the AnalyzeStamp
+  each step was keyed with) and `Local/Assets/BuildJournal.log` (a
   step that began and never ended is reported as crashed). Only the writer-lock holder writes them ("Builders and
   BuildState (M6)").
 - **For the runtime** (M6, decision 36): `LocateValue` gives a value's on-disk location (`SDdcValueLocation`: the record
@@ -1925,7 +2271,12 @@ file access, config or paths outside the recorded inputs, no TLSF types, no hash
 A GUID comes with every hash change, never a re-hash alone (M7 decision 49): M7 gave `DataTable` a new GUID with
 `DataTable.Csv`'s builds, added the `Material` row (its sources: the builder, `MaterialData.*`, the cooked-to-tree
 reader, `SColor.*`, the canonical number writer and the DataAsset row's sources) and gave it another when its legacy
-input was deleted; a material's schema and defaults enter its key as a recorded Schema input instead of a glob.
+input was deleted; a material's schema and defaults enter its key as a recorded Schema input instead of a glob. M8 added
+the `Texture` row (decisions 22, 47): its sources are the builder, the kernel, `Assets/Types/TextureTypes.*`,
+`Assets/Types/CookedLayout.*` and `ThirdParty/Stb/stb_image.h`, the decoder being output-affecting third-party code, so
+the pre-commit hook runs `check-builders` for a staged `ThirdParty` path too; M8 edits no file another row lists, so no
+other GUID moved. A later change to any of those sources, `TextureKernel.h` and `TextureBuilder.h` included, comes with
+a new Texture GUID.
 
 ### Build scheduler (`Assets/BuildScheduler.h`)
 
@@ -1963,7 +2314,7 @@ D3D12 or DirectStorage header in asset code; DirectStorage names only in `Platfo
 |---|---|
 | `Stat`, `GetFileIdentity` | size, write time and an opaque file identity (NTFS FileId + volume serial) for move and atomic-save detection |
 | `EnumerateDirectory` | one listing call with name, size, times and identity per entry |
-| `WriteFileAtomic`, `ReplaceFileAtomic` | temp file in the same directory, flushed, then replaced: a crash never leaves a torn file |
+| `WriteFileAtomic`, `ReplaceFileAtomic` | temp file in the same directory, flushed, then replaced: a crash never leaves a torn file; `WriteFileAtomicVia` writes through a temp file the caller names and, with `EWriteDurability::Fast` (M8 decision 2; the derived-data cache alone), skips both flushes and the write-through rename: still atomic for every reader and across a crash of the writing process, but a power loss can lose or zero the file |
 | `WriteFileBytes` | the one in-place writer (`WriteFileText` forwards to it) |
 | `ReadFileChunksStable` | streams a file and reports `Changed` if it changed while being read, so a hash is never recorded for bytes that are gone |
 | `CBlockingFileReader` | synchronous ranged reads, files over 2 GB included; the per-file reader of `BuildState`, `ReadFileChunksStable` and `ReadFileBytes` |
@@ -2021,7 +2372,8 @@ folders only. Invalid patterns are reported, never guessed at.
   runtime in a Release-Headless package or its lack in a Release one, on a package without DirectStorage's runtime
   while the checkout vendors it, and since M7 on a material source in a package (a `*.frtmat.yml`, or a `*.frt` whose
   `$type` is `frt.Material` in any spelling the parser reads) and on `Engine/Content/Shaders` in a Release-Headless
-  one.
+  one; since M8 also on a source image under a package's `Content/`, on chunk files other than one per converted asset,
+  and on a texture chunk in a Release-Headless package.
 - `FRT.bat verify` is the merge gate: builds (the frozen templates of the previous game module ABI among them),
   Core-Test, lints, the registry verbs with `--json`, the registry's golden dumps, a check that this file names every
   `FRT.bat assets` verb and every diagnostic code, the committed schema and Core lock (`schemas --check --engine`,
@@ -2053,7 +2405,33 @@ folders only. Invalid patterns are reported, never guessed at.
   benchmarks, and M7's material tests (the field-equal check and its goldens, the ABA check, the bridge, the façade and
   the reloads, the builder, `base:` and the cooked-to-tree reader, the legacy reader and conversion, the migrations and
   the step table, the cook's materials, the package mount table, the inspector's and the Loaded assets window's material
-  cases, and `MaterialBenchmarkTest`). `--quick` runs
+  cases, and `MaterialBenchmarkTest`). M8 adds (decisions 31, 33, 40, 46): the `Core-Test GPU tests (Development)` step
+  of every full verify (the hardware `*GpuTest*` tests with `FRT_GPU_TESTS=1`, under the caller's GPU lock; a skip
+  fails it); `validate --ci` counts each template's `frt.Texture` records (Demo 79, Blank 0); every run that reads the
+  idle line requires `texture` equal to the textures the template's world claims (`TEMPLATE_TEXTURES`: Demo 73, Blank
+  0), every run with a renderer the textures line with that many claimed and published, failed 0 and issue-order
+  breaks 0 (claim-order breaks 0 too in every deterministic capture run), and no run a `MIG002` line; each editor smoke
+  checks the GPU scene's texture claims once the loads are idle (`[smoke] ok texture claims: <n> checked, 0 stale`) and
+  reads every published texture back from the GPU (`ReadBackTight`), each `[smoke] texture contents: <mount path>
+  <space> <BLAKE3-160>` line equal to its line of `TextureKernel-Demo.txt` (Demo 73 checked, 0 differ), as the step
+  "texture contents from an empty and a warm DDC" does again from a DDC of its own in Debug and Development; the
+  in-place runs build from the run's shared DDC as its state says (the first run of a template builds its textures and
+  decodes their images, every later one builds nothing and decodes none); the scratch copy's smoke reloads a texture a
+  drawn material uses, switches a material's albedo between two textures ten times with no handle or residency leaked,
+  evicts the textures only Sponza claims under a lowered budget and loads them again (`[smoke] ok texture budget:
+  evicted <e>, resident <r> MiB <= budget <b> MiB, reloaded <e>`), then restarts the copy twice as its owner, the
+  second start building nothing, decoding no image and finding every texture through the main thread's fast path
+  (`state hits` and `main thread` at least its textures); the empty/warm DDC captures require at least the template's
+  textures built and decoded from the empty DDC, none from the warm one, and after Demo's raster pair the largest texture
+  values of the pair's DDC are zero-filled and the warm capture taken again: the same image, those textures built again
+  (fix A end to end); each capture and editor run's time to idle goes into the timings; a package's cook converts M8's
+  BASE count plus the template's textures (Demo 39 + 79, Blank 9 + 0) and its size and texture bytes are printed; the
+  nightly's `-Ddc:Verify=100` captures check the textures too, its `cook --verify` reads every chunk back against the DDC
+  (a `Win64-Headless` cook converts no texture), and its determinism check runs again over each template's textures.
+  The gate's own tests gain M8's (`REGISTRY_GATE_TESTS`: the kernel, its golden and the builder, the cooked format and
+  the texture type, the pool, the importer's settings and variants, the migration, textures in the cook, fix A, the GPU
+  writes, refusals, eviction and admission for every pool, the reload contexts and the texture benchmarks), and the
+  nightly's filter the pool's two Release-capable benchmarks and the kernel's exhaustive sRGB proof. `--quick` runs
   the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--update-material-uses`
   (M7) records the templates' material uses again into their goldens, under the GPU lock, and runs nothing else (it is
