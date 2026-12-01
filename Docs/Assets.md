@@ -1680,18 +1680,19 @@ textures are analyzed without being hashed.
 M8 changes what Analyze makes of textures and no snapshot layout (M8 decisions 25, 37): the `Texture` importer has a
 new version (its Analyze declares variants) and every texture setting became Analyze-relevant, so the first start of an
 M8 build over a snapshot an earlier build wrote analyzes every texture record once again (a `stbi_info` over a header
-prefix each; Demo: 79); no tag schema moved, so nothing else is analyzed or re-gathered, and from the second start on
-nothing is analyzed or hashed. `BuildState.log` moved to format 3 (`FRTBSLG3`, "Builders and BuildState (M6)"): the
-first owner start reads an M7 log (format 2) with every AnalyzeStamp 0 and rewrites it in format 3, keeping each step's
-latest record, so each step with settings (a CSV table's; an M7 log has no texture step, since the `Texture` importer
-named no build before M8) goes to a worker once (a state hit, no rebuild) while every other keeps the main-thread fast
-path; a read-only run over a log not yet rewritten does that on every run and
-writes nothing. A pre-M8 build (M7, or `main` before M8's merge) cannot read format 3: its owner starts that log anew,
-and its `assets ddc gc` keeps none of that log's values, so a pre-M8 `ddc gc` must not run while M8 trees hold format-3
-logs. On the build side every texture builds once on its first claim (Demo about 73 builds, each a decode, its mips,
-zstd and a store), where an M7 build decoded every image at every start; a texture whose settings M8's content
-migration changed (Demo: 48, 45 by `migrate texture-colorspaces` and 3 by hand) has a new key, so a DDC warmed before
-the migration builds it again.
+prefix each; Demo: 79); no tag schema moved, so nothing else is analyzed or re-gathered, but the project's other records
+are re-evaluated once in memory (the rules' semantics hash, which a snapshot stores in its RulesBasis, covers the
+importer table's settings, which M8 changed: glob matching, no file read; Demo: 46), and from the second start on
+nothing is analyzed, hashed or re-evaluated. `BuildState.log` moved to format 3 (`FRTBSLG3`, "Builders and BuildState
+(M6)"): the first owner start reads an M7 log (format 2) with every AnalyzeStamp 0 and rewrites it in format 3, keeping
+each step's latest record, so each step with settings (a CSV table's; an M7 log has no texture step, since the
+`Texture` importer named no build before M8) goes to a worker once (a state hit, no rebuild) while every other keeps the
+main-thread fast path; a read-only run over a log not yet rewritten does that on every run and writes nothing. A pre-M8
+build (M7, or `main` before M8's merge) cannot read format 3: its owner starts that log anew, and its `assets ddc gc`
+keeps none of that log's values, so a pre-M8 `ddc gc` must not run while M8 trees hold format-3 logs. On the build side
+every texture builds once on its first claim (Demo about 73 builds, each a decode, its mips, zstd and a store), where an
+M7 build decoded every image at every start; a texture whose settings M8's content migration changed (Demo: 48, 45 by
+`migrate texture-colorspaces` and 3 by hand) has a new key, so a DDC warmed before the migration builds it again.
 
 A project made before M8 is behind (`MIG001`: its `Schemas/Migrations.yml` lacks `texture-colorspaces`): it opens
 read-only until `FRT.bat assets migrate --all`, and, while it holds a glTF model, the step needs `--material-uses`
@@ -1701,11 +1702,20 @@ for such a project, naming the models and this remedy, so the project stays `MIG
 load in the colour spaces its rules and metas give (`Srgb` from the engine's rules), so a normal or metallic-roughness
 map shades wrongly and the GPU scene logs a run-time `MIG002` for each.
 
-Measured on Demo (decision 37; the orchestrator's figures, taken alone): [[N8 placeholder: the first M8 scan over the
-snapshot an M7 build wrote - records analyzed, hashed and re-evaluated, ms; the second scan - analyzed, hashed, ms]].
-[[N8 placeholder: the first M8 owner editor start over that tree's M7 BuildState.log and DDC - builds run, images
-decoded, state hits (main thread), state appends, start to first frame and time to idle in ms; the second owner start
-- the same figures]].
+Measured on Demo (decision 37; Development) in one tree: a scratch copy of Demo given an M7 build's state (the snapshot,
+a format-2 `BuildState.log` of 39 steps - Demo's 35 materials and the engine's 4 fonts - and their DDC values, written
+by M7's `assets scan` and `assets build`), then M8's 48 changed metas and its `Schemas/Migrations.yml`, as a checkout
+from M7 to M8 leaves them; the counts are N8's runs, the times the orchestrator's, taken alone. The first M8 `assets
+scan` analyzed the 79 texture records, hashed none and re-evaluated the other 46, in [[orchestrator: ms]]; the second
+analyzed, hashed and re-evaluated none, in [[orchestrator: ms]]. The first M8 owner start over that state (the editor
+on the copy, closed through its window once idle, as verify's owner restart runs it) analyzed the same 79 records,
+rewrote the log's 39 steps in format 3 and printed `builds: 73 run, 0 ddc hits, 38 state hits (34 main thread), 77
+state appends, 73 images decoded`: each of the 73 textures the world claims built once, the 34 materials it loads were
+state hits on the main thread, and the engine's 4 fonts were state hits on a worker, recorded again, only because the
+copy's M7 records named the other checkout's font files (in one checkout they keep the main thread); start to first
+frame [[orchestrator: ms]], time to idle [[orchestrator: ms]]. The second owner start analyzed nothing and printed
+`builds: 0 run, 0 ddc hits, 111 state hits (111 main thread), 0 state appends, 0 images decoded`; start to first frame
+[[orchestrator: ms]], time to idle [[orchestrator: ms]].
 
 ## Version control (M4, `Assets/Vcs/`)
 
