@@ -918,6 +918,24 @@ void CGpuScene::ReleaseClaims (SMaterialEntry& Entry)
 	Entry.bReleased = true;
 }
 
+bool CGpuScene::RefreshClaimSlots (SMaterialEntry& Entry)
+{
+	bool bMoved = false;
+	for (STextureClaim& claim : Entry.Claims)
+	{
+		if (!claim.Handle.IsValid())
+		{
+			continue;   // no claim, or none taken (no manager attached)
+		}
+		if (const assets::HAsset slot = claim.Handle.GetSlot(0u); slot != claim.Slot)
+		{
+			claim.Slot = slot;
+			bMoved = true;
+		}
+	}
+	return bMoved;
+}
+
 bool CGpuScene::RetryUnresolved (SMaterialEntry& Entry)
 {
 	bool bClaimedNow = false;
@@ -1111,7 +1129,10 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 		it = MaterialEntries.emplace(Material, std::move(entry)).first;
 	}
 	SMaterialEntry& entry = it->second;
+	// EnsureMaterial runs once per instance and table pass: what is checked once per Update runs on the first call.
+	const bool bFirstThisUpdate = entry.EnsuredUpdate != FrameNumber;
 	entry.EnsuredUpdate = FrameNumber;
+	bool bSlotsMoved = false;
 	if (entry.Version != Material->Version || (!entry.bClaimed && !entry.bReleased))
 	{
 		// New, or an existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision
@@ -1136,19 +1157,28 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 			bOutChanged = true;
 		}
 	}
-	else if (RetryUnresolved(entry))
+	else
 	{
-		bMaterialTableDirty = true;
-		bOutChanged = true;
+		if (bFirstThisUpdate)
+		{
+			// A claim's slot is its request's (decision 8): a Normal request the GpuTextures budget held has none until the
+			// manager admits it, and the texture it then loads publishes under that slot.
+			bSlotsMoved = RefreshClaimSlots(entry);
+		}
+		if (RetryUnresolved(entry))
+		{
+			bMaterialTableDirty = true;
+			bOutChanged = true;
+		}
 	}
 	if (bMaterialTableDirty)
 	{
 		WriteMaterialData(*Material, entry);
 	}
-	else if (entry.Epoch != Textures.GetResidencyEpoch())
+	else if (bSlotsMoved || entry.Epoch != Textures.GetResidencyEpoch())
 	{
-		// Residency moved since the row was written (decision 13): it follows when drawn, marking the scene changed only when
-		// its bytes change, so an equal row resets no accumulation.
+		// Residency moved since the row was written (decision 13), or a held claim got its slot: the row follows when drawn,
+		// marking the scene changed only when its bytes change, so an equal row resets no accumulation.
 		gpu::SMaterialData row = MaterialTable[entry.Index];
 		WriteTextureIndices(entry, row);
 		if (std::memcmp(&row, &MaterialTable[entry.Index], sizeof(row)) != 0)

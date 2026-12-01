@@ -307,8 +307,10 @@ private:
 
 	// One texture slot's claim (M8 decision 10): what decision 10's rule gave (Id; null: no claim), the request that holds it
 	// and its slot, which the pool answers by (GetSrv, GetAverageColor: no SRV and white for a null HAsset), and the slot's
-	// space. A default string's claim keeps its mount path (DefaultPath); bUnresolved: one that resolved to nothing, tried
-	// again in every Update that draws the entry until it resolves; it renders the factors meanwhile.
+	// space. Slot is the request's, read again once per Update that draws the entry (RefreshClaimSlots): a Normal request the
+	// GpuTextures budget holds (decision 8) has no slot until the manager admits it. A default string's claim keeps its mount
+	// path (DefaultPath); bUnresolved: one that resolved to nothing, tried again in every Update that draws the entry until it
+	// resolves; it renders the factors meanwhile.
 	struct STextureClaim
 	{
 		assets::SAssetId64 Id;
@@ -353,6 +355,8 @@ private:
 	// unchanged id is the same slot and stays resident).
 	void TakeClaims (const SMaterial& Material, SMaterialEntry& Entry);
 	static void ReleaseClaims (SMaterialEntry& Entry);
+	// Each claim's slot set to its request's again; true when one moved (a held request admitted, decision 8).
+	static bool RefreshClaimSlots (SMaterialEntry& Entry);
 	// Decision 12 (b): every entry undrawn for UndrawnClaimFrames Updates releases its claims (Update, after the materials).
 	void ReleaseUndrawnClaims ();
 	static constexpr uint64 UndrawnClaimFrames = 600u;

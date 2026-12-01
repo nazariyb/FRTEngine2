@@ -24,7 +24,9 @@
 //   equals the entries claiming it, and each superseded slot goes Cached; once published, the row's index is the pool's
 //   SRV, CheckTextureClaims finds every drawn entry current and a spoiled row stale; a slot with no claim (a decided null,
 //   an empty default) answers no SRV and white; an entry undrawn for 600 Updates releases its claims (Cached), and drawn
-//   again takes the same id silently, its row unchanged; a caller default string is claimed by its mount path, its
+//   again takes the same id silently, its row unchanged; drawn again while the pool is over budget, its claim is held (no
+//   slot, no SRV, not stale) and once admitted takes its request's slot, and its row the published texture's SRV (decision
+//   8); a caller default string is claimed by its mount path, its
 //   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
 //   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads); a
 //   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28).
@@ -400,6 +402,34 @@ public:
 	{
 		return Scene.GetTextureAverage(&Material, Slot);
 	}
+
+	// Material's claim of texture slot Slot takes Other's request and slot for that texture slot, and its row Other's index
+	// there, and the other way round; the ids stay. What a TakeClaims that updated a claim's id over a kept request would leave.
+	static void SwapClaimRequests (graphics::CGpuScene& Scene, const SMaterial& Material, const SMaterial& Other, uint32 Slot)
+	{
+		auto& mine = Scene.MaterialEntries.at(&Material);
+		auto& theirs = Scene.MaterialEntries.at(&Other);
+		std::swap(mine.Claims[Slot].Handle, theirs.Claims[Slot].Handle);
+		std::swap(mine.Claims[Slot].Slot, theirs.Claims[Slot].Slot);
+		std::swap(TextureIndex(Scene.MaterialTable[mine.Index], Slot), TextureIndex(Scene.MaterialTable[theirs.Index], Slot));
+	}
+
+	// Material's claim of texture slot Slot loses its request and slot, and its row's index there is no SRV; the id stays. What a
+	// claim taken while no manager was attached, and never released, would leave.
+	static void DropClaimRequest (graphics::CGpuScene& Scene, const SMaterial& Material, uint32 Slot)
+	{
+		auto& entry = Scene.MaterialEntries.at(&Material);
+		entry.Claims[Slot].Handle.Release();
+		entry.Claims[Slot].Slot = {};
+		TextureIndex(Scene.MaterialTable[entry.Index], Slot) = graphics::rhi::InvalidDescriptorIndex;
+	}
+
+private:
+	static uint32& TextureIndex (gpu::SMaterialData& Row, uint32 Slot)
+	{
+		uint32* const indices[] = { &Row.BaseColorTexture, &Row.NormalTexture, &Row.MetallicRoughnessTexture, &Row.EmissiveTexture };
+		return *indices[Slot];
+	}
 };
 }
 
@@ -478,9 +508,10 @@ FString DescribeLines (const test::CLogCapture& Capture)
 /**
  * The GPU scene as the renderer attaches it (M8 decisions 5, 10), over the streamable manager's test world: frt.Texture
  * registered, the scene's GpuTextures pool on the fake device registered with the manager, attached to its dispatcher and
- * installed; a scoped material bridge; an asset manager over the world's catalog set on the scene. Frame() is one engine
- * frame: the full Pump, the GPU tick, then the scene's material work for the drawn materials (CGpuSceneTestAccess::Update).
- * The destructor is the renderer's detach: the claims dropped, the drain, the pump until idle, unregistered, released.
+ * installed; a scoped material bridge; an asset manager over the world's catalog set on the scene (Attach). Frame() is one
+ * engine frame: the full Pump, the GPU tick, then the scene's material work for the drawn materials (CGpuSceneTestAccess::
+ * Update). Detach() is the renderer's detach: the claims dropped, the drain, the pump until idle, unregistered, released; the
+ * destructor detaches when attached.
  */
 class CClaimWorld
 {
@@ -490,20 +521,40 @@ public:
 	{
 		TextureIndex = World.Types.Registry.Register(assets::GetTextureAssetType().GetInfo());
 		test::CGpuSceneTestAccess::InitTextures(Scene, Device);
-		Engine().RegisterPool(Scene.GetTextures());
-		Engine().AttachGpuDevice(&DeviceToken);
-		Scene.GetTextures().Attach(Engine().GetIoDispatcher(), assets::SGpuResidencyDesc {});
-		Installed.emplace(Scene.GetTextures());
 		Render.ExternalWaits = &Waits;
 		assets::SAssetManagerDesc front;
 		front.Catalog = &World.Catalog;
 		front.Streamable = &World.Get();
 		Assets = std::make_unique<assets::CAssetManager>(front);
-		Scene.SetAssets(Assets.get());
+		Attach();
 	}
 
 	~CClaimWorld ()
 	{
+		Detach();
+		Assets.reset();
+	}
+
+	// As CRenderer::AttachAssets attaches a manager: the pool registered, the device and the dispatcher given, the pool
+	// installed, the manager set on the scene.
+	void Attach ()
+	{
+		Engine().RegisterPool(Scene.GetTextures());
+		Engine().AttachGpuDevice(&DeviceToken);
+		Scene.GetTextures().Attach(Engine().GetIoDispatcher(), assets::SGpuResidencyDesc {});
+		Installed.emplace(Scene.GetTextures());
+		Scene.SetAssets(Assets.get());
+		bAttached = true;
+	}
+
+	// As CRenderer::AttachAssets(nullptr) detaches (M8 decision 16); nothing when not attached.
+	void Detach ()
+	{
+		if (!bAttached)
+		{
+			return;
+		}
+		bAttached = false;
 		Scene.ReleaseAssetClaims();
 		Scene.SetAssets(nullptr);
 		(void)Scene.GetTextures().DrainForDetach(ClaimWaitSeconds);
@@ -512,7 +563,6 @@ public:
 		Installed.reset();
 		Scene.GetTextures().ReleaseAll();
 		Engine().AttachGpuDevice(nullptr);
-		Assets.reset();
 	}
 
 	CClaimWorld (const CClaimWorld&) = delete;
@@ -582,6 +632,7 @@ public:
 	std::vector<platform::SNativeFence> Waits;
 	assets::EAssetTypeIndex TextureIndex = assets::EAssetTypeIndex::Invalid;
 	int DeviceToken = 0;
+	bool bAttached = false;
 };
 }
 
@@ -780,6 +831,62 @@ TEST(MaterialBridgeTest, ADefaultStringIsClaimedByItsMountPathItsVariantFirstAnd
 	EXPECT_EQ(idOf(3u), moss) << "claimed once its record appeared";
 	EXPECT_TRUE(bChanged);
 	EXPECT_EQ(world.OpenRequests(), 3u);
+}
+
+// M8 decisions 8 and 12 (b) under budget pressure: an entry drawn again after its 600-Update release while the GpuTextures
+// pool is over budget (another entry's texture resident and claimed, its own Cached) is a Normal claim the manager holds: no
+// slot yet, no SRV in its row (its factors render), nothing stale. Once the budget allows, the request is admitted and gets
+// a slot, the texture loads again and publishes, and the entry's claim and row follow: the claim's slot is the request's and
+// the row's index the pool's SRV for it.
+TEST(MaterialBridgeTest, AClaimTheBudgetHoldsTakesItsRequestsSlotWhenAdmittedAndItsRowFollowsThePublication)
+{
+	FRT_TEST_MEMORY_POOL();
+	using test::CGpuSceneTestAccess;
+	CClaimWorld world;
+	const assets::SAssetId64 a = world.AddTexture(101u);
+	const assets::SAssetId64 b = world.AddTexture(102u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), a);
+	const SMaterial* stone = world.SetAlbedo(Id(2u), b);
+	(void)world.Frame({ moss, stone });
+	const assets::HAsset slotA = CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	const assets::HAsset slotB = CGpuSceneTestAccess::ClaimSlot(world.Scene, *stone, 0u);
+	ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&] { return world.Published(slotA) && world.Published(slotB); }));
+	for (uint32 frame = 0u; frame < 602u; ++frame)
+	{
+		(void)world.Frame({ stone });
+	}
+	ASSERT_EQ(world.StateOf(slotA), assets::EAssetState::Cached) << "moss's claim released after 600 undrawn Updates";
+
+	// B, claimed by stone, keeps the pool over a 1-byte budget. Moss is drawn again in the next Update, before a Pump could
+	// evict A: its request is held, since A is Cached and so not on its way.
+	world.Scene.GetTextures().SetBudgetBytesForTest(1u);
+	(void)CGpuSceneTestAccess::Update(world.Scene, { moss, stone });
+	EXPECT_EQ(world.World.Get().GetStats().AdmissionWaiting, 1u) << "moss's claim is held";
+	EXPECT_FALSE(CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u).IsValid()) << "a held request has no slot yet";
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture, graphics::rhi::InvalidDescriptorIndex)
+		<< "its factors render while it is held";
+	graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Stale, 0u) << "a held claim is no stale one: " << check.FirstStale.CStr();
+	for (uint32 frame = 0u; frame < 5u; ++frame)
+	{
+		(void)world.Frame({ moss, stone });
+	}
+	EXPECT_EQ(world.World.Get().GetStats().AdmissionWaiting, 1u) << "still held while B keeps the pool over budget";
+
+	// The budget allows it again: the request is admitted, A loads again, and the claim and row follow its publication.
+	world.Scene.GetTextures().SetBudgetBytesForTest(0u);
+	ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&]
+	{
+		const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+		return slot.IsValid() && world.Published(slot);
+	})) << "the admitted claim's slot, published";
+	(void)world.Frame({ moss, stone });
+	const assets::HAsset now = CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetId64(now), a);
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture, world.Scene.GetTextures().GetSrv(now)) << "the row follows";
+	check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Checked, 2u);
+	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
 }
 #endif
 
