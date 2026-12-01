@@ -562,7 +562,9 @@ def run(command, log, cwd=None, env=None, timeout=None, on_line=None, stdout=Non
     (mspdbsrv, MSBuild nodes) that inherit the output handle, and a pipe would stay open as long as they
     live. A file is read back while the process runs instead."""
     command = [str(part) for part in command]
-    start = time.monotonic()
+    # perf_counter, not monotonic: before Python 3.13, Windows' time.monotonic ticks in 15.625 ms (GetTickCount64), which made
+    # every time to idle a multiple of that and a Blank one 0 ms.
+    start = time.perf_counter()
     with open(log, 'ab') as out, open(stdout or os.devnull, 'wb') as data:
         out.write(f'$ {subprocess.list2cmdline(command)}{f" > {stdout}" if stdout else ""}\n'.encode('utf-8'))
         out.flush()
@@ -577,20 +579,21 @@ def run(command, log, cwd=None, env=None, timeout=None, on_line=None, stdout=Non
                 code = process.poll()
                 if on_line:
                     pending += reader.read()
+                    read_at = time.perf_counter() - start   # every line of one read arrived by then
                     *lines, pending = pending.split(b'\n')
                     for line in lines:
-                        on_line(line + b'\n', time.monotonic() - start)
+                        on_line(line + b'\n', read_at)
                 if code is not None:
                     break
-                if timeout and time.monotonic() - start > timeout:
+                if timeout and time.perf_counter() - start > timeout:
                     timed_out = True
                     kill_tree(process)
                     code = process.wait()
                     break
                 time.sleep(poll)
             if on_line and pending:
-                on_line(pending + reader.read(), time.monotonic() - start)
-        seconds = time.monotonic() - start
+                on_line(pending + reader.read(), time.perf_counter() - start)
+        seconds = time.perf_counter() - start
         out.seek(0, os.SEEK_END)
         out.write(f'# exit code {code} after {seconds:.1f} s{" (timed out)" if timed_out else ""}\n\n'
                   .encode('utf-8'))
@@ -661,7 +664,10 @@ class LineTimes:
             self.next_on_line(line, seconds)
 
 
-# How often a run whose time to idle the timings print reads its output (LineTimes): the figure is that precise.
+# How often a run whose time to idle the timings print reads its output (LineTimes). A line is timed by the read that found
+# it (run's time.perf_counter): the engine's log lines reach the file unbuffered (stderr), so the figure is within about this
+# of the host's own, and two lines that arrive between two reads, as a Blank run's frames 1 and 2 may, are 0 ms apart; the
+# timings print it beside each figure.
 TIMED_POLL = 0.005
 
 
@@ -1780,7 +1786,8 @@ class Gate:
         cache:" line) to its "[assets] idle at frame" line, as the run's output showed them (LineTimes)."""
         if times.first_frame is not None and times.idle is not None:
             self.timings.append((f'time to idle, {what}', f'{max(times.idle - times.first_frame, 0.0) * 1000.0:.0f} ms '
-                                                         f'(first frame to the idle line, idle at frame {times.idle_frame})'))
+                                                         f'(+-{TIMED_POLL * 1000.0:.0f} ms; first frame to the idle line, idle at frame '
+                                                         f'{times.idle_frame})'))
 
     # ---- the shader cache ----
 
