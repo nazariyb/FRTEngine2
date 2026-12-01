@@ -1,6 +1,7 @@
 // assets::CBuildScheduler, the build scheduler skeleton (design §7.8, §7.3, §7.9), with fake steps: steps
 // run on the worker pool in (priority, sequence) order and Escalate moves a request ahead; two requests for
-// one key share one run; a step that returns Need runs again once the steps it named are built, and sees
+// one key share one run, until a finished step is detached from its key (DetachFinished): then the next request runs a
+// new step while what holds the old one keeps its output; a step that returns Need runs again once the steps it named are built, and sees
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
@@ -205,6 +206,19 @@ struct SDestroyed
 	}
 };
 
+// Pumps Scheduler in short rounds until Done (60 s at most): for what a worker does only after the owner's pump let it (a
+// restart reaching its gate), which no completion announces to wake PumpUntil.
+template <typename FDone>
+bool PumpInShortRoundsUntil (CBuildScheduler& Scheduler, FDone Done)
+{
+	const auto deadline = std::chrono::steady_clock::now() + WorkerTimeout;
+	while (!Done() && std::chrono::steady_clock::now() < deadline)
+	{
+		(void)Scheduler.PumpUntil(Done, 0.005);
+	}
+	return Done();
+}
+
 jobs::SWorkerPoolDesc Threads (uint32 Count)
 {
 	jobs::SWorkerPoolDesc desc;
@@ -335,6 +349,77 @@ TEST(BuildSchedulerTest, TwoRequestsForOneKeyShareOneRun)
 	scheduler.Request(MakeStep("Shared", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
 	EXPECT_EQ(log.Count("Shared"), 2u);
+}
+
+TEST(BuildSchedulerTest, AFinishedStepDetachedFromItsKeyRunsAnewForTheNextRequestWhileItsHolderKeepsItsOutput)
+{
+	SGate holderGate;
+	SGate secondUpGate;
+	CRunLog log;
+	std::atomic<uint32> upRuns = 0u;
+	CFakeSteps steps;
+	// Up answers with how often it ran ("up1", "up2"); its second run waits for secondUpGate.
+	steps.Add("Up", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		const uint32 run = upRuns.fetch_add(1u) + 1u;
+		if (run == 2u)
+		{
+			secondUpGate.Wait();
+		}
+		return SBuildStepResult::Success(Bytes(FString::Format("up{}", run).View()));
+	});
+	// Holder needs Up, then waits for holderGate with Up's output in hand: its needs hold Up's finished step meanwhile.
+	steps.Add("Holder", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		const std::vector<uint8>* up = Context.FindInput("Up");
+		if (up == nullptr)
+		{
+			return SBuildStepResult::Need({ "Up" });
+		}
+		holderGate.Wait();
+		return SBuildStepResult::Success(*up);
+	});
+	jobs::CWorkerPool pool(Threads(3));
+	CBuildScheduler scheduler(pool, steps.MakeResolver());
+	SOutcomes outcomes;
+
+	const uint64 holder = scheduler.Request("Holder", EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return holderGate.bReached.load(); }));
+	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Succeeded) << "held by the holder's needs";
+
+	EXPECT_FALSE(scheduler.DetachFinished("Holder")) << "still running";
+	EXPECT_FALSE(scheduler.DetachFinished("Nothing"));
+	EXPECT_TRUE(scheduler.DetachFinished("Up"));
+	EXPECT_FALSE(scheduler.FindStepState("Up").has_value());
+	EXPECT_FALSE(scheduler.DetachFinished("Up")) << "no step has the key any more";
+
+	// A request for Up now gets a new step - Up's second run, held - not the detached step's output.
+	const uint64 second = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return secondUpGate.bReached.load(); }, WorkerTimeout));
+	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Running);
+
+	// The holder lets go of the detached step, which goes without taking the key from the new one: a request joins that.
+	holderGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(holder) != nullptr; }, TestTimeoutSeconds));
+	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Running);
+	const uint64 third = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
+	secondUpGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
+
+	const SBuildOutcome* held = outcomes.Find(holder);
+	const SBuildOutcome* fresh = outcomes.Find(second);
+	const SBuildOutcome* joined = outcomes.Find(third);
+	ASSERT_TRUE(held && fresh && joined);
+	ASSERT_EQ(held->Outcome, EBuildOutcome::Succeeded) << Join(held->Diagnostics).CStr();
+	ASSERT_EQ(fresh->Outcome, EBuildOutcome::Succeeded) << Join(fresh->Diagnostics).CStr();
+	ASSERT_EQ(joined->Outcome, EBuildOutcome::Succeeded) << Join(joined->Diagnostics).CStr();
+	EXPECT_EQ(*held->Output, Bytes("up1")) << "the detached step's output, which its holder kept";
+	EXPECT_EQ(*fresh->Output, Bytes("up2"));
+	EXPECT_EQ(joined->Output, fresh->Output) << "the third request shared the new step's run";
+	EXPECT_EQ(log.Count("Up"), 2u);
+	EXPECT_TRUE(scheduler.IsIdle());
 }
 
 TEST(BuildSchedulerTest, AStepThatNeedsInputsRunsAgainWithTheirOutputs)

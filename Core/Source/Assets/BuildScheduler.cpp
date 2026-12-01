@@ -278,6 +278,20 @@ void CBuildScheduler::CancelAll ()
 	}
 }
 
+bool CBuildScheduler::DetachFinished (FStringView Key)
+{
+	CheckOwnerThread();
+	const auto it = NodesByKey.find(FString(Key));
+	if (it == NodesByKey.end() || !IsFinal(Nodes.at(it->second).State))
+	{
+		return false;
+	}
+	// The node stays while it is pinned (a waiter's Needs, a request still to commit), found by id, never by key again: Unpin
+	// erases a key only while it still names the node.
+	NodesByKey.erase(it);
+	return true;
+}
+
 void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
 {
 	CheckOwnerThread();
@@ -384,7 +398,11 @@ void CBuildScheduler::Unpin (uint64 Id)
 		++Totals.Cancelled;
 	}
 	const std::vector<uint64> needs = std::move(node->Needs);
-	NodesByKey.erase(node->Key);
+	// A detached node's key may name a newer node by now (DetachFinished).
+	if (const auto byKey = NodesByKey.find(node->Key); byKey != NodesByKey.end() && byKey->second == Id)
+	{
+		NodesByKey.erase(byKey);
+	}
 	Nodes.erase(Id);
 	for (const uint64 need : needs)
 	{
