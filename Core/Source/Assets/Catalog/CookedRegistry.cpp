@@ -861,7 +861,9 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) c
 	}
 	// A sub-entry path, split as dev's FindByPath splits it: before each '#' from the last to the first (one at offset 0
 	// names no file), the first file part PATHS holds deciding. Its label is a row key of that table (ResolveRow); a label
-	// holding ':' names an imported sub-asset, which the cook does not convert (a raw record's own path answered above).
+	// holding ':' names an imported sub-asset, which answers only through its own PATHS entry, above: a cooked sub-asset's
+	// "file#label" (from M8, a texture's `variant:<Space>`: M8 decision 29) or a raw record's. One the cook has no record
+	// of (a glTF's image: until M9a, or a variant its target excludes) resolves to nothing.
 	for (uint32 split = MountPath.Len(); split > 1u; --split)
 	{
 		if (MountPath[split - 1u] != '#')

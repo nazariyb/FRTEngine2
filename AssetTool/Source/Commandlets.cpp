@@ -32,7 +32,7 @@ constexpr FStringLiteral SchemasOptions[] = { "check" };
 constexpr FStringLiteral SchemaLockOptions[] = { "update" };
 constexpr FStringLiteral BuildOptions[] = { "target", "determinism-check", "retry" };
 constexpr FStringLiteral CookOptions[] = { "target", "loose", "development-content", "keep-going", "verify" };
-constexpr FStringLiteral SizeOptions[] = { "target", "top" };
+constexpr FStringLiteral SizeOptions[] = { "target", "top", "ddc" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -72,7 +72,8 @@ constexpr SCommandlet Commandlets[] =
 		false },
 	{ "dump", &RunDump, "dump registry [--text|--json] [--mount=<name>,...]: the registry's deterministic dump, of every mount or of the "
 		"ones named (the golden files); dump asset <asset> [--target=<T>]: an asset's built chunks, its cooked header and, for a data asset, "
-		"its payload as a document; dump chunk <file>: a loose cook's chunk file, each chunk checked against the cooked registry beside it; "
+		"its payload as a document, for a texture its format, size, colour space, mean colour and mip table (each mip's chunks, offset and "
+		"bands); dump chunk <file>: a loose cook's chunk file, each chunk checked against the cooked registry beside it; "
 		"dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
@@ -95,7 +96,8 @@ constexpr SCommandlet Commandlets[] =
 		"the steps metas, material-refs, documents, texture-colorspaces and model-materials, each recorded in Schemas/Migrations.yml once "
 		"complete (documents by its parts: documents.material); a step this engine cannot run yet names the milestone that brings it; "
 		"metas: a meta for every included file without one, with reproducible GUIDs; --all runs every pending step in order; "
-		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over; --dry-run writes nothing, "
+		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over and texture-colorspaces takes "
+		"default-string uses from; --dry-run writes nothing, "
 		"takes no lock and previews no step after one that would write",
 		true, MigrateOptions, false, false, "dry-run", {}, true },
 	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005); resave --type=<T>|--redirected "
@@ -120,18 +122,22 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6, materials from M7; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer
-	// lock to append BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
+	// Cook v0 (M6, materials from M7, textures from M8; CookCommandlets.cpp). It builds through the same service as build, so it
+	// takes the writer lock to append BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/,
+	// is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables, materials and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
-		"Local/Cooked/<Target>/ (loose: Content/Chunks, Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into "
-		"place only when the whole cook succeeds; textures, models and input still ship raw, each one a cooked asset imports with a raw record "
-		"in AssetRegistry.bin; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, "
-		"failed build steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
+		"tables, materials, textures (with their variant: sub-assets; none for a target without a renderer) and raw files for each target (a "
+		"target, or a platform: Win64 is every target of it; default this build's own) into Local/Cooked/<Target>/ (loose: Content/Chunks, "
+		"Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into place only when the whole cook succeeds; models "
+		"and input still ship raw, each one a cooked asset imports with a raw record in AssetRegistry.bin; --development-content cooks "
+		"DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, failed build steps as BUILD001) instead of the "
+		"first, --verify cooks twice from empty DDCs, compares the bytes and checks every chunk of the first against its DDC value's raw hash",
+		true, CookOptions },
 	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
 		"its first instigator chain in the last cook, or why that cook left it out", false },
 	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
-		"then the N largest assets (default 20)", false, SizeOptions },
+		"then the N largest assets (default 20); size --ddc: per asset type, the DDC values the mount's BuildState points at, each once by "
+		"its raw hash (count, stored and raw bytes)", false, SizeOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

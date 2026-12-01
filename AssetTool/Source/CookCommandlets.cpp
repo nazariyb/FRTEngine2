@@ -1,6 +1,6 @@
 /**
- * The cook verbs (design §11.1-§11.5, §13.2; M6 decisions 32-34, 47, 48, M7 decisions 11, 35; pieces I6, I7): cook, why and
- * size.
+ * The cook verbs (design §11.1-§11.5, §11.7, §13.2; M6 decisions 32-34, 47, 48, M7 decisions 11, 35, M8 decisions 2, 29, 30;
+ * pieces I6, I7, I8): cook, why and size.
  *
  * `assets cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]` cooks the run's mounts for each
  * target named - a target (Win64-D3D12, Win64-Headless) or a platform (Win64: every target of it); default: this build's
@@ -9,10 +9,14 @@
  * shares). M6 writes the loose layout only (decision 33), so --loose is the default and may be given; the .frtpak container
  * is M12's. --verify instead cooks twice into <root>/Local/Cooked/<Target>.verify/, each cook with an empty DDC of its own
  * and no BuildState, and compares the two outputs byte for byte (AssetRegistry.bin, every chunk file and the metadata):
- * the nightly's determinism check (§11.4 "Cooks are reproducible"); its directory goes when they match and stays to look
- * at when they do not. From M7 the cook converts materials too, and writes a raw record for each file of a raw-copied kind
- * (textures, models, input) that a cooked asset imports. Prints each failure (COOK001, COOK002, a cooked asset's errors,
- * failed build steps as BUILD001), then the counts (raw references, raw records) and the time.
+ * the nightly's determinism check (§11.4 "Cooks are reproducible"); it also reads every chunk of the first cook back from
+ * its chunk file, decoded, and checks it against the raw hash and size of the DDC value the build service located for it
+ * (M8 decision 2's package-side check: the cooked bytes are the builder's, a texture's mip chains included); its directory
+ * goes when everything matches and stays to look at when anything does not. From M7 the cook converts materials too, from
+ * M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them, and lists their images as converted
+ * so no package of it ships them), and it writes a raw record for each file of a raw-copied kind (models, input) that a
+ * cooked asset imports. Prints each failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001),
+ * then the counts (raw references, raw records) and the time.
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -20,7 +24,9 @@
  * it out (excluded, or never seen).
  *
  * `assets size [--target=<T>] [--top=N]` renders each cook's CookReport.json as text: totals per asset type and per
- * chunk, then the N largest assets (default 20).
+ * chunk, then the N largest assets (default 20). `assets size --ddc` prints the DDC half of §11.7's size model instead (M8
+ * decision 30): per asset type, the values the mount's BuildState points at, each once by its raw hash (count, stored and
+ * raw bytes).
  *
  * Exit codes: 0 success; 1 a failed cook or a --verify difference (why: an asset no cook or step knows is no failure);
  * 2 a usage error (an unknown target, a malformed --top, no project, an asset that names nothing); 3 the DDC or the build
@@ -31,13 +37,18 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <system_error>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/BuildState.h"
 #include "Assets/ByteStream.h"
+#include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
@@ -47,7 +58,9 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Targets.h"
+#include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Unicode/DisplayText.h"
@@ -175,9 +188,80 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0)));
 }
 
-// One --verify cook: an empty DDC of its own under Dir, no BuildState, the output in Dir/Out.
+// What --verify's package-side check found (M8 decisions 2 and 29): the chunks it read back and the ones that differ.
+struct SChunkCheck
+{
+	uint32 Assets = 0u;
+	uint32 Chunks = 0u;
+	std::vector<FString> Mismatches;
+};
+
+/**
+ * --verify's package-side check of a cook's chunks against the DDC (M8 decision 2: a value's raw hash is checked when it is
+ * read in dev, and a package does no hash check, so the cook proves its own bytes): every chunk of every cooked asset - a
+ * texture's mip chains among them - read back from its chunk file as the package ships it, decoded (zstd) and hashed, must
+ * be the raw hash and raw size of the DDC value the build service located for that chunk, and so must the cooked
+ * registry's CHUNKS entry. So the cooked bytes are the builder's. Owner thread, with the cook's service still alive.
+ */
+SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const assets::SCookResult& Result, const std::filesystem::path& Output)
+{
+	SChunkCheck check;
+	const std::filesystem::path content = Output / "Content";
+	assets::CCookedRegistry registry;
+	assets::SCookedMountOptions options;
+	options.Target = Service.GetTarget();
+	options.bRemapTypes = false;
+	SDiagnostic mountError;
+	const std::optional<std::vector<uint8>> registryBytes = platform::ReadFileBytes(content / assets::CookedRegistryFileName.ToPath());
+	if (!registryBytes || !registry.MountBytes(*registryBytes, options, FString::FromPath(content), &mountError))
+	{
+		check.Mismatches.push_back(FString::Format("the first cook's registry does not mount: {}", mountError.Message));
+		return check;
+	}
+	for (const assets::SCookReportAsset& asset : Result.Report.Assets)
+	{
+		const std::optional<uint64> id = asset.Id.View().TryParse<uint64>(16u);
+		const std::optional<uint32> record = id ? registry.FindRecord(assets::SAssetId64 { *id }) : std::nullopt;
+		const std::optional<std::vector<assets::SDdcValueLocation>> locations = id ? Service.GetLocations(assets::SAssetId64 { *id }) : std::nullopt;
+		const auto [first, count] = record ? registry.GetChunkRange(*record) : std::pair<uint32, uint32>(0u, 0u);
+		if (!record || !locations || locations->size() != count)
+		{
+			check.Mismatches.push_back(FString::Format("{} has {} chunk(s) in the cooked registry and {} DDC value(s)", asset.Path, count,
+				locations ? locations->size() : 0u));
+			continue;
+		}
+		++check.Assets;
+		const std::filesystem::path file = content / assets::GetLooseChunkPath(assets::SAssetId64 { *id }).ToPath();
+		platform::CBlockingFileReader reader;
+		FString error;
+		const bool bOpen = reader.Open(file, &error);
+		for (uint32 c = 0u; c < count; ++c)
+		{
+			const assets::SCookedChunk& chunk = registry.GetChunks()[first + c];
+			const assets::SDdcValueLocation& value = (*locations)[c];
+			++check.Chunks;
+			std::vector<uint8> stored(chunk.StoredSize);
+			std::optional<std::vector<uint8>> raw;
+			if (bOpen && (chunk.StoredSize == 0u || reader.ReadExactAt(chunk.Offset, stored, &error)))
+			{
+				raw = chunk.Codec == assets::EChunkCodec::Zstd ? compression::DecompressZstd(stored, chunk.RawSize) : std::optional(std::move(stored));
+			}
+			const hash::SContentHash cooked = raw ? hash::HashContent(*raw) : hash::SContentHash {};
+			if (!raw || raw->size() != value.RawSize || cooked != value.RawHash || chunk.RawHash != value.RawHash)
+			{
+				check.Mismatches.push_back(FString::Format("{} chunk {}: its cooked bytes {} (CHUNKS says {}), its DDC value's raw hash is {} ({} bytes){}",
+					asset.Path, c, raw ? FString::Format("hash to {} ({} bytes)", cooked.ToString(), raw->size()) : FString("cannot be read or decoded"),
+					chunk.RawHash.ToString(), value.RawHash.ToString(), value.RawSize, error.IsEmpty() ? FString() : FString::Format(": {}", error)));
+			}
+		}
+	}
+	return check;
+}
+
+// One --verify cook: an empty DDC of its own under Dir, no BuildState, the output in Dir/Out; with OutCheck, its chunks
+// checked against that DDC's values before the service goes (CheckChunksAgainstDdc).
 assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets::CAssetRegistry& Registry, assets::ETarget Target,
-	const std::filesystem::path& Dir, const assets::SCookOptions& Options, FString& OutError)
+	const std::filesystem::path& Dir, const assets::SCookOptions& Options, FString& OutError, SChunkCheck* OutCheck = nullptr)
 {
 	assets::SCookResult result;
 	assets::CDerivedDataCache ddc;
@@ -204,6 +288,10 @@ assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets:
 	cook.OutputDir = Dir / "Out";
 	cook.Options = Options;
 	result = assets::RunCook(cook);
+	if (OutCheck != nullptr && result.bSucceeded)
+	{
+		*OutCheck = CheckChunksAgainstDdc(*service, result, cook.OutputDir);
+	}
 	return result;
 }
 
@@ -291,7 +379,8 @@ int32 RunCook (CCommandletContext& Context)
 			return Context.Fail(ExitInternalError, FString::Format("cook --verify: the last verify's directory cannot be removed, so its "
 				"DDCs would not start empty: {}", error));
 		}
-		const assets::SCookResult first = CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "A", options, error);
+		SChunkCheck check;
+		const assets::SCookResult first = CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "A", options, error, &check);
 		const assets::SCookResult second = error.IsEmpty() ? CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "B", options, error)
 			: assets::SCookResult {};
 		if (!error.IsEmpty())
@@ -334,6 +423,11 @@ int32 RunCook (CCommandletContext& Context)
 				differences.push_back(FString::Format("{} is only in the second cook", file));
 			}
 		}
+		// The package-side check (M8 decision 2): the first cook's chunks are its DDC values' bytes.
+		for (const FString& mismatch : check.Mismatches)
+		{
+			differences.push_back(FString::Format("the first cook's {}", mismatch));
+		}
 		for (const FString& difference : differences)
 		{
 			Context.Print(FString::Format("  DIFFERS {}", difference));
@@ -345,18 +439,19 @@ int32 RunCook (CCommandletContext& Context)
 			{
 				Context.PrintError(FString::Format("cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
 			}
-			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}) in {:.2f} s", targetName,
-				filesA.size(), first.Report.CookId, seconds()));
+			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}), and the first "
+				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes, in {:.2f} s", targetName, filesA.size(), first.Report.CookId, check.Chunks,
+				check.Assets, seconds()));
 		}
 		else
 		{
-			Context.Print(FString::Format("cook --verify for {}: {} difference(s) between two cooks from empty DDCs; both are kept in {}", targetName,
-				differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
+			Context.Print(FString::Format("cook --verify for {}: {} difference(s) between two cooks from empty DDCs or between the first and its DDC "
+				"values; both are kept in {}", targetName, differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
 			bFailed = true;
 		}
 		Context.PrintJson(CJsonObject().AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
-			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId)
-			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
+			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
+			.AddUInt("chunksChecked", check.Chunks).AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
 }
@@ -475,11 +570,120 @@ int32 RunWhy (CCommandletContext& Context)
 }
 
 
+namespace
+{
+// A value total: how many distinct values (by raw hash), their stored and raw bytes.
+struct SDdcValueTotal
+{
+	uint32 Values = 0u;
+	uint64 StoredBytes = 0u;
+	uint64 RawBytes = 0u;
+	std::unordered_map<FString, bool> Seen;   // raw hashes counted
+
+	void Add (const assets::SDdcValueLocation& Value)
+	{
+		if (Seen.emplace(Value.RawHash.ToString(), true).second)
+		{
+			++Values;
+			StoredBytes += Value.StoredSize;
+			RawBytes += Value.RawSize;
+		}
+	}
+};
+
+// The asset type of a BuildState step's asset ("<guid>" or "<guid>#<16 hex digits of the SubId>", BuildState.h) by the
+// run's registry; "(no record)" when the registry no longer has it.
+FString GetStepAssetType (const assets::CRegistryView& View, FStringView Asset)
+{
+	const uint32 hashMark = Asset.Find('#');
+	const std::optional<assets::SGuid> guid = assets::SGuid::Parse(hashMark == FStringView::NotFound ? Asset : Asset.Left(hashMark));
+	const std::optional<uint64> subId = hashMark == FStringView::NotFound ? std::optional<uint64>(0u) : Asset.RightChop(hashMark + 1u).TryParse<uint64>(16u);
+	assets::SAssetData data;
+	const std::optional<assets::SRecordId> record = guid && subId ? View.Find(assets::SAssetId { *guid, *subId }) : std::nullopt;
+	if (!record || !View.GetRecord(*record, data) || !assets::CAssetTypeRegistry::Get().IsValid(data.AssetType))
+	{
+		return "(no record)";
+	}
+	return FString(assets::CAssetTypeRegistry::Get().Get(data.AssetType).Name);
+}
+
+/**
+ * size --ddc (M8 decision 30; §11.7's size model, its DDC half): per asset type, the DDC values the mount's BuildState
+ * points at - every step's latest record (a failed step's last good values included), read without writing - each
+ * value once by its raw hash (a texture variant's mip 0 that equals its image's is one value), with its stored and raw
+ * bytes; then the total over every type, each value once. What the DDC holds for the project, whichever target built it;
+ * whether each value is still in the DDC is `ddc verify`'s.
+ */
+int32 RunSizeDdc (CCommandletContext& Context)
+{
+	if (Context.FindOption("target") || Context.FindOption("top"))
+	{
+		return Context.Fail(ExitUsage, "size --ddc: takes no --target or --top (the DDC half is the BuildState's, whatever target built it)");
+	}
+	const std::filesystem::path root = Context.GetMountRoot();
+	if (root.empty())
+	{
+		return Context.Fail(ExitUsage, "size --ddc: needs a project (--project=<file>) or --engine");
+	}
+	const std::filesystem::path log = assets::GetBuildStatePath(root);
+	if (!platform::Stat(log).has_value())
+	{
+		Context.Print(FString::Format("size --ddc: no {}: nothing has been built for {} by its owner yet", ToDisplayText(FString::FromPath(log)),
+			Context.GetMountName()));
+		Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("buildState", FString::FromPath(log)).AddUInt("steps", 0u)
+			.AddUInt("values", 0u).AddUInt("storedBytes", 0u).AddUInt("rawBytes", 0u));
+		return ExitSuccess;
+	}
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "size", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	const assets::CRegistryView& view = run.View();
+	std::map<FString, SDdcValueTotal, decltype([] (const FString& A, const FString& B) { return assets::binary::CompareBytes(A.View(), B.View()) < 0; })> byType;
+	SDdcValueTotal total;
+	uint32 steps = 0u;
+	FString error;
+	const bool bRead = assets::CBuildStateLog::ReadEntries(log, [&] (const assets::SBuildStateEntry& Entry)
+	{
+		++steps;
+		SDdcValueTotal& type = byType[GetStepAssetType(view, Entry.Step.Asset.View())];
+		for (const assets::SDdcValueLocation& value : Entry.Locations)
+		{
+			type.Add(value);
+			total.Add(value);
+		}
+	}, &error);
+	if (!bRead)
+	{
+		return Context.Fail(ExitInternalError, FString::Format("size --ddc: {} cannot be read: {}", ToDisplayText(FString::FromPath(log)), error));
+	}
+	Context.Print(FString::Format("{}: {} value(s) in the DDC, {} stored, {} raw, that the {} step(s) of {} point at (each value once, by its raw hash)",
+		Context.GetMountName(), total.Values, FormatBytes(total.StoredBytes), FormatBytes(total.RawBytes), steps, ToDisplayText(FString::FromPath(log))));
+	Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("buildState", FString::FromPath(log)).AddUInt("steps", steps)
+		.AddUInt("values", total.Values).AddUInt("storedBytes", total.StoredBytes).AddUInt("rawBytes", total.RawBytes));
+	Context.Print("  by asset type:");
+	for (const auto& [name, type] : byType)
+	{
+		Context.Print(FString::Format("    {:<18} {:>6} value(s) {:>12} stored {:>12} raw", name, type.Values, FormatBytes(type.StoredBytes),
+			FormatBytes(type.RawBytes)));
+		Context.PrintJson(CJsonObject().AddString("kind", "ddcType").AddString("assetType", name).AddUInt("values", type.Values)
+			.AddUInt("storedBytes", type.StoredBytes).AddUInt("rawBytes", type.RawBytes));
+	}
+	return ExitSuccess;
+}
+}
+
+
 int32 RunSize (CCommandletContext& Context)
 {
 	if (!Context.Arguments.empty())
 	{
-		return Context.Fail(ExitUsage, "size: takes no arguments (size [--target=<T>] [--top=N])");
+		return Context.Fail(ExitUsage, "size: takes no arguments (size [--target=<T>] [--top=N] | size --ddc)");
+	}
+	if (Context.HasOption("ddc"))
+	{
+		return RunSizeDdc(Context);
 	}
 	uint32 top = 20u;
 	if (const std::optional<FString> option = Context.FindOption("top"))
