@@ -1272,7 +1272,8 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   enums by name): `ColorSpace` (`Srgb`), `Mips` (`Box`), `MaxSize` (0), `Compression` (`None`); `Variants` decides which
   steps exist and is no key field, and a variant step is keyed by its label (`variant:<Space>`) and carries the file's
   `ColorSpace` in its Settings record, so a main colour space edit rebuilds a variant into the same bytes. An image that
-  does not decode, or whose sides pass 16384 once `MaxSize` is applied (checked before any mip is made), is `BUILD001`.
+  does not decode, or whose sides pass 16384 once `MaxSize` is applied, is `BUILD001` (checked before the kernel runs
+  when `MaxSize` leaves the source at its own size; when `MaxSize` cuts the chain, on the cut chain after the kernel).
   `TextureBuilderGoldenTest` builds every Demo image in each space through the real build service against the kernel's
   golden, and `TextureFootprintWarpTest` checks every planned range against WARP's `GetCopyableFootprints`.
 - **The cooked format** (`TextureTypes.h`, `Assets/Types/CookedLayout.h`; decision 23): a §11.3 container (`'FRTC'`,
