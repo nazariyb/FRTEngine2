@@ -26,7 +26,8 @@
 //   an empty default) answers no SRV and white; an entry undrawn for 600 Updates releases its claims (Cached), and drawn
 //   again takes the same id silently, its row unchanged; a caller default string is claimed by its mount path, its
 //   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
-//   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads).
+//   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads); a
+//   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28).
 // Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
 // every configuration (it is compiled into Release); the stage's need the dev pipeline.
 #include <gtest/gtest.h>
@@ -702,6 +703,36 @@ TEST(MaterialBridgeTest, AnEntryUndrawnFor600UpdatesReleasesItsClaimsAndDrawnAga
 	EXPECT_EQ(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u), slot);
 	EXPECT_EQ(world.OpenRequests(), 1u);
 	EXPECT_EQ(std::memcmp(&before, &test::CGpuSceneTestAccess::TableRow(world.Scene, *moss), sizeof(before)), 0) << "its row unchanged";
+}
+
+// M8 decision 28 at run time: a claim whose texture is published built in another space than its slot's (a Linear texture
+// in the base colour's Srgb slot, a use the recordings did not show) logs MIG002 once per (texture, slot space), naming the
+// texture, the material and the slot; a texture in its slot's space logs nothing.
+TEST(MaterialBridgeTest, ATexturePublishedInAnotherSpaceThanItsSlotsLogsMig002OncePerTextureAndSpace)
+{
+	FRT_TEST_MEMORY_POOL();
+	CClaimWorld world;
+	const assets::SAssetId64 linear = world.AddTexture(301u, assets::ETextureColorSpace::Linear);
+	const assets::SAssetId64 srgb = world.AddTexture(302u, assets::ETextureColorSpace::Srgb);
+	const SMaterial* wrong = world.SetAlbedo(Id(1u), linear);
+	const SMaterial* right = world.SetAlbedo(Id(2u), srgb);
+	test::CLogCapture capture;
+	(void)world.Frame({ wrong, right });
+	const assets::HAsset slot = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *wrong, 0u);
+	const assets::HAsset other = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *right, 0u);
+	ASSERT_TRUE(world.FramesUntil({ wrong, right }, [&] { return world.Published(slot) && world.Published(other); }));
+	for (uint32 frame = 0u; frame < 5u; ++frame)
+	{
+		(void)world.Frame({ wrong, right });
+	}
+	EXPECT_EQ(CountLines(capture, "MIG002"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "for albedo.texture, a Srgb slot, and it is built as Linear"), 1u) << DescribeLines(capture).CStr();
+
+	// Another material claims the same texture for the same slot space: the pair was named already.
+	const SMaterial* again = world.SetAlbedo(Id(3u), linear);
+	(void)world.Frame({ wrong, right, again });
+	(void)world.Frame({ wrong, right, again });
+	EXPECT_EQ(CountLines(capture, "MIG002"), 1u) << "once per (texture, slot space)";
 }
 
 // M8 decisions 10 and 26 for a caller default (a material the bridge does not hold): its strings are claimed by their mount
