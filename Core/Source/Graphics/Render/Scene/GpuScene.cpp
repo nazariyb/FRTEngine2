@@ -8,6 +8,7 @@
 
 #include "EnginePaths.h"
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Runtime/SlotApi.h"
@@ -1067,6 +1068,15 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 {
 	STextureClaimsCheck check;
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	// A claim is its request as well as its id: the request names the id (canonical once resolved) and so does its slot.
+	const auto names = [this] (assets::SAssetId64 Named, assets::SAssetId64 Claimed)
+	{
+		return Named == Claimed || Named == Assets->GetCatalog().ResolveAlias(Claimed);
+	};
+	// While the manager is idle nothing is held or waits for the catalog, so every request has its slot; the claims without
+	// one are decision 8's held requests, which keep the manager busy.
+	const bool bIdle = Assets != nullptr && Assets->IsIdle();
 	for (const auto& [material, entry] : MaterialEntries)
 	{
 		if (material == nullptr || entry.EnsuredUpdate != FrameNumber || !entry.bClaimed)
@@ -1084,22 +1094,41 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 		for (uint32 slot = 0u; slot < TextureSlotCount && stale.IsEmpty(); ++slot)
 		{
 			const STextureClaim& claim = entry.Claims[slot];
+			const auto leaf = assets::MaterialTextureSlots[slot].Path;
 			FString path;
 			bool bUnresolved = false;
 			const assets::SAssetId64 expected = ResolveClaim(*material, slot, path, bUnresolved);
 			if (expected != claim.Id)
 			{
-				stale = FString::Format("its {} claim is {:016x}, the rule gives {:016x}", assets::MaterialTextureSlots[slot].Path, claim.Id.Value,
-					expected.Value);
+				stale = FString::Format("its {} claim is {:016x}, the rule gives {:016x}", leaf, claim.Id.Value, expected.Value);
 			}
-			else if (claim.Id.IsValid() && claim.Slot != claim.Handle.GetSlot(0u))
+			else if (!claim.Id.IsValid() || Assets == nullptr)
 			{
-				stale = FString::Format("its {} claim's slot is not its request's", assets::MaterialTextureSlots[slot].Path);
+				// No claim, or one with no manager to take it from: no request and no slot, so no SRV (decision 10's null HAsset).
+				if (claim.Handle.IsValid() || claim.Slot.IsValid())
+				{
+					stale = FString::Format("its {} claims nothing, yet holds a request or a slot", leaf);
+				}
+			}
+			else if (!claim.Handle.IsValid() || claim.Handle.GetNum() != 1u || !names(claim.Handle.GetId(0u), claim.Id))
+			{
+				stale = FString::Format("its {} claim of {:016x} holds no request of it", leaf, claim.Id.Value);
+			}
+			else if (claim.Slot != claim.Handle.GetSlot(0u))
+			{
+				stale = FString::Format("its {} claim's slot is not its request's", leaf);
+			}
+			else if (claim.Slot.IsValid() && table != nullptr && !names(table->GetId64(claim.Slot), claim.Id))
+			{
+				stale = FString::Format("its {} claim's slot holds {:016x}, not {:016x}", leaf, table->GetId64(claim.Slot).Value, claim.Id.Value);
+			}
+			else if (!claim.Slot.IsValid() && bIdle)
+			{
+				stale = FString::Format("its {} claim of {:016x} has no slot with nothing held or loading", leaf, claim.Id.Value);
 			}
 			else if (rowSrvs[slot] != Textures.GetSrv(claim.Slot))
 			{
-				stale = FString::Format("its row's {} index is {}, the pool's SRV {}", assets::MaterialTextureSlots[slot].Path, rowSrvs[slot],
-					Textures.GetSrv(claim.Slot));
+				stale = FString::Format("its row's {} index is {}, the pool's SRV {}", leaf, rowSrvs[slot], Textures.GetSrv(claim.Slot));
 			}
 		}
 		if (!stale.IsEmpty() && check.Stale++ == 0u)

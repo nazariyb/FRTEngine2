@@ -22,7 +22,8 @@
 //   world, the real frt.Texture loader and the GpuTextures pool on the fake device): a material entry re-claimed across 10
 //   alternating Version changes holds exactly one request per claimed slot, each claimed texture slot's public ref count
 //   equals the entries claiming it, and each superseded slot goes Cached; once published, the row's index is the pool's
-//   SRV, CheckTextureClaims finds every drawn entry current and a spoiled row stale; a slot with no claim (a decided null,
+//   SRV, CheckTextureClaims finds every drawn entry current and a spoiled row stale, and a claim whose request names another
+//   texture or that holds none stale; a slot with no claim (a decided null,
 //   an empty default) answers no SRV and white; an entry undrawn for 600 Updates releases its claims (Cached), and drawn
 //   again takes the same id silently, its row unchanged; drawn again while the pool is over budget, its claim is held (no
 //   slot, no SRV, not stale) and once admitted takes its request's slot, and its row the published texture's SRV (decision
@@ -887,6 +888,42 @@ TEST(MaterialBridgeTest, AClaimTheBudgetHoldsTakesItsRequestsSlotWhenAdmittedAnd
 	check = world.Scene.CheckTextureClaims();
 	EXPECT_EQ(check.Checked, 2u);
 	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
+}
+
+// M8 decision 10's claim is the request as well as the id: CheckTextureClaims finds a claim stale whose request names
+// another texture (an id updated over a kept request), even when its slot and its row agree with that request, and one that
+// holds no request although a manager is attached; put back, the claims are current again.
+TEST(MaterialBridgeTest, CheckTextureClaimsFindsAClaimWhoseRequestIsAnotherTexturesOrMissing)
+{
+	FRT_TEST_MEMORY_POOL();
+	using test::CGpuSceneTestAccess;
+	CClaimWorld world;
+	const assets::SAssetId64 a = world.AddTexture(101u);
+	const assets::SAssetId64 b = world.AddTexture(102u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), a);
+	const SMaterial* stone = world.SetAlbedo(Id(2u), b);
+	(void)world.Frame({ moss, stone });
+	const assets::HAsset slotA = CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	const assets::HAsset slotB = CGpuSceneTestAccess::ClaimSlot(world.Scene, *stone, 0u);
+	ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&] { return world.Published(slotA) && world.Published(slotB); }));
+	(void)world.Frame({ moss, stone });
+	graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
+	ASSERT_EQ(check.Checked, 2u);
+	ASSERT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
+
+	CGpuSceneTestAccess::SwapClaimRequests(world.Scene, *moss, *stone, 0u);
+	check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Stale, 2u) << "each claim holds the other texture's request";
+	EXPECT_TRUE(check.FirstStale.Contains("request")) << check.FirstStale.CStr();
+
+	CGpuSceneTestAccess::SwapClaimRequests(world.Scene, *moss, *stone, 0u);
+	check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Stale, 0u) << "put back: " << check.FirstStale.CStr();
+
+	CGpuSceneTestAccess::DropClaimRequest(world.Scene, *moss, 0u);
+	check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Stale, 1u) << "a claim with no request";
+	EXPECT_TRUE(check.FirstStale.Contains("request")) << check.FirstStale.CStr();
 }
 #endif
 

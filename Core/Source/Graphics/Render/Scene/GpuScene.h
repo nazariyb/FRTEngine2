@@ -224,9 +224,11 @@ public:
 	 * The texture claims' regression check (M8 decision 10; dev builds), reading only, exact at the end of an Update: for
 	 * every material entry the last Update drew whose claims are taken, each slot's claim equals what decision 10's rule gives
 	 * for the material's current values (the bridge entry's canonical id for a texture leaf the asset decides, else the
-	 * default string resolved in the slot's space, else none) and the row's texture index equals the pool's SRV for the
-	 * claim's slot. Checked counts the entries compared, Stale the ones that differ, FirstStale names the first. Logs
-	 * `[assets] texture claims: <n> checked, <s> stale` as it ends.
+	 * default string resolved in the slot's space, else none), and so does the claim's request: a claim of an id (with a
+	 * manager attached) holds one request of that id, its slot is the request's and holds that id, and it has one while the
+	 * manager is idle (only a request decision 8's budget holds has none); no claim holds no request and no slot. The row's
+	 * texture index equals the pool's SRV for the claim's slot. Checked counts the entries compared, Stale the ones that
+	 * differ, FirstStale names the first. Logs `[assets] texture claims: <n> checked, <s> stale` as it ends.
 	 */
 	struct STextureClaimsCheck
 	{
