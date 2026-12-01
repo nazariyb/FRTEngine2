@@ -306,9 +306,9 @@ TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.tga', '.bmp')
 # M8 decisions 10 and 46 (piece V8): the editor's smoke test checks the GPU scene's texture claims once the asset manager is
 # idle ("[smoke] ok texture claims: <n> checked, 0 stale"): n, the drawn material entries whose claims it compared, per
-# template, measured by V8's in-place runs (every material entry of the world, MATERIAL_ENTRIES, and the ones of materials
-# no bridge holds: the default material of a mesh without one).
-TEXTURE_CLAIMS = {'Demo': 35, 'Blank': 4}
+# template, measured by V8's in-place runs, Debug and Development: every material entry of the world (MATERIAL_ENTRIES) and
+# the ones of materials no bridge holds - Demo's 34 and its Sphere's default material (a mesh made without one), Blank's 3.
+TEXTURE_CLAIMS = {'Demo': 35, 'Blank': 3}
 # Decision 46: the golden each template's read-back textures are compared with ("[smoke] texture contents: <mount path>
 # <space> <BLAKE3-160>", one line per published texture, each the golden line of that path and space), in GOLDEN_DIR. Blank
 # publishes none.

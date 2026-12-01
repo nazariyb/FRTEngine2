@@ -1037,6 +1037,13 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 	{
 		Check(false, What);
 		pool.SetBudgetBytesForTest(0u);
+		// The destroyed entity goes back where it was (its component holds engine memory, which must not outlive the engine in
+		// this file-scope state).
+		if (state.BudgetKept)
+		{
+			Editor.GetEditWorld().GetEntities().Insert(std::move(state.BudgetKept), state.BudgetIndex);
+		}
+		state.BudgetEvicted.clear();
 		state.Edit = EEdit::Done;
 	};
 
