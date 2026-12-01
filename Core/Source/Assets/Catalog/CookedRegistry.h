@@ -29,9 +29,10 @@
  * (Assets/Cook/CookedRegistryWriter.h); a Release host mounts it at start-up (§8.1 step 6) and reads it through ICatalog;
  * CLooseChunkSource (Assets/Io/LooseChunkSource.h) resolves chunks through its CHUNKS section. Compiled into Release.
  *
- * File format, version 2 (M7 decision 11: version 1 had no raw records). Little endian. A fixed header, a section table,
- * then the sections, each at a 16-byte aligned offset with zero padding between them. Every integer is written byte by
- * byte, so the bytes are the same on any host.
+ * File format, version 2 (M7 decision 11: version 1 had no raw records; M8's cooked sub-asset records, a texture's
+ * variants, need no change: M8 decision 29). Little endian. A fixed header, a section table, then the sections, each at
+ * a 16-byte aligned offset with zero padding between them. Every integer is written byte by byte, so the bytes are the
+ * same on any host.
  *
  *   offset  0  "FRTCREG1"                         8  u32 FormatVersion (2)       12 u32 SectionCount (15)
  *          16  the target's name, 32 bytes, zero padded ("Win64-D3D12")
@@ -47,7 +48,7 @@
  *              entry, ~0 with no chunk); DebugName u32[N] (a NAMES offset, ~0 none); AssetType u16[N] (a TYPES index);
  *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none); Flags u16[N] (1 Override, 2 Primary, 4 Raw);
  *              Chunk u16[N]; ChunkCount u16[N]. A raw record (Flags 4) is an asset of a kind the packager still copies
- *              raw (Texture, Model, Mesh, InputActionMap, InputAction until their milestones) that a cooked asset's
+ *              raw (Model, Mesh, InputActionMap, InputAction until their milestones; Texture until M8) that a cooked asset's
  *              Header imports: no chunk (FirstChunk ~0, ChunkCount 0), its asset and reflected types, its mount path
  *              in NAMES whatever Flags bit 0 says ("file#label" for a sub-asset), and its own PATHS entry - the only
  *              path a package keeps of a file it ships raw (FindRawMountPath).
@@ -61,8 +62,9 @@
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it); a raw record's own mount path. A "path#label" resolves through its own entry (a raw record's of a
- *              sub-asset) or through its file's path and ResolveRow (a row key; the cook converts no sub-asset).
+ *              it); a raw record's own mount path; a cooked sub-asset's "file#label" for each of its file's paths (from
+ *              M8, a texture's variant: M8 decision 29). A "path#label" resolves through its own entry (a cooked
+ *              sub-asset's, or a raw record's of a sub-asset) or through its file's path and ResolveRow (a row key).
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev (decision 4).
  *   Bundles    Count 0 until M10.

@@ -45,17 +45,6 @@ namespace frt::graphics
 FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
 	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live);
 
-/**
- * The pre-M8 form, whose callback named a decided texture's file (non-empty: it resolves), kept only for a caller that
- * decides no texture and whose file R8b may not edit (Graphics/Render/MaterialLibrary.cpp's default-only apply, Mask 0,
- * S0a's file): the same rule, TextureExists being a non-empty answer. Requested gone with that caller's next edit.
- */
-inline void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
-	TFunctionRef<FString (assets::SAssetId64)> TextureFile, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
-{
-	ApplyMaterialData(Data, Mask, Default, [&TextureFile] (assets::SAssetId64 Id) { return !TextureFile(Id).IsEmpty(); }, TextureIds, Live);
-}
-
 #if FRT_WITH_DEV_TOOLS
 /**
  * Decision 36's compare (dev only): the 18 authored fields - DiffuseAlbedo, BaseColorTexturePath, Metallic, Roughness,

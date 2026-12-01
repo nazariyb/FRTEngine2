@@ -56,7 +56,7 @@ memory::TRefShared<SMaterial> MakeTransient (const std::filesystem::path& Materi
 {
 	SMaterial live;
 	live.SourcePath = MaterialPath;
-	ApplyMaterialData(SMaterialData {}, 0u, Default, [] (assets::SAssetId64) { return FString(); }, {}, live);
+	ApplyMaterialData(SMaterialData {}, 0u, Default, [] (assets::SAssetId64) { return false; }, {}, live);
 	return memory::NewShared<SMaterial>(std::move(live));
 }
 
