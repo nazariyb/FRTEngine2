@@ -44,9 +44,9 @@
 // GPU queue, wanted while thousands of file reads are on DirectStorage's queue, is made once they completed, so
 // DirectStorage's buffer registration neither crashes the process nor loses a read (twelve new backends in a child); and
 // the fake (CFakeIoBackend) and DirectStorage report the same groups with the same statuses for the same batches (the
-// fake's parity). On the hardware adapter (DirectStorageGpuTest, FRT_GPU_TESTS=1, under the GPU lock, decision 40): 200 batches of
-// mixed sizes, each report counted against its fence (0 reported before it), and the bad band in the middle group of a
-// batch. DirectStorage logs no error record in any of them.
+// fake's parity). On the hardware adapter (DirectStorageGpuTest, FRT_GPU_TESTS=1, under the GPU lock, decision 40): 200
+// batches of mixed sizes, each report counted against its fence (0 reported before it), and the bad band in the middle
+// group of a batch. DirectStorage logs no error record in any of them.
 //
 // No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend
 // is reached through IIoBackend, the host factory and the two seams declared below; the GPU tests' D3D12 is GpuTestSupport's
@@ -3200,7 +3200,8 @@ int RunFirstGpuQueueChild (std::span<const FString> Arguments)
 		for (uint32 g = 0u; g < FirstGpuQueueGroups; ++g)
 		{
 			const uint64 offset = uint64 { (g * 37u) % blocks } * FirstGpuQueueReadBytes;
-			reads.push_back(MakeRead(file, offset, std::span<uint8>(destination).subspan(size_t { g } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes)));
+			const std::span<uint8> into = std::span<uint8>(destination).subspan(size_t { g } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes);
+			reads.push_back(MakeRead(file, offset, into));
 			groupEnds.push_back(FirstGpuQueueFillerGroups + g + 1u);
 		}
 		CTestTexture texture(device, 900u + round, 64u, 64u, 1u);
@@ -3234,12 +3235,15 @@ int RunFirstGpuQueueChild (std::span<const FString> Arguments)
 				wrong += failed[g] ? 1u : 0u;
 				continue;
 			}
-			const std::span<const uint8> bytes(destination.data() + size_t { g - FirstGpuQueueFillerGroups } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes);
+			const size_t at = size_t { g - FirstGpuQueueFillerGroups } * FirstGpuQueueReadBytes;
+			const std::span<const uint8> bytes(destination.data() + at, FirstGpuQueueReadBytes);
 			wrong += failed[g] || FindWrongByte(bytes, seed, reads[g].Offset) != bytes.size() ? 1u : 0u;
 		}
 		platform::SNativeFence fence;
 		const std::vector<CGpuSink::SReport> written = gpuSink.Of(gpuBatch);
-		gpu += written.size() != 1u || written[0].Status.bFailed || !backend->GetGpuFence(gpuBatch, fence) || !ReadsBackAsWritten(texture, fence, 0u, 1u) ? 1u : 0u;
+		const bool bLanded = written.size() == 1u && !written[0].Status.bFailed && backend->GetGpuFence(gpuBatch, fence)
+			&& ReadsBackAsWritten(texture, fence, 0u, 1u);
+		gpu += bLanded ? 0u : 1u;
 		backend->CloseFile(file);
 		backend->AttachGpuDevice(nullptr);
 		backend.reset();
@@ -3585,10 +3589,11 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReport
 // as its own, while its completion thread takes completions from the same ring. With file reads in flight the registration
 // may take a read's completion, which that read then never gets, and the completion thread the registration's, which it
 // reads as a request at address 0 - the editor's empty-DDC smoke's access violation at 0x74 in dstoragecore.dll. So the
-// backend makes a GPU queue only while no file read is in flight (see "GPU writes" in the backend). Twelve rounds in a child
-// (RunFirstGpuQueueChild), each a new backend whose first GPU batch comes while 1024 file reads are on DirectStorage's
-// queue: every read reports with its bytes, the GPU write lands, and the child ends normally. The race is DirectStorage's,
-// so nothing makes it certain without the wait; on the backend before the wait the child crashed or lost a read in most runs.
+// backend makes a GPU queue only while no file read is in flight (the backend's file comment). Twelve rounds in a child
+// (RunFirstGpuQueueChild), each a new backend whose first GPU batch comes while about 3000 file reads are on
+// DirectStorage's queue: every read reports with its bytes, the GPU write lands, and the child ends normally. The race is
+// DirectStorage's, so no test can make it certain; without the wait the child crashed (0xC0000005) in its first round in
+// 10 runs of 10, a breakpoint trace showing about 200 reads in flight as the registration ran and took one's completion.
 TEST_F(DirectStorageIoBackendTest, ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead)
 {
 	constexpr uint64 Seed = 61u;

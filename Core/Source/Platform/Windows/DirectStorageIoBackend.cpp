@@ -91,8 +91,8 @@
  * (completion UserData 0) on the ring the file reads use and takes the next completion there as its own, while its
  * completion thread takes the same ring's completions as requests (dstoragecore.dll's IORingFileSystem). With reads in
  * flight the registration may take a read's completion, which that read then never gets, and the completion thread the
- * registration's, a request at address 0: the editor's empty-DDC smoke died in 2 of 12 to 6 of 11 runs with a read of
- * 0x74 in dstoragecore.dll, and a breakpoint trace saw the registration take a read's completion with 10 reads in
+ * registration's, a request at address 0: the editor's empty-DDC smoke died in 7 of 36 runs (R8b's: 6 of 11) with a read
+ * of 0x74 in dstoragecore.dll, and a breakpoint trace saw the registration take a read's completion with 10 reads in
  * flight. So while a GPU queue is to be made and a file group the I/O thread enqueued is not complete, it takes no file
  * slice; it makes the queue once every such group is (its status entry complete: DirectStorage took its reads'
  * completions). The traces saw no registration at a queue's release, nor at a later queue on the same device.
