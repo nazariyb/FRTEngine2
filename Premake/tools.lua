@@ -6,10 +6,12 @@
 --
 --   setup      registers this engine under its name (Engine.frtengine), so shared projects find
 --              it, gives the checkout's hashed text files LF line endings (Line endings, below),
---              generates its solution and writes its IDE hints for .frt files (IDE hints, below):
+--              generates its solution and writes its IDE hints for .frt files (IDE hints, below),
+--              turns the pre-commit hook on and installs the style tools (Tools/Lint/Style.py):
 --              the first thing to run in a new checkout. With --project (a project's FRT.bat
---              setup) it writes that project's IDE hints and nothing else. With --hooks[=off] it
---              only turns the pre-commit hook on or off for one clone
+--              setup) it writes that project's IDE hints and turns its hook on, nothing else. With
+--              --hooks[=off] it only turns the pre-commit hook on or off for one clone; once off, a
+--              later setup leaves it off
 --   new        creates a project from a template, sets up its git repository, generates its
 --              solution: FRT.bat new --name=MyGame [--template=Demo] [--layout=embedded] [--build]
 --              (--no-generate: no solution)
@@ -22,6 +24,9 @@
 --              (Packaging, below)
 --   verify     the check before a merge: builds, Core-Test, lints, smoke runs and captures
 --              compared with recorded baselines (Tools/Verify/Verify.py says what and how)
+--   style      checks the C++ style of the lines a change touches, or with --fix lays them out
+--              (Tools/Lint/Style.py, Docs/CodeStyle.md): FRT.bat style [--fix] [--staged |
+--              --base=<rev> | --all] [--whole] [<file>...]
 --   assets     the asset system's command line, AssetTool: FRT.bat assets <verb> [arguments]
 --              for the project, or for the engine's own content (Assets, below)
 --   check-builders
@@ -171,7 +176,38 @@ newoption
 newoption
 {
 	trigger     = "hooks",
-	description = "setup: only turn the pre-commit hook on for this clone, or --project's (--hooks=off: off), and change nothing else"
+	description = "setup: only turn the pre-commit hook on for this clone, or --project's (--hooks=off: off, and a later setup leaves it off), and change nothing else"
+}
+
+newoption
+{
+	trigger     = "fix",
+	description = "style: lay out the lines instead of only reporting them"
+}
+
+newoption
+{
+	trigger     = "staged",
+	description = "style: the staged changes (what the pre-commit hook checks), not the working tree's"
+}
+
+newoption
+{
+	trigger     = "base",
+	value       = "REV",
+	description = "style: the commits since the merge base with REV (what CI checks); check only"
+}
+
+newoption
+{
+	trigger     = "all",
+	description = "style: every tracked C++ file, whole"
+}
+
+newoption
+{
+	trigger     = "whole",
+	description = "style: whole files, not only the changed lines"
 }
 
 -----------------------------------------
@@ -1903,7 +1939,10 @@ end
 -----------------------------------------
 
 -- FRT.bat setup --hooks[=off]: core.hooksPath of one clone, the engine's or --project's, and nothing else: no
--- registration and no solution, so a project's clone can turn it on, and nothing installs it implicitly. An engine
+-- registration and no solution, so a project's clone can turn it on. A plain setup turns it on too (bByDefault), since
+-- the hook is where the style is enforced (Docs/CodeStyle.md), unless --hooks=off turned it off before: that is kept in
+-- the clone's config (frt.hooks=off), and only an explicit --hooks turns the hook on again. A plain setup never fails
+-- over the hook: it says why the hook is not on instead (no git, not a repository, another tool's hooks). An engine
 -- inside the clone (the engine's own checkout, a project's Engine/ submodule) is named relatively, from the top of the
 -- work tree, as git reads it, so it holds wherever the clone is and in every worktree of it; a shared engine elsewhere
 -- has only its absolute path. The hook itself: Tools/GitHooks/pre-commit; the others there pass on to the clone's
@@ -1914,12 +1953,20 @@ local function isFrtHooksPath(value)
 	return value ~= nil and value:gsub("\\", "/"):gsub("/+$", ""):match("Tools/GitHooks$") ~= nil
 end
 
-local function setupHooks(value)
+local function setupHooks(value, bByDefault)
 	if value ~= "" and value ~= "off" then
 		fail("setup: --hooks takes no value, or =off to turn the hook off")
 	end
+	-- A plain setup says why the hook is not on and goes on; --hooks fails.
+	local function refuse(message)
+		if bByDefault then
+			print("The pre-commit hook is not on: " .. message .. ".")
+			return
+		end
+		fail("setup --hooks: " .. message)
+	end
 	if not outputOf("git --version") then
-		fail("setup --hooks: git is not on PATH")
+		return refuse("git is not on PATH")
 	end
 	local project, delegated = commandProject("setup")
 	if delegated then
@@ -1930,7 +1977,7 @@ local function setupHooks(value)
 	-- Asked of git: its spelling of the top level may not be ours (a subst or mapped drive, a junction).
 	local prefix = outputOf("git -C " .. quoted(clone) .. " rev-parse --show-prefix")
 	if not prefix then
-		fail("setup --hooks: " .. winpath(clone) .. " is not in a git repository")
+		return refuse(winpath(clone) .. " is not in a git repository")
 	end
 
 	local current = outputOf(gitConfig .. "--local --get core.hooksPath")
@@ -1938,6 +1985,9 @@ local function setupHooks(value)
 		current = nil
 	end
 	if value == "off" then
+		if not runCommand(gitConfig .. "--local frt.hooks off") then
+			fail("setup --hooks=off: git config failed in " .. winpath(clone))
+		end
 		if current and not isFrtHooksPath(current) then
 			print("core.hooksPath of " .. winpath(clone) .. " is " .. current .. ", not FRT's hooks: left as it is.")
 			return
@@ -1945,13 +1995,21 @@ local function setupHooks(value)
 		if current and not runCommand(gitConfig .. "--local --unset core.hooksPath") then
 			fail("setup --hooks=off: git config failed in " .. winpath(clone))
 		end
-		print("The pre-commit hook is off for " .. winpath(clone) .. ".")
+		print("The pre-commit hook is off for " .. winpath(clone) .. ", and a later setup leaves it off (FRT.bat " ..
+			"setup --hooks turns it on).")
+		return
+	end
+	if bByDefault and outputOf(gitConfig .. "--local --get frt.hooks") == "off" then
+		print("The pre-commit hook stays off for " .. winpath(clone) .. " (FRT.bat setup --hooks turns it on).")
 		return
 	end
 	if current and not isFrtHooksPath(current) then
-		fail("setup --hooks: core.hooksPath of " .. winpath(clone) .. " is already " .. current .. ", another tool's " ..
+		return refuse("core.hooksPath of " .. winpath(clone) .. " is already " .. current .. ", another tool's " ..
 			"hooks, and git runs the hooks of one folder only. Unset it (git config --unset core.hooksPath) to use FRT's, " ..
-			"which run the clone's own .git/hooks too.")
+			"which run the clone's own .git/hooks too")
+	end
+	if not bByDefault then
+		runCommand(gitConfig .. "--local --unset frt.hooks")
 	end
 
 	local hooks = path.join(ROOT_DIR, "Tools/GitHooks")
@@ -2000,24 +2058,42 @@ local function setupHooks(value)
 	end
 end
 
+-- The tools Tools/Lint/Style.py runs (clang-format, tree-sitter), pinned, in a virtual environment per user: installed
+-- here so that the first commit does not wait for them. Without Python or a network, it says so and setup goes on:
+-- the hook installs them on its first run.
+local function setupStyleTools()
+	local interpreter = python()
+	if not interpreter then
+		print("The style tools are not installed: Tools/Lint/Style.py needs Python 3.9 or newer (the py launcher or " ..
+			"python on PATH).")
+		return
+	end
+	if not runCommand(interpreter .. " -I " .. quoted(rootpath("Tools/Lint/Style.py")) .. " --install") then
+		print("The style tools are not installed (see above): the pre-commit hook installs them on its first run.")
+	end
+end
+
 newaction
 {
 	trigger     = "setup",
-	description = "Register this engine for projects to find by name, give its text files LF, generate its solution and " ..
-		"write its IDE hints; with --project, only write that project's IDE hints",
+	description = "Register this engine for projects to find by name, give its text files LF, generate its solution, " ..
+		"write its IDE hints and turn the pre-commit hook on; with --project, only that project's IDE hints and hook",
 	execute     = function ()
 		if _OPTIONS["hooks"] ~= nil then
 			setupHooks(_OPTIONS["hooks"])
 			return
 		end
-		-- A project's checkout: its own per-clone files only, which are its IDE hints. The engine it uses has its own
-		-- setup, run in the engine's checkout.
+		-- A project's checkout: its own per-clone files only, which are its IDE hints and its hook. The engine it uses
+		-- has its own setup, run in the engine's checkout.
 		if _OPTIONS["project"] then
 			local project, delegated = commandProject("setup")
 			if delegated then
 				return
 			end
 			setupIdeHints(project.Dir, "Local/Schemas/frt.schema.json", project.Name, rootpath("Schemas/frt.schema.json"))
+			print("")
+			setupStyleTools()
+			setupHooks("", true)
 			print("")
 			print("The engine's own setup (registration, line endings, its solution): " .. winpath(rootpath("FRT.bat")) .. " setup")
 			return
@@ -2037,6 +2113,9 @@ newaction
 		generate(nil)
 		print("")
 		setupIdeHints(ROOT_DIR, "Schemas/frt.schema.json", path.getbasename(solutionFile(nil)), nil)
+		print("")
+		setupStyleTools()
+		setupHooks("", true)
 		print("")
 		print("Open " .. winpath(solutionFile(nil)) .. " and start the editor to create or open a project,")
 		print("or: FRT.bat new --name=MyGame [--template=Demo] [--layout=embedded] [--build]")
@@ -2200,7 +2279,8 @@ newaction
 			"Engine/, a git submodule"))
 		if hasGit then
 			print("  A new git repository, with everything added: commit when ready.")
-			print("  Optional: FRT.bat setup --hooks checks asset and meta pairs before each commit, in this clone.")
+			print("  FRT.bat setup, in the project, turns on the pre-commit hook: asset and meta pairs and the C++ style " ..
+				"(Docs/CodeStyle.md) before each commit, in this clone.")
 		end
 	end
 }
@@ -2566,8 +2646,8 @@ newaction
 	end
 }
 
--- The engine's merge gate. There is no CI, and byte-exact D3D12 captures need a GPU machine, so
--- it runs here: Tools/Verify/Verify.py, which says what it checks.
+-- The engine's merge gate. CI checks only the style (.github/workflows/Style.yml), and byte-exact D3D12 captures need
+-- a GPU machine, so it runs here: Tools/Verify/Verify.py, which says what it checks.
 newaction
 {
 	trigger     = "verify",
@@ -2615,6 +2695,37 @@ newaction
 		if not runCommand(command) then
 			fail("verify failed (the summary above says what)")
 		end
+	end
+}
+
+-- FRT.bat style: Tools/Lint/Style.py (Docs/CodeStyle.md) in the engine's checkout, or in --project's. Its exit code is
+-- the command's: 1 when something is not laid out or a name breaks a rule, 2 when the tools could not run.
+newaction
+{
+	trigger     = "style",
+	description = "Check the C++ style of the lines a change touches (Tools/Lint/Style.py, Docs/CodeStyle.md): " ..
+		"[--fix] [--staged|--base=<rev>|--all] [--whole] [<file>...]",
+	execute     = function ()
+		local project, delegated = commandProject("style")
+		if delegated then
+			return
+		end
+		local interpreter = python() or fail("style: needs Python 3.9 or newer (the py launcher or python on PATH)")
+		local command = interpreter .. " -I " .. quoted(rootpath("Tools/Lint/Style.py")) .. " " ..
+			quoted("--root=" .. (project and project.Dir or ROOT_DIR))
+		for _, switch in ipairs({ "fix", "staged", "all", "whole" }) do
+			if _OPTIONS[switch] then
+				command = command .. " --" .. switch
+			end
+		end
+		-- Not a path: quoted() would turn --base=origin/main into origin\main.
+		if _OPTIONS["base"] then
+			command = command .. " " .. argumentText("--base=" .. _OPTIONS["base"])
+		end
+		for _, file in ipairs(_ARGS or {}) do
+			command = command .. " " .. quoted(path.getabsolute(file, _WORKING_DIR or os.getcwd()))
+		end
+		os.exit(exitCodeOf(runCommand(command)))
 	end
 }
 
