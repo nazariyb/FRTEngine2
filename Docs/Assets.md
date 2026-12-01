@@ -1395,11 +1395,13 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   `DirectStorageIoBackendTest`'s GPU cases (WARP, normal suite) and the hardware pair `DirectStorageGpuTest`
   (`FRT_GPU_TESTS=1`, verify's `Core-Test GPU tests` step), `MaterialBridgeTest`'s, `AssetStageTest`'s and
   `WatchedReloadTest`'s texture cases, `MigrateTextures`, `CookTextureTest`. `TextureStreamingBenchmarkTest`:
-  `SixtyFourTexturesLoadThroughThePoolFromAWarmDdc` (dev builds, guarded in Development: `LoadMs`,
-  `MainThreadUsPerTexture`, `FinalizeUsPerTexture`, `IssueUsPerTexture`), and `SixtyFourCookedTexturesLoadThroughThePool`
-  and `IdlePumpWithTwoHundredResidentTextures` (Release-capable, over loose cooked chunks and the fake device; in the
-  nightly, new figures judged from M9a); `TextureBuildBenchmarkTest.BuildsDemoSizedTexturesAtAFixedRate`
-  (`DecodeMipsMsPerMiB`, Development). `FinalizeUsPerTexture` is reported against the design target of 200 us.
+  `SixtyFourTexturesLoadThroughThePoolFromAWarmDdc` (dev builds: `LoadMs`, `MainThreadUsPerTexture`,
+  `FinalizeUsPerTexture`, `IssueUsPerTexture`), and `SixtyFourCookedTexturesLoadThroughThePool` and
+  `IdlePumpWithTwoHundredResidentTextures` (Release-capable, over loose cooked chunks and the fake device; in the nightly,
+  new figures judged from M9a) report their figures and guard none of them yet: decision 42's guards come from runs on
+  the merged tip, in a commit of their own; `TextureBuildBenchmarkTest.BuildsDemoSizedTexturesAtAFixedRate`
+  (`DecodeMipsMsPerMiB`) is guarded in Development. `FinalizeUsPerTexture` is reported against the design target of
+  200 us.
 
 ## Cooking and packages (M6)
 
