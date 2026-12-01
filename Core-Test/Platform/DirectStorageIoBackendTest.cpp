@@ -3137,13 +3137,14 @@ constexpr FStringLiteral FirstGpuQueueChildMode = "dstorage-first-gpu-queue";
  * The first-GPU-queue child (a process of its own: what it guards against crashes its process or loses a read for good).
  * Rounds times: a new backend - so a new DirectStorage factory, whose first memory-source queue on a device makes that
  * device's staging resources and registers their buffers on its IoRings - reads File at Normal priority in one batch:
- * FirstGpuQueueFillerGroups groups of one 256 KiB read each into one scratch buffer (512 MiB, so DirectStorage still reads
- * while the GPU queue is made, its staging heap included), then FirstGpuQueueGroups groups of one 64 KiB read each into
- * destinations of their own. Once the first group reported, with the others on DirectStorage's file queue, it issues a
- * one-write GPU batch on the I/O test device: the backend's first GPU batch, so it makes the first GPU queue. Every group
- * must report within 20 s, unfailed, the 64 KiB ones with File's bytes, and the GPU write must land. Prints
- * "first-gpu-queue rounds=<n> lost=<groups never reported> wrong=<groups failed or with wrong bytes> gpu=<GPU writes failed
- * or wrong>"; after a lost group it ends at once (the backend could never be destroyed: it waits for every group).
+ * FirstGpuQueueFillerGroups groups of one 256 KiB read each into one scratch buffer of 256 KiB (512 MiB in all, so
+ * DirectStorage still reads while the GPU queue is made, its staging heap included), then FirstGpuQueueGroups groups of
+ * one 64 KiB read each into destinations of their own. Once the first group reported, with the others on DirectStorage's
+ * file queue, it issues a one-write GPU batch on the I/O test device: the backend's first GPU batch, so it makes the
+ * first GPU queue. Every group must report within 20 s, unfailed, the 64 KiB ones with File's bytes, and the GPU write
+ * must land. Prints "first-gpu-queue rounds=<n> lost=<groups never reported> wrong=<groups failed or with wrong bytes>
+ * gpu=<GPU writes failed or wrong>"; after a lost group it ends at once (the backend could never be destroyed: it waits
+ * for every group).
  * Arguments: <file> <seed> <file size> <rounds>.
  */
 constexpr uint32 FirstGpuQueueGroups = 1024u;
