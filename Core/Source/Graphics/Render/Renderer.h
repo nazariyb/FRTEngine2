@@ -94,9 +94,10 @@ public:
 	 * most 10 s, Admit refused from then on), then the manager's PumpUntil(IsIdle) for up to 10 s - a timeout logs
 	 * "[assets] exit: not idle after 10 s" and what DumpLoaded lists, a wait that cannot progress (PumpUntil logs that
 	 * itself) "[assets] exit: not idle, the wait cannot progress", and either goes on - then the pool unregisters, is
-	 * uninstalled and releases every resource (ReleaseAll), the queue is flushed (FlushCommandQueue, unless a frame is
-	 * recording) so no executed list still waits on a DirectStorage fence, the scene's tick stops and only then the I/O
-	 * backend gets a null device, which destroys its GPU queues.
+	 * uninstalled and releases every resource (ReleaseAll), the queue is flushed (FlushCommandQueue, always: a frame still
+	 * recording, which the contract rules out and dev builds assert, is abandoned first) so no executed list still waits on a
+	 * DirectStorage fence, the scene's tick stops and only then the I/O backend gets a null device, which destroys its GPU
+	 * queues.
 	 * Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
 	 * The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
 	 */

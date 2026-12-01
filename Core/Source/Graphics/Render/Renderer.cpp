@@ -319,6 +319,8 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 	}
 	if (assets::CAssetManager* const attachedAssets = Assets)
 	{
+		// Between frames (the contract): the flush below may not run while the frame list is open.
+		frt_assert(!bCommandListRecording);
 		assets::CStreamableManager* const attached = &attachedAssets->GetStreamableManager();
 		CGpuTexturePool& textures = Scene->GetTextures();
 		// M8 decision 16: the scene's claims go first (the pool keeps its resources), then the pool drains - its queued
@@ -366,10 +368,11 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 			assets::SetTexturePool(nullptr);
 		}
 		textures.ReleaseAll();
-		if (!bCommandListRecording)
-		{
-			FlushCommandQueue();
-		}
+		// The flush is unconditional (decision 16): a frame still recording here, which the contract rules out (asserted
+		// above), is abandoned first - nothing of it executes - so that the flush can run and no executed list is left waiting
+		// on a fence of the GPU queues AttachGpuDevice(nullptr) destroys.
+		AbandonFrame();
+		FlushCommandQueue();
 		Scene->SetResidencyTick(nullptr);
 		Scene->SetAssets(nullptr);
 		access.AttachGpuDevice(nullptr);
