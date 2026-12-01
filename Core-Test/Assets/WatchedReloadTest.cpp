@@ -9,8 +9,15 @@
 // the new value); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the file
 // falls back to the caller's default; rewriting a base reloads a loaded material whose `base:` names it,
 // once, with the new inherited value, and an unrelated loaded material does not reload.
-// Everything runs in directories with non-ASCII names, on the real Windows watcher; the material cases need
-// the dev pipeline (the registry and the build service), so Release skips them.
+// Textures reload the same way (M8 decision 19): an image rewritten in a project, claimed as the GPU scene claims it, and
+// the watcher flushed reloads its slot once (one Reloaded change, ContentVersion + 1) and the GpuTextures pool (on the
+// fake device, its writes landed by a fake I/O backend wrapping the blocking one) replaces the texture - the old SRV until
+// the new one publishes, then the old resource released; a malformed rewrite keeps the published texture and logs LOAD001
+// once. (The other half of decision 10's retry, an image added after a default string failed to resolve and claimed on the
+// next pass, is MaterialBridgeTest's: it needs the GPU scene's test access, which lives there.)
+// Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
+// the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
+// Headless does not compile.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -20,11 +27,15 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/FileWatcherService.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
@@ -392,5 +403,212 @@ TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrel
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.7f) << "the new inherited value";
 	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
 	EXPECT_EQ(world.Stone->Version, stoneVersion) << "an unrelated loaded material does not reload";
+}
+#endif
+
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/FakeIoBackend.h"
+#include "Assets/Types/TextureType.h"
+#include "Graphics/FakeTextureDevice.h"
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
+#include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Platform/IoBackend.h"
+
+namespace
+{
+constexpr FStringLiteral GuidRust = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f104";
+
+// A 4x4 uncompressed 32-bit TGA (top-left origin), its texels a function of Seed.
+std::vector<uint8> MakeTga (uint8 Seed)
+{
+	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u, 4u, 0u, 32u, 0x28u };
+	for (uint32 i = 0u; i < 16u; ++i)
+	{
+		tga.push_back(static_cast<uint8>(Seed + i * 7u));
+		tga.push_back(static_cast<uint8>(Seed * 3u + i * 11u));
+		tga.push_back(static_cast<uint8>(255u - Seed - i));
+		tga.push_back(255u);
+	}
+	return tga;
+}
+
+/**
+ * The stage with the watcher, read through a fake I/O backend wrapping the blocking one (the files are real; the pool's GPU
+ * writes land in the fake device's textures), and the GPU scene's GpuTextures pool on the fake device registered, attached
+ * and installed as CRenderer::AttachAssets does; Rust.tga claimed as the GPU scene claims it. Frame() is one engine frame:
+ * the stage's Pump, then the GPU tick. The destructor is the renderer's detach, then the stage's shutdown.
+ */
+struct STextureReloadWorld
+{
+	explicit STextureReloadWorld (FStringView Name)
+		: World(Name)
+		, Fake(MakeFakeDesc())
+		, Inner(platform::CreateBlockingIoBackend())
+	{
+		Fake.SetInner(Inner.get());
+		Render.ExternalWaits = &Waits;
+	}
+
+	~STextureReloadWorld ()
+	{
+		Claim.Release();
+		if (World.Stage != nullptr && bAttached)
+		{
+			(void)Pool.DrainForDetach(10.0);
+			(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, 10.0, assets::EPumpScope::Frame);
+			Engine().UnregisterPool(Pool);
+			Installed.reset();
+			Pool.ReleaseAll();
+			Engine().AttachGpuDevice(nullptr);
+		}
+		World.Stop();
+	}
+
+	static test::CFakeIoBackend::SDesc MakeFakeDesc ()
+	{
+		test::CFakeIoBackend::SDesc fake;
+		fake.Seed = 3u;
+		return fake;
+	}
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World.Manager()); }
+
+	::testing::AssertionResult Start ()
+	{
+		RustFile = World.Content(FStringView("Текстури/Іржа.tga"));
+		const std::vector<uint8> tga = MakeTga(40u);
+		if (!WriteAsset(RustFile, tga, GuidRust))
+		{
+			return ::testing::AssertionFailure() << "the texture was not written";
+		}
+		CMaterialStage::SOptions options;
+		options.bWatcher = true;
+		options.Backend = &Fake;
+		if (const FString error = World.Start(options); !error.IsEmpty())
+		{
+			return ::testing::AssertionFailure() << error.CStr();
+		}
+		Pool.Initialize(Device);
+		Engine().RegisterPool(Pool);
+		Engine().AttachGpuDevice(&DeviceToken);
+		Pool.Attach(Engine().GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		Installed.emplace(Pool);
+		bAttached = true;
+		const assets::SAssetId64 id = IdOf(GuidRust);
+		Claim = World.Manager().Request(std::span<const assets::SAssetId64>(&id, 1u), assets::ELoadPriority::Normal);
+		if (!FramesUntil([&] { return Claim.IsComplete() && Pool.GetSlotState(Claim.GetSlot()).bPublished; }))
+		{
+			return ::testing::AssertionFailure() << "the texture was not published";
+		}
+		return ::testing::AssertionSuccess();
+	}
+
+	void Frame ()
+	{
+		World.Frame();
+		Engine().TickGpu(Render);
+		Waits.clear();
+		for (const assets::SStreamableChange& change : World.Manager().GetChanges())
+		{
+			Reloads += change.Change == assets::EAssetChange::Reloaded && change.Slot == Claim.GetSlot() ? 1u : 0u;
+		}
+	}
+
+	bool FramesUntil (const std::function<bool ()>& Done, double Seconds = 20.0)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(Seconds);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			Frame();
+			std::this_thread::sleep_for(1ms);
+		}
+		return true;
+	}
+
+	[[nodiscard]] uint32 Srv () const { return Pool.GetSrv(Claim.GetSlot()); }
+
+	CMaterialStage World;
+	test::CFakeIoBackend Fake;
+	std::unique_ptr<platform::IIoBackend> Inner;
+	test::CFakeTextureDevice Device;
+	graphics::CGpuTexturePool Pool;
+	std::optional<assets::CScopedTexturePool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	assets::CStreamableHandle Claim;
+	std::filesystem::path RustFile;
+	uint32 Reloads = 0u;
+	int DeviceToken = 0;
+	bool bAttached = false;
+};
+}
+
+
+// M8 decision 19 through the watcher: the rewritten image's slot reloads once (one Reloaded change, ContentVersion + 1, the
+// same slot), the pool queues the new texture as the owner's replacement and keeps answering the old SRV until it publishes,
+// then answers the new one and releases the old resource; its payload has the new mean colour.
+TEST_F(WatchedReloadTest, ARewrittenImageReloadsItsTextureOnceAndThePoolReplacesItAfterThePublication)
+{
+	FRT_TEST_MEMORY_POOL();
+	STextureReloadWorld world("Перезавантаження 重载 текстура");
+	ASSERT_TRUE(world.Start());
+	const assets::HAsset slot = world.Claim.GetSlot();
+	const uint32 oldSrv = world.Srv();
+	ASSERT_NE(oldSrv, graphics::rhi::InvalidDescriptorIndex);
+	const uint32 version = assets::CSlotTable::GetCurrent()->GetContentVersion(slot);
+	const DirectX::XMFLOAT4 oldMean = world.Pool.GetAverageColor(slot);
+
+	const std::vector<uint8> newer = MakeTga(200u);
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.RustFile, FStringView(reinterpret_cast<const char*>(newer.data()), static_cast<uint32>(newer.size()))));
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.GetStats().Replaced == 1u; })) << "the replacement published";
+	for (uint32 i = 0u; i < 20u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(world.Reloads, 1u) << "one Reloaded change";
+	EXPECT_EQ(world.Claim.GetSlot(), slot) << "the same slot";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(slot), version + 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u) << "once";
+	EXPECT_NE(world.Srv(), oldSrv) << "the new texture's SRV";
+	const DirectX::XMFLOAT4 newMean = world.Pool.GetAverageColor(slot);
+	EXPECT_TRUE(newMean.x != oldMean.x || newMean.y != oldMean.y || newMean.z != oldMean.z) << "the new image's mean colour";
+	const test::CFakeTextureDevice::STexture* old = world.Device.FindBySrv(oldSrv);
+	ASSERT_NE(old, nullptr);
+	EXPECT_TRUE(old->bReleased) << "the old resource released once the replacement published";
+	EXPECT_EQ(world.Device.Violations, 0u);
+	EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
+}
+
+// A malformed rewrite (bytes no decoder reads) fails the rebuild: LOAD001 once, and the published texture stays - its SRV
+// and its slot's content version unchanged, nothing replaced.
+TEST_F(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsLoad001Once)
+{
+	FRT_TEST_MEMORY_POOL();
+	STextureReloadWorld world("Перезавантаження 重载 зламана текстура");
+	ASSERT_TRUE(world.Start());
+	const assets::HAsset slot = world.Claim.GetSlot();
+	const uint32 oldSrv = world.Srv();
+	const uint32 version = assets::CSlotTable::GetCurrent()->GetContentVersion(slot);
+
+	test::CLogCapture capture;
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.RustFile, "not an image at all"));
+	EXPECT_TRUE(world.FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; })) << "the failed reload is logged";
+	for (uint32 i = 0u; i < 30u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "once";
+	EXPECT_EQ(world.Srv(), oldSrv) << "the published texture stays";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(slot), version);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u);
+	EXPECT_EQ(world.Reloads, 0u);
 }
 #endif

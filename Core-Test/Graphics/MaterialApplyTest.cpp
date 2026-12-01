@@ -1,17 +1,20 @@
 // The apply rule and the field compare (Graphics/Render/MaterialApply.h; AssetManager-Design §14.1; M7 decisions 4, 10,
-// 12, 36). Invariants:
+// 12, 36; M8 decision 11). Invariants:
 // - ApplyMaterialData recomputes from scratch: every authored field the mask does not decide is the default's (whatever the
 //   live object held: a key deleted from a file falls back to the caller's default), every decided leaf is the asset's -
-//   each bit alone, all bits, none - and a decided texture is TextureFile of its id (TextureIds' canonical id when given,
-//   else the reference's), empty for a null reference, which overrides a default texture;
+//   each bit alone, all bits, none - and a decided texture field is empty (since M8 its texture is the id, which the GPU
+//   scene claims from the bridge entry), a null reference included, which overrides a default texture;
 // - the runtime-only fields come from the default (the shader names, the raster fields, RuntimeIndex, Name - else the
 //   stem of the live object's SourcePath), the derived state is recomputed (UseBaseColorTexture exactly when the base
-//   colour texture is not empty, bAlphaBlend = Default.bAlphaBlend || AlphaMode == Blend), SourcePath and LastWriteTime
-//   are the live object's own, and Version is the live object's previous one plus 1, never a default's: two applies with
-//   the same default give n + 1, then n + 2;
+//   colour field names a texture that resolves: a decided id - TextureIds' canonical id when given, else the reference's -
+//   for which TextureExists answers true, the only id it is asked about, or an undecided non-empty default string;
+//   bAlphaBlend = Default.bAlphaBlend || AlphaMode == Blend), SourcePath and LastWriteTime are the live object's own, and
+//   Version is the live object's previous one plus 1, never a default's: two applies with the same default give n + 1,
+//   then n + 2;
 // - DiffMaterialFields (dev only) sees each of decision 36's fields, naming it, and none of the fields it leaves out.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <filesystem>
@@ -95,11 +98,6 @@ SMaterial MakeDefault ()
 	return material;
 }
 
-FString FileOf (assets::SAssetId64 Id)
-{
-	return FString::Format("P:/Abs/Texture{:x}.png", Id.Value);
-}
-
 FString Bits (float Value)
 {
 	return FString::Format("{:08x}", std::bit_cast<uint32>(Value));
@@ -137,21 +135,21 @@ FString LeafValue (const SMaterial& Material, EMaterialLeaf Leaf)
 	return {};
 }
 
-// What the asset's own leaf holds, as SMaterial's field would after the apply (textures through FileOf).
+// What the asset's own leaf holds, as SMaterial's field would after the apply (a decided texture: empty, M8 decision 11).
 FString AssetValue (const SMaterialData& Data, EMaterialLeaf Leaf)
 {
 	SMaterial expected;
 	expected.DiffuseAlbedo = Data.Albedo.Color;
-	expected.BaseColorTexturePath = Data.Albedo.Texture.IsNull() ? FString() : FileOf(Data.Albedo.Texture.Id);
+	expected.BaseColorTexturePath = FString();
 	expected.Metallic = Data.Metallic;
 	expected.Roughness = Data.Roughness;
 	expected.Emissive = Data.Emissive.Color;
 	expected.EmissiveIntensity = Data.Emissive.Intensity;
-	expected.EmissiveTexturePath = Data.Emissive.Texture.IsNull() ? FString() : FileOf(Data.Emissive.Texture.Id);
-	expected.MetallicRoughnessTexturePath = Data.MetallicRoughnessTexture.IsNull() ? FString() : FileOf(Data.MetallicRoughnessTexture.Id);
-	expected.NormalTexturePath = Data.Normal.Texture.IsNull() ? FString() : FileOf(Data.Normal.Texture.Id);
+	expected.EmissiveTexturePath = FString();
+	expected.MetallicRoughnessTexturePath = FString();
+	expected.NormalTexturePath = FString();
 	expected.NormalScale = Data.Normal.Scale;
-	expected.OcclusionTexturePath = Data.Occlusion.Texture.IsNull() ? FString() : FileOf(Data.Occlusion.Texture.Id);
+	expected.OcclusionTexturePath = FString();
 	expected.OcclusionStrength = Data.Occlusion.Strength;
 	expected.AlphaMode = Data.Alpha.Mode;
 	expected.AlphaCutoff = Data.Alpha.Cutoff;
@@ -172,8 +170,10 @@ SMaterial MakeLive (uint32 Version)
 	return live;
 }
 
+// The apply with a TextureExists that knows every id but those in Missing, recording each id it is asked about.
 void Apply (const SMaterialData& Data, uint64 Mask, const SMaterial& Default, SMaterial& Live,
-	std::span<const assets::SAssetId64> TextureIds = {}, std::vector<assets::SAssetId64>* Asked = nullptr)
+	std::span<const assets::SAssetId64> TextureIds = {}, std::vector<assets::SAssetId64>* Asked = nullptr,
+	std::span<const assets::SAssetId64> Missing = {})
 {
 	ApplyMaterialData(Data, Mask, Default, [&] (assets::SAssetId64 Id)
 	{
@@ -181,7 +181,7 @@ void Apply (const SMaterialData& Data, uint64 Mask, const SMaterial& Default, SM
 		{
 			Asked->push_back(Id);
 		}
-		return FileOf(Id);
+		return std::find(Missing.begin(), Missing.end(), Id) == Missing.end();
 	}, TextureIds, Live);
 }
 }
@@ -280,7 +280,7 @@ TEST(MaterialApplyTest, ANullTextureOverridesTheDefaultsTextureAndTheDerivedStat
 	EXPECT_TRUE(live.NormalTexturePath.IsEmpty());
 	EXPECT_FALSE(live.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "no base colour texture left";
 	EXPECT_EQ(live.EmissiveTexturePath, "Duck_e.png") << "an undecided texture keeps the default's string, relative to the file";
-	EXPECT_TRUE(asked.empty()) << "a null reference asks for no file";
+	EXPECT_TRUE(asked.empty()) << "a null reference asks for no record";
 
 	// bAlphaBlend: the default's, or a blend mode.
 	SMaterialData blend = MakeData();
@@ -304,11 +304,14 @@ TEST(MaterialApplyTest, ANullTextureOverridesTheDefaultsTextureAndTheDerivedStat
 	plain.BaseColorTexturePath.Clear();
 	SMaterial textured = MakeLive(1u);
 	Apply(MakeData(), GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture), plain, textured);
-	EXPECT_EQ(textured.BaseColorTexturePath, FileOf(TextureId(1u)));
+	EXPECT_EQ(textured.BaseColorTexturePath, "") << "a decided texture is its id, its string empty";
 	EXPECT_TRUE(textured.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 }
 
-TEST(MaterialApplyTest, TextureIdsReplaceTheReferencesIdsAndAnIdNothingResolvesGivesAnEmptyPath)
+// M8 decision 11: a decided texture field is empty whatever its id, and TextureExists - asked about the base colour's id
+// alone, the canonical one when TextureIds holds them - decides the flag exactly as the pre-M8 file did (non-empty exactly
+// when the id had a record); an undecided non-empty default string sets it without asking.
+TEST(MaterialApplyTest, DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherTheCanonicalIdHasARecord)
 {
 	const SMaterialData data = MakeData();
 	const SMaterial defaults = MakeDefault();
@@ -317,18 +320,29 @@ TEST(MaterialApplyTest, TextureIdsReplaceTheReferencesIdsAndAnIdNothingResolvesG
 	SMaterial live = MakeLive(1u);
 	std::vector<assets::SAssetId64> asked;
 	Apply(data, MaterialAllLeavesMask, defaults, live, canonical, &asked);
-	EXPECT_EQ(live.BaseColorTexturePath, FileOf(TextureId(11u)));
-	EXPECT_EQ(live.EmissiveTexturePath, FileOf(TextureId(12u)));
-	EXPECT_EQ(live.MetallicRoughnessTexturePath, FileOf(TextureId(13u)));
-	EXPECT_EQ(live.NormalTexturePath, FileOf(TextureId(14u)));
-	EXPECT_EQ(live.OcclusionTexturePath, FileOf(TextureId(15u)));
-	EXPECT_EQ(asked.size(), MaterialTextureCount);
+	EXPECT_EQ(live.BaseColorTexturePath, "");
+	EXPECT_EQ(live.EmissiveTexturePath, "");
+	EXPECT_EQ(live.MetallicRoughnessTexturePath, "");
+	EXPECT_EQ(live.NormalTexturePath, "");
+	EXPECT_EQ(live.OcclusionTexturePath, "");
+	EXPECT_TRUE(live.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_EQ(asked, std::vector<assets::SAssetId64> { TextureId(11u) }) << "the base colour's canonical id, nothing else";
 
-	SMaterial unresolved = MakeLive(1u);
-	ApplyMaterialData(data, GetMaterialLeafBit(EMaterialLeaf::NormalTexture), defaults, [] (assets::SAssetId64) { return FString(); },
-		{}, unresolved);
-	EXPECT_TRUE(unresolved.NormalTexturePath.IsEmpty()) << "renders the factors alone, as a missing file does today";
-	EXPECT_EQ(unresolved.BaseColorTexturePath, "DuckCM.png");
+	// The same with the canonical base colour id unknown: no texture resolves, so no flag (the factors render).
+	SMaterial missing = MakeLive(1u);
+	const assets::SAssetId64 unknown[] = { TextureId(11u) };
+	Apply(data, MaterialAllLeavesMask, defaults, missing, canonical, nullptr, unknown);
+	EXPECT_EQ(missing.BaseColorTexturePath, "");
+	EXPECT_FALSE(missing.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "a decided id with no record";
+
+	// Undecided: the default's non-empty string sets it, and no id is asked about.
+	SMaterial undecided = MakeLive(1u);
+	std::vector<assets::SAssetId64> none;
+	Apply(data, GetMaterialLeafBit(EMaterialLeaf::NormalTexture), defaults, undecided, {}, &none, unknown);
+	EXPECT_TRUE(undecided.NormalTexturePath.IsEmpty());
+	EXPECT_EQ(undecided.BaseColorTexturePath, "DuckCM.png");
+	EXPECT_TRUE(undecided.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_TRUE(none.empty());
 }
 
 

@@ -16,7 +16,6 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Catalog/CookedRegistry.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -32,6 +31,7 @@
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotTable.h"
@@ -39,6 +39,7 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/TextureType.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Config/Config.h"
 #include "Engine/GameModule.h"
@@ -97,13 +98,11 @@ struct CAssetStage::SImpl
 	std::unique_ptr<CStreamableManager> Manager;
 	std::unique_ptr<assets::CAssetManager> Assets;
 	// M7 decision 4: the stage's material bridge, installed from StartUp to ShutDown, and the bridge it found installed
-	// (a test's scoped one, else null), which ShutDown puts back; the raw-file resolver it uses (decision 10: the registry's
-	// in dev, the cooked registry's raw records in cooked mode), and in cooked mode the mount table that resolver maps
-	// through (the package's, decision 7), kept alive as long as it.
+	// (a test's scoped one, else null), which ShutDown puts back.
 	std::unique_ptr<assets::CMaterialBridge> MaterialBridge;
 	assets::CMaterialBridge* PreviousMaterialBridge = nullptr;
-	std::unique_ptr<assets::IRawFilePaths> RawFilePaths;
-	std::shared_ptr<const assets::CMountTable> RawFileMounts;
+	// M8 decision 31: the GpuTextures pool's exit line, printed once (dev).
+	bool bTexturesLinePrinted = false;
 	// [Ddc] Verify (the build service's share of DDC hits it rebuilds): above 0, the exit's "ddc verify" line (decision 31).
 	float DdcVerifyPercent = 0.0f;
 	uint64 StartBuilds = 0u;
@@ -111,9 +110,12 @@ struct CAssetStage::SImpl
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
 	std::unordered_set<FString> ReportedLeaks;
 
-	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged.
+	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged;
+	// the full Pumps since it was armed (the first is never the line's: M8's textures are claimed by the renderer's first
+	// frame after BuildWorld, which comes after that Pump).
 	bool bIdleLineArmed = false;
 	bool bIdleLineLogged = false;
+	uint32 PumpsSinceArmed = 0u;
 	std::unordered_map<uint64, assets::EAssetTypeIndex> Published;
 
 	// Decision 25's transient builds (UpdateTransientBuilds), by the document's main id.
@@ -172,7 +174,7 @@ bool IsPipelineIdle (void* User)
 	return true;
 }
 
-// The [Assets] keys of decision 38, read once at StartUp.
+// The [Assets] keys of decision 38 (and M8 decision 35's GPU keys), read once at StartUp.
 struct SAssetKeys
 {
 	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;
@@ -180,7 +182,7 @@ struct SAssetKeys
 	uint32 SoftCacheMinFrames = 120u;
 	assets::ESyncLoadPolicy SyncLoadPolicy = assets::ESyncLoadPolicy::Count;
 	bool bDisableGpuDecompression = false;
-	uint32 IoStagingMB = 128u;
+	assets::SGpuResidencyDesc Gpu;
 };
 
 SAssetKeys ReadAssetKeys (const config::CConfig& Config)
@@ -189,7 +191,13 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 	keys.CpuDataBudgetBytes = static_cast<uint64>(Config.Get("Assets", "CpuDataBudgetMB", 512u)) * 1024u * 1024u;
 	keys.FinalizeBudgetMs = static_cast<double>(std::max(Config.Get("Assets", "FinalizeBudgetMs", 2.0f), 0.0f));
 	keys.SoftCacheMinFrames = Config.Get("Assets", "SoftCacheMinFrames", 120u);
-	keys.IoStagingMB = Config.Get("Assets", "IoStagingMB", 128u);
+	// M8 decision 35: the GPU pools' keys, with the code defaults SGpuResidencyDesc holds (Core/Config/Engine.ini has no
+	// [Assets] section); the renderer hands them to the GpuTextures pool at its attach.
+	const assets::SGpuResidencyDesc defaults;
+	keys.Gpu.UploadBudgetMB = Config.Get("Assets", "UploadBudgetMB", defaults.UploadBudgetMB);
+	keys.Gpu.DeterministicGpuBudgetMB = Config.Get("Assets", "DeterministicGpuBudgetMB", defaults.DeterministicGpuBudgetMB);
+	keys.Gpu.GpuTextureShare = std::clamp(Config.Get("Assets", "GpuTextureShare", defaults.GpuTextureShare), 0.0f, 1.0f);
+	keys.Gpu.IoStagingMB = Config.Get("Assets", "IoStagingMB", defaults.IoStagingMB);
 	const FString policy = Config.Get("Assets", "SyncLoadPolicy", FStringView("Count"));
 	if (policy.View().Equals<ESearchCase::IgnoreCaseAscii>("Fail"))
 	{
@@ -210,6 +218,26 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 	}
 	return keys;
 }
+
+#if FRT_WITH_DEV_TOOLS
+// M8 decision 31's exit line of the installed GpuTextures pool (ITexturePool::GetStats, so the stage needs no pool header),
+// once per stage; nothing without a pool (headless hosts, a renderer already detached).
+void LogTexturesLine (CAssetStage::SImpl& Stage)
+{
+	const assets::ITexturePool* const pool = assets::GetInstalledTexturePool();
+	if (pool == nullptr || Stage.bTexturesLinePrinted)
+	{
+		return;
+	}
+	Stage.bTexturesLinePrinted = true;
+	const assets::STexturePoolStats stats = pool->GetStats();
+	constexpr double MiB = 1024.0 * 1024.0;
+	log::Info(log::Assets, "textures: claimed {} (distinct), published {} (distinct), replaced {}, failed {}, issue-order breaks {}, claim-order "
+		"breaks {}, uploaded {:.1f} MiB, peak staging {:.1f} MiB", stats.Claimed, stats.Published, stats.Replaced, stats.Failed,
+		stats.IssueOrderBreaks, stats.ClaimOrderBreaks, static_cast<double>(stats.UploadedBytes) / MiB,
+		static_cast<double>(stats.PeakStagingBytes) / MiB);
+}
+#endif
 
 // The leak report's lines ("[assets] leaked ..."), each logged once as a warning of its own; a line Reported holds already
 // (the same slot leaked by as many refs at the exit barrier) is not logged again.
@@ -570,7 +598,7 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 		platform::SIoBackendDesc backend;
 		backend.bDevHost = FRT_WITH_DEV_TOOLS != 0;
 		backend.bDisableGpuDecompression = keys.bDisableGpuDecompression;
-		backend.StagingMB = keys.IoStagingMB;
+		backend.StagingMB = keys.Gpu.IoStagingMB;
 		FString error;
 		s.OwnBackend = platform::CreateHostIoBackend(backend, &error);
 		if (s.OwnBackend == nullptr)
@@ -648,7 +676,17 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	streamable.FinalizeBudgetMs = keys.FinalizeBudgetMs;
 	streamable.SoftCacheMinFrames = keys.SoftCacheMinFrames;
 	streamable.SyncLoadPolicy = keys.SyncLoadPolicy;
+	streamable.Gpu = keys.Gpu;
 	s.Manager = std::make_unique<CStreamableManager>(streamable);
+#if !defined(FRT_HEADLESS)
+	// M8 decision 35: a texture subresource write is never split and a chunk may be 16 MiB (decision 23), so below 16 the
+	// backend refuses the larger writes and their textures fail (decision 17). A host with a GPU pool says so once.
+	if (keys.Gpu.IoStagingMB < 16u)
+	{
+		log::Warning(log::Assets, "[Assets] IoStagingMB={} is below 16: a texture write larger than {} MiB (a chunk may be 16 MiB) is refused and "
+			"its texture fails", keys.Gpu.IoStagingMB, keys.Gpu.IoStagingMB);
+	}
+#endif
 	assets::SAssetManagerDesc front;
 	front.Catalog = s.GetCatalog();
 	front.Streamable = s.Manager.get();
@@ -664,33 +702,14 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 		pool.WatchHighWater(s.Desc.MemoryPool, assets::CpuDataHighWaterBytes);
 	}
 	// The material bridge (M7 decision 4): one live SMaterial per material GUID for the stage's life, installed for the
-	// material asset type and the façade. It turns decided texture ids into files (decision 10): in dev through the
-	// registry, in cooked mode through the cooked registry's raw records (decision 11) and the package's mount table
-	// (decision 7: the one the host gave, else the installed one).
+	// material asset type and the façade. A texture the asset decides is its canonical id, which the GPU scene claims (M8
+	// decisions 10, 11): no file is resolved for it in any mode.
 	s.MaterialBridge = std::make_unique<assets::CMaterialBridge>();
 	s.PreviousMaterialBridge = assets::GetInstalledMaterialBridge();
 	assets::SetMaterialBridge(s.MaterialBridge.get());
 #if FRT_WITH_DEV_TOOLS
-	if (s.Registry != nullptr && s.Desc.Mounts != nullptr)
-	{
-		s.RawFilePaths = assets::CreateRegistryRawFilePaths(*s.Registry, *s.Desc.Mounts);
-		s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
-	}
 	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
 #endif
-	if (s.Cooked != nullptr)
-	{
-		s.RawFileMounts = s.Desc.Mounts != nullptr ? s.Desc.Mounts : paths::GetMountTable();
-		if (s.RawFileMounts != nullptr)
-		{
-			s.RawFilePaths = assets::CreateCookedRawFilePaths(*s.Cooked, *s.RawFileMounts);
-			s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
-		}
-		else
-		{
-			log::Warning(log::Assets, "no mount table: the textures a cooked material decides resolve to no file, and its factors render alone");
-		}
-	}
 	s.StartReads = s.Dispatcher->GetStats().GroupsIssued;
 
 	log::Info(log::Assets, "stage: backend={} target={} source={}", s.Backend->GetName(), assets::GetTargetDesc(s.Desc.Target).Name,
@@ -719,20 +738,22 @@ void CAssetStage::Pump (uint64 Frame)
 		return;
 	}
 	s.NotePublished();
-	if (s.bIdleLineArmed && s.Assets->IsIdle())
+	if (s.bIdleLineArmed && ++s.PumpsSinceArmed > 1u && s.Assets->IsIdle())
 	{
 		uint32 data = 0u;
 		uint32 raw = 0u;
 		uint32 material = 0u;
+		uint32 texture = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
 			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
 			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
+			texture += kind == assets::EAssetTypeIndex::Texture ? 1u : 0u;
 		}
 		const assets::SStreamingStats stats = s.Manager->GetStats();
-		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}), failed {}, sync loads {}", Frame, s.Published.size(),
-			data, raw, material, stats.FailedTotal, stats.SyncLoadsInGameplay);
+		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}), failed {}, sync loads {}", Frame,
+			s.Published.size(), data, raw, material, texture, stats.FailedTotal, stats.SyncLoadsInGameplay);
 		s.bIdleLineLogged = true;
 		s.Published = {};
 	}
@@ -746,6 +767,10 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 		return;
 	}
 	s.bExitUnloaded = true;
+#if FRT_WITH_DEV_TOOLS
+	// M8 decision 31: the GpuTextures pool's figures, while the renderer still has it installed (its detach comes after).
+	LogTexturesLine(s);
+#endif
 	// Decision 6: the build service first (its running steps may run game builder code; it commits them and closes its
 	// logs), then the registry (the deferred computed tags, the commits, the exit snapshot while the game's types are bound),
 	// then the barrier. After both, neither writes a file.
@@ -810,6 +835,8 @@ void CAssetStage::ShutDown ()
 	s.bRunning = false;
 
 #if FRT_WITH_DEV_TOOLS
+	// M8 decision 31's textures line when no exit printed it and a pool is still installed (a host that skipped the exit).
+	LogTexturesLine(s);
 	// Decision 6's quiesce when no UnloadGameModuleForExit ran it (both are idempotent): the pool's drain below destroys
 	// the completions of what the build service and the registry still have in flight, and a registry that still counts
 	// a scan in flight would wait for it for good in its ShutDown.
@@ -859,8 +886,6 @@ void CAssetStage::ShutDown ()
 			frt_assert(assets::GetInstalledMaterialBridge() == s.MaterialBridge.get());
 			assets::SetMaterialBridge(s.PreviousMaterialBridge);
 			s.MaterialBridge.reset();
-			s.RawFilePaths.reset();
-			s.RawFileMounts.reset();
 		}
 		if (!s.bExitLinePrinted)
 		{
@@ -896,8 +921,11 @@ void CAssetStage::ShutDown ()
 		{
 			log::Info(log::Assets, "ddc verify: {} checked, {} differed (BUILD002)", counters.VerifyChecks, counters.VerifyMismatches);
 		}
-		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits, {} state appends", counters.Builds, counters.DdcHits,
-			counters.StateHits + counters.WorkerStateHits, counters.StateAppends);
+		// M8 decision 31: the state hits of the main thread's fast path told from the worker path's, and the images the
+		// texture kernel decoded in this process (the builder's decodes: a warm run decodes none).
+		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits ({} main thread), {} state appends, {} images decoded", counters.Builds,
+			counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits, counters.StateAppends,
+			assets::GetImagesDecodedCount());
 	}
 	s.BuildService.reset();
 #endif

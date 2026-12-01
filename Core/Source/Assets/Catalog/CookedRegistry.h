@@ -246,8 +246,9 @@ public:
 	/**
 	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
 	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or
-	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which is unchanged (game ABI): the
-	 * cooked raw-file resolver (Assets/Catalog/RawFilePaths.h) reads it. Any thread.
+	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which is unchanged (game ABI). Since M8
+	 * (decision 11) no runtime code reads it: it stays for `dump cooked-registry` and the kinds still raw until M9a and M10.
+	 * Any thread.
 	 */
 	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;
 	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }

@@ -17,6 +17,7 @@
 #include "Platform/FileSystem.h"
 
 #if !defined(FRT_HEADLESS)
+#include "Assets/Types/TextureType.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #endif
@@ -118,19 +119,13 @@ void CAutomation::Configure (CEngine& Engine, const CWorldScene& World)
 	// The engine applied the scripted-run rules at start-up from the same keys.
 	frt_assert(!bActive || HasAutomationKeys(Config));
 
-	// Textures (CTextureManager, until M8 moves them to the asset manager) and the asset manager (§8.10) stream
-	// deterministically; CEngine::StartUp switched the manager already, before the fonts and the first BuildWorld loaded.
-	const bool bDeterministic = bActive && Config.Get("Automation", "DeterministicStreaming", true);
+	// The asset manager streams deterministically (§8.10), and the GpuTextures pool with it (M8 decision 9: it reads the
+	// manager's mode); CEngine::StartUp switched the manager already, before the fonts and the first BuildWorld loaded.
+	bDeterministic = bActive && Config.Get("Automation", "DeterministicStreaming", true);
 	if (CAssetStage* stage = Engine.GetAssetStage(); stage != nullptr && bDeterministic)
 	{
 		stage->SetDeterministic(true, 0u);
 	}
-#if !defined(FRT_HEADLESS)
-	if (graphics::CRenderer* renderer = Engine.GetRenderer())
-	{
-		renderer->GetScene().GetTextures().SetDeterministic(bDeterministic);
-	}
-#endif
 }
 
 void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRenderView* View, float RealDeltaSeconds)
@@ -155,13 +150,28 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 
 #if !defined(FRT_HEADLESS)
 	graphics::CRenderer* renderer = Engine.GetRenderer();
+	if (renderer && bDeterministic)
+	{
+		// M8 decision 9: a deterministic GPU texture batch not reported within its bound was logged once by the pool
+		// ("[assets] error: GPU texture writes not reported after 30 s ..."); the scripted run then fails with exit code 1,
+		// so verify sees a failure, not a process timeout. The count rises with each such batch (it starts again at an
+		// attach, which only start-up makes in a scripted run).
+		const uint32 timeouts = renderer->GetScene().GetTextures().GetStats().ReportTimeouts;
+		if (timeouts > SeenReportTimeouts)
+		{
+			std::fprintf(stderr, "[automation] error: GPU texture writes not reported in time at frame %llu (%u batch(es)); the run fails\n",
+				static_cast<unsigned long long>(frame), timeouts);
+			std::fflush(stderr);
+			ExitFrame = -1;
+			Engine.RequestQuit(1);
+		}
+		SeenReportTimeouts = timeouts;
+	}
 	if (View && renderer && CaptureFrame >= 0 && !bCaptureRequested && frame >= CaptureFrame)
 	{
-		// Textures still streaming would be missing from the image, and an asset still loading could change it: the capture
-		// waits for both (M6 decision 41: the asset manager idle; IsStreamingIdle becomes Assets.IsIdle in M8).
-		const bool bTexturesIdle = renderer->GetScene().IsStreamingIdle();
-		const bool bAssetsIdle = Engine.GetAssets().IsIdle();
-		if (bTexturesIdle && bAssetsIdle)
+		// Textures still streaming would be missing from the image, and an asset still loading could change it: since M8 one
+		// check covers both (decision 15), the asset manager idle with every registered pool, the GpuTextures pool included.
+		if (renderer->GetScene().IsStreamingIdle())
 		{
 			View->RequestCapture(CapturePath, bCaptureHdr);
 			bCaptureRequested = true;
@@ -174,10 +184,9 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 		}
 		else if (frame >= CaptureFrame + CaptureTimeoutFrames)
 		{
-			const char* what = !bTexturesIdle && !bAssetsIdle ? "textures still streaming and assets still loading"
-				: !bTexturesIdle ? "textures still streaming" : "assets still loading (the asset manager is not idle)";
-			std::fprintf(stderr, "[automation] error: %s at frame %llu, %lld frames past CaptureFrame; no capture written\n", what,
-				static_cast<unsigned long long>(frame), static_cast<long long>(CaptureTimeoutFrames));
+			std::fprintf(stderr, "[automation] error: textures still streaming or assets still loading (the asset manager is not idle) at "
+				"frame %llu, %lld frames past CaptureFrame; no capture written\n", static_cast<unsigned long long>(frame),
+				static_cast<long long>(CaptureTimeoutFrames));
 			std::fflush(stderr);
 			bCaptureRequested = true;
 			ExitFrame = -1;

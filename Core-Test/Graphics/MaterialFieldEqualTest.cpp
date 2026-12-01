@@ -6,7 +6,9 @@
 // by the real CBuildService into a temp DDC (through Document: every committed material is a `.frt` since the content
 // migrations, and Material.Legacy names no build since piece C7d), its value decoded by the material asset type and
 // applied through a fresh bridge per block over the block's default, texture fields as the mount paths of the files they
-// name. A failure names the material, the use and the field.
+// name: a default string's through the mount table, and since M8 (decision 11, where a decided field is empty and its
+// texture is the bridge entry's id) a decided texture's as its record's mount path in the template's registry, read from
+// the bridge entry's canonical ids and present mask. A failure names the material, the use and the field.
 // One registry per template (a guest stage: no snapshot, nothing written in the template) and one temp DDC per suite, with
 // a non-ASCII name; a value the temp DDC does not hold where the service published it (the template's own BuildState.log,
 // which FRT.bat package's cook writes, names records of another DDC) is decision 36's miss, rebuilt as a load's is; the stage installs its bridge and each block a scoped one on top, and none is left installed. Over 2 s
@@ -30,9 +32,9 @@
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/Catalog.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Types/MaterialType.h"
@@ -119,7 +121,9 @@ bool ReadValues (assets::CBuildService& Builds, assets::SAssetId64 Id, std::vect
  * build service builds it (EnsureNow), its published values are read - a value the DDC does not hold is decision 36's
  * miss: ReportReadFailure, built again, read once more, as a load does - and the material asset type decodes and
  * finalizes them as a slot's load does - Finalize applying through the installed bridge, here a fresh scoped one over
- * Default, with the stage's registry turning decided texture ids into files. False with Error naming the step that failed.
+ * Default - then every texture field becomes a mount path: a default string's through the mount table (ToMountTextures),
+ * a decided one's (empty since M8 decision 11) as the record of the bridge entry's canonical id in the stage's registry
+ * names it. False with Error naming the step that failed.
  */
 bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Material, const SMaterial& Default, SMaterial& Out, FString& Error)
 {
@@ -150,8 +154,6 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 	}
 
 	const assets::CScopedMaterialBridge bridge;
-	const std::unique_ptr<assets::IRawFilePaths> files = assets::CreateRegistryRawFilePaths(*World.Stage->GetCatalogRegistry(), *World.Mounts);
-	bridge->SetRawFilePaths(files.get());
 	(void)bridge->RegisterDefault(id, Default, Material.File);
 	const assets::IAssetType& type = assets::GetMaterialAssetType();
 	assets::SDecodeInput in;
@@ -190,8 +192,40 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 		return false;
 	}
 	Out = *live;
-	bridge->SetRawFilePaths(nullptr);
-	return ToMountTextures(Out, *World.Mounts, Error);
+	if (!ToMountTextures(Out, *World.Mounts, Error))
+	{
+		return false;
+	}
+	// M8 decision 11: a decided texture field is empty and the texture is the entry's canonical id; what it opens is the file
+	// its record names, as a mount path (a sub-entry's: its file's), empty for an id the registry does not hold.
+	const assets::SMaterialBridgeEntry* entry = bridge->GetEntry(id);
+	if (entry == nullptr || entry->TextureIds.size() != MaterialTextureCount)
+	{
+		Error = "the bridge holds no entry with its texture ids";
+		return false;
+	}
+	FString* const fields[MaterialTextureCount] = { &Out.BaseColorTexturePath, &Out.EmissiveTexturePath, &Out.MetallicRoughnessTexturePath,
+		&Out.NormalTexturePath, &Out.OcclusionTexturePath };
+	const assets::CRegistryView& view = World.Stage->GetCatalogRegistry()->Live();
+	for (uint32 i = 0u; i < MaterialTextureCount; ++i)
+	{
+		if ((entry->PresentMask & GetMaterialLeafBit(MaterialTextureLeaves[i])) == 0u)
+		{
+			continue;
+		}
+		if (!fields[i]->IsEmpty())
+		{
+			Error = FString::Format("its decided texture field {} holds '{}', not the empty string", i, *fields[i]);
+			return false;
+		}
+		const std::optional<assets::SRecordId> record = entry->TextureIds[i].IsValid() ? view.Find(entry->TextureIds[i]) : std::nullopt;
+		assets::SAssetData data;
+		if (record.has_value() && view.GetRecord(view.GetOwner(*record), data))
+		{
+			*fields[i] = data.MountPath;
+		}
+	}
+	return true;
 }
 }
 
