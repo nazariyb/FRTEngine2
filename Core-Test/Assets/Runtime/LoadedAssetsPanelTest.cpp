@@ -24,6 +24,18 @@
 //   fields come from; a default registered after the first Finalize re-applies, and the view follows the new Version
 //   though the slot's payload and ContentVersion stay; a material still building says that handles get the placeholder
 //   and shows the facade's live object without fields (nothing decoded yet), and gets its fields once it loads;
+// - a texture slot's view (M8; piece V8; a synthetic cooked texture loaded by frt.Texture's type into the GpuTextures pool
+//   over CFakeTextureDevice and the fake backend's GPU writes, in ManualStep) is its payload - size, mips, colour space,
+//   format, mean colour, tight and footprint bytes - and the installed pool's state for it (ITexturePool::GetSlotState): the
+//   view follows that state from queued to written to published (SRV, the bytes the pool charges it) though the slot's
+//   payload, state and ContentVersion stay; a reload's shadow shows its new payload and its owner's pool entry (the
+//   owner's texture still published, the replacement queued, both charged), and the owner's view moves to the new texture
+//   once it publishes; with the pool installed the window draws the pool's figures and the swatch. A texture not finalized
+//   yet has no entry; one whose GPU write failed (decision 18) stays Ready, and its view names the failure (and that an
+//   entry-less state looks the same) until the pool has made the dev checker, then says failed with the checker's SRV and
+//   nothing charged. Headless builds compile no pool, so those cases are theirs to skip; with no pool installed (every
+//   configuration with editor data, Headless included) a texture's Finalize fails and its view says the host has no GPU
+//   pool;
 // - the window draws in an ImGui context of the test's own, frame after frame (ImGui's own checks of its stacks at
 //   every frame's end), with a manager and without one, and holds no request afterwards.
 #include <gtest/gtest.h>
@@ -47,14 +59,26 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/TextureType.h"
 #include "BuildConfig.h"
 #include "Graphics/Render/Material.h"
 #include "Reflect/TypeRegistry.h"
 #include "Reflect/TypeDesc.h"
 #include "UI/LoadedAssetsPanel.h"
 
+// MakeSyntheticTexture in every configuration; the fake device and the pool outside Headless only (the header guards them).
+#include "Graphics/FakeTextureDevice.h"
+
 #if !defined(FRT_HEADLESS)
+#include <chrono>
+#include <optional>
+#include <thread>
+
 #include "imgui.h"
+
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Log/LogCapture.h"
 #endif
 
 using namespace frt;
@@ -717,5 +741,302 @@ TEST(LoadedAssetsPanelTest, TheWindowDrawsWithAndWithoutAManagerAndHoldsNothingA
 	frames.DrawFrame(panel, nullptr, bOpen);
 	EXPECT_FALSE(bOpen);
 	(void)openRequests;
+#endif
+}
+
+#if !defined(FRT_HEADLESS)
+namespace
+{
+constexpr double TextureWaitSeconds = 10.0;
+constexpr uint32 GpuTexturesColumn = 1u;   // SlotTable.h: CpuData 0, GpuTextures 1
+
+/**
+ * The test world with the texture runtime the renderer sets up (M8 decision 5), as GpuTexturePoolTest's: frt.Texture in the
+ * world's type registry, the pool over the fake device registered with the manager, attached to its dispatcher and installed,
+ * the fake backend given a device, ManualStep reads (the test completes them, and the GPU batches). Tick() is the renderer's
+ * GPU tick. The destructor is the renderer's detach (decision 16).
+ */
+class CPanelTextureWorld
+{
+public:
+	CPanelTextureWorld ()
+		: World(test::SStreamableWorldDesc { .Mode = test::CFakeIoBackend::EMode::ManualStep, .bProvider = true, .Name = "LoadedAssetsTexture" })
+	{
+		TextureIndex = World.Types.Registry.Register(GetTextureAssetType().GetInfo());
+		Pool.Initialize(Device);
+		World.Engine().RegisterPool(Pool);
+		World.Engine().AttachGpuDevice(&DeviceToken);
+		Pool.Attach(World.Engine().GetIoDispatcher(), SGpuResidencyDesc {});
+		Installed.emplace(Pool);
+		Render.ExternalWaits = &Waits;
+	}
+
+	~CPanelTextureWorld ()
+	{
+		World.Handles.clear();
+		EXPECT_TRUE(Pool.DrainForDetach(TextureWaitSeconds));
+		EXPECT_TRUE(World.Get().PumpUntil([&] { return World.Get().IsIdle(); }, TextureWaitSeconds, EPumpScope::Frame));
+		World.Engine().UnregisterPool(Pool);
+		Installed.reset();
+		Pool.ReleaseAll();
+		World.Engine().AttachGpuDevice(nullptr);
+	}
+
+	CPanelTextureWorld (const CPanelTextureWorld&) = delete;
+	CPanelTextureWorld& operator= (const CPanelTextureWorld&) = delete;
+
+	void Tick ()
+	{
+		World.Engine().TickGpu(Render);
+		Waits.clear();
+	}
+
+	// Completes the fake's reads (no GPU tick) until Done holds; false after the deadline.
+	bool ReadUntil (TFunctionRef<bool ()> Done)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(TextureWaitSeconds);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			(void)World.Fake.CompleteAll();
+			(void)World.Get().PumpUntil([&] { return Done() || World.Fake.GetPendingGroupCount() > 0u; }, 0.05);
+			std::this_thread::yield();
+		}
+		return true;
+	}
+
+	test::CStreamableTestWorld World;
+	test::CFakeTextureDevice Device;
+	graphics::CGpuTexturePool Pool;
+	std::optional<CScopedTexturePool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	EAssetTypeIndex TextureIndex = EAssetTypeIndex::Invalid;
+	int DeviceToken = 0;
+};
+
+// The pool's line of a texture slot's view.
+FString PoolLine (FStringView States, FStringView Srv, uint64 Bytes)
+{
+	return FString::Format("GpuTextures: {}; {}; {} bytes charged", States, Srv, Bytes);
+}
+}
+#endif
+
+TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueuedToPublishedAndAReloadShowsItsOwnersEntry)
+{
+#if defined(FRT_HEADLESS)
+	GTEST_SKIP() << "Headless builds compile no GpuTextures pool";
+#elif !FRT_WITH_EDITOR_DATA
+	GTEST_SKIP() << "Release has no payload view";
+#else
+	FRT_TEST_MEMORY_POOL();
+	CPanelTextureWorld world;
+	const test::SSyntheticTexture first = test::MakeSyntheticTexture(256u, 128u, 0u, ETextureColorSpace::Srgb, 7u);
+	ASSERT_EQ(first.Plan.Mips.size(), 9u);
+	const SAssetId64 id = TestId(61u);
+	world.World.AddAsset(id, world.TextureIndex, first.GetChunkTexts());
+	world.World.Handles.push_back(world.World.Get().Request(std::span<const SAssetId64>(&id, 1u)));
+	ASSERT_TRUE(world.ReadUntil([&] { return world.World.Handles[0].IsComplete(); }));
+	ASSERT_FALSE(world.World.Handles[0].HasFailures());
+	const HAsset slot = world.World.Table.Find(id);
+	ASSERT_EQ(world.World.StateOf(slot), EAssetState::Ready);
+	const uint32 contentVersion = world.World.Table.GetContentVersion(slot);
+	const void* const payload = world.World.Table.GetPayload(slot);
+
+	// Finalized and admitted, not yet issued: the payload, and the pool's entry queued.
+	ui::CLoadedAssetsModel model;
+	model.Select(slot);
+	model.Refresh(world.World.Get());
+	const ui::SLoadedAssetRow row = model.DescribeSlot(slot);
+	EXPECT_EQ(row.AssetType, "frt.Texture");
+	EXPECT_EQ(row.Bytes, world.World.Table.GetResidentBytes(slot, GpuTexturesColumn)) << "the slot's charges";
+	EXPECT_EQ(row.Bytes, first.Plan.FootprintBytes);
+	const FString firstLine = FString::Format("frt.Texture: 256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.027, 0.250, 0.500, 1.000); {} tight bytes, "
+		"{} footprint bytes", first.Plan.TightBytes, first.Plan.FootprintBytes);
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("queued", "no SRV", first.Plan.FootprintBytes)));
+	std::vector<ui::SLoadedAssetField> fields;
+	EXPECT_FALSE(model.DescribePayload(fields)) << "a texture's payload has no reflected fields";
+	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+
+	// Issued: written. The slot's payload, state and ContentVersion stay; the view follows the pool.
+	world.Tick();
+	ASSERT_TRUE(world.Pool.GetSlotState(slot).bWritten);
+	model.Refresh(world.World.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("written", "no SRV", first.Plan.FootprintBytes)));
+
+	// Reported, then published by the next tick: its SRV.
+	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
+	world.Tick();
+	const uint32 firstSrv = world.Pool.GetSrv(slot);
+	ASSERT_EQ(firstSrv, test::CFakeTextureDevice::FirstSrv);
+	ASSERT_EQ(world.World.StateOf(slot), EAssetState::Ready);
+	ASSERT_EQ(world.World.Table.GetContentVersion(slot), contentVersion);
+	ASSERT_EQ(world.World.Table.GetPayload(slot), payload);
+	model.Refresh(world.World.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("published", FString::Format("SRV {}", firstSrv).View(),
+		first.Plan.FootprintBytes)));
+	std::printf("[loaded assets] texture view:\n%s\n", FString(model.GetPayloadNote()).CStr());
+
+	// A reload (decision 19): the shadow's texture is admitted as the owner's replacement, the owner's still published.
+	const test::SSyntheticTexture next = test::MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 8u);
+	world.World.SetChunks(id, next.GetChunkTexts());
+	world.World.Republish(id);
+	world.World.Catalog.MarkChanged(id);
+	world.World.Pump();
+	ASSERT_TRUE(world.ReadUntil([&] { return world.Pool.GetSlotState(slot).bQueued; })) << "the shadow finalized and was admitted for its owner";
+	model.Refresh(world.World.Get());
+	HAsset shadow;
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		if (model.DescribeRow(i).bReload)
+		{
+			shadow = model.GetRowSlot(i);
+		}
+	}
+	ASSERT_TRUE(shadow.IsValid()) << "the reload's shadow is listed";
+	const uint64 bothCharged = first.Plan.FootprintBytes + next.Plan.FootprintBytes;
+	const FString bothLine = PoolLine("queued, published", FString::Format("SRV {}", firstSrv).View(), bothCharged);
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, bothLine)) << "the owner's view: its replacement queued";
+	model.Select(shadow);
+	model.Refresh(world.World.Get());
+	const FString nextLine = FString::Format("frt.Texture: 128x64, 8 mip(s), Srgb, Rgba8Unorm, mean colour (0.031, 0.250, 0.500, 1.000); {} tight bytes, "
+		"{} footprint bytes", next.Plan.TightBytes, next.Plan.FootprintBytes);
+	std::printf("[loaded assets] a reload's shadow (%s):\n%s\n", ui::GetAssetStateName(world.World.StateOf(shadow)).CStr(),
+		FString(model.GetPayloadNote()).CStr());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{} (a reload of slot {}: the pool holds its texture as that slot's replacement)\n{}", nextLine,
+		slot.Index, bothLine));
+
+	// The swap, the replacement written and published: the owner's view is the new texture's, its old charge gone.
+	model.Select(slot);
+	world.World.Pump();
+	world.Tick();
+	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
+	world.Tick();
+	const uint32 nextSrv = world.Pool.GetSrv(slot);
+	ASSERT_NE(nextSrv, firstSrv);
+	model.Refresh(world.World.Get());
+	EXPECT_FALSE(world.World.Table.IsLive(shadow)) << "the shadow went with the swap";
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", nextLine, PoolLine("published", FString::Format("SRV {}", nextSrv).View(),
+		next.Plan.FootprintBytes)));
+
+	// The window draws the texture's view, the swatch and the pool's figures, frame after frame.
+	CImGuiFrames frames;
+	ui::CLoadedAssetsPanel panel;
+	bool bOpen = true;
+	panel.GetModel().Select(slot);
+	for (uint32 frame = 0u; frame < 2u; ++frame)
+	{
+		EXPECT_GT(frames.DrawFrame(panel, &world.World.Get(), bOpen), 0) << frame;
+	}
+	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Texture: 128x64")) << FString(panel.GetModel().GetPayloadNote()).CStr();
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.ResidentCount, 1u);
+	EXPECT_EQ(stats.Replaced, 1u);
+#endif
+}
+
+TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTheCheckersSrvOnceThePoolHasMadeIt)
+{
+#if defined(FRT_HEADLESS)
+	GTEST_SKIP() << "Headless builds compile no GpuTextures pool";
+#elif !FRT_WITH_EDITOR_DATA
+	GTEST_SKIP() << "Release has no payload view";
+#else
+	FRT_TEST_MEMORY_POOL();
+	CPanelTextureWorld world;
+	const test::SSyntheticTexture texture = test::MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 9u);
+	const uint32 failing = static_cast<uint32>(texture.Chunks[1].size());
+	world.World.Fake.SetFaultHook([failing] (const test::CFakeIoBackend::SReadInfo& Read)
+	{
+		test::CFakeIoBackend::SReadFault fault;
+		fault.bFail = Read.Path.IsEmpty() && Read.Size == failing;   // its first GPU write (a memory source), as GpuTexturePoolTest's
+		return fault;
+	});
+	const SAssetId64 id = TestId(62u);
+	world.World.AddAsset(id, world.TextureIndex, texture.GetChunkTexts());
+	world.World.Handles.push_back(world.World.Get().Request(std::span<const SAssetId64>(&id, 1u)));
+	const HAsset slot = world.World.Table.Find(id);
+	ASSERT_TRUE(slot.IsValid());
+
+	// Not finalized yet: its type's placeholder, and no entry, since the pool admits a texture when it finalizes.
+	ui::CLoadedAssetsModel model;
+	model.Select(slot);
+	model.Refresh(world.World.Get());
+	const EAssetState loading = world.World.StateOf(slot);
+	ASSERT_NE(loading, EAssetState::Ready);
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("placeholder ({}): frt.Texture's empty payload\nGpuTextures: no entry for it (the pool "
+		"admits a texture when it finalizes)", ui::GetAssetStateName(loading)));
+
+	ASSERT_TRUE(world.ReadUntil([&] { return world.World.Handles[0].IsComplete(); }));
+	ASSERT_FALSE(world.World.Handles[0].HasFailures());
+	ASSERT_EQ(world.World.StateOf(slot), EAssetState::Ready);
+	model.Refresh(world.World.Get());
+	const FString queuedNote(model.GetPayloadNote());
+	const uint32 newline = queuedNote.View().Find('\n');
+	ASSERT_NE(newline, FStringView::NotFound);
+	const FString payloadLine(queuedNote.View().Left(newline));
+	EXPECT_TRUE(payloadLine.View().StartsWith("frt.Texture: 64x64, 7 mip(s), Srgb")) << payloadLine.CStr();
+	EXPECT_EQ(queuedNote, FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
+
+	// Issued, then its write fails; the manager's CPU tick takes the report in and the pool fails the texture: its entry stays
+	// with nothing queued, written, published or charged, and the slot stays Ready. No checker yet (the pool makes it in
+	// its next GPU tick), so the state is the empty one and the line names both a failure and no entry.
+	world.Tick();
+	ASSERT_TRUE(world.Pool.GetSlotState(slot).bWritten);
+	test::CLogCapture capture;
+	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
+	world.World.Pump();
+	ASSERT_EQ(world.Pool.GetStats().Failed, 1u) << "the pool's TickCpu took the failed report in";
+	ASSERT_EQ(world.Pool.GetSrv(slot), STexturePoolSlotState {}.Srv) << "no checker before the next GPU tick";
+	ASSERT_EQ(world.World.StateOf(slot), EAssetState::Ready) << "GPU presence is the pool's";
+	uint32 failureLines = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		failureLines += entry.Line.Contains("LOAD001") ? 1u : 0u;
+	}
+	EXPECT_EQ(failureLines, 1u) << "the pool's failure line";
+	model.Refresh(world.World.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\nGpuTextures: nothing queued, written, published or charged: its GPU writes failed "
+		"(LOAD001 names it; its SRV is the checker's once the pool has made it), or the pool has no entry for it", payloadLine));
+
+	// The next GPU tick makes the checker (decision 18), whose SRV the failed texture answers from now on: named failed, the
+	// SRV named the checker's, nothing charged.
+	world.Tick();
+	const uint32 checkerSrv = world.Pool.GetSrv(slot);
+	const test::CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(checkerSrv);
+	ASSERT_NE(checker, nullptr) << "the failed texture answers the checker";
+	ASSERT_EQ(checker->Name, FString("FRT failed texture"));
+	model.Refresh(world.World.Get());
+	std::printf("[loaded assets] a failed texture's view:\n%s\n", FString(model.GetPayloadNote()).CStr());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("failed", FString::Format("the checker's SRV {}",
+		checkerSrv).View(), 0u)));
+#endif
+}
+
+TEST(LoadedAssetsPanelTest, WithNoGpuPoolInstalledATextureSlotFailsAndItsViewSaysTheHostHasNone)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_EQ(GetInstalledTexturePool(), nullptr);
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .Name = "LoadedAssetsNoPool" });
+	const EAssetTypeIndex textureType = world.Types.Registry.Register(GetTextureAssetType().GetInfo());
+	ASSERT_TRUE(world.Types.Registry.IsValid(textureType));
+	const SAssetId64 id = TestId(71u);
+	world.AddAsset(id, textureType, test::MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Linear, 3u).GetChunkTexts());
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&id, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	const HAsset slot = world.Table.Find(id);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Failed);
+	ui::CLoadedAssetsModel model;
+	model.Select(slot);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.DescribeSlot(slot).Error, "finalize failed: frt.Texture has no GPU pool in this host");
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_EQ(FString(model.GetPayloadNote()), "placeholder (Failed): frt.Texture's empty payload\nGpuTextures: no GPU pool is installed in this host");
+#else
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("payloads are shown where editor data is compiled"));
 #endif
 }

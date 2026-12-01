@@ -363,6 +363,12 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult resave = Run({ "help", "resave" });
 	ASSERT_EQ(resave.ExitCode, 0) << resave.Errors.CStr();
 	EXPECT_FALSE(resave.Output.Contains("--references")) << resave.Output.CStr();
+
+	// M8 (decision 30): size's row names --ddc, the DDC half of the size model.
+	const test::SProcessResult size = Run({ "help", "size" });
+	ASSERT_EQ(size.ExitCode, 0) << size.Errors.CStr();
+	EXPECT_TRUE(size.Output.Contains("size [--target=<T>] [--top=N]: ")) << size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains("size --ddc: per asset type, the DDC values the mount's BuildState points at")) << size.Output.CStr();
 }
 
 TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
@@ -438,6 +444,8 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// resave --references is gone (M7 decision 17); migrate's options are its own.
 		{ ProjectArgument(), "resave", "--references" }, { ProjectArgument(), "migrate", "--all", "--material-uses" },
 		{ ProjectArgument(), "migrate", "--all", "--references" },
+		// size --ddc (M8) takes no --target or --top: the DDC half is the BuildState's, whatever target built it.
+		{ ProjectArgument(), "size", "--ddc", "--top=2" }, { ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{
@@ -1433,10 +1441,11 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 // validate --ci reports what has no meta and the missing Schemas/Migrations.yml and writes nothing; new-meta creates one
 // meta by its path on disk; migrate --all creates the others, skips that one, converts the legacy material's texture path
 // to a reference by GUID (material-refs, M7), renames the material to a .frt document whose meta keeps its GUID and names
-// the old path (documents.material, M7) and records the three, while its preview runs metas alone (material-refs and
-// documents wait for what metas would write); validate as the owner is then clean of errors; fix restores a lost meta byte for
-// byte from the verified copy the last writer's snapshot holds; resave --metas rewrites a hand-edited meta; status names
-// the provider and the metas pending; explain shows the meta.
+// the old path (documents.material, M7), finds its albedo texture already in the Srgb space its slot needs and writes no
+// meta for it (texture-colorspaces, M8) and records the four, while its preview runs metas alone (material-refs, documents
+// and texture-colorspaces wait for what metas would write); validate as the owner is then clean of errors; fix restores a
+// lost meta byte for byte from the verified copy the last writer's snapshot holds; resave --metas rewrites a hand-edited
+// meta; status names the provider and the metas pending; explain shows the meta.
 TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasThroughTheTool)
 {
 	RemoveMetasAndMigrations();
@@ -1471,7 +1480,8 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		EXPECT_EQ(preview.ExitCode, 0) << preview.Output.CStr() << preview.Errors.CStr();
 		EXPECT_EQ(count(preview.Output, "meta"), 3u) << preview.Output.CStr();
 		EXPECT_EQ(count(preview.Output, "material"), 0u) << preview.Output.CStr();
-		for (const FStringView step : { FStringView("material-refs"), FStringView("documents") })
+		EXPECT_EQ(count(preview.Output, "texture"), 0u) << preview.Output.CStr();
+		for (const FStringView step : { FStringView("material-refs"), FStringView("documents"), FStringView("texture-colorspaces") })
 		{
 			uint32 waiting = 0u;
 			for (const reflect::CDataTree& line : ParseJsonLines(preview.Output))
@@ -1503,7 +1513,7 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(migrated.ExitCode, 0) << migrated.Output.CStr() << migrated.Errors.CStr();
 	EXPECT_EQ(count(migrated.Output, "meta"), 2u) << "the other texture and the material: " << migrated.Output.CStr();
 	EXPECT_EQ(read(stone), stoneMeta) << "a meta that exists is skipped";
-	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n");
+	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
 	// material-refs (M7 decisions 16 and 17), over the metas the step before created: the material's texture path is now
 	// the texture's GUID with the path as its hint. Then documents (decision 18) renames the material and its meta to a .frt
 	// document without the legacy header, the meta keeping the GUID metas gave it and naming the old path.
@@ -1539,6 +1549,16 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		EXPECT_FALSE(std::filesystem::exists(ProjectDir / legacy.ToPath())) << FString(legacy).CStr();
 	}
 	EXPECT_FALSE(std::filesystem::exists(ProjectDir / FStringView("Content/Notes/нотатки.txt.meta").ToPath())) << "an unclaimed file takes none";
+	// Then texture-colorspaces (M8 decision 27) over that document: its one use, the albedo slot's Srgb, is Камінь.png's
+	// effective space already, so it writes no meta (the stone meta's bytes above), and it is complete and recorded.
+	EXPECT_EQ(count(migrated.Output, "texture"), 0u) << migrated.Output.CStr();
+	uint32 colourSummaries = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(migrated.Output))
+	{
+		colourSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "texture-colorspaces" && JsonInt(line, "changed") == 0
+			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
+	}
+	EXPECT_EQ(colourSummaries, 1u) << migrated.Output.CStr();
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });
 	EXPECT_EQ(owner.ExitCode, 0) << "warnings pass without --ci: " << owner.Output.CStr() << owner.Errors.CStr();
