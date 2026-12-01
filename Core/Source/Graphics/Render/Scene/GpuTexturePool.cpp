@@ -1203,6 +1203,7 @@ assets::STexturePoolSlotState CGpuTexturePool::GetSlotState (assets::HAsset Owne
 		state.bWritten = state.bWritten || job->State == EJobState::Writing || job->State == EJobState::Written;
 	}
 	state.bPublished = entry->Current != nullptr && entry->Current->State == EJobState::Published;
+	state.bFailed = entry->Current != nullptr && entry->Current->State == EJobState::Failed;
 	state.Srv = GetSrv(Owner);
 	state.Bytes = entry->Charge;
 	return state;

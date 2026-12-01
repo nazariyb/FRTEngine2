@@ -45,7 +45,8 @@ struct STexturePoolSlotState
 	bool bQueued = false;      // admitted, waiting for its upload turn (a replacement's too)
 	bool bWritten = false;     // its writes issued, not yet published (in flight, or reported and waiting for its turn)
 	bool bPublished = false;   // its SRV and mean colour visible to the GPU scene
-	uint32 Srv = ~0u;          // the published SRV's bindless index; ~0u (rhi::InvalidDescriptorIndex) until published
+	bool bFailed = false;   // its writes failed or were refused (decision 18): kept, uncharged, until a replacement publishes
+	uint32 Srv = ~0u;          // the published SRV's bindless index; a failed texture's the dev checker's (decision 18); ~0u otherwise
 	uint64 Bytes = 0u;         // the footprint bytes it is charged (decision 8)
 };
 

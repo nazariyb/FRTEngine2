@@ -33,7 +33,8 @@
 //   after a barrier cancel re-queued the owner's texture, a newer reload still wins over an older one.
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
 //   backend takes names the write's size and [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
-//   answers; none is made when nothing fails, and none in Release.
+//   answers; none is made when nothing fails, and none in Release. Its slot state says bFailed (nothing queued, written,
+//   published or charged); a published texture's never does.
 // - Decisions 10, 13, 14: the residency epoch moves on publication, replacement and removal of a published texture, not
 //   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
 //   its SRV changes, so the rows that name it must follow); the mean colour is white until published, and a null HAsset
@@ -1527,6 +1528,15 @@ TEST(GpuTexturePoolTest, AFailedWriteFailsItsTextureOnceAndOnlyThenDoesADevBuild
 	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 2u);
 #endif
 	EXPECT_EQ(world.Pool.GetResidentBytes(), good.Plan.FootprintBytes) << "a failed texture holds no GPU memory";
+	// Its slot state says failed (kept, uncharged, answering the checker's SRV in dev builds); the published one's does not.
+	const STexturePoolSlotState failedState = world.Pool.GetSlotState(handles[0].GetSlot());
+	EXPECT_TRUE(failedState.bFailed);
+	EXPECT_FALSE(failedState.bQueued || failedState.bWritten || failedState.bPublished);
+	EXPECT_EQ(failedState.Srv, failedSrv);
+	EXPECT_EQ(failedState.Bytes, 0u);
+	const STexturePoolSlotState publishedState = world.Pool.GetSlotState(handles[1].GetSlot());
+	EXPECT_FALSE(publishedState.bFailed);
+	EXPECT_TRUE(publishedState.bPublished);
 	world.World.Handles = std::move(handles);
 }
 
