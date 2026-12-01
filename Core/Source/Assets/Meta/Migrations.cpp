@@ -125,10 +125,13 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
 }
 
 /**
- * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, unless a dry
- * run, the record of Recorded once the run is complete; a record that cannot be written leaves it incomplete.
+ * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, once the run
+ * is complete, the record of Recorded, or in a dry run, which records nothing, Recorded added to DryRunRecorded instead,
+ * the names the functions after it see as recorded (SMigrateContext::DryRunRecorded); a record that cannot be written
+ * leaves it incomplete.
  */
-SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Recorded, const SMigrateContext& Context)
+SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringLiteral Recorded, const SMigrateContext& Context,
+	std::vector<FStringLiteral>& DryRunRecorded)
 {
 	SMigrateResult result;
 	if (Run == nullptr)
@@ -136,15 +139,23 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Reco
 		result.Error = FString::Format("{} has no function", What);
 		return result;
 	}
-	result = Run(Context);
-	if (!Context.bDryRun && IsComplete(result))
+	SMigrateContext context = Context;
+	context.DryRunRecorded = DryRunRecorded;
+	result = Run(context);
+	if (!IsComplete(result))
 	{
-		FString error;
-		if (!RecordMigration(Context.Root, Recorded, Context.Provider, &error))
-		{
-			result.bComplete = false;
-			result.Error = FString::Format("{} was not recorded: {}", Recorded, error);
-		}
+		return result;
+	}
+	if (Context.bDryRun)
+	{
+		DryRunRecorded.push_back(Recorded);
+		return result;
+	}
+	FString error;
+	if (!RecordMigration(Context.Root, Recorded, Context.Provider, &error))
+	{
+		result.bComplete = false;
+		result.Error = FString::Format("{} was not recorded: {}", Recorded, error);
 	}
 	return result;
 }
@@ -153,9 +164,10 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Reco
  * Step's run: its function, or, for a step that migrates per kind, each available part's in the table's order, each
  * recorded on its own once complete (M7 decision 19), whatever the root records already (a stray a part's MIG002 names is
  * migrated by running the step again - after `material-refs` for a legacy material below version 4, which documents
- * refuses -, decision 20; a part's second run changes nothing else). The result is complete while every part is.
+ * refuses -, decision 20; a part's second run changes nothing else). The result is complete while every part is. A dry
+ * run adds to DryRunRecorded what each complete function would have recorded (RunAndRecord).
  */
-SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context)
+SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context, std::vector<FStringLiteral>& DryRunRecorded)
 {
 	if (!IsRunnable(Step))
 	{
@@ -165,7 +177,7 @@ SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Conte
 	}
 	if (Step.Parts.empty())
 	{
-		return RunAndRecord(FString::Format("the step {}", Step.Name), Step.Run, Step.Name, Context);
+		return RunAndRecord(FString::Format("the step {}", Step.Name), Step.Run, Step.Name, Context, DryRunRecorded);
 	}
 	SMigrateResult result;
 	result.bComplete = true;
@@ -173,7 +185,7 @@ SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Conte
 	{
 		if (part.bAvailable)
 		{
-			Merge(result, RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context));
+			Merge(result, RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context, DryRunRecorded));
 		}
 	}
 	return result;
@@ -435,6 +447,11 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 	// A dry run: the first step that would write. Each later step would preview a tree that step has not written (a dry run
 	// writes nothing), so it is not run: it would refuse what only the earlier step's run brings about.
 	const SMigrationStep* writer = nullptr;
+	// A dry run: what the complete steps (and parts) so far would have recorded. A step that would write nothing but its record
+	// lets the next one preview, which sees these names as a run's step sees them in the file (SMigrateContext::DryRunRecorded):
+	// texture-colorspaces, which refuses a root that does not record material-refs, previews after a material-refs that would
+	// convert nothing, as the run records material-refs before it.
+	std::vector<FStringLiteral> dryRunRecorded;
 	for (const SMigrationStep* step : Planned)
 	{
 		const std::vector<FStringLiteral> names = GetMigrationRecordedNames(*step);
@@ -454,7 +471,7 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 			OnStep(*step, waiting, writer);
 			continue;
 		}
-		SMigrateResult result = RunStep(*step, Context);
+		SMigrateResult result = RunStep(*step, Context, dryRunRecorded);
 		result.bComplete = IsComplete(result);
 		result.bWasRecorded = bWasRecorded;
 		result.bRecorded = listsAll();

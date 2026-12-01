@@ -72,6 +72,12 @@ public:
  * set as `migrate` opens it (a writer that repairs; a reader for a dry run), and what it writes through. MaterialUseFiles:
  * `--material-uses=<file>[,<file>...]`, the recordings whose defaults the material steps compare over (decision 17; empty:
  * over SMaterial{} alone, which the output says).
+ *
+ * DryRunRecorded: in a dry run, the names (GetMigrationRecordedNames) that the steps and parts the dispatcher ran before
+ * this one would have recorded, each complete; a dry run records nothing, while a run records each before the next step
+ * runs. A step whose precondition is Schemas/Migrations.yml itself (texture-colorspaces refuses a root that does not record
+ * material-refs) counts these as recorded, so that `migrate --all --dry-run` previews what the run does. Empty in a run that
+ * writes, and for the first step.
  */
 struct SMigrateContext
 {
@@ -85,6 +91,7 @@ struct SMigrateContext
 	CAssetWriter* Writer = nullptr;                      // the root mount's writer (null: a dry run's reader writes nothing)
 	bool bDryRun = false;                                // write nothing; print the plan (and the material steps' comparison)
 	std::span<const std::filesystem::path> MaterialUseFiles;
+	std::span<const FStringLiteral> DryRunRecorded;      // a dry run: what its earlier steps would have recorded (above)
 	IMigrateOutput* Output = nullptr;                    // null: report nothing
 };
 

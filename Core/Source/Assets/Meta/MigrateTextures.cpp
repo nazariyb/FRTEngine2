@@ -525,8 +525,12 @@ public:
 			Out.Error = FString::Format("migrate {}: {} cannot be read: {}", Step, MigrationsFile, error.Message);
 			return false;
 		}
-		const bool bRefs = std::any_of(ledger.Applied.begin(), ledger.Applied.end(),
-			[] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(FStringView(MaterialRefsStep)); });
+		// Recorded in the file, or, in a dry run, by an earlier step of it that would record it (SMigrateContext::DryRunRecorded):
+		// `migrate --all` records material-refs before this step runs, so its preview must not refuse what the run does not.
+		const auto isRefs = [] (FStringView Name) { return Name.Equals<ESearchCase::IgnoreCaseAscii>(FStringView(MaterialRefsStep)); };
+		const bool bRefs = std::any_of(ledger.Applied.begin(), ledger.Applied.end(), [&] (const FString& Name) { return isRefs(Name.View()); })
+			|| (Context.bDryRun && std::any_of(Context.DryRunRecorded.begin(), Context.DryRunRecorded.end(),
+				[&] (FStringLiteral Name) { return isRefs(Name); }));
 		if (!bRefs)
 		{
 			Out.Error = FString::Format("migrate {}: {} does not record {}: run FRT.bat assets migrate {}{} first (the materials' legacy texture "
