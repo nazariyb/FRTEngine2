@@ -182,7 +182,9 @@ belong in the merge message.
   --steps=<p>         run only the mode's steps whose names these fnmatch patterns match (case-sensitive; comma-
                       separated, or the option given again), besides the generates, the builds and git status, which
                       always run; the others print "left out". For a change to some steps: run them, not the whole gate
-                      (a step that needs a package a left-out step makes prints "not run", never using an older one)
+                      (a step that needs a package a left-out step makes prints "not run", never using an older one).
+                      Not with --record-baselines (it would record some captures and delete the others' baselines),
+                      --update-goldens or --update-material-uses
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
   --update-material-uses
@@ -3425,8 +3427,16 @@ def parse_options(argv=None):
                         help='show the editor and game windows (-Automation:Visible=1), still never activated')
     parser.add_argument('--steps', metavar='PATTERNS', action='append',
                         help='run only the steps of the mode these fnmatch patterns name (case-sensitive, comma-separated or the '
-                             'option given again), besides the generates, the builds and git status')
-    return parser.parse_args(argv)
+                             'option given again), besides the generates, the builds and git status; not with --record-baselines, '
+                             '--update-goldens or --update-material-uses')
+    options = parser.parse_args(argv)
+    # A recording swaps a configuration's whole baseline directory in once its captures recorded (store_baselines): with some
+    # captures left out it would delete the others' baselines, which are this machine's and in no repository. The two update
+    # modes run no step, so --steps would be ignored there without a word.
+    if options.steps and (options.record_baselines or options.update_goldens or options.update_material_uses):
+        parser.error('--steps runs some of the gate\'s steps; --record-baselines, --update-goldens and --update-material-uses need '
+                     'all of theirs')
+    return options
 
 
 def main():
