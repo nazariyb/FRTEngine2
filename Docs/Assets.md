@@ -130,9 +130,9 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
 - **Importers' Analyze** (cheap facts of the source, never a build): `Texture` (`stbi_info` on a header prefix: Width,
   Height, Channels, HasAlpha; since M8 a `variant:<Space>` sub-entry, typed `frt.Texture`, per name its
   `Settings.Variants` lists: "Textures (M8)"), `Model.Gltf` (cgltf on the JSON chunk: counts,
-  `mesh:`/`material:`/`image:` sub-entries,
-  external URIs as `Build|Path|Declared` edges, buffers as companions), `Material.Legacy` (`.frtmat.yml`, for the
-  migrations and `MIG002` since M7: below), `Input.Legacy` (`.frtinputmap`: Actions, an edge per action, Primary;
+  `mesh:`/`material:`/`image:` sub-entries, external URIs as `Build|Path|Declared` edges, buffers as companions),
+  `Material.Legacy` (`.frtmat.yml`, for the migrations and `MIG002` since M7: below), `Input.Legacy` (`.frtinputmap`:
+  Actions, an edge per action, Primary;
   `.frtinputaction`: ValueType), `Raw`; since M5 `Document` (`.frt` data assets and tables, since M7 `frt.Material`
   documents too, "Documents" below) and
   `DataTable.Csv` (a `.csv` a rule or its meta claims, "Data tables" below); since M6 a game module's own importers
@@ -184,9 +184,9 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
   since M5) stays `Unclaimed` and raises `RULE002` unless quiet; `Type`/`Label` rules may not set the importer or an
   Analyze-relevant setting (since M8 every texture setting is one, so a `Type` or `Label` rule that sets a texture
   setting, inline or through a preset, is `RULE001`, as one that sets a CSV setting); `Validation.Naming`, `Cook` and
-  `PrimaryAssetTypes` are validated and listed, never acted
-  on; `Safety` is a mount's own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle.
-  `Types` and `Type` selectors name reflected types (M5), derived types included through `BaseName`; a name no module
+  `PrimaryAssetTypes` are validated and listed, never acted on; `Safety` is a mount's own (`CRulesEngine::GetSafety`,
+  `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle. `Types` and `Type` selectors name reflected types (M5),
+  derived types included through `BaseName`; a name no module
   has registered yet is kept and matches nothing until a module registers it, and the semantics hash hashes the names,
   never runtime TypeIds. Importer settings are reflected `ImporterSettings` types (`frt.TextureSettings`,
   `frt.GltfSettings`, `frt.CsvTableSettings`; M5): rules, metas and `explain` read their fields, defaults and enum
@@ -1002,10 +1002,9 @@ textures, into the renderer's `GpuTextures` pool ("Textures (M8)"); models and i
   registry's defaults tree (decision 15).
 - **Builders and importers register at run time** (`CBuilderRegistry`, `Assets/Pipeline/BuilderRegistry.h`): Core's
   (`Raw`, `DataAsset`, `DataTable`, since M7 `Material` and since M8 `Texture`; each with a `BuilderVersions.inl` row
-  whose GUID equals its
-  version) and a game's
-  through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null in Release), released with their module. A
-  game importer's files are analyzed by its module's importer (`FindAssetImporter` falls back to the game rows), never
+  whose GUID equals its version) and a game's through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null
+  in Release), released with their module. A game importer's files are analyzed by its module's importer
+  (`FindAssetImporter` falls back to the game rows), never
   recorded `ImporterUnavailable`; a game builder's key always carries its module's CodeStamp for the running
   configuration (decision 55), so its outputs rebuild after every module rebuild and are never shared: after a hot
   reload under another CodeStamp the build service names those outputs to the streamable manager (`DrainChanged`),
@@ -1318,8 +1317,8 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   next tick; a request later loads it again from the DDC), and it holds a Normal or Background request for a texture
   while the pool is over budget (a deterministic wait escalates it to High, which is admitted with one overrun line).
   There is no opportunistic trim. Known limits until M13: no DXGI budget, so a GPU with less memory than the fixed
-  total is not protected, and
-  when every claimed texture is referenced and the total is passed, held claims render their factors until admitted.
+  total is not protected, and when every claimed texture is referenced and the total is passed, held claims render
+  their factors until admitted.
 - **Deterministic mode** (decision 9): the pool takes the manager's mode. A texture claimed in frame N is issued by
   `Pump(N+1)`, finalized in its step 4 and written and published by that frame's tick, as the pre-M8 runtime made it
   resident. After issuing, the tick waits on the CPU until every batch it issued this frame is reported, at most 30 s a
@@ -1364,10 +1363,10 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   unpublished; `CGpuScene::IsStreamingIdle()` is `Assets.IsIdle()` once the first frame ran, and the capture gate is that
   check alone (texture bytes no longer pass through the frame's upload pool, so its trim, which no gate or smoke run
   fired before M8, still never fires: no `[rhi] upload pool replaced` line). `CRenderer::AttachAssets(nullptr)` first
-  has the scene drop every
-  claim, then drains the pool (queued writes dropped, issued batches waited for up to 10 s, `Admit` refused from then
-  on), waits up to 10 s for the manager to be idle, unregisters and uninstalls the pool, releases every resource, flushes
-  the queue and only then detaches the I/O backend's device. `CEngine::UnloadGameModuleForExit` calls
+  has the scene drop every claim, then drains the pool (queued writes dropped, issued batches waited for up to 10 s,
+  `Admit` refused from then on), waits up to 10 s for the manager to be idle, unregisters and uninstalls the pool,
+  releases every resource, flushes the queue and only then detaches the I/O backend's device.
+  `CEngine::UnloadGameModuleForExit` calls
   `CRenderer::ReleaseAssetClaims()` first, so the renderer's claims are no leak. A detach is final for the manager's
   textures in M8: attached again, its Ready and Cached textures would render factors until loaded anew, which the scene
   names in one `[assets] error` line; every host attaches once.
