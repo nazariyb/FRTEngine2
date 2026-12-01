@@ -31,7 +31,9 @@
 //   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
 //   Update after its image's record appears (decision 10's retry: over the fake catalog, and over the real registry
 //   once the file watcher brings the image in, where it builds, loads and publishes into the row); a
-//   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28); a manager
+//   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28); a claimed
+//   texture whose load fails before the pool sees it (its Decode refuses it) shows the generated checker in its row from the
+//   frame it fails, with one line per claiming material and slot (decision 18); a manager
 //   set again after the renderer's detach, holding textures the released pool backed, is named in one error line (S1
 //   row 38: only a new load makes them resident again), and the first attach names nothing.
 // Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
@@ -585,6 +587,16 @@ public:
 		return id;
 	}
 
+	// Texture N with its cooked header's magic damaged: its Decode refuses it, so its slot fails before the pool sees it.
+	assets::SAssetId64 AddBrokenTexture (uint32 N)
+	{
+		const assets::SAssetId64 id = test::TestId(N);
+		test::SSyntheticTexture texture = test::MakeSyntheticTexture(64u, 64u, 0u, assets::ETextureColorSpace::Srgb, N);
+		texture.Chunks[0][0] ^= 0x20u;
+		World.AddAsset(id, TextureIndex, texture.GetChunkTexts());
+		return id;
+	}
+
 	// Material Id deciding its albedo texture (null: decides none), through the bridge as a Finalize applies it (Version + 1).
 	const SMaterial* SetAlbedo (assets::SAssetId64 Id, assets::SAssetId64 Albedo)
 	{
@@ -791,6 +803,50 @@ TEST(MaterialBridgeTest, ATexturePublishedInAnotherSpaceThanItsSlotsLogsMig002On
 	(void)world.Frame({ wrong, right, again });
 	(void)world.Frame({ wrong, right, again });
 	EXPECT_EQ(CountLines(capture, "MIG002"), 1u) << "once per (texture, slot space)";
+}
+
+// M8 decision 18 for a claimed texture whose load fails before the pool ever sees it (Decode refuses its damaged header, so
+// its slot is Failed and nothing was admitted): in the frame its load fails, the row's index becomes the pool's generated
+// checker (made then: nothing had failed before), and one dev line names the claiming material and slot beside the load's
+// LOAD001, once however many frames follow; the claims stay current for CheckTextureClaims. A second material claiming the
+// failed texture gets the checker at once and a line of its own.
+TEST(MaterialBridgeTest, AClaimedTextureWhoseLoadFailsShowsTheCheckerInItsRowAndOneLineNamesTheMaterialAndSlot)
+{
+	FRT_TEST_MEMORY_POOL();
+	using test::CGpuSceneTestAccess;
+	CClaimWorld world;
+	const assets::SAssetId64 broken = world.AddBrokenTexture(401u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), broken);
+	test::CLogCapture capture;
+	(void)world.Frame({ moss });
+	const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture, graphics::rhi::InvalidDescriptorIndex) << "loading: factors";
+	ASSERT_TRUE(world.FramesUntil({ moss }, [&] { return world.StateOf(slot) == assets::EAssetState::Failed; }));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+	const uint32 index = CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture;
+	const test::CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(index);
+	ASSERT_NE(checker, nullptr) << "the row names the checker in the frame its load failed";
+	EXPECT_EQ(checker->Name, FString("FRT failed texture"));
+	EXPECT_EQ(index, world.Scene.GetTextures().GetSrv(slot));
+	EXPECT_EQ(CountLines(capture, "whose load failed, is claimed by material"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "for albedo.texture (a Srgb slot): it renders the checker"), 1u) << DescribeLines(capture).CStr();
+	for (uint32 frame = 0u; frame < 5u; ++frame)
+	{
+		(void)world.Frame({ moss });
+	}
+	EXPECT_EQ(CountLines(capture, "is claimed by material"), 1u) << "once per (texture, material, slot)";
+	graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Checked, 1u);
+	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
+
+	const SMaterial* stone = world.SetAlbedo(Id(2u), broken);
+	(void)world.Frame({ moss, stone });
+	EXPECT_EQ(CGpuSceneTestAccess::ClaimSlot(world.Scene, *stone, 0u), slot) << "the same failed slot";
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, *stone).BaseColorTexture, index) << "the checker at once";
+	EXPECT_EQ(CountLines(capture, "is claimed by material"), 2u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "the load failed once";
+	EXPECT_EQ(world.Device.CountOps(test::CFakeTextureDevice::EOp::Create), 1u) << "one checker, no texture";
 }
 
 // M8 decisions 10 and 26 for a caller default (a material the bridge does not hold): its strings are claimed by their mount

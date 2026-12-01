@@ -34,7 +34,9 @@
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
 //   backend takes names the write's size and [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release. Its slot state says bFailed (nothing queued, written,
-//   published or charged); a published texture's never does.
+//   published or charged); a published texture's never does. A texture whose load failed before the pool saw it (a Failed
+//   slot, nothing admitted) answers the checker too in dev builds once asked for its SRV, the epoch moving when its answer
+//   changes, and no SRV in Release.
 // - Decisions 10, 13, 14: the residency epoch moves on publication, replacement and removal of a published texture, not
 //   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
 //   its SRV changes, so the rows that name it must follow); the mean colour is white until published, and a null HAsset
@@ -1587,6 +1589,67 @@ TEST(GpuTexturePoolTest, InDevBuildsTheEpochMovesWhenAFailedTextureStartsAnsweri
 #else
 	EXPECT_EQ(world.SrvOf(handles[0]), InvalidSrv) << "no checker in Release, so no answer changes and the epoch stays";
 #endif
+	world.World.Handles = std::move(handles);
+}
+
+// Decision 18 for a texture the pool never admitted: its load failed before Finalize could hand it over (here its cooked
+// header is damaged, so Decode refuses it), so its slot is Failed with no pool entry. The pool learns of such a texture only
+// when asked for its SRV. In dev builds it then answers the generated checker, as a failed write does: one first asked
+// about after it failed asks for the checker, which the next tick makes, the epoch moving; one asked about while it still
+// loaded answers the checker from the tick in which it failed, the epoch moving again, since its SRV changed from none to
+// the checker's and the rows that name it must follow. In Release it answers no SRV, no checker is made and the epoch stays.
+TEST(GpuTexturePoolTest, ATextureWhoseLoadFailedBeforeThePoolSawItAnswersTheCheckerInDevBuildsAndNoSrvInRelease)
+{
+	SSyntheticTexture brokenA = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 91u);
+	SSyntheticTexture brokenB = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 92u);
+	brokenA.Chunks[0][0] ^= 0x20u;   // the magic: no cooked container
+	brokenB.Chunks[0][0] ^= 0x20u;
+	CTextureWorld world(Scheduled());
+	test::CLogCapture capture;
+	constexpr uint32 dev = FRT_WITH_DEV_TOOLS ? 1u : 0u;
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, brokenA)));
+	const HAsset a = handles[0].GetSlot();
+	ASSERT_TRUE(a.IsValid());
+	ASSERT_TRUE(world.FramesUntil([&] { return world.World.StateOf(a) == EAssetState::Failed; }));
+	world.Frame();
+	EXPECT_EQ(CountLines(capture, FRT_WITH_DEV_TOOLS ? "LOAD001" : "LOAD003"), 1u);
+	EXPECT_EQ(CountLines(capture, "no cooked container"), 1u) << "Decode refused it";
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 0u) << "nothing admitted, nothing asked: nothing made";
+	const STexturePoolSlotState state = world.Pool.GetSlotState(a);
+	EXPECT_FALSE(state.bFailed || state.bQueued || state.bWritten || state.bPublished) << "the pool never admitted it";
+
+	// Asked after it failed: no checker yet; the next tick makes it.
+	const uint64 epoch = world.Pool.GetResidencyEpoch();
+	EXPECT_EQ(world.Pool.GetSrv(a), InvalidSrv);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), dev) << "the checker, in dev builds only";
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), epoch + dev) << "A answers the checker from now on: its rows must follow";
+	const uint32 srvA = world.Pool.GetSrv(a);
+#if FRT_WITH_DEV_TOOLS
+	const CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(srvA);
+	ASSERT_NE(checker, nullptr) << "a failed texture answers the checker's SRV";
+	EXPECT_EQ(checker->Name, FString(CheckerName));
+#else
+	EXPECT_EQ(srvA, InvalidSrv) << "no checker in Release";
+#endif
+
+	// Asked while it loads, then it fails: it answers the checker (there already) from the tick in which it failed.
+	handles.push_back(world.Claim(world.Add(2u, brokenB)));
+	const HAsset b = handles[1].GetSlot();
+	ASSERT_TRUE(b.IsValid());
+	EXPECT_EQ(world.Pool.GetSrv(b), InvalidSrv) << "loading: no SRV";
+	ASSERT_TRUE(world.FramesUntil([&] { return world.World.StateOf(b) == EAssetState::Failed; }));
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), epoch + 2u * dev) << "B's SRV changed in the tick in which it failed";
+	EXPECT_EQ(world.Pool.GetSrv(b), srvA);
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), epoch + 2u * dev) << "each failure moves the epoch once";
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), dev) << "one checker for every failed texture";
+	EXPECT_EQ(CountLines(capture, FRT_WITH_DEV_TOOLS ? "LOAD001" : "LOAD003"), 2u);
+	EXPECT_TRUE(world.Pool.IsIdle());
 	world.World.Handles = std::move(handles);
 }
 
