@@ -1226,14 +1226,14 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 			bOutChanged = true;
 		}
 	}
-	else
+	else if (bFirstThisUpdate)
 	{
-		if (bFirstThisUpdate)
-		{
-			// A claim's slot is its request's (decision 8): a Normal request the GpuTextures budget held has none until the
-			// manager admits it, and the texture it then loads publishes under that slot.
-			bSlotsMoved = RefreshClaimSlots(entry);
-		}
+		// A claim's slot is its request's (decision 8): a Normal request the GpuTextures budget held has none until the manager
+		// admits it, and the texture it then loads publishes under that slot.
+		bSlotsMoved = RefreshClaimSlots(entry);
+		// A default string that resolved to nothing is tried again once per Update that draws the entry: the catalog's change
+		// feed is the manager's alone (ICatalog::DrainChanged forgets what it visits) and GetChanges lists slots, not records,
+		// so a record added for it shows only in a new Resolve (decision 10's retry; two catalog lookups per such slot).
 		if (RetryUnresolved(entry))
 		{
 			bMaterialTableDirty = true;

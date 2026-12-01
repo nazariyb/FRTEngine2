@@ -29,7 +29,8 @@
 //   slot, no SRV, not stale) and once admitted takes its request's slot, and its row the published texture's SRV (decision
 //   8); a caller default string is claimed by its mount path, its
 //   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
-//   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads); a
+//   Update after its image's record appears (decision 10's retry: over the fake catalog, and over the real registry
+//   once the file watcher brings the image in, where it builds, loads and publishes into the row); a
 //   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28); a manager
 //   set again after the renderer's detach, holding textures the released pool backed, is named in one error line (S1
 //   row 38: only a new load makes them resident again), and the first attach names nothing.
@@ -65,9 +66,11 @@
 #include <thread>
 
 #include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/FakeIoBackend.h"
 #include "Graphics/FakeTextureDevice.h"
 
 #include "EnginePaths.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Runtime/SlotTable.h"
@@ -75,6 +78,7 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuScene.h"
+#include "Platform/IoBackend.h"
 #endif
 
 using namespace frt;
@@ -1038,4 +1042,146 @@ TEST(MaterialBridgeTest, AHandleToAMaterialWhoseBuildFailsHoldsTheFailedPlacehol
 	EXPECT_EQ(failures, 1u) << "one LOAD001 line naming the material's referrer chain";
 	EXPECT_EQ(live->Roughness, 0.9f) << "the façade's object still keeps its values";
 }
+
+
+#if !defined(FRT_HEADLESS)
+namespace
+{
+constexpr FStringLiteral GuidMoss = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7e04";
+
+// A 4x4 uncompressed 32-bit TGA (top-left origin).
+std::vector<uint8> MakeTga ()
+{
+	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u, 4u, 0u, 32u, 0x28u };
+	for (uint32 i = 0u; i < 16u; ++i)
+	{
+		tga.insert(tga.end(), { static_cast<uint8>(40u + i * 7u), static_cast<uint8>(120u + i * 11u), static_cast<uint8>(215u - i), 255u });
+	}
+	return tga;
+}
+
+/**
+ * The material stage with the file watcher over the real registry, read through a fake I/O backend wrapping the blocking
+ * one (the pool's GPU writes land in the fake device), the GPU scene's GpuTextures pool registered, given the device and the
+ * dispatcher and installed, and the stage's asset manager set on the scene, as CRenderer::AttachAssets attaches them.
+ * Frame() is one engine frame: the stage's Pump, the GPU tick, the scene's material work for the drawn materials. The
+ * destructor is the renderer's detach, then the stage's shutdown.
+ */
+struct SStageClaimWorld
+{
+	explicit SStageClaimWorld (FStringView Name)
+		: World(Name)
+		, Fake(test::CFakeIoBackend::SDesc {})
+		, Inner(platform::CreateBlockingIoBackend())
+	{
+		Fake.SetInner(Inner.get());
+		Render.ExternalWaits = &Waits;
+	}
+
+	~SStageClaimWorld ()
+	{
+		if (bAttached)
+		{
+			Scene.ReleaseAssetClaims();
+			Scene.SetAssets(nullptr);
+			(void)Scene.GetTextures().DrainForDetach(ClaimWaitSeconds);
+			(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, ClaimWaitSeconds, assets::EPumpScope::Frame);
+			Engine().UnregisterPool(Scene.GetTextures());
+			Installed.reset();
+			Scene.GetTextures().ReleaseAll();
+			Engine().AttachGpuDevice(nullptr);
+		}
+		World.Stop();
+	}
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World.Manager()); }
+
+	::testing::AssertionResult Start ()
+	{
+		CMaterialStage::SOptions options;
+		options.bWatcher = true;
+		options.Backend = &Fake;
+		if (const FString error = World.Start(options); !error.IsEmpty())
+		{
+			return ::testing::AssertionFailure() << error.CStr();
+		}
+		test::CGpuSceneTestAccess::InitTextures(Scene, Device);
+		Engine().RegisterPool(Scene.GetTextures());
+		Engine().AttachGpuDevice(&DeviceToken);
+		Scene.GetTextures().Attach(Engine().GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		Installed.emplace(Scene.GetTextures());
+		Scene.SetAssets(&World.Assets());
+		bAttached = true;
+		return ::testing::AssertionSuccess();
+	}
+
+	void Frame (std::initializer_list<const SMaterial*> Drawn)
+	{
+		World.Frame();
+		Engine().TickGpu(Render);
+		Waits.clear();
+		(void)test::CGpuSceneTestAccess::Update(Scene, Drawn);
+	}
+
+	bool FramesUntil (std::initializer_list<const SMaterial*> Drawn, TFunctionRef<bool ()> Done)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(20.0);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			Frame(Drawn);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return true;
+	}
+
+	CMaterialStage World;
+	test::CFakeIoBackend Fake;
+	std::unique_ptr<platform::IIoBackend> Inner;
+	test::CFakeTextureDevice Device;
+	graphics::CGpuScene Scene;
+	std::optional<assets::CScopedTexturePool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	int DeviceToken = 0;
+	bool bAttached = false;
+};
+}
+
+// M8 decision 10's retry through a real registry delta: a caller default string whose image does not exist yet claims
+// nothing (one Info line, its factors render); the image written with its meta, the file watcher flushed and the registry
+// committed, the next Updates claim it by its mount path, the texture builds, loads and publishes, and the row's index is
+// the pool's SRV; the Info line stays the only one.
+TEST(MaterialBridgeTest, ADefaultStringThatResolvedToNothingIsClaimedOnceTheWatcherBringsItsImageIntoTheRegistry)
+{
+	FRT_TEST_MEMORY_POOL();
+	using test::CGpuSceneTestAccess;
+	SStageClaimWorld world("Міст 桥 нове зображення");
+	ASSERT_TRUE(world.Start());
+	const std::filesystem::path file = world.World.Content("Текстури/Мох.tga");
+	SMaterial caller;
+	caller.EmissiveTexturePath = FString::FromPath(file);
+	test::CLogCapture capture;
+	world.Frame({ &caller });
+	EXPECT_FALSE(CGpuSceneTestAccess::ClaimSlot(world.Scene, caller, 3u).IsValid()) << "no image yet";
+	EXPECT_EQ(CountLines(capture, "resolves to no asset"), 1u) << DescribeLines(capture).CStr();
+
+	// The image appears, as in a host: written with its meta, the watcher flushed for its directory, the registry committed.
+	ASSERT_TRUE(WriteAsset(file, MakeTga(), GuidMoss));
+	ASSERT_TRUE(world.World.Watcher->Flush(file.parent_path()) && world.World.Stage->GetCatalogRegistry()->Flush(30.0))
+		<< "the watcher or the registry did not settle";
+	ASSERT_TRUE(world.FramesUntil({ &caller }, [&] { return CGpuSceneTestAccess::ClaimSlot(world.Scene, caller, 3u).IsValid(); }))
+		<< "claimed after the registry's delta";
+	const assets::HAsset slot = CGpuSceneTestAccess::ClaimSlot(world.Scene, caller, 3u);
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetId64(slot), IdOf(GuidMoss));
+	ASSERT_TRUE(world.FramesUntil({ &caller }, [&] { return world.Scene.GetTextures().GetSlotState(slot).bPublished; }))
+		<< "built, loaded and published";
+	world.Frame({ &caller });
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(world.Scene, caller).EmissiveTexture, world.Scene.GetTextures().GetSrv(slot));
+	EXPECT_EQ(CountLines(capture, "resolves to no asset"), 1u) << "once";
+}
+#endif
 #endif
