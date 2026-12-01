@@ -1265,10 +1265,14 @@ void CDirectStorageIoBackend::Run ()
 
 		bool bInFlight = false;
 		bool bStopped = false;
+		bool bRetireDue = false;
 		{
 			const std::lock_guard lock(Mutex);
 			bStopped = bStopSeen && Batches.empty();
 			bInFlight = !Batches.empty();
+			// A detached device's GPU queues go once its last GPU batch reported - perhaps in this round, woken by the last
+			// signal its queue's event gets, with nothing else in flight to wake the next: that round comes at once.
+			bRetireDue = GpuQueueDevice != nullptr && (AttachedDevice != GpuQueueDevice || bStopSeen) && !HasUnreportedGpuBatchOnLocked(GpuQueueDevice);
 		}
 		if (bStopped)
 		{
@@ -1282,9 +1286,9 @@ void CDirectStorageIoBackend::Run ()
 				std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - DetachedAt).count());
 			nextStopWarning += std::chrono::seconds(10);
 		}
-		if (bMoreToSlice)
+		if (bMoreToSlice || bRetireDue)
 		{
-			continue;   // another slice fits now: query the queue again
+			continue;   // another slice fits now (query the queue again), or the GPU queues retire
 		}
 		handles.assign(1u, WorkEvent);
 		handleQueues.clear();
