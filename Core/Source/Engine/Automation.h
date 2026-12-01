@@ -35,8 +35,8 @@ namespace frt
  *   CaptureFrame / CapturePath / CaptureHdr  PNG (+ linear PFM) of the view at a frame; the log
  *                                            line prints the camera pose for reference renders
  *   CaptureTimeoutFrames                     how long past CaptureFrame a capture may wait for
- *                                            texture streaming and asset loads (default 600; then
- *                                            the run fails)
+ *                                            the asset manager to be idle, texture streaming
+ *                                            included (default 600; then the run fails)
  *   ExitFrame                                quit once that frame is reached and captures are written
  *   ProfileFrames                            average GPU scope times over the frames before exit
  *   CameraMove / CameraTurn / Motion*Frame   deterministic camera motion (ghosting tests)
@@ -47,21 +47,25 @@ namespace frt
  *                                            M6 decision 27); no file is touched. Builds with game
  *                                            hot reload only (FRT_WITH_GAME_HOT_RELOAD)
  *   DeterministicStreaming                   default true; false streams textures and loads assets as
- *                                            interactive runs do (captures are then not repeatable)
+ *                                            interactive runs do (captures are then not repeatable);
+ *                                            with it, a GPU texture batch not reported within 30 s
+ *                                            fails the run (exit code 1, M8 decision 9)
  *   Visible                                  the window of any scripted run, smoke tests included, on
  *                                            the screen to watch it; still never activated (below)
  * Update runs once per frame after the frame's camera was taken, so motion lands a frame later -
  * captures depend on that timing.
  *
  * Scripted runs repeat: the world steps by a fixed time per frame (the host sets that up), and
- * textures become resident on frames that depend only on when they were requested
- * (CTextureManager's deterministic mode), not on decode-thread timing. That matters long after
+ * textures become resident on frames that depend only on when they were requested (the asset
+ * manager's deterministic mode, which the GpuTextures pool follows since M8: decision 9), not on
+ * load or I/O timing. That matters long after
  * loading: temporal histories (TAA, denoiser) keep a trace of every earlier frame, so a texture
  * arriving one frame later changes a capture taken hundreds of frames after. Raster captures of
  * identical binaries are bit-identical; path-traced ones still vary very slightly, as the
  * radiance cache inserts with GPU atomics. A capture waits for streaming to finish: it is taken
- * on the first frame from CaptureFrame on with no texture still loading and the asset manager idle
- * (CAssetManager::IsIdle, M6 decision 41), so an asynchronous load never races a capture. The asset
+ * on the first frame from CaptureFrame on with the asset manager idle - every registered pool, the
+ * GpuTextures pool included (CGpuScene::IsStreamingIdle; M6 decision 41, M8 decision 15) - so an
+ * asynchronous load never races a capture. The asset
  * manager streams deterministically too (CStreamableManager's deterministic mode, §8.10), from the
  * asset stage's start, before the fonts and the first BuildWorld load (IsDeterministicStreaming).
  *
@@ -114,8 +118,8 @@ public:
 	// true). CEngine::StartUp switches the asset stage's manager to deterministic mode with it, before anything loads.
 	[[nodiscard]] static bool IsDeterministicStreaming (const config::CConfig& Config);
 
-	// Reads the [Automation] keys; a scripted run also switches the renderer to deterministic
-	// texture streaming and the asset manager to deterministic mode (CAssetStage::SetDeterministic).
+	// Reads the [Automation] keys; a scripted run also switches the asset manager to deterministic mode
+	// (CAssetStage::SetDeterministic), which the GpuTextures pool follows.
 	void Configure (CEngine& Engine, const CWorldScene& World);
 
 	// True when any [Automation] key is set: the run is scripted.
@@ -143,6 +147,8 @@ private:
 	int64 TimeOfDayFrame = -1;
 	float TimeOfDayValue = 0.5f;
 	int64 ReloadGameModuleAtFrame = -1;
+	bool bDeterministic = false;           // DeterministicStreaming in a scripted run (Configure)
+	uint32 SeenReportTimeouts = 0u;        // the GpuTextures pool's ReportTimeouts at the last Update (decision 9)
 	std::vector<std::pair<FString, std::pair<double, uint32>>> Profile;
 	double CpuFrameMs = 0.0;
 	uint32 CpuFrames = 0u;

@@ -67,8 +67,8 @@ struct SDestroyCounter
 	std::atomic<int> Destroyed = 0;
 };
 
-// The decode a test runs on a worker the way the renderer's texture streaming does (TextureManager: a job with no
-// completion that writes a slot): the module's code fills it.
+// The decode a test runs on a worker the way the renderer's texture streaming did before M8 (today's (pre-M8)
+// CTextureManager: a job with no completion that writes a slot): the module's code fills it.
 struct SDecodeSlot
 {
 	uint32 Width = 0u;

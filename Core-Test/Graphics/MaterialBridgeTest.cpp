@@ -9,8 +9,9 @@
 //   pointer - null, a stranger, another bridge's object of the same id, an object whose entry was dropped;
 // - every apply recomputes from scratch over the entry's default: a leaf the asset no longer decides falls back to the
 //   default, Version is the live object's own + 1 (never a default's), SourcePath and LastWriteTime are the live object's;
-// - decided textures become absolute files through the installed IRawFilePaths (empty when nothing resolves the id, or
-//   for a null reference, which overrides the default's texture); undecided ones keep the default's string;
+// - a decided texture is the entry's canonical id and its string is empty (M8 decision 11; a null reference decides none
+//   and overrides the default's texture); undecided ones keep the default's string; the base colour flag is set for a
+//   decided id (a Finalize with no record for it clears it, AssetStageTest's cooked case sets it through a real catalog);
 // - a handle to a material whose build fails holds the Failed placeholder, whose GPU table row equals the GPU scene's slot
 //   0, with one LOAD001 line naming the referrer chain, while the façade's live object keeps the caller's default;
 // - the GPU scene's regression check (CGpuScene::CheckMaterialEntries, decision 24; dev builds) compares the entries of
@@ -34,7 +35,6 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Types/MaterialType.h"
@@ -61,19 +61,6 @@ assets::SAssetId64 Id (uint64 Value)
 {
 	return assets::SAssetId64 { Value };
 }
-
-// A resolver of a few ids, as the stage's registry resolver answers them.
-class CFakeRawFilePaths final : public assets::IRawFilePaths
-{
-public:
-	std::filesystem::path Resolve (assets::SAssetId64 InId) const override
-	{
-		const auto it = Files.find(InId.Value);
-		return it != Files.end() ? it->second : std::filesystem::path();
-	}
-
-	std::unordered_map<uint64, std::filesystem::path> Files;
-};
 
 // The GPU table row's values a material gives (CGpuScene::WriteMaterialData, texture indices aside), and the GPU scene's
 // slot 0 (CGpuScene::Update: the neutral grey dielectric), as the brief's check of the Failed placeholder compares them.
@@ -268,27 +255,26 @@ TEST(MaterialBridgeTest, EachApplyRecomputesFromScratchWithTheLiveObjectsOwnVers
 	EXPECT_EQ(entry->TextureIds.size(), MaterialTextureCount);
 }
 
-TEST(MaterialBridgeTest, DecidedTexturesBecomeFilesThroughTheInstalledResolverAndUndecidedOnesKeepTheDefaultsString)
+// M8 decision 11: a texture the asset decides is the entry's canonical id, and its string is empty (the GPU scene claims the
+// id); an undecided one keeps the caller default's string; the base colour flag is set for a decided id (no Finalize found it
+// without a record) exactly as the file the bridge wrote before M8 was non-empty, and a decided null clears it.
+TEST(MaterialBridgeTest, DecidedTexturesAreTheEntrysIdsWithEmptyStringsAndUndecidedOnesKeepTheDefaultsString)
 {
 	FRT_TEST_MEMORY_POOL();
 	const assets::CScopedMaterialBridge bridge;
-	CFakeRawFilePaths files;
-	const std::filesystem::path brick = std::filesystem::path("C:/Проєкт/Content/Textures") / FStringView("Цегла.png").ToPath();
-	files.Files.emplace(11u, brick);
-	bridge->SetRawFilePaths(&files);
 	(void)bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), "C:/Проєкт/Content/Material.frt");
 
 	SMaterialData data;
 	data.Albedo.Texture.Id = Id(11u);
-	data.Emissive.Texture.Id = Id(12u);   // resolves to nothing: empty, the factors alone render
+	data.Emissive.Texture.Id = Id(12u);
 	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture)
 		| GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture);
 	const memory::TRefShared<SMaterial> live = bridge->ApplyAsset(Id(1u), data, mask, {});
-	EXPECT_EQ(live->BaseColorTexturePath, FString::FromPath(brick)) << "the absolute file of a decided texture";
-	EXPECT_EQ(live->EmissiveTexturePath, "") << "an id nothing resolves";
+	EXPECT_EQ(live->BaseColorTexturePath, "") << "a decided texture is its id: no string";
+	EXPECT_EQ(live->EmissiveTexturePath, "");
 	EXPECT_EQ(live->MetallicRoughnessTexturePath, "") << "a decided null";
 	EXPECT_EQ(live->NormalTexturePath, "n.png") << "an undecided texture keeps the default's string";
-	EXPECT_TRUE(live->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_TRUE(live->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "a decided base colour texture";
 	const std::vector<assets::SAssetId64> expected = { Id(11u), Id(12u), {}, {}, {} };
 	EXPECT_EQ(bridge->GetEntry(Id(1u))->TextureIds, expected) << "the canonical ids, in MaterialTextureLeaves' order";
 
@@ -297,7 +283,6 @@ TEST(MaterialBridgeTest, DecidedTexturesBecomeFilesThroughTheInstalledResolverAn
 	(void)bridge->ApplyAsset(Id(1u), none, GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture), {});
 	EXPECT_EQ(live->BaseColorTexturePath, "");
 	EXPECT_FALSE(live->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
-	bridge->SetRawFilePaths(nullptr);
 }
 
 TEST(MaterialBridgeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow)

@@ -914,7 +914,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// - raw records (M7 decision 11): every asset of a kind the packager copies raw that one imports, once. It goes into the
 	//   cooked registry with no chunk, its mount path in NAMES and its own PATHS entry (unless another live record's path
 	//   equals it under the fold, as for a cooked record), so a package turns the id a data asset holds back into the file it
-	//   ships (Assets/Catalog/RawFilePaths.h);
+	//   ships (CCookedRegistry::FindRawMountPath);
 	// - an import of a cooked kind (a texture since M8) that no edge of the importer reaches - a material's import of a
 	//   texture it inherits through `base:`, over a Build edge to the base alone (MaterialBuilder.cpp: the base's surviving
 	//   imports merge into the output's) - is judged as the closure judges an edge (a row: its table): cooked or

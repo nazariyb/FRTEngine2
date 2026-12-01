@@ -6,14 +6,20 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "EnginePaths.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Meta/MigrateTextures.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Types/MaterialType.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
+#include "Graphics/Render/TextureAsset.h"
+#include "Log/Log.h"
 #include "Profiler/Profiler.h"
 #include "Shared/SkyBakeData.h"
-
-#if FRT_WITH_DEV_TOOLS
-#include "Assets/Types/MaterialType.h"
-#endif
 
 
 namespace frt::graphics
@@ -180,6 +186,38 @@ bool IsMaterialNonOpaque (const SMaterial* Material)
 	return Material && Material->AlphaMode != EAlphaMode::Opaque;
 }
 
+// M8 decision 10: the scene's texture slots are the migration's table (assets::MaterialTextureSlots: base colour Srgb,
+// normal Normal, metallic-roughness Linear, emissive Srgb), in claim order; occlusion has no slot.
+static_assert(std::size(assets::MaterialTextureSlots) == 4u, "CGpuScene::TextureSlotCount names every slot of the table");
+static_assert(assets::MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture && assets::MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
+	&& assets::MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture && assets::MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
+	"the rows' texture indices (WriteTextureIndices) follow the slots' order");
+
+// The caller-default string of a texture slot (SMaterial's texture field of the slot's leaf).
+const FString& GetDefaultString (const SMaterial& Material, uint32 TextureSlot)
+{
+	switch (TextureSlot)
+	{
+		case 0u: return Material.BaseColorTexturePath;
+		case 1u: return Material.NormalTexturePath;
+		case 2u: return Material.MetallicRoughnessTexturePath;
+		default: return Material.EmissiveTexturePath;
+	}
+}
+
+// The index of a texture leaf in a bridge entry's canonical ids (MaterialTextureLeaves' order).
+uint32 TextureIdIndexOf (EMaterialLeaf Leaf)
+{
+	for (uint32 i = 0u; i < MaterialTextureCount; ++i)
+	{
+		if (MaterialTextureLeaves[i] == Leaf)
+		{
+			return i;
+		}
+	}
+	return MaterialTextureCount;
+}
+
 // Every BLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
 // fastest traversal, and compaction, which the build's compacted-size output and compactAccelStruct want in the
 // description and in the call (validation-commandlist.cpp:1404-1410). Never with AllowUpdate, which nvrhi's validation
@@ -259,13 +297,13 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 }
 
 
-void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLiveObjects, rhi::CPipelineLibrary& InPipelines,
-	jobs::CWorkerPool& WorkerPool)
+void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& InLiveObjects,
+	rhi::CPipelineLibrary& InPipelines)
 {
 	Device = &InDevice;
 	LiveObjects = &InLiveObjects;
 	Pipelines = &InPipelines;
-	Textures.Initialize(InDevice, WorkerPool);
+	Textures.Initialize(InDevice, Backend);
 
 	SkyBakePipeline = Pipelines->CreateCompute("SkyBake", MakeShaderDesc("Scene/SkyBake.hlsl", "BakeEnvironment", "cs_6_6"));
 	SkyPyramidPipeline = Pipelines->CreateCompute("SkyPyramid", MakeShaderDesc("Scene/SkyBake.hlsl", "BuildPyramid", "cs_6_6"));
@@ -299,6 +337,8 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLi
 void CGpuScene::Shutdown ()
 {
 	ResidencyTick.Reset();
+	ReleaseAssetClaims();
+	Assets = nullptr;
 	if (!Device)
 	{
 		return;
@@ -353,6 +393,32 @@ nvrhi::rt::AccelStructHandle CGpuScene::CreateAccelStruct (const nvrhi::rt::Acce
 void CGpuScene::SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick)
 {
 	ResidencyTick = std::move(Tick);
+}
+
+void CGpuScene::SetAssets (assets::CAssetManager* InAssets)
+{
+	if (InAssets != Assets)
+	{
+		// Every claim is a request of the manager that was attached: none outlives its attachment.
+		ReleaseAssetClaims();
+	}
+	Assets = InAssets;
+}
+
+void CGpuScene::ReleaseAssetClaims ()
+{
+	for (auto& [material, entry] : MaterialEntries)
+	{
+		if (entry.bClaimed)
+		{
+			ReleaseClaims(entry);
+		}
+	}
+}
+
+bool CGpuScene::IsStreamingIdle () const
+{
+	return FrameNumber > 0u && (Assets == nullptr || Assets->IsIdle());
 }
 
 void CGpuScene::BeginFrame ()
@@ -718,10 +784,181 @@ void CGpuScene::WriteMaterialData (const SMaterial& Material, SMaterialEntry& En
 {
 	gpu::SMaterialData& data = MaterialTable[Entry.Index];
 	WriteMaterialFactors(Material, data);
-	data.BaseColorTexture = Textures.GetSrv(Entry.BaseColor);
-	data.NormalTexture = Textures.GetSrv(Entry.Normal);
-	data.MetallicRoughnessTexture = Textures.GetSrv(Entry.MetallicRoughness);
-	data.EmissiveTexture = Textures.GetSrv(Entry.Emissive);
+	WriteTextureIndices(Entry, data);
+	Entry.Epoch = Textures.GetResidencyEpoch();
+	CheckClaimSpaces(Material, Entry);
+}
+
+void CGpuScene::WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterialData& Out) const
+{
+	// A null HAsset (no claim) answers no SRV, as CTextureManager's InvalidHandle did (decision 10).
+	Out.BaseColorTexture = Textures.GetSrv(Entry.Claims[0].Slot);
+	Out.NormalTexture = Textures.GetSrv(Entry.Claims[1].Slot);
+	Out.MetallicRoughnessTexture = Textures.GetSrv(Entry.Claims[2].Slot);
+	Out.EmissiveTexture = Textures.GetSrv(Entry.Claims[3].Slot);
+}
+
+DirectX::XMFLOAT4 CGpuScene::GetTextureAverage (const SMaterial* Material, uint32 TextureSlot) const
+{
+	const auto it = Material != nullptr ? MaterialEntries.find(Material) : MaterialEntries.end();
+	if (it == MaterialEntries.end() || TextureSlot >= TextureSlotCount)
+	{
+		return { 1.0f, 1.0f, 1.0f, 1.0f };
+	}
+	// White until published, and for a null HAsset (decision 14).
+	return Textures.GetAverageColor(it->second.Claims[TextureSlot].Slot);
+}
+
+assets::SAssetId64 CGpuScene::ResolveDefault (FStringView MountPath, assets::ETextureColorSpace Space) const
+{
+	if (Assets == nullptr || MountPath.IsEmpty())
+	{
+		return {};
+	}
+	// Decision 26: until M9a deletes the default strings, a two-space use picks the variant of the slot's space first.
+	const FString variant = FString::Format("{}#{}", MountPath, assets::TextureVariantLabel(Space));
+	if (const std::optional<assets::SAssetId64> id = Assets->Resolve(variant.View()); id.has_value() && id->IsValid())
+	{
+		return *id;
+	}
+	if (const std::optional<assets::SAssetId64> id = Assets->Resolve(MountPath); id.has_value() && id->IsValid())
+	{
+		return *id;
+	}
+	return {};
+}
+
+assets::SAssetId64 CGpuScene::ResolveClaim (const SMaterial& Material, uint32 TextureSlot, FString& OutDefaultPath, bool& bOutUnresolved) const
+{
+	OutDefaultPath.Clear();
+	bOutUnresolved = false;
+	const assets::SMaterialTextureSlot& slot = assets::MaterialTextureSlots[TextureSlot];
+	// A bridge material whose present mask decides the slot's leaf claims the entry's canonical id for it (null: none).
+	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge())
+	{
+		if (const assets::SMaterialBridgeEntry* entry = bridge->FindByLive(&Material);
+			entry != nullptr && (entry->PresentMask & GetMaterialLeafBit(slot.Leaf)) != 0u)
+		{
+			const uint32 index = TextureIdIndexOf(slot.Leaf);
+			return index < entry->TextureIds.size() ? entry->TextureIds[index] : assets::SAssetId64 {};
+		}
+	}
+	// Otherwise the slot's string is a caller default (absolute since F5's anchoring): resolved by its mount path in the slot's
+	// space. An empty string claims nothing; one that resolves to nothing renders the factors, as a missing file did.
+	const FString& text = GetDefaultString(Material, TextureSlot);
+	if (text.IsEmpty())
+	{
+		return {};
+	}
+	const std::optional<FString> mountPath = paths::ToMountPath(Material.ResolveTexturePath(text.View()));
+	if (mountPath.has_value())
+	{
+		OutDefaultPath = *mountPath;
+	}
+	const assets::SAssetId64 id = mountPath.has_value() ? ResolveDefault(mountPath->View(), slot.Space) : assets::SAssetId64 {};
+	if (!id.IsValid())
+	{
+		bOutUnresolved = true;
+		const FString& key = mountPath.has_value() ? *mountPath : text;
+		if (UnresolvedLogged.insert(key).second)
+		{
+			log::Info(log::Assets, "texture {} of material '{}' ({}) resolves to no asset{}: its factors render", key, Material.Name, slot.Path,
+				mountPath.has_value() ? FString() : FString(" (its file is under no mount)"));
+		}
+	}
+	return id;
+}
+
+void CGpuScene::TakeClaims (const SMaterial& Material, SMaterialEntry& Entry)
+{
+	// The new claims first, then the previous ones go (decision 12 (a)): an unchanged id is the same slot, which the new
+	// request holds before the old one lets go, so it stays resident; a superseded texture drops to the soft cache.
+	std::array<STextureClaim, TextureSlotCount> previous = std::move(Entry.Claims);
+	for (uint32 slot = 0u; slot < TextureSlotCount; ++slot)
+	{
+		STextureClaim& claim = Entry.Claims[slot];
+		claim = STextureClaim {};
+		claim.Space = assets::MaterialTextureSlots[slot].Space;
+		claim.Id = ResolveClaim(Material, slot, claim.DefaultPath, claim.bUnresolved);
+		if (claim.Id.IsValid() && Assets != nullptr)
+		{
+			claim.Handle = Assets->GetStreamableManager().Request(std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
+			claim.Slot = claim.Handle.GetSlot(0u);
+		}
+	}
+	Entry.bClaimed = true;
+	Entry.bReleased = false;
+	for (STextureClaim& claim : previous)
+	{
+		claim.Handle.Release();
+	}
+}
+
+void CGpuScene::ReleaseClaims (SMaterialEntry& Entry)
+{
+	for (STextureClaim& claim : Entry.Claims)
+	{
+		claim.Handle.Release();
+		claim.Slot = {};
+	}
+	Entry.bClaimed = false;
+	Entry.bReleased = true;
+}
+
+bool CGpuScene::RetryUnresolved (SMaterialEntry& Entry)
+{
+	bool bClaimedNow = false;
+	for (STextureClaim& claim : Entry.Claims)
+	{
+		if (!claim.bUnresolved || claim.DefaultPath.IsEmpty() || Assets == nullptr)
+		{
+			continue;
+		}
+		// An image added (or moved) while running: the default string resolves now, as a path load would have found it.
+		const assets::SAssetId64 id = ResolveDefault(claim.DefaultPath.View(), claim.Space);
+		if (!id.IsValid())
+		{
+			continue;
+		}
+		claim.Id = id;
+		claim.bUnresolved = false;
+		claim.Handle = Assets->GetStreamableManager().Request(std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
+		claim.Slot = claim.Handle.GetSlot(0u);
+		bClaimedNow = true;
+	}
+	return bClaimedNow;
+}
+
+void CGpuScene::CheckClaimSpaces (const SMaterial& Material, const SMaterialEntry& Entry)
+{
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	if (table == nullptr)
+	{
+		return;
+	}
+	for (uint32 slot = 0u; slot < TextureSlotCount; ++slot)
+	{
+		const STextureClaim& claim = Entry.Claims[slot];
+		if (!claim.Slot.IsValid() || !table->IsLive(claim.Slot) || !Textures.GetSlotState(claim.Slot).bPublished)
+		{
+			continue;
+		}
+		const auto* const texture = static_cast<const STexture*>(table->GetPayload(claim.Slot));
+		if (texture == nullptr || texture->ColorSpace == claim.Space)
+		{
+			continue;
+		}
+		// Decision 28 at run time: a default-string use the recordings did not show, never silent mis-shading. Once per
+		// (texture, slot space).
+		if (!SpaceMismatchLogged.insert((claim.Id.Value * 3u) ^ static_cast<uint64>(claim.Space)).second)
+		{
+			continue;
+		}
+		const assets::SMaterialTextureSlot& info = assets::MaterialTextureSlots[slot];
+		log::Warning(log::Assets, "{} {}: material '{}' claims it for {}, a {} slot, and it is built as {}: run FRT.bat assets migrate texture-colorspaces to give it "
+			"the space its uses need", FormatDiagnosticCode(assets::Mig002), table->GetDebugName(claim.Slot), Material.Name, info.Path,
+			assets::GetTextureColorSpaceName(claim.Space), assets::GetTextureColorSpaceName(texture->ColorSpace));
+	}
 }
 
 #if FRT_WITH_DEV_TOOLS
@@ -775,6 +1012,54 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 	});
 	return check;
 }
+
+CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
+{
+	STextureClaimsCheck check;
+	for (const auto& [material, entry] : MaterialEntries)
+	{
+		if (material == nullptr || entry.EnsuredUpdate != FrameNumber || !entry.bClaimed)
+		{
+			continue;
+		}
+		++check.Checked;
+		FString stale;
+		if (entry.Version != material->Version)
+		{
+			stale = FString::Format("its entry's version is {}, the material's {}", entry.Version, material->Version);
+		}
+		const gpu::SMaterialData& row = MaterialTable[entry.Index];
+		const uint32 rowSrvs[TextureSlotCount] = { row.BaseColorTexture, row.NormalTexture, row.MetallicRoughnessTexture, row.EmissiveTexture };
+		for (uint32 slot = 0u; slot < TextureSlotCount && stale.IsEmpty(); ++slot)
+		{
+			const STextureClaim& claim = entry.Claims[slot];
+			FString path;
+			bool bUnresolved = false;
+			const assets::SAssetId64 expected = ResolveClaim(*material, slot, path, bUnresolved);
+			if (expected != claim.Id)
+			{
+				stale = FString::Format("its {} claim is {:016x}, the rule gives {:016x}", assets::MaterialTextureSlots[slot].Path, claim.Id.Value,
+					expected.Value);
+			}
+			else if (claim.Id.IsValid() && claim.Slot != claim.Handle.GetSlot(0u))
+			{
+				stale = FString::Format("its {} claim's slot is not its request's", assets::MaterialTextureSlots[slot].Path);
+			}
+			else if (rowSrvs[slot] != Textures.GetSrv(claim.Slot))
+			{
+				stale = FString::Format("its row's {} index is {}, the pool's SRV {}", assets::MaterialTextureSlots[slot].Path, rowSrvs[slot],
+					Textures.GetSrv(claim.Slot));
+			}
+		}
+		if (!stale.IsEmpty() && check.Stale++ == 0u)
+		{
+			check.FirstStale = FString::Format("material '{}': {}", material->Name, stale);
+		}
+	}
+	log::Info(log::Assets, "texture claims: {} checked, {} stale{}", check.Checked, check.Stale,
+		check.FirstStale.IsEmpty() ? FString() : FString::Format(" (first: {})", check.FirstStale));
+	return check;
+}
 #endif
 
 uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
@@ -790,26 +1075,57 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 		SMaterialEntry entry;
 		entry.Index = static_cast<uint32>(MaterialTable.size());
 		MaterialTable.push_back({});
-		it = MaterialEntries.emplace(Material, entry).first;
+		it = MaterialEntries.emplace(Material, std::move(entry)).first;
 	}
 	SMaterialEntry& entry = it->second;
 	entry.EnsuredUpdate = FrameNumber;
-	if (entry.Version != Material->Version || !entry.bTexturesResolved)
+	if (entry.Version != Material->Version || (!entry.bClaimed && !entry.bReleased))
 	{
-		// An existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision 23).
+		// New, or an existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision
+		// 23). Its textures are claimed for the material's current values (M8 decision 10), in today's slot order and spaces,
+		// and the superseded claims released (decision 12 (a)).
 		bMaterialVersionChanged = bMaterialVersionChanged || (!bNew && entry.Version != Material->Version);
-		entry.BaseColor = Textures.Request(Material->ResolveTexturePath(Material->BaseColorTexturePath), assets::ETextureColorSpace::Srgb);
-		entry.Normal = Textures.Request(Material->ResolveTexturePath(Material->NormalTexturePath), assets::ETextureColorSpace::Normal);
-		entry.MetallicRoughness = Textures.Request(Material->ResolveTexturePath(Material->MetallicRoughnessTexturePath), assets::ETextureColorSpace::Linear);
-		entry.Emissive = Textures.Request(Material->ResolveTexturePath(Material->EmissiveTexturePath), assets::ETextureColorSpace::Srgb);
-		entry.bTexturesResolved = true;
+		TakeClaims(*Material, entry);
 		entry.Version = Material->Version;
+		bMaterialTableDirty = true;
+		bOutChanged = true;
+	}
+	else if (!entry.bClaimed)
+	{
+		// Drawn again after its claims were released (decision 12 (b)): the same ids again, silently - its row changes, and
+		// the scene with it, only when an SRV differs from the one it holds (a revived Cached texture is still resident).
+		TakeClaims(*Material, entry);
+		gpu::SMaterialData row = MaterialTable[entry.Index];
+		WriteTextureIndices(entry, row);
+		if (std::memcmp(&row, &MaterialTable[entry.Index], sizeof(row)) != 0)
+		{
+			bMaterialTableDirty = true;
+			bOutChanged = true;
+		}
+	}
+	else if (RetryUnresolved(entry))
+	{
 		bMaterialTableDirty = true;
 		bOutChanged = true;
 	}
 	if (bMaterialTableDirty)
 	{
 		WriteMaterialData(*Material, entry);
+	}
+	else if (entry.Epoch != Textures.GetResidencyEpoch())
+	{
+		// Residency moved since the row was written (decision 13): it follows when drawn, marking the scene changed only when
+		// its bytes change, so an equal row resets no accumulation.
+		gpu::SMaterialData row = MaterialTable[entry.Index];
+		WriteTextureIndices(entry, row);
+		if (std::memcmp(&row, &MaterialTable[entry.Index], sizeof(row)) != 0)
+		{
+			MaterialTable[entry.Index] = row;
+			bMaterialTableDirty = true;
+			bOutChanged = true;
+		}
+		entry.Epoch = Textures.GetResidencyEpoch();
+		CheckClaimSpaces(*Material, entry);
 	}
 	return entry.Index;
 }
@@ -842,16 +1158,16 @@ bool CGpuScene::Update (CRenderContext& Context)
 
 	{
 		FRT_GPU_SCOPE(cmd, "Scene_TextureUploads");
-		// The asset system's GPU residency tick (asset-manager M6 decision 40), at the position M8's texture pool takes over
-		// from Textures.Update, through the streamable manager the renderer attached; none attached, no call. No pool
-		// registers before M8, so in M6 it records nothing and changes nothing the image depends on.
+		// The asset system's GPU residency tick (asset-manager M6 decision 40), at the position CTextureManager::Update had,
+		// through the streamable manager the renderer attached; none attached, no call. The GpuTextures pool (M8 decision 5)
+		// issues its writes and publishes there.
 		if (ResidencyTick)
 		{
 			ResidencyTick(Context);
 		}
-		if (Textures.Update(cmd))
+		if (Textures.TakePublishedCount() > 0u)
 		{
-			// New texture residency changes material entries (and the image).
+			// New texture residency changes material entries (and the image), as Update returning true did (decision 13).
 			bMaterialTableDirty = true;
 			bChanged = true;
 		}
@@ -900,6 +1216,15 @@ bool CGpuScene::Update (CRenderContext& Context)
 			if (!bMaterialTableDirty)
 			{
 				break;
+			}
+		}
+		// Decision 12 (b): a material entry no instance drew for 600 Updates (the models' rule above) releases its texture
+		// claims, so their textures are Cached and evictable; its row keeps its SRVs, which nothing samples meanwhile.
+		for (auto& [material, entry] : MaterialEntries)
+		{
+			if (entry.bClaimed && FrameNumber > entry.EnsuredUpdate + 600u)
+			{
+				ReleaseClaims(entry);
 			}
 		}
 	}
@@ -1037,8 +1362,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 
 	// Emissive triangles (rebuilt only when the set of emissive instances changes).
 	emissiveHash = HashValue(emissiveHash, GeometryLayoutHash);
-	// Streamed emissive textures change the per-triangle power estimates.
-	emissiveHash = HashValue(emissiveHash, Textures.GetResidentCount());
+	// Streamed emissive textures change the per-triangle power estimates: the pool's residency epoch (decision 13), which in
+	// a capture run moves exactly when the resident count did.
+	emissiveHash = HashValue(emissiveHash, Textures.GetResidencyEpoch());
 	if (emissiveHash != EmissiveLayoutHash)
 	{
 		EmissiveLayoutHash = emissiveHash;
@@ -1063,15 +1389,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 				const gpu::SMaterialData& m = MaterialTable[g.MaterialIndex];
 				const SRenderSection& section = model.Sections[s];
 				const SMaterial* material = model.Materials[section.MaterialIndex].GetRawIgnoringLifetime();
-				DirectX::XMFLOAT4 avg = { 1.0f, 1.0f, 1.0f, 1.0f };
-				if (material)
-				{
-					const auto entryIt = MaterialEntries.find(material);
-					if (entryIt != MaterialEntries.end())
-					{
-						avg = Textures.GetAverageColor(entryIt->second.Emissive);
-					}
-				}
+				const DirectX::XMFLOAT4 avg = GetTextureAverage(material, 3u);
 				const float er = m.EmissiveFactor.x * avg.x;
 				const float eg = m.EmissiveFactor.y * avg.y;
 				const float eb = m.EmissiveFactor.z * avg.z;
@@ -1191,9 +1509,12 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats.Materials = static_cast<uint32>(MaterialTable.size());
 	Stats.AnalyticLights = static_cast<uint32>(LightTable.size());
 	Stats.EmissiveTriangles = static_cast<uint32>(EmissiveTriangles.size());
-	Stats.TexturesResident = Textures.GetResidentCount();
-	Stats.TexturesPending = Textures.GetPendingCount();
-	Stats.TextureBytes = Textures.GetResidentBytes();
+	{
+		const assets::STexturePoolStats pool = Textures.GetStats();
+		Stats.TexturesResident = pool.ResidentCount;
+		Stats.TexturesPending = pool.PendingCount;
+		Stats.TextureBytes = pool.ResidentBytes;
+	}
 
 #if FRT_WITH_DEV_TOOLS
 	// A requested check of the material entries (asset-manager M7 decision 24), now that this Update wrote them and before
@@ -1546,15 +1867,9 @@ void CGpuScene::UpdateRasterLighting ()
 			const gpu::SMaterialData& m = MaterialTable[(std::min)(g.MaterialIndex, static_cast<uint32>(MaterialTable.size() - 1u))];
 			const uint32 mi = model.Sections[s].MaterialIndex;
 			const SMaterial* material = mi < model.Materials.Count() ? model.Materials[mi].GetRawIgnoringLifetime() : nullptr;
-			DirectX::XMFLOAT4 baseAvg = { 1.0f, 1.0f, 1.0f, 1.0f };
-			DirectX::XMFLOAT4 mrAvg = { 1.0f, 1.0f, 1.0f, 1.0f };
-			DirectX::XMFLOAT4 emissiveAvg = { 1.0f, 1.0f, 1.0f, 1.0f };
-			if (const auto materialIt = material ? MaterialEntries.find(material) : MaterialEntries.end(); materialIt != MaterialEntries.end())
-			{
-				baseAvg = Textures.GetAverageColor(materialIt->second.BaseColor);
-				mrAvg = Textures.GetAverageColor(materialIt->second.MetallicRoughness);
-				emissiveAvg = Textures.GetAverageColor(materialIt->second.Emissive);
-			}
+			const DirectX::XMFLOAT4 baseAvg = GetTextureAverage(material, 0u);
+			const DirectX::XMFLOAT4 mrAvg = GetTextureAverage(material, 2u);
+			const DirectX::XMFLOAT4 emissiveAvg = GetTextureAverage(material, 3u);
 			const float area = entry.SectionArea[s] * areaScale;
 			// Masked and blended surfaces only intercept the light their opacity covers.
 			const bool bCutout = (m.Flags & (gpu::MaterialFlag_AlphaMask | gpu::MaterialFlag_AlphaBlend)) != 0u;

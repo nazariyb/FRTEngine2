@@ -33,8 +33,9 @@
 //   exactly one for a material a host's TAssetPtr still holds, and after ShutDown no material bridge is installed; a stage
 //   with no renderer loads materials through a façade of its own (CEngine's HeadlessMaterials, decision 22) and its idle
 //   line counts them (`material <m>`, `sync loads 0`); a cooked-mode stage over a loose cook, given the package's mount
-//   table (CMountTable::ForPackage, decision 7), resolves a material's decided texture through its raw record to the
-//   package layout's file (decisions 10, 11); an unsaved edit of an open material document reloads the live material
+//   table (CMountTable::ForPackage, decision 7), gives a material's decided texture as its canonical id with an empty
+//   string (M8 decision 11) and loads that cooked texture, claimed by id, into the installed pool (decisions 4, 29), with
+//   no raw record; an unsaved edit of an open material document reloads the live material
 //   through a transient build (the same object, Version + 1, decisions 23 and 26) and an undo restores the file's value;
 //   a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
@@ -49,6 +50,12 @@
 //   survives with no DDC write; base -> field never serves an edit's transient build made for the old schema (no LOAD001,
 //   no Failed change) to a held slot or to a load right after the hook; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
 //   build fails to load logs no LOAD001 and runs no dirty-documents hook.
+// - textures (M8 decisions 4, 16, 31, 34): an engine-like stage - a GpuTextures pool over the fake device registered,
+//   attached and installed as CRenderer::AttachAssets does - whose texture claims are released before the exit (as CEngine
+//   releases the GPU scene's) exits with `0 leaked` through both exit paths (the exit barrier, then ShutDown; ShutDown alone)
+//   and prints the pool's textures line, a claim still held is the one leak, and the renderer's detach (the drain, the
+//   pump until idle, unregistered and uninstalled, ReleaseAll) leaves the stage to shut down; a stage with no pool (a
+//   headless host's) fails a texture request once, naming that no GPU pool is installed (Development-Headless: no build).
 // Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
 // stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
 #include <gtest/gtest.h>
@@ -104,6 +111,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/DataTable.h"
 #include "Assets/Types/RawType.h"
+#include "Assets/Types/TextureType.h"
 #include "BuildConfig.h"
 #include "Config/Config.h"
 #include "Engine/AssetStage.h"
@@ -129,6 +137,10 @@
 #if !defined(FRT_HEADLESS)
 #include "imgui.h"
 
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Graphics/FakeTextureDevice.h"
+#include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Graphics/Render/TextureAsset.h"
 #include "UI/ImGuiFonts.h"
 #endif
 
@@ -2430,13 +2442,20 @@ namespace
 #define FRT_STAGE_STONE_GUID "e4ab8d9f102c4d3eaf405162738495ac"
 #define FRT_STAGE_STONE_TEXTURE_GUID "f5bc9ea0213d4e4fb0516273849506bd"
 
-// A 1x1 RGBA PNG: the texture a material decides (never decoded here: textures load by path until M8).
-constexpr uint8 StageTinyPng[] = {
-	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
-	0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
-	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-	0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-};
+// A 4x4 uncompressed 32-bit TGA (top-left origin), its texels a function of Seed: a texture the Texture builder decodes
+// (M8: textures are built and cooked; the importer claims TGA).
+FString MakeStageTga (uint8 Seed)
+{
+	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 4u, 0u, 4u, 0u, 32u, 0x28u };
+	for (uint32 i = 0u; i < 16u; ++i)
+	{
+		tga.push_back(static_cast<uint8>(Seed + i * 7u));          // B
+		tga.push_back(static_cast<uint8>(Seed * 3u + i * 11u));    // G
+		tga.push_back(static_cast<uint8>(255u - Seed - i));        // R
+		tga.push_back(255u);                                       // A
+	}
+	return FString(FStringView(reinterpret_cast<const char*>(tga.data()), static_cast<uint32>(tga.size())));
+}
 
 SAssetId64 MaterialIdOf (FStringView Guid)
 {
@@ -2577,23 +2596,26 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 	World->Exit();
 }
 
-// The Release path of decisions 7, 10 and 11 in a Development process: the scratch project's material decides a texture;
-// the cook gives the texture a raw record; a cooked-mode stage over the loose cook, given the package's mount table
-// (CMountTable::ForPackage: /Project at <package>/Content), loads the material through the façade by the path a packaged
-// game passes, and the bridge writes the file the package ships for that texture - the raw record's mount path through
-// the package table - into SMaterial's texture string; the material's SourcePath is the requested path.
-TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordToThePackageLayoutsFile)
+// The Release path of decisions 7, 10 and 11 (M7) and M8 decisions 4, 10, 11 and 29 in a Development process: the scratch
+// project's material decides a texture; the cook converts the texture (cooked, with its own chunks: no raw record); a
+// cooked-mode stage over the loose cook, given the package's mount table (CMountTable::ForPackage: /Project at
+// <package>/Content), loads the material through the façade by the path a packaged game passes: the decided texture's
+// string is empty (decision 11), the bridge entry holds the texture's canonical id, the base colour flag is set (the id has
+// a record), and the material's SourcePath is the requested path. That id, claimed as the GPU scene claims it (a Request at
+// Normal), loads the cooked texture through the texture asset type into the installed pool (a GpuTextures pool over the
+// fake device): its payload is the cooked header's and the pool holds it. A Headless target cooks no texture (decision 34):
+// the package holds no record of it, so the flag is clear and nothing claims it.
+TEST_F(AssetStageTest, ACookedStageGivesAMaterialsDecidedTextureAsItsIdAndLoadsThatCookedTextureIntoThePool)
 {
 	UseMemoryPool();
-	const FString texturePath = "/Project/Textures/Камінь 石.png";
-	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Textures/Камінь 石.png",
-		FStringView(reinterpret_cast<const char*>(StageTinyPng), static_cast<uint32>(sizeof(StageTinyPng))), FRT_STAGE_STONE_TEXTURE_GUID));
+	const FString texturePath = "/Project/Textures/Камінь 石.tga";
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Textures/Камінь 石.tga", MakeStageTga(7u).View(), FRT_STAGE_STONE_TEXTURE_GUID));
 	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Materials/Stone.frt", FString::Format("$type: frt.Material\n$version: 4\nalbedo:\n  texture: "
 		"{{ $asset: {}, path: \"{}\" }}\nroughness: 0.25\n", FStringView(FRT_STAGE_STONE_TEXTURE_GUID), texturePath).View(), FRT_STAGE_STONE_GUID));
 	Start();
 	const SCookResult cook = World->Cook();
 	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
-	EXPECT_GE(cook.RawRecords, 1u) << "the texture the material imports";
+	EXPECT_EQ(cook.RawRecords, 0u) << "the texture is cooked, not copied raw";
 	World->Exit(false);
 
 	const std::filesystem::path package = GetCookedDir(ProjectDirOf(Tree->Root), GetCurrentTarget());
@@ -2604,9 +2626,19 @@ TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordT
 	Start(cooked);
 	const CScopedMountTable mounts(packageMounts);   // as Release's CEngine installs it
 	const SAssetId64 texture = MaterialIdOf(FRT_STAGE_STONE_TEXTURE_GUID);
-	const std::optional<FStringView> rawPath = World->Stage->GetCookedRegistry()->FindRawMountPath(texture);
-	ASSERT_TRUE(rawPath.has_value()) << "the texture has a raw record";
-	EXPECT_EQ(FString(*rawPath), texturePath);
+	const CCookedRegistry& registry = *World->Stage->GetCookedRegistry();
+	EXPECT_FALSE(registry.FindRawMountPath(texture).has_value()) << "no raw record";
+#if defined(FRT_HEADLESS)
+	const bool bTextureCooked = false;   // decision 34: the Headless target excludes every texture
+#else
+	const bool bTextureCooked = true;
+#endif
+	const std::optional<SCatalogEntry> record = registry.Find(texture);
+	ASSERT_EQ(record.has_value(), bTextureCooked);
+	if (record.has_value())
+	{
+		EXPECT_EQ(record->AssetType, EAssetTypeIndex::Texture);
+	}
 	graphics::CMaterialLibrary library;
 	AttachMaterials(library, *World);
 	const std::filesystem::path stonePath = package / "Content" / "Materials" / "Stone.frt";
@@ -2618,19 +2650,194 @@ TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordT
 	}
 	ASSERT_TRUE(stone);
 	EXPECT_EQ(stone->Roughness, 0.25f) << "loaded from its cooked chunk";
-	const std::optional<std::filesystem::path> shipped = packageMounts->FromMountPath(texturePath);
-	ASSERT_TRUE(shipped.has_value());
-	EXPECT_TRUE(platform::NormalizePath(*shipped) == platform::NormalizePath(package / "Content" / FStringView("Textures/Камінь 石.png").ToPath()))
-		<< FString::FromPath(*shipped).CStr();
-	EXPECT_EQ(stone->BaseColorTexturePath, FString::FromPath(*shipped)) << "the package layout's file of the decided texture";
+	EXPECT_EQ(stone->BaseColorTexturePath, "") << "a decided texture is its id (M8 decision 11): no file is resolved for it";
+	EXPECT_EQ(stone->Flags.HasFlag(graphics::EMaterialFlags::UseBaseColorTexture), bTextureCooked) << "set exactly when the id has a record";
 	EXPECT_TRUE(stone->SourcePath == stonePath) << "the requested path in Release (decision 10): " << FString::FromPath(stone->SourcePath).CStr();
 	const SMaterialBridgeEntry* entry = World->Stage->GetMaterialBridge()->GetEntry(MaterialIdOf(FRT_STAGE_STONE_GUID));
 	ASSERT_NE(entry, nullptr);
 	ASSERT_FALSE(entry->TextureIds.empty());
 	EXPECT_EQ(entry->TextureIds[0], texture) << "the canonical id M8 claims it by";
+#if !defined(FRT_HEADLESS)
+	{
+		// The claim the GPU scene takes for the albedo slot, loaded from the cooked chunks into the installed pool (decision 4:
+		// Finalize admits it under its slot; no GPU tick runs here, so it waits in the queue).
+		test::CFakeTextureDevice device;
+		graphics::CGpuTexturePool pool;
+		pool.Initialize(device);
+		CStreamableManager::CEngineAccess engine = test::CStreamableTestAccess::Engine(World->Manager());
+		engine.RegisterPool(pool);
+		pool.Attach(engine.GetIoDispatcher(), World->Manager().GetDesc().Gpu);
+		std::optional<CScopedTexturePool> installed(std::in_place, pool);
+		CStreamableHandle claim = World->Manager().Request(std::span<const SAssetId64>(&texture, 1u), ELoadPriority::Normal);
+		ASSERT_TRUE(World->FramesUntil([&] { return claim.IsComplete(); }));
+		EXPECT_FALSE(claim.HasFailures());
+		const HAsset slot = claim.GetSlot();
+		const auto* payload = static_cast<const graphics::STexture*>(SStageWorld::Table().GetPayload(slot));
+		ASSERT_NE(payload, nullptr);
+		EXPECT_EQ(payload->Width, 4u);
+		EXPECT_EQ(payload->Height, 4u);
+		EXPECT_EQ(payload->MipCount, 3u);
+		EXPECT_EQ(payload->ColorSpace, ETextureColorSpace::Srgb);
+		const STexturePoolSlotState state = pool.GetSlotState(slot);
+		EXPECT_TRUE(state.bQueued) << "admitted, waiting for its upload turn";
+		EXPECT_EQ(state.Bytes, payload->FootprintBytes);
+		EXPECT_EQ(pool.GetStats().Claimed, 1u);
+		// The renderer's detach (decision 16).
+		claim.Release();
+		(void)pool.DrainForDetach(10.0);
+		ASSERT_TRUE(World->Manager().PumpUntil([&] { return World->Manager().IsIdle(); }, 10.0, EPumpScope::Frame));
+		engine.UnregisterPool(pool);
+		installed.reset();
+		pool.ReleaseAll();
+	}
+#endif
 	test::CMaterialTestAccess::Engine(library).Attach({});
 	World->Exit(false);
 	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr);
+}
+
+#if !defined(FRT_HEADLESS)
+namespace
+{
+#define FRT_STAGE_RUST_TEXTURE_GUID "06cdafb1324e4f5aa162738495a607ce"
+
+/**
+ * What CRenderer::AttachAssets does with the GPU scene's GpuTextures pool, over the fake device (M8 decisions 5, 16): Attach
+ * registers, attaches and installs it; Detach is the renderer's detach after the scene dropped its claims - the drain, the
+ * pump until idle (full pumps), unregistered, uninstalled, every resource released.
+ */
+struct SStagePool
+{
+	explicit SStagePool (SStageWorld& InWorld)
+		: World(InWorld)
+	{
+		Pool.Initialize(Device);
+		CStreamableManager::CEngineAccess engine = test::CStreamableTestAccess::Engine(World.Manager());
+		engine.RegisterPool(Pool);
+		Pool.Attach(engine.GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		Installed.emplace(Pool);
+	}
+
+	~SStagePool () { Detach(); }
+
+	void Detach ()
+	{
+		if (!Installed.has_value())
+		{
+			return;
+		}
+		(void)Pool.DrainForDetach(10.0);
+		(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, 10.0, EPumpScope::Frame);
+		test::CStreamableTestAccess::Engine(World.Manager()).UnregisterPool(Pool);
+		Installed.reset();
+		Pool.ReleaseAll();
+	}
+
+	SStageWorld& World;
+	test::CFakeTextureDevice Device;
+	graphics::CGpuTexturePool Pool;
+	std::optional<CScopedTexturePool> Installed;
+};
+
+// Rust.tga (a texture with its meta) in the scratch project, and its id.
+SAssetId64 WriteRustTexture (const std::filesystem::path& Root)
+{
+	return WriteProjectFile(Root, "Textures/Rust.tga", MakeStageTga(31u).View(), FRT_STAGE_RUST_TEXTURE_GUID)
+		? MaterialIdOf(FRT_STAGE_RUST_TEXTURE_GUID) : SAssetId64 {};
+}
+
+// The engine-like exit of decision 16 over a texture the "GPU scene" claimed (Claim): released or held at the exit, then the
+// exit barrier and ShutDown (bBarrier), or ShutDown alone; the exit's lines in Capture.
+void ClaimAndExit (SStageWorld& World, SAssetId64 Texture, bool bRelease, bool bBarrier, test::CLogCapture& Capture)
+{
+	SStagePool pool(World);
+	CStreamableHandle claim = World.Manager().Request(std::span<const SAssetId64>(&Texture, 1u), ELoadPriority::Normal);
+	ASSERT_TRUE(World.FramesUntil([&] { return claim.IsComplete(); }));
+	ASSERT_FALSE(claim.HasFailures());
+	ASSERT_TRUE(pool.Pool.GetSlotState(claim.GetSlot()).bQueued);
+	if (bRelease)
+	{
+		claim.Release();   // CEngine::UnloadGameModuleForExit: CRenderer::ReleaseAssetClaims first
+	}
+	Capture.Clear();
+	if (bBarrier)
+	{
+		World.Stage->UnloadGameModuleForExit(World.Module);
+	}
+	claim.Release();
+	pool.Detach();
+	World.Stage->ShutDown();
+}
+}
+
+// Decisions 16 and 31 through the exit barrier: the pool's claims released before it (CEngine::UnloadGameModuleForExit
+// releases the GPU scene's first) leave `exit: released 0 game payloads, 0 leaked`, the pool's textures line comes while
+// the renderer still has it installed (`claimed 1 (distinct), published 0 (distinct)`: no GPU tick ran), and the renderer's
+// detach leaves the stage to shut down. A claim still held at the barrier is the one leak, naming the texture.
+TEST_F(AssetStageTest, AnEngineLikeStageWhoseTextureClaimsAreReleasedFirstExitsThroughTheBarrierWithNoLeak)
+{
+	UseMemoryPool();
+	const SAssetId64 rust = WriteRustTexture(Tree->Root);
+	ASSERT_TRUE(rust.IsValid());
+	Start();
+	test::CLogCapture capture;
+	ClaimAndExit(*World, rust, true, true, capture);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "[assets] textures: claimed 1 (distinct), published 0 (distinct), replaced 0, failed 0, issue-order breaks 0, "
+		"claim-order breaks 0, uploaded 0.0 MiB, peak staging "), 1u) << DescribeLines(capture).CStr();
+
+	// The same with the claim still held at the barrier: the one leak, the texture named.
+	World.reset();
+	World = std::make_unique<SStageWorld>(Tree->Root);
+	Start();
+	test::CLogCapture held;
+	ClaimAndExit(*World, rust, false, true, held);
+	EXPECT_EQ(CountLines(held, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(held).CStr();
+	EXPECT_EQ(CountLines(held, "leaked 1 public ref(s) of /Project/Textures/Rust.tga"), 1u) << DescribeLines(held).CStr();
+}
+
+// The other exit path: ShutDown with no exit barrier before it (a host that skipped it; Release's monolithic exit prints the
+// line there too), after the renderer's detach: the released claim is no leak, and no pool is installed by then, so no
+// textures line.
+TEST_F(AssetStageTest, AnEngineLikeStageWhoseTextureClaimsAreReleasedFirstShutsDownWithNoLeakWithoutTheBarrier)
+{
+	UseMemoryPool();
+	const SAssetId64 rust = WriteRustTexture(Tree->Root);
+	ASSERT_TRUE(rust.IsValid());
+	Start();
+	test::CLogCapture capture;
+	ClaimAndExit(*World, rust, true, false, capture);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "[assets] textures:"), 0u) << "the renderer detached first: " << DescribeLines(capture).CStr();
+}
+#endif
+
+// M8 decisions 4 and 34: a stage with no GPU pool installed (a headless host's: no renderer) fails a texture request, and
+// says why once - LOAD001 "frt.Texture has no GPU pool in this host" from the texture type's Finalize; a second request of
+// the failed texture adds no line. In Development-Headless the build is refused first (the Texture builder needs an RHI the
+// target lacks), so the request fails without a build and without that line.
+TEST_F(AssetStageTest, AStageWithNoTexturePoolFailsATextureRequestOnceSayingNoGpuPoolIsInstalled)
+{
+	UseMemoryPool();
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Textures/Rust.tga", MakeStageTga(31u).View(), "06cdafb1324e4f5aa162738495a607ce"));
+	const SAssetId64 rust = MaterialIdOf("06cdafb1324e4f5aa162738495a607ce");
+	Start();
+	ASSERT_EQ(GetInstalledTexturePool(), nullptr);
+	test::CLogCapture capture;
+	CStreamableHandle first = World->Manager().Request(std::span<const SAssetId64>(&rust, 1u), ELoadPriority::Normal);
+	ASSERT_TRUE(World->FramesUntil([&] { return first.IsComplete(); }));
+	EXPECT_TRUE(first.HasFailures());
+	CStreamableHandle second = World->Manager().Request(std::span<const SAssetId64>(&rust, 1u), ELoadPriority::Normal);
+	ASSERT_TRUE(World->FramesUntil([&] { return second.IsComplete(); }));
+	EXPECT_TRUE(second.HasFailures());
+#if !defined(FRT_HEADLESS)
+	EXPECT_EQ(CountLines(capture, "frt.Texture has no GPU pool in this host"), 1u) << DescribeLines(capture).CStr();
+#else
+	EXPECT_EQ(CountLines(capture, "frt.Texture has no GPU pool in this host"), 0u) << DescribeLines(capture).CStr();
+#endif
+	first.Release();
+	second.Release();
+	World->Exit();
 }
 
 // Decisions 23 and 26 through the editor's documents: an unsaved edit of an open material document builds its working copy

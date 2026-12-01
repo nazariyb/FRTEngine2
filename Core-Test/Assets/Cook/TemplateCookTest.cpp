@@ -10,7 +10,7 @@
 // decision 29) so are the textures - Demo's every image (as many cooked as the registry holds textures, none excluded),
 // each listed in CookedSources.txt so the packager drops it; Blank
 // has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
-// imports one), which the resolver case below (CreateCookedRawFilePaths, which R8b deletes) now finds none of.
+// imports one), and the cooked registry names no raw mount path.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -36,7 +36,6 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/CookedRegistry.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -305,7 +304,6 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	CCookedRegistry registry;
 	SDiagnostic mountError;
 	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();
-	const std::unique_ptr<IRawFilePaths> files = CreateCookedRawFilePaths(registry, *original);
 	uint32 raw = 0u;
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
@@ -317,10 +315,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		}
 		++raw;
 		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
-		const std::filesystem::path onDisk = files->Resolve(id);
-		EXPECT_TRUE(!onDisk.empty() && std::filesystem::is_regular_file(onDisk)) << FString(*path).CStr() << " names no file of the template";
 	}
-	EXPECT_EQ(raw, first.RawRecords);
+	EXPECT_EQ(raw, first.RawRecords) << "the cooked registry's raw records are the cook's";
 }
 }
 #endif

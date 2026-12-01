@@ -362,9 +362,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 	}
 #endif
-	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), *WorkerPool, shaderCache, FileWatcher.get());
-	// The renderer's one attach point (M6 decision 10): the I/O backend gets the device, the scene's GPU tick the manager.
-	Graphics->Renderer->AttachAssets(AssetStage->GetStreamableManager());
+	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), shaderCache, FileWatcher.get());
+	// The renderer's one attach point (M6 decision 10, M8 decision 5): the I/O backend gets the device, the scene's GPU tick
+	// the manager, the GpuTextures pool is registered and installed, and the scene claims material textures through it.
+	Graphics->Renderer->AttachAssets(&AssetStage->GetAssets());
 	Graphics->Renderer->Resize(display.FullscreenMode == EFullscreenMode::Fullscreen);
 	DisplayOptions = Graphics->Renderer->GetDisplayOptions();
 	// Clamp the config's monitor index before anything indexes per-monitor data with it.
@@ -468,6 +469,15 @@ assets::CAssetRegistry* CEngine::GetAssetRegistry ()
 
 void CEngine::UnloadGameModuleForExit ()
 {
+#if !defined(FRT_HEADLESS)
+	// M8 decision 16: the GPU scene's texture claims go before any leak report (both exit paths come here: ShutDown and the
+	// editor's project-manager fallback, before ShutDownAssetStage detaches the renderer), so the renderer's claims are no
+	// leak; the pool keeps its resources until the detach.
+	if (Graphics && Graphics->Renderer)
+	{
+		Graphics->Renderer->ReleaseAssetClaims();
+	}
+#endif
 	// Decision 6: the build service and the registry quiesce (the exit snapshot keeps the game's type tables, their types
 	// still bound), then the game module unloads through its barrier, which destroys every game payload with the old code.
 	// No stage component goes; the stage keeps pumping engine-only work. The host has destroyed what holds the module's code.
@@ -570,7 +580,7 @@ void CEngine::ShutDown ()
 		MountTable.reset();
 	}
 	Clock.reset();
-	// After the renderer, whose decodes it may still be running: drains (drops what is queued, waits
+	// After the renderer and the asset stage, whose work it may still be running: drains (drops what is queued, waits
 	// for what runs, destroys every completion left) and joins the threads.
 	WorkerPool.reset();
 	// After the pool's drain: nothing can be reading or filling it any more (DerivedDataCache.h).

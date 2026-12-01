@@ -23,8 +23,8 @@
  * types in every host, Assets/CoreAssetTypes.cpp): Decode (worker) checks the Header (MaterialData.h's layout: TypeVersion
  * MaterialTypeVersion, TypeId, the cook SchemaHash prefix), reads the mask and reads the stream into an SMaterialData in a
  * CAssetHeap block; Finalize (main thread) resolves the canonical texture ids, copies the decoded data, the mask and the ids
- * into the bridge entry and recomputes the live object through ApplyMaterialData (Graphics/Render/MaterialApply.h) with the
- * installed IRawFilePaths; the slot's payload pointer is the live object; Unload releases only the CpuData charge. The
+ * into the bridge entry and recomputes the live object through ApplyMaterialData (Graphics/Render/MaterialApply.h); the
+ * slot's payload pointer is the live object; Unload releases only the CpuData charge. The
  * Loading and Failed placeholder is one engine-owned SMaterial whose GPU table values equal slot 0's (decision 24). Pool:
  * CpuData. Finalize refuses without an installed bridge.
  *
@@ -39,7 +39,6 @@
 namespace frt::assets
 {
 class IAssetType;
-class IRawFilePaths;
 
 // The material asset type: frt.Material's loader, a stateless singleton.
 [[nodiscard]] FRT_CORE_API const IAssetType& GetMaterialAssetType () noexcept;
@@ -87,8 +86,8 @@ public:
 	/**
 	 * The material asset type's Finalize (a shadow's included): Data, PresentMask and TextureIds (empty, or
 	 * MaterialTextureCount canonical ids in MaterialTextureLeaves' order) copied into Id's entry, then the live object -
-	 * created now when Id has none - recomputed through ApplyMaterialData over the entry's default with the installed
-	 * IRawFilePaths turning ids into files (Version + 1). Returns the live object.
+	 * created now when Id has none - recomputed through ApplyMaterialData over the entry's default (Version + 1). Returns
+	 * the live object.
 	 */
 	memory::TRefShared<graphics::SMaterial> ApplyAsset (SAssetId64 Id, const graphics::SMaterialData& Data, uint64 PresentMask,
 		std::span<const SAssetId64> TextureIds);
@@ -106,9 +105,6 @@ public:
 	[[nodiscard]] const SMaterialBridgeEntry* FindByLive (const graphics::SMaterial* Live) const;
 	// Every entry with a live object, in no particular order.
 	void ForEachLive (TFunctionRef<void (SAssetId64 Id, const SMaterialBridgeEntry& Entry)> Visit) const;
-	// How ids become texture files for ApplyMaterialData (the asset stage's: the registry's in dev, the cooked registry's
-	// raw records in Release; decision 10). Null: none, every decided texture is empty. Must outlive its use.
-	void SetRawFilePaths (const IRawFilePaths* Paths);
 	[[nodiscard]] bool IsEmpty () const;
 
 	/**
