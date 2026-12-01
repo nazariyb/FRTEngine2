@@ -59,9 +59,10 @@
  * GPU writes (M8 decisions 3, 6, 9). A batch whose every read has a NativeResource is a GPU batch: memory-source writes
  * into textures the caller created in COMMON on the device AttachGpuDevice gave (IoBackend.h, "GPU destinations"). They
  * go on memory-source queues on that device, created by the I/O thread at the first GPU batch of each priority, each at
- * DSTORAGE_MAX_QUEUE_CAPACITY with a status ring of that size, its own ID3D12Fence and its own completion event. Each
- * write is one request: MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount subresources from FirstSubresource) or, for a band,
- * TEXTURE_REGION (the rows [RegionTop, RegionBottom) of FirstSubresource, its whole width); UncompressedSize is its Size.
+ * DSTORAGE_MAX_QUEUE_CAPACITY with a status ring of that size, its own ID3D12Fence and its own completion event, and only
+ * while no file read is in flight (below). Each write is one request: MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount
+ * subresources from FirstSubresource) or, for a band, TEXTURE_REGION (the rows [RegionTop, RegionBottom) of
+ * FirstSubresource, its whole width); UncompressedSize is its Size.
  * A GPU batch is enqueued as its groups' requests, one status entry per group, then EnqueueSignal(fence, ++value), with an
  * EnqueueSetEvent of the queue's completion event closing the slice, a Submit, and fence->SetEventOnCompletion(value, that
  * event): DirectStorage orders neither the fence write nor a set event after the other (dstorage.h), and a status entry
@@ -85,6 +86,17 @@
  * well - until every queue and the factory were released. A DirectStorage error on a GPU queue (unexpected after the
  * checks) is logged with that warning.
  *
+ * A GPU queue is made only while no file read is in flight. DirectStorage 1.3.0 makes a device's staging buffers with the
+ * first queue on that device and registers them on its IoRings inside that CreateQueue: it submits the registration
+ * (completion UserData 0) on the ring the file reads use and takes the next completion there as its own, while its
+ * completion thread takes the same ring's completions as requests (dstoragecore.dll's IORingFileSystem). With reads in
+ * flight the registration may take a read's completion, which that read then never gets, and the completion thread the
+ * registration's, a request at address 0: the editor's empty-DDC smoke died in 2 of 12 to 6 of 11 runs with a read of
+ * 0x74 in dstoragecore.dll, and a breakpoint trace saw the registration take a read's completion with 10 reads in
+ * flight. So while a GPU queue is to be made and a file group the I/O thread enqueued is not complete, it takes no file
+ * slice; it makes the queue once every such group is (its status entry complete: DirectStorage took its reads'
+ * completions). The traces saw no registration at a queue's release, nor at a later queue on the same device.
+ *
  * The GPU queues live on one device at a time. AttachGpuDevice only records the device; the I/O thread destroys the GPU
  * queues once the device they are on is no longer the attached one and none of its GPU batches is unreported, and makes
  * them again on the next device at its first GPU batch. AttachGpuDevice(nullptr) waits until that happened (decision 16),
@@ -100,7 +112,7 @@
  *   its own EnqueueStatus and (a GPU queue) a batch's last group by the batch's signal, then one EnqueueSetEvent - of at
  *   most half the queue's capacity less one entry (the queue's own RequestCountUntilAutoSubmit, queried before each slice,
  *   never lets it auto-submit), that fits the queue's empty slots and the status ring, and Submits it. One slice per queue
- *   per round, so each query sees the queue as it is.
+ *   per round, so each query sees the queue as it is; no file slice while a GPU queue waits to be made (above).
  * - It waits on at most 17 handles: the work-available event (Issue, Cancel, AttachGpuDevice, shutdown) and, for each of
  *   the four file queues and of the GPU queues that exist (at most four), its completion event and its error event. On
  *   every wake it logs each signalled error event's RetrieveErrorRecord, then reads each queue's completed status entries
@@ -718,6 +730,7 @@ private:
 	[[nodiscard]] SReport MakeReport (SGroup& Group, HRESULT Result, const SQueue* Queue) const;
 	[[nodiscard]] uint32 NameFailedRead (const SGroup& Group, const SQueue& Queue) const;
 	[[nodiscard]] bool HasUnreportedGpuBatchOnLocked (void* Device) const;
+	[[nodiscard]] bool AreFileReadsInFlightLocked () const;
 
 	IDStorageFactory* Factory = nullptr;
 	std::array<SQueue, QueueCount> Queues;
@@ -726,6 +739,7 @@ private:
 	std::filesystem::path DllPath;
 	std::array<bool, QueueCount> SignalledErrors {};   // the I/O thread's: the queue's error event woke its wait
 	bool bGpuErrorLogged = false;   // the I/O thread's: the probe's warning, once per backend
+	bool bHoldFileSlices = false;   // the I/O thread's: a GPU queue waits to be made until no file read is in flight
 
 	// The open files by handle value, from OpenFile to CloseFile.
 	mutable std::mutex FilesMutex;
@@ -1353,6 +1367,21 @@ void CDirectStorageIoBackend::RetrieveErrorRecords ()
 	}
 }
 
+bool CDirectStorageIoBackend::AreFileReadsInFlightLocked () const
+{
+	for (uint32 index = 0u; index < FirstGpuQueue; ++index)
+	{
+		// Every enqueued request is followed by its group's status entry, and the entries complete in enqueue order, each
+		// once DirectStorage completed every request before it: the queue's last entry tells, read or not.
+		const SQueue& queue = Queues[index];
+		if (!queue.Enqueued.empty() && !queue.Statuses->IsComplete(queue.Enqueued.back()->StatusIndex))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 bool CDirectStorageIoBackend::HasUnreportedGpuBatchOnLocked (void* Device) const
 {
 	for (const auto& [id, batch] : Batches)
@@ -1376,6 +1405,7 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 	{
 		const std::lock_guard lock(Mutex);
 		current = GpuQueueDevice;
+		bHoldFileSlices = false;
 		const auto now = std::chrono::steady_clock::now();
 		if (current != nullptr && (AttachedDevice != current || bStopSeen))
 		{
@@ -1413,6 +1443,8 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 		}
 		if (!bRetire && !bAbandon)
 		{
+			void* device = current;
+			bool bMake = false;
 			for (uint32 priority = 0u; priority < IoPriorityCount; ++priority)
 			{
 				const SQueue& queue = Queues[FirstGpuQueue + priority];
@@ -1420,13 +1452,25 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 				{
 					continue;
 				}
-				void* const device = queue.Waiting.front()->Batch->Device;
-				if (current == nullptr)
+				void* const wanted = queue.Waiting.front()->Batch->Device;
+				if (device == nullptr)
 				{
-					current = device;   // the first GPU queue picks the device
-					GpuQueueDevice = device;
+					device = wanted;   // the first GPU queue picks the device
 				}
-				create[priority] = device == current;
+				create[priority] = wanted == device;
+				bMake |= create[priority] && !queue.bCreateFailed;
+			}
+			// DirectStorage 1.3.0 may register buffers on the ring its file reads use as it makes the queue (see the file
+			// comment): no file slice until every file group enqueued is complete, then the queue.
+			bHoldFileSlices = bMake && AreFileReadsInFlightLocked();
+			if (bHoldFileSlices)
+			{
+				create = {};
+			}
+			else
+			{
+				current = device;
+				GpuQueueDevice = device;
 			}
 		}
 	}
@@ -1619,7 +1663,8 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 			Ready.push_back(queue.Waiting.front());
 			queue.Waiting.pop_front();
 		}
-		if (!queue.Waiting.empty() && queue.Queue != nullptr)
+		// A file queue takes nothing while a GPU queue waits to be made (ManageGpuQueues).
+		if (!queue.Waiting.empty() && queue.Queue != nullptr && (bGpu || !bHoldFileSlices))
 		{
 			DSTORAGE_QUEUE_INFO info {};
 			queue.Queue->Query(&info);
