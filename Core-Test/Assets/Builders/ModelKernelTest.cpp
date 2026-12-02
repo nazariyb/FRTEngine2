@@ -5,7 +5,7 @@
 //   order with their material indices, copies positions, normals, tangents, the first uv set and the first colour set, and
 //   negates the bitangent; without tangents or bitangents it writes (1, 0, 0) and (0, 0, 1), without uvs (0, 0), without
 //   colours white; a face of other than three indices becomes 0, 0, 0; ScaleFactor multiplies positions only (1 keeps every
-//   bit); a scene that counts meshes it does not hold is refused;
+//   bit); a scene that counts meshes it does not hold, or a face naming a vertex past its mesh, is refused;
 // - ConvertMaterial reads today's factors and slots: with no key at all SMaterial{}'s factors (metallic 0), base colour (else
 //   diffuse), metallic 0 without its key, the emissive intensity only with some emission, the alpha mode by name, each slot's
 //   first candidate texture with its URI escapes decoded, and an emissive texture with no intensity emits white at 1;
@@ -765,6 +765,27 @@ TEST(ModelKernelTest, AScenePromisingMeshesItDoesNotHoldIsRefused)
 	EXPECT_FALSE(error.IsEmpty());
 	EXPECT_TRUE(streams.Vertices.empty()) << "Out is replaced";
 	scene.mNumMeshes = 0u;
+}
+
+TEST(ModelKernelTest, AFaceNamingAVertexPastItsMeshIsRefused)
+{
+	// Assimp's glTF importer drops such faces (glTF2Importer.cpp's SetFaceAndAdvance3), so no glTF reaches the kernel with one;
+	// the kernel takes any aiScene, and an index past the vertex stream would reach the GPU and the derived data.
+	SMeshSpec bad = Strip(4u, 0.0f, 0u);
+	bad.Faces[1] = { 1u, 2u, 4u };
+	const std::unique_ptr<aiScene> scene = MakeScene({ Strip(3u, 0.0f, 0u), bad });
+	SModelStreams streams;
+	FString error;
+	EXPECT_FALSE(ConvertModel(*scene, SModelConvertOptions {}, streams, error));
+	EXPECT_TRUE(error.View().Contains("mesh 1") && error.View().Contains("face 1") && error.View().Contains("vertex 4")) << error.CStr();
+	EXPECT_TRUE(streams.Vertices.empty() && streams.Indices.empty() && streams.Sections.empty()) << "Out is replaced";
+
+	// A degenerate face (not three indices) is still 0, 0, 0, whatever it names.
+	SMeshSpec degenerate = Strip(3u, 0.0f, 0u);
+	degenerate.Faces.push_back({ 7u, 8u });
+	const std::unique_ptr<aiScene> kept = MakeScene({ degenerate });
+	ASSERT_TRUE(ConvertModel(*kept, SModelConvertOptions {}, streams, error)) << error.CStr();
+	EXPECT_EQ(streams.Indices, (std::vector<uint32> { 0u, 1u, 2u, 0u, 0u, 0u }));
 }
 
 TEST(ModelKernelTest, ConvertMaterialReadsTodaysFactorsSlotsAndTheEmissiveTextureRule)

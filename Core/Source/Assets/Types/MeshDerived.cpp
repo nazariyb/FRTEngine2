@@ -98,9 +98,12 @@ void ComputeMeshDerived (std::span<const graphics::SVertex> Vertices, std::span<
 			const size_t ia = static_cast<size_t>(Indices[base + 0u]) + section.VertexOffset;
 			const size_t ib = static_cast<size_t>(Indices[base + 1u]) + section.VertexOffset;
 			const size_t ic = static_cast<size_t>(Indices[base + 2u]) + section.VertexOffset;
-			// A triangle naming a vertex past the stream: the GPU scene's TArray asserted on it until M9a, and a span read past
-			// its end is undefined, so it is left out (no mesh a builder or a generator makes has one).
-			if (ia >= vertexCount || ib >= vertexCount || ic >= vertexCount)
+			// A triangle naming a vertex past the stream: the GPU scene's TArray asserted on it until M9a, and so does this (dev
+			// builds); a span read past its end is undefined, so it is then left out. No mesh ConvertModel or a generator makes
+			// has one (ConvertModel refuses such a face); a mesh game code makes could.
+			const bool bInStream = ia < vertexCount && ib < vertexCount && ic < vertexCount;
+			frt_assert(bInStream);
+			if (!bInStream)
 			{
 				continue;
 			}

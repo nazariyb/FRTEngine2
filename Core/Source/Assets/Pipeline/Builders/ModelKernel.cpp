@@ -146,6 +146,20 @@ bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SM
 			uint32* indices = &Out.Indices[section.IndexOffset + f * 3u];
 			if (face.mNumIndices == 3u)
 			{
+				// A face naming a vertex past its mesh is refused, not copied: the index would reach the GPU's index buffer and
+				// the BLAS, and ComputeMeshDerived reads the vertices it names. Assimp's glTF importer already drops such faces
+				// (glTF2Importer.cpp's SetFaceAndAdvance3), so no valid model's output changes.
+				for (uint32 i = 0u; i < 3u; ++i)
+				{
+					if (face.mIndices[i] >= srcMesh->mNumVertices)
+					{
+						const FString name(FStringView(srcMesh->mName.data, srcMesh->mName.length));
+						Error = FString::Format("mesh {}{}: face {} names vertex {}, past its {} vertices", sourceMeshes[s],
+							name.IsEmpty() ? FString() : FString::Format(" '{}'", name), f, face.mIndices[i], srcMesh->mNumVertices);
+						Out = SModelStreams {};
+						return false;
+					}
+				}
 				indices[0] = face.mIndices[0];
 				indices[1] = face.mIndices[1];
 				indices[2] = face.mIndices[2];
