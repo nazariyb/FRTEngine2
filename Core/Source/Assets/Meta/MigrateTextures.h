@@ -32,7 +32,8 @@
  *     inherit is a use of each of them and of the base that holds it (each claims it at run time), so with three
  *     children it counts four times; a rewrite it needs is the base's. A document whose chain cannot be read counts its
  *     own fields alone (a warning); a base of another root whose field must change aborts the root;
- * (b) with `--material-uses`, every recorded use (ReadMaterialUses, MakeRecordedDefault) whose material is in the root or
+ * (b) with `--material-uses`, every recorded use (ReadMaterialUses, MakeRecordedDefault: the migrations' record,
+ *     SMaterialFields, M9a decision 61) whose material is in the root or
  *     missing (`-`, or a GUID no record has now): each texture leaf the material asset leaves undecided - its present
  *     mask through its `base:` chain - whose default string is non-empty, anchored against the requested path's folder by
  *     AnchorTextureMountPath (Assets/MountPaths.h).
