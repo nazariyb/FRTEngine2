@@ -1554,15 +1554,27 @@ TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAg
 				FILE_FLAG_BACKUP_SEMANTICS, nullptr);
 		};
 
-		// Let go 30 ms after the open began: the open waits for it, and the file reads whole through the handle it gives.
+		// Let go 5 ms after the open began: the open waits for it, and the file reads whole through the handle it gives. The
+		// releasing thread is running before the open begins and waits for bOpening, so neither its start nor a loaded
+		// machine eats much of the open's budget, whose margin stays about 80 ms even at the default timer resolution.
 		{
 			const HANDLE holder = holdForDelete();
 			ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-			std::thread release([holder] { std::this_thread::sleep_for(30ms); CloseHandle(holder); });
+			std::atomic<bool> bOpening = false;
+			std::thread release([holder, &bOpening]
+			{
+				while (!bOpening.load(std::memory_order_acquire))
+				{
+					std::this_thread::yield();
+				}
+				std::this_thread::sleep_for(5ms);
+				CloseHandle(holder);
+			});
 			FString error;
+			bOpening.store(true, std::memory_order_release);
 			const HIoFile file = backend->OpenFile(path, &error);
 			release.join();
-			ASSERT_TRUE(file.IsValid()) << "refused for 30 ms: " << error.CStr();
+			ASSERT_TRUE(file.IsValid()) << "refused for 5 ms: " << error.CStr();
 			std::vector<uint8> bytes(65536u, 0xCDu);
 			SIoRead read;
 			read.File = file;

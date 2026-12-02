@@ -560,16 +560,33 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 	{
 		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
 	};
+	// Closes Handle 5 ms after bOpening is set, just before the open begins: the thread is already running then, so neither
+	// its start nor a loaded machine eats much of the open's budget (IoOpenRetryBudgetMs), whose margin stays about 80 ms
+	// even at the default timer resolution.
+	const auto releaseOnceOpening = [] (HANDLE Handle, std::atomic<bool>& bOpening)
+	{
+		return std::thread([Handle, &bOpening]
+		{
+			while (!bOpening.load(std::memory_order_acquire))
+			{
+				std::this_thread::yield();
+			}
+			std::this_thread::sleep_for(5ms);
+			CloseHandle(Handle);
+		});
+	};
 
-	// A holder sharing nothing lets go 30 ms after the open began: the open waits for it and reads the file.
+	// A holder sharing nothing lets go 5 ms after the open began: the open waits for it and reads the file.
 	{
 		const HANDLE holder = CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
-		std::thread release([holder] { std::this_thread::sleep_for(30ms); CloseHandle(holder); });
+		std::atomic<bool> bOpening = false;
+		std::thread release = releaseOnceOpening(holder, bOpening);
 		FString error;
+		bOpening.store(true, std::memory_order_release);
 		const HIoFile file = backend.OpenFile(path, &error);
 		release.join();
-		ASSERT_TRUE(file.IsValid()) << "refused for 30 ms: " << error.CStr();
+		ASSERT_TRUE(file.IsValid()) << "refused for 5 ms: " << error.CStr();
 		std::vector<uint8> bytes(8192u);
 		CRecordingSink sink;
 		const SIoRead read = MakeRead(file, 0u, bytes);
@@ -605,8 +622,10 @@ TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMis
 		FILE_DISPOSITION_INFO_EX posix = {};
 		posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
 		ASSERT_TRUE(SetFileInformationByHandle(deleter, FileDispositionInfoEx, &posix, sizeof(posix)));
-		std::thread release([deleter] { std::this_thread::sleep_for(30ms); CloseHandle(deleter); });
+		std::atomic<bool> bOpening = false;
+		std::thread release = releaseOnceOpening(deleter, bOpening);
 		FString error;
+		bOpening.store(true, std::memory_order_release);
 		const HIoFile file = backend.OpenFile(path, &error);
 		release.join();
 		EXPECT_FALSE(file.IsValid());
