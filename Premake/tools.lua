@@ -118,7 +118,7 @@ newoption
 newoption
 {
 	trigger     = "update-material-uses",
-	description = "verify: record the templates' material uses again into their goldens (M7 decision 9), show the diff, and run nothing else"
+	description = "verify: refused since M9a: the templates' material-use goldens are frozen migration input (M9a decision 40)"
 }
 
 newoption
@@ -2592,7 +2592,7 @@ newaction
 newaction
 {
 	trigger     = "verify",
-	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines] [--visible], or --update-goldens, or --update-material-uses",
+	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines] [--visible] [--steps=<patterns>], or --update-goldens",
 	execute     = function ()
 		if _OPTIONS["project"] then
 			fail("verify: checks the engine and its templates; it takes no --project")

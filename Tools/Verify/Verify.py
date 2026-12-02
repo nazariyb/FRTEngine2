@@ -444,6 +444,8 @@ SMOKE_TEXTURES = ('Demo',)
 # MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialBridgeTest.*, WatchedReloadTest.*,
 # CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's claim, detach, reload, cook and window cases by suite. The
 # RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
+# M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) and M9a's record of a material's
+# fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -462,6 +464,7 @@ REGISTRY_GATE_TESTS = (
     'StreamableBenchmarkTest.ThousandSmall*', 'StreamableBenchmarkTest.IdlePump*',
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
     'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
+    'MaterialFieldsTest.*',
     'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialBridgeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
     'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
@@ -475,6 +478,7 @@ REGISTRY_GATE_TESTS = (
     'CookTextureTest.*', 'CookedRegistryTest.ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndItsOwnFileHashLabelPaths',
     'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
     'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
+    'BuildServiceDurabilityTwoConsumersTest.*',
     *('DerivedDataCacheTest.' + name for name in (
         'AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain',
         'TwoProcessesStoringTheSameContentAddressedValueBothSucceed', 'OverwriteRewritesAValueFileOfTheExpectedSize',
