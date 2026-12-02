@@ -166,7 +166,8 @@ class MaterialUsesStep(unittest.TestCase):
 class UpdateMaterialUses(unittest.TestCase):
     def test_the_switch_is_refused_with_the_reason_and_runs_nothing(self):
         for argv, reason in ((['--update-material-uses'], 'frozen migration input since M9a: record into another file'),
-                             (['--update-material-uses', '--steps=x'], '--steps runs some of the gate\'s steps')):
+                             (['--update-material-uses', '--steps=x, y*', '--steps=,(z)'],
+                              "--steps runs some of the gate's steps (here 'x', 'y*', '(z)');")):
             with self.subTest(argv=argv):
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
@@ -278,10 +279,11 @@ class GateListWhenATestFailed(unittest.TestCase):
 
 class FrtBatForwardsSteps(unittest.TestCase):
     """FRT.bat verify (Premake/tools.lua) hands every --steps=<patterns> to Verify.py whole. With --update-material-uses,
-    which Verify.py refuses whatever comes with it, the refusal names --steps only when --steps arrived, and only as one
-    argument per pattern: one split at its space stops argparse earlier, at an unrecognized argument, and one dropped
-    leaves the frozen-goldens refusal. Every outcome runs nothing - the test first checks, in this process, that this
-    Verify.py refuses both command lines, so that it never starts a run that would build, start the engine and record."""
+    which Verify.py refuses whatever comes with it, the refusal names --steps only when --steps arrived, with the patterns
+    it got: one split at its space stops argparse earlier, at an unrecognized argument, all dropped leave the
+    frozen-goldens refusal, and one dropped or altered (only the last forwarded, a caret left in) changes the patterns
+    named. Every outcome runs nothing - the test first checks, in this process, that this Verify.py refuses both command
+    lines, so that it never starts a run that would build, start the engine and record."""
 
     def frt_verify(self, *arguments):
         for argv in (list(arguments), [argument for argument in arguments if not argument.startswith('--steps')]):
@@ -295,10 +297,15 @@ class FrtBatForwardsSteps(unittest.TestCase):
     def test_steps_reach_verify_whole(self):
         if not verify.FRT.is_file() or os.name != 'nt':
             self.skipTest('no FRT.bat')
-        code, output = self.frt_verify('--update-material-uses', '--steps=capture Demo (Debug)*', '--steps=lint *')
+        # Spaces, '*', parentheses, a second '=' and a ':' (step names hold them all), the option given twice and a comma.
+        code, output = self.frt_verify('--update-material-uses', '--steps=capture Demo (Debug)*',
+                                       '--steps=lint *,captures with -Ddc:Verify=100 (*)')
         self.assertNotEqual(code, 0)
-        self.assertIn('--steps runs some of the gate\'s steps', output)
         self.assertNotIn('unrecognized arguments', output)
+        # Every pattern as given, in order, and nothing else: only the last --steps, a pattern cut at a space or a caret
+        # left in reads otherwise.
+        self.assertIn("--steps runs some of the gate's steps (here 'capture Demo (Debug)*', 'lint *', "
+                      "'captures with -Ddc:Verify=100 (*)');", output)
 
     def test_update_material_uses_is_refused_through_frt_bat(self):
         if not verify.FRT.is_file() or os.name != 'nt':

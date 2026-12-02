@@ -630,6 +630,12 @@ class StepFailed(Exception):
     """A step's failure, with the line the summary shows."""
 
 
+def step_patterns(values):
+    """--steps' fnmatch patterns, in order, from its values (the option given once or more, each value comma-separated),
+    blanks dropped: what Gate.only selects with and what parse_options' refusal names."""
+    return [pattern.strip() for value in (values or []) for pattern in value.split(',') if pattern.strip()]
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Processes
 
@@ -924,7 +930,7 @@ class Gate:
         # (template, label, recording, log) of every capture run that recorded its material uses (MATERIAL_USES_CONFIG).
         self.material_use_records = []
         # --steps: the fnmatch patterns of the steps to run (empty: all of the mode's).
-        self.only = [pattern.strip() for value in (getattr(options, 'steps', None) or []) for pattern in value.split(',') if pattern.strip()]
+        self.only = step_patterns(getattr(options, 'steps', None))
         # M8 (piece V8): what each template's in-place runs find in the run's shared DDC (Last/DDC, emptied at the start):
         # 'empty' until one of its runs built its assets into it, 'warm' from then on, None once a run of it failed before
         # its builds were checked, or a run whose builds nothing compares with this state ran over it while it was 'empty'
@@ -3550,10 +3556,11 @@ def parse_options(argv=None):
     # A recording swaps a configuration's whole baseline directory in once its captures recorded (store_baselines): with some
     # captures left out it would delete the others' baselines, which are this machine's and in no repository. The update
     # modes run no step, so --steps would be ignored there without a word. Checked first: VerifyTest.py tells by this
-    # refusal beside --update-material-uses, which runs nothing either way, that FRT.bat verify forwarded --steps.
+    # refusal beside --update-material-uses, which runs nothing either way, that FRT.bat verify forwarded every --steps
+    # whole, by the patterns it names (repr: a pattern cut, merged or with a caret left in reads differently).
     if options.steps and (options.record_baselines or options.update_goldens or options.update_material_uses):
-        parser.error('--steps runs some of the gate\'s steps; --record-baselines, --update-goldens and --update-material-uses need '
-                     'all of theirs')
+        parser.error(f'--steps runs some of the gate\'s steps (here {", ".join(repr(p) for p in step_patterns(options.steps))}); '
+                     '--record-baselines, --update-goldens and --update-material-uses need all of theirs')
     # M9a decision 40: the switch wrote Core-Test/Assets/Golden/MaterialUses-<template>.txt, which are frozen since M9a (the
     # model-materials migration's input, recorded from behaviour before it was migrated): refused with the reason, nothing run.
     if options.update_material_uses:
