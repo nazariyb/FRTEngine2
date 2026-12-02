@@ -21,7 +21,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
      self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
      (Tools/Lint/CheckPlatformTest.py), the unit tests of RelativePerf.py and of this script's own checks
-     (Tools/Verify/VerifyTest.py: the material uses, the docs' placeholders, the gate list, --steps through FRT.bat),
+     (Tools/Verify/VerifyTest.py: the material uses, the docs' placeholders, the gate list, the steps --steps selects,
+     --steps through FRT.bat),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
      Premake/tools.lua only), and the builder source guard: no builder's sources changed without a new
@@ -188,10 +189,12 @@ belong in the merge message.
                       the smoke tests and the captures; they still never take the focus. Nothing else changes
   --steps=<p>         run only the mode's steps whose names these fnmatch patterns match (case-sensitive; comma-
                       separated, or the option given again), besides the generates, the builds and git status, which
-                      always run; the others print "left out". For a change to some steps: run them, not the whole gate
-                      (a step that needs a package a left-out step makes prints "not run", never using an older one; an
-                      in-place run after a scratch copy's, the headless host's or a package's run over the shared DDC,
-                      with no in-place run of its template before them, takes what it finds there as unknown).
+                      always run; the others print "left out", and a pattern that names no step of the mode, run or
+                      skipped, fails the run (M9a: FAILED --steps '<p>'). For a change to some steps: run them, not the
+                      whole gate (a step that needs a package a left-out step makes prints "not run", never using an
+                      older one; an in-place run after a scratch copy's, the headless host's or a package's run over the
+                      shared DDC, with no in-place run of its template before them, takes what it finds there as
+                      unknown).
                       Not with --record-baselines (it would record some captures and delete the others' baselines),
                       --update-goldens or --update-material-uses. FRT.bat verify forwards it as --steps=<p> (Premake
                       takes an option's value only after '='), every one given (M9a decision 56)
@@ -931,6 +934,8 @@ class Gate:
         self.material_use_records = []
         # --steps: the fnmatch patterns of the steps to run (empty: all of the mode's).
         self.only = step_patterns(getattr(options, 'steps', None))
+        # Those of them that named a step of the mode, run or skipped (selected, skip); run() fails each of the others.
+        self.named = set()
         # M8 (piece V8): what each template's in-place runs find in the run's shared DDC (Last/DDC, emptied at the start):
         # 'empty' until one of its runs built its assets into it, 'warm' from then on, None once a run of it failed before
         # its builds were checked, or a run whose builds nothing compares with this state ran over it while it was 'empty'
@@ -987,10 +992,25 @@ class Gate:
     # The steps --steps never leaves out: what every other step runs with (the generates and builds), and the last check.
     ALWAYS_RUN = ('generate *', 'build *', 'git status')
 
+    def note_named(self, name):
+        """The --steps patterns that name the step Name (fnmatch, case-sensitive), noted in named."""
+        patterns = [pattern for pattern in self.only if fnmatch.fnmatchcase(name, pattern)]
+        self.named.update(patterns)
+        return patterns
+
     def selected(self, name):
         """Whether the step Name runs: always without --steps; with it, when a pattern names it (fnmatch, case-sensitive) or
         it is one of ALWAYS_RUN."""
-        return not self.only or any(fnmatch.fnmatchcase(name, pattern) for pattern in (*self.only, *self.ALWAYS_RUN))
+        return not self.only or bool(self.note_named(name)) or any(fnmatch.fnmatchcase(name, pattern) for pattern in self.ALWAYS_RUN)
+
+    def unnamed_steps(self):
+        """M9a: each --steps pattern that named no step of the mode reported FAILED, after the last step. Such a pattern
+        (a typo, a case slip, a step of another mode, an exact name holding the ',' that separates patterns) would
+        otherwise leave out every step it was meant to run and still pass."""
+        for pattern in self.only:
+            if pattern not in self.named:
+                self.report(f'--steps {pattern!r}', 'FAILED', None, f'names no step of the {self.mode} mode (fnmatch, '
+                            f'case-sensitive; a comma separates patterns, so a name holding one needs a * there)')
 
     def step(self, name, function, *arguments, needs=(), makes=()):
         """Runs Function(log, *Arguments), which returns a detail text or raises StepFailed; returns whether it ran and
@@ -1026,6 +1046,8 @@ class Gate:
             return False
 
     def skip(self, name, why):
+        # A step the mode skips is still one a pattern names: it is in the summary, as skipped.
+        self.note_named(name)
         self.report(name, why, None)
 
     # ---- builds ----
@@ -3502,6 +3524,7 @@ class Gate:
             self.skip('cold-cache start after a reboot', 'skipped (manual)')
 
         self.step('git status', self.git_status, status_before)
+        self.unnamed_steps()
         return self.summary(time.monotonic() - started)
 
     def summary(self, seconds):
@@ -3550,8 +3573,8 @@ def parse_options(argv=None):
                         help='show the editor and game windows (-Automation:Visible=1), still never activated')
     parser.add_argument('--steps', metavar='PATTERNS', action='append',
                         help='run only the steps of the mode these fnmatch patterns name (case-sensitive, comma-separated or the '
-                             'option given again), besides the generates, the builds and git status; not with --record-baselines, '
-                             '--update-goldens or --update-material-uses')
+                             'option given again), besides the generates, the builds and git status; a pattern that names no step '
+                             'of the mode fails the run; not with --record-baselines, --update-goldens or --update-material-uses')
     options = parser.parse_args(argv)
     # A recording swaps a configuration's whole baseline directory in once its captures recorded (store_baselines): with some
     # captures left out it would delete the others' baselines, which are this machine's and in no repository. The update

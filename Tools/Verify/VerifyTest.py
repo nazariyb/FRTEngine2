@@ -1,10 +1,11 @@
 """Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the material-uses step re-scoped
 by M9a decision 40 (every live use one of the frozen golden's by GUID, caller and default hash; no live count fixed), the
 refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
-failed, and FRT.bat verify's forwarding of --steps (M9a decision 56). No Core-Test, editor or game process runs: the
-steps run on files this test writes, with Verify's process runner replaced where a step would start one, except the
-forwarding case, which runs FRT.bat verify (Premake, then Verify.py, which refuses before it runs anything). Verify runs
-it in every mode (the 'verify self-test' step).
+failed, the steps --steps selects (a pattern that names none fails the run) and FRT.bat verify's forwarding of --steps (M9a
+decision 56). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
+(Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
+step).
 
     python -I Tools/Verify/VerifyTest.py
 
@@ -183,6 +184,61 @@ class UpdateMaterialUses(unittest.TestCase):
             with self.subTest(argv=argv):
                 with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     verify.parse_options(argv)
+
+
+class StepsNameSteps(unittest.TestCase):
+    """Gate.run with --steps: only the steps a pattern names run (and ALWAYS_RUN), and a pattern that names no step of the
+    mode fails the run. Gate.step is replaced by one that asks the real selected() and runs nothing; the run directory is
+    a temporary one."""
+
+    def run_gate(self, *argv):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        gate = verify.Gate(verify.parse_options(list(argv)))
+        gate.run_dir = Path(folder.name) / 'Last'
+        gate.logs = gate.run_dir / 'Logs'
+        ran = []
+
+        def fake_step(gate_, name, function, *arguments, needs=(), makes=()):
+            if not gate_.selected(name):
+                gate_.report(name, 'left out', None, '--steps')
+                return False
+            ran.append(name)
+            gate_.report(name, 'ok', 0.0)
+            return True
+        with mock.patch.object(verify.Gate, 'step', fake_step), mock.patch.object(verify, 'git', lambda *arguments: ''), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = gate.run()
+        always = [name for name in ran if any(verify.fnmatch.fnmatchcase(name, pattern) for pattern in gate.ALWAYS_RUN)]
+        failed = [(name, detail) for name, status, _, detail in gate.results if status == 'FAILED']
+        return code, [name for name in ran if name not in always], always, failed
+
+    def test_only_the_named_steps_run_and_every_pattern_named_one(self):
+        code, ran, always, failed = self.run_gate('--steps=capture Demo * (Debug),lint pipeline*', '--steps=assets docs --check')
+        self.assertEqual((code, failed), (0, []))
+        self.assertEqual(ran, ['lint pipeline', 'lint pipeline self-test', 'capture Demo raster (Debug)',
+                               'capture Demo path traced (Debug)'])
+        self.assertIn('git status', always)
+        self.assertIn('build engine (Debug)', always)
+
+    def test_a_pattern_that_names_no_step_of_the_mode_fails_the_run(self):
+        # The brief's own spelling: no step is called "captures", and quick mode has no capture at all; a case slip; an
+        # exact name holding the comma that separates patterns.
+        cases = ((('--quick', '--steps=captures'), ['captures']),
+                 (('--quick', '--steps=capture *'), ['capture *']),
+                 (('--steps=Lint strings,lint strings',), ['Lint strings']),
+                 (('--steps=captures from an empty and a warm DDC, Demo (Debug)',),
+                  ['captures from an empty and a warm DDC', 'Demo (Debug)']))
+        for argv, unnamed in cases:
+            with self.subTest(argv=argv):
+                code, _, _, failed = self.run_gate(*argv)
+                self.assertEqual(code, 1)
+                self.assertEqual([name for name, _ in failed], [f'--steps {pattern!r}' for pattern in unnamed])
+                self.assertIn('names no step of the', failed[0][1])
+
+    def test_a_step_the_mode_skips_is_named(self):
+        code, ran, _, failed = self.run_gate('--steps=captures with SyncLoadPolicy=Fail')
+        self.assertEqual((code, ran, failed), (0, [], []))
 
 
 class DocsPlaceholders(unittest.TestCase):
