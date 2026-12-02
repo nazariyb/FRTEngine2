@@ -139,7 +139,8 @@ struct SBuildFileStamp
  * M9a (decision 12), both optional (empty: unknown, as in an entry an earlier host wrote): ValueNames are the names of the
  * values Locations name, in their order - recorded for a Translate step, whose values have no fixed first name (a builder's
  * first value is always "Header") - so the main thread finds the output hash an Upstream input recorded by its value's name;
- * FileStamps are the stats its File inputs were hashed at (SBuildFileStamp).
+ * FileStamps are the stats its File inputs were hashed at (SBuildFileStamp), sorted by name, recorded for a Translate step
+ * only (its companions: every other step's record ends at AnalyzeStamp, as an M8 host writes it).
  */
 struct SBuildStateEntry
 {

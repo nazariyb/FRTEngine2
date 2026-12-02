@@ -32,6 +32,7 @@
 // barrier of 10 s at most).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -353,7 +354,9 @@ public:
 	}
 };
 
-// A part's step: Header = "part <mount path>\n", then the intermediate.
+// A part's step: Header = "part <mount path>\n", then the intermediate. A ".notl" record's step first reads its own file as
+// an input file (ReadInputFile), as DataTableBuilder reads a meta: a builder's read, whose stamp no entry but a Translate
+// step's records.
 class CTranslatedPartBuilder final : public test::CTestBuilderBase
 {
 public:
@@ -364,6 +367,11 @@ public:
 	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
 	{
 		GPartRuns.fetch_add(1u, std::memory_order_acq_rel);
+		if (const FStringView path = Context.GetAsset().MountPath; path.EndsWith(".notl"))
+		{
+			std::vector<uint8> bytes;
+			(void)Context.ReadInputFile(path, bytes);
+		}
 		std::vector<uint8> intermediate;
 		if (const std::optional<EBuildResult> result = ReadIntermediate(Context, intermediate))
 		{
@@ -1134,6 +1142,15 @@ TEST_F(BuildServiceTranslateTest, AStepOfARecordWithoutATranslateStepGetsMissing
 	EXPECT_TRUE(why.Contains("BUILD001 error: no Translate step for Test.PlainImporter")) << why.CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 0u);
 	EXPECT_EQ(GPartRuns.load(), 1u) << "Missing, not NotReady: no restart";
+
+	// Its failure recorded with what it read: the file it read as an input file, with no stamp (a builder's entry records
+	// none, so it is written as an M8 host writes it).
+	const std::optional<SBuildStateEntry> entry = EntryOf(PartBuilderName);
+	ASSERT_TRUE(entry.has_value());
+	EXPECT_EQ(entry->Status, EBuildStatus::Failed);
+	EXPECT_TRUE(std::any_of(entry->Inputs.begin(), entry->Inputs.end(),
+		[] (const SDdcInput& Input) { return Input.Kind == "File" && Input.Name == "/Project/Цілі/Ціль.notl"; }));
+	EXPECT_TRUE(entry->FileStamps.empty()) << "only a Translate step records its files' stamps";
 }
 
 TEST_F(BuildServiceTranslateTest, ATranslateNameWithNeitherARowNorASeamHasNoKeyVersionAndIsBuild003)

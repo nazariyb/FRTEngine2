@@ -848,6 +848,16 @@ void NoteFileStamp (std::vector<SBuildFileStamp>& Out, SBuildFileStamp Stamp)
 	Out.insert(at, std::move(Stamp));
 }
 
+/**
+ * Whether Plan's entry records its File inputs' stamps (SBuildStateEntry::FileStamps): a Translate step's, whose companions
+ * (a glTF's .bin) the registry holds no hash of, so that the main thread judges them by their stat (M9a decision 12). No
+ * other step records them, so every other entry is written as an M8 host writes it.
+ */
+bool RecordsFileStamps (const SStepPlan& Plan) noexcept
+{
+	return Plan.Translator != nullptr;
+}
+
 // A file read whole with its stat before and after, for a recorded input: the bytes (nullopt: unreadable) and its stamp.
 struct SStampedRead
 {
@@ -910,10 +920,7 @@ public:
 			{
 				LazySource = std::move(*read.Bytes);
 				Inputs.push_back(SDdcInput { "File", Plan.FileMountPath, hash::HashContent(LazySource), LazySource.size() });
-				if (read.Stamp)
-				{
-					NoteFileStamp(FileStamps, std::move(*read.Stamp));
-				}
+				NoteStamp(read.Stamp);
 			}
 			Source = LazySource;
 		}
@@ -930,10 +937,7 @@ public:
 			return EInputResult::Missing;
 		}
 		Inputs.push_back(SDdcInput { "File", FString(MountPath), hash::HashContent(*read.Bytes), read.Bytes->size() });
-		if (read.Stamp)
-		{
-			NoteFileStamp(FileStamps, std::move(*read.Stamp));
-		}
+		NoteStamp(read.Stamp);
 		Out = std::move(*read.Bytes);
 		return EInputResult::Ok;
 	}
@@ -1176,6 +1180,15 @@ public:
 		Out = Plan.View ? FindRemapTarget(*Plan.View, Plan.RecordId, Label) : SAssetId {};
 		Inputs.push_back(SDdcInput { RemapInputKind, FString(Label), HashPathResolution(Out), 0u });
 		return Out.IsValid();
+	}
+
+	// A File input's stamp, kept for a Translate step only (RecordsFileStamps).
+	void NoteStamp (std::optional<SBuildFileStamp>& Stamp)
+	{
+		if (Stamp && RecordsFileStamps(Plan))
+		{
+			NoteFileStamp(FileStamps, std::move(*Stamp));
+		}
 	}
 
 	static hash::SContentHash HashPathResolution (const SAssetId& Id) noexcept
@@ -1452,9 +1465,11 @@ public:
 			return RunTransient(source, settings, why);
 		}
 
-		// 4. BuildState: the recorded entry is still current. Its File inputs' stamps are taken anew as they are judged.
+		// 4. BuildState: the recorded entry is still current. A Translate step's File inputs' stamps are taken anew as they are
+		// judged (RecordsFileStamps).
 		std::vector<SBuildFileStamp> stamps;
-		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey && AreInputsCurrent(Plan.Previous->Inputs, &stamps))
+		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey
+			&& AreInputsCurrent(Plan.Previous->Inputs, RecordsFileStamps(Plan) ? &stamps : nullptr))
 		{
 			Out.Entry.FileStamps = std::move(stamps);
 			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty())
@@ -1503,8 +1518,10 @@ public:
 		if (!Plan.bBypass)
 		{
 			SDdcManifestMatch match;
-			std::vector<SBuildFileStamp> judged;   // of every input set the manifest tried: kept for the matched set's files
-			const auto isCurrent = [this, &judged] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, Input, &judged); };
+			// The stamps of every input set the manifest tried, a Translate step's: kept for the matched set's files.
+			std::vector<SBuildFileStamp> judged;
+			std::vector<SBuildFileStamp>* const judging = RecordsFileStamps(Plan) ? &judged : nullptr;
+			const auto isCurrent = [this, judging] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, Input, judging); };
 			std::optional<SDdcRecord> record = Plan.Ddc->Get(Plan.Bucket, Out.Entry.StaticKey, isCurrent, EDdcRead::MetadataOnly, &match);
 			if (record)
 			{
