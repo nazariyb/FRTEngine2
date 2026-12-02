@@ -17,7 +17,8 @@
 //   evicted loads again in its own slot when it is asked for - not Ready until its Finalize named the new slot,
 //   ContentVersion + 1, Reloaded - while a control whose payload names no slot revives in place with no Finalize. The old
 //   payload outlives the request's walk and its nested wait: unloaded in the next full Pump's step 7, as a swap's old
-//   payload, so a raw pointer from Get() taken before stays valid until then (§8.3).
+//   payload, so a raw pointer from Get() taken before stays valid until then (§8.3). An owner whose asset changed while it
+//   was Cached loads again with the dependencies its record lists now, and its change is read by that load.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -503,6 +504,19 @@ private:
 
 	std::map<uint64, uint64> Charges;
 };
+
+// Pool's Cached slots evicted by that pool: TrimPool in dev; Release has no such seam, so the same walk from that pool's
+// budget pressure in a Pump's step 8.
+void EvictDependencies (CStreamableTestWorld& World, CDependencyPool& Pool)
+{
+#if FRT_WITH_DEV_TOOLS
+	(void)World.Engine().TrimPool(Pool, ~0ull, ETrimReason::Budget);
+#else
+	Pool.Budget = 0u;
+	World.Pump();
+	Pool.Budget = ~0ull;
+#endif
+}
 }
 
 // Decision 2: a model-like owner whose Finalize took its mesh's slot through FindSlot (a handle in its payload) goes Cached
@@ -612,6 +626,82 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	EXPECT_EQ(assets::detail::GetContentVersion(controlSlot), 1u);
 	world.Handles.push_back(std::move(again));
 	world.Handles.push_back(std::move(controlAgain));
+	world.Pump();
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 2 after a change: the owner's asset was re-imported while it was Cached and held - a registry callback took a
+// ref between a Pump's revival (step 1) and its change feed (step 2), so the feed marked the Cached owner changed - and its
+// record now names another mesh, while the mesh its payload names was evicted. Asked for, the owner loads again in its own
+// slot with the dependencies its record lists now: the new mesh is walked, loaded, held by the owner and named by its
+// payload, and the old one is not made again; one Decode and one Finalize read the change, so no second reload follows.
+TEST(StreamableTransient, ACachedOwnerWhoseAssetChangedLoadsAgainWithTheDependenciesItsRecordListsNow)
+{
+	CDependencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 mesh = TestId(2u);
+	const SAssetId64 other = TestId(5u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { ModelText("model", { TestGuid(2u) }) });
+	world.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { "mesh" });
+	world.AddAsset(other, test::STestAssetTypes::BlobIndex, { "other mesh" });
+	world.Catalog.AddHardDependency(owner, mesh);
+	{
+		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		ASSERT_TRUE(first.WaitUntilComplete(10.0));
+		ASSERT_FALSE(first.HasFailures());
+	}
+	world.Pump();
+	const HAsset ownerSlot = world.Table.Find(owner);
+	const HAsset oldMesh = world.Table.Find(mesh);
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached);
+	ASSERT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ oldMesh }));
+	EvictDependencies(world, pool);
+	ASSERT_FALSE(world.Table.IsLive(oldMesh));
+
+	// The re-import: the owner's record names the other mesh now.
+	world.SetChunks(owner, { ModelText("model", { TestGuid(5u) }) });
+	world.Catalog.Remove(owner);
+	world.Catalog.Add(owner, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", owner.Value));
+	world.Catalog.AddHardDependency(owner, other);
+	world.Republish(owner);
+	world.Catalog.MarkChanged(owner);
+	bool bTaken = false;
+	world.Catalog.OnTick = [&] (EPumpScope Scope)
+	{
+		if (Scope == EPumpScope::Frame && !bTaken)
+		{
+			bTaken = true;
+			assets::detail::AddPublicRef(ownerSlot);
+		}
+	};
+	world.Pump();
+	world.Catalog.OnTick = nullptr;
+	ASSERT_TRUE(bTaken);
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached) << "held since this Pump's revival: Cached until a walk reaches it";
+	world.Types.Model.ResetCounters();
+
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_FALSE(again.HasFailures());
+	const HAsset otherSlot = world.Table.Find(other);
+	ASSERT_TRUE(otherSlot.IsValid()) << "the dependency its record lists now was walked";
+	EXPECT_EQ(world.StateOf(otherSlot), EAssetState::Ready);
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ otherSlot })) << "the handle in its payload is the new mesh's slot";
+	EXPECT_TRUE(ModelOf(ownerSlot).bDepsSettled);
+	EXPECT_EQ(world.CountOf(otherSlot, ESlotCount::Private), 1u) << "held by the owner";
+	EXPECT_FALSE(world.Table.Find(mesh).IsValid()) << "the mesh its record no longer lists is not made again";
+	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 2u);
+	world.Pump();
+	world.Pump();
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+	EXPECT_EQ(world.Types.Model.Finalizes, 1u) << "its change was read: no reload follows";
+	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 2u);
+	assets::detail::ReleasePublicRef(ownerSlot);
+	world.Handles.push_back(std::move(again));
 	world.Pump();
 	world.Engine().UnregisterPool(pool);
 }

@@ -565,9 +565,11 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		SNode node;
 		node.Slot = slot;
 		// A load starts for a new or Registered slot, a Failed one that may retry (V10), a reserved one (its held request
-		// was admitted, decision 20), one whose asset changed while it loaded (bRestart) - and an Unbound one only when its
-		// types are bound again and its record is unchanged (decision 24), whatever else it is: a reserved slot the barrier
-		// unbound and the resume left Unbound (its type gone) stays so when its request is admitted, and is no longer
+		// was admitted, decision 20), one whose asset changed while it loaded (bRestart), a Cached one whose payload names a
+		// dependency's slot that went (M9a decision 2: it loads again in its own slot, with the dependencies the catalog
+		// lists now - its asset may have changed while it was Cached - instead of reviving in place) - and an Unbound one only
+		// when its types are bound again and its record is unchanged (decision 24), whatever else it is: a reserved slot the
+		// barrier unbound and the resume left Unbound (its type gone) stays so when its request is admitted, and is no longer
 		// reserved, so the resume that finds its type back loads it.
 		if (state == EAssetState::Unbound)
 		{
@@ -582,7 +584,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		else
 		{
 			node.bStart = bNew || state == EAssetState::Registered || (state == EAssetState::Failed && NeedsRetry(slot, *load)) || load->bReserved
-				|| (load->bRestart && load->Type != nullptr);
+				|| (load->bRestart && load->Type != nullptr) || (state == EAssetState::Cached && NamesAGoneSlot(*load));
 		}
 		if (node.bStart)
 		{
@@ -611,9 +613,17 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		const SIssueOrder key { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
 		if (Node.bStart)
 		{
+			if (Table.GetState(Node.Slot) == EAssetState::Cached)
+			{
+				// M9a decision 2: its published payload names a slot that went. It leaves the slot (the slot stays: its handles,
+				// refs and ContentVersion are kept), unloaded in the next full Pump's step 7, for this walk may run mid-frame or
+				// in a nested wait (§8.3); the slot loads again in place: Reloaded, ContentVersion + 1, not Ready until then.
+				RetirePayload(Node.Slot, *load);
+				load->bRebind = true;
+			}
 			// The owner holds its direct hard dependencies from now on (§8.7), not only through this request's pins: a ref
 			// taken on it mid-load (a TAssetPtr, CLoadSet::AddSlot) keeps them loading once the request goes.
-			DropDepRefs(*load);   // a Failed owner restarting holds none (FailSlot dropped them)
+			DropDepRefs(*load);   // a Failed owner restarting holds none (FailSlot dropped them), nor does a Cached one
 			load->Deps = std::move(Node.Children);
 			load->DepIds.clear();
 			for (const HAsset dep : load->Deps)
@@ -629,8 +639,8 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			return;
 		}
 		// A dependency that went while this owner was Cached was made again by the walk (by its id): the owner takes the
-		// new slot, then revives - waiting in WaitingDeps while that dependency loads.
-		bool bNamedSlotRemade = false;
+		// new slot, then revives - waiting in WaitingDeps while that dependency loads. (Its payload names none of them: one
+		// that did started its load again in enter, M9a decision 2.)
 		for (size_t i = 0u; i < load->Deps.size() && i < load->DepIds.size(); ++i)
 		{
 			if (Table.IsLive(load->Deps[i]))
@@ -639,21 +649,12 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			}
 			if (const auto it = visited.find(load->DepIds[i].Value); it != visited.end() && Table.IsLive(it->second))
 			{
-				bNamedSlotRemade = bNamedSlotRemade
-					|| std::find(load->NamedSlots.begin(), load->NamedSlots.end(), load->Deps[i]) != load->NamedSlots.end();
 				load->Deps[i] = it->second;
 				if (load->bPrivateRefsHeld)
 				{
 					Table.AddRef(it->second, ESlotCount::Private);
 				}
 			}
-		}
-		if (bNamedSlotRemade && Table.GetState(Node.Slot) == EAssetState::Cached && load->Type != nullptr)
-		{
-			// M9a decision 2: its payload names the slot that went - it loads again in its own slot instead of reviving.
-			ReloadCachedOwner(Node.Slot, key, Request.IssueFrame, Request.Priority);
-			Started.push_back(Node.Slot);
-			return;
 		}
 		ReviveIfCached(Node.Slot);
 		if (load->bActive)
@@ -901,21 +902,10 @@ void CStreamableManager::SImpl::ReviveHeldCached (HAsset Slot)
 	DropPins(walk);
 }
 
-void CStreamableManager::SImpl::ReloadCachedOwner (HAsset Slot, SIssueOrder Key, uint64 IssueFrame, ELoadPriority Priority)
+bool CStreamableManager::SImpl::NamesAGoneSlot (const SSlotLoad& Load) const noexcept
 {
-	SSlotLoad& load = Loads[Slot.Index];
-	frt_assert(Table.GetState(Slot) == EAssetState::Cached && load.Type != nullptr && !load.bActive);
-	// Its published payload leaves the slot (the slot itself stays: its handles, refs and ContentVersion are kept) and is
-	// unloaded in the next full Pump's step 7, for this walk may run mid-frame or in a nested wait (§8.3); its CPU charge goes
-	// now. StartLoad gives the slot its Loading placeholder at once.
-	RetirePayload(Slot, load);
-	// Like a walk's start of a load (WalkClosure's leave): its Deps already name the dependencies' slots now, so it holds them
-	// from now on; its load reads and decodes again and its Finalize resolves the new slots.
-	load.OrderKey = Key;
-	load.IssueFrame = IssueFrame;
-	StartLoad(Slot, Priority);
-	TakeDepRefs(load);
-	load.bRebind = true;   // the same slot, a new payload: Reloaded, ContentVersion + 1
+	return Load.Type != nullptr
+		&& std::any_of(Load.NamedSlots.begin(), Load.NamedSlots.end(), [this] (HAsset Named) { return !Table.IsLive(Named); });
 }
 
 void CStreamableManager::SImpl::RetirePayload (HAsset Slot, SSlotLoad& Load)

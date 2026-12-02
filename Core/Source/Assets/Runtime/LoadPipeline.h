@@ -480,13 +480,14 @@ struct CStreamableManager::SImpl
 	// A Cached slot a ref outside a request holds (TryGet, a copied TAssetPtr): revived through a closure walk of its own.
 	void ReviveHeldCached (HAsset Slot);
 	/**
-	 * M9a decision 2's revive rule: a Cached owner whose payload names a dependency's slot (NamedSlots) that went and was
-	 * made again in another slot is not revived in place - its payload would name a dead generation. Its payload leaves the
-	 * slot (RetirePayload: unloaded in the next full Pump's step 7), its CPU charge dropped, and its load starts again in its
-	 * own slot (bRebind: Reloaded with ContentVersion + 1 once it publishes), keyed at Key; it is not Ready until then. The
-	 * walk that found the new slot calls it with the owner's Deps already pointing there; the caller lists it as started.
+	 * M9a decision 2's revive rule: Load's payload names a slot (NamedSlots, what its Finalize took through FindSlot) that
+	 * is no longer live - a dependency that went while it was Cached. Such a Cached owner is not revived in place (its
+	 * payload would name a dead generation): a walk that reaches it starts its load again in its own slot, as for a new
+	 * slot - its dependencies walked from the catalog as it lists them now, for its asset may have changed while it was
+	 * Cached (bChanged) - its published payload retired (RetirePayload) and bRebind set: Reloaded, ContentVersion + 1, not
+	 * Ready until then.
 	 */
-	void ReloadCachedOwner (HAsset Slot, SIssueOrder Key, uint64 IssueFrame, ELoadPriority Priority);
+	[[nodiscard]] bool NamesAGoneSlot (const SSlotLoad& Load) const noexcept;
 	// Slot's published payload out of the slot into RetiredPayloads (M9a decision 2; §8.3), its CPU charge dropped now: the
 	// slot's next load charges its own. The caller gives the slot its Loading placeholder (StartLoad).
 	void RetirePayload (HAsset Slot, SSlotLoad& Load);
