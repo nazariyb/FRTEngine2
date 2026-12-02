@@ -12,7 +12,11 @@
 //   why, and loads nothing for it.
 // - A re-registration under the same name rebinds the same index to the new object, and the resume loads the held slot
 //   again in place through it: Reloaded, ContentVersion + 1.
-// - A renamed type is a new index; the released index keeps its name, and its slot stays Unbound.
+// - A type renamed with no former name is a new index; the released index keeps its name, and its slot stays Unbound.
+// - A type renamed through its FormerNames (its old name listed), renamed back to a former name of the released type's,
+//   or renamed in another case takes the released index, as reflected types' FormerTypeNames keep their TypeId: the
+//   held slot loads again in place through the new object, and the index answers the names a cold start would give it.
+//   A registration whose names meet two types, or a type bound by another module or by the same load, is refused.
 // - Two modules' types stay apart: one may not take the other's bound name, and one module's barrier unbinds only its own
 //   types' slots.
 // - One load of a module (its image and its build) registers one object per name: a second object under a name it
@@ -60,6 +64,8 @@ namespace
 // is of an image because it registered from it.
 uint8 GModuleA[16];
 uint8 GModuleAReloaded[16];
+uint8 GModuleAThird[16];
+uint8 GModuleAFourth[16];
 uint8 GModuleB[16];
 uint8 GRegistrarModule[16];
 
@@ -418,6 +424,176 @@ TEST(GameAssetTypeTest, ARenamedTypeIsANewIndexAndTheReleasedIndexKeepsItsNameAn
 	EXPECT_EQ(registry.RegisterModuleType(weaponBack.GetInfoRef(), again), index);
 	EXPECT_TRUE(registry.IsBound(index));
 	EXPECT_EQ(registry.GetCount(), 7u);
+}
+
+// A reload that renames the type through its FormerNames - GameTest.Blade, FormerNames { GameTest.Weapon }, the rename
+// mechanism, as reflected types' FormerTypeNames keep their TypeId - takes the released index: rebound to the new object
+// under the new name and former names, nothing appended, no warning, the old name still finding the index (records and
+// rules naming it resolve as a cold start's FindExact resolves them), and the resume loads the held slot again in place
+// through the new object (Reloaded, ContentVersion 2). Renamed back to its former name, which it no longer lists, and
+// renamed in another case, it takes the index again each time, named as registered (the names a cold start would give
+// it), and the held slot loads again through each new object.
+TEST(GameAssetTypeTest, ATypeRenamedThroughItsFormerNamesTakesTheReleasedIndexAndItsHeldSlotLoadsAgainThroughIt)
+{
+	test::CTestAssetType weapon { test::CTestAssetType::EKind::Blob, "GameTest.Weapon" };
+	test::CTestAssetType blade { test::CTestAssetType::EKind::Blob, "GameTest.Blade" };
+	test::CTestAssetType weaponBack { test::CTestAssetType::EKind::Blob, "GameTest.Weapon" };
+	test::CTestAssetType weaponCased { test::CTestAssetType::EKind::Blob, "GameTest.WEAPON" };
+	CStreamableTestWorld world;
+	CAssetTypeRegistry& registry = world.Types.Registry;
+	const reflect::SRegisterContext module = ContextOf(GModuleA, "ModuleA");
+	const EAssetTypeIndex index = registry.RegisterModuleType(weapon.GetInfoRef(), module);
+	ASSERT_NE(index, EAssetTypeIndex::Invalid);
+	const HAsset slot = LoadHeld(world, TestId(1u), index, "sword");
+	ASSERT_TRUE(slot.IsValid());
+	CAssetTypeReleaseListener release(registry);
+	ASSERT_TRUE(release.bAdded);
+	const auto reloadsThrough = [&] (const platform::SModuleImage& Image, uint32 ContentVersion)
+	{
+		NotifyLoaded(world, Image);
+		if (!world.Get().PumpUntil([&] { return world.StateOf(slot) == EAssetState::Ready; }, 10.0))
+		{
+			return false;
+		}
+		world.Pump();
+		const std::span<const SStreamableChange> changes = world.Get().GetChanges();
+		return CountChanges(changes, slot, EAssetChange::Reloaded) == 1u && CountChanges(changes, slot, EAssetChange::Failed) == 0u
+			&& world.Table.GetContentVersion(slot) == ContentVersion && world.TextOf(slot) == "sword";
+	};
+
+	RunBarrier(world, module.Image);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	const FStringView formers[] = { "GameTest.Weapon" };
+	SAssetTypeInfo renamedInfo = blade.GetInfoRef();
+	renamedInfo.FormerNames = formers;
+	const reflect::SRegisterContext second = ContextOf(GModuleAReloaded, "ModuleA");
+	{
+		test::CLogCapture capture;
+		EXPECT_EQ(registry.RegisterModuleType(renamedInfo, second), index) << "the renamed type keeps the index";
+		EXPECT_EQ(capture.GetEntries().size(), 0u);
+	}
+	EXPECT_EQ(registry.GetCount(), 6u) << "nothing appended";
+	EXPECT_TRUE(registry.IsBound(index));
+	EXPECT_TRUE(registry.IsOfImage(index, second.Image));
+	EXPECT_EQ(registry.Get(index).Runtime, &blade);
+	EXPECT_EQ(registry.Get(index).Name, "GameTest.Blade");
+	EXPECT_EQ(registry.Get(index).ShortName, "Blade");
+	ASSERT_EQ(registry.Get(index).FormerNames.size(), 1u);
+	EXPECT_EQ(registry.Get(index).FormerNames[0], "GameTest.Weapon");
+	EXPECT_EQ(registry.FindExact("GameTest.Blade"), std::optional<EAssetTypeIndex>(index));
+	EXPECT_EQ(registry.FindExact("GameTest.Weapon"), std::optional<EAssetTypeIndex>(index)) << "the old name resolves to it";
+	EXPECT_EQ(registry.Find("gametest.weapon"), std::optional<EAssetTypeIndex>(index));
+	EXPECT_TRUE(reloadsThrough(second.Image, 2u));
+	EXPECT_EQ(blade.Decodes, 1u);
+	EXPECT_EQ(blade.Finalizes, 1u);
+	EXPECT_EQ(weapon.Decodes, 1u) << "the released object is not called again";
+
+	// Renamed back to the former name, listing none: the index again, its names the registration's.
+	RunBarrier(world, second.Image);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	EXPECT_EQ(blade.Unloads, 1u);
+	const reflect::SRegisterContext third = ContextOf(GModuleAThird, "ModuleA");
+	EXPECT_EQ(registry.RegisterModuleType(weaponBack.GetInfoRef(), third), index);
+	EXPECT_EQ(registry.Get(index).Runtime, &weaponBack);
+	EXPECT_EQ(registry.Get(index).Name, "GameTest.Weapon");
+	EXPECT_TRUE(registry.Get(index).FormerNames.empty());
+	EXPECT_FALSE(registry.FindExact("GameTest.Blade").has_value()) << "as a cold start of this module";
+	EXPECT_TRUE(reloadsThrough(third.Image, 3u));
+	EXPECT_EQ(weaponBack.Decodes, 1u);
+
+	// Renamed in another case: the same name under the portable fold.
+	RunBarrier(world, third.Image);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	const reflect::SRegisterContext fourth = ContextOf(GModuleAFourth, "ModuleA");
+	EXPECT_EQ(registry.RegisterModuleType(weaponCased.GetInfoRef(), fourth), index);
+	EXPECT_EQ(registry.Get(index).Runtime, &weaponCased);
+	EXPECT_EQ(registry.Get(index).Name, "GameTest.WEAPON");
+	EXPECT_EQ(registry.GetCount(), 6u);
+	EXPECT_TRUE(reloadsThrough(fourth.Image, 4u));
+	EXPECT_EQ(weaponCased.Decodes, 1u);
+}
+
+// A registration takes at most one index: whose names meet two types - two former names two released types, or its name
+// one and a former name another - is refused, as is a former name of another module's bound type or of a type the same
+// load registered, each with one warning naming the type, and nothing changes. A former name of one released type
+// alone renames that type, and a former name of a type its module's earlier load registered with no release since (a
+// host without the release listener) renames that one in place.
+TEST(GameAssetTypeTest, ARenameWhoseNamesMeetTwoTypesOrABoundOneIsRefusedAndOneThatMeetsOneTypeTakesItsIndex)
+{
+	CAssetTypeRegistry registry;
+	RegisterCoreAssetTypes(registry);
+	const reflect::SRegisterContext moduleA = ContextOf(GModuleA, "ModuleA");
+	const reflect::SRegisterContext moduleB = ContextOf(GModuleB, "ModuleB");
+	CCountingType weapon { "GameTest.Weapon", nullptr };
+	CCountingType shield { "GameTest.Shield", nullptr };
+	CCountingType thing { "GameTestB.Thing", nullptr };
+	const EAssetTypeIndex weaponIndex = registry.RegisterModuleType(weapon.Info, moduleA);
+	const EAssetTypeIndex shieldIndex = registry.RegisterModuleType(shield.Info, moduleA);
+	const EAssetTypeIndex thingIndex = registry.RegisterModuleType(thing.Info, moduleB);
+	ASSERT_NE(weaponIndex, EAssetTypeIndex::Invalid);
+	ASSERT_NE(shieldIndex, EAssetTypeIndex::Invalid);
+	ASSERT_NE(thingIndex, EAssetTypeIndex::Invalid);
+	registry.ReleaseModule(moduleA.Image);
+	ASSERT_FALSE(registry.IsBound(weaponIndex));
+	ASSERT_FALSE(registry.IsBound(shieldIndex));
+	const reflect::SRegisterContext reloaded = ContextOf(GModuleAReloaded, "ModuleA");
+	CCountingType axe { "GameTest.Axe", nullptr };
+	const EAssetTypeIndex axeIndex = registry.RegisterModuleType(axe.Info, reloaded);
+	ASSERT_NE(axeIndex, EAssetTypeIndex::Invalid);
+	const uint32 count = registry.GetCount();
+
+	test::CLogCapture capture;
+	CCountingType merged { "GameTest.Gear", nullptr };
+	const FStringView both[] = { "GameTest.Weapon", "GameTest.Shield" };
+	merged.Info.FormerNames = both;
+	EXPECT_EQ(registry.RegisterModuleType(merged.Info, reloaded), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(CountWarnings(capture, "'GameTest.Gear' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its name "
+		"or another former name GameTest.Weapon's: a type takes one index"), 1u);
+
+	CCountingType weaponAndShield { "GameTest.Weapon", nullptr };
+	const FStringView shieldOnly[] = { "GameTest.Shield" };
+	weaponAndShield.Info.FormerNames = shieldOnly;
+	EXPECT_EQ(registry.RegisterModuleType(weaponAndShield.Info, reloaded), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(CountWarnings(capture, "'GameTest.Weapon' refused: its former name 'GameTest.Shield' is GameTest.Shield's, and its "
+		"name or another former name GameTest.Weapon's: a type takes one index"), 1u);
+
+	CCountingType borrowed { "GameTest.Borrowed", nullptr };
+	const FStringView bound[] = { "GameTestB.Thing" };
+	borrowed.Info.FormerNames = bound;
+	EXPECT_EQ(registry.RegisterModuleType(borrowed.Info, reloaded), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(CountWarnings(capture, "'GameTest.Borrowed' refused: its former name 'GameTestB.Thing' is malformed or taken"), 1u);
+
+	CCountingType hatchet { "GameTest.Hatchet", nullptr };
+	const FStringView axeOnly[] = { "GameTest.Axe" };
+	hatchet.Info.FormerNames = axeOnly;
+	EXPECT_EQ(registry.RegisterModuleType(hatchet.Info, reloaded), EAssetTypeIndex::Invalid) << "the same load registered GameTest.Axe";
+	EXPECT_EQ(CountWarnings(capture, "'GameTest.Hatchet' refused: its former name 'GameTest.Axe' is malformed or taken"), 1u);
+
+	EXPECT_EQ(capture.GetEntries().size(), 4u) << "one warning per refusal";
+	EXPECT_EQ(registry.GetCount(), count) << "nothing appended";
+	EXPECT_FALSE(registry.IsBound(weaponIndex));
+	EXPECT_FALSE(registry.IsBound(shieldIndex));
+	EXPECT_EQ(registry.Get(weaponIndex).Name, "GameTest.Weapon");
+	EXPECT_EQ(registry.Get(shieldIndex).Name, "GameTest.Shield");
+	EXPECT_EQ(registry.Get(thingIndex).Runtime, &thing);
+	EXPECT_EQ(registry.Get(axeIndex).Runtime, &axe);
+
+	CCountingType gear { "GameTest.Gear", nullptr };
+	gear.Info.FormerNames = shieldOnly;
+	EXPECT_EQ(registry.RegisterModuleType(gear.Info, reloaded), shieldIndex) << "one released type met: its rename";
+	EXPECT_EQ(registry.Get(shieldIndex).Name, "GameTest.Gear");
+	EXPECT_TRUE(registry.IsOfImage(shieldIndex, reloaded.Image));
+
+	// The module's next load with no release in between renames the axe it registered.
+	const reflect::SRegisterContext moved = ContextOf(GModuleAThird, "ModuleA");
+	CCountingType hatchetMoved { "GameTest.Hatchet", nullptr };
+	hatchetMoved.Info.FormerNames = axeOnly;
+	EXPECT_EQ(registry.RegisterModuleType(hatchetMoved.Info, moved), axeIndex);
+	EXPECT_EQ(registry.Get(axeIndex).Runtime, &hatchetMoved);
+	EXPECT_EQ(registry.Get(axeIndex).Name, "GameTest.Hatchet");
+	EXPECT_TRUE(registry.IsOfImage(axeIndex, moved.Image));
+	EXPECT_EQ(registry.GetCount(), count);
+	EXPECT_EQ(capture.GetEntries().size(), 4u);
 }
 
 // Two modules' types stay apart: module B may not take module A's bound name (one warning naming A), and A's barrier

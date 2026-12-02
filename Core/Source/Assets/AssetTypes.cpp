@@ -19,7 +19,7 @@ namespace frt::assets
 namespace
 {
 /**
- * What a released module type's index loads through until a module registers its name again (ReleaseModule, M9a
+ * What a released module type's index loads through until a module registers it again (ReleaseModule, M9a
  * decision 8): the Unbound sentinel type. Engine-owned, so no entry or load record points into a released image. Its
  * placeholder is the slot table's Unbound sentinel (what every slot of a released type shows, §6.7 step 5); it decodes
  * and finalizes nothing - a load of its asset fails with LOAD001 (the streamable manager starts none for a slot of an
@@ -79,7 +79,7 @@ const IAssetType& GetUnboundAssetType () noexcept
 struct CAssetTypeRegistry::SStorage
 {
 	// Entry for entry: who registered it. Core's types (Register) have bModule false; a module type (RegisterModuleType)
-	// keeps its module's image and build until ReleaseModule (then bReleased, until a module registers its name again).
+	// keeps its module's image and build until ReleaseModule (then bReleased, until a module registers it again).
 	struct SModuleOwner
 	{
 		bool bModule = false;
@@ -294,8 +294,29 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 			"(the GPU pools are Core's, not module ABI)");
 	}
 
-	// The entry its name is already, under the portable fold (names are unique under it): a module type of that exact name
-	// may be rebound; anything else is taken.
+	// How a registered entry stands to this registration. This very load of the module (its image and its build)
+	// registered it: only its own object again may have it. Core's types and another module's bound ones are taken. A
+	// released module type is any module's to rebind, and so is one its own module registered in another load - rebuilt and
+	// mapped at the same address, or mapped at another - that no release reached since (a host without the release
+	// listener: the old object went with its image).
+	const auto isSameLoad = [&Module] (const SStorage::SModuleOwner& Owner)
+	{
+		return Owner.bModule && !Owner.bReleased && Owner.Image.Begin != Owner.Image.End && Owner.Image.Begin == Module.Image.Begin
+			&& Owner.Image.End == Module.Image.End && Owner.CodeStamp == Module.CodeStamp;
+	};
+	const auto isRebindable = [&Module, &isSameLoad] (const SStorage::SModuleOwner& Owner)
+	{
+		if (!Owner.bModule || isSameLoad(Owner))
+		{
+			return false;
+		}
+		const bool bSameImage = Owner.Image.Begin != Owner.Image.End && Owner.Image.Begin == Module.Image.Begin && Owner.Image.End == Module.Image.End;
+		return Owner.bReleased || bSameImage || (!Module.ModuleName.IsEmpty() && Owner.ModuleName == Module.ModuleName);
+	};
+
+	// The entry its name meets under the portable fold (names and former names are unique under it): the same name (a
+	// reload), another case of it, or a former name of the entry's (a type renamed back to it). Rebinding the entry gives
+	// it the registration's names, as a cold start of the module would.
 	uint32 self = MaxAssetTypes;
 	if (const uint32 match = s.FindFoldedIndex(Info.Name); match != MaxAssetTypes)
 	{
@@ -305,30 +326,28 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		{
 			return refuse(FString::Format("{} is Core's asset type: a game asset type may not take a Core type's name or former name", other.Name).View());
 		}
-		if (other.Name != Info.Name)
-		{
-			return refuse(FString::Format("{} has that name in another case, or as a former name", other.Name).View());
-		}
-		const bool bSameImage = owner.Image.Begin != owner.Image.End && owner.Image.Begin == Module.Image.Begin && owner.Image.End == Module.Image.End;
-		const bool bSameModule = bSameImage || (!Module.ModuleName.IsEmpty() && owner.ModuleName == Module.ModuleName);
-		if (!owner.bReleased && !bSameModule)
-		{
-			return refuse(FString::Format("the name is {}'s already", owner.ModuleName.IsEmpty() ? FStringView("another module") : owner.ModuleName).View());
-		}
-		// This very load of the module (its image and its build) registered the name: the same object again is its index,
-		// and another object is a second type under one name, refused (the first stands). Another load - the module rebuilt
-		// and mapped at the same address, or mapped at another - that no release reached since (a host without the release
-		// listener: the old object went with its image) rebinds the index, as a released type's reload does.
-		if (!owner.bReleased && bSameImage && owner.CodeStamp == Module.CodeStamp)
+		if (isSameLoad(owner) && other.Name == Info.Name)
 		{
 			if (other.Runtime == Info.Runtime)
 			{
-				return other.Index;
+				return other.Index;   // the same object again
 			}
 			return refuse("this load of the module registered another object under that name already");
 		}
+		if (!isRebindable(owner))
+		{
+			if (other.Name != Info.Name)
+			{
+				return refuse(FString::Format("{} has that name in another case, or as a former name", other.Name).View());
+			}
+			return refuse(FString::Format("the name is {}'s already", owner.ModuleName.IsEmpty() ? FStringView("another module") : owner.ModuleName).View());
+		}
 		self = match;
 	}
+	// A former name another entry answers to: the type was renamed from it (FormerNames is the rename mechanism, as
+	// reflected types' FormerTypeNames keep their TypeId), so it takes that entry's index when the entry is rebindable -
+	// the slots held under the index load again through the new object, and records naming the old name resolve to it.
+	// One registration takes one index.
 	const SStringEqualIgnoreCase equal;
 	for (size_t i = 0u; i < Info.FormerNames.size(); ++i)
 	{
@@ -338,11 +357,25 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		{
 			bRepeated = equal(former, Info.FormerNames[j]);
 		}
-		const uint32 taken = s.FindFoldedIndex(former);
-		if (!reflect::IsHeaderName(former) || bRepeated || (taken != MaxAssetTypes && taken != self))
+		if (!reflect::IsHeaderName(former) || bRepeated)
 		{
 			return refuse(FString::Format("its former name '{}' is malformed or taken", former).View());
 		}
+		const uint32 taken = s.FindFoldedIndex(former);
+		if (taken == MaxAssetTypes || taken == self)
+		{
+			continue;
+		}
+		if (!isRebindable(s.Owners[taken]))
+		{
+			return refuse(FString::Format("its former name '{}' is malformed or taken", former).View());
+		}
+		if (self != MaxAssetTypes)
+		{
+			return refuse(FString::Format("its former name '{}' is {}'s, and its name or another former name {}'s: a type takes one index",
+				former, s.Entries[taken].Name, s.Entries[self].Name).View());
+		}
+		self = taken;
 	}
 
 	// A rebind keeps every string equal to the one stored; former names are copied again only when the list changed.
@@ -410,7 +443,8 @@ void CAssetTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 	{
 		if (IsOfImage(static_cast<EAssetTypeIndex>(i), Image))
 		{
-			// Its index, names and module name stay: the module's reload registers the name again and rebinds it.
+			// Its index, names and module name stay: the module's reload registers it again (by its name, or renamed
+			// through its FormerNames) and rebinds it.
 			s.Entries[i].Runtime = &GetUnboundAssetType();
 			s.Owners[i].bReleased = true;
 			s.Owners[i].Image = platform::SModuleImage {};

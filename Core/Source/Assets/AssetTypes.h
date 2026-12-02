@@ -113,17 +113,21 @@ public:
 	 * before the asset stage, or after its barrier, the stage gated - so no worker reads the table meanwhile. Info's
 	 * strings are copied (a name equal to the one stored is not copied again). Info.Runtime->GetPool() is called once.
 	 *
-	 * Its index is kept across module reloads by name: Info.Name equal byte for byte to a released module type's name
-	 * rebinds that index to Info (its loader, role, version and strings: a renamed type is a new index, the old one stays
-	 * released), and so does a type its own module (by name or image) registered in another load (another image, or
-	 * another build at the same image) that no release reached since (a reload on a host without the release listener:
-	 * the old object went with its image); the same object of the same load again returns its index. Refused (Invalid,
-	 * one warning naming the module, the type and why, the reason in GetLastErrorText) when the name is not a type name;
-	 * Info.Runtime is null (a game type loads through its own decoder, in every configuration); GetPool() answers a pool
-	 * (decision 7: a game type's slots are CpuData, GPU pools are not module ABI); the same load (image and build)
-	 * registered another object under the name (the first stands); the name or a former name is a Core type's (named),
-	 * another module's bound type's, another type's in another case, or a former name of another type; or the table is
-	 * full.
+	 * Its index is kept across module reloads by name: when Info's name or one of its former names meets (under the
+	 * portable fold) a released module type - its name, another case of it, or one of its former names - that index is
+	 * rebound to Info: its loader, role, version and strings, the registration's names replacing the stored ones as a
+	 * cold start would give them. So a reload of the same name rebinds, and so does a type renamed with its old name among
+	 * its FormerNames (the rename mechanism, as reflected types' FormerTypeNames keep their TypeId), renamed back to a
+	 * former name, or renamed in another case; a type renamed with no such link is a new index, the old one staying
+	 * released. A type its own module (by name or image) registered in another load (another image, or another build at
+	 * the same image) that no release reached since rebinds the same way (a reload on a host without the release
+	 * listener: the old object went with its image); the same object of the same load again returns its index. Refused
+	 * (Invalid, one warning naming the module, the type and why, the reason in GetLastErrorText) when the name is not a
+	 * type name; Info.Runtime is null (a game type loads through its own decoder, in every configuration); GetPool()
+	 * answers a pool (decision 7: a game type's slots are CpuData, GPU pools are not module ABI); the same load (image and
+	 * build) registered another object under the name (the first stands); the name or a former name is a Core type's
+	 * (named), another module's bound type's, or one the same load registered; the names meet two types (one
+	 * registration takes one index); or the table is full.
 	 */
 	EAssetTypeIndex RegisterModuleType (const SAssetTypeInfo& Info, const reflect::SRegisterContext& Module);
 	/**
@@ -131,7 +135,8 @@ public:
 	 * streamable manager's ReleaseImage unloaded the payloads of these types with Image's code mapped): every module type
 	 * of Image (IsOfImage) is released - its Runtime the engine-owned Unbound sentinel type, whose placeholder is the slot
 	 * table's Unbound sentinel and which decodes nothing - keeping its index, names and former names until a module
-	 * registers its name again. An empty image releases nothing (a barrier that unloads no code). Main thread.
+	 * registers it again (by a name it answers to: RegisterModuleType). An empty image releases nothing (a barrier that
+	 * unloads no code). Main thread.
 	 */
 	void ReleaseModule (const platform::SModuleImage& Image);
 
