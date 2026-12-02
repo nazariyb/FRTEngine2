@@ -11,6 +11,7 @@
 #include "EnginePaths.h"
 #include "Enum.h"
 #include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
@@ -91,7 +92,7 @@ void AddKey (reflect::CDataTreeBuilder& Builder, FStringView Key)
 
 // The 18 authored fields as a material document holds them (MaterialData.h: decision 2's names and order), with the
 // texture strings in place of references.
-reflect::CDataTree MakeDefaultTree (const SMaterial& M)
+reflect::CDataTree MakeDefaultTree (const SMaterialFields& M)
 {
 	reflect::CDataTreeBuilder builder;
 	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
@@ -210,7 +211,7 @@ bool ReadText (reflect::HDataNode Node, FStringView Path, FString& Out, FString&
 }
 
 // Default's 18 fields from its text, which must be exactly their canonical form.
-bool ParseDefault (FStringView Text, SMaterial& Out, FString& Error)
+bool ParseDefault (FStringView Text, SMaterialFields& Out, FString& Error)
 {
 	reflect::CDataTree tree;
 	SDiagnostic diagnostic;
@@ -223,7 +224,7 @@ bool ParseDefault (FStringView Text, SMaterial& Out, FString& Error)
 	{
 		return Refuse(Error, FString("the default is no map"));
 	}
-	SMaterial m;
+	SMaterialFields m;
 	const auto at = [&root] (FStringView Path) { return root.Find(Path); };
 	if (!ReadColor(at("albedo.color"), "albedo.color", m.DiffuseAlbedo, Error)
 		|| !ReadText(at("albedo.texture"), "albedo.texture", m.BaseColorTexturePath, Error)
@@ -548,7 +549,7 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 		return Refuse(Error, FString::Format("the hash {:016x} is not XXH3-64 of the default ({:016x})", Out.DefaultHash,
 			hash::Xxh3_64(Out.Default.View())));
 	}
-	SMaterial ignored;
+	SMaterialFields ignored;
 	FString defaultError;
 	if (!ParseDefault(Out.Default.View(), ignored, defaultError))
 	{
@@ -577,7 +578,7 @@ struct SLineLess
 }
 
 
-FString FormatMaterialDefault (const SMaterial& Default)
+FString FormatMaterialDefault (const SMaterialFields& Default)
 {
 	reflect::SEmitPolicy policy;
 	policy.Rules = DefaultFlowRules;
@@ -590,6 +591,11 @@ FString FormatMaterialDefault (const SMaterial& Default)
 	}
 	(void)text.RemoveFromEnd("\n");
 	return text;
+}
+
+FString FormatMaterialDefault (const SMaterial& Default)
+{
+	return FormatMaterialDefault(ToMaterialFields(Default));
 }
 
 FString FormatMaterialUses (std::span<const SMaterialUse> Uses)
@@ -728,9 +734,9 @@ bool ReadMaterialUses (FStringView Text, std::vector<SMaterialUse>& Out, FString
 	return true;
 }
 
-SMaterial MakeRecordedDefault (const SMaterialUse& Use)
+SMaterialFields MakeRecordedDefault (const SMaterialUse& Use)
 {
-	SMaterial material;
+	SMaterialFields material;
 	FString error;
 	const bool bParsed = ParseDefault(Use.Default.View(), material, error);
 	frt_assert(bParsed);

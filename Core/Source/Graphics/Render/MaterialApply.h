@@ -10,12 +10,15 @@
 #include "Functional/FunctionRef.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Graphics/Render/MaterialFields.h"
 
 
 /**
  * How a material asset becomes the live SMaterial the façade hands out (AssetManager-Design §14.1; M7 decisions 4, 10, 12,
- * 36; M8 decision 11): the one apply rule and the one field compare. The bridge's Finalize, the V1 checker and both
- * migrations use them; no piece writes a second one (the conventions of the M7 brief).
+ * 36; M8 decision 11): the one apply rule and the one field compare. The bridge's Finalize, the V1 checker and the
+ * migrations use them; no piece writes a second one (the conventions of the M7 brief). Since M9a's S0d (decision 61) the
+ * rule and the compare work on the migrations' record, SMaterialFields (MaterialFields.h); the SMaterial forms below are
+ * the bridge's wrappers over them, deleted with the bridge in R9b.
  */
 namespace frt::graphics
 {
@@ -45,6 +48,17 @@ namespace frt::graphics
 FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
 	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live);
 
+/**
+ * The migrations' apply (decision 61): steps 2-4 of the rule above over the record, which has no runtime state of its own -
+ * Out = Default (every field, the name, the shader and raster fields and Flags), every leaf Mask decides overlaid from Data
+ * (a decided texture field empty, its id TextureIds[k] or Data's as above), then Flags' UseBaseColorTexture and bAlphaBlend
+ * derived as step 4 derives them. The bridge's SMaterial form is this rule wrapped in the live object's own state (its
+ * SourcePath, LastWriteTime, Version and the name from its file's stem), so the two never differ in a field. Out and
+ * Default are distinct objects (asserted).
+ */
+FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialFields& Default,
+	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Out);
+
 #if FRT_WITH_DEV_TOOLS
 /**
  * Decision 36's compare (dev only): the 18 authored fields - DiffuseAlbedo, BaseColorTexturePath, Metallic, Roughness,
@@ -53,10 +67,14 @@ FRT_CORE_API void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, con
  * the derived Flags, in that order; floats (colour channels included) by bit pattern, texture fields as given (the caller
  * passes the textures' mount paths where that matters: since M8 a decided field is empty and its texture is the bridge
  * entry's id, which the caller turns into its record's mount path). Not compared: Name, bAlphaBlend, the shader names,
- * the raster fields, SourcePath, LastWriteTime, RuntimeIndex, Version. nullopt when A and B agree; else the first
- * differing field, named as SMaterial's member, with both values ("Roughness: A 0.5 (3f000000), B 1 (3f800000)"). G7's
- * golden, D7's migrations and R7a's V1 checker use it.
+ * the raster fields. nullopt when A and B agree; else the first differing field, named as the record's member (SMaterial's
+ * v9 name), with both values ("Roughness: A 0.5 (3f000000), B 1 (3f800000)"). G7's golden, the migrations (through
+ * MaterialMigrationCompare.h since decision 61) and R7a's V1 checker use it.
  */
+[[nodiscard]] FRT_CORE_API std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMaterialFields& B);
+
+// The compare over two payloads, through ToMaterialFields (whatever else they hold - SourcePath, LastWriteTime,
+// RuntimeIndex, Version - is not compared): for the bridge's readers (MaterialFieldEqualTest) until R9b ports them.
 [[nodiscard]] FRT_CORE_API std::optional<FString> DiffMaterialFields (const SMaterial& A, const SMaterial& B);
 #endif
 }
