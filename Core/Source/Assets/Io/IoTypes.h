@@ -259,12 +259,13 @@ public:
 	void CloseFile (uint32 FileIndex);
 
 	/**
-	 * GPU writes from memory (M8 decisions 3, 9, 17; the GpuTextures pool's door to the backend: the pool never calls the
-	 * backend itself). Writes are memory-source GPU-destination reads (platform::IoBackend.h "GPU destinations":
+	 * GPU writes from memory (M8 decisions 3, 9, 17; M9a decision 27; the GPU pools' one door to the backend: a pool never
+	 * calls the backend itself). Writes are memory-source GPU-destination reads (platform::IoBackend.h "GPU destinations":
 	 * SourceMemory set, File invalid, NativeResource set; a texture write has SubresourceCount > 0 and, for a band,
-	 * RegionTop / RegionBottom; a buffer write, SubresourceCount 0 and BufferOffset, is refused until M9a), grouped by
-	 * GroupEnds as Issue groups reads (one group per texture), at Priority, with their CancelTags; no chunk resolution, and
-	 * never split: a write larger than the backend's GetMaxReadBytes() is refused. The dispatcher wraps Sink: it counts the
+	 * RegionTop / RegionBottom; a buffer write, from M9a, SubresourceCount 0, BufferOffset and Size), grouped by GroupEnds as
+	 * Issue groups reads (one group per texture or mesh), at Priority, with their CancelTags; no chunk resolution, and never
+	 * split by the dispatcher: a write larger than the backend's GetMaxReadBytes() is refused, so a caller splits a buffer
+	 * stream into writes of at most that size itself. The dispatcher wraps Sink: it counts the
 	 * batch's groups in flight, so IsIdle, DrainForBarrier, CancelAll and the destructor reach GPU batches too, then forwards
 	 * each status (bRefused included) to Sink on the I/O thread. Sink must outlive the batch's last report. The batch's
 	 * handle; owner thread.

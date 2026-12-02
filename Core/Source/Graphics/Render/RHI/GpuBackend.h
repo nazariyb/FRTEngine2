@@ -123,6 +123,14 @@ public:
 	 */
 	virtual void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const = 0;
 	/**
+	 * The native resource of Buffer that an I/O backend's buffer-destination request writes (asset-manager M9a decision 27):
+	 * the D3D12 backend returns its ID3D12Resource, nvrhi's getNativeObject(D3D12_Resource), as a void*, so the GpuGeometry
+	 * pool hands it to the I/O dispatcher without naming a native type. Buffer was created on this backend's device in
+	 * COMMON on the default heap (nvrhi creates every such buffer there, placed or committed) and stays alive while a write
+	 * into it is in flight.
+	 */
+	virtual void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const = 0;
+	/**
 	 * Makes the direct queue wait, on the GPU, until Fence (an I/O backend's GPU batch fence, ID3D12Fence* on D3D12) has
 	 * reached its value (asset-manager M8 decision 6): the D3D12 backend's ID3D12CommandQueue::Wait. The renderer calls it
 	 * for each of the frame's external waits (CRenderContext::ExternalWaits) right before it executes the frame's list, so

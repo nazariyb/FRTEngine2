@@ -4,7 +4,8 @@
 //   signalled it holds the direct queue - the list and the queue's later signal - until the CPU signals the fence, so the
 //   wait really is the queue's;
 // - IGpuBackend::GetNativeTextureForIo answers the native resource of an nvrhi texture made on the backend's device, with
-//   that texture's size and mips;
+//   that texture's size and mips; GetNativeBufferForIo (M9a decision 27, piece S0b) answers a buffer's, with its size, and
+//   DescribeNativeBuffer tells a buffer from a texture;
 // - QueryCopyableFootprints answers D3D12's GetCopyableFootprints on WARP, and equals ComputeTextureFootprints
 //   (Assets/Types/TextureTypes.h) for a sample of sizes, tail ranges and bands (the full sweep is K8b's
 //   TextureFootprintWarpTest).
@@ -133,6 +134,43 @@ TEST(WarpBackendTest, TheNativeResourceForIoIsTheTexturesOwn)
 	uint32 height = 0u;
 	uint32 mips = 0u;
 	EXPECT_FALSE(rhi::gputest::DescribeNativeTexture(nullptr, width, height, mips));
+}
+
+TEST(WarpBackendTest, TheNativeResourceForIoIsTheBuffersOwn)
+{
+	FString error;
+	const std::unique_ptr<rhi::IGpuBackend> backend = rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	nvrhi::IDevice& device = *backend->GetDevice();
+	{
+		nvrhi::BufferDesc desc;
+		desc.setByteSize(65536u + 48u).setCanHaveRawViews(true).setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false)
+			.setDebugName("WarpBackendTest");
+		const nvrhi::BufferHandle buffer = device.createBuffer(desc);
+		ASSERT_TRUE(buffer);
+		void* const native = backend->GetNativeBufferForIo(*buffer);
+		ASSERT_NE(native, nullptr);
+		uint64 bytes = 0u;
+		ASSERT_TRUE(rhi::gputest::DescribeNativeBuffer(native, bytes));
+		EXPECT_EQ(bytes, 65536u + 48u);
+		EXPECT_EQ(backend->GetNativeBufferForIo(*buffer), native) << "the same resource each time";
+		uint32 width = 0u;
+		uint32 height = 0u;
+		uint32 mips = 0u;
+		EXPECT_FALSE(rhi::gputest::DescribeNativeTexture(native, width, height, mips)) << "a buffer is no texture";
+
+		nvrhi::TextureDesc textureDesc;
+		textureDesc.setWidth(16u).setHeight(16u).setFormat(nvrhi::Format::RGBA8_UNORM).setInitialState(nvrhi::ResourceStates::Common)
+			.setKeepInitialState(false).setDebugName("WarpBackendTest");
+		const nvrhi::TextureHandle texture = device.createTexture(textureDesc);
+		ASSERT_TRUE(texture);
+		EXPECT_NE(backend->GetNativeTextureForIo(*texture), native);
+		EXPECT_FALSE(rhi::gputest::DescribeNativeBuffer(backend->GetNativeTextureForIo(*texture), bytes)) << "a texture is no buffer";
+	}
+	device.runGarbageCollection();
+	uint64 bytes = 7u;
+	EXPECT_FALSE(rhi::gputest::DescribeNativeBuffer(nullptr, bytes));
+	EXPECT_EQ(bytes, 0u);
 }
 
 TEST(WarpFootprintTest, WarpsCopyableFootprintsEqualTheComputedOnesForASample)

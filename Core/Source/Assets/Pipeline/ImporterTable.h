@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 
+#include "BuildConfig.h"
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
@@ -33,9 +34,10 @@ struct SRegisterContext;
  * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
  * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
  * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
- * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, and since M8 every field of
+ * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, since M8 every field of
  * frt.TextureSettings (decision 25: its Analyze declares the `Variants` sub-assets, and a settings edit must reach the
- * catalog's InputsOf so a loaded texture reloads); no Model.Gltf field is (its Analyze outputs are facts of the source).
+ * catalog's InputsOf so a loaded texture reloads), and since M9a every field of frt.GltfSettings (decision 11: a
+ * settings edit reaches InputsOf, and the build service's main-thread fast path takes a model's steps).
  */
 namespace frt::assets
 {
@@ -107,6 +109,58 @@ struct SImporterDesc
 // Every importer, available ones first, in a fixed order.
 [[nodiscard]] FRT_CORE_API std::span<const SImporterDesc> GetImporters () noexcept;
 
+/**
+ * A Core importer row's columns beyond SImporterDesc, whose layout is module ABI (v9) and stays as it is (M9a decision 12):
+ * Importer is the row's name; TranslateBuilder names the Assets/BuilderVersions.inl row whose version keys the importer's
+ * cached Translate step (DDC bucket Intermediate, read by builders through IBuildContext::GetIntermediate), or is empty for
+ * an importer whose builders read no intermediate. Only Core rows have one (not module ABI): `Model.Gltf` from M9a;
+ * DataTable.Csv keeps its in-process Translate call until M10's DataTable bump moves it onto the step.
+ */
+struct SImporterTableRow
+{
+	FStringLiteral Importer;
+	FStringLiteral TranslateBuilder;
+};
+
+// The Core row of the importer named Importer (portable fold), unavailable ones included; null for a game importer's name
+// and an unknown one. Any thread.
+[[nodiscard]] FRT_CORE_API const SImporterTableRow* FindImporterTableRow (FStringView Importer) noexcept;
+
+/**
+ * The builder name of Importer's Translate step: its Core row's TranslateBuilder, else the test seam's for the importer
+ * that seam names (SetTranslateRowForTest); empty when it has none. Any thread.
+ */
+[[nodiscard]] FRT_CORE_API FString GetTranslateBuilder (const SImporterDesc& Importer);
+
+#if FRT_WITH_DEV_TOOLS
+struct SBuilderKeyVersion;
+
+/**
+ * Tests (M9a decision 12; P9's before K9b's Translate:Model.Gltf row exists): the importer named Importer - a Core row or a
+ * test's game importer - gets a Translate step through TranslateBuilder, keyed with Version as if TranslateBuilder were a
+ * row of Assets/BuilderVersions.inl (the step's version lookup asks FindTranslateRowForTest for a name the table lacks, and
+ * refuses one neither answers with BUILD003). An empty Importer withdraws the seam. One seam at a time; main thread, while
+ * nothing builds. Dev only. CScopedTranslateRowForTest withdraws it at the end of its scope.
+ */
+FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version);
+// The version the seam gives TranslateBuilder (exact, case-sensitive: names are key content); false when no seam names it.
+[[nodiscard]] FRT_CORE_API bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out);
+
+// SetTranslateRowForTest for a scope: its destructor withdraws the seam.
+class FRT_CORE_API CScopedTranslateRowForTest
+{
+public:
+	CScopedTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version)
+	{
+		SetTranslateRowForTest(Importer, TranslateBuilder, Version);
+	}
+	~CScopedTranslateRowForTest ();
+
+	CScopedTranslateRowForTest (const CScopedTranslateRowForTest&) = delete;
+	CScopedTranslateRowForTest& operator= (const CScopedTranslateRowForTest&) = delete;
+};
+#endif
+
 // By name under the portable fold ("Texture", "model.gltf"); unavailable importers included. Null if unknown.
 [[nodiscard]] FRT_CORE_API const SImporterDesc* FindImporter (FStringView Name) noexcept;
 
@@ -156,7 +210,7 @@ struct SSettingValue { uint16 Field = 0; FString Text; SProvenance Source; };
 /**
  * A file's resolved importer settings: every field of Table present, defaults included, in field order.
  * AnalyzeHash covers the Analyze-relevant fields only - XXH3 of their name/value pairs in field order - so it
- * is 0 for a type without such fields (Texture, Model.Gltf).
+ * is 0 for a type without such fields.
  */
 struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<SSettingValue> Values; uint64 AnalyzeHash = 0; };
 
@@ -204,8 +258,10 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * type, asset type, status, sub-entries). Every importer names its own, Core's and a game module's alike (M7 decision 21),
  * and one that names none has none: Raw -> Raw; Document -> the routed asset type's DocumentBuilder (DataAsset, DataTable,
  * Material); DataTable.Csv -> DataTable; Material.Legacy none since M7's piece C7d (Analyze only, M7 decision 15);
- * Texture none until M8's piece K8, then Texture for the asset and for each variant:<Space> sub-asset (M8 decisions 22,
- * 26); Model.Gltf and Input.Legacy none until their milestones (M9a, M10). Appends to Out. Any thread.
+ * Texture -> Texture for the asset and for each variant:<Space> sub-asset (M8 decisions 22, 26); Model.Gltf none until
+ * M9a's piece K9b, then Model for the asset, Mesh for its mesh:#flat and Material for each material: entry Assimp imports
+ * (M9a decisions 9, 10, 17; none for image:, a glTF-native mesh: or a material Assimp does not import); Input.Legacy none
+ * until M10. Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

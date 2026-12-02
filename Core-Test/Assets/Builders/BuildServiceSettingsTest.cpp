@@ -2,7 +2,8 @@
 // piece P8), over a scratch project of PNGs with non-ASCII paths and a DDC of its own (never the machine's). The files are
 // claimed by a texture-like test importer - frt.TextureSettings, every field Analyze-relevant, Analyze the Texture
 // importer's own - whose step is built by a texture-like test builder that keys every setting (so nothing here waits for
-// K8's Texture builder), and a model-like one by an importer with frt.GltfSettings, whose fields are not. Invariants:
+// K8's Texture builder), and a model-like one by an importer with frt.GltfSettings (every field Analyze-relevant too since
+// M9a decision 11). Invariants:
 // - a warm texture-like step, in a new owner service and in a read-only one over the same BuildState, is a main-thread
 //   state hit: Ready from Ensure itself, no step on a worker (so no source read), no build, no read hook, no DDC read;
 //   every entry carries the record's AnalyzeStamp it was built for; the owner keys it with the KeyBlob read when it
@@ -17,7 +18,8 @@
 // - an entry records the stamp of the settings it was keyed with, not the record's when the registry has not analyzed the
 //   meta yet: after such a build and a revert of the meta, the step goes to a worker and serves the reverted settings'
 //   output, never the edit's from the main thread;
-// - an importer whose settings are not all Analyze-relevant (Model.Gltf's) keeps the worker path.
+// - an importer whose settings are not all Analyze-relevant (a test's own settings type: no Core importer's settings are
+//   since M9a made Model.Gltf's all relevant) keeps the worker path.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -34,6 +36,7 @@
 #include "TestProcess.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
@@ -52,10 +55,30 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
+
+
+// A settings type whose fields are not all Analyze-relevant: Mode is, Lod is not. Model.Gltf's frt.GltfSettings was this
+// case until M9a made every field of it relevant (decision 11), and no Core importer's settings type is one since.
+namespace build_settings_test
+{
+struct SPartlyRelevantSettings
+{
+	FString Mode = FString("Plain");
+	FString Lod;
+};
+}
+
+FRT_DECLARE_TYPE(build_settings_test::SPartlyRelevantSettings, "SettingsTest.PartlyRelevantSettings");
+
+FRT_REFLECT_STRUCT(build_settings_test::SPartlyRelevantSettings, meta::ImporterSettings)
+	FRT_FIELD(Mode, meta::AnalyzeRelevant)
+	FRT_FIELD(Lod)
+FRT_REFLECT_END()
 
 
 namespace
@@ -131,6 +154,7 @@ std::vector<uint8> MakePng (uint8 Seed)
 
 constexpr FStringLiteral TextureLikeExtensions[] = { ".tl.png" };
 constexpr FStringLiteral ModelLikeExtensions[] = { ".ml.bin" };
+constexpr FStringLiteral PartlyRelevantExtensions[] = { ".pr.bin" };
 constexpr FStringLiteral TextureLikeBuilderName = "Test.TextureLike";
 
 // Claims Extensions with SettingsType's settings and names the texture-like builder for the main asset. With
@@ -177,6 +201,9 @@ const CSettingsTestImporter GTextureLikeImporter("Test.TextureLikeImporter", Tex
 	EAssetTypeIndex::Texture, "frt.TextureSettings", true);
 const CSettingsTestImporter GModelLikeImporter("Test.ModelLikeImporter", ModelLikeExtensions, "6c2d0e3f4a5b4c6d9e7f8091a2b3c4d5",
 	EAssetTypeIndex::Raw, "frt.GltfSettings", false);
+// Registered by the one test that needs it, with its settings type (SetSettingsTypeForTest).
+const CSettingsTestImporter GPartlyRelevantImporter("Test.PartlyRelevantImporter", PartlyRelevantExtensions,
+	"8e4f2a5b6c7d4e8fb09102a3b4c5d6e7", EAssetTypeIndex::Raw, "SettingsTest.PartlyRelevantSettings", false);
 
 /**
  * A texture-like builder (facet Rhi, as Texture's): it keys every resolved setting by its field name - over Texture's
@@ -824,15 +851,39 @@ TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWi
 
 TEST_F(BuildServiceSettingsTest, AnImporterWhoseSettingsAreNotAllAnalyzeRelevantKeepsTheWorkerPath)
 {
+	const test::CScopedTestTypes types { test::TypeDescOf<build_settings_test::SPartlyRelevantSettings>() };
+	// What the test registers is withdrawn on every exit, an ASSERT's early return included, and before `types` releases the
+	// settings type: the services and the registry that resolved settings with it end first (TearDown would end them only
+	// after the type went), then the settings type's schema and the importer, so no later test meets either.
+	struct SWithdrawOnExit
+	{
+		std::vector<std::unique_ptr<CBuildService>>& Services;
+		std::unique_ptr<CAssetRegistry>& Registry;
+
+		~SWithdrawOnExit ()
+		{
+			Services.clear();
+			if (Registry)
+			{
+				Registry->ShutDown();
+				Registry.reset();
+			}
+			SetSettingsTypeForTest(FStringView());
+			(void)UnregisterGameImporter(GPartlyRelevantImporter);
+		}
+	} const withdrawOnExit { Services, Registry };
+	ASSERT_TRUE(RegisterGameImporter(GPartlyRelevantImporter, types.GetContext()));
+	SetSettingsTypeForTest("SettingsTest.PartlyRelevantSettings", "Test.PartlyRelevantImporter");
+	WriteContent("Моделі/Ship.pr.bin", std::vector<uint8> { 's', 'h', 'i', 'p' });
 	StartRegistry();
-	const SAssetId64 ship = IdOf("/Project/Моделі/Ship.ml.bin");
-	ASSERT_FALSE(FindImporter("Test.ModelLikeImporter")->GetSettings()->bAllAnalyzeRelevant) << "Model.Gltf's settings";
+	const SAssetId64 ship = IdOf("/Project/Моделі/Ship.pr.bin");
+	ASSERT_FALSE(FindImporter("Test.PartlyRelevantImporter")->GetSettings()->bAllAnalyzeRelevant);
 	{
 		CBuildService& cold = MakeService();
 		ASSERT_EQ(cold.EnsureNow(ship), EEnsureResult::Ready) << Failure(cold, ship).CStr();
 		EXPECT_EQ(cold.GetCounters().Builds, 1u);
-		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Hierarchy=Flatten Tangents=Generate")) << "its settings keyed";
-		EXPECT_EQ(EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf("/Project/Моделі/Ship.ml.bin"));
+		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Mode=Plain Lod=")) << "its settings keyed";
+		EXPECT_EQ(EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf("/Project/Моделі/Ship.pr.bin"));
 		EndServices();
 	}
 	CBuildService& warm = MakeService();

@@ -2,18 +2,16 @@
 
 #include <algorithm>
 #include <span>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include <cgltf.h>
 
 #include "Assets/Pipeline/GltfParse.h"
-#include "Containers/StringMap.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/TypeRegistry.h"
 #include "Text/Uri.h"
-#include "Unicode/Unicode.h"
 
 
 namespace frt::assets::importers
@@ -54,109 +52,12 @@ SPrimitiveCounts CountPrimitive (const cgltf_primitive& Primitive) noexcept
 	return counts;
 }
 
-// The value of 4 hex digits at Text, or -1 when one of them is not a hex digit.
-int32 ParseHex4 (const char* Text) noexcept
-{
-	int32 value = 0;
-	for (uint32 i = 0u; i < 4u; ++i)
-	{
-		const char c = Text[i];
-		const int32 digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-		if (digit < 0)
-		{
-			return -1;
-		}
-		value = value * 16 + digit;
-	}
-	return value;
-}
-
-/**
- * cgltf keeps JSON strings as written: unescape a name or URI in place ("\u00e9", "\/") before using it. Not
- * cgltf_decode_string, which turns every \uXXXX into UTF-8 on its own: an escaped surrogate pair (how Python's
- * json.dumps writes U+1F600) would become CESU-8 - invalid UTF-8 whose label and SubId differ from the same name
- * written unescaped, and a URI that no longer names the file Assimp's JSON reader opens. Here a high surrogate
- * followed by an escaped low one is one 4-byte sequence; a lone surrogate (or a malformed escape) becomes U+FFFD
- * and sets bOutReplaced. The text only shrinks, so the decoding is in place.
- */
-FStringView DecodeJsonString (char* Text, bool& bOutReplaced) noexcept
-{
-	bOutReplaced = false;
-	if (Text == nullptr)
-	{
-		return FStringView();
-	}
-	const char* read = Text;
-	char* write = Text;
-	while (*read != 0)
-	{
-		if (*read != '\\')
-		{
-			*write++ = *read++;
-			continue;
-		}
-		const char escape = read[1];
-		if (escape == 0)
-		{
-			break;
-		}
-		read += 2;
-		switch (escape)
-		{
-		case 'b': *write++ = '\b'; break;
-		case 'f': *write++ = '\f'; break;
-		case 'r': *write++ = '\r'; break;
-		case 'n': *write++ = '\n'; break;
-		case 't': *write++ = '\t'; break;
-		case 'u':
-		{
-			const int32 unit = ParseHex4(read);
-			char32_t codePoint = unicode::ReplacementCharacter;
-			if (unit < 0)
-			{
-				bOutReplaced = true;   // jsmn checks escapes; keep what follows as text
-			}
-			else if (unit >= 0xD800 && unit <= 0xDBFF)
-			{
-				read += 4;
-				const int32 low = read[0] == '\\' && read[1] == 'u' ? ParseHex4(read + 2) : -1;
-				if (low >= 0xDC00 && low <= 0xDFFF)
-				{
-					codePoint = static_cast<char32_t>(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
-					read += 6;
-				}
-				else
-				{
-					bOutReplaced = true;
-				}
-			}
-			else
-			{
-				read += 4;
-				if (unit >= 0xDC00 && unit <= 0xDFFF)
-				{
-					bOutReplaced = true;
-				}
-				else
-				{
-					codePoint = static_cast<char32_t>(unit);
-				}
-			}
-			write += unicode::EncodeUtf8(codePoint, write);
-			break;
-		}
-		default: *write++ = escape; break;   // '"', '\\', '/'
-		}
-	}
-	*write = 0;
-	return FStringView(Text, static_cast<uint32>(write - Text));
-}
-
-// DecodeJsonString with a warning on the file when it read an unpaired surrogate as U+FFFD.
-FStringView DecodeJsonString (char* Text, const SAnalyzeInput& In, FStringView FieldPath, SAnalyzeResult& Out)
+// The JSON string Text decoded (GltfLabels.h's DecodeGltfJsonString), with a warning on the file when it read an unpaired
+// surrogate as U+FFFD.
+FString DecodeJsonString (const char* Text, const SAnalyzeInput& In, FStringView FieldPath, SAnalyzeResult& Out)
 {
 	bool bReplaced = false;
-	const FStringView decoded = DecodeJsonString(Text, bReplaced);
+	FString decoded = DecodeGltfJsonString(Text, bReplaced);
 	if (bReplaced)
 	{
 		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning,
@@ -166,64 +67,6 @@ FStringView DecodeJsonString (char* Text, const SAnalyzeInput& In, FStringView F
 	}
 	return decoded;
 }
-
-/**
- * The labels of one file's imported objects (§3.2, §4.3): "kind:<name>", "kind:#<index>" for an object without a
- * name, and "#2", "#3" appended to the second and third use of one label, in document order. SubIds are
- * MakeSubId of the label; two labels of one file with the same SubId are an import error, and the later object
- * gets no sub-entry.
- */
-class CLabelMaker
-{
-public:
-	CLabelMaker (const SAnalyzeInput& InInput, SAnalyzeResult& InResult)
-		: In(InInput)
-		, Out(InResult)
-	{}
-
-	// The new sub-entry, or nullptr when its SubId collides.
-	SSubEntryDecl* Add (FStringView Kind, FStringView Name, cgltf_size Index, reflect::TypeId Type)
-	{
-		FString label(Kind);
-		label += ':';
-		if (Name.IsEmpty())
-		{
-			label.AppendFormat("#{}", Index);
-		}
-		else
-		{
-			label += Name;
-		}
-		const uint32 uses = ++Uses[label];
-		if (uses > 1u)
-		{
-			label.AppendFormat("#{}", uses);
-		}
-
-		const uint64 subId = MakeSubId(label);
-		const auto [existing, bInserted] = Labels.try_emplace(subId, label);
-		if (!bInserted)
-		{
-			SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
-				FString::Format("the {} '{}' (index {}) has the sub-asset id {:016x} of '{}': it gets no sub-entry (rename one of them)",
-					Kind, label, Index, subId, existing->second));
-			diagnostic.Subject = FString::Format("{}#{}", In.FileMountPath, label);
-			Out.Diagnostics.push_back(std::move(diagnostic));
-			return nullptr;
-		}
-		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
-		sub.Label = std::move(label);
-		sub.SubId = subId;
-		sub.Type = Type;
-		return &sub;
-	}
-
-private:
-	const SAnalyzeInput& In;
-	SAnalyzeResult& Out;
-	TStringMap<uint32> Uses;
-	std::unordered_map<uint64, FString> Labels;
-};
 
 bool FileExists (const std::filesystem::path& Path)
 {
@@ -292,10 +135,14 @@ void AddPathEdge (SAnalyzeResult& Out, uint64 FromSub, FString TargetPath, FStri
 
 /**
  * Model.Gltf (§7.11, Analyze in M3): the JSON only, through vendored cgltf in parse-only mode - a .gltf whole
- * (hashed in the same read), a .glb's JSON chunk alone. glTF-native facts, never Assimp's post-processed ones
- * (no extra default material, no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount),
- * material: (frt.Material) and image: (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the
- * vertex and triangle counts - vertices summed over distinct POSITION accessors, triangles over primitives.
+ * (hashed in the same read), a .glb's JSON chunk alone. First, for every glTF, the two sub-entries of what the
+ * Translate step builds (M9a decisions 9, 10; labels from GltfLabels.h): mesh:#flat (frt.Mesh), the one flattened mesh
+ * under Hierarchy: Flatten, and material:#default (frt.Material), the default material Assimp appends after the
+ * imported ones - declared before the glTF-native entries, so a glTF mesh named "#flat" or material named "#default"
+ * gets the collision error, never the reserved label. Then glTF-native facts, never Assimp's post-processed ones
+ * (no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount), material: (frt.Material) and
+ * image: (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the vertex and triangle counts -
+ * vertices summed over distinct POSITION accessors, triangles over primitives.
  * An external image URI whose file an importer claims is a Build | Path | Declared edge from the image's sub-entry
  * to that file's Texture record. A file with no record of its own - every buffer, and an image no available
  * importer claims (.ktx2, .webp, .dds) - is a Companion only, never an edge: the store gives a companion FILES row
@@ -356,6 +203,11 @@ public:
 		}
 		cgltf_data& data = *document;
 		CLabelMaker labels(In, Out);
+		// The declaration order - the reserved labels, the meshes', the materials', then the images' - decides which label of
+		// a SubId is declared; GltfMaterialLabels (GltfLabels.cpp) replays it up to the materials', so change both together.
+		// What Translate builds (decisions 9, 10), first, for every glTF.
+		(void)labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh);
+		(void)labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material);
 
 		// Vertices are counted once per distinct POSITION accessor (a vertex buffer drawn by several primitives,
 		// or shared by two meshes, is one set of vertices); triangles per primitive, as they are drawn.
@@ -382,7 +234,7 @@ public:
 				meshCounts.Triangles += counts.Triangles;
 			}
 			triangles += meshCounts.Triangles;
-			const FStringView name = DecodeJsonString(data.meshes[i].name, In, FString::Format("meshes.{}.name", i), Out);
+			const FString name = DecodeJsonString(data.meshes[i].name, In, FString::Format("meshes.{}.name", i), Out);
 			if (SSubEntryDecl* sub = labels.Add("mesh", name, i, reflect::core_types::Get().Mesh))
 			{
 				sub->Tags.push_back({ "VertexCount", STagValue::FromInt64(meshCounts.Vertices) });
@@ -391,7 +243,7 @@ public:
 		}
 		for (cgltf_size i = 0u; i < data.materials_count; ++i)
 		{
-			const FStringView name = DecodeJsonString(data.materials[i].name, In, FString::Format("materials.{}.name", i), Out);
+			const FString name = DecodeJsonString(data.materials[i].name, In, FString::Format("materials.{}.name", i), Out);
 			(void)labels.Add("material", name, i, reflect::core_types::Get().Material);
 		}
 		const auto addCompanion = [&] (const FString& Target)
@@ -404,7 +256,7 @@ public:
 		for (cgltf_size i = 0u; i < data.images_count; ++i)
 		{
 			cgltf_image& image = data.images[i];
-			const FStringView name = DecodeJsonString(image.name, In, FString::Format("images.{}.name", i), Out);
+			const FString name = DecodeJsonString(image.name, In, FString::Format("images.{}.name", i), Out);
 			const SSubEntryDecl* sub = labels.Add("image", name, i, reflect::core_types::Get().Texture);
 			if (image.uri == nullptr || image.buffer_view != nullptr)
 			{

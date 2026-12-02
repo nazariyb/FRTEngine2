@@ -439,7 +439,7 @@ TEST(TextureImporterTest, ARuleEditAndAMetaEditOfColorSpaceEachChangeTheAnalyzeS
 	const SSettingsSchema* schema = FindImporter("Texture")->GetSettings();
 	ASSERT_NE(schema, nullptr);
 	EXPECT_TRUE(schema->bAllAnalyzeRelevant);
-	EXPECT_FALSE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant);
+	EXPECT_TRUE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant) << "since M9a (decision 11)";
 	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
 
 	const SResolvedTexture plain = ResolveAndAnalyze("Штамп", "FormatVersion: 1\n", "");

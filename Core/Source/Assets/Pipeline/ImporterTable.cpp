@@ -5,11 +5,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <new>
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Types/TextureTypes.h"
@@ -23,9 +25,15 @@
 /**
  * The importers' settings types (§7.5; M5 decision 8): plain reflected structs of role ImporterSettings, registered as
  * Core types after every other one (RegisterImporterSettingsTypes). Field order, names, defaults and enum entry names are
- * M3's settings tables, so every Model.Gltf AnalyzeHash and AnalyzeStamp stayed what it was; frt.CsvTableSettings is new
- * with DataTable.Csv (M5 decision 7), and its four fields are Analyze-relevant: they decide how the CSV is read and which
- * row type gathers it.
+ * M3's settings tables; frt.CsvTableSettings is new with DataTable.Csv (M5 decision 7), and its four fields are
+ * Analyze-relevant: they decide how the CSV is read and which row type gathers it.
+ *
+ * frt.GltfSettings since M9a (decision 11): every field is Analyze-relevant, so a rule or meta edit of Hierarchy, Tangents
+ * or ScaleFactor changes the record's AnalyzeStamp, re-analyzes the file (a JSON parse) and reaches the catalog's
+ * InputsOf, and the build service may take the steps of a Model.Gltf record on its main-thread fast path
+ * (SSettingsSchema::bAllAnalyzeRelevant) instead of reading and hashing the source on a worker per step. Model.Gltf's
+ * AnalyzeVersion is new with them and with Analyze's reserved labels (decisions 9, 10: mesh:#flat and material:#default,
+ * declared first), and its Translate step is keyed by the Translate:Model.Gltf row (decision 12; ImporterRows below).
  *
  * frt.TextureSettings since M8 (decisions 21, 25, 26): ColorSpace is the one colour-space enum (assets::ETextureColorSpace,
  * Assets/Types/TextureTypes.h, still reflected as frt.TextureColorSpace with its entry names), every field is
@@ -102,9 +110,9 @@ FRT_REFLECT_STRUCT(frt::assets::importer_settings::STextureSettings, meta::Impor
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::SGltfSettings, meta::ImporterSettings)
-	FRT_FIELD(Hierarchy)
-	FRT_FIELD(Tangents)
-	FRT_FIELD(ScaleFactor)
+	FRT_FIELD(Hierarchy, meta::AnalyzeRelevant)
+	FRT_FIELD(Tangents, meta::AnalyzeRelevant)
+	FRT_FIELD(ScaleFactor, meta::AnalyzeRelevant)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::SCsvTableSettings, meta::ImporterSettings)
@@ -184,7 +192,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("0d7d768cc9eb49ccb87d4123d1260d4f"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
@@ -194,6 +202,38 @@ constexpr SImporterDesc Importers[] = {
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
 	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, GltfSettings, false },
 };
+
+// The rows' columns beyond SImporterDesc (ImporterTable.h's SImporterTableRow), row for row in Importers' order: a Translate
+// step's builder name (M9a decision 12).
+constexpr SImporterTableRow ImporterRows[] = {
+	{ "Texture", {} },
+	{ "Model.Gltf", "Translate:Model.Gltf" },
+	{ "Material.Legacy", {} },
+	{ "Input.Legacy", {} },
+	{ "Raw", {} },
+	{ "Document", {} },
+	{ "DataTable.Csv", {} },
+	{ "Texture.Psd", {} },
+	{ "Texture.Krita", {} },
+	{ "Model.Blender", {} },
+};
+
+consteval bool AreImporterRowsAligned () noexcept
+{
+	if (std::size(ImporterRows) != std::size(Importers))
+	{
+		return false;
+	}
+	for (size_t i = 0u; i < std::size(Importers); ++i)
+	{
+		if (FStringView(ImporterRows[i].Importer) != FStringView(Importers[i].Name))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+static_assert(AreImporterRowsAligned(), "ImporterRows names Importers' rows in their order");
 
 // Extensions whose main type differs from their importer's MainType.
 struct SExtensionType
@@ -538,6 +578,19 @@ std::span<const SImporterDesc> GetImporters () noexcept
 	return Importers;
 }
 
+const SImporterTableRow* FindImporterTableRow (FStringView Importer) noexcept
+{
+	const SStringEqualIgnoreCase equal;
+	for (const SImporterTableRow& row : ImporterRows)
+	{
+		if (equal(Importer, row.Importer))
+		{
+			return &row;
+		}
+	}
+	return nullptr;
+}
+
 const SImporterDesc* FindImporter (FStringView Name) noexcept
 {
 	const SStringEqualIgnoreCase equal;
@@ -643,6 +696,69 @@ FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Nam
 		}
 	}
 	return FStringView();
+}
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// SetTranslateRowForTest's seam: replaced and freed on the main thread while nothing builds.
+struct STranslateSeam
+{
+	FString Importer;
+	FString TranslateBuilder;
+	SBuilderKeyVersion Version;
+};
+
+std::atomic<const STranslateSeam*> TranslateSeam { nullptr };
+}
+
+void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version)
+{
+	delete TranslateSeam.exchange(nullptr, std::memory_order_acq_rel);
+	if (Importer.IsEmpty())
+	{
+		return;
+	}
+	TranslateSeam.store(new STranslateSeam { FString(Importer), FString(TranslateBuilder), Version }, std::memory_order_release);
+}
+
+bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out)
+{
+	const STranslateSeam* const seam = TranslateSeam.load(std::memory_order_acquire);
+	if (seam == nullptr || seam->TranslateBuilder != TranslateBuilder)
+	{
+		return false;
+	}
+	Out = seam->Version;
+	return true;
+}
+
+CScopedTranslateRowForTest::~CScopedTranslateRowForTest ()
+{
+	SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});
+}
+#endif
+
+FString GetTranslateBuilder (const SImporterDesc& Importer)
+{
+	const SImporterDesc* const first = std::data(Importers);
+	const std::less<const SImporterDesc*> before;
+	if (!before(&Importer, first) && before(&Importer, first + std::size(Importers)))
+	{
+		const FStringView builder = ImporterRows[static_cast<size_t>(&Importer - first)].TranslateBuilder;
+		if (!builder.IsEmpty())
+		{
+			return FString(builder);
+		}
+	}
+#if FRT_WITH_DEV_TOOLS
+	if (const STranslateSeam* const seam = TranslateSeam.load(std::memory_order_acquire);
+		seam != nullptr && SStringEqualIgnoreCase()(FStringView(seam->Importer), FStringView(Importer.Name)))
+	{
+		return seam->TranslateBuilder;
+	}
+#endif
+	return FString();
 }
 
 uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept

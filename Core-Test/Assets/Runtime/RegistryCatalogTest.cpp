@@ -21,6 +21,7 @@
 //   deep, 2^24 paths, is asked about and drained in well under a second).
 // - M8 decision 25 (a live registry over a scratch project and its watcher): a rule edit of a texture's ColorSpace gives it
 //   another AnalyzeStamp, so the catalog lists it to a loader that asked about it; a label-only rule edit lists nothing.
+//   M9a decision 11 (piece S0b): the same for a model, whose Tangents is Analyze-relevant from M9a.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -748,6 +749,70 @@ TEST(RegistryCatalog, AColorSpaceRuleEditListsATextureTheLoaderAskedAboutAndALab
 	ASSERT_TRUE(registry.Flush(30.0));
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
 	EXPECT_EQ(drain(), std::vector<SAssetId64> { *rock }) << "its AnalyzeStamp moved: listed";
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+// M9a decision 11: every field of frt.GltfSettings is Analyze-relevant, so a rule edit of a model's Tangents gives it
+// another AnalyzeStamp - the live registry analyzes it again through the watcher - and the catalog lists it to a loader
+// that asked about it (what lets a loaded model rebuild from a settings edit); a rule edit of its labels alone re-evaluates
+// it without another stamp and lists nothing. Until M9a the Tangents edit was neither analyzed nor listed.
+TEST(RegistryCatalog, ATangentsRuleEditListsAModelTheLoaderAskedAboutAndALabelEditDoesNot)
+{
+	test::rules::CRulesTree tree("Дотичні 切线");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	const std::filesystem::path file = tree.Tree.ProjectContent() / "M" / "Ship.gltf";
+	std::error_code ec;
+	std::filesystem::create_directories(file.parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileBytes(file, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
+
+	const std::shared_ptr<const CMountTable> mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	SFileWatcherSettings settings;
+	settings.SettleMs = 50u;
+	CFileWatcherService watcher(settings);
+	for (const SMount& mount : mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+		watcher.AddMount(mount.RulesFile.parent_path());
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = mounts;
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.Watcher = &watcher;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	const std::optional<SAssetId64> ship = catalog.ResolvePath("/Project/M/Ship.gltf");
+	ASSERT_TRUE(ship.has_value());
+	ASSERT_TRUE(catalog.Find(*ship).has_value()) << "the loader asks about the model";
+
+	const uint64 analyzed = registry.GetCounters().Analyzed;
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"M/**\", Labels: [ Корабель ] }\n");
+	ASSERT_TRUE(registry.Flush(30.0));
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "a label is no setting: re-evaluated, not analyzed";
+	// Its sub-assets (mesh:#flat, material:#default, mesh:Hull), which the loader never asked about, are listed with any
+	// change of their record (decision 37's rule for an id Find was not asked about): only the model is judged here.
+	const auto lists = [&] (const std::vector<SAssetId64>& Changed) { return std::find(Changed.begin(), Changed.end(), *ship) != Changed.end(); };
+	EXPECT_FALSE(lists(drain())) << "nothing it loads from changed";
+
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"M/**\", Labels: [ Корабель ], For: Model.Gltf, Settings: { Tangents: Import } }\n");
+	ASSERT_TRUE(registry.Flush(30.0));
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
+	EXPECT_TRUE(lists(drain())) << "its AnalyzeStamp moved: listed";
 
 	registry.Quiesce();
 	registry.ShutDown();

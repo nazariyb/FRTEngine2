@@ -44,6 +44,7 @@ public:
 	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
 	void* GetNativeDeviceForIo () const override;
 	void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override;
+	void* GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const override;
 	void QueueWaitExternal (const platform::SNativeFence& External) override;
 
 	void Signal (uint64 Value) override;

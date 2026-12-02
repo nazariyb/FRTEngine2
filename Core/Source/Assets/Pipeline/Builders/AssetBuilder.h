@@ -36,7 +36,8 @@ struct SRegisterContext;
  * step: GetUpstream answering NotReady makes it return NeedInputs, and the scheduler restarts it (at most 3 times).
  *
  * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
- * appending virtuals, which old modules never call (RunTool, §7.12, is appended with the first external tool); IAssetBuilder
+ * appending virtuals, which old modules never call (M9a appends GetIntermediate and GetSubAssetRemap, which the v10 bump
+ * pins; RunTool, §7.12, is appended with the first external tool); IAssetBuilder
  * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
  * a new virtual that Core calls needs an ABI bump. Never reorder the virtuals: declaration order is vtable order.
  * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
@@ -189,6 +190,23 @@ public:
 	virtual bool IsCancelled () const = 0;
 	// The (sub)asset being built.
 	virtual const SBuildAssetInfo& GetAsset () const = 0;
+
+	// ---- Appended in M9a (decisions 12 and 16): after every v9 virtual, as the rule above says ----
+
+	/**
+	 * Build:Upstream of this asset's own Translate step (M9a decision 12): the value named Value ("Intermediate",
+	 * Builders/ModelIntermediate.h) of the Translate step of the record this (sub)asset belongs to, by content, recorded as
+	 * an upstream input, so the importer's Translate runs once per source change for every step that reads it. NotReady
+	 * while that step is not current (return NeedInputs); Missing, with BUILD001 reported, for a record whose importer has
+	 * no Translate step.
+	 */
+	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) = 0;
+	/**
+	 * The record's `SubAssets.Remap` target for Label (M9a decision 16): true with Out the target's id when the meta remaps
+	 * that label, false when it does not. The answer - the label and the target, or none - is recorded as a key input, so a
+	 * Remap edit rebuilds the steps that asked. The Model builder's import table is the one place Remap is applied.
+	 */
+	virtual bool GetSubAssetRemap (FStringView Label, SAssetId& Out) = 0;
 
 protected:
 	~IBuildContext () = default;

@@ -1,0 +1,274 @@
+#pragma once
+
+#include <DirectXMath.h>
+
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "BuildConfig.h"
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/AssetSpan.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/MeshTypes.h"
+#include "Containers/String.h"
+#include "Graphics/Render/GraphicsCoreTypes.h"
+
+
+namespace frt::assets
+{
+class CIoDispatcher;
+struct SGpuResidencyDesc;
+}
+
+namespace frt::platform
+{
+struct SNativeFence;
+}
+
+namespace frt::graphics
+{
+class CRenderContext;
+}
+
+namespace frt::graphics::rhi
+{
+class CDevice;
+class IGpuBackend;
+}
+
+namespace nvrhi
+{
+class IBuffer;
+}
+
+namespace nvrhi::rt
+{
+class IAccelStruct;
+}
+
+
+namespace frt::graphics
+{
+// The three streams of a mesh's GPU data (the dev readback's choice, decision 47).
+enum class EGeometryStream : uint8
+{
+	Vertices,     // the raster vertex buffer: graphics::SVertex records
+	Indices,      // uint32, section-local
+	RtVertices,   // the RT records (assets::SRtVertexBytes each)
+};
+
+// What IGeometryDeviceOps::Create makes (decision 24): three buffers in COMMON, each at exactly its stream's byte size (placed
+// memory is not zeroed: the writes cover every byte, decision 28), with today's views and usages.
+struct SGeometryCreateDesc
+{
+	uint64 VertexBytes = 0u;     // the raster vertex buffer: a vertex buffer, no view
+	uint64 IndexBytes = 0u;      // the index buffer: a raw SRV, an index buffer, a BLAS build input
+	uint64 RtVertexBytes = 0u;   // the RT vertex buffer: a raw SRV, a BLAS build input
+	FStringView DebugName;       // the mesh's mount path or transient name
+};
+
+/**
+ * One mesh's buffers on the device side: the device ops' own index, the raw SRVs' bindless indices, the native resources for
+ * I/O (what SIoRead::NativeResource takes, by EGeometryStream) and the nvrhi buffers the GPU scene draws and builds with
+ * (non-owning; the device ops own them). Over a fake device the nvrhi buffers are null. A failed Create gives Index ~0u.
+ */
+struct SGeometryGpu
+{
+	uint32 Index = ~0u;
+	uint32 IndexSrv = ~0u;
+	uint32 RtVertexSrv = ~0u;
+	void* NativeForIo[3] = { nullptr, nullptr, nullptr };
+	nvrhi::IBuffer* Buffers[3] = { nullptr, nullptr, nullptr };
+
+	[[nodiscard]] bool IsValid () const noexcept { return Index != ~0u; }
+};
+
+// What IGeometryDeviceOps::BuildBlas builds (decision 30): one geometry per section, in section order, over Geometry's index
+// and RT vertex buffers; a section opaque unless its material is not (OpaqueSections[s]: 1 opaque, 0 not).
+struct SBlasBuildDesc
+{
+	SGeometryGpu Geometry;
+	std::span<const SMeshSection> Sections;
+	std::span<const uint8> OpaqueSections;
+	FStringView DebugName;
+};
+
+// One BLAS on the device side: the device ops' own index, its allocated bytes (getAccelStructMemoryRequirements) and the
+// nvrhi structure the TLAS instances name (null over a fake device). A failed build gives Index ~0u.
+struct SBlasGpu
+{
+	uint32 Index = ~0u;
+	uint64 Bytes = 0u;
+	nvrhi::rt::IAccelStruct* AccelStruct = nullptr;
+
+	[[nodiscard]] bool IsValid () const noexcept { return Index != ~0u; }
+};
+
+/**
+ * The pool's device side (decision 24), in FRT types and non-owning nvrhi pointers only, so Core-Test proves the pool over a
+ * fake (Core-Test/Graphics/FakeGeometryDevice.h) without a GPU. The nvrhi implementation lives in GpuGeometryPool.cpp and
+ * takes its allocator from the device (CDevice::CreateHeapAllocator("GpuGeometry"), decision 28). Main thread, inside the GPU
+ * tick (CRenderContext is the frame's).
+ */
+class IGeometryDeviceOps
+{
+public:
+	virtual ~IGeometryDeviceOps () = default;
+	// The three buffers, placed from the device's geometry allocator, in COMMON, with their views and native resources
+	// (IGpuBackend::GetNativeBufferForIo): the one creation point of asset buffers.
+	[[nodiscard]] virtual SGeometryGpu Create (const SGeometryCreateDesc& Desc) = 0;
+	// The external wait on Fence (appended to Render's ExternalWaits) and the three transitions to today's final states
+	// (RT vertices ShaderResource, vertices VertexBuffer, indices ShaderResource | IndexBuffer) through Render's CBarrierBatch,
+	// as one operation: one is never done without the other.
+	virtual void Publish (const SGeometryGpu& Geometry, const platform::SNativeFence& Fence, CRenderContext& Render) = 0;
+	// CDevice::Destroy of the three buffers: their objects, bindless slots and heap ranges retire with the frame's fence.
+	virtual void Release (const SGeometryGpu& Geometry) = 0;
+	// The build (today's flags: PreferFastTrace | AllowCompaction), a new object per build, with its compacted-size query
+	// written by the build itself and copied to a readback, as today's BuildBlas does.
+	[[nodiscard]] virtual SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) = 0;
+	// The compaction's request: the compacted size Blas's query read back, readable once the frame that recorded its build
+	// is done (request frame + rhi::MaxFramesInFlight + 1, decision 30); 0 when the query gave none.
+	[[nodiscard]] virtual uint64 RequestCompaction (const SBlasGpu& Blas) = 0;
+	// A structure of exactly CompactedBytes, compacted from Blas (which the ops then release through DeferRelease).
+	[[nodiscard]] virtual SBlasGpu Compact (const SBlasGpu& Blas, uint64 CompactedBytes, CRenderContext& Render) = 0;
+	// DeferRelease of the structure, its query and its readback.
+	virtual void ReleaseBlas (const SBlasGpu& Blas) = 0;
+};
+
+/**
+ * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the owner's slot when it
+ * published, and TAssetSpan copies of that version's sections and CPU streams and its bounds, which keep its blocks alive
+ * until the buffers are released. The GPU scene's EnsureModel, the BLAS, the geometry table, the stats and the emissive
+ * extraction read only these, never the live payload, so a mesh whose payload swapped is drawn consistently from its old
+ * version until the new one publishes.
+ */
+struct SGeometryBuffers
+{
+	SGeometryGpu Gpu;
+	uint32 ContentVersion = 0u;
+	assets::TAssetSpan<SMeshSection> Sections;
+	assets::TAssetSpan<SVertex> Vertices;
+	assets::TAssetSpan<uint32> Indices;
+	DirectX::XMFLOAT3 BoundsMin = { 0.0f, 0.0f, 0.0f };
+	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
+};
+
+// What EnsureBlas builds a model's BLAS from (decision 30): its mesh (whose published version gives the sections and
+// buffers) and the opacity of each section under the model's materials, with its signature.
+struct SBlasInputs
+{
+	assets::HAsset Mesh;
+	std::span<const uint8> OpaqueSections;   // per section of the mesh's published version: 1 opaque, 0 not
+	uint64 OpacitySignature = 0u;
+	FStringView DebugName;
+};
+
+// A model's BLAS as the pool keeps it: what the TLAS instances name, and what it was built from.
+struct SBlasEntry
+{
+	SBlasGpu Gpu;
+	assets::HAsset Mesh;                 // its mesh owner: Remove(mesh) releases it
+	uint32 MeshContentVersion = 0u;
+	uint64 OpacitySignature = 0u;
+	uint64 RequestFrame = 0u;            // the frame its build was recorded in (compaction at + MaxFramesInFlight + 1)
+	bool bCompacted = false;
+	bool bCompactionQueried = false;
+};
+
+/**
+ * The GpuGeometry pool (AssetManager-Design §8.5-§8.7, §8.9, §9.1; M9a decisions 22-28, 30, 33, 44, 46; pieces S0b, R9a and
+ * R9b): the renderer's residency pool of mesh buffers and BLASes, keyed by owner HAsset. The mesh type admits each finalized
+ * mesh's CPU streams (Admit: no GPU object); the GPU scene adds a GPU use of a model's mesh at its first draw (AddGpuUse,
+ * one per mesh per model entry, decision 25); the GPU tick (CEngineAccess::TickGpu, after GpuTextures) creates the newly
+ * used meshes' buffers in use order through IGeometryDeviceOps::Create, has the I/O dispatcher write their streams from the
+ * resident CPU blocks (CIoDispatcher::IssueGpuWrites: one batch a tick, one group a mesh, each stream split into writes of at
+ * most the backend's GetMaxReadBytes covering [0, size) exactly, never a zero-size write), waits on the CPU until the backend
+ * reports the batch (30 s, decision 26: past it one `[assets] error: GPU geometry writes not reported after 30 s` line and
+ * ReportTimeouts + 1) and publishes in use order, all in the same tick; then EnsureModel builds the model's BLAS from the
+ * published version (EnsureBlas: unlimited per frame, today's flags, compaction at + 3, committed, decision 30). A use
+ * count that reaches zero (today's 600-frame rule) and Remove release through CDevice::Destroy. Owned by CGpuScene;
+ * registered, attached and installed by CRenderer::AttachAssets after the GpuTextures pool. Main thread.
+ *
+ * Unknown owners (a stale scene entry after Remove, a transient freed with its world): AddGpuUse, RemoveGpuUse, ReleaseBlas
+ * and GetBuffers of an owner the pool does not hold, or holds under another generation, do nothing (null). An empty mesh is
+ * admitted and never written: no buffer, no BLAS, GetBuffers null.
+ *
+ * S0b declares it; R9a implements it (GpuGeometryPool.cpp), its state behind one pointer.
+ */
+class FRT_CORE_API CGpuGeometryPool final : public assets::IGeometryPool
+{
+public:
+	CGpuGeometryPool ();
+	~CGpuGeometryPool () override;
+	CGpuGeometryPool (const CGpuGeometryPool&) = delete;
+	CGpuGeometryPool& operator= (const CGpuGeometryPool&) = delete;
+
+	// The renderer's device side: the nvrhi device ops over Device and Backend, with the device's geometry allocator
+	// (CGpuScene::Initialize).
+	void Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend);
+	// Another device side (Core-Test's fake, in every configuration): DeviceOps outlives the pool's use of it.
+	void Initialize (IGeometryDeviceOps& DeviceOps);
+	// The manager's dispatcher and GPU settings (its budget: assets::ComputeGpuPoolBudgets' Geometry), at
+	// CRenderer::AttachAssets once the pool is registered.
+	void Attach (assets::CIoDispatcher& Dispatcher, const assets::SGpuResidencyDesc& Desc);
+	// Releases every buffer and BLAS and forgets every mesh; Initialize again before any other use.
+	void Shutdown ();
+
+	// ---- assets::IResidencyPool ----
+	[[nodiscard]] FStringLiteral GetName () const override;   // "GpuGeometry"
+	[[nodiscard]] uint64 GetBudgetBytes () const override;
+	[[nodiscard]] uint64 GetResidentBytes () const override;
+	void TickCpu (const assets::SResidencyContext& Context) override;
+	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
+	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
+	// No used mesh waits to be issued, no batch is in flight and no drawn model lacks its BLAS; a pending compaction is not
+	// work (decision 26).
+	[[nodiscard]] bool IsIdle () const override;
+
+	// ---- assets::IGeometryPool ----
+	void Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams) override;
+	void Remove (assets::HAsset Owner) override;
+	void CancelReplacement (assets::HAsset Owner) override;
+	[[nodiscard]] assets::SGeometryPoolSlotState GetSlotState (assets::HAsset Owner) const override;
+	[[nodiscard]] assets::SGeometryPoolStats GetStats () const override;
+
+	// A GPU use of Mesh (one per mesh per model entry; first-use order is the write order): its buffers are made and written
+	// at the next GPU tick. An unknown owner: nothing.
+	void AddGpuUse (assets::HAsset Mesh);
+	// Drops one use; at zero the mesh's buffers are released (after any write in flight reported). An unknown owner: nothing.
+	void RemoveGpuUse (assets::HAsset Mesh);
+	// Mesh's published version (decision 33), valid until the pool's next tick or a call that changes Mesh; null when it is
+	// not published, empty, failed or unknown.
+	[[nodiscard]] const SGeometryBuffers* GetBuffers (assets::HAsset Mesh) const;
+	// Model's BLAS, built (recorded on Render's list) when it has none or when Inputs' mesh, that mesh's published
+	// ContentVersion or the opacity signature changed; null when the mesh has no published buffers.
+	const SBlasEntry* EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& Render);
+	// Releases Model's BLAS (today's 600-frame rule). An unknown model: nothing.
+	void ReleaseBlas (assets::HAsset Model);
+	// The compactions that are due (request frame + MaxFramesInFlight + 1), in use order.
+	void UpdateCompaction (CRenderContext& Render);
+	// The publications since the last call (a tick that published anything dirties the geometry table).
+	[[nodiscard]] uint32 TakePublishedCount ();
+	// Detach (M8 decision 16's order): drops queued writes, waits for issued batches (at most TimeoutSeconds) and refuses
+	// Admit until the pool is unregistered. True when nothing is left in flight.
+	bool DrainForDetach (double TimeoutSeconds);
+	// Releases every buffer and BLAS through Destroy or DeferRelease (after DrainForDetach).
+	void ReleaseAll ();
+
+#if FRT_WITH_DEV_TOOLS
+	// Mesh's published Stream read back from the GPU, its logical bytes only (decision 47's readback). False when it is not
+	// published or the readback failed.
+	bool ReadBack (assets::HAsset Mesh, EGeometryStream Stream, std::vector<uint8>& Out);
+	// Tests: Seconds replaces decision 26's 30-second bound on a batch's report; 0 restores it.
+	void SetReportTimeoutForTest (double Seconds);
+#endif
+
+	struct SImpl;
+
+private:
+	std::unique_ptr<SImpl> Impl;
+};
+}

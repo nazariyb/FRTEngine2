@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "Graphics/Render/RHI/BindlessTable.h"
 #include "Graphics/Render/RHI/GlobalBindings.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/GpuResources.h"
 
 
@@ -126,6 +128,20 @@ private:
 
 
 /**
+ * Where CDevice::CreateBuffer and CreateTexture put a resource (asset-manager M9a decision 28). With Allocator, placed in one
+ * of its heaps: the description made virtual, its get*MemoryRequirements asked, the allocator's range bound
+ * (bind*Memory) and recorded in the resource's Placed, which CDevice::Destroy retires with the object, so the range returns
+ * to the allocator only once the release fence passed. Without, committed, as every resource was before M9a. Only the asset
+ * pools place, with allocators of the device's own (CreateHeapAllocator); engine targets and acceleration structures stay
+ * committed. M13 appends its memory tag here as a member, not as another parameter.
+ */
+struct SGpuPlacement
+{
+	CGpuHeapAllocator* Allocator = nullptr;
+};
+
+
+/**
  * Owner of GPU object lifetimes, of the bindless table and of the global bindings (CGlobalBindings: the layout, the
  * volatile constant buffers, the samplers and the sets every program binds). Textures and buffers are nvrhi's objects,
  * and their bindless views are written into nvrhi's shader-visible heap through the table.
@@ -175,8 +191,17 @@ public:
 	// requested size: the allocation is AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize),
 	// R12); a CPU-visible buffer is mapped once here. The slots' views are written through the bindless table
 	// (writeDescriptorTable).
-	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {});
-	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {});
+	// Placement (SGpuPlacement): a placed resource is made at exactly the description's size, as a committed one is
+	// (placed memory is not zeroed: its writer covers every byte), and its views are the same. Until M9a's piece H9
+	// implements placement, Placement must name no allocator (asserted).
+	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {}, SGpuPlacement Placement = {});
+	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {}, SGpuPlacement Placement = {});
+	// A placement allocator of the device's own, named Name ("GpuTextures", "GpuGeometry": one per asset pool, decision 28).
+	// Main thread, after Init. It lives until Shutdown, which destroys it after its last ProcessDeferredReleases, so neither a
+	// range Destroy retired nor an empty heap outlives it.
+	CGpuHeapAllocator& CreateHeapAllocator (FStringView Name);
+	// The device's allocators' figures, summed (M13 reads this one figure).
+	[[nodiscard]] SGpuHeapAllocatorStats GetHeapAllocatorStats () const;
 	// The format of a texture's SRV, always explicit (brief 4.3): Views.SrvFormat, else the texture's own, and a depth
 	// texture's read as R32_FLOAT.
 	static nvrhi::Format GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views);
@@ -225,6 +250,9 @@ private:
 	std::mutex ReleaseMutex;
 	std::deque<SPendingRelease> PendingReleases;
 	std::deque<SPendingDescriptor> PendingDescriptors;
+
+	// CreateHeapAllocator's, in creation order; destroyed in Shutdown after its last deferred releases.
+	std::vector<std::unique_ptr<CGpuHeapAllocator>> HeapAllocators;
 
 	uint64 SubmissionFence = 1u;
 };

@@ -180,6 +180,17 @@ public:
 	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
 	bool IsCancelled () const override { return false; }
 	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
+	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	{
+		Out = SBlobView {};
+		return EInputResult::Missing;
+	}
+	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out) override
+	{
+		Out = SAssetId {};
+		return false;
+	}
 
 	std::span<const uint8> Source;
 	FString MountPath { "/Project/Текстури/Шум.tga" };

@@ -785,6 +785,20 @@ public:
 
 	const SBuildAssetInfo& GetAsset () const override { return Plan.Asset; }
 
+	// M9a's appended members (AssetBuilder.h; decisions 12, 16): S0b's stubs of P9's code. No step reads an intermediate and
+	// no Remap is applied until P9 ("arrives with P9"): nothing calls them before K9b's builders and P9's Translate step.
+	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	{
+		Out = SBlobView {};
+		return EInputResult::Missing;
+	}
+
+	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out) override
+	{
+		Out = SAssetId {};
+		return false;
+	}
+
 	static hash::SContentHash HashPathResolution (const SAssetId& Id) noexcept
 	{
 		uint8 bytes[SGuid::Size + 8u] = {};

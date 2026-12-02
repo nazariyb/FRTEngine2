@@ -239,7 +239,7 @@ TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 	EXPECT_EQ(record.ImportStatus, EImportStatus::Analyzed);
 	EXPECT_EQ(record.AnalyzeStamp, MakeAnalyzeStamp(gltf->AnalyzeVersion, 0u));
 	EXPECT_EQ(record.Tags.size(), result.Tags.size());
-	EXPECT_EQ(record.SubEntries.size(), 3u);   // two meshes and the image
+	EXPECT_EQ(record.SubEntries.size(), 5u);   // mesh:#flat and material:#default (M9a decisions 9, 10), two meshes, the image
 	EXPECT_TRUE(record.PrimaryName.IsEmpty());
 
 	// The file's Analyze problems are cleared, then set per subject: the file's warning, the sub-entry's error.
@@ -260,7 +260,7 @@ TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 	SAnalyzeResult moved = result;
 	SRegistryDelta second;
 	AppendRecordUpsert(std::move(moved), settings, "/Project/Models/m.gltf", second);
-	EXPECT_EQ(second.RecordUpserts[0].SubEntries.size(), 3u);
+	EXPECT_EQ(second.RecordUpserts[0].SubEntries.size(), 5u);
 	EXPECT_EQ(second.Problems.size(), 2u);
 
 	SAnalyzeResult unavailable;
@@ -427,7 +427,7 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	result.Diagnostics.push_back(onFile);
 
 	RemoveSubEntries(result, Model, [] (reflect::TypeId Type) { return Type != reflect::core_types::Get().Texture; });
-	EXPECT_EQ(result.SubEntries.size(), 2u);   // mesh and material
+	EXPECT_EQ(result.SubEntries.size(), 4u);   // mesh:#flat, material:#default (M9a decisions 9, 10), the mesh and the material
 	for (const SSubEntryDecl& sub : result.SubEntries)
 	{
 		EXPECT_NE(sub.Type, reflect::core_types::Get().Texture);

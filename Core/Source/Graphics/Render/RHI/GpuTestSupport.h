@@ -3,10 +3,11 @@
 #include "BuildConfig.h"
 
 /**
- * GPU test support (AssetManager-Design §7.13, §15 I25; M8 decisions 24 and 40; piece S0b, its I/O half D8's): what
- * Core-Test needs to check GPU-facing code without a window or the engine's renderer - a WARP device for the D3D12 copy
- * layout, a backend over WARP, a fence the CPU signals, and (D8's half) the device, texture and readback the
- * DirectStorage GPU-destination tests write into. Neutral: void* for native objects and FRT types only, so no Core-Test
+ * GPU test support (AssetManager-Design §7.13, §15 I25; M8 decisions 24 and 40; piece S0b, its I/O half D8's; M9a decision
+ * 27, pieces S0b and D9): what Core-Test needs to check GPU-facing code without a window or the engine's renderer - a WARP
+ * device for the D3D12 copy layout, a backend over WARP, a fence the CPU signals, the description of a native texture or
+ * buffer, and (D8's and D9's half) the device, texture, buffer and readbacks the DirectStorage GPU-destination tests write
+ * into. Neutral: void* for native objects and FRT types only, so no Core-Test
  * file names a D3D12 type (Tools/Lint/CheckPlatform.py); the D3D12 code lives in RHI/D3D12/GpuTestSupport.cpp (S0b's) and
  * RHI/D3D12/GpuIoTestSupport.cpp (D8's).
  *
@@ -84,6 +85,9 @@ private:
 
 // A native texture's description (an ID3D12Resource*'s GetDesc): false when NativeResource is null or no texture.
 [[nodiscard]] FRT_CORE_API bool DescribeNativeTexture (void* NativeResource, uint32& OutWidth, uint32& OutHeight, uint32& OutMipCount);
+// A native buffer's description (an ID3D12Resource*'s GetDesc, M9a): false when NativeResource is null or no buffer.
+// OutBytes is its width: what the device allocated (CDevice rounds a buffer up to 16 bytes).
+[[nodiscard]] FRT_CORE_API bool DescribeNativeBuffer (void* NativeResource, uint64& OutBytes);
 
 
 // ---- The I/O half (D8, RHI/D3D12/GpuIoTestSupport.cpp: stubs until D8's probe) ----
@@ -116,6 +120,32 @@ public:
 	 * write that filled it: its batch's fence; a default fence waits for nothing). False with OutError on a failure.
 	 */
 	bool ReadBackMip (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError = nullptr);
+
+	struct SImpl;
+
+private:
+	std::unique_ptr<SImpl> Impl;
+};
+
+/**
+ * A Bytes-byte buffer on GetIoTestDevice(), on the default heap in COMMON (DirectStorage's destination rule, M9a decision
+ * 27): a GPU buffer destination (GetNative is what platform::SIoRead::NativeResource takes) whose bytes the test reads back.
+ * S0b's declaration; D9 implements it (RHI/D3D12/GpuIoTestSupport.cpp: until then it is never valid).
+ */
+class FRT_CORE_API CIoTestBuffer
+{
+public:
+	explicit CIoTestBuffer (uint64 Bytes);
+	~CIoTestBuffer ();
+	CIoTestBuffer (const CIoTestBuffer&) = delete;
+	CIoTestBuffer& operator= (const CIoTestBuffer&) = delete;
+
+	[[nodiscard]] bool IsValid () const noexcept;
+	[[nodiscard]] void* GetNative () const noexcept;
+	[[nodiscard]] uint64 GetSize () const noexcept;
+	// Its Bytes bytes read back after Fence has been reached (the write that filled it: its batch's fence; a default fence
+	// waits for nothing). False with OutError on a failure.
+	bool ReadBack (const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError = nullptr);
 
 	struct SImpl;
 
