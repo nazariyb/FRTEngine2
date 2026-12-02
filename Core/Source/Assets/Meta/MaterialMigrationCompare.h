@@ -101,6 +101,13 @@ public:
 	 * the registry spells it takes the registry's spelling (the same file on a case-insensitive mount), never a former
 	 * path's target (the legacy runtime opened the path it was given). A file outside every mount stays its absolute
 	 * generic path.
+	 *
+	 * Fields holds strings the legacy runtime was given (a caller's, a recording's, a legacy file's), resolved once here: a
+	 * mount path is no such string. `/Project/x.png` is rooted but not absolute on Windows, so it would resolve against
+	 * File's drive (`P:/Project/x.png`, the file the legacy runtime would have opened) and compare as that file, not as
+	 * the mount path. A record whose texture fields are already mount paths (DecidedTextureMountPath's, or a v10
+	 * ToMaterialFields') is compared as it is, without this step; and since ReadMaterialData resolves Default's strings
+	 * here, a default passed to it or to Compare holds unresolved strings (MakeRecordedDefault's, SMaterial{}'s).
 	 */
 	void CompareTextures (graphics::SMaterialFields& Fields, const std::filesystem::path& File) const;
 

@@ -51,7 +51,8 @@ enum class ELegacyCompareFunc : uint8
  * texture override made it), what a legacy file says, empty for a texture the material asset decides (its texture is the
  * id, M8 decision 11), or, once a migration has resolved it for its compare, the mount path of the file it opens
  * (CMaterialMigrationCompare::CompareTextures). From v10 ToMaterialFields gives a payload's texture ids as their records'
- * mount paths.
+ * mount paths: already resolved, so such a record never goes through CompareTextures, which takes only strings the legacy
+ * runtime was given.
  */
 struct FRT_CORE_API SMaterialFields
 {
