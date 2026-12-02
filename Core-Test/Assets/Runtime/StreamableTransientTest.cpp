@@ -456,7 +456,6 @@ TEST(StreamableTransient, ANowRegistrationInsideFinalizeAssertsInAChildTheParent
 
 // ---------------- Decision 2: the revive rule for handle payloads ----------------
 
-#if FRT_WITH_DEV_TOOLS
 namespace
 {
 /**
@@ -470,7 +469,7 @@ public:
 	static constexpr uint64 ChargePerSlot = 10u;
 
 	[[nodiscard]] FStringLiteral GetName () const override { return "Test.DependencyPool"; }
-	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
 	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
 	void TickCpu (const SResidencyContext& /*Context*/) override {}
 	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
@@ -489,6 +488,7 @@ public:
 		};
 	}
 
+	uint64 Budget = ~0ull;
 	uint64 Resident = 0u;
 
 private:
@@ -504,7 +504,8 @@ private:
 }
 
 // Decision 2: a model-like owner whose Finalize took its mesh's slot through FindSlot (a handle in its payload) goes Cached
-// with the mesh; the mesh's pool evicts the mesh (TrimPool); asked for again, the owner is not revived in place - its
+// with the mesh; the mesh's pool evicts the mesh (TrimPool; in Release, which has no such seam, the same walk from that
+// pool's budget pressure in a Pump's step 8); asked for again, the owner is not revived in place - its
 // payload would name a dead generation - but unloaded and loaded again in its own slot: not Ready, its Loading placeholder
 // serving, until its new Finalize named the mesh's new slot; ContentVersion 2, one Reloaded change. A control whose payload
 // names no slot (its mesh is the catalog's edge alone) revives in place with no Finalize, waiting for its mesh, as in M8.
@@ -542,7 +543,14 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	ASSERT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ oldMesh })) << "its payload names the mesh's slot";
 	ASSERT_TRUE(ModelOf(controlSlot).Deps.empty()) << "the control's names none";
 
+#if FRT_WITH_DEV_TOOLS
 	EXPECT_EQ(world.Engine().TrimPool(pool, ~0ull, ETrimReason::Budget), 2u * CDependencyPool::ChargePerSlot);
+#else
+	pool.Budget = 0u;
+	world.Pump();
+	pool.Budget = ~0ull;
+#endif
+	EXPECT_EQ(pool.Resident, 0u);
 	EXPECT_FALSE(world.Table.IsLive(oldMesh));
 	EXPECT_FALSE(world.Table.IsLive(oldControlMesh));
 	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached) << "the owners are CpuData's: not that pool's to evict";
@@ -591,4 +599,3 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	world.Pump();
 	world.Engine().UnregisterPool(pool);
 }
-#endif
