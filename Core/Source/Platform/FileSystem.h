@@ -359,6 +359,19 @@ FRT_CORE_API bool RemoveFile (const std::filesystem::path& Path, FString* OutErr
 template <NarrowText T>
 bool RemoveFile (const T&, FString* = nullptr) = delete;
 
+// RemoveFile, but only while Path still names the file Identity names (Stat's or GetFileIdentity's, taken before the caller
+// judged the file): the identity check and the delete go through one handle, so a file that another writer renamed over the
+// name since - an atomic replace, another process storing the same cache file - stays. True when the file Identity names is
+// not at Path afterwards: deleted now, gone already, or the name holds another file. False, with the reason, when it is
+// there and cannot be deleted (another program holds it without share-delete).
+//
+// Windows: RemoveFile's handle (DELETE, sharing everything) with FILE_READ_ATTRIBUTES for its FILE_ID_INFO, then
+// RemoveFile's delete through that handle.
+FRT_CORE_API bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& Identity, FString* OutError = nullptr);
+
+template <NarrowText T>
+bool RemoveFileIfSame (const T&, const SFileIdentity&, FString* = nullptr) = delete;
+
 // Deletes Path for good - no Recycle Bin - and, when it is a directory, everything below it: for FRT's own output trees,
 // which are made again rather than restored (a cook's <Target>.tmp and <Target>.old, cook --verify's directory). True when
 // nothing is at Path afterwards, also when nothing was there. A link (a junction, a symbolic link) is deleted itself, never

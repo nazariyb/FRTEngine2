@@ -6,6 +6,7 @@
 // version, readers see the old bytes or the new ones, no temporary file stays; every call reads, stats and lists what the layer writes past MAX_PATH,
 // a writer creates its parent directories at every length (CreateDirectoryW stops 12 units short of
 // MAX_PATH unprefixed), appends from several handles never tear each other, RemoveFile frees a name a reader still holds,
+// RemoveFileIfSame keeps a file renamed over the name since,
 // RemoveTree deletes a tree past MAX_PATH and a junction in it as a link, TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
 // never calls a read stable when the file changed underneath it, and retries a file a writer still holds. Everything runs in directories
 // with non-ASCII names, which every path conversion on the way has to survive, and nothing is left
@@ -1211,6 +1212,49 @@ TEST_F(FileSystemTest, RemoveFileDeletesAFileEvenWhileAReaderHasItOpen)
 	SetFileAttributesW(wideFile.CStr(), FILE_ATTRIBUTE_NORMAL);
 	EXPECT_TRUE(std::filesystem::exists(file));
 	EXPECT_TRUE(platform::RemoveFile(file, &error)) << error.CStr();
+}
+
+// M8 XF5: RemoveFileIfSame deletes the file only while the name still holds the one the identity names - also while a reader
+// that shares delete holds it - and keeps a file an atomic replace put there since; nothing there, or another file, is
+// success. A holder that shares no delete refuses it with the reason.
+TEST_F(FileSystemTest, RemoveFileIfSameDeletesOnlyTheFileItsIdentityNames)
+{
+	const std::filesystem::path file = File("Порівняти 比较.bin");
+	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(1000u, 43u)));
+	const platform::SFileIdentity first = platform::GetFileIdentity(file).value_or(platform::SFileIdentity {});
+	ASSERT_TRUE(first.IsValid());
+	FString error;
+
+	// Replaced since: the new file stays, and the one the identity names is not there - success.
+	ASSERT_TRUE(platform::WriteFileAtomic(file, MakeBytes(1000u, 44u)));
+	const platform::SFileIdentity second = platform::GetFileIdentity(file).value_or(platform::SFileIdentity {});
+	ASSERT_TRUE(second.IsValid() && second != first);
+	EXPECT_TRUE(platform::RemoveFileIfSame(file, first, &error)) << error.CStr();
+	EXPECT_EQ(platform::ReadFileBytes(file).value_or(std::vector<uint8>()), MakeBytes(1000u, 44u));
+
+	// Still the same file: deleted, also beside a reader that shares delete; then nothing there is success.
+	{
+		platform::CBlockingFileReader reader;
+		ASSERT_TRUE(reader.Open(file));
+		EXPECT_TRUE(platform::RemoveFileIfSame(file, second, &error)) << error.CStr();
+		EXPECT_FALSE(std::filesystem::exists(file));
+	}
+	EXPECT_TRUE(platform::RemoveFileIfSame(file, second, &error)) << error.CStr();
+	EXPECT_TRUE(platform::RemoveFileIfSame(File("Немає") / "a.bin", second, &error)) << error.CStr();
+
+	// A holder that shares no delete refuses it.
+	ASSERT_TRUE(platform::WriteFileBytes(file, MakeBytes(100u, 45u)));
+	const platform::SFileIdentity third = platform::GetFileIdentity(file).value_or(platform::SFileIdentity {});
+	{
+		const HANDLE holder = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		EXPECT_FALSE(platform::RemoveFileIfSame(file, third, &error));
+		EXPECT_TRUE(error.Contains("(32)")) << error.CStr();
+		CloseHandle(holder);
+	}
+	EXPECT_TRUE(std::filesystem::exists(file));
+	EXPECT_TRUE(platform::RemoveFileIfSame(file, third, &error)) << error.CStr();
+	EXPECT_FALSE(std::filesystem::exists(file));
 }
 
 // What the cook deletes its <Target>.tmp and <Target>.old with: a tree whose files the file layer wrote past MAX_PATH

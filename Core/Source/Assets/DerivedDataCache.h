@@ -149,6 +149,7 @@ enum class EDdcGcMode : uint8
 enum class EDdcRaceWindow : uint8
 {
 	BeforeKeep,     // PutRecord found a value file or the record holding its bytes, and touches it next to keep it
+	BeforeDelete,   // DeleteRecordIfDamaged or DeleteValueFileIfDamaged judged a file damaged, and deletes it next
 };
 using FDdcRaceHook = void (*) (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context);
 
@@ -443,9 +444,11 @@ public:
 	 * can leave one zero-filled or torn at its full size, and the record that names it may be damaged too, so DeleteRecord
 	 * cannot be relied on to find it. A file that reads back whole is kept: values are content-addressed, so it may be
 	 * another key's, put again since the failed read (deleting it would fail that key's next read). The check reads and
-	 * hashes the file, whatever SetVerifyValues says. An inline location (a range of its record file) is left alone: the
-	 * record is DeleteRecord's. True when no damaged file stays (none was there, it was whole, or it is gone now); false
-	 * when a damaged one stays (another program holds it without share-delete). Thread-safe like the other calls.
+	 * hashes the file, whatever SetVerifyValues says. A damaged file is deleted only while it is still the file judged
+	 * (platform::RemoveFileIfSame): one that another put renamed over the name since holds that put's whole bytes and stays
+	 * (M8 XF5). An inline location (a range of its record file) is left alone: the record is DeleteRecord's. True when no
+	 * damaged file stays (none was there, it was whole, or it is gone now); false when a damaged one stays (another program
+	 * holds it without share-delete). Thread-safe like the other calls.
 	 */
 	bool DeleteValueFileIfDamaged (const SDdcValueLocation& Location);
 
@@ -458,8 +461,10 @@ public:
 	 * stays, so a later call can still find that file. A whole record whose value files are all whole stays, and so do they:
 	 * the read that failed did not fail on their bytes (another handle refused the open past the backend's retries), and
 	 * other loads of the same content-addressed files - another asset with the same inputs - may be reading them now, which
-	 * a delete or a replace would fail. The check reads and hashes each value file, whatever SetVerifyValues says. True when
-	 * no damaged file stays (none was there, all was whole, or it is gone now); false when a damaged one stays (another
+	 * a delete or a replace would fail. The check reads and hashes each value file, whatever SetVerifyValues says. What is
+	 * judged damaged is deleted only while it is still the file judged (platform::RemoveFileIfSame): another repair of the
+	 * key, or a second process, may store the key's whole files between the judgement and the delete, and those stay. True
+	 * when no damaged file stays (none was there, all was whole, or it is gone now); false when a damaged one stays (another
 	 * program holds it without share-delete): the caller must not rebuild into the DDC expecting it replaced. Thread-safe
 	 * like the other calls.
 	 */

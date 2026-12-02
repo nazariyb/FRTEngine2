@@ -986,13 +986,42 @@ bool CAppendFile::Flush (FString* OutError)
 
 // ---------------- Deleting ----------------
 
+namespace
+{
+// RemoveFile's handle on Path: DELETE access (plus Extra), sharing everything, so a reader that has the file open does not
+// refuse it. FILE_FLAG_OPEN_REPARSE_POINT deletes a link itself, never its target; no backup semantics, so a directory does
+// not open at all.
+HANDLE OpenForDelete (const std::filesystem::path& Path, DWORD Extra) noexcept
+{
+	return CreateFileW(windows::ToWin32Path(Path).c_str(), DELETE | Extra, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+
+// RemoveFile's delete through File: POSIX semantics, so the name goes at once even while readers that share delete hold the
+// file, and delete on last close where the file system has none (FAT, older systems). ERROR_SUCCESS, or the error.
+DWORD DeleteThrough (HANDLE File) noexcept
+{
+	FILE_DISPOSITION_INFO_EX posix = {};
+	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+	if (SetFileInformationByHandle(File, FileDispositionInfoEx, &posix, sizeof(posix)))
+	{
+		return ERROR_SUCCESS;
+	}
+	const DWORD error = GetLastError();
+	if (!IsUnsupportedRename(error))
+	{
+		return error;
+	}
+	FILE_DISPOSITION_INFO classic = {};
+	classic.DeleteFile = TRUE;
+	return SetFileInformationByHandle(File, FileDispositionInfo, &classic, sizeof(classic)) ? static_cast<DWORD>(ERROR_SUCCESS)
+		: GetLastError();
+}
+}
+
 bool RemoveFile (const std::filesystem::path& Path, FString* OutError)
 {
-	// DELETE access only, sharing everything: a reader that has the file open does not refuse it.
-	// FILE_FLAG_OPEN_REPARSE_POINT deletes a link itself, never its target; no backup semantics, so
-	// a directory does not open at all.
-	const CScopedHandle file(CreateFileW(windows::ToWin32Path(Path).c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+	const CScopedHandle file(OpenForDelete(Path, 0u));
 	if (!file.IsValid())
 	{
 		const DWORD error = GetLastError();
@@ -1003,27 +1032,44 @@ bool RemoveFile (const std::filesystem::path& Path, FString* OutError)
 		windows::SetError(OutError, "Cannot delete", Path, error);
 		return false;
 	}
-
-	FILE_DISPOSITION_INFO_EX posix = {};
-	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
-	if (SetFileInformationByHandle(file.Get(), FileDispositionInfoEx, &posix, sizeof(posix)))
+	if (const DWORD error = DeleteThrough(file.Get()); error != ERROR_SUCCESS)
 	{
-		return true;
+		windows::SetError(OutError, "Cannot delete", Path, error);
+		return false;
 	}
-	DWORD error = GetLastError();
-	if (IsUnsupportedRename(error))
+	return true;
+}
+
+bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& Identity, FString* OutError)
+{
+	const CScopedHandle file(OpenForDelete(Path, FILE_READ_ATTRIBUTES));
+	if (!file.IsValid())
 	{
-		// No POSIX semantics here (FAT, older systems): deleted when the last handle closes.
-		FILE_DISPOSITION_INFO classic = {};
-		classic.DeleteFile = TRUE;
-		if (SetFileInformationByHandle(file.Get(), FileDispositionInfo, &classic, sizeof(classic)))
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
 		{
 			return true;
 		}
-		error = GetLastError();
+		windows::SetError(OutError, "Cannot delete", Path, error);
+		return false;
 	}
-	windows::SetError(OutError, "Cannot delete", Path, error);
-	return false;
+	BY_HANDLE_FILE_INFORMATION info = {};
+	if (!GetFileInformationByHandle(file.Get(), &info))
+	{
+		windows::SetError(OutError, "Cannot stat", Path, GetLastError());
+		return false;
+	}
+	const SHandleIds ids = QueryHandleIds(file.Get(), info);
+	if (MakeIdentity(ids.VolumeSerial, ids.FileId) != Identity)
+	{
+		return true;   // another file has the name now (renamed over it since): the one Identity names is not here
+	}
+	if (const DWORD error = DeleteThrough(file.Get()); error != ERROR_SUCCESS)
+	{
+		windows::SetError(OutError, "Cannot delete", Path, error);
+		return false;
+	}
+	return true;
 }
 
 namespace

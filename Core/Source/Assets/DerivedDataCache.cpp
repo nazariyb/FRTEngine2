@@ -626,8 +626,11 @@ enum class EValueFile : uint8
 	Damaged,
 };
 
-EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SContentHash& RawHash, uint64 RawSize)
+// OutIdentity: the file judged, as GetFileIdentity named it just before the read (DeleteJudgedFile).
+EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SContentHash& RawHash, uint64 RawSize,
+	platform::SFileIdentity& OutIdentity)
 {
+	OutIdentity = platform::GetFileIdentity(Path).value_or(platform::SFileIdentity {});
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(Path, bytes))
 	{
@@ -644,6 +647,19 @@ EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SConte
 			break;
 	}
 	return EValueFile::Damaged;
+}
+
+// Deletes the file at Path that had Identity when it was judged damaged, and never one that another put renamed over the
+// name since, which holds that put's whole bytes: another repair of the same key (another asset with the same inputs), a
+// second process (M8 XF5). True when the judged file is not there afterwards: deleted now, gone already, or replaced. One
+// judged with no identity (none was there an instant before the read) is not deleted: true only once nothing is there.
+bool DeleteJudgedFile (const std::filesystem::path& Path, const platform::SFileIdentity& Identity)
+{
+	if (Identity.IsValid() && platform::RemoveFileIfSame(Path, Identity))
+	{
+		return true;
+	}
+	return !platform::Stat(Path).has_value();
 }
 }
 
@@ -1456,8 +1472,14 @@ bool CDerivedDataCache::DeleteValueFileIfDamaged (const SDdcValueLocation& Locat
 	}
 	const std::filesystem::path path = GetValuePath(hash);
 	// Whole: perhaps another key's, put again since the read that failed. Unreadable is damaged, as far as any reader can tell.
-	return CheckValueFile(path, hash, Location.RawSize) != EValueFile::Damaged || platform::RemoveFile(path)
-		|| !platform::Stat(path).has_value();
+	// A damaged one goes only while it is still the file judged: another put may have stored the whole value since (M8 XF5).
+	platform::SFileIdentity identity;
+	if (CheckValueFile(path, hash, Location.RawSize, identity) != EValueFile::Damaged)
+	{
+		return true;
+	}
+	RunRaceHook(EDdcRaceWindow::BeforeDelete, path);
+	return DeleteJudgedFile(path, identity);
 }
 
 bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key)
@@ -1469,6 +1491,10 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 		return false;
 	}
 	const std::filesystem::path path = GetRecordPath(Bucket, Key);
+	// What is judged damaged goes only while it is still the file judged (DeleteJudgedFile): another repair of the key or a
+	// second process may store the key's whole files between the judgement and the delete, and a delete by path would take
+	// those - the files the other's read-back and loads open next (M8 XF5).
+	const platform::SFileIdentity recordIdentity = platform::GetFileIdentity(path).value_or(platform::SFileIdentity {});
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(path, bytes))
 	{
@@ -1490,7 +1516,8 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 						continue;
 					}
 					const std::filesystem::path valuePath = GetValuePath(value.RawHash);
-					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize))
+					platform::SFileIdentity valueIdentity;
+					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize, valueIdentity))
 					{
 						case EValueFile::Whole:
 							break;
@@ -1499,7 +1526,8 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 							break;
 						case EValueFile::Damaged:
 							bDamaged = true;
-							if (!platform::RemoveFile(valuePath) && platform::Stat(valuePath).has_value())
+							RunRaceHook(EDdcRaceWindow::BeforeDelete, valuePath);
+							if (!DeleteJudgedFile(valuePath, valueIdentity))
 							{
 								bDamagedFileStays = true;
 							}
@@ -1519,7 +1547,8 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 		case EReadResult::Failed:
 			break;   // unreadable is damaged, as far as any reader can tell: deleted, if it can be
 	}
-	return platform::RemoveFile(path) || !platform::Stat(path).has_value();
+	RunRaceHook(EDdcRaceWindow::BeforeDelete, path);
+	return DeleteJudgedFile(path, recordIdentity);
 }
 
 

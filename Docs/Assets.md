@@ -2249,8 +2249,12 @@ worktree on the machine shares it, without locks.
   unreadable gets the same repair. What reads back whole stays where it is (M8 XF5): assets with the same inputs share
   their key's files - Demo's Sponza ships two JPEGs three times each - and their loads may be reading them, which a
   delete or a rename would fail. So a put leaves in place a value file that reads back with its bytes (`SkipExisting`:
-  one of the expected size) and a record that equals it but for its build time, and replaces only what differs. A
-  value or record whose replace fails, past its retries, because another writer stored the same bytes counts as stored.
+  one of the expected size) and a record that equals it but for its build time, and replaces only what differs; it
+  keeps such a file only while it is still there once touched, and writes it after all when a collection or another
+  repair deleted it in between. The repair deletes a file it judged damaged only while the name still holds that file
+  (`platform::RemoveFileIfSame`, by the identity taken before the read), so the whole files another repair of the key
+  or a second process stored in between stay. A value or record whose replace fails, past its retries, because another
+  writer stored the same bytes counts as stored.
 - **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
   status; since M6 format 2 with each step's value locations and source stamp, since M8 format 3 with the AnalyzeStamp
