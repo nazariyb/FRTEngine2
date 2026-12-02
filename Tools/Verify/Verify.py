@@ -17,7 +17,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which must all run and pass - none skipped,
      as many run as are listed - or, with none compiled, print "0 GPU tests (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
-     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8) and its
+     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8, and since M9a the
+     model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
      self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
      (Tools/Lint/CheckPlatformTest.py), the unit tests of RelativePerf.py and of this script's own checks
      (Tools/Verify/VerifyTest.py: the material uses, the docs' placeholders, the gate list, --steps through FRT.bat),
