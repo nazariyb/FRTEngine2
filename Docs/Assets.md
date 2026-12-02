@@ -1714,17 +1714,19 @@ map shades wrongly and the GPU scene logs a run-time `MIG002` for each.
 Measured on Demo (decision 37; Development) in one tree: a scratch copy of Demo given an M7 build's state (the snapshot,
 a format-2 `BuildState.log` of 39 steps - Demo's 35 materials and the engine's 4 fonts - and their DDC values, written
 by M7's `assets scan` and `assets build`), then M8's 48 changed metas and its `Schemas/Migrations.yml`, as a checkout
-from M7 to M8 leaves them; the counts are N8's runs, the times the orchestrator's, taken alone. The first M8 `assets
-scan` analyzed the 79 texture records, hashed none and re-evaluated the other 46, in [[orchestrator: ms]]; the second
-analyzed, hashed and re-evaluated none, in [[orchestrator: ms]]. The first M8 owner start over that state (the editor
+from M7 to M8 leaves them; the counts are N8's runs, the times the orchestrator's, taken alone (medians of three
+rounds, each from the saved M7 state, pinned to CCD0). The first M8 `assets scan` analyzed the 79 texture records, hashed
+none and re-evaluated the other 46, in 13 ms (`totalMs`; 69 ms with the AssetTool's start); the second analyzed, hashed
+and re-evaluated none, in 4 ms (59 ms). The first M8 owner start over that state (the editor
 on the copy, closed through its window once idle, as verify's owner restart runs it) analyzed the same 79 records,
 rewrote the log's 39 steps in format 3 and printed `builds: 73 run, 0 ddc hits, 38 state hits (34 main thread), 77
 state appends, 73 images decoded`: each of the 73 textures the world claims built once, the 34 materials it loads were
 state hits on the main thread, and the engine's 4 fonts were state hits on a worker, recorded again, only because the
 copy's M7 records named the other checkout's font files (in one checkout they keep the main thread); start to first
-frame [[orchestrator: ms]], time to idle [[orchestrator: ms]]. The second owner start analyzed nothing and printed
-`builds: 0 run, 0 ddc hits, 111 state hits (111 main thread), 0 state appends, 0 images decoded`; start to first frame
-[[orchestrator: ms]], time to idle [[orchestrator: ms]].
+frame 4.7 s (its initial scan, 2.1-2.2 s with the 79 analyses, ran beside compiling the 39 shaders the M7 cache had no
+entry for, 3.6 s), time to idle 0.57 s. The second owner start analyzed nothing and printed `builds: 0 run, 0 ddc hits,
+111 state hits (111 main thread), 0 state appends, 0 images decoded`; start to first frame 0.98 s (initial scan 0.5 s,
+44 shader cache hits), time to idle 0.32 s.
 
 ## Version control (M4, `Assets/Vcs/`)
 
