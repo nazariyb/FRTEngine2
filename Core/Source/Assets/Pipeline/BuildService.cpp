@@ -1146,8 +1146,9 @@ public:
 			record.Values.push_back(std::move(stored));
 		}
 		FString putError;
-		// Decision 36's rebuild after a failed read writes every value file again, even one of the expected size: it may be
-		// the damaged file the read failed on (M8 decision 2).
+		// Decision 36's rebuild after a failed read writes again every value file that does not read back with its bytes, even
+		// one of the expected size: it may be the damaged file the read failed on (M8 decision 2), and a same-size damaged file
+		// never matches. One that reads back with them stays for the loads of the same key (M8 XF5).
 		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
 			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
@@ -2796,9 +2797,10 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	// files are written without a flush, and BuildState's durable append can name values that a power loss left
 	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
 	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
-	// damaged value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
-	// One that reads back whole stays: values are content-addressed, and another key may have put it again since this
-	// read failed - deleting it would fail that key's next read (the check reads and hashes each file once, here).
+	// damaged value file a failed read named goes now, by path while the name still holds the file judged, and the
+	// rebuild's Put overwrites what does not read back with its bytes (EPutValues::Overwrite). One that reads back whole
+	// stays: values are content-addressed, and another key may have put it again since this read failed - deleting it
+	// would fail that key's next read (the check reads and hashes each file once, here).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
 		for (const SDdcValueLocation& location : published->second)

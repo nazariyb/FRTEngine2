@@ -87,8 +87,10 @@ class CConfig;
  * a package). Any parse or checksum failure is a miss, and the file is deleted; a value whose raw hash
  * does not match is a miss and deleted too. A miss costs a rebuild, never a bad hit - as long as the
  * rebuild does not trust the damaged file: the rebuild after a failed read (the build service's
- * ReportReadFailure) deletes the value files it read and stores with EPutValues::Overwrite, so a value
- * file of the expected size is written again, not skipped. Writes are atomic and idempotent: the
+ * ReportReadFailure) deletes what of the value files it read and of their record is damaged
+ * (DeleteValueFileIfDamaged, DeleteRecordIfDamaged) and stores with EPutValues::Overwrite, so a value
+ * file of the expected size is written again unless it reads back with exactly these bytes - a damaged
+ * one never does - and is never skipped on its size alone. Writes are atomic and idempotent: the
  * editor, AssetTool and a second editor share one store without locks, and a put of a key that is
  * there already leaves what holds its bytes in place - a value file that reads back with them (with
  * SkipExisting, one of the expected size), the record when it equals this one but for its build time -
