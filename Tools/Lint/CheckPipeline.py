@@ -14,9 +14,12 @@ shared conversion code included, wherever it lives, and every build of Core writ
 Prints every hit, then a count per gate; exit code 1 when there is any, when the list is missing (build the
 engine, or run FRT.bat builder-hashes, first) or names a file that is gone. Comments and string literals are
 not checked. ALLOWED holds the few legitimate exemptions, each one use in one file with its reason, never a
-whole file. Before it looks at the sources it checks itself against SELF_TEST (code each gate must and must
-not flag) and SELF_TEST_EXEMPTIONS, so a regex that stopped matching fails the lint instead of passing
-everything. Standard library only.
+whole file. The one exception is EXEMPT_TREES: a vendored third-party tree, by name with its reason, whose
+listed files are counted and not read (Assimp, M9a decision 18). Besides the list, the files NAMED_SOURCES names
+are scanned by name whether or not a builder row lists them yet (the model pipeline's, M9a decision 18), and
+they must pass every gate. Before it looks at the sources it checks itself against SELF_TEST (code each gate
+must and must not flag) and SELF_TEST_EXEMPTIONS, so a regex that stopped matching fails the lint instead of
+passing everything. Standard library only.
 
 The crt-transcendental gate is design §7.7's rule 2 (M8 decision 20): no CRT transcendental - pow, exp, exp2,
 log, log2, log10, sin, cos, tan, their f forms, std::, ::std:: or :: spelled, or through a parenthesized name - is
@@ -32,12 +35,29 @@ setters write and no FRT code calls, a table stb does not declare const, and the
 writes and reads back on its own thread. The kernel's images-decoded counter (ImagesDecoded, behind
 GetImagesDecodedCount) is exempt as the YAML parse counter is: a diagnostic no decode reads.
 
+ThirdParty/assimp/ is exempted as a tree, by name, ahead of the Translate:Model.Gltf row that lists it (M9a decision
+18): third-party importer code, not a builder's own. Its file reads go through the one Assimp I/O system,
+AssimpRecordingIo, which records every file it opens as a Translate input; ImportGltfScene owns its flags, makes one
+Importer per call and leaves Assimp's logger the null one; and its determinism is proven, not assumed - by the model
+kernel's golden (MeshKernel-Demo.txt, today's bytes), by assets build --determinism-check, and for its two
+output-affecting threshold cosines by ModelKernelTest.AssimpThresholdCosinesAreEqualWithAndWithoutFma3. Its hundreds
+of files cannot be exempted use by use as stb_image.h's are. The same row lists ThirdParty/cgltf/cgltf.h, whose one
+hit, cgltf_default_file_read's fopen, is exempted use by use: FRT parses glTF JSON from memory (cgltf_parse) and never
+calls cgltf's file API. The model pipeline's own files (NAMED_SOURCES: the kernel, the derived mesh data, the
+intermediate, the glTF labels, the cooked mesh and model formats, the Mesh and Model builders, Translate's import and
+its recording I/O) are FRT code, scanned by name from M9a's stage 0 on, before any row lists them. Rule 2's gate does
+not name atan2, sinh, cosh, tanh, cbrt or hypot: at M9a's stage 0 neither these files nor the code they are lifted
+from (Graphics/Model.cpp, Graphics/Render/Scene/GpuScene.cpp) call one, and a piece that needs one adds it to
+TRANSCENDENTALS. Their one exemption is the model-imports counter (ModelImports in MeshTypes.cpp, behind
+GetModelImportsCount), a diagnostic as ImagesDecoded is.
+
 What the gates cannot see: a mutable global reached through a function of a file outside the list, a hash
 table iterated through a reference or a function's result, a file opened by a library the builder calls, a
 transcendental called through a pointer or a macro. The list grows as builders do; a builder's own sources stay
 small and plain so that the patterns suffice. Tools/Lint/CheckPipelineTest.py tests the gates and the exemptions
 on text in memory (verify's 'lint pipeline self-test' step).
 """
+import glob
 import os
 import re
 import sys
@@ -50,8 +70,10 @@ TRANSCENDENTALS = r'(?:pow|exp2?|log(?:2|10)?|sin|cos|tan)f?'
 
 # (name, pattern, why): line patterns, matched on code with comments and literals blanked.
 LINE_GATES = [
-    ('platform-file', r'\bplatform::(?:Read\w*|Stat|GetFileIdentity|EnumerateDirectory|Write\w*|CAppendFile|RemoveFile|TouchFile'
-     r'|MoveToTrash|ReplaceFileAtomic|GetLoadedModulePath)\b',
+    # The file classes too (M9a: GltfParse's ReadGlbJsonChunk reads through CBlockingFileReader, which the Translate row
+    # lists): a reader or a lock opens a file as surely as a call does.
+    ('platform-file', r'\bplatform::(?:Read\w*|Stat|GetFileIdentity|EnumerateDirectory|Write\w*|CAppendFile|CBlockingFileReader'
+     r'|CExclusiveFileLock|RemoveFile|TouchFile|MoveToTrash|ReplaceFileAtomic|GetLoadedModulePath)\b',
      'file access the key does not record - a read, a probe, a listing, a write: inputs come through the build context'),
     ('raw-file', r'\bstd::[io]?fstream\b|\b_?w?fopen\b|\bCreateFile(?:2|[AW])?\b',
      'file access past the platform layer: the C and C++ libraries, Win32'),
@@ -90,6 +112,8 @@ CSV_IMPORTER = 'Core/Source/Assets/Pipeline/Importers/CsvTableImporter.cpp'
 YAML_PARSER = 'Core/Source/Reflect/DataTreeYaml.cpp'
 STB_IMAGE = 'ThirdParty/Stb/stb_image.h'
 TEXTURE_KERNEL = 'Core/Source/Assets/Pipeline/Builders/TextureKernel.cpp'
+MESH_TYPES = 'Core/Source/Assets/Types/MeshTypes.cpp'
+CGLTF = 'ThirdParty/cgltf/cgltf.h'
 ALLOWED = [
     # The DXC bridge is the shader step's file access: its include handler plays the build context's
     # ReadFile, and every file it opens is recorded (SShaderBinary::Dependencies), which the shader cache
@@ -199,9 +223,66 @@ ALLOWED = [
     # defines it under this name.
     (TEXTURE_KERNEL, 'mutable-global', r'\bImagesDecoded\b',
      'a diagnostic counter of decodes (GetImagesDecodedCount); no decode reads it', None),
+    # cgltf's one file access (M9a decision 48), exempted ahead of the Translate:Model.Gltf row whose globs list the header:
+    # cgltf_default_file_read, the default file callback of cgltf_parse_file and cgltf_load_buffers, which no FRT code calls -
+    # GltfParse.cpp parses JSON from memory (cgltf_parse) and frees it, and Assimp, not cgltf, reads a model's buffers.
+    (CGLTF, 'raw-file', r'\bfopen\(path, "\s*"\)',
+     "cgltf_default_file_read, the file callback of cgltf_parse_file and cgltf_load_buffers: FRT calls neither (GltfParse "
+     'parses from memory, Assimp reads the buffers)', None),
+    # The model-imports counter (GetModelImportsCount and NoteModelImport, M9a decision 18; the host lines and tests read it):
+    # one process-wide atomic in the cooked formats' file, so that Release links no importer, one relaxed increment per
+    # Assimp import (ImportGltfScene), never read by an import or a build, as ImagesDecoded. Named here ahead of piece S0b,
+    # which defines it under this name; MeshTypes.cpp is scanned by name (NAMED_SOURCES).
+    (MESH_TYPES, 'mutable-global', r'\bModelImports\b',
+     'a diagnostic counter of Assimp imports (GetModelImportsCount); no import or build reads it', None),
+]
+
+# The whole trees the lint does not read (M9a decision 18): (path prefix, reason). A listed file under one is counted and
+# never scanned. Only vendored third-party code a builder calls, too large to exempt use by use as stb_image.h is, whose
+# effect on outputs is proven by other means; never FRT code (self_test checks both).
+EXEMPT_TREES = [
+    ('ThirdParty/assimp/',
+     'Assimp, the importer Translate:Model.Gltf runs (M9a decision 18): third-party code, not a builder\'s own; its file reads '
+     'go through the one recording I/O system (AssimpRecordingIo: every file it opens is a recorded input), ImportGltfScene '
+     'makes one Importer per call and leaves its logger the null one, and its determinism is proven - the model kernel\'s '
+     'golden of today\'s bytes, assets build --determinism-check, and ModelKernelTest.'
+     'AssimpThresholdCosinesAreEqualWithAndWithoutFma3 for its two threshold cosines'),
+]
+
+# FRT's model-pipeline files (M9a decision 18), scanned by name whether or not a builder row lists them (from M9a's stage
+# 0 on: S0b declares them, K9 implements them, K9b's rows list them later): the derived mesh data and the cooked mesh and
+# model formats (runtime and builders), the model kernel, the intermediate, the Mesh and Model builders, the glTF labels,
+# Translate's Assimp import and its recording I/O. Engine-relative globs, '*' within one directory; a glob that matches no
+# file yet is no error. Every one must pass every gate: no EXEMPT_TREES entry may cover one.
+NAMED_SOURCES = [
+    'Core/Source/Assets/Types/MeshDerived.*',
+    'Core/Source/Assets/Types/MeshTypes.*',
+    'Core/Source/Assets/Pipeline/Builders/ModelKernel.*',
+    'Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*',
+    'Core/Source/Assets/Pipeline/Builders/MeshBuilder.*',
+    'Core/Source/Assets/Pipeline/Builders/ModelBuilder.*',
+    'Core/Source/Assets/Pipeline/Importers/GltfLabels.*',
+    'Core/Source/Assets/Pipeline/Importers/GltfTranslate.*',
+    'Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*',
 ]
 
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl', '.c', '.cc', '.cxx')
+
+
+def exempt_tree(relative):
+    """The EXEMPT_TREES prefix the engine-relative path Relative lies under (in any case, either separator), or None."""
+    path = relative.replace('\\', '/').lower()
+    return next((prefix for prefix, _ in EXEMPT_TREES if path.startswith(prefix.lower())), None)
+
+
+def named_sources(root):
+    """The engine-relative paths ('/'-separated, sorted) of the files under Root that NAMED_SOURCES names, sources only."""
+    found = set()
+    for pattern in NAMED_SOURCES:
+        for path in glob.glob(os.path.join(glob.escape(root), *pattern.split('/'))):
+            if os.path.isfile(path) and path.endswith(EXTENSIONS):
+                found.add(os.path.relpath(path, root).replace('\\', '/'))
+    return sorted(found)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -528,6 +609,8 @@ SELF_TEST = [
     ('platform-file', 'platform::EnumerateDirectory(Dir, OnEntry);', 'platform::EStableRead Read = Result;'),
     ('platform-file', 'platform::WriteFileAtomic(Path, Bytes);', 'platform::OutputDebugText(Log);'),
     ('platform-file', 'platform::CAppendFile Log;', 'CAppendFileLike Log;'),
+    ('platform-file', 'platform::CBlockingFileReader reader;', 'platform::CBlockingFileReaderStats Stats;'),
+    ('platform-file', 'platform::CExclusiveFileLock Lock(Path);', 'const SBlockingRead& Read = Recorded;'),
     ('platform-file', 'platform::RemoveFile(Path);', 'RemoveFileFrom(List);'),
     ('platform-file', 'auto Id = platform::GetFileIdentity(Path);', 'platform::SFileIdentity Id;'),
     ('platform-file', 'auto Dll = platform::GetLoadedModulePath("x.dll");', 'auto Dll = Context.ModulePath;'),
@@ -592,10 +675,42 @@ SELF_TEST_EXEMPTIONS = [
 ]
 
 
+# The tree exemption (exempt_tree): (engine-relative path, whether it lies under an exempt tree).
+SELF_TEST_TREES = [
+    ('ThirdParty/assimp/code/AssetLib/glTF2/glTF2Importer.cpp', True),
+    ('ThirdParty/assimp/include/assimp/Importer.hpp', True),
+    ('ThirdParty\\assimp\\code\\Common\\DefaultIOSystem.cpp', True),
+    ('ThirdParty/assimp-tools/x.cpp', False),
+    ('ThirdParty/cgltf/cgltf.h', False),
+    ('ThirdParty/Stb/stb_image.h', False),
+    ('Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.cpp', False),
+    ('Core/Source/ThirdParty/assimp/x.cpp', False),
+]
+
+
+def check_trees(trees):
+    """Problems with an exempt-tree list, as text lines: a tree outside ThirdParty/, one without its reason, one that
+    would cover a file NAMED_SOURCES names (those pass every gate)."""
+    problems = []
+    for prefix, reason in trees:
+        if not prefix.startswith('ThirdParty/') or not prefix.endswith('/') or prefix.count('/') < 2:
+            problems.append(f'{prefix!r}: an exempt tree is a vendored directory under ThirdParty/, ending in /')
+        if not reason:
+            problems.append(f'{prefix}: no reason')
+        for pattern in NAMED_SOURCES:
+            if pattern.lower().startswith(prefix.lower()):
+                problems.append(f'{prefix} covers {pattern}, which must pass every gate')
+    return problems
+
+
 def self_test():
     """Failures of the gates against SELF_TEST, of the exemption rules and of ALLOWED itself, as text
     lines; empty when every case behaves."""
     failures = []
+    for relative, expected in SELF_TEST_TREES:
+        if (exempt_tree(relative) is not None) != expected:
+            failures.append(f'exempt tree: {relative} should be {"exempt" if expected else "scanned"}')
+    failures += [f'EXEMPT_TREES: {problem}' for problem in check_trees(EXEMPT_TREES)]
     for gate, flagged, clean in SELF_TEST:
         if not check_text(flagged)[gate]:
             failures.append(f'{gate} misses: {flagged!r}')
@@ -634,14 +749,26 @@ def main():
         return 1
     with open(list_file, 'r', encoding='utf-8') as f:
         files = [line.strip() for line in f if line.strip() and not line.startswith('#')]
+    return lint(files, ROOT)
 
+
+def lint(listed, root, say=print):
+    """Checks the files Listed (engine-relative, the builder-hashes list) and NAMED_SOURCES' under Root: says every hit,
+    each missing listed file and the counts; returns the exit code (1 for a hit or a missing file)."""
+    named = [relative for relative in named_sources(root) if relative not in listed]
+    files = list(listed) + named
     hits = {name: 0 for name in GATE_NAMES}
     exempt = 0
+    trees = {}
     missing = []
     for relative in files:
-        path = os.path.join(ROOT, relative)
+        path = os.path.join(root, relative)
         if not os.path.isfile(path):
             missing.append(relative)
+            continue
+        tree = exempt_tree(relative)
+        if tree is not None:
+            trees[tree] = trees.get(tree, 0) + 1
             continue
         if not relative.endswith(EXTENSIONS):
             continue
@@ -653,13 +780,15 @@ def main():
                     exempt += 1
                     continue
                 hits[gate] += 1
-                print(f'{gate:20} {relative}:{number}: {line[:160]}')
+                say(f'{gate:20} {relative}:{number}: {line[:160]}')
     for relative in missing:
-        print(f'{"missing":20} {relative}: listed, but not there (a stale list: build the engine, or run FRT.bat builder-hashes)')
+        say(f'{"missing":20} {relative}: listed, but not there (a stale list: build the engine, or run FRT.bat builder-hashes)')
     for gate in GATE_NAMES:
-        print(f'gate {gate:20} {hits[gate]} hit(s)')
+        say(f'gate {gate:20} {hits[gate]} hit(s)')
     total = sum(hits.values())
-    print(f'total {total} hit(s) in {len(files)} pipeline file(s), {exempt} allowed')
+    scanned = len(files) - sum(trees.values())
+    say(f'total {total} hit(s) in {scanned} pipeline file(s) ({len(named)} by name only), {exempt} allowed'
+        + ''.join(f', {count} file(s) of {tree} not read (exempt tree)' for tree, count in sorted(trees.items())))
     return 1 if total or missing else 0
 
 

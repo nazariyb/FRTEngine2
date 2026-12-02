@@ -361,7 +361,7 @@ TEST(MaterialUseRecorder, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheE
 
 		for (const SMaterialUse& use : uses)
 		{
-			const SMaterial recorded = MakeRecordedDefault(use);
+			const SMaterialFields recorded = MakeRecordedDefault(use);
 			const FString what = FString::Format("{} {}", name, use.MaterialPath);
 			EXPECT_EQ(FormatMaterialDefault(recorded), use.Default) << what.CStr();
 			EXPECT_EQ(hash::Xxh3_64(FormatMaterialDefault(recorded)), use.DefaultHash) << what.CStr();

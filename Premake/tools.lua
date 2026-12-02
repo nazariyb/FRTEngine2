@@ -143,6 +143,13 @@ newoption
 
 newoption
 {
+	trigger     = "steps",
+	value       = "PATTERNS",
+	description = "verify: run only the mode's steps these fnmatch patterns name (case-sensitive, comma-separated or the option given again), besides the generates, the builds and git status"
+}
+
+newoption
+{
 	trigger     = "perf-ref",
 	value       = "COMMIT",
 	description = "verify --nightly: the commit the benchmarks are compared with (default: the merge-base with main)"
@@ -2614,6 +2621,11 @@ newaction
 		if _OPTIONS["pt-tolerance"] then
 			local tolerance = tonumber(_OPTIONS["pt-tolerance"]) or fail("verify: --pt-tolerance takes a number, e.g. 2e-4")
 			command = command .. " --pt-tolerance=" .. string.format("%.17g", tolerance)
+		end
+		-- --steps=<patterns> (M9a decision 56): every one given (_OPTIONS keeps the last), to Verify.py, which refuses it
+		-- beside --record-baselines and the update modes. Patterns hold spaces, '*' and '(': argumentText, never quoted().
+		for _, patterns in ipairs(optionValues("steps")) do
+			command = command .. " " .. argumentText("--steps=" .. patterns)
 		end
 		-- Not paths: quoted() would turn --perf-ref=origin/main into origin\main. Every --perf-accept given goes on,
 		-- where _OPTIONS keeps only the last.

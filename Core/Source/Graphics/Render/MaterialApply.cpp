@@ -8,28 +8,20 @@
 #include "Enum.h"
 
 
-// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36; M8 decision 11).
+// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36; M8 decision 11; M9a decision 61: both
+// over the migrations' record, the bridge's SMaterial forms wrappers).
 namespace frt::graphics
 {
-void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
-	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
+namespace
 {
-	frt_assert(&Live != &Default);
+/**
+ * Steps 3 and 4 of the rule over Live, which holds the default's fields on entry (step 2): what the asset decides, then
+ * the derived state. Both ApplyMaterialData forms run it, so the bridge and the migrations share one rule.
+ */
+void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Live)
+{
 	frt_assert(TextureIds.empty() || TextureIds.size() == MaterialTextureCount);
-
-	// 1. The live object's own runtime state.
-	const uint32 version = Live.Version;
-	std::filesystem::path sourcePath = std::move(Live.SourcePath);
-	const std::filesystem::file_time_type lastWriteTime = Live.LastWriteTime;
-
-	// 2. From scratch: the default's authored and runtime-only fields.
-	Live = Default;
-	Live.SourcePath = std::move(sourcePath);
-	Live.LastWriteTime = lastWriteTime;
-	if (Live.Name.IsEmpty() && !Live.SourcePath.empty())
-	{
-		Live.Name = FString::FromPath(Live.SourcePath.stem());
-	}
 
 	// 3. What the asset decides. A decided texture field is empty: its texture is the id (M8 decision 11), which the GPU
 	// scene claims from the bridge entry.
@@ -113,11 +105,51 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 	}
 
 	// 4. The derived state, as the legacy library derives it (UpdateDerivedState): a base colour texture that resolves - a
-	// decided id with a record (what made today's decided file non-empty), or a non-empty default string.
+	// decided id with a record (what made today's decided file non-empty), or a non-empty default string. bAlphaBlend still
+	// holds the default's (no leaf decides it).
 	const bool bBaseColorTexture = decides(EMaterialLeaf::AlbedoTexture) ? textureId(0u).IsValid() && TextureExists(textureId(0u))
 		: !Live.BaseColorTexturePath.IsEmpty();
 	Live.Flags << (EMaterialFlags::UseBaseColorTexture + bBaseColorTexture);
-	Live.bAlphaBlend = Default.bAlphaBlend || Live.AlphaMode == EAlphaMode::Blend;
+	Live.bAlphaBlend = Live.bAlphaBlend || Live.AlphaMode == EAlphaMode::Blend;
+}
+}
+
+
+void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialFields& Default,
+	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Out)
+{
+	frt_assert(&Out != &Default);
+
+	// 2. From scratch: the default's fields.
+	Out = Default;
+	// 3, 4.
+	OverlayAndDerive(Data, Mask, TextureExists, TextureIds, Out);
+}
+
+void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
+	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
+{
+	frt_assert(&Live != &Default);
+
+	// 1. The live object's own runtime state.
+	const uint32 version = Live.Version;
+	std::filesystem::path sourcePath = std::move(Live.SourcePath);
+	const std::filesystem::file_time_type lastWriteTime = Live.LastWriteTime;
+
+	// 2. From scratch: the default's authored and runtime-only fields.
+	Live = Default;
+	Live.SourcePath = std::move(sourcePath);
+	Live.LastWriteTime = lastWriteTime;
+	if (Live.Name.IsEmpty() && !Live.SourcePath.empty())
+	{
+		Live.Name = FString::FromPath(Live.SourcePath.stem());
+	}
+
+	// 3, 4. The migrations' rule over the live object's fields, moved out of it and back without a copy.
+	SMaterialFields fields;
+	SwapMaterialFields(fields, Live);
+	OverlayAndDerive(Data, Mask, TextureExists, TextureIds, fields);
+	SwapMaterialFields(fields, Live);
 
 	// 5. The live object's own version, one up.
 	Live.Version = version + 1u;
@@ -155,7 +187,7 @@ FString Differs (FStringView Field, FStringView A, FStringView B)
 }
 
 
-std::optional<FString> DiffMaterialFields (const SMaterial& A, const SMaterial& B)
+std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMaterialFields& B)
 {
 	const auto color = [&] (FStringView Field, const SColor& ValueA, const SColor& ValueB) -> std::optional<FString>
 	{
@@ -250,6 +282,11 @@ std::optional<FString> DiffMaterialFields (const SMaterial& A, const SMaterial& 
 		return Differs("Flags", FString::Format("{:#x}", A.Flags.Flags).View(), FString::Format("{:#x}", B.Flags.Flags).View());
 	}
 	return std::nullopt;
+}
+
+std::optional<FString> DiffMaterialFields (const SMaterial& A, const SMaterial& B)
+{
+	return DiffMaterialFields(ToMaterialFields(A), ToMaterialFields(B));
 }
 #endif
 }

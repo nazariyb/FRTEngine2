@@ -4,7 +4,8 @@
 // - V10, the state table: a load goes Building (dev) -> Reading -> Decoding -> WaitingDeps -> Finalizing -> Ready, a
 //   resident asset is complete at once, zero refs make Ready Cached (a transient, or an asset changed while held, is
 //   freed instead) and a request or a ref revives it (waiting in
-//   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
+//   WaitingDeps while a dependency it lost while Cached loads again; an owner whose payload names that dependency's slot
+//   loads again in its own slot instead, M9a decision 2: StreamableTransientTest.cpp), a load nobody wants
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
 //   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003; a
@@ -36,6 +37,12 @@
 //   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools); a
 //   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget, a wait on a
 //   request only another pool holds returns at once, and TrimPool evicts one pool's Cached slots in that order.
+// - M9a decision 23: every slot's CPU bytes are charged, whatever its pool - another pool's slot's in the CpuData pool's
+//   charged figure (GetChargedBytes), never in its resident one (GetResidentBytes, the budget's, eviction's and
+//   admission's input) - so a mesh-like slot is never picked by CpuData's walk and, with more bytes than CpuData's budget,
+//   neither holds a CpuData request nor evicts a CpuData slot; its charge goes when it is evicted. Decision 24:
+//   ComputeGpuPoolBudgets gives 1344 and 576 MB at the defaults, the textures' share rounded to whole KiB as M8's pool
+//   rounds it, the two summing to the total exactly.
 // - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
 //   swaps into, a superseded shadow unloads for it unswapped - and the swap unloads the old payload bSwapped
 //   (StreamableReloadContexts).
@@ -277,10 +284,12 @@ TEST(StreamableStateTable, AnOwnerWaitsForItsDependencyAndAContinueTypeStaysFina
 namespace
 {
 // A model owning one blob, both loaded, released and Cached; then the blob's asset changes, which frees the unheld Cached
-// blob. Returns the model's slot.
+// blob. Returns the model's slot. The model's payload names no slot (no "hard" line: the dependency is the catalog's edge
+// alone), so it revives in place; one whose payload names the slot loads again in its own slot instead (M9a decision 2,
+// StreamableTransientTest.cpp).
 HAsset CacheOwnerAndChangeItsDependency (CStreamableTestWorld& World, SAssetId64 Owner, SAssetId64 Dep)
 {
-	World.AddAsset(Owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	World.AddAsset(Owner, test::STestAssetTypes::ModelIndex, { "model of ids" });
 	World.AddAsset(Dep, test::STestAssetTypes::BlobIndex, { "dep v1" });
 	World.Catalog.AddHardDependency(Owner, Dep);
 	{
@@ -304,9 +313,9 @@ HAsset CacheOwnerAndChangeItsDependency (CStreamableTestWorld& World, SAssetId64
 }
 }
 
-// §8.7: a request reviving a Cached owner whose hard dependency went meanwhile makes the dependency again; the owner waits
-// in WaitingDeps with its payload (not decoded or finalized again, ContentVersion unchanged) and is Ready - completing the
-// request - only once the dependency loaded its new data.
+// §8.7: a request reviving a Cached owner whose hard dependency went meanwhile makes the dependency again; the owner, whose
+// payload names no slot, waits in WaitingDeps with its payload (not decoded or finalized again, ContentVersion unchanged)
+// and is Ready - completing the request - only once the dependency loaded its new data.
 TEST(StreamableStateTable, ARevivedOwnerWaitsForTheDependencyItLostWhileCached)
 {
 	CStreamableTestWorld world(ManualDev());
@@ -1941,6 +1950,117 @@ TEST(StreamablePools, TrimPoolEvictsEveryCachedSlotOfItsPoolInOrderAndNoneOfAnot
 	world.Engine().UnregisterPool(pool);
 }
 #endif
+
+// M9a decision 23: a mesh-like slot (another pool's, its CPU copy resident with its payload) is charged its CPU bytes in the
+// CpuData column - GetChargedBytes counts them - but never in CpuData's resident figure, which alone the budget, the eviction
+// walk and admission read: with more bytes than CpuData's whole budget it evicts no Cached CpuData slot and holds no CpuData
+// request; Cached, CpuData's walk never picks it; its own pool's eviction takes its charge with it.
+TEST(StreamablePools, AnotherPoolsCpuBytesAreChargedButNeitherHoldNorEvictCpuData)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world(SStreamableWorldDesc { .CpuDataBudgetBytes = 1000u });
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 mesh = TestId(1u);   // the other pool's, 4000 CPU bytes: four times CpuData's budget
+	const SAssetId64 m1 = TestId(5u);     // CpuData's (the model type names no pool)
+	const SAssetId64 m2 = TestId(6u);
+	world.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { Repeat(4000u, 'g') });
+	world.AddAsset(m1, test::STestAssetTypes::ModelIndex, { "model one" });
+	world.AddAsset(m2, test::STestAssetTypes::ModelIndex, { "model two" });
+	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	{
+		CStreamableHandle once = LoadAt(world, m1, ELoadPriority::Normal);
+	}
+	world.Pump();
+	const HAsset m1Slot = world.Table.Find(m1);
+	ASSERT_EQ(world.StateOf(m1Slot), EAssetState::Cached);
+	const uint64 m1Charge = cpu.GetCharge(m1Slot);
+	ASSERT_GT(m1Charge, 0u);
+	ASSERT_LE(m1Charge, cpu.GetBudgetBytes());
+	EXPECT_EQ(cpu.GetChargedBytes(), m1Charge);
+	EXPECT_EQ(cpu.GetResidentBytes(), m1Charge);
+
+	CStreamableHandle hm = LoadAt(world, mesh, ELoadPriority::Normal);
+	ASSERT_FALSE(hm.HasFailures());
+	const HAsset meshSlot = hm.GetSlot();
+	const uint64 meshCharge = cpu.GetCharge(meshSlot);
+	EXPECT_GE(meshCharge, 4000u) << "its CAssetHeap bytes at least";
+	EXPECT_EQ(cpu.GetChargedBytes(), m1Charge + meshCharge) << "every slot's CPU bytes";
+	EXPECT_EQ(cpu.GetResidentBytes(), m1Charge) << "only CpuData's slots";
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, m1Charge);
+	EXPECT_GT(cpu.GetChargedBytes(), cpu.GetBudgetBytes());
+	EXPECT_FALSE(cpu.IsOverBudget());
+	EXPECT_EQ(pool.Resident, CFakeResidencyPool::ChargePerSlot) << "its own pool's charge is its type's";
+
+	world.Pump();   // step 8: nothing of CpuData's is over its budget
+	EXPECT_TRUE(assets::detail::FindResident(m1).IsValid()) << "the Cached CpuData slot stays";
+	EXPECT_EQ(GetCpuDataPool(world.Get()).GetEvictionsTotal(), 0u);
+	CStreamableHandle h2 = RequestAt(world, m2, ELoadPriority::Normal);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u) << "a Normal CpuData request is not held";
+	ASSERT_TRUE(WaitFor(world, [&] { return h2.IsComplete(); }));
+	EXPECT_FALSE(h2.HasFailures());
+	const uint64 m2Charge = cpu.GetCharge(h2.GetSlot());
+
+	hm.Release();
+	world.Pump();
+	ASSERT_EQ(world.StateOf(meshSlot), EAssetState::Cached);
+	EXPECT_EQ(GetCpuDataPool(world.Get()).GetSoftCacheBytes(), m1Charge) << "CpuData's soft cache: m1 alone";
+	EXPECT_EQ(cpu.Trim(~0ull, ETrimReason::Budget), m1Charge) << "CpuData's walk evicts m1, its only Cached slot";
+	EXPECT_FALSE(assets::detail::FindResident(m1).IsValid());
+	EXPECT_TRUE(assets::detail::FindResident(mesh).IsValid()) << "never picked by CpuData's walk";
+	EXPECT_EQ(cpu.GetChargedBytes(), meshCharge + m2Charge);
+	EXPECT_EQ(cpu.GetResidentBytes(), m2Charge);
+
+	pool.Budget = 0u;
+	world.Pump();   // its own pool's eviction
+	EXPECT_FALSE(assets::detail::FindResident(mesh).IsValid());
+	EXPECT_EQ(cpu.GetChargedBytes(), m2Charge) << "its CPU charge went with it";
+	EXPECT_EQ(cpu.GetResidentBytes(), m2Charge);
+	world.Handles.push_back(std::move(h2));
+	world.Engine().UnregisterPool(pool);
+}
+
+// M9a decision 24: one split of the GPU total. The total gives up the staging first; the textures' share is rounded to
+// whole KiB, bit for bit as M8's GpuTextures pool rounds it (1344 MB at the defaults although 0.7f is not 0.7); geometry
+// takes the rest (576 MB), so the two sum to the total exactly, whatever the share and whatever its rounding.
+TEST(StreamablePools, ComputeGpuPoolBudgetsGivesTexturesTheirShareAndGeometryTheRestSummingToTheTotalExactly)
+{
+	constexpr uint64 MiB = 1024u * 1024u;
+	const SGpuPoolBudgets defaults = ComputeGpuPoolBudgets(SGpuResidencyDesc {});
+	EXPECT_EQ(defaults.Textures, 1344u * MiB);
+	EXPECT_EQ(defaults.Geometry, 576u * MiB);
+
+	struct SCase
+	{
+		uint32 TotalMB = 0u;
+		uint32 StagingMB = 0u;
+		float Share = 0.0f;
+		uint64 Textures = 0u;
+	};
+	const SCase cases[] = {
+		{ 2048u, 128u, 0.7f, 1344u * MiB },
+		{ 1024u, 8u, 0.5f, 508u * MiB },
+		{ 2048u, 128u, 0.3f, 576u * MiB },              // 589824.02 KiB
+		{ 3u, 0u, 0.33f, 1014u * 1024u },               // 1013.76 KiB, rounded up
+		{ 2048u, 128u, 0.0f, 0u },
+		{ 2048u, 128u, 1.0f, 1920u * MiB },
+		{ 128u, 128u, 0.7f, 0u },                       // the staging takes it all
+		{ 100u, 200u, 0.7f, 0u },
+	};
+	for (const SCase& test : cases)
+	{
+		SCOPED_TRACE(FString::Format("{} MB, {} MB staging, share {}", test.TotalMB, test.StagingMB, test.Share).CStr());
+		SGpuResidencyDesc desc;
+		desc.DeterministicGpuBudgetMB = test.TotalMB;
+		desc.IoStagingMB = test.StagingMB;
+		desc.GpuTextureShare = test.Share;
+		const SGpuPoolBudgets budgets = ComputeGpuPoolBudgets(desc);
+		const uint64 total = test.TotalMB > test.StagingMB ? (static_cast<uint64>(test.TotalMB) - test.StagingMB) * MiB : 0u;
+		EXPECT_EQ(budgets.Textures, test.Textures);
+		EXPECT_EQ(budgets.Textures % 1024u, 0u) << "whole KiB";
+		EXPECT_EQ(budgets.Textures + budgets.Geometry, total) << "exactly the total";
+	}
+}
 
 
 // ---------------- The reload contexts (M8 decision 19) ----------------

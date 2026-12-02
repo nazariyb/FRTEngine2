@@ -12,13 +12,19 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
-  2. Core-Test in Debug and Development; in full mode also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER
-     with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which must all run and pass - none skipped,
-     as many run as are listed - or, with none compiled, print "0 GPU tests (none compiled)";
+  2. Core-Test in Debug and Development, each also listing its tests once, whether or not a test failed, against
+     REGISTRY_GATE_TESTS (every pattern must name an enabled test) and NIGHTLY_REGISTRY_FILTER (every pattern must
+     name a test, a DISABLED_ one too; M9a), a listing that fails named once; in full mode also Development's GPU
+     tests (M8 decision 40: GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which
+     must all run and pass - none skipped, as many run as are listed - or, with none compiled, print "0 GPU tests
+     (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
-     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8) and its
+     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8, and since M9a the
+     model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
      self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
-     (Tools/Lint/CheckPlatformTest.py),
+     (Tools/Lint/CheckPlatformTest.py), the unit tests of RelativePerf.py and of this script's own checks
+     (Tools/Verify/VerifyTest.py: the material uses, the docs' placeholders, the gate list, the steps --steps selects,
+     --steps through FRT.bat),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
      Premake/tools.lua only), and the builder source guard: no builder's sources changed without a new
@@ -30,7 +36,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      of the engine (/Engine) and of each template (/Project) in place, on a tree git says is unchanged there,
      equal to Core-Test/Assets/Golden/Registry-*.txt and clean of PATH001-003, RULE001-002 and errors (Core-Test
      compares the same files over temp copies); and every verb of FRT.bat assets help --json and every code of
-     Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md; the engine's committed schema artifacts
+     Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md, which holds no [[ placeholder left for a
+     later fill-in (M9a); the engine's committed schema artifacts
      (design 6.6, 6.8): assets schemas --check --engine (Schemas/frt.schema.json is what the code writes) and
      assets schema-lock --engine without --update (Schemas/Core.types.lock.yml holds, no TYPE002, and lists every
      Core type); in full mode also validate --ci of the engine (--engine) and of each template, in place, with
@@ -104,9 +111,12 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      2's fix A end to end, damaged_warm_ddc). The captures step's in-place runs load the template's textures in
      deterministic mode (no claim-order break) and build from the shared DDC as its state says (check_builds_from).
      Every in-place capture run is read-only: its builds line appends no BuildState record. Every one of these in-place capture runs in Development records its material uses
-     (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and each
-     recording must equal Core-Test/Assets/Golden/MaterialUses-<template>.txt byte for byte and hold at least one use
-     (the step counts the uses and the materials of each); only --update-material-uses writes those goldens. Then the
+     (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and every use
+     each recording holds must be one of Core-Test/Assets/Golden/MaterialUses-<template>.txt (its GUID, its caller's
+     kind and its default's hash: a call site the migrations never saw fails the step), the step printing "material uses: <n> live
+     of <m> recorded, 0 unseen" per template with no live count fixed (M9a decision 40: once models are assets, models
+     call no material facade and the live uses shrink); those goldens are frozen migration input since M9a, which
+     nobody records again (--update-material-uses refuses). Then the
      launcher's module reload with data (V21): RELOAD_TEMPLATE's game module
      reloaded at a frame ([Automation] ReloadGameModuleAtFrame), as a newer build would be, with as many
      assets resident after it as before and nothing built. And the headless host (V12): HEADLESS_TEMPLATE's
@@ -166,7 +176,6 @@ belong in the merge message.
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>] [--visible] [--steps=<pattern>[,<pattern>...]]
     python -I Tools/Verify/Verify.py --update-goldens
-    python -I Tools/Verify/Verify.py --update-material-uses
     python -I Tools/Verify/Verify.py --nightly [--perf-ref=<commit>] [--perf-cpus=<set>]
                                      [--perf-accept=<pattern>[,<pattern>...]]
 
@@ -182,20 +191,23 @@ belong in the merge message.
                       the smoke tests and the captures; they still never take the focus. Nothing else changes
   --steps=<p>         run only the mode's steps whose names these fnmatch patterns match (case-sensitive; comma-
                       separated, or the option given again), besides the generates, the builds and git status, which
-                      always run; the others print "left out". For a change to some steps: run them, not the whole gate
-                      (a step that needs a package a left-out step makes prints "not run", never using an older one; an
-                      in-place run after a scratch copy's, the headless host's or a package's run over the shared DDC,
-                      with no in-place run of its template before them, takes what it finds there as unknown).
+                      always run; the others print "left out", and a pattern that names no step of the mode, run or
+                      skipped, fails the run (M9a: FAILED --steps '<p>'). For a change to some steps: run them, not the
+                      whole gate (a step that needs a package a left-out step makes prints "not run", never using an
+                      older one; an in-place run after a scratch copy's, the headless host's or a package's run over the
+                      shared DDC, with no in-place run of its template before them, takes what it finds there as
+                      unknown).
                       Not with --record-baselines (it would record some captures and delete the others' baselines),
-                      --update-goldens or --update-material-uses
+                      --update-goldens or --update-material-uses. FRT.bat verify forwards it as --steps=<p> (Premake
+                      takes an option's value only after '='), every one given (M9a decision 56)
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
   --update-material-uses
-                      record each template's material uses again (M7 decision 9): generate and build Development,
-                      take each template's in-place raster capture with -Assets:RecordMaterialUses, write
-                      Core-Test/Assets/Golden/MaterialUses-<template>.txt from it, show what changed, and run nothing
-                      else. It starts the engine: run it under the machine's GPU lock. Never part of --update-goldens:
-                      the recordings are behaviour observed before it is migrated (M7's G7 and C7c record them)
+                      refused, and nothing runs (exit code 2): Core-Test/Assets/Golden/MaterialUses-<template>.txt are
+                      frozen migration input since M9a (decision 40), recorded by M7's G7 and C7c from behaviour
+                      observed before it was migrated, which nobody records again. Record into another file: a scripted
+                      run's -Assets:RecordMaterialUses=<file>, or the recordings every full verify's in-place Development
+                      captures leave under Last/MaterialUses
   --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
   --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
   --perf-accept=<p>   figures the branch is knowingly slower in, let through as "accepted": fnmatch patterns
@@ -367,10 +379,15 @@ GOLDENS = (
     ('Demo', 'Demo', ('--mount=Project',)),
     ('Blank', 'Blank', ('--mount=Project',)),
 )
-# M7 decision 9: the material-use recordings (Core/Source/Graphics/Render/MaterialUseRecorder.h). Every in-place capture run
-# of a template in this configuration records its material uses (-Assets:RecordMaterialUses=<file>), and each recording
-# must equal GOLDEN_DIR/MaterialUses-<template>.txt byte for byte, which only --update-material-uses writes (never
-# --update-goldens: the recordings are behaviour observed before it is migrated, and only G7 and C7c record them).
+# M7 decision 9, M9a decision 40: the material-use recordings (Core/Source/Graphics/Render/MaterialUseRecorder.h). Every
+# in-place capture run of a template in this configuration records its material uses (-Assets:RecordMaterialUses=<file>),
+# and every use a recording holds must be a use of GOLDEN_DIR/MaterialUses-<template>.txt: the same material GUID, caller
+# kind (standalone, or model whatever model path and Assimp index follow model:) and default hash, a call site the
+# migrations saw (design 14.3 step 2 recomputes old(N) from the default each call site passed). Since M9a those goldens
+# are frozen migration input, as MaterialFields.txt is: M7's G7 and C7c recorded them from behaviour observed before it
+# was migrated, M9a's model-materials migration reads them, and nobody records them again (--update-material-uses
+# refuses: MATERIAL_USES_FROZEN). The live uses only shrink - models stop calling the material facade at R9b's switch
+# (Demo 0 live of 34), Blank's game code at R9c's (0 live of 3) - so the step fixes no live count.
 MATERIAL_USES_CONFIG = 'Development'
 # M8 decision 40: Core-Test's GPU tests - tests that need the hardware adapter (where DirectStorage refuses WARP: D8's
 # probe decides), named *GpuTest* and skipped unless FRT_GPU_TESTS=1. Every full verify runs them in this configuration,
@@ -379,9 +396,10 @@ GPU_TESTS_FILTER = '*GpuTest*'
 GPU_TESTS_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
-# The command a failing material-uses step names: FRT.bat verify's --update-material-uses (this script's switch), run from
-# the engine's root; it starts the engine, so it runs under the machine's GPU lock.
-UPDATE_MATERIAL_USES_COMMAND = 'FRT.bat verify --update-material-uses (under the GPU lock)'
+# Why --update-material-uses refuses (M9a decision 40; parse_options prints it, and nothing runs).
+MATERIAL_USES_FROZEN = ('Core-Test/Assets/Golden/MaterialUses-Blank.txt and MaterialUses-Demo.txt are frozen migration input since '
+                        'M9a: record into another file (decision 40: a scripted run\'s -Assets:RecordMaterialUses=<file>; every '
+                        'full verify leaves its capture runs\' recordings under Local/Verify/Last/MaterialUses)')
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
@@ -505,7 +523,9 @@ REGISTRY_GATE_TESTS = (
     'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
-# one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
+# one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
+# in every Core-Test step (Gate.gate_list_problems), so a rename fails a stage's gate, not the nightly after the merges.
+# RegistryBenchmarkTest.* includes
 # DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows (the deferred computed-tag step at 100k + 500k);
 # DocumentGatherBenchmark.* is the D7 YAML gate at 5k and 50k rows (and the 16-thread run, reported); SnapshotTest's
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
@@ -606,6 +626,8 @@ CAPTURE_TIMEOUT = 900
 SMOKE_TIMEOUT = 900
 TEST_TIMEOUT = 1800
 LINT_TIMEOUT = 600
+# A Core-Test listing (--gtest_list_tests) takes about a second; one past this hung in the executable's start.
+LIST_TIMEOUT = 120
 GENERATE_TIMEOUT = 600
 
 
@@ -615,6 +637,12 @@ def log_name(text):
 
 class StepFailed(Exception):
     """A step's failure, with the line the summary shows."""
+
+
+def step_patterns(values):
+    """--steps' fnmatch patterns, in order, from its values (the option given once or more, each value comma-separated),
+    blanks dropped: what Gate.only selects with and what parse_options' refusal names."""
+    return [pattern.strip() for value in (values or []) for pattern in value.split(',') if pattern.strip()]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -911,7 +939,9 @@ class Gate:
         # (template, label, recording, log) of every capture run that recorded its material uses (MATERIAL_USES_CONFIG).
         self.material_use_records = []
         # --steps: the fnmatch patterns of the steps to run (empty: all of the mode's).
-        self.only = [pattern.strip() for value in (getattr(options, 'steps', None) or []) for pattern in value.split(',') if pattern.strip()]
+        self.only = step_patterns(getattr(options, 'steps', None))
+        # Those of them that named a step of the mode, run or skipped (selected, skip); run() fails each of the others.
+        self.named = set()
         # M8 (piece V8): what each template's in-place runs find in the run's shared DDC (Last/DDC, emptied at the start):
         # 'empty' until one of its runs built its assets into it, 'warm' from then on, None once a run of it failed before
         # its builds were checked, or a run whose builds nothing compares with this state ran over it while it was 'empty'
@@ -968,10 +998,25 @@ class Gate:
     # The steps --steps never leaves out: what every other step runs with (the generates and builds), and the last check.
     ALWAYS_RUN = ('generate *', 'build *', 'git status')
 
+    def note_named(self, name):
+        """The --steps patterns that name the step Name (fnmatch, case-sensitive), noted in named."""
+        patterns = [pattern for pattern in self.only if fnmatch.fnmatchcase(name, pattern)]
+        self.named.update(patterns)
+        return patterns
+
     def selected(self, name):
         """Whether the step Name runs: always without --steps; with it, when a pattern names it (fnmatch, case-sensitive) or
         it is one of ALWAYS_RUN."""
-        return not self.only or any(fnmatch.fnmatchcase(name, pattern) for pattern in (*self.only, *self.ALWAYS_RUN))
+        return not self.only or bool(self.note_named(name)) or any(fnmatch.fnmatchcase(name, pattern) for pattern in self.ALWAYS_RUN)
+
+    def unnamed_steps(self):
+        """M9a: each --steps pattern that named no step of the mode reported FAILED, after the last step. Such a pattern
+        (a typo, a case slip, a step of another mode, an exact name holding the ',' that separates patterns) would
+        otherwise leave out every step it was meant to run and still pass."""
+        for pattern in self.only:
+            if pattern not in self.named:
+                self.report(f'--steps {pattern!r}', 'FAILED', None, f'names no step of the {self.mode} mode (fnmatch, '
+                            f'case-sensitive; a comma separates patterns, so a name holding one needs a * there)')
 
     def step(self, name, function, *arguments, needs=(), makes=()):
         """Runs Function(log, *Arguments), which returns a detail text or raises StepFailed; returns whether it ran and
@@ -1007,6 +1052,8 @@ class Gate:
             return False
 
     def skip(self, name, why):
+        # A step the mode skips is still one a pattern names: it is in the summary, as skipped.
+        self.note_named(name)
         self.report(name, why, None)
 
     # ---- builds ----
@@ -1097,13 +1144,16 @@ class Gate:
         if disabled:
             counts += f', {disabled[-1]} disabled'
         self.timings.append((f'Core-Test {config}', f'{seconds:.1f} s'))
+        # Whether or not the suite passed (M9a decision 56, N8's request): a failing test would otherwise hide a gate test
+        # renamed, removed or DISABLED_ in the same change until the failure is fixed.
+        problems = self.gate_list_problems(exe, log)
+        gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
             names = re.findall(r'\[  FAILED  \] (\S+)', text)
             raise StepFailed(('timed out; ' if code is None else '') + counts +
-                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}'))
-        missing = self.missing_gate_tests(exe, log)
-        if missing:
-            raise StepFailed(counts + "; the gate's tests are missing or disabled: " + ', '.join(missing))
+                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}') + gate)
+        if problems:
+            raise StepFailed(counts + gate)
         return counts
 
     def core_test_gpu(self, log, config):
@@ -1142,20 +1192,64 @@ class Gate:
             raise StepFailed(f'{counts}: {len(enabled)} listed, {ran} ran')
         return counts
 
-    def missing_gate_tests(self, exe, log):
-        """The REGISTRY_GATE_TESTS patterns that name no enabled test of Exe: the golden dumps, the query fuzz test
-        and the 10k registry budgets must run in every Core-Test step, so a rename or a DISABLED_ fails the step."""
+    def gate_list_problems(self, exe, log):
+        """What Exe's test list says against the gate's lists: empty when every REGISTRY_GATE_TESTS pattern names an
+        enabled test (the golden dumps, the query fuzz test and the 10k registry budgets must run in every Core-Test
+        step, so a rename or a DISABLED_ fails the step) and every NIGHTLY_REGISTRY_FILTER pattern names a test, the
+        DISABLED_ ones included (a renamed benchmark would otherwise surface only at the nightly, after the merges), else
+        one text per problem. core_test asks whether or not the suite passed (M9a decision 56 and the brief's gate-list
+        hygiene): a change that renames a test either list names fails here at once, even while another test fails, so
+        it keeps the name or carries the Verify.py hunk. The list is read once, unfiltered, and
+        matched here (gtest_pattern): a suite that failed to start, crashing or hanging before its first test, fails
+        that one listing too, which is named once, with its exit code, after at most LIST_TIMEOUT, and blames no pattern;
+        its output stays beside Log."""
         listing = Path(log).with_suffix('.tests')
-        missing = []
-        for pattern in REGISTRY_GATE_TESTS:
-            code, _ = run([exe, '--gtest_list_tests', f'--gtest_filter={pattern}'], listing, cwd=ROOT, env=self.env_for(log),
-                          timeout=LINT_TIMEOUT)
-            names = [line for line in listing.read_bytes().decode('utf-8', errors='replace').splitlines()
-                     if line.startswith('  ') and not line.strip().startswith('DISABLED_')]
-            if code != 0 or not names:
-                missing.append(pattern)
-            listing.unlink(missing_ok=True)
-        return missing
+        listing.unlink(missing_ok=True)
+        code, _ = run([exe, '--gtest_list_tests'], listing, cwd=ROOT, env=self.env_for(log), timeout=LIST_TIMEOUT)
+        if code != 0:
+            return [f'its test list could not be read (--gtest_list_tests: '
+                    f'{f"timed out after {LIST_TIMEOUT} s" if code is None else f"exit code {code}"}; {listing})']
+        tests = self.test_names(listing.read_bytes().decode('utf-8', errors='replace'))
+        listing.unlink(missing_ok=True)
+        enabled = [name for name in tests if not self.gtest_disabled(name)]
+        missing = [pattern for pattern, match in ((p, self.gtest_pattern(p).fullmatch) for p in REGISTRY_GATE_TESTS)
+                   if not any(map(match, enabled))]
+        # The nightly's patterns name DISABLED_ benchmarks too (it runs them): any compiled test counts, as in
+        # missing_nightly_patterns, which judges Release's executable at the nightly itself.
+        nightly = [pattern for pattern, match in ((p, self.gtest_pattern(p).fullmatch) for p in NIGHTLY_REGISTRY_FILTER.split(':'))
+                   if not any(map(match, tests))]
+        problems = ["the gate's tests are missing or disabled: " + ', '.join(missing)] if missing else []
+        if nightly:
+            problems.append('the nightly\'s benchmark patterns name no test: ' + ', '.join(nightly) + ' (NIGHTLY_REGISTRY_FILTER)')
+        return problems
+
+    @staticmethod
+    def test_names(listing):
+        """The names (Suite.Test) a --gtest_list_tests listing's text holds, the DISABLED_ ones included; a typed or
+        parameterized test's comment (# TypeParam = ..., # GetParam() = ...) dropped."""
+        tests, suite = [], None
+        for line in listing.splitlines():
+            name = line.split('#', 1)[0].rstrip()
+            if not name:
+                continue
+            if not line.startswith(' ') and name.endswith('.'):
+                suite = name
+            elif line.startswith('  ') and suite:
+                tests.append(suite + name.strip())
+        return tests
+
+    @staticmethod
+    def gtest_pattern(pattern):
+        """GoogleTest's match of one positive --gtest_filter pattern over a full name, as a regex to fullmatch: '*' any
+        text, '?' one character, everything else itself."""
+        return re.compile(''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in pattern))
+
+    @staticmethod
+    def gtest_disabled(name):
+        """Whether GoogleTest leaves the test Name (Suite.Test) out unless asked for disabled tests: its suite's or its
+        own name is DISABLED_* or */DISABLED_* (kDisableTestFilter; the second form is a parameterized prefix's)."""
+        suite, _, test = name.partition('.')
+        return any(part.startswith('DISABLED_') or '/DISABLED_' in part for part in (suite, test))
 
     def lint(self, log, script):
         code, _ = run([sys.executable, '-I', ROOT / script], log, cwd=ROOT, env=self.env_for(log), timeout=LINT_TIMEOUT)
@@ -1468,106 +1562,48 @@ class Gate:
                 print(f'  ... {len(diff) - 80} more diff lines (git diff shows them)')
         return 1 if failed else 0
 
-    def update_material_uses(self):
-        """--update-material-uses (M7 decision 9): each template's material-use golden, GOLDEN_DIR/MaterialUses-<name>.txt,
-        written again from what its in-place MATERIAL_USES_CONFIG raster capture records (the recipe the gate's runs
-        record with), what changed shown, nothing else run (so no git status step counts the rewritten files). The engine
-        and the templates are generated and built in that configuration first, so the recording is this tree's code's; the
-        runs start the engine, so the command runs under the machine's GPU lock, as the full gate does. A template whose
-        content has uncommitted changes is recorded with a warning, one whose content holds files git ignores is not."""
-        shutil.rmtree(self.run_dir, ignore_errors=True)
-        self.logs.mkdir(parents=True, exist_ok=True)
-        (self.run_dir / 'UserData').mkdir(parents=True, exist_ok=True)
-        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-        config = MATERIAL_USES_CONFIG
-        self.generate_engine()
-        for name in TEMPLATES:
-            self.generate_template(name)
-        self.build_engine(config)
-        for name in TEMPLATES:
-            self.build_template(name, config)
-        kind, kind_arguments = next((kind, arguments) for kind, arguments, exact in CAPTURE_KINDS if exact)
-        failed = False
-        for name in TEMPLATES:
-            golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
-            broken = [what for what in (('generate', 'engine'), ('generate', name), ('engine', config), (name, config)) if what in self.broken]
-            if broken:
-                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: needs ' + ', '.join(' '.join(what) for what in broken))
-                failed = True
-                continue
-            changed = self.golden_source_status(name)
-            ignored = [line for line in (changed or b'').decode('utf-8', errors='replace').splitlines() if line.startswith('!! ')]
-            if ignored:
-                # No other checkout has them: a recording made with them would fail the gate everywhere else.
-                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the content holds files git ignores ({"; ".join(ignored[:3])})')
-                failed = True
-                continue
-            if changed and changed.strip():
-                print(f'[verify] {name}: its content has uncommitted changes; the recording will hold their uses')
-            project_dir = ROOT / 'Templates' / name
-            label = f'{name} {kind} ({config}, material uses)'
-            try:
-                self.take_capture(config, BINARIES / f'Launcher-{config}-Default.exe', [f'-Project={project_dir / (name + ".frtproject")}'],
-                                  project_dir, self.run_dir / 'Captures' / 'MaterialUses' / f'{name}-{kind}', kind_arguments, label,
-                                  shared_cache=False, template=name)
-            except StepFailed as failure:
-                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the capture failed: {failure}')
-                failed = True
-                continue
-            recording = self.material_use_records[-1][2]
-            recorded = recording.read_bytes() if recording.exists() else b''
-            counts = self.material_use_counts(recorded)
-            if not counts or not counts[0]:
-                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the run recorded no material use ({recording})')
-                failed = True
-                continue
-            old = golden_path.read_bytes() if golden_path.exists() else b''
-            if old == recorded:
-                print(f'[verify] {golden_path.relative_to(ROOT)}: unchanged ({counts[0]} uses of {counts[1]} materials)')
-                continue
-            golden_path.write_bytes(recorded)
-            diff = list(difflib.unified_diff(old.decode('utf-8', errors='replace').splitlines(),
-                                             recorded.decode('utf-8', errors='replace').splitlines(),
-                                             f'a/{golden_path.name}', f'b/{golden_path.name}', lineterm='', n=0))
-            print(f'[verify] {golden_path.relative_to(ROOT)}: written ({counts[0]} uses of {counts[1]} materials)')
-            for line in diff[:80]:
-                print('  ' + line[:200])
-            if len(diff) > 80:
-                print(f'  ... {len(diff) - 80} more diff lines (git diff shows them)')
-        return 1 if failed else 0
+    # A placeholder a milestone's docs leave for a figure or a name filled in later (M8 wrote [[orchestrator: ms]]): any
+    # '[[' in Docs/Assets.md fails the docs step (M9a decision 56, N8's request), so none reaches a merge unfilled.
+    DOCS_PLACEHOLDER = '[['
+
+    @classmethod
+    def docs_placeholders(cls, docs):
+        """(line number, line) of every line of Docs' text that holds DOCS_PLACEHOLDER."""
+        return [(number, line.strip()) for number, line in enumerate(docs.splitlines(), 1) if cls.DOCS_PLACEHOLDER in line]
 
     def docs_coverage(self, log):
         """Design 16.1 item 10: every verb FRT.bat assets help --json lists and every diagnostic code of
-        Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md (a verb in backquotes)."""
+        Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md (a verb in backquotes), and the file holds
+        no '[[' placeholder (docs_placeholders: each one's line goes into the failure and all of them into the log)."""
         verbs = [o['verb'] for o in self.assets_json(log, [FRT, 'assets', 'help', '--json'], 0) if 'verb' in o]
         codes = re.findall(r'DiagnosticCode\("([A-Z]+[0-9]+)"\)',
                            (ROOT / 'Core' / 'Source' / 'Assets' / 'AssetDiagnosticCodes.h').read_text(encoding='utf-8'))
         docs = (ROOT / 'Docs' / 'Assets.md').read_text(encoding='utf-8')
         missing = [f'the verb {v}' for v in verbs if not re.search('`' + re.escape(v) + r'(?![\w-])', docs)]
         missing += [f'the code {c}' for c in codes if not re.search(r'\b' + c + r'\b', docs)]
+        placeholders = self.docs_placeholders(docs)
+        if placeholders:
+            with open(log, 'a', encoding='utf-8') as f:
+                f.write(''.join(f'Docs/Assets.md:{number}: {line}\n' for number, line in placeholders))
+        problems = []
         if not verbs or not codes:
-            raise StepFailed(f'{len(verbs)} verbs and {len(codes)} codes found: nothing to check')
+            problems.append(f'{len(verbs)} verbs and {len(codes)} codes found: nothing to check')
         if missing:
-            raise StepFailed('Docs/Assets.md does not name ' + ', '.join(missing))
-        return f'{len(verbs)} verbs and {len(codes)} codes named'
+            problems.append('Docs/Assets.md does not name ' + ', '.join(missing))
+        if placeholders:
+            problems.append(f'Docs/Assets.md holds {len(placeholders)} {self.DOCS_PLACEHOLDER} placeholder(s): '
+                            + ', '.join(f'line {number} ({line[:80]!r})' for number, line in placeholders[:3])
+                            + (' and more (the log lists them)' if len(placeholders) > 3 else ''))
+        if problems:
+            raise StepFailed('; '.join(problems))
+        return f'{len(verbs)} verbs and {len(codes)} codes named, no {self.DOCS_PLACEHOLDER} placeholder'
 
     @staticmethod
     def list_tests(exe, gtest_filter):
         """The names (Suite.Test) of Exe's tests that Filter selects, the DISABLED_ ones included; None when the
         listing fails."""
         listing = output_of([exe, '--gtest_list_tests', '--gtest_also_run_disabled_tests', f'--gtest_filter={gtest_filter}'])
-        if listing is None:
-            return None
-        tests, suite = [], None
-        for line in listing.decode('utf-8', errors='replace').splitlines():
-            name = line.split('#', 1)[0].rstrip()
-            if not name:
-                continue
-            if not line.startswith(' ') and name.endswith('.'):
-                suite = name
-            elif line.startswith('  ') and suite:
-                tests.append(suite + name.strip())
-        return tests
+        return None if listing is None else Gate.test_names(listing.decode('utf-8', errors='replace'))
 
     @classmethod
     def missing_nightly_patterns(cls, exe):
@@ -2945,59 +2981,90 @@ class Gate:
                 f'MiB, {len(owners)} texture(s)), {run_count} build(s) run, {decoded} image(s) decoded, each value written again, no LOAD00x, failed 0, '
                 f'the image identical ({compiled} shader(s) compiled, {hits} hit(s))')
 
-    # ---- the material-use recordings (M7) ----
+    # ---- the material-use recordings (M7; re-scoped by M9a decision 40) ----
+
+    # A use line of format v1 (MaterialUseRecorder.h): the material's GUID (32 hex) or -, the requested path, the caller -
+    # standalone, or model:<model path>#<Assimp index> - the default's hash (16 lowercase hex) and the default. A path is
+    # plain (no space, quote or backslash) or double-quoted with \" \\ \xHH escapes; a model's plain path ends at its last
+    # '#'. A call site is known by the GUID, the caller's kind and the hash (decision 40), not by the model's path and index
+    # (caller_kind): the material's GUID already names the model's material, and how the caller scope spells the model's
+    # path may change before R9b ends the model calls (K9 re-routes the load, S0d moves the recorder). The default is what
+    # the hash hashes.
+    MATERIAL_USE_LINE = re.compile(r'(?P<guid>[0-9A-Fa-f]{32}|-) (?:"(?:[^"\\]|\\.)*"|[^ "\\]+) '
+                                   r'(?P<caller>standalone|model:(?:"(?:[^"\\]|\\.)*"|[^ "\\]+)#(?:0|[1-9][0-9]*)) '
+                                   r'(?P<hash>[0-9a-f]{16}) \S.*')
 
     @staticmethod
-    def material_use_counts(recorded):
-        """(uses, materials) of a material-use recording's bytes: its lines after format v1's header, and their distinct
-        GUIDs (a - names none); None when the header is not format v1's."""
-        lines = recorded.split(b'\n')
-        if not lines or lines[0] != MATERIAL_USES_HEADER:
-            return None
-        uses = [line for line in lines[1:] if line]
-        return len(uses), len({line.split(b' ', 1)[0] for line in uses} - {b'-'})
+    def caller_kind(caller):
+        """A use's caller's kind, decision 40's key: 'model' for model:<path>#<index>, else the caller (standalone)."""
+        return 'model' if caller.startswith('model:') else caller
 
-    @staticmethod
-    def material_uses_diff(log, golden_path, golden, recorded, name):
-        """The unified diff of a recording against its golden, appended to Log; returns its first changed line."""
-        diff = list(difflib.unified_diff(golden.decode('utf-8', errors='replace').splitlines(),
-                                         recorded.decode('utf-8', errors='replace').splitlines(),
-                                         f'golden/{golden_path.name}', f'recorded/{name}', lineterm='', n=0))
-        with open(log, 'a', encoding='utf-8') as f:
-            f.write('\n'.join(diff[:400]) + '\n')
-        return next((line for line in diff[2:] if line[:1] in '-+'), '')
+    @classmethod
+    def material_uses_of(cls, recorded):
+        """(uses, problem) of a material-use recording's bytes: uses, its lines after format v1's header in their order,
+        each (key, line) with key = (GUID in lower case, caller kind, default hash); problem, None or why the bytes are no
+        format v1 recording (no header, not UTF-8, the first line that is no use)."""
+        try:
+            text = recorded.decode('utf-8')
+        except UnicodeDecodeError as error:
+            return [], f'not UTF-8 ({error})'
+        lines = text.split('\n')
+        if lines[0] != MATERIAL_USES_HEADER.decode('ascii'):
+            return [], f'the first line is not {MATERIAL_USES_HEADER.decode("ascii")!r}'
+        uses = []
+        for number, line in enumerate(lines[1:], 2):
+            if not line:
+                continue
+            match = cls.MATERIAL_USE_LINE.fullmatch(line)
+            if not match:
+                return [], f'line {number} is no use of format v1: {line[:100]!r}'
+            uses.append(((match['guid'].lower(), cls.caller_kind(match['caller']), match['hash']), line))
+        return uses, None
 
     def material_uses(self, log):
-        """M7 decision 9: every in-place capture run of a template in MATERIAL_USES_CONFIG recorded its material uses
-        (take_capture), and each recording is GOLDEN_DIR/MaterialUses-<template>.txt byte for byte. Positive evidence:
-        each template has at least one recording, each holds at least one use, and the detail counts the uses and the
-        materials (Demo 34 and 34, Blank 3 and 3 when M7 began). A difference goes into the log as a unified diff; a change
-        made on purpose is recorded again with --update-material-uses."""
+        """M7 decision 9, re-scoped by M9a decision 40: every in-place capture run of a template in MATERIAL_USES_CONFIG
+        recorded its material uses (take_capture), and every use each recording holds is a use of
+        GOLDEN_DIR/MaterialUses-<template>.txt, the frozen migration input: the same GUID, caller kind and default hash
+        (material_uses_of), so a call site the migrations never saw fails the step. No live count is fixed: the live uses
+        shrink as M9a's switch takes the models off the material facade (Demo 0 live of 34) and R9c Blank's game code (0
+        live of 3). Positive evidence: the golden is format v1 with at least one use, each template has at least one
+        recording, each one format v1 (a header alone once nothing calls the facade), and the detail says per template
+        "material uses: <n> live of <m> recorded, 0 unseen" (n: the uses each run recorded, a range when the runs differ).
+        An unseen use fails with every such line in the log: migrate its call site; nobody records the golden again
+        (MATERIAL_USES_FROZEN)."""
         details = []
         for name in TEMPLATES:
             golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
             if not golden_path.exists():
-                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: {UPDATE_MATERIAL_USES_COMMAND} writes it')
-            golden = golden_path.read_bytes()
+                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: the frozen migration input the live uses are checked '
+                                 f'against (decision 40) is gone')
+            golden, problem = self.material_uses_of(golden_path.read_bytes())
+            if problem or not golden:
+                raise StepFailed(f'{golden_path.relative_to(ROOT)}: {problem or "it holds no use"}')
+            known = {key for key, _ in golden}
             runs = [record for record in self.material_use_records if record[0] == name]
             if not runs:
                 raise StepFailed(f'{name}: no {MATERIAL_USES_CONFIG} capture run in place recorded its material uses')
-            counts = None
+            live = []
             for _, label, recording, run_log in runs:
                 if not recording.exists():
                     raise StepFailed(f'{name}: the run "{label}" wrote no {recording.name}: the material library did not record '
                                      f'(log: {run_log})')
-                recorded = recording.read_bytes()
-                counts = self.material_use_counts(recorded)
-                if not counts or not counts[0]:
-                    raise StepFailed(f'{name}: the run "{label}" recorded no material use ({recording})')
-                if recorded != golden:
-                    first = self.material_uses_diff(log, golden_path, golden, recorded, recording.name)
-                    raise StepFailed(f'{name}: the run "{label}" recorded other material uses than {golden_path.name} (first: '
-                                     f'{first[:100]!r}; the diff is in the log); uses changed on purpose: '
-                                     f'{UPDATE_MATERIAL_USES_COMMAND}')
-            details.append(f'{name}: {len(runs)} run{"" if len(runs) == 1 else "s"}, each {counts[0]} uses of {counts[1]} '
-                           f'materials, equal to {golden_path.name}')
+                uses, problem = self.material_uses_of(recording.read_bytes())
+                if problem:
+                    raise StepFailed(f'{name}: the run "{label}" wrote no recording of format v1: {problem} ({recording})')
+                unseen = [line for key, line in uses if key not in known]
+                if unseen:
+                    with open(log, 'a', encoding='utf-8') as f:
+                        f.write(f'{name}: the run "{label}" ({recording}) recorded {len(unseen)} use(s) that '
+                                f'{golden_path.name} lacks (GUID, caller kind, default hash):\n' + ''.join(f'  {line}\n' for line in unseen))
+                    raise StepFailed(f'{name}: material uses: {len(uses)} live of {len(golden)} recorded, {len(unseen)} unseen in the '
+                                     f'run "{label}" (first: {unseen[0][:100]!r}; each one is in the log): a call site the '
+                                     f'migrations never saw, to migrate; {golden_path.name} is frozen (decision 40)')
+                live.append(len(uses))
+            counts = str(live[0]) if min(live) == max(live) else f'{min(live)}-{max(live)}'
+            details.append(f'{name}: material uses: {counts} live of {len(golden)} recorded, 0 unseen ({len(runs)} '
+                           f'run{"" if len(runs) == 1 else "s"})')
         return '; '.join(details)
 
     # ---- the launcher's module reload and the headless host (M6) ----
@@ -3394,6 +3461,8 @@ class Gate:
         print(f'[verify] {ROOT}: {what}{", recording baselines" if self.record else ""}')
         print(f'[verify] logs and captures: {self.run_dir}')
         print(f'[verify] baselines: {self.baselines}', flush=True)
+        if self.only:
+            print(f'[verify] --steps: {", ".join(repr(pattern) for pattern in self.only)} (and {", ".join(self.ALWAYS_RUN)})', flush=True)
 
         configs = ('Development',) if self.mode == 'quick' else CAPTURE_CONFIGS
         self.generate_engine()
@@ -3426,6 +3495,8 @@ class Gate:
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
         self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
+        # This script's own checks that run without a build, and FRT.bat verify's --steps forwarding (M9a).
+        self.step('verify self-test', self.lint, 'Tools/Verify/VerifyTest.py')
         if git('rev-parse', '--git-dir') is None:
             self.skip('line endings', 'skipped (not a git checkout)')
         else:
@@ -3464,7 +3535,7 @@ class Gate:
                 for name, kinds in EMPTY_DDC_CAPTURES:
                     self.step(f'captures from an empty and a warm DDC, {name} ({config})', self.empty_and_warm_ddc, config, name, kinds,
                               needs=[('engine', config), (name, config)])
-            # M7 decision 9: what those runs recorded in MATERIAL_USES_CONFIG, against the material-use goldens.
+            # M7 decision 9, M9a decision 40: what those runs recorded in MATERIAL_USES_CONFIG, each use one of the frozen goldens'.
             self.step(f'material uses ({MATERIAL_USES_CONFIG})', self.material_uses,
                       needs=[('engine', MATERIAL_USES_CONFIG), *((name, MATERIAL_USES_CONFIG) for name in TEMPLATES)])
             self.skip('captures with SyncLoadPolicy=Fail', 'skipped (M10)')
@@ -3498,6 +3569,7 @@ class Gate:
             self.skip('cold-cache start after a reboot', 'skipped (manual)')
 
         self.step('git status', self.git_status, status_before)
+        self.unnamed_steps()
         return self.summary(time.monotonic() - started)
 
     def summary(self, seconds):
@@ -3532,8 +3604,7 @@ def parse_options(argv=None):
     group.add_argument('--update-goldens', action='store_true',
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
     group.add_argument('--update-material-uses', action='store_true',
-                       help='record the templates\' material uses again into their goldens (builds Development and runs '
-                            'each template: under the GPU lock), show the diff, run nothing else')
+                       help='refused since M9a: the material-use goldens are frozen migration input (decision 40)')
     parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
     parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
     parser.add_argument('--perf-accept', metavar='PATTERNS', action='append',
@@ -3547,15 +3618,21 @@ def parse_options(argv=None):
                         help='show the editor and game windows (-Automation:Visible=1), still never activated')
     parser.add_argument('--steps', metavar='PATTERNS', action='append',
                         help='run only the steps of the mode these fnmatch patterns name (case-sensitive, comma-separated or the '
-                             'option given again), besides the generates, the builds and git status; not with --record-baselines, '
-                             '--update-goldens or --update-material-uses')
+                             'option given again), besides the generates, the builds and git status; a pattern that names no step '
+                             'of the mode fails the run; not with --record-baselines, --update-goldens or --update-material-uses')
     options = parser.parse_args(argv)
     # A recording swaps a configuration's whole baseline directory in once its captures recorded (store_baselines): with some
-    # captures left out it would delete the others' baselines, which are this machine's and in no repository. The two update
-    # modes run no step, so --steps would be ignored there without a word.
+    # captures left out it would delete the others' baselines, which are this machine's and in no repository. The update
+    # modes run no step, so --steps would be ignored there without a word. Checked first: VerifyTest.py tells by this
+    # refusal beside --update-material-uses, which runs nothing either way, that FRT.bat verify forwarded every --steps
+    # whole, by the patterns it names (repr: a pattern cut, merged or with a caret left in reads differently).
     if options.steps and (options.record_baselines or options.update_goldens or options.update_material_uses):
-        parser.error('--steps runs some of the gate\'s steps; --record-baselines, --update-goldens and --update-material-uses need '
-                     'all of theirs')
+        parser.error(f'--steps runs some of the gate\'s steps (here {", ".join(repr(p) for p in step_patterns(options.steps))}); '
+                     '--record-baselines, --update-goldens and --update-material-uses need all of theirs')
+    # M9a decision 40: the switch wrote Core-Test/Assets/Golden/MaterialUses-<template>.txt, which are frozen since M9a (the
+    # model-materials migration's input, recorded from behaviour before it was migrated): refused with the reason, nothing run.
+    if options.update_material_uses:
+        parser.error('--update-material-uses: ' + MATERIAL_USES_FROZEN)
     return options
 
 
@@ -3564,8 +3641,6 @@ def main():
     options = parse_options()
     if options.update_goldens:
         return Gate(options).update_goldens()
-    if options.update_material_uses:
-        return Gate(options).update_material_uses()
     return Gate(options).run()
 
 

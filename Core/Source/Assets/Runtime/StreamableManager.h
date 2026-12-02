@@ -155,6 +155,30 @@ struct SDerivedIdentity
 };
 
 /**
+ * One import of a transient (§8.14; M9a decision 34): a hard dependency named by the slot the caller holds, which the
+ * transient pins with a private ref for as long as it lives, as a read asset's owner holds its hard dependencies. Its
+ * Finalize finds it by Authored, the id its chunks name it by: Ctx.ResolveId(Authored) answers MakeAssetId64(Authored) and
+ * Ctx.FindSlot of that answers Slot - whatever Slot's state, so the type decides what a Failed or still-loading import
+ * means - even for a slot no id lookup finds (another transient). Engine-only, not module ABI.
+ */
+struct STransientImport
+{
+	SAssetId Authored;
+	HAsset Slot;
+};
+
+// When a transient publishes (M9a decision 34). Pump: its Decode on a worker and its Finalize in a later Pump or wait
+// round, once its imports settled, like a read load (M6's form). Now: Decode and Finalize on the calling (main) thread
+// before RegisterTransient returns, so the handle is complete - Ready, or Failed with its Failed placeholder and one LOAD001
+// line, as a read load fails - with no Pump between; never inside Finalize, Unload, a pool tick or a registry callback
+// (asserted, §8.11's nested rule).
+enum class ETransientPublish : uint8
+{
+	Pump,
+	Now,
+};
+
+/**
  * A request's handle (§8.4): { uint32 Index; uint32 Generation; } into the manager's request table, 8 bytes, module ABI
  * v9, every member out of line. Move-only; destruction releases. An empty request is a completed handle, never null.
  * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
@@ -241,7 +265,8 @@ private:
  * Docs/Assets.md) and handed by the renderer to the GpuTextures pool at attach (CGpuTexturePool::Attach): the per-frame
  * upload budget in tight RGBA8 bytes (at least one texture a frame), the fixed GPU total of every mode until M13 (decision
  * 8), the textures' share of it, and the DirectStorage staging size, which the total gives up first. The pool's budget is
- * (DeterministicGpuBudgetMB - IoStagingMB) * GpuTextureShare. Not module ABI.
+ * (DeterministicGpuBudgetMB - IoStagingMB) * GpuTextureShare; ComputeGpuPoolBudgets below is the split of that total
+ * between the GPU pools (M9a decision 24). Not module ABI.
  */
 struct SGpuResidencyDesc
 {
@@ -250,6 +275,23 @@ struct SGpuResidencyDesc
 	float GpuTextureShare = 0.7f;             // [Assets] GpuTextureShare
 	uint32 IoStagingMB = 128u;                // [Assets] IoStagingMB
 };
+
+// The GPU pools' budgets in bytes (M9a decision 24): what ComputeGpuPoolBudgets gives the GpuTextures and GpuGeometry
+// pools. Not module ABI.
+struct SGpuPoolBudgets
+{
+	uint64 Textures = 0u;
+	uint64 Geometry = 0u;
+};
+
+/**
+ * The one split of the GPU total between the GPU pools (M9a decision 24; until M13 the total is DeterministicGpuBudgetMB
+ * in every mode, M8 decision 8): the total is DeterministicGpuBudgetMB - IoStagingMB (0 when the staging takes it all);
+ * Textures is GpuTextureShare of it rounded to whole KiB (M8's rule, so 0.7 of 1920 MB is 1344 MB exactly although 0.7f is
+ * not), at most the total; Geometry is the rest, so the two sum to the total exactly (576 MB at the defaults). Pure. M13
+ * changes this one function.
+ */
+[[nodiscard]] FRT_CORE_API SGpuPoolBudgets ComputeGpuPoolBudgets (const SGpuResidencyDesc& Desc) noexcept;
 
 /**
  * What a manager is built over (decision 2: tests inject fakes). Catalog, Dispatcher and WorkerPool are required and
@@ -373,11 +415,20 @@ public:
 		// K6: re-runs the transient build of every dirty document after a module load (decision 25).
 		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
 
-		// §8.14 for engine use and tests in M6 (the public form is M10's): a slot of AssetType/Type whose chunks are
-		// already in memory (Chunks: raw bytes, Header first), decoded and finalized like a read one without I/O;
-		// identity derived from Identity, never cooked, never deduplicated. The handle holds it.
+		/**
+		 * §8.14 for engine use and tests (the public RegisterTransient<T> is M10's, a wrapper over this form; M9a decision
+		 * 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded and
+		 * finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never cooked,
+		 * never deduplicated: one slot per call, which no id lookup finds, so two identical calls share an Id64 and never a
+		 * slot. Imports: its hard dependencies by slot (STransientImport), each pinned with a private ref until it unloads.
+		 * Publish: Pump (M6's form: its request walks each import's closure as a request's walk does, so a wait on the handle
+		 * finalizes them too) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool tick
+		 * or a registry callback). The handle holds it; once nothing does, the next Pump frees it, Ready or Failed (never
+		 * Cached: nothing could find it again), and its imports' private refs go with it.
+		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
-			std::span<const SAssetHeapBlock> Chunks, ELoadPriority Priority = ELoadPriority::High);
+			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},
+			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High);
 
 		// CAssetStage::ShutDown (decision 50): the leak report - one line per slot a public ref still holds, with its
 		// debug name and first requester - appended to Out; returns the number of leaked refs.

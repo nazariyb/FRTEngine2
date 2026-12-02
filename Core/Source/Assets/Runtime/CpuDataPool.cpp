@@ -58,14 +58,22 @@ bool CCpuDataPool::IsOverBudget () const noexcept
 
 void CCpuDataPool::Charge (HAsset Slot, uint64 Bytes)
 {
+	// M9a decision 23: every slot's CPU bytes in the column and in ChargedBytes; in ResidentBytes only while the slot's pool
+	// is this one, as decided now and kept with the charge, so a pool installed or removed in between moves nothing.
 	CSlotTable& table = Manager.Table;
-	if (!table.IsLive(Slot))
+	SSlotLoad* const load = Manager.LoadOf(Slot);
+	if (load == nullptr)
 	{
 		return;
 	}
 	const uint64 old = table.GetResidentBytes(Slot, CpuDataPoolColumn);
-	frt_assert(ResidentBytes >= old);
-	ResidentBytes = ResidentBytes - old + Bytes;
+	frt_assert(ChargedBytes >= old);
+	ChargedBytes = ChargedBytes - old + Bytes;
+	const uint64 oldResident = load->bResidentCharge ? old : 0u;
+	const bool bResident = Bytes != 0u && Manager.PoolOf(*load) == this;
+	frt_assert(ResidentBytes >= oldResident);
+	ResidentBytes = ResidentBytes - oldResident + (bResident ? Bytes : 0u);
+	load->bResidentCharge = bResident;
 	table.SetResidentBytes(Slot, CpuDataPoolColumn, Bytes);
 }
 
@@ -79,7 +87,10 @@ uint64 CCpuDataPool::GetSoftCacheBytes () const
 	uint64 bytes = 0u;
 	for (const uint32 index : Manager.CachedSlots)
 	{
-		bytes += GetCharge(Manager.Table.GetHandle(index));
+		if (Manager.Loads[index].bResidentCharge)
+		{
+			bytes += GetCharge(Manager.Table.GetHandle(index));
+		}
 	}
 	return bytes;
 }
@@ -139,7 +150,10 @@ IResidencyPool* CStreamableManager::SImpl::PoolOf (const SSlotLoad& Load) const 
 
 void CStreamableManager::SImpl::ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes)
 {
-	if (CpuPool != nullptr && PoolOf(Load) == CpuPool.get())
+	// M9a decision 23: every slot's CPU bytes, whatever its pool; the CpuData pool counts them as resident only for its own
+	// slots (CCpuDataPool::Charge). A GPU pool's own charge is its type's (the texture type sets its column itself).
+	(void)Load;
+	if (CpuPool != nullptr)
 	{
 		CpuPool->Charge(Slot, Bytes);
 	}

@@ -21,11 +21,15 @@ class CMemoryPool;
  * first pool (CAssetStage owns the manager, so it owns the pool too, decision 50); GetCpuDataPool hands it to the stage
  * (SetDataTypesPool) and to tests. Engine-internal: no game-visible header includes this one.
  *
- * Charges. Each slot is charged, when it publishes, with the TLSF bytes its Finalize calls allocated (the primary
- * CMemoryPool's allocated-bytes counter around them) plus the CAssetHeap bytes its decode output said the payload keeps
- * (SDecodeOutput::ResidentBytes); a reload's swap replaces the charge, an unload, an eviction and the barrier's
- * ReleaseImage drop it. The charge lives in the slot table's ResidentBytes column CpuDataPoolColumn, the pool keeps the
- * sum.
+ * Charges (M9a decision 23). Every slot, whatever its pool, is charged, when it publishes, with its CPU bytes: the TLSF
+ * bytes its Finalize calls allocated (the primary CMemoryPool's allocated-bytes counter around them) plus the CAssetHeap
+ * bytes its decode output said the payload keeps (SDecodeOutput::ResidentBytes); a reload's swap replaces the charge, an
+ * unload, an eviction and the barrier's ReleaseImage drop it. The charge lives in the slot table's ResidentBytes column
+ * CpuDataPoolColumn. The pool keeps two sums: GetChargedBytes, every slot's (the honest CPU total the hosts print), and
+ * GetResidentBytes, only the slots whose pool is this one (IAssetType::GetPool null) - the input of the budget, eviction
+ * and admission below, so bytes CpuData cannot evict (a GPU pool's slots' CPU copies) never hold a CpuData request or
+ * flush its soft cache. Whether a charge counts as resident is decided when it is made and kept with it
+ * (SSlotLoad::bResidentCharge), so dropping it takes off exactly what was added.
  *
  * The soft cache and eviction. A Cached slot (Ready, no counts, §8.7) stays until the pool needs its bytes: a trim evicts
  * Cached slots in the order (load priority, last-used frame, reload cost, id) - the least wanted, the longest unused, the
@@ -67,6 +71,7 @@ public:
 	// ---- IResidencyPool ----
 	[[nodiscard]] FStringLiteral GetName () const override;
 	[[nodiscard]] uint64 GetBudgetBytes () const override;
+	// The charges of the slots whose pool is this one (see Charges above): what the budget, eviction and admission act on.
 	[[nodiscard]] uint64 GetResidentBytes () const override;
 	void TickCpu (const SResidencyContext& Context) override;
 	// Evicts Cached slots in eviction order until BytesToFree are freed or none is left; Opportunistic skips slots used in
@@ -80,10 +85,14 @@ public:
 	[[nodiscard]] bool IsOverBudget () const noexcept;
 	[[nodiscard]] uint32 GetSoftCacheMinFrames () const noexcept { return SoftCacheMinFrames; }
 
-	// Slot's charge becomes Bytes (0: none). Main thread.
+	// Slot's CPU charge becomes Bytes (0: none), counted in GetResidentBytes too when the slot's pool is this one. A slot the
+	// manager keeps no load record of is not charged. Main thread.
 	void Charge (HAsset Slot, uint64 Bytes);
+	// Slot's CPU charge, whatever its pool.
 	[[nodiscard]] uint64 GetCharge (HAsset Slot) const noexcept;
-	// The charges of the soft cache's slots.
+	// Every slot's CPU charge (M9a decision 23): GetResidentBytes plus the CPU bytes of other pools' slots.
+	[[nodiscard]] uint64 GetChargedBytes () const noexcept { return ChargedBytes; }
+	// The charges of the soft cache's slots that count in GetResidentBytes (what this pool's eviction can free).
 	[[nodiscard]] uint64 GetSoftCacheBytes () const;
 	[[nodiscard]] uint64 GetEvictionsTotal () const noexcept { return Evictions; }
 	// The manager's eviction walk counts the slots it evicted from this pool (GetEvictionsTotal). Main thread.
@@ -103,7 +112,8 @@ private:
 
 	CStreamableManager::SImpl& Manager;
 	uint64 BudgetBytes = 0u;
-	uint64 ResidentBytes = 0u;
+	uint64 ResidentBytes = 0u;   // the charges that count as resident
+	uint64 ChargedBytes = 0u;    // every charge
 	uint32 SoftCacheMinFrames = 0u;
 	uint64 Evictions = 0u;
 	memory::CMemoryPool* Watched = nullptr;
