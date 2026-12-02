@@ -115,10 +115,10 @@ struct SFakeGpuFence
 }
 
 /**
- * What a fake GPU destination is: the first member of CFakeGpuTexture and CFakeGpuBuffer, which are standard-layout
- * (static_asserted below), so SIoRead::NativeResource - their GetNative(), the object itself - also points at their Kind
- * and the fake tells a texture given as a buffer, or a buffer as a texture, from the right one. A test may cast a
- * NativeResource straight back to the class it made (static_cast<CFakeGpuTexture*>, as M8's tests do) or use FromNative.
+ * What a fake GPU destination is: the first member of CFakeGpuTexture and CFakeGpuBuffer, at offset 0 of each (static_asserted
+ * below), so the first byte at SIoRead::NativeResource - their GetNative(), the object itself - is their Kind and the fake
+ * tells a texture given as a buffer, or a buffer as a texture, from the right one. A test may cast a NativeResource straight
+ * back to the class it made (static_cast<CFakeGpuTexture*>, as M8's tests do) or use FromNative.
  */
 enum class EFakeGpuResourceKind : uint8
 {
@@ -197,16 +197,18 @@ public:
 	uint32 WritesLanded = 0u;
 };
 
-// Both are standard-layout with Kind first, so each object and its Kind are pointer-interconvertible: a NativeResource is
-// the object (static_cast back to its class is exact) and also its Kind. A virtual function or a base with members would
-// break both; this refuses to compile then.
-static_assert(std::is_standard_layout_v<CFakeGpuTexture> && offsetof(CFakeGpuTexture, Kind) == 0u);
-static_assert(std::is_standard_layout_v<CFakeGpuBuffer> && offsetof(CFakeGpuBuffer, Kind) == 0u);
+// A NativeResource is the object itself, so a static_cast back to its class is exact whatever the layout; GetFakeGpuResourceKind
+// reads Kind as the object's first byte, which holds only while Kind is at offset 0: a virtual function (a vptr first) or a
+// base with members would move it, and this refuses to compile then. (Not is_standard_layout: Debug's std::vector is not.)
+static_assert(!std::is_polymorphic_v<CFakeGpuTexture> && offsetof(CFakeGpuTexture, Kind) == 0u && sizeof(EFakeGpuResourceKind) == 1u);
+static_assert(!std::is_polymorphic_v<CFakeGpuBuffer> && offsetof(CFakeGpuBuffer, Kind) == 0u);
 
-// The kind of the fake GPU destination Native points at (a CFakeGpuTexture's or CFakeGpuBuffer's GetNative()).
+// The kind of the fake GPU destination Native points at (a CFakeGpuTexture's or CFakeGpuBuffer's GetNative()): its first byte.
 [[nodiscard]] inline EFakeGpuResourceKind GetFakeGpuResourceKind (const void* Native) noexcept
 {
-	return *static_cast<const EFakeGpuResourceKind*>(Native);
+	EFakeGpuResourceKind kind;
+	std::memcpy(&kind, Native, sizeof(kind));
+	return kind;
 }
 
 class CFakeIoBackend final : public platform::IIoBackend, private platform::IIoCompletionSink
