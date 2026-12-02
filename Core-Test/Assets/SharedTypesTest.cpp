@@ -597,15 +597,15 @@ TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(gltf->Fields[2].Kind, ETagType::Double);
 	EXPECT_EQ(gltf->Fields[2].Default, "1");
 
-	// No Model.Gltf field changes Analyze, every Texture field does since M8 (decision 25), and an Enum field's default is
-	// one of its values.
+	// Every Texture field changes Analyze since M8 (decision 25), every Model.Gltf field since M9a (decision 11), and an Enum
+	// field's default is one of its values.
 	EXPECT_TRUE(texture->bAllAnalyzeRelevant);
-	EXPECT_FALSE(gltf->bAllAnalyzeRelevant);
+	EXPECT_TRUE(gltf->bAllAnalyzeRelevant);
 	for (const SSettingsSchema* table : { texture, gltf })
 	{
 		for (const SSettingsField& field : table->Fields)
 		{
-			EXPECT_EQ(field.bAnalyzeRelevant, table == texture) << field.Name;
+			EXPECT_TRUE(field.bAnalyzeRelevant) << field.Name;
 			if (field.Kind == ETagType::Enum)
 			{
 				bool bDefaultListed = false;
@@ -867,7 +867,8 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 	}
 	EXPECT_EQ(FindImporterTableRow("model.gltf"), FindImporterTableRow("Model.Gltf")) << "the portable fold";
 	EXPECT_EQ(FindImporterTableRow("Test.Translated"), nullptr) << "a game importer has no Core row";
-	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("Model.Gltf")).IsEmpty());
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Gltf")), "Translate:Model.Gltf");
+	EXPECT_EQ(FStringView(FindImporterTableRow("Model.Gltf")->TranslateBuilder), "Translate:Model.Gltf");
 	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("DataTable.Csv")).IsEmpty()) << "its Translate stays in process until M10";
 
 #if FRT_WITH_DEV_TOOLS

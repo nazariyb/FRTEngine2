@@ -18,6 +18,7 @@
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTreeYaml.h"
@@ -48,6 +49,22 @@ FRT_REFLECT_END()
 FRT_DECLARE_TYPE(rulestypes::SOtherItem, "RulesOther.Item");
 FRT_REFLECT_STRUCT(rulestypes::SOtherItem, meta::DataAsset)
 	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+// A settings type whose fields are not all Analyze-relevant: Mode is, Lod is not. Model.Gltf's frt.GltfSettings was this
+// case until M9a made every field of it relevant (decision 11); no Core importer's settings type is one since.
+namespace rulestypes
+{
+struct SPartlySettings
+{
+	frt::FString Mode = frt::FString("Plain");
+	frt::FString Lod;
+};
+}
+FRT_DECLARE_TYPE(rulestypes::SPartlySettings, "RulesTest.PartlySettings");
+FRT_REFLECT_STRUCT(rulestypes::SPartlySettings, meta::ImporterSettings)
+	FRT_FIELD(Mode, meta::AnalyzeRelevant)
+	FRT_FIELD(Lod)
 FRT_REFLECT_END()
 
 using namespace frt;
@@ -1305,22 +1322,64 @@ TEST(RulesEngine, TheRulesBasisOfAProjectSnapshotFollowsTheEngineFile)
 	EXPECT_EQ(engine.GetRulesBasis(false), engineBasis);
 }
 
+namespace
+{
+constexpr FStringLiteral PartlyImporterName = "RulesTest.Partly";
+constexpr FStringLiteral PartlySettingsType = "RulesTest.PartlySettings";
+constexpr FStringLiteral PartlyExtensions[] = { ".partly" };
+
+// A game importer of the test's own, claiming ".partly", whose settings type is RulesTest.PartlySettings.
+class CPartlyImporter final : public IAssetImporter
+{
+public:
+	CPartlyImporter ()
+	{
+		Desc.Name = PartlyImporterName;
+		Desc.Extensions = PartlyExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("3a7c9e1b5d2f4a6c8e0b1d3f5a7c9e2b").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.SettingsType = PartlySettingsType;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override { return true; }
+
+private:
+	SImporterDesc Desc {};
+};
+}
+
 TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 {
-	// No Model.Gltf setting is Analyze-relevant, so a Type or Label rule's preset of one binds cleanly (the bind-time check
-	// adds nothing). Every texture setting is since M8 (decision 25): the same through a texture preset is the RULE001
-	// that names the preset, and the setting is not applied.
+	// A preset whose fields are not Analyze-relevant binds cleanly in a Type or Label rule (the bind-time check adds
+	// nothing): a test importer's here, since no Core importer's settings type has such a field after M9a. Every texture
+	// setting is Analyze-relevant since M8 (decision 25) and every Model.Gltf setting since M9a (decision 11): the same
+	// through their presets is the RULE001 that names the preset, and the setting is not applied.
+	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SPartlySettings>() };
+	const CPartlyImporter importer;
+	ASSERT_TRUE(RegisterGameImporter(importer, types.GetContext()));
+	SetSettingsTypeForTest("RulesTest.PartlySettings", "RulesTest.Partly");
 	SEngineFixture fixture("SelectorPreset");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  Model.Gltf/Proto: { ScaleFactor: 2 }\n  Texture/Proto: { MaxSize: 256 }\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  RulesTest.Partly/Proto: { Lod: High }\n"
+		"  Model.Gltf/Proto: { ScaleFactor: 2 }\n  Texture/Proto: { MaxSize: 256 }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	std::vector<SDiagnostic> diagnostics;
-	const auto models = fixture.Enter(project, "/Project/Models",
-		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Model, Preset: Model.Gltf/Proto }\n"), &diagnostics);
+	const auto partly = fixture.Enter(project, "/Project/Partly",
+		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Raw, Preset: RulesTest.Partly/Proto }\n"), &diagnostics);
 	EXPECT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 	SFileFacts facts;
+	facts.Type = reflect::core_types::Get().Raw;
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*partly, "/Project/Partly/A.partly", facts), "Lod"), "High");
+
+	diagnostics.clear();
+	const auto models = fixture.Enter(project, "/Project/Models",
+		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Model, Preset: Model.Gltf/Proto }\n"), &diagnostics);
+	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_TRUE(diagnostics[0].Message.Contains("'ScaleFactor' through the preset 'Model.Gltf/Proto'")) << diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Model;
-	EXPECT_EQ(FindSetting(engine.ResolveFile(*models, "/Project/Models/A.gltf", facts), "ScaleFactor"), "2");
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*models, "/Project/Models/A.gltf", facts), "ScaleFactor"), "1") << "refused: the default stands";
 
 	diagnostics.clear();
 	const auto art = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Texture, Preset: Texture/Proto }\n"),
@@ -1329,6 +1388,9 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'")) << diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Texture;
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0") << "refused: the default stands";
+
+	SetSettingsTypeForTest(FStringView());
+	(void)UnregisterGameImporter(importer);
 }
 
 TEST(RulesEngine, LoadsOfTheMountFilesAreSerialised)

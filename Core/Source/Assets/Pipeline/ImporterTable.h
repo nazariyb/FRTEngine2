@@ -34,9 +34,10 @@ struct SRegisterContext;
  * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
  * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
  * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
- * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, and since M8 every field of
+ * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, since M8 every field of
  * frt.TextureSettings (decision 25: its Analyze declares the `Variants` sub-assets, and a settings edit must reach the
- * catalog's InputsOf so a loaded texture reloads); no Model.Gltf field is (its Analyze outputs are facts of the source).
+ * catalog's InputsOf so a loaded texture reloads), and since M9a every field of frt.GltfSettings (decision 11: a
+ * settings edit reaches InputsOf, and the build service's main-thread fast path takes a model's steps).
  */
 namespace frt::assets
 {
@@ -209,7 +210,7 @@ struct SSettingValue { uint16 Field = 0; FString Text; SProvenance Source; };
 /**
  * A file's resolved importer settings: every field of Table present, defaults included, in field order.
  * AnalyzeHash covers the Analyze-relevant fields only - XXH3 of their name/value pairs in field order - so it
- * is 0 for a type without such fields (Texture, Model.Gltf).
+ * is 0 for a type without such fields.
  */
 struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<SSettingValue> Values; uint64 AnalyzeHash = 0; };
 

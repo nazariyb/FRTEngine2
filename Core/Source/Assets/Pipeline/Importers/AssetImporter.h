@@ -30,10 +30,10 @@
  * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
  * CsvTableImporter.h).
  *
- * Analyze outputs are facts of the source (§3.5.2), so no Texture or Model.Gltf setting is Analyze-relevant and their
- * AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash) changes only with a new
- * importer version; DataTable.Csv's four settings are (how the file is read, which row type gathers it), so an edit of
- * one re-analyzes the files it applies to.
+ * A record's AnalyzeStamp is MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash, which covers
+ * the Analyze-relevant settings: DataTable.Csv's four (how the file is read, which row type gathers it), and since M8 and
+ * M9a every setting of Texture and of Model.Gltf (so a settings edit reaches the catalog's InputsOf and the build
+ * service's fast path takes their steps), so an edit of one re-analyzes the files it applies to.
  *
  * Threading: importers are stateless singletons; Analyze is const and runs on CWorkerPool workers, many at once.
  * Everything here is std containers and FString (the CRT heap), never the engine's memory pool: the legacy readers

@@ -25,9 +25,15 @@
 /**
  * The importers' settings types (§7.5; M5 decision 8): plain reflected structs of role ImporterSettings, registered as
  * Core types after every other one (RegisterImporterSettingsTypes). Field order, names, defaults and enum entry names are
- * M3's settings tables, so every Model.Gltf AnalyzeHash and AnalyzeStamp stayed what it was; frt.CsvTableSettings is new
- * with DataTable.Csv (M5 decision 7), and its four fields are Analyze-relevant: they decide how the CSV is read and which
- * row type gathers it.
+ * M3's settings tables; frt.CsvTableSettings is new with DataTable.Csv (M5 decision 7), and its four fields are
+ * Analyze-relevant: they decide how the CSV is read and which row type gathers it.
+ *
+ * frt.GltfSettings since M9a (decision 11): every field is Analyze-relevant, so a rule or meta edit of Hierarchy, Tangents
+ * or ScaleFactor changes the record's AnalyzeStamp, re-analyzes the file (a JSON parse) and reaches the catalog's
+ * InputsOf, and the build service may take the steps of a Model.Gltf record on its main-thread fast path
+ * (SSettingsSchema::bAllAnalyzeRelevant) instead of reading and hashing the source on a worker per step. Model.Gltf's
+ * AnalyzeVersion is new with them and with Analyze's reserved labels (decisions 9, 10: mesh:#flat and material:#default,
+ * declared first), and its Translate step is keyed by the Translate:Model.Gltf row (decision 12; ImporterRows below).
  *
  * frt.TextureSettings since M8 (decisions 21, 25, 26): ColorSpace is the one colour-space enum (assets::ETextureColorSpace,
  * Assets/Types/TextureTypes.h, still reflected as frt.TextureColorSpace with its entry names), every field is
@@ -104,9 +110,9 @@ FRT_REFLECT_STRUCT(frt::assets::importer_settings::STextureSettings, meta::Impor
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::SGltfSettings, meta::ImporterSettings)
-	FRT_FIELD(Hierarchy)
-	FRT_FIELD(Tangents)
-	FRT_FIELD(ScaleFactor)
+	FRT_FIELD(Hierarchy, meta::AnalyzeRelevant)
+	FRT_FIELD(Tangents, meta::AnalyzeRelevant)
+	FRT_FIELD(ScaleFactor, meta::AnalyzeRelevant)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::SCsvTableSettings, meta::ImporterSettings)
@@ -186,7 +192,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("0d7d768cc9eb49ccb87d4123d1260d4f"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
@@ -201,7 +207,7 @@ constexpr SImporterDesc Importers[] = {
 // step's builder name (M9a decision 12).
 constexpr SImporterTableRow ImporterRows[] = {
 	{ "Texture", {} },
-	{ "Model.Gltf", {} },
+	{ "Model.Gltf", "Translate:Model.Gltf" },
 	{ "Material.Legacy", {} },
 	{ "Input.Legacy", {} },
 	{ "Raw", {} },

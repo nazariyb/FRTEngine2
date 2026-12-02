@@ -135,10 +135,14 @@ void AddPathEdge (SAnalyzeResult& Out, uint64 FromSub, FString TargetPath, FStri
 
 /**
  * Model.Gltf (§7.11, Analyze in M3): the JSON only, through vendored cgltf in parse-only mode - a .gltf whole
- * (hashed in the same read), a .glb's JSON chunk alone. glTF-native facts, never Assimp's post-processed ones
- * (no extra default material, no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount),
- * material: (frt.Material) and image: (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the
- * vertex and triangle counts - vertices summed over distinct POSITION accessors, triangles over primitives.
+ * (hashed in the same read), a .glb's JSON chunk alone. First, for every glTF, the two sub-entries of what the
+ * Translate step builds (M9a decisions 9, 10; labels from GltfLabels.h): mesh:#flat (frt.Mesh), the one flattened mesh
+ * under Hierarchy: Flatten, and material:#default (frt.Material), the default material Assimp appends after the
+ * imported ones - declared before the glTF-native entries, so a glTF mesh named "#flat" or material named "#default"
+ * gets the collision error, never the reserved label. Then glTF-native facts, never Assimp's post-processed ones
+ * (no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount), material: (frt.Material) and
+ * image: (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the vertex and triangle counts -
+ * vertices summed over distinct POSITION accessors, triangles over primitives.
  * An external image URI whose file an importer claims is a Build | Path | Declared edge from the image's sub-entry
  * to that file's Texture record. A file with no record of its own - every buffer, and an image no available
  * importer claims (.ktx2, .webp, .dds) - is a Companion only, never an edge: the store gives a companion FILES row
@@ -199,6 +203,9 @@ public:
 		}
 		cgltf_data& data = *document;
 		CLabelMaker labels(In, Out);
+		// What Translate builds (decisions 9, 10), first, for every glTF.
+		(void)labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh);
+		(void)labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material);
 
 		// Vertices are counted once per distinct POSITION accessor (a vertex buffer drawn by several primitives,
 		// or shared by two meshes, is one set of vertices); triangles per primitive, as they are drawn.

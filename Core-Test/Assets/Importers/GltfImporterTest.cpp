@@ -4,14 +4,23 @@
 // Declared edges resolved as Translate's Assimp I/O will open them, buffers (and images no importer claims) as
 // companions only, never edges, since a companion has no record an edge could name - for every
 // Demo model, a .gltf hashed in its one read, and a .glb whose BIN chunk is never read.
+// M9a (decisions 9-11, piece S0b): every glTF first declares what Translate builds, mesh:#flat (frt.Mesh) and
+// material:#default (frt.Material), so a glTF mesh named "#flat" or material named "#default" collides with them and
+// gets no sub-entry; every frt.GltfSettings field is Analyze-relevant, so a rule or meta edit of Hierarchy, Tangents
+// or ScaleFactor gives the record another AnalyzeStamp under the importer's new AnalyzeVersion.
 #include <gtest/gtest.h>
 
 #include <vector>
 
 #include "ImporterTestUtils.h"
 
+#include "Assets/Rules/RulesTestUtils.h"
+
 #include "Assets/FileHash.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Pipeline/Rules.h"
+#include "Platform/FileSystem.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -104,7 +113,8 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	EXPECT_EQ(GetIntTag(result.Tags, "VertexCount"), 2399);
 	EXPECT_EQ(GetIntTag(result.Tags, "TriangleCount"), 4212);
 
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:LOD3spShape", "material:blinn3-fx", "image:#0" }));
+	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:LOD3spShape", "material:blinn3-fx",
+		"image:#0" }));
 	const SSubEntryDecl* mesh = FindSubEntry(result, "mesh:LOD3spShape");
 	ASSERT_NE(mesh, nullptr);
 	EXPECT_EQ(mesh->Type, reflect::core_types::Get().Mesh);
@@ -149,7 +159,15 @@ TEST(GltfImporterTest, EveryDemoModelAnalyzesCleanly)
 		EXPECT_EQ(GetIntTag(result.Tags, "ImageCount"), model.Images);
 		EXPECT_EQ(GetIntTag(result.Tags, "VertexCount"), model.Vertices);
 		EXPECT_EQ(GetIntTag(result.Tags, "TriangleCount"), model.Triangles);
-		EXPECT_EQ(result.SubEntries.size(), static_cast<size_t>(model.Meshes + model.Materials + model.Images));
+		// What Translate builds first (decisions 9, 10), then the glTF-native entries.
+		ASSERT_EQ(result.SubEntries.size(), static_cast<size_t>(2 + model.Meshes + model.Materials + model.Images));
+		EXPECT_EQ(result.SubEntries[0].Label, "mesh:#flat");
+		EXPECT_EQ(result.SubEntries[0].Type, reflect::core_types::Get().Mesh);
+		EXPECT_EQ(result.SubEntries[0].SubId, MakeSubId("mesh:#flat"));
+		EXPECT_TRUE(result.SubEntries[0].Tags.empty());
+		EXPECT_EQ(result.SubEntries[1].Label, "material:#default");
+		EXPECT_EQ(result.SubEntries[1].Type, reflect::core_types::Get().Material);
+		EXPECT_EQ(result.SubEntries[1].SubId, MakeSubId("material:#default"));
 		EXPECT_EQ(result.Companions, (std::vector<FString> { FString(model.Buffer) }));
 		// One edge per external image, none to the buffer; never a link to the _mat<N> files beside the model.
 		EXPECT_EQ(result.Edges.size(), static_cast<size_t>(model.Images));
@@ -181,7 +199,8 @@ TEST(GltfImporterTest, LabelsFollowTheVocabulary)
 	const SAnalyzeResult result = tree.Analyze("Модель/labels.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:Body", "mesh:Body#2", "mesh:#2", "mesh:Body#3", "mesh:Тіло", "mesh:Arm/Left é",
+	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Body", "mesh:Body#2", "mesh:#2", "mesh:Body#3",
+		"mesh:Тіло", "mesh:Arm/Left é",
 		"mesh:#6", "material:Body", "material:#1", "image:Skin" }));
 	for (const SSubEntryDecl& sub : result.SubEntries)
 	{
@@ -199,7 +218,7 @@ TEST(GltfImporterTest, SubIdCollisionIsAnErrorAndSkipsTheLaterObject)
 		"meshes":[{"name":"Body#2","primitives":[]},{"name":"Body","primitives":[]},{"name":"Body","primitives":[]}]})");
 	const SAnalyzeResult result = tree.Analyze("collide.gltf");
 	EXPECT_EQ(result.Status, EImportStatus::Analyzed);
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:Body#2", "mesh:Body" }));
+	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Body#2", "mesh:Body" }));
 	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Error);
 	EXPECT_EQ(result.Diagnostics[0].Subject, "/Project/collide.gltf#mesh:Body#2");
@@ -252,7 +271,8 @@ TEST(GltfImporterTest, EscapedSurrogatePairsAreOneCharacter)
 		"images":[{"uri":"\ud83d\ude00.png"}]})");
 	const SAnalyzeResult result = tree.Analyze("E/model.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:\xF0\x9F\x98\x80", "mesh:\xF0\x9F\x98\x80 B", "mesh:lone \xEF\xBF\xBD!",
+	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:\xF0\x9F\x98\x80", "mesh:\xF0\x9F\x98\x80 B",
+		"mesh:lone \xEF\xBF\xBD!",
 		"mesh:\xEF\xBF\xBD", "image:#0" }));
 	const SSubEntryDecl* emoji = FindSubEntry(result, "mesh:\xF0\x9F\x98\x80");
 	ASSERT_NE(emoji, nullptr);
@@ -346,7 +366,7 @@ TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 	tree.WriteBinary("Rocks/rock.glb", MakeGlb(Json, 64u));
 	const SAnalyzeResult glb = tree.Analyze("Rocks/rock.glb");
 	ASSERT_EQ(glb.Status, EImportStatus::Analyzed) << DescribeDiagnostics(glb).CStr();
-	EXPECT_EQ(GetLabels(glb), (std::vector<FString> { "mesh:Rock", "image:Albedo" }));
+	EXPECT_EQ(GetLabels(glb), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Rock", "image:Albedo" }));
 	ASSERT_EQ(glb.Edges.size(), 1u);
 	EXPECT_EQ(glb.Edges[0].TargetPath, "/Project/Rocks/albedo.png");
 	EXPECT_EQ(glb.Edges[0].FromSub, MakeSubId("image:Albedo"));
@@ -379,4 +399,119 @@ TEST(GltfImporterTest, MalformedDocumentsFailAndKeepTheModelType)
 		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(result.Diagnostics[0].Subject, CImporterTree::MountPath(file));
 	}
+}
+
+// Decisions 9 and 10: the reserved labels are declared first, so a glTF mesh literally named "#flat" and a glTF material
+// literally named "#default" each get the collision error and no sub-entry, never the reserved label; a "#"-word cannot
+// collide with an unnamed object's "#<index>" label, and an object of another kind may use the word.
+TEST(GltfImporterTest, AMeshNamedFlatAndAMaterialNamedDefaultCollideWithTheReservedLabels)
+{
+	const CImporterTree tree("Reserved");
+	tree.Write("reserved.gltf", R"({"asset":{"version":"2.0"},
+		"meshes":[{"name":"#flat","primitives":[]},{"primitives":[]},{"name":"#default","primitives":[]}],
+		"materials":[{"name":"#default"},{"name":"#flat"}]})");
+	const SAnalyzeResult result = tree.Analyze("reserved.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:#1", "mesh:#default", "material:#flat" }));
+	EXPECT_EQ(FindSubEntry(result, "mesh:#flat")->Type, reflect::core_types::Get().Mesh) << "the reserved entry, not the glTF mesh";
+	EXPECT_EQ(FindSubEntry(result, "material:#default")->Type, reflect::core_types::Get().Material);
+	ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 2u) << DescribeDiagnostics(result).CStr();
+	const SDiagnostic* mesh = FindDiagnostic(result, "the mesh 'mesh:#flat' (index 0)");
+	ASSERT_NE(mesh, nullptr) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(mesh->Subject, "/Project/reserved.gltf#mesh:#flat");
+	EXPECT_NE(FindDiagnostic(result, "the material 'material:#default' (index 0)"), nullptr) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(GetIntTag(result.Tags, "MeshCount"), 3);      // the record still counts every glTF object
+	EXPECT_EQ(GetIntTag(result.Tags, "MaterialCount"), 2);
+}
+
+namespace
+{
+constexpr FStringLiteral ModelMetaHead = "FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\n";
+
+// A rules engine over a tree with a glTF at /Project/M/Ship.gltf, its meta (when Meta is not empty: its Settings block)
+// and Rules as the project's rule file: the record's AnalyzeStamp as a scan resolves it, and its Analyze.
+struct SResolvedModel
+{
+	SEffectiveFileSettings Settings;
+	SAnalyzeResult Result;
+	uint64 Stamp = 0u;
+};
+
+SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStringView Meta)
+{
+	const test::rules::CRulesTree tree(Name);
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules(Rules);
+	const std::filesystem::path gltf = tree.Tree.ProjectContent() / "M" / "Ship.gltf";
+	std::error_code ec;
+	std::filesystem::create_directories(gltf.parent_path(), ec);
+	EXPECT_TRUE(platform::WriteFileBytes(gltf, FStringView(R"({"asset":{"version":"2.0"},"meshes":[{"name":"Hull","primitives":[]}]})").AsBytes()));
+	SMetaParseResult meta;
+	SFileFacts facts;
+	if (!Meta.IsEmpty())
+	{
+		const FString text = FString(ModelMetaHead.View()) + Meta;
+		std::filesystem::path metaPath = gltf;
+		metaPath += ".meta";
+		EXPECT_TRUE(platform::WriteFileBytes(metaPath, text.AsBytes()));
+		ParseMeta(text, meta);
+		EXPECT_EQ(meta.State, EMetaParseState::Ok) << text.CStr();
+		facts.Meta = &meta.Meta;
+	}
+	const CMountTable mounts = tree.Resolve();
+	CRulesEngine engine(mounts, {});
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const SScanScope> scope = engine.OpenScope("/Project", diagnostics);
+	EXPECT_NE(scope, nullptr) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+	SResolvedModel out;
+	if (scope == nullptr)
+	{
+		return out;
+	}
+	out.Settings = engine.ResolveFile(*scope, "/Project/M/Ship.gltf", facts);
+	EXPECT_EQ(out.Settings.Importer, FindImporter("Model.Gltf"));
+	if (out.Settings.Importer != nullptr)
+	{
+		out.Stamp = MakeAnalyzeStamp(out.Settings.Importer->AnalyzeVersion, out.Settings.Settings.AnalyzeHash);
+	}
+	const SMount* mount = mounts.Find("Project");
+	const std::optional<SAnalyzeInput> input = mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/M/Ship.gltf") : std::nullopt;
+	EXPECT_TRUE(input.has_value());
+	if (input.has_value())
+	{
+		(void)AnalyzeFile(*input, out.Settings, out.Result);
+	}
+	return out;
+}
+}
+
+// Decision 11: every frt.GltfSettings field is Analyze-relevant, so a rule edit and a meta edit of Hierarchy (and of
+// Tangents and ScaleFactor) each give the record another AnalyzeStamp - the file is analyzed again and the catalog's
+// InputsOf moves - while the same effective settings give the same stamp wherever they are set; the importer's
+// AnalyzeVersion is M9a's.
+TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
+{
+	const SImporterDesc* importer = FindImporter("Model.Gltf");
+	ASSERT_NE(importer, nullptr);
+	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("0d7d768cc9eb49ccb87d4123d1260d4f").value_or(SGuid {}));
+
+	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
+	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();
+	EXPECT_EQ(GetLabels(plain.Result), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Hull" }));
+	const SResolvedModel rule = ResolveAndAnalyzeModel("Модель правило",
+		"FormatVersion: 1\nRules:\n  - { Match: \"M/**\", For: Model.Gltf, Settings: { Hierarchy: Preserve } }\n", "");
+	const SResolvedModel meta = ResolveAndAnalyzeModel("Модель мета", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Preserve\n");
+	const SResolvedModel tangents = ResolveAndAnalyzeModel("Модель дотичні", "FormatVersion: 1\n", "Settings:\n  Tangents: Import\n");
+	const SResolvedModel scale = ResolveAndAnalyzeModel("Модель масштаб", "FormatVersion: 1\n", "Settings:\n  ScaleFactor: 0.01\n");
+	const SResolvedModel spelled = ResolveAndAnalyzeModel("Модель явно", "FormatVersion: 1\n", "Settings:\n  Hierarchy: Flatten\n");
+	EXPECT_NE(plain.Settings.Settings.AnalyzeHash, 0u) << "every glTF setting enters the hash, defaults included";
+	EXPECT_NE(rule.Stamp, plain.Stamp) << "a rule's Hierarchy";
+	EXPECT_NE(meta.Stamp, plain.Stamp) << "a meta's Hierarchy";
+	EXPECT_EQ(meta.Stamp, rule.Stamp) << "the same effective settings, wherever they are set";
+	EXPECT_NE(tangents.Stamp, plain.Stamp) << "Tangents";
+	EXPECT_NE(scale.Stamp, plain.Stamp) << "ScaleFactor";
+	EXPECT_NE(scale.Stamp, tangents.Stamp);
+	EXPECT_EQ(spelled.Stamp, plain.Stamp) << "the default spelled out is the default";
+	EXPECT_EQ(GetLabels(rule.Result), GetLabels(plain.Result)) << "Analyze declares the same entries under Preserve (Translate refuses it)";
 }
