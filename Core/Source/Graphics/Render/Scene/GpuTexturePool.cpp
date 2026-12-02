@@ -140,6 +140,30 @@ public:
 		, Allocator(InAllocator)
 	{}
 
+	// A texture still held here when the ops go is one a GPU batch still wrote when the pool went: a detach whose drain gave
+	// up, and the backend's own detach too (an I/O thread that never reported), so LeakInFlight kept the batch and its source
+	// bytes. It goes through Destroy as every other texture does, before the device shuts down (the pool's Shutdown precedes
+	// the device's): its views and its placed range retire with the device's fence, at the latest in the device's Shutdown,
+	// after the queue flush. Dropped here, its range would never return to the device's allocator, which reports and asserts
+	// a range still placed as it goes.
+	~CNvrhiTextureDeviceOps () override
+	{
+		if (Device.GetNvrhi() == nullptr)
+		{
+			return;   // the device already shut down (no engine path): nothing can retire anything any more
+		}
+		for (rhi::SGpuTexture& texture : Textures)
+		{
+			if (texture.IsValid())
+			{
+				Device.Destroy(texture);
+			}
+		}
+	}
+
+	CNvrhiTextureDeviceOps (const CNvrhiTextureDeviceOps&) = delete;
+	CNvrhiTextureDeviceOps& operator= (const CNvrhiTextureDeviceOps&) = delete;
+
 	STextureGpu Create (const STextureCreateDesc& Desc) override
 	{
 		// RGBA8 typeless in COMMON, DirectStorage's destination state, read through an sRGB view for Srgb and a linear one
