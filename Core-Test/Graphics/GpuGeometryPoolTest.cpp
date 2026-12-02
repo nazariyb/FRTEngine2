@@ -371,13 +371,20 @@ public:
 		const HAsset slot = Table.CreateSlot(init);
 		EXPECT_TRUE(slot.IsValid());
 		(void)Table.BumpContentVersion(slot);
+		SlotNames.insert_or_assign(Table.GetId64(slot).Value, FString(Name));
 		return slot;
 	}
 
+	// Admit as a mesh type does, with the mesh's name in its streams (the table keeps debug names in dev builds only).
 	void Admit (HAsset Owner, const SSyntheticMesh& Mesh, bool bTransient = false)
 	{
 		SGeometryStreams streams = Mesh.Streams;
 		streams.bTransient = bTransient;
+		const auto name = SlotNames.find(Table.GetId64(Owner).Value);
+		if (name != SlotNames.end())
+		{
+			streams.DebugName = name->second;
+		}
 		Pool.Admit(Owner, SIssueOrder { ++NextOrder, 0u }, streams);
 	}
 
@@ -483,6 +490,7 @@ public:
 	graphics::CRenderContext Render;
 	std::vector<platform::SNativeFence> Waits;
 	std::vector<platform::SNativeFence> LastWaits;
+	std::unordered_map<uint64, FString> SlotNames;   // by Id64
 	uint64 Frame = 0u;
 	uint64 NextId = 0u;
 	uint64 NextOrder = 0u;
@@ -901,7 +909,10 @@ TEST(GpuGeometryPoolTest, AFailedGroupFailsItsMeshAloneWithOneLineNamingItsModel
 	EXPECT_EQ(CountLines(capture, FailureCode()), 1u) << "one line";
 	const FString line = FirstLineWith(capture, FailureCode());
 	EXPECT_TRUE(line.Contains("Models/B.gltf#mesh:#flat")) << line.CStr();
-	EXPECT_TRUE(line.Contains("the mesh of Models/B.gltf")) << "the referrer chain: " << line.CStr();
+	// The referrer chain: the model whose imports name the mesh, by its debug name (dev builds keep one), else its id.
+	const FString chain = FRT_WITH_DEV_TOOLS ? FString("the mesh of Models/B.gltf")
+		: FString::Format("the mesh of model {:016x}", world.Table.GetId64(modelB).Value);
+	EXPECT_TRUE(line.Contains(chain)) << "the referrer chain: " << line.CStr();
 	EXPECT_TRUE(line.Contains("its GPU write failed")) << line.CStr();
 	const SGeometryPoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.Failed, 1u);
