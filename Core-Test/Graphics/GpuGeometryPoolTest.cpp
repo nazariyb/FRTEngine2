@@ -1119,6 +1119,7 @@ TEST(GpuGeometryPoolTest, ASlotReusedWhileItsOldMeshIsStillWrittenGetsItsOwnByte
 	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "B" }));
 	EXPECT_EQ(world.Pool.GetSlotState(meshB).Uses, 1u);
 	ExpectSetHolds(world.PublishedSet(meshB), b);
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u) << "A's buffers stay while its write may still land";
 
 	ASSERT_TRUE(world.Gate.Release(0u));
 	world.Tick();
