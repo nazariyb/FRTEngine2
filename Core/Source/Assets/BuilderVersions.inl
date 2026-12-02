@@ -94,7 +94,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
 // list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
-FRT_BUILDER("Material", "178d08ade3ff4d479eb645ea27667f4b", "dc181ec557f9e30b",
+FRT_BUILDER("Material", "5a9ab20718ee4c3ca51884c795d12a8e", "2d19bc1c7f5248ca",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"

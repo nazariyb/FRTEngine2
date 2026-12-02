@@ -4,8 +4,9 @@
 // of materials written here), ResolvePath answers from a table of texture records, GetSubAssetRemap from a table of Remap
 // targets, and every call is recorded. Invariants:
 // - the sub-asset whose label's sub-id is the asset's builds from that label's description and nothing else (its source,
-//   the model's file, is never read): every factor lands in the cooked frt.Material bit for bit (awkward floats included;
-//   a -0 cooks as +0, the cooked format's rule for every float),
+//   the model's file, is never read): every factor lands in the cooked frt.Material bit for bit (awkward floats included,
+//   among them colour channels whose shortest text SColor's double-first reader would round twice; a -0 cooks as +0, the
+//   cooked format's rule for every float),
 //   the alpha mode by its frt.AlphaMode name, double-sidedness, normal.scale and occlusion.strength as the C++ defaults,
 //   and each slot's texture as a soft import; the present mask is every leaf (MaterialAllLeavesMask), also for a material
 //   the import sets nothing of; the Header is byte for byte the one a `.frt` document stating the same values for every
@@ -31,9 +32,11 @@
 #include <algorithm>
 #include <bit>
 #include <cfloat>
+#include <charconv>
 #include <memory>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -513,6 +516,43 @@ TEST(MaterialFromModelTest, EveryFactorAndSlotOfItsLabelsDescriptionLandsBitForB
 		EXPECT_EQ(Decode(*documentHeader, Guid(DocumentGuid)).Mask, graphics::MaterialAllLeavesMask);
 		EXPECT_EQ(*header, *documentHeader) << "a model material cooks exactly as a document deciding every leaf the same way";
 	}
+}
+
+TEST(MaterialFromModelTest, AColourChannelKeepsItsBitsWhereItsShortestTextReadThroughADoubleWouldNot)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	// SColor's reader (Reflect/CustomOps.h) reads a channel's text as a double and narrows it. For these two floats the
+	// shortest float text rounds twice that way and comes back one ulp up; the builder writes a channel's exact value.
+	const float awkward = std::bit_cast<float>(uint32 { 0x15ae43fdu });
+	const float negative = std::bit_cast<float>(uint32 { 0x95ae43fdu });
+	for (const float value : { awkward, negative })
+	{
+		const FString text = Number(value);
+		const FStringView view = text.View();
+		double parsed = 0.0;
+		const std::from_chars_result read = std::from_chars(view.GetData(), view.GetData() + view.Len(), parsed);
+		ASSERT_EQ(read.ec, std::errc()) << text.CStr();
+		EXPECT_NE(Bits(static_cast<float>(parsed)), Bits(value)) << "the premise: " << text.CStr() << " rounds twice through a double";
+	}
+
+	SModelMaterial body = BodyMaterial();
+	body.BaseColor[0] = awkward;
+	body.BaseColor[3] = negative;
+	body.Emissive[1] = negative;
+	body.Emissive[2] = awkward;
+	const SModelMaterial materials[] = { body };
+	const std::unique_ptr<CModelBuildContext> context = MakeSubAssetContext(BodyLabel, materials);
+	AddMainTextures(*context);
+	const std::optional<std::vector<uint8>> header = Build(*context);
+	ASSERT_TRUE(header.has_value()) << context->Describe().CStr();
+	EXPECT_TRUE(context->Diagnostics.empty()) << context->Describe().CStr();
+	const graphics::SMaterialData data = Decode(*header, Guid(ModelGuid)).Data;
+	EXPECT_EQ(Bits(data.Albedo.Color.R), 0x15ae43fdu);
+	EXPECT_EQ(Bits(data.Albedo.Color.G), Bits(body.BaseColor[1]));
+	EXPECT_EQ(Bits(data.Albedo.Color.A), 0x95ae43fdu);
+	EXPECT_EQ(Bits(data.Emissive.Color.R), Bits(body.Emissive[0]));
+	EXPECT_EQ(Bits(data.Emissive.Color.G), 0x95ae43fdu);
+	EXPECT_EQ(Bits(data.Emissive.Color.B), 0x15ae43fdu);
 }
 
 TEST(MaterialFromModelTest, AMaterialTheImportSetsNothingOfStillDecidesEveryLeafAsTheCppDefaults)
