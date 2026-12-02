@@ -21,7 +21,8 @@
 //   payload outlives the request's walk and its nested wait: unloaded in the next full Pump's step 7, as a swap's old
 //   payload, so a raw pointer from Get() taken before stays valid until then (§8.3). An owner whose asset changed while it
 //   was Cached loads again with the dependencies its record lists now, and its change is read by that load. A reload given
-//   up before it published lists the slot Unloaded when it is freed.
+//   up before it published lists the slot Unloaded when it is freed. A module barrier unloads a retired payload at its
+//   Discard step, before the image goes.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -46,6 +47,7 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Platform/ModuleRelease.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 
@@ -775,6 +777,51 @@ TEST(StreamableTransient, AnOwnersReloadGivenUpBeforeItPublishesListsItUnloadedA
 	world.Engine().UnregisterPool(pool);
 }
 
+
+// A module barrier between the revive rule and the next full Pump: its Discard step unloads the retired payload, before the
+// image goes (its type could be the image's own) - nothing retired outlives a module release - and after the resume the
+// owner's reload finishes; the next Pump's step 7 has nothing left to unload.
+TEST(StreamableTransient, AModuleBarrierUnloadsAPayloadTheReviveRuleRetiredBeforeTheImageGoes)
+{
+	CDependencyPool pool;
+	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 mesh = TestId(2u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { ModelText("model", { TestGuid(2u) }) });
+	world.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { "mesh" });
+	world.Catalog.AddHardDependency(owner, mesh);
+	{
+		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return first.IsComplete(); }));
+	}
+	world.Pump();
+	const HAsset ownerSlot = world.Table.Find(owner);
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached);
+	EvictDependencies(world, pool);
+	world.Types.Model.ResetCounters();
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	ASSERT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its payload retired";
+	EXPECT_EQ(world.Types.Model.Unloads, 0u);
+
+	uint32 unloadsBeforeTheImageGoes = ~0u;
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&] { world.Pool.CancelAllAndDrain(); };
+	steps.Unload = [&] { unloadsBeforeTheImageGoes = world.Types.Model.Unloads; };
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	world.Pool.BumpEpoch();
+	EXPECT_EQ(unloadsBeforeTheImageGoes, 1u) << "the retired payload, unloaded at the barrier's Discard step";
+	EXPECT_EQ(world.Types.Model.Destroyed, 1u);
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return again.IsComplete(); }));
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ world.Table.Find(mesh) }));
+	world.Pump();
+	EXPECT_EQ(world.Types.Model.Unloads, 1u) << "nothing retired is left for step 7";
+	world.Handles.push_back(std::move(again));
+	world.Engine().UnregisterPool(pool);
+}
 
 // ---------------- A Pump transient's request ----------------
 
