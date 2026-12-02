@@ -834,18 +834,18 @@ std::optional<SBuildFileStamp> MakeFileStamp (FStringView MountPath, const std::
 	return SBuildFileStamp { FString(MountPath), Before->Size, Before->LastWriteTime, Before->Identity };
 }
 
-// Out with Stamp in it: one per name, the latest kept.
+// Out with Stamp in it: one per name, the latest kept, sorted by name - whatever order a build read its files in, so that a
+// state hit, which stamps them as it judges its recorded inputs, gives an unchanged entry the same list (and appends nothing).
 void NoteFileStamp (std::vector<SBuildFileStamp>& Out, SBuildFileStamp Stamp)
 {
-	for (SBuildFileStamp& existing : Out)
+	const auto at = std::lower_bound(Out.begin(), Out.end(), Stamp.Name,
+		[] (const SBuildFileStamp& Existing, const FString& Name) { return Existing.Name.View() < Name.View(); });
+	if (at != Out.end() && at->Name == Stamp.Name)
 	{
-		if (existing.Name == Stamp.Name)
-		{
-			existing = std::move(Stamp);
-			return;
-		}
+		*at = std::move(Stamp);
+		return;
 	}
-	Out.push_back(std::move(Stamp));
+	Out.insert(at, std::move(Stamp));
 }
 
 // A file read whole with its stat before and after, for a recorded input: the bytes (nullopt: unreadable) and its stamp.

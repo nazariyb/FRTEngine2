@@ -1066,6 +1066,26 @@ TEST_F(BuildServiceTranslateTest, DdcVerifyRebuildsTheTranslateStepsHitAndCounts
 	EXPECT_EQ(build002, 1u) << "one BUILD002 line naming the Translate step";
 }
 
+// A Translate that reads two files out of their names' order records their stamps by name, as a state hit stamps them while
+// it judges the entry's (sorted) inputs: a worker's state hit over an unchanged entry - here -Ddc:Verify's, which sends
+// every step to a worker - appends nothing.
+TEST_F(BuildServiceTranslateTest, ATranslateReadingFilesOutOfNameOrderAppendsNothingOnAWorkerStateHit)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}bin Анкер.tdat\n", ShipSource).View());
+	WriteContent("Моделі/Анкер.tdat", "anchor data");
+	StartRegistry();
+	BuildCold();
+	const std::optional<SBuildStateEntry> cold = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(cold.has_value());
+	ASSERT_EQ(cold->FileStamps.size(), 2u);
+	EXPECT_TRUE(cold->FileStamps[0].Name.View() < cold->FileStamps[1].Name.View())
+		<< "by name, though read the other way round: " << cold->FileStamps[0].Name.CStr();
+	CBuildService& verifying = MakeService(true, nullptr, 100.0f);
+	BuildAll(verifying);
+	EXPECT_EQ(verifying.GetCounters().VerifyChecks, 4u) << "every step a worker's state hit";
+	EXPECT_EQ(verifying.GetCounters().StateAppends, 0u) << "every entry unchanged, the Translate step's stamps included";
+}
+
 TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001NamingTheTranslateStep)
 {
 	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
