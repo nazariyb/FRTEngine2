@@ -23,6 +23,11 @@
 //   holds - no second translation - in this service and the next;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
 //   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
+// Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
+// Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
+// source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
+// requesting step (the 8-worker case translates 3 times, its Translate taking 100 ms so that no step finds another's value
+// stored first); a read-only service's logs opened for appending; no BUILD001 naming the Translate step.
 // Dev builds only (the build service is a dev tool); every wait bounded (EnsureNow and PumpUntil with deadlines, a
 // barrier of 10 s at most).
 #include <gtest/gtest.h>
@@ -81,11 +86,14 @@ std::atomic<uint32> GSourceReads { 0u };      // ReadSource calls of any step (t
 // at most) until all have arrived, and every later run passes.
 std::atomic<uint32> GBarrierExpected { 0u };
 std::atomic<uint32> GBarrierArrived { 0u };
+// How long the importer's Translate takes, in ms: long enough, where a case sets it, that Translate steps made at once
+// for one record would all run before any stored its value (so sharing one step is what keeps the count at 1).
+std::atomic<uint32> GTranslateDelayMs { 0u };
 
 void ResetCounts ()
 {
 	for (std::atomic<uint32>* count : { &GTranslateRuns, &GMainRuns, &GMainBuilds, &GPartRuns, &GPartBuilds, &GSourceReads, &GBarrierExpected,
-		&GBarrierArrived })
+		&GBarrierArrived, &GTranslateDelayMs })
 	{
 		count->store(0u, std::memory_order_release);
 	}
@@ -211,6 +219,7 @@ public:
 	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
 	{
 		GTranslateRuns.fetch_add(1u, std::memory_order_acq_rel);
+		std::this_thread::sleep_for(std::chrono::milliseconds(GTranslateDelayMs.load(std::memory_order_acquire)));
 		const FStringView folder = GetMountPathParent(Context.GetAsset().MountPath);
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
@@ -709,6 +718,7 @@ TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceWhenItsThreeStepsAskT
 	StartRegistry();
 	CBuildService& service = MakeService();
 	GBarrierExpected.store(3u, std::memory_order_release);
+	GTranslateDelayMs.store(100u, std::memory_order_release);   // three Translate steps made at once would each translate
 	for (const SAssetId64 id : Steps())
 	{
 		ASSERT_EQ(service.Ensure(id, EBuildPriority::Escalated), EEnsureResult::Building);
