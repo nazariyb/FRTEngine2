@@ -739,12 +739,18 @@ struct SUpstreamCommit
 	std::shared_ptr<SStepRun> Run;
 	SBuildStateEntry Entry;
 	uint32 BuildCount = 0u;
+	uint32 JournalLines = 0u;
 	bool bSucceeded = false;
 	bool bStateHit = false;
 	bool bTransient = false;
 	bool bRestarted = false;
 	bool bRecordFailure = true;
 	bool bCrashRefused = false;
+	bool bVerified = false;             // -Ddc:Verify rebuilt its hit ...
+	bool bVerifyMismatch = false;       // ... and the values differed (BUILD002, the last of Entry's diagnostics)
+	// The scheduler cancelled it (its run may have gone on to its end: Translate polls no cancel): its result is discarded,
+	// as a cancelled request's is (CommitStore), and only the Translate runs it made are counted.
+	bool bCancelled = false;
 	std::vector<FString> Diagnostics;   // the run's result's
 };
 
@@ -2007,6 +2013,10 @@ struct CBuildService::SImpl
 		bool bRetry = false;
 	};
 	std::map<SAssetId64, STranslateState> Translates;   // by record id
+	// The records whose Translate step -Ddc:Verify rebuilt in this service: planned without verification from then on. Each of
+	// a record's steps requested on its own resolves the Translate step anew, and its verification (Assimp, for a model) is
+	// paid once, not once per step.
+	std::set<SAssetId64> VerifiedTranslates;
 	CUpstreamCommits UpstreamCommits;           // ended runs of steps resolved only as upstreams, taken by CommitUpstreamRuns
 	// The latest failure of a step resolved only as an upstream, by scheduler key, until it succeeds: a Translate step's
 	// names it in its dependents' failures (BUILD001).
@@ -2335,7 +2345,7 @@ struct CBuildService::SImpl
 		plan.Heap = &GetHeap();
 		plan.Journal = bLogsOpen && !bQuiesced ? &Journal : nullptr;
 		plan.DamagedUpstreams = &DamagedUpstreams;
-		plan.VerifyPercent = Desc.VerifyPercent;
+		plan.VerifyPercent = VerifiedTranslates.contains(RecordId) ? 0.0f : Desc.VerifyPercent;
 		plan.ReadSourceHook = &ReadSourceHook;
 		plan.UpstreamCommits = &UpstreamCommits;
 
@@ -2584,7 +2594,7 @@ struct CBuildService::SImpl
 	bool IsEntryCurrentOnMainThread (SStepPlan& Plan, uint32 Depth, std::vector<FString>& OutUpstreams)
 	{
 		if (Plan.Kind != EStepKind::Store || Plan.bBypass || !Plan.Previous
-			|| (Plan.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(Plan.Previous->Key, Desc.VerifyPercent)))
+			|| (Plan.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(Plan.Previous->Key, Plan.VerifyPercent)))
 		{
 			return false;
 		}
@@ -2778,27 +2788,31 @@ struct CBuildService::SImpl
 		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
 		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
 		// points at the service's journal and hook and the registry's rules). A step resolved only as an upstream hands each
-		// run that ends - not one that needs inputs, nor a cancelled one - to UpstreamCommits from its worker, before the
-		// scheduler hears of it: so its entry is committed before any step that needs it runs again or fails on it.
+		// run that ends - not one that needs inputs - to UpstreamCommits from its worker, before the scheduler hears of it: so
+		// its entry is committed before any step that needs it runs again or fails on it. A cancelled one is handed on too,
+		// marked, so that the Translate runs it made are counted (its result is not committed).
 		step.Run = [run, token = CStepToken(LiveSteps)] (CBuildStepContext& Context) -> SBuildStepResult
 		{
 			CStepRunner runner(*run, Context);
 			SBuildStepResult result = runner.Execute();
 			const SStepPlan& plan = run->Plan;
-			if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr && result.Status != EBuildStepStatus::NeedInputs
-				&& !CBuildStepContext::IsCancelled())
+			if (plan.bCommitAsUpstream && plan.UpstreamCommits != nullptr && result.Status != EBuildStepStatus::NeedInputs)
 			{
 				const SStepOutcome& out = run->Outcome;
 				SUpstreamCommit commit;
 				commit.Run = run;
 				commit.Entry = out.Entry;
 				commit.BuildCount = out.BuildCount;
+				commit.JournalLines = out.JournalLines;
 				commit.bSucceeded = out.bSucceeded && result.Status == EBuildStepStatus::Succeeded;
 				commit.bStateHit = out.bStateHit;
 				commit.bTransient = out.bTransient;
 				commit.bRestarted = out.bRestarted;
 				commit.bRecordFailure = out.bRecordFailure;
 				commit.bCrashRefused = out.bCrashRefused;
+				commit.bVerified = out.bVerified;
+				commit.bVerifyMismatch = out.bVerifyMismatch;
+				commit.bCancelled = CBuildStepContext::IsCancelled();
 				commit.Diagnostics = result.Diagnostics;
 				plan.UpstreamCommits->Add(std::move(commit));
 			}
@@ -2812,9 +2826,12 @@ struct CBuildService::SImpl
 	 * commits a requested step's: an owner's BuildState entry appended (a build or a refreshed stamp; a builder's failure
 	 * under the key it failed with, beside the last good output), a crash it ran to its end cleared, a repair it made ended.
 	 * Nothing is published (a dependent reads it through the scheduler) and no step counter moves but Translated (a
-	 * Translate step's runs) and StateAppends; a failure is kept, by key, for its dependents' message (UpstreamFailures).
-	 * A request that joined such a run (an Ensure of a `base:`) appends nothing more for it (SStepRun::bEntryCommitted).
-	 * Owner thread: before every commit round's commits and every Ensure.
+	 * Translate step's runs, a cancelled one's too), JournalAppends, StateAppends and -Ddc:Verify's VerifyChecks and
+	 * VerifyMismatches (a mismatch logged as CommitStore logs one); a failure is kept, by key, for its dependents' message
+	 * (UpstreamFailures). A request that joined such a run (an Ensure of a `base:`) appends nothing more for it
+	 * (SStepRun::bEntryCommitted). A cancelled run commits nothing else: its result is discarded, as a cancelled request's
+	 * is, and the next run of the step records what it finds. Owner thread: before every commit round's commits and every
+	 * Ensure.
 	 */
 	void CommitUpstreamRuns ()
 	{
@@ -2826,6 +2843,21 @@ struct CBuildService::SImpl
 			if (plan.Translator != nullptr)
 			{
 				Counters.Translated += commit.BuildCount;
+			}
+			if (commit.bCancelled)
+			{
+				continue;
+			}
+			Counters.JournalAppends += commit.JournalLines;
+			Counters.VerifyChecks += commit.bVerified ? 1u : 0u;
+			if (commit.bVerified && plan.Translator != nullptr)
+			{
+				VerifiedTranslates.insert(plan.RecordId);
+			}
+			if (commit.bVerifyMismatch)
+			{
+				++Counters.VerifyMismatches;
+				log::Error(log::Assets, "{}", commit.Entry.Diagnostics.empty() ? FString("BUILD002") : commit.Entry.Diagnostics.back());
 			}
 			// (A repair it ran was taken from its state when Resolve planned it: nothing to end here.)
 			if (commit.bTransient || commit.bCrashRefused)

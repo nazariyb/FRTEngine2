@@ -46,6 +46,7 @@
 #include "TestProcess.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Log/LogCapture.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -161,7 +162,8 @@ constexpr FStringLiteral PlainExtensions[] = { ".notl" };
  * each part by the part builder. Analyze hashes the file (as Model.Gltf's reads a .gltf whole) and declares every
  * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
- * "# ..." is a comment it skips; "fail" fails it with BUILD001; any other line it copies. Then the resolved ScaleFactor.
+ * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
+ * were (so no two runs write the same bytes); any other line it copies. Then the resolved ScaleFactor.
  */
 class CTranslatingImporter final : public IAssetImporter
 {
@@ -219,6 +221,8 @@ public:
 	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
 	{
 		GTranslateRuns.fetch_add(1u, std::memory_order_acq_rel);
+		static std::atomic<uint32> runs { 0u };   // never reset: no two runs in the process write the same "run" line
+		const uint32 run = runs.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 		std::this_thread::sleep_for(std::chrono::milliseconds(GTranslateDelayMs.load(std::memory_order_acquire)));
 		const FStringView folder = GetMountPathParent(Context.GetAsset().MountPath);
 		std::vector<uint8>& value = Out.Add("Intermediate");
@@ -250,6 +254,11 @@ public:
 			{
 				const SAssetId id = Context.ResolvePath(FString::Format("{}/{}", folder, line).View(), FStringView());
 				test::detail::AppendText(value, FString::Format("texture {}: {}\n", line, id.IsValid() ? id.Guid.ToString() : FString("none")).View());
+				continue;
+			}
+			if (line == "nondeterministic")
+			{
+				test::detail::AppendText(value, FString::Format("run {}\n", run).View());
 				continue;
 			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
@@ -516,7 +525,7 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr)
+	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr, float VerifyPercent = 0.0f)
 	{
 		CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
 		Chunks.push_back(std::make_unique<CDdcChunkSource>(ddc.GetRoot()));
@@ -529,6 +538,7 @@ protected:
 		desc.StateRoot = ProjectDir();
 		desc.bWriter = bWriter;
 		desc.Target = ETarget::Win64_D3D12;
+		desc.VerifyPercent = VerifyPercent;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
 		EXPECT_NE(service, nullptr) << error.CStr();
@@ -666,6 +676,7 @@ TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceForTheThreeStepsOfIts
 	const SBuildServiceCounters counters = service.GetCounters();
 	EXPECT_EQ(counters.Translated, 1u);
 	EXPECT_EQ(counters.Builds, 3u) << "each step's run that built (a restart is the scheduler's), not the importer's";
+	EXPECT_EQ(counters.JournalAppends, 8u) << "B and E around the Translate run (its upstream commit counts them) and each step's last run";
 	EXPECT_EQ(counters.Failed, 0u);
 	EXPECT_EQ(GSourceReads.load(), 1u) << "the Translate step's: no builder of its steps reads the source";
 
@@ -968,6 +979,31 @@ TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOverItsStepsReportsNoBuild0
 	EXPECT_EQ(counters.DeterminismMismatches, 0u) << "no BUILD002";
 	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the checks read one intermediate";
 	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 6u) << "each step built twice";
+}
+
+// -Ddc:Verify rebuilds the Translate step's state hit as it does a requested step's, though nothing requested it: its
+// check and its mismatch are counted and the BUILD002 line logged (its upstream commit carries them to the owner). Once per
+// service: the three steps, requested one after the other, each need the Translate step anew, and only the first of those
+// runs rebuilds it (Assimp, for a model, is the cost -Ddc:Verify should pay once).
+TEST_F(BuildServiceTranslateTest, DdcVerifyRebuildsTheTranslateStepsHitAndCountsAndLogsItsMismatch)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	BuildCold();
+	test::CLogCapture capture;
+	CBuildService& verifying = MakeService(true, nullptr, 100.0f);
+	BuildAll(verifying);
+	const SBuildServiceCounters counters = verifying.GetCounters();
+	EXPECT_EQ(counters.VerifyChecks, 4u) << "the three steps' hits and their Translate step's";
+	EXPECT_EQ(counters.VerifyMismatches, 1u) << "the Translate step's: its runs differ; the steps' rebuilds read its stored value";
+	EXPECT_EQ(counters.Translated, 1u) << "the verifying rebuild";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	size_t build002 = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		build002 += entry.Level == log::ELevel::Error && entry.Line.Contains("BUILD002") && entry.Line.Contains(TranslateBuilderName) ? 1u : 0u;
+	}
+	EXPECT_EQ(build002, 1u) << "one BUILD002 line naming the Translate step";
 }
 
 TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001NamingTheTranslateStep)
