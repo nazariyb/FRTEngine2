@@ -51,7 +51,14 @@
  * The soft cache (§8.7): a Cached owner holds no refs, so a dependency of it may go meanwhile (its asset changed, or an
  * eviction). Every revival is a closure walk over the owner's dependency ids, which makes such a dependency again; the
  * owner then waits in WaitingDeps with its published payload until the dependency settled (no Finalize, no new
- * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed.
+ * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed. Unless its payload names the slot
+ * that went (M9a decision 2: its Finalize took it through FindSlot, a handle in the payload): then it is unloaded and
+ * loads again in its own slot (Decode, Finalize, Reloaded with ContentVersion + 1), so no payload names a dead generation.
+ *
+ * Transients (§8.14; M9a decision 34): a slot RegisterTransient makes over chunks in memory - never in the id map, never
+ * read, never Cached (freed at zero refs) - whose imports are its hard dependencies by slot, private refs from the start.
+ * Pump publishes it like a read load once its imports settled; Now decodes and finalizes it on the calling thread at once,
+ * its Finalize answered every import's slot whatever its state.
  *
  * Counts (§8.7): a request holds one public ref per entry it resolved and one load pin per slot of its hard closure,
  * taken when the closure is walked - at admission (decision 20) - and dropped when the request completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
@@ -222,6 +229,10 @@ struct SSlotLoad
 	bool bTransient = false;                 // RegisterTransient's: never read, never in the id map
 	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks until it publishes or fails: a load that
 	                                         // starts again (the pool's epoch moved, a refused submit) decodes them again
+	std::vector<STransientImport> TransientImports;      // a transient's imports (its Deps, by slot) until it publishes or
+	                                         // fails: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
+	std::vector<HAsset> NamedSlots;          // the slots its Finalize took through FindSlot (its payload names them: M9a
+	                                         // decision 2's revive rule), cleared when a load starts
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
@@ -245,10 +256,14 @@ struct SSlotLoad
 
 	bool bReserved = false;                  // Queued for a request admission holds back: no load yet (a walk starts it)
 	bool bRestart = false;                   // the next walk that reaches it starts its load again (its asset changed)
-	bool bRebind = false;                    // an Unbound slot loading again after a module load: publishes Reloaded
+	bool bRebind = false;                    // a slot that had published loading again in place - an Unbound slot after a
+	                                         // module load (decision 24), a Cached owner whose named dependency was made again
+	                                         // (M9a decision 2): publishes Reloaded
 	bool bUnboundReported = false;           // its "type gone" LOAD001 was logged
-	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CpuData charge)
+	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CPU charge)
 	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes)
+	bool bResidentCharge = false;            // its CPU charge counts in the CpuData pool's resident bytes (its pool was CpuData
+	                                         // when charged: CCpuDataPool::Charge, M9a decision 23)
 	uint64 PublishFrame = 0u;                // the frame its payload was published or swapped in
 
 	HAsset Shadow;                           // a Ready slot's reload in flight (decision 37)
@@ -445,6 +460,14 @@ struct CStreamableManager::SImpl
 	void CompleteRevive (HAsset Slot, SSlotLoad& Load);
 	// A Cached slot a ref outside a request holds (TryGet, a copied TAssetPtr): revived through a closure walk of its own.
 	void ReviveHeldCached (HAsset Slot);
+	/**
+	 * M9a decision 2's revive rule: a Cached owner whose payload names a dependency's slot (NamedSlots) that went and was
+	 * made again in another slot is not revived in place - its payload would name a dead generation. Its payload is
+	 * unloaded with its type's code (Owner = Slot, not a swap), its CPU charge dropped, and its load starts again in its own
+	 * slot (bRebind: Reloaded with ContentVersion + 1 once it publishes), keyed at Key; it is not Ready until then. The walk
+	 * that found the new slot calls it with the owner's Deps already pointing there; the caller lists it as started.
+	 */
+	void ReloadCachedOwner (HAsset Slot, SIssueOrder Key, uint64 IssueFrame, ELoadPriority Priority);
 	bool NeedsRetry (HAsset Slot, SSlotLoad& Load);
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
@@ -458,6 +481,9 @@ struct CStreamableManager::SImpl
 	void OnGroup (SIoGroupResult& Result);
 	void OnReadFailure (HAsset Slot, SSlotLoad& Load, FStringView Error);
 	void SubmitDecode (HAsset Slot, SSlotLoad& Load, std::vector<pipeline::SReadChunk> Chunks);
+	// ETransientPublish::Now (M9a decision 34): a transient's Decode on the calling (main) thread, then its Finalize steps
+	// until it is Ready or Failed - past its imports' states, which its type judges - then its request's completion.
+	void PublishTransientNow (HAsset Slot);
 	uint32 ProcessDecodeResults ();
 	/**
 	 * A decode output nobody will finalize: its blocks freed and its worker-built payload (SDecodeOutput::WorkerPayload,
@@ -523,7 +549,8 @@ struct CStreamableManager::SImpl
 	// ---- Residency: the pools' charges, eviction and admission (CpuDataPool.cpp; M8 decision 49) ----
 	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOf (const SSlotLoad& Load) const noexcept;
-	// The CpuData pool's charge of Slot (a slot of another pool is charged by its type).
+	// Slot's CPU charge in the CpuData column, whatever its pool (M9a decision 23: counted in the CpuData pool's resident
+	// bytes only for its own slots); a GPU pool's own charge is its type's.
 	void ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes);
 	[[nodiscard]] static uint64 GetLoadBytes (const SSlotLoad& Load) noexcept;
 	// Cached and every count 0, whichever pool it is charged to.
@@ -581,6 +608,16 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool AreTypesBound (HAsset Slot) const;
 	// An Unbound slot loads again in place: its types bound again, its catalog entry unchanged, a loader.
 	[[nodiscard]] bool CanRebind (HAsset Slot, const SSlotLoad& Load) const;
+	/**
+	 * The barrier's release step for module-owned asset types (M9a decision 8; G9 defines it in Unbound.cpp, nothing calls
+	 * it before G9): once CAssetTypeRegistry::ReleaseModule rebound a released module's asset-type indices to the Unbound
+	 * sentinel type - after the module's payloads of those types unloaded with its code still mapped
+	 * (SUnloadContext::bReleasingImage) - and again once a re-registration bound them to the reloaded module's objects,
+	 * every load record's Type is taken again from the type registry by its slot's asset type, so no record keeps a
+	 * pointer into a released image and the resume re-finalizes or rebuilds what is bound again (decision 24's path).
+	 * Main thread, inside the barrier or at the resume.
+	 */
+	void RebindReleasedTypes ();
 
 	[[nodiscard]] static SImpl* GetCurrent () noexcept;
 	[[nodiscard]] static SImpl& Of (CStreamableManager& Manager) noexcept { return *Manager.Impl; }

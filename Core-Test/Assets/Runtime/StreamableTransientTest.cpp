@@ -1,0 +1,564 @@
+// Transients and handle payloads in the streamable manager (Assets/Runtime/StreamableManager.h; AssetManager-Design §8.5,
+// §8.7, §8.11, §8.14; M9a decisions 2 and 34; piece S0c) over the fake catalog, the fake I/O backend and the test asset
+// types (FakeCatalog.h, TestAssetTypes.h). Invariants:
+// - ETransientPublish::Now: RegisterTransient decodes and finalizes on the calling thread, so its handle is complete when
+//   the call returns - Ready, with no I/O, no Pump and no wait - and each import (STransientImport) is a hard dependency
+//   pinned with a private ref while the transient lives, answered to its Finalize by its authored id (ResolveId, FindSlot)
+//   even when no id lookup finds it (another transient), and released when the transient unloads.
+// - Now does not wait for an import that still loads (its type judges what FindSlot answers); Pump waits for it, like a
+//   read load's owner. An import whose slot Failed reaches the type, which decides (the test model keeps it); a Now
+//   transient whose Decode or Finalize fails publishes its Failed placeholder with one LOAD001 line, as a read load fails.
+// - Two identical registrations are two slots sharing one Id64, which no id lookup finds (no deduplication).
+// - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
+//   deadline, so a missing assert fails the test instead of hanging the suite).
+// - A transient whose last ref goes is freed at the next Pump, never Cached and never found again, its imports with it;
+//   a world dropped and built again leaves the same resident counts (slots per state, CPU charged and resident bytes).
+// - Decision 2's revive rule: a Cached owner whose payload names a dependency's slot (FindSlot) that its dependency's pool
+//   evicted is unloaded and loads again in its own slot when it is asked for - not Ready until its Finalize named the new
+//   slot, ContentVersion + 1, Reloaded - while a control whose payload names no slot revives in place with no Finalize.
+// Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
+// or a child process the parent kills after 10 s.
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <span>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/TestAssetTypes.h"
+#include "Log/LogCapture.h"
+
+#include "Assets/AssetId.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "BuildConfig.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+
+using namespace frt;
+using namespace frt::assets;
+using test::CFakeIoBackend;
+using test::CStreamableTestWorld;
+using test::SStreamableWorldDesc;
+using test::TestGuid;
+using test::TestId;
+
+
+namespace
+{
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
+{
+	uint32 count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains(Needle) ? 1u : 0u;
+	}
+	return count;
+}
+
+uint32 CountChanges (std::span<const SStreamableChange> Changes, EAssetChange Change)
+{
+	uint32 count = 0u;
+	for (const SStreamableChange& entry : Changes)
+	{
+		count += entry.Change == Change ? 1u : 0u;
+	}
+	return count;
+}
+
+bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool ()> Done)
+{
+	return World.Get().PumpUntil(Done, 10.0);
+}
+
+// A transient of the test types over Text's bytes (one chunk), Now unless Publish says otherwise.
+CStreamableHandle Register (CStreamableTestWorld& World, uint64 Params, EAssetTypeIndex AssetType, FStringView Text,
+	std::span<const STransientImport> Imports = {}, ETransientPublish Publish = ETransientPublish::Now)
+{
+	SAssetHeapBlock bytes = World.Heap.Allocate(Text.Len(), 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), Text.GetData(), Text.Len());
+	return World.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, AssetType, reflect::InvalidTypeId,
+		std::span<const SAssetHeapBlock>(&bytes, 1u), Imports, Publish);
+}
+
+// The test model's text naming each of Guids in a "hard" line: its Finalize resolves each through ResolveId and FindSlot.
+FString ModelText (FStringView Head, std::initializer_list<SGuid> Guids)
+{
+	FString text(Head);
+	for (const SGuid& guid : Guids)
+	{
+		text += FString::Format(" hard {}", guid.ToString());
+	}
+	return text;
+}
+
+const test::STestModel& ModelOf (HAsset Slot)
+{
+	return *static_cast<const test::STestModel*>(assets::detail::GetPayload(Slot));
+}
+}
+
+
+// ---------------- ETransientPublish::Now and imports ----------------
+
+// A Now transient is Ready when RegisterTransient returns - decoded and finalized there, no I/O, ContentVersion 1, its
+// request complete - and a transient model importing it and a catalog material holds each with a private ref; its Finalize
+// was answered both slots by their authored ids, the transient mesh's though no id lookup finds it. The caller's mesh
+// handle goes and the model's ref keeps the mesh; the model goes and the next Pump frees it - never Cached - and the
+// transient mesh with it, while the still-held material only loses the model's ref.
+TEST(StreamableTransient, ANowTransientIsReadyOnReturnAndHoldsItsImportsWithPrivateRefsUntilItUnloads)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 material = TestId(1u);
+	world.AddAsset(material, test::STestAssetTypes::BlobIndex, { "material" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&material, 1u)));
+	ASSERT_TRUE(world.Handles.back().WaitUntilComplete(10.0));
+	const HAsset materialSlot = world.Handles.back().GetSlot();
+	world.Pump();   // the material's Published change delivered
+	world.Types.ResetCounters();
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+
+	CStreamableHandle mesh = Register(world, 1u, test::STestAssetTypes::BlobIndex, "mesh bytes");
+	EXPECT_TRUE(mesh.IsComplete()) << "Ready on return: no Pump, no wait";
+	EXPECT_FALSE(mesh.HasFailures());
+	const HAsset meshSlot = mesh.GetSlot();
+	ASSERT_TRUE(meshSlot.IsValid());
+	EXPECT_EQ(world.StateOf(meshSlot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(meshSlot), "mesh bytes");
+	EXPECT_EQ(assets::detail::GetContentVersion(meshSlot), 1u);
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u);
+	EXPECT_EQ(world.Types.Blob.Finalizes, 1u);
+	EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::InFlight), 0u) << "its complete request dropped its pin";
+
+	const SAssetId meshAuthored = world.Table.GetAssetId(meshSlot);
+	const STransientImport imports[] = { { meshAuthored, meshSlot }, { SAssetId { TestGuid(1u), 0u }, materialSlot } };
+	CStreamableHandle model = Register(world, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { meshAuthored.Guid, TestGuid(1u) }), imports);
+	ASSERT_TRUE(model.IsComplete());
+	EXPECT_FALSE(model.HasFailures());
+	const HAsset modelSlot = model.GetSlot();
+	EXPECT_EQ(world.StateOf(modelSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(modelSlot).Deps, (std::vector<HAsset> { meshSlot, materialSlot }))
+		<< "FindSlot answered each import by its authored id: the transient mesh too, which no id lookup finds";
+	EXPECT_TRUE(ModelOf(modelSlot).bDepsSettled);
+	EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::Private), 1u) << "the model's import, pinned";
+	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 1u);
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "no I/O";
+
+	mesh.Release();
+	world.Pump();
+	EXPECT_EQ(world.StateOf(meshSlot), EAssetState::Ready) << "the model's private ref keeps the mesh";
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Published), 2u);
+
+	model.Release();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(modelSlot)) << "freed at the next Pump, never Cached";
+	EXPECT_FALSE(world.Table.IsLive(meshSlot)) << "its import's private ref went with it: the transient mesh is freed in the same Pump";
+	EXPECT_EQ(world.StateOf(materialSlot), EAssetState::Ready);
+	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 0u);
+	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u);
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 2u);
+	EXPECT_EQ(world.Types.Model.Destroyed, 1u);
+	EXPECT_EQ(world.Types.Blob.Destroyed, 1u) << "the mesh's payload; the material's stays";
+}
+
+// Now finalizes past an import that still loads - its type judges what FindSlot answers (the test model names the slot) -
+// so it is Ready on return; a Pump transient with the same import waits in WaitingDeps until the import settled, like a
+// read load's owner.
+TEST(StreamableTransient, ANowTransientNamesAnImportStillLoadingWhileAPumpOneWaitsForIt)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+	const SAssetId64 slow = TestId(2u);
+	world.AddAsset(slow, test::STestAssetTypes::BlobIndex, { "slow" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&slow, 1u)));
+	const HAsset slowSlot = world.Handles.back().GetSlot();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Fake.GetPendingGroupCount() >= 1u; }));
+	ASSERT_EQ(world.StateOf(slowSlot), EAssetState::Reading);
+	const STransientImport imports[] = { { SAssetId { TestGuid(2u), 0u }, slowSlot } };
+	const FString text = ModelText("model", { TestGuid(2u) });
+
+	CStreamableHandle now = Register(world, 1u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Now);
+	EXPECT_TRUE(now.IsComplete());
+	EXPECT_EQ(world.StateOf(now.GetSlot()), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(now.GetSlot()).Deps, std::vector<HAsset>({ slowSlot })) << "its Finalize was answered the loading import's slot";
+	EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Reading) << "and nothing waited for it";
+
+	CStreamableHandle pumped = Register(world, 2u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	EXPECT_FALSE(pumped.IsComplete());
+	const HAsset pumpedSlot = pumped.GetSlot();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(pumpedSlot) == EAssetState::WaitingDeps; })) << "decoded, waiting for its import";
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(pumped.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Ready);
+	EXPECT_EQ(world.StateOf(pumpedSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(pumpedSlot).Deps, std::vector<HAsset>({ slowSlot }));
+	world.Handles.push_back(std::move(now));
+	world.Handles.push_back(std::move(pumped));
+}
+
+// A Now transient whose Decode fails is Failed on return with its Failed placeholder and one LOAD001 line, as a read load
+// fails. An owner importing it is answered that Failed slot - only through its import: no id lookup finds a transient - and
+// its type decides: the test model keeps it, in Now and in Pump alike (a Failed import is settled, so nothing waits). A
+// type that refuses (its Finalize fails) is Failed with one more LOAD001 and drops its import's ref at once.
+TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndANowFailureIsOneLoad001)
+{
+	CStreamableTestWorld world;
+	test::CLogCapture capture;
+	CStreamableHandle broken = Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh");
+	ASSERT_TRUE(broken.IsComplete());
+	EXPECT_TRUE(broken.HasFailures());
+	const HAsset brokenSlot = broken.GetSlot();
+	EXPECT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	EXPECT_EQ(world.TextOf(brokenSlot), "Test.Blob:failed");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+
+	const SAssetId brokenAuthored = world.Table.GetAssetId(brokenSlot);
+	const STransientImport imports[] = { { brokenAuthored, brokenSlot } };
+	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+	{
+		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
+		CStreamableHandle model = Register(world, 2u + static_cast<uint64>(publish), test::STestAssetTypes::ModelIndex,
+			ModelText("model", { brokenAuthored.Guid }), imports, publish);
+		ASSERT_TRUE(model.WaitUntilComplete(10.0));
+		EXPECT_FALSE(model.HasFailures()) << "the test model finalizes past a Failed import";
+		ASSERT_EQ(ModelOf(model.GetSlot()).Deps, std::vector<HAsset>({ brokenSlot }));
+		EXPECT_EQ(assets::detail::GetState(ModelOf(model.GetSlot()).Deps[0]), EAssetState::Failed);
+		world.Handles.push_back(std::move(model));
+	}
+	EXPECT_EQ(world.CountOf(brokenSlot, ESlotCount::Private), 2u);
+
+	CStreamableHandle refused = Register(world, 9u, test::STestAssetTypes::ModelIndex, ModelText("fail-finalize", { brokenAuthored.Guid }), imports);
+	ASSERT_TRUE(refused.IsComplete());
+	EXPECT_TRUE(refused.HasFailures());
+	EXPECT_EQ(world.StateOf(refused.GetSlot()), EAssetState::Failed);
+	EXPECT_EQ(world.TextOf(refused.GetSlot()), "Test.Model:failed");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
+	EXPECT_EQ(world.CountOf(brokenSlot, ESlotCount::Private), 2u) << "a Failed owner holds none of its imports";
+	world.Handles.push_back(std::move(broken));
+	world.Handles.push_back(std::move(refused));
+}
+
+// No deduplication (§8.14; M9b's): two registrations of one identity are two slots sharing its Id64, Now and Pump alike, and
+// neither is found by that id.
+TEST(StreamableTransient, TwoIdenticalRegistrationsAreTwoSlotsSharingAnId64ThatNoIdLookupFinds)
+{
+	CStreamableTestWorld world;
+	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+	{
+		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
+		CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same", {}, publish);
+		CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same", {}, publish);
+		ASSERT_TRUE(first.WaitUntilComplete(10.0));
+		ASSERT_TRUE(second.WaitUntilComplete(10.0));
+		EXPECT_NE(first.GetSlot(), second.GetSlot()) << "one slot per call";
+		EXPECT_EQ(first.GetId(), second.GetId()) << "one derived identity";
+		EXPECT_EQ(world.Table.GetId64(first.GetSlot()), first.GetId());
+		EXPECT_EQ(world.Table.GetId64(second.GetSlot()), first.GetId());
+		EXPECT_FALSE(world.Table.Find(first.GetId()).IsValid());
+		EXPECT_FALSE(assets::detail::FindResident(first.GetId()).IsValid());
+		EXPECT_EQ(world.TextOf(first.GetSlot()), "same");
+		EXPECT_EQ(world.TextOf(second.GetSlot()), "same");
+		world.Handles.push_back(std::move(first));
+		world.Handles.push_back(std::move(second));
+	}
+}
+
+
+// ---------------- Released transients and a world's rebuild ----------------
+
+namespace
+{
+struct SResidentCounts
+{
+	uint32 Live = 0u;
+	uint32 Ready = 0u;
+	uint32 Cached = 0u;
+	uint64 Charged = 0u;
+	uint64 Resident = 0u;
+};
+
+SResidentCounts CountResident (CStreamableTestWorld& World)
+{
+	const SStreamingStats stats = World.Get().GetStats();
+	const CCpuDataPool& cpu = GetCpuDataPool(World.Get());
+	return SResidentCounts { World.Table.GetLiveCount(), stats.SlotsPerState[static_cast<uint32>(EAssetState::Ready)],
+		stats.SlotsPerState[static_cast<uint32>(EAssetState::Cached)], cpu.GetChargedBytes(), cpu.GetResidentBytes() };
+}
+
+void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expected, const char* What)
+{
+	EXPECT_EQ(Actual.Live, Expected.Live) << What << ": live slots";
+	EXPECT_EQ(Actual.Ready, Expected.Ready) << What << ": Ready slots";
+	EXPECT_EQ(Actual.Cached, Expected.Cached) << What << ": Cached slots";
+	EXPECT_EQ(Actual.Charged, Expected.Charged) << What << ": CPU bytes charged";
+	EXPECT_EQ(Actual.Resident, Expected.Resident) << What << ": CpuData's resident bytes";
+}
+}
+
+// What a world's BuildWorld does with FromMesh (M9a decision 34): per model a transient mesh (two of the three alike), then a
+// transient model importing it and a catalog material the world holds, the mesh's own handle dropped once the model holds
+// it. The world drops its models: the next Pump frees every transient - none Cached, none found by its id again - and the
+// counts are what they were before the build; the rebuild registers them again with the same resident counts as before
+// the drop (a module reload's rebuild, decision 44).
+TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuildLeavesTheSameResidentCounts)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 material = TestId(1u);
+	world.AddAsset(material, test::STestAssetTypes::BlobIndex, { "material" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&material, 1u)));
+	ASSERT_TRUE(world.Handles.back().WaitUntilComplete(10.0));
+	const HAsset materialSlot = world.Handles.back().GetSlot();
+	world.Pump();
+	const SResidentCounts empty = CountResident(world);
+
+	std::vector<SAssetId64> ids;
+	const auto build = [&]
+	{
+		std::vector<CStreamableHandle> models;
+		for (uint32 i = 0u; i < 3u; ++i)
+		{
+			CStreamableHandle mesh = Register(world, 10u + i % 2u, test::STestAssetTypes::BlobIndex, i % 2u == 0u ? "sphere" : "cube");
+			const SAssetId authored = world.Table.GetAssetId(mesh.GetSlot());
+			const STransientImport imports[] = { { authored, mesh.GetSlot() }, { SAssetId { TestGuid(1u), 0u }, materialSlot } };
+			models.push_back(Register(world, 20u + i, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid, TestGuid(1u) }), imports));
+			EXPECT_TRUE(models.back().IsComplete());
+			ids.push_back(mesh.GetId());
+			ids.push_back(models.back().GetId());
+		}
+		return models;
+	};
+
+	std::vector<CStreamableHandle> scene = build();
+	world.Pump();
+	const SResidentCounts built = CountResident(world);
+	EXPECT_EQ(built.Live, empty.Live + 6u) << "three meshes, two of them alike, and three models: one slot each";
+	EXPECT_GT(built.Charged, empty.Charged);
+	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 3u);
+
+	scene.clear();   // the world drops
+	world.Pump();
+	ExpectCounts(CountResident(world), empty, "after the drop");
+	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u) << "never Cached";
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 6u);
+	for (const SAssetId64 id : ids)
+	{
+		EXPECT_FALSE(assets::detail::FindResident(id).IsValid()) << "never found again";
+	}
+	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 0u);
+
+	scene = build();
+	world.Pump();
+	ExpectCounts(CountResident(world), built, "after the rebuild");
+	for (CStreamableHandle& handle : scene)
+	{
+		world.Handles.push_back(std::move(handle));
+	}
+}
+
+
+// ---------------- §8.11's nested rule ----------------
+
+#if FRT_ASSERTIONS_ENABLED
+namespace
+{
+// The failed assert's exit code (platform::ExitOnCrash) in the child below.
+constexpr int32 NowInFinalizeAssertExit = 72;
+
+// "Core-Test --frt-test-child=streamable-now-transient-in-finalize": a's Finalize registers a Now transient, which would
+// decode and finalize inside that Finalize. Its assert ends the process with NowInFinalizeAssertExit; 0 means the
+// registration returned, 1 that a's load ended without it asserting.
+int RunNowTransientInFinalize (std::span<const FString>)
+{
+	platform::ExitOnCrash(NowInFinalizeAssertExit);
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	bool bRegistered = false;
+	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&)
+	{
+		if (!bRegistered)
+		{
+			bRegistered = true;   // the transient's own Finalize, should it run, registers nothing again
+			(void)Register(world, 1u, test::STestAssetTypes::BlobIndex, "nested");
+			std::fputs("the Now registration inside Finalize returned\n", stderr);
+			std::fflush(stderr);
+			std::_Exit(0);
+		}
+	};
+	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+	(void)request.WaitUntilComplete(10.0);   // a's Finalize makes the registration under test
+	std::fputs("a's load ended and its Finalize registered nothing\n", stderr);
+	std::fflush(stderr);
+	std::_Exit(1);
+}
+
+const bool bNowInFinalizeRegistered = test::RegisterChildMode("streamable-now-transient-in-finalize", &RunNowTransientInFinalize);
+}
+
+// §8.11 (M9a decision 34): a Now registration from inside Finalize would run one Finalize inside another - it asserts. In a
+// child process the parent waits for with a deadline, as StreamableCallbacks' LoadNow case does.
+TEST(StreamableTransient, ANowRegistrationInsideFinalizeAssertsInAChildTheParentWaitsForWithADeadline)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + "streamable-now-transient-in-finalize" };
+	test::CTestProcess child;
+	FString error;
+	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
+	child.CloseInput();
+	const int32 code = child.Wait(std::chrono::seconds(10));
+	if (code == -1)
+	{
+		child.Kill();
+		FAIL() << "the child did not end within 10 s\n" << child.ReadOutput().CStr() << child.ReadErrors().CStr();
+	}
+	const FString errors = child.ReadErrors();
+	EXPECT_EQ(code, NowInFinalizeAssertExit) << child.ReadOutput().CStr() << errors.CStr();
+	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
+}
+#endif
+
+
+// ---------------- Decision 2: the revive rule for handle payloads ----------------
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+/**
+ * The dependencies' pool, as GpuGeometry is to a model's mesh: the test type whose Pool it is charges each of its slots
+ * ChargePerSlot bytes, by the payload's owner, in Finalize and drops the charge in Unload - synchronously, as M8 decision 49
+ * requires of a pool's type.
+ */
+class CDependencyPool final : public IResidencyPool
+{
+public:
+	static constexpr uint64 ChargePerSlot = 10u;
+
+	[[nodiscard]] FStringLiteral GetName () const override { return "Test.DependencyPool"; }
+	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
+	void TickCpu (const SResidencyContext& /*Context*/) override {}
+	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] bool IsIdle () const override { return true; }
+
+	void Attach (test::CTestAssetType& Type)
+	{
+		Type.Pool = this;
+		Type.FinalizeHook = [this] (const SFinalizeContext& Ctx) { Charge(Ctx.Owner, ChargePerSlot); };
+		Type.UnloadHook = [this] (const SUnloadContext& Ctx)
+		{
+			if (!Ctx.bSwapped && Ctx.Slot == Ctx.Owner)
+			{
+				Charge(Ctx.Owner, 0u);
+			}
+		};
+	}
+
+	uint64 Resident = 0u;
+
+private:
+	void Charge (HAsset Slot, uint64 Bytes)
+	{
+		uint64& charge = Charges[(static_cast<uint64>(Slot.Generation) << 32u) | Slot.Index];
+		Resident = Resident - charge + Bytes;
+		charge = Bytes;
+	}
+
+	std::map<uint64, uint64> Charges;
+};
+}
+
+// Decision 2: a model-like owner whose Finalize took its mesh's slot through FindSlot (a handle in its payload) goes Cached
+// with the mesh; the mesh's pool evicts the mesh (TrimPool); asked for again, the owner is not revived in place - its
+// payload would name a dead generation - but unloaded and loaded again in its own slot: not Ready, its Loading placeholder
+// serving, until its new Finalize named the mesh's new slot; ContentVersion 2, one Reloaded change. A control whose payload
+// names no slot (its mesh is the catalog's edge alone) revives in place with no Finalize, waiting for its mesh, as in M8.
+TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainInItsOwnSlotWhileAnIdOnlyOneRevivesInPlace)
+{
+	CDependencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 mesh = TestId(2u);
+	const SAssetId64 control = TestId(3u);
+	const SAssetId64 controlMesh = TestId(4u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { ModelText("model", { TestGuid(2u) }) });
+	world.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { "mesh" });
+	world.Catalog.AddHardDependency(owner, mesh);
+	world.AddAsset(control, test::STestAssetTypes::ModelIndex, { "control of ids" });
+	world.AddAsset(controlMesh, test::STestAssetTypes::BlobIndex, { "control mesh" });
+	world.Catalog.AddHardDependency(control, controlMesh);
+	{
+		const SAssetId64 roots[] = { owner, control };
+		CStreamableHandle first = world.Get().Request(roots);
+		ASSERT_TRUE(first.WaitUntilComplete(10.0));
+		ASSERT_FALSE(first.HasFailures());
+	}
+	world.Pump();
+	const HAsset ownerSlot = world.Table.Find(owner);
+	const HAsset oldMesh = world.Table.Find(mesh);
+	const HAsset controlSlot = world.Table.Find(control);
+	const HAsset oldControlMesh = world.Table.Find(controlMesh);
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached);
+	ASSERT_EQ(world.StateOf(oldMesh), EAssetState::Cached);
+	ASSERT_EQ(world.StateOf(controlSlot), EAssetState::Cached);
+	ASSERT_EQ(world.StateOf(oldControlMesh), EAssetState::Cached);
+	ASSERT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ oldMesh })) << "its payload names the mesh's slot";
+	ASSERT_TRUE(ModelOf(controlSlot).Deps.empty()) << "the control's names none";
+
+	EXPECT_EQ(world.Engine().TrimPool(pool, ~0ull, ETrimReason::Budget), 2u * CDependencyPool::ChargePerSlot);
+	EXPECT_FALSE(world.Table.IsLive(oldMesh));
+	EXPECT_FALSE(world.Table.IsLive(oldControlMesh));
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached) << "the owners are CpuData's: not that pool's to evict";
+	ASSERT_EQ(world.StateOf(controlSlot), EAssetState::Cached);
+	world.Types.Model.ResetCounters();
+
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	EXPECT_FALSE(again.IsComplete()) << "not Ready until its new Finalize";
+	EXPECT_EQ(again.GetSlot(), ownerSlot) << "its own slot";
+	EXPECT_EQ(world.Types.Model.Unloads, 1u) << "its old payload went with its type's code";
+	EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its Loading placeholder serves meanwhile";
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_FALSE(again.HasFailures());
+	const HAsset newMesh = world.Table.Find(mesh);
+	ASSERT_TRUE(newMesh.IsValid());
+	EXPECT_NE(newMesh, oldMesh);
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(ownerSlot).Deps, std::vector<HAsset>({ newMesh })) << "the handle in its payload is the mesh's new slot";
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+	EXPECT_EQ(world.Types.Model.Finalizes, 1u);
+	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 2u) << "ContentVersion + 1";
+	EXPECT_EQ(world.CountOf(newMesh, ESlotCount::Private), 1u);
+	world.Pump();
+	ASSERT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Reloaded), 1u);
+	for (const SStreamableChange& change : world.Get().GetChanges())
+	{
+		if (change.Change == EAssetChange::Reloaded)
+		{
+			EXPECT_EQ(change.Slot, ownerSlot);
+			EXPECT_EQ(change.ContentVersion, 2u);
+		}
+	}
+
+	world.Types.Model.ResetCounters();
+	CStreamableHandle controlAgain = world.Get().Request(std::span<const SAssetId64>(&control, 1u));
+	EXPECT_EQ(world.StateOf(controlSlot), EAssetState::WaitingDeps) << "revived in place, waiting for its mesh";
+	EXPECT_EQ(world.TextOf(controlSlot), "control of ids") << "its payload stays";
+	ASSERT_TRUE(controlAgain.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(controlSlot), EAssetState::Ready);
+	EXPECT_EQ(world.Types.Model.Decodes, 0u);
+	EXPECT_EQ(world.Types.Model.Finalizes, 0u) << "no Finalize";
+	EXPECT_EQ(world.Types.Model.Unloads, 0u);
+	EXPECT_EQ(assets::detail::GetContentVersion(controlSlot), 1u);
+	world.Handles.push_back(std::move(again));
+	world.Handles.push_back(std::move(controlAgain));
+	world.Pump();
+	world.Engine().UnregisterPool(pool);
+}
+#endif
