@@ -927,7 +927,8 @@ textures, into the renderer's `GpuTextures` pool ("Textures (M8)"); models and i
   blocks without a copy, and hands every finished group back to the main thread through `DrainCompletions`, cancelled
   and stale ones included, for the manager to discard; `DrainForBarrier` returns only once the backend has reported
   everything it was given. `CDerivedDataCache::LocateValue` gives a value's on-disk location for the runtime, and
-  `DeleteRecord` removes a record with its value files (the miss path, decision 36). Since M8 the dispatcher is also
+  `DeleteRecordIfDamaged` removes what of a record and its value files is damaged (the miss path, decision 36; since M8
+  XF5 whole files stay for the loads that read them). Since M8 the dispatcher is also
   the one door for GPU writes: `IssueGpuWrites` hands the backend one batch of `platform::SIoRead`s with a memory
   source and a native GPU resource (the `GpuTextures` pool's tick: one group a texture, one write a chunk), and
   `GetGpuFence` names the fence and value a reported GPU batch reached (the latest 4096 batches), which the renderer's
@@ -973,7 +974,12 @@ textures, into the renderer's `GpuTextures` pool ("Textures (M8)"); models and i
 - **Share mode.** A DirectStorage handle shares reading only, so while it is open nothing can replace or delete the
   file. Under DirectStorage the dispatcher therefore closes a DDC file as soon as its groups have reported: it keeps no
   idle DDC handle, and every load pass opens every file it reads. Loose cooked chunks, and every source under the
-  blocking backend, keep the 64-file LRU. Opening a file through DirectStorage costs more than through the blocking
+  blocking backend, keep the 64-file LRU. The other way round, DirectStorage cannot open a file while any handle with
+  delete access is open on it - a DDC writer's rename handle, which names the file after its rename until it closes, or
+  a delete's - and gets a sharing violation, or access denied while a delete is pending. Each window is one call long,
+  so `OpenFile` of either backend tries such an open again, sleeping 1, 2, 4 ... ms, for at most
+  `IoOpenRetryBudgetMs` (100 ms) of wall time before it fails it as a read failure (M8 XF5); a missing file fails at
+  once. Opening a file through DirectStorage costs more than through the blocking
   reader; the warm-DDC benchmarks print the open tasks' total time (`OpenTaskMs`) and the files opened per pass, so a
   miss of §8.6's figure can be attributed.
 - **One publish sequence through either backend.** In deterministic mode what `GetChanges` publishes in which frame
@@ -2238,9 +2244,13 @@ worktree on the machine shares it, without locks.
   ends in a checksum, and every value's raw hash is checked when it is read in a dev build (the load pipeline's decoder,
   the DDC's own reads, the cooker's chunk writer), so anything that fails is a miss and is deleted. After a failed read
   the build service trusts no value file on disk: it deletes the value files that fail a read-back check
-  (`DeleteValueFileIfDamaged`) and rebuilds with `EPutValues::Overwrite`, so a same-size damaged file is rewritten, never
-  skipped; an upstream a step finds unreadable gets the same repair. A content-addressed value whose replace fails
-  because another writer stored the same bytes counts as stored.
+  (`DeleteValueFileIfDamaged`), and the rebuild deletes what of the record is damaged (`DeleteRecordIfDamaged`) and
+  stores with `EPutValues::Overwrite`, so a same-size damaged file is rewritten, never skipped; an upstream a step finds
+  unreadable gets the same repair. What reads back whole stays where it is (M8 XF5): assets with the same inputs share
+  their key's files - Demo's Sponza ships two JPEGs three times each - and their loads may be reading them, which a
+  delete or a rename would fail. So a put leaves in place a value file that reads back with its bytes (`SkipExisting`:
+  one of the expected size) and a record that equals it but for its build time, and replaces only what differs. A
+  value or record whose replace fails, past its retries, because another writer stored the same bytes counts as stored.
 - **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
   status; since M6 format 2 with each step's value locations and source stamp, since M8 format 3 with the AnalyzeStamp
@@ -2249,7 +2259,8 @@ worktree on the machine shares it, without locks.
   BuildState (M6)").
 - **For the runtime** (M6, decision 36): `LocateValue` gives a value's on-disk location (`SDdcValueLocation`: the record
   or `.val` file, offset, sizes, codec, raw hash), which the build service publishes for the streamable manager to read
-  through `CDdcChunkSource`; `DeleteRecord` deletes a record and its value files (a read that misses rebuilds once).
+  through `CDdcChunkSource`; a read that misses rebuilds once, and that rebuild's `DeleteRecordIfDamaged` deletes what
+  of the record and its value files is damaged (`DeleteRecord` deletes a record and all its value files).
 
 ### Shader cache (`Graphics/Render/RHI/ShaderCache.h`)
 
