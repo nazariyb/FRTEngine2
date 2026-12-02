@@ -852,6 +852,26 @@ TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWi
 TEST_F(BuildServiceSettingsTest, AnImporterWhoseSettingsAreNotAllAnalyzeRelevantKeepsTheWorkerPath)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<build_settings_test::SPartlyRelevantSettings>() };
+	// What the test registers is withdrawn on every exit, an ASSERT's early return included, and before `types` releases the
+	// settings type: the services and the registry that resolved settings with it end first (TearDown would end them only
+	// after the type went), then the settings type's schema and the importer, so no later test meets either.
+	struct SWithdrawOnExit
+	{
+		std::vector<std::unique_ptr<CBuildService>>& Services;
+		std::unique_ptr<CAssetRegistry>& Registry;
+
+		~SWithdrawOnExit ()
+		{
+			Services.clear();
+			if (Registry)
+			{
+				Registry->ShutDown();
+				Registry.reset();
+			}
+			SetSettingsTypeForTest(FStringView());
+			(void)UnregisterGameImporter(GPartlyRelevantImporter);
+		}
+	} const withdrawOnExit { Services, Registry };
 	ASSERT_TRUE(RegisterGameImporter(GPartlyRelevantImporter, types.GetContext()));
 	SetSettingsTypeForTest("SettingsTest.PartlyRelevantSettings", "Test.PartlyRelevantImporter");
 	WriteContent("Моделі/Ship.pr.bin", std::vector<uint8> { 's', 'h', 'i', 'p' });
@@ -875,11 +895,4 @@ TEST_F(BuildServiceSettingsTest, AnImporterWhoseSettingsAreNotAllAnalyzeRelevant
 	EXPECT_EQ(counters.Steps, 1u);
 	EXPECT_EQ(counters.Builds, 0u);
 	EXPECT_EQ(counters.StateAppends, 0u) << "nothing new to record";
-
-	// The registry goes before the settings type it resolved settings with, and the importer before its types.
-	EndServices();
-	Registry->ShutDown();
-	Registry.reset();
-	SetSettingsTypeForTest(FStringView());
-	(void)UnregisterGameImporter(GPartlyRelevantImporter);
 }

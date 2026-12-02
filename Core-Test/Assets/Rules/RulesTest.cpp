@@ -1348,6 +1348,30 @@ public:
 private:
 	SImporterDesc Desc {};
 };
+
+// CPartlyImporter registered as a game importer of Types' module, with its settings type's schema published
+// (SetSettingsTypeForTest); both withdrawn when it goes - on every exit, an ASSERT's early return included, so no later test
+// finds a destroyed importer in the game-importer table - and before Types releases the type (declare it after Types).
+struct SScopedPartlyImporter
+{
+	explicit SScopedPartlyImporter (const test::CScopedTestTypes& Types)
+	{
+		bRegistered = RegisterGameImporter(Importer, Types.GetContext());
+		SetSettingsTypeForTest(PartlySettingsType, PartlyImporterName);
+	}
+
+	~SScopedPartlyImporter ()
+	{
+		SetSettingsTypeForTest(FStringView());
+		(void)UnregisterGameImporter(Importer);
+	}
+
+	SScopedPartlyImporter (const SScopedPartlyImporter&) = delete;
+	SScopedPartlyImporter& operator= (const SScopedPartlyImporter&) = delete;
+
+	CPartlyImporter Importer;
+	bool bRegistered = false;
+};
 }
 
 TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
@@ -1357,10 +1381,9 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	// setting is Analyze-relevant since M8 (decision 25) and every Model.Gltf setting since M9a (decision 11): the same
 	// through their presets is the RULE001 that names the preset, and the setting is not applied.
 	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SPartlySettings>() };
-	const CPartlyImporter importer;
-	ASSERT_TRUE(RegisterGameImporter(importer, types.GetContext()));
-	SetSettingsTypeForTest("RulesTest.PartlySettings", "RulesTest.Partly");
-	SEngineFixture fixture("SelectorPreset");
+	const SScopedPartlyImporter importer(types);   // after types: withdrawn before the type goes
+	ASSERT_TRUE(importer.bRegistered);
+	SEngineFixture fixture("SelectorPreset");      // after the importer: its engine ends before the schema is withdrawn
 	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  RulesTest.Partly/Proto: { Lod: High }\n"
 		"  Model.Gltf/Proto: { ScaleFactor: 2 }\n  Texture/Proto: { MaxSize: 256 }\n");
 	CRulesEngine& engine = fixture.Start();
@@ -1388,9 +1411,6 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'")) << diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Texture;
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0") << "refused: the default stands";
-
-	SetSettingsTypeForTest(FStringView());
-	(void)UnregisterGameImporter(importer);
 }
 
 TEST(RulesEngine, LoadsOfTheMountFilesAreSerialised)
