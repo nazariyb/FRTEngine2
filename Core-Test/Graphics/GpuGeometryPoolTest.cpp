@@ -1,0 +1,1675 @@
+// The GpuGeometry pool (Graphics/Render/Scene/GpuGeometryPool.h; AssetManager-Design §8.5-§8.7, §8.9, §9.1; M9a decisions
+// 22-28, 30, 33; piece R9a), over CFakeGeometryDevice (Graphics/FakeGeometryDevice.h), the real CIoDispatcher and
+// CFakeIoBackend, whose buffer writes land in the device's CFakeGpuBuffers, behind a gate of the test's own that records
+// every write it is asked for and can deliver a batch's reports in a seeded order, or hold them, or turn them into
+// refusals. Owners are slots of a small CSlotTable the test makes current, so ContentVersions, debug names, the referrer
+// chain and a slot index reused under a new generation are the real table's. Every wait is bounded (the pool's own wait
+// by decision 26's bound or the dev seam's, the gate's and the drain's by WaitSeconds). Invariants:
+// - Uses (decision 25): buffers are created at the first GPU tick after a mesh's first use, in use order, each at exactly
+//   its stream's size; an admitted mesh nobody uses gets none (the hidden portal); one batch a tick, one group a mesh.
+// - Coverage (decision 28): a stream above the backend's GetMaxReadBytes() is split at increasing offsets, and for every
+//   buffer the writes cover [0, size) exactly, none of size 0 or above the max; Publish sees every byte of every stream
+//   (its fence reached, its buffers' bytes the source's): it is called only after the last write of its mesh reported.
+// - Publication (decision 26): in the tick that issued, in use order, in deterministic and interactive mode alike; 100
+//   seeded runs whose reports arrive in a seeded order publish the use order every time.
+// - Failure: a failed group fails its mesh alone (one LOAD001 line naming it and the model whose mesh it is), its
+//   neighbours publish, its buffers are released and it is not written again before a replacement.
+// - Use counts: the last RemoveGpuUse releases the buffers at the next tick (Destroy, behind the frame's fence), and a new
+//   use writes again from the same CPU blocks; a second use and a replacement keep the count and write one set each.
+// - Unknown owners and stale generations are no-ops for AddGpuUse, RemoveGpuUse, ReleaseBlas, GetBuffers and
+//   GetSlotState; Remove with a write in flight releases only after its report; the ABA: a slot index reused by mesh B
+//   while mesh A's write is in flight: A's report publishes nothing, B publishes its own bytes, A's buffers go after it.
+// - Replacement (decision 33): the old version stays published until the new one publishes; a replacement with another
+//   section count, held and then refused, leaves the old sections and buffers published (LOAD001 once); a superseded
+//   replacement, queued or in flight, leaks no buffer and no block reference; CancelReplacement keeps what is published,
+//   and writes the current version when the replacement had stood in for its write.
+// - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
+// - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
+//   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
+//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; Remove(mesh) releases
+//   the BLAS built from it.
+// - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
+//   BLAS; a batch never reported counts one timeout with one line after the seam's bound, publishes nothing, shows in the
+//   wait figures and publishes once it reports.
+// - Charges and stats follow every step (decision 23: each buffer's size rounded up to GpuBufferPlacementAlignment while
+//   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes().
+// The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
+// into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
+#include <gtest/gtest.h>
+
+#if !defined(FRT_HEADLESS)
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <span>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "TestCommon.h"
+#include "Graphics/FakeGeometryDevice.h"
+#include "Log/LogCapture.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MeshType.h"
+#include "BuildConfig.h"
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
+#include "Graphics/Render/Scene/GpuGeometryPool.h"
+#include "Jobs/WorkerPool.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::graphics::CGpuGeometryPool;
+using frt::graphics::EGeometryStream;
+using frt::graphics::SBlasEntry;
+using frt::graphics::SBlasInputs;
+using frt::graphics::SGeometryBuffers;
+using frt::test::CFakeGeometryDevice;
+using frt::test::CFakeGpuBuffer;
+using frt::test::CFakeIoBackend;
+using frt::test::MakeSyntheticMesh;
+using frt::test::SSyntheticMesh;
+using EOp = frt::test::CFakeGeometryDevice::EOp;
+
+
+namespace
+{
+constexpr double WaitSeconds = 10.0;
+// The dev seam's bound on a batch's report (decision 26's 30 s shortened), as the brief's timeout case asks.
+constexpr double SeamSeconds = 0.05;
+
+// The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
+class CNoChunkSource final : public IChunkSource
+{
+public:
+	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+};
+
+jobs::SWorkerPoolDesc OneWorker ()
+{
+	jobs::SWorkerPoolDesc desc;
+	desc.ThreadCount = 1u;
+	desc.Name = "FRT GeometryPoolTest";
+	return desc;
+}
+
+/**
+ * The backend the dispatcher sees: every call goes to the fake, and every write the pool issues is recorded (a copy of
+ * each batch's reads and group ends). Reports: a batch's groups are delivered once all of them arrived from the fake, in
+ * group order, or in an order drawn from ShuffleSeed and the batch's index when ShuffleSeed is not 0; a batch HoldNext
+ * marked waits for Release, from any thread, which can turn its statuses into refusals. Delivery happens outside the gate's
+ * lock, one group per call.
+ */
+class CGpuWriteGate final : public platform::IIoBackend, private platform::IIoCompletionSink
+{
+public:
+	struct SIssued
+	{
+		std::vector<platform::SIoRead> Writes;
+		std::vector<uint32> GroupEnds;
+	};
+
+	CGpuWriteGate (platform::IIoBackend& InInner, uint64 InShuffleSeed)
+		: Inner(InInner)
+		, ShuffleSeed(InShuffleSeed)
+	{
+	}
+
+	// The next Count batches' reports wait for Release.
+	void HoldNext (uint32 Count)
+	{
+		const std::lock_guard lock(Mutex);
+		HoldCount += Count;
+	}
+
+	// Delivers held batch Index (its issue index from 0) once the fake reported every group of it (waiting at most
+	// WaitSeconds); with bRefuse each group reports failed and refused at its first write. False when it is not held or did
+	// not complete in time.
+	bool Release (uint32 Index, bool bRefuse = false)
+	{
+		std::unique_lock lock(Mutex);
+		if (Index >= Batches.size() || !Batches[Index].bHeld)
+		{
+			return false;
+		}
+		SBatch& batch = Batches[Index];
+		if (!Changed.wait_for(lock, std::chrono::duration<double>(WaitSeconds), [&batch] { return batch.Arrived.size() == batch.GroupCount; }))
+		{
+			return false;
+		}
+		batch.bHeld = false;
+		if (bRefuse)
+		{
+			for (platform::SIoGroupStatus& status : batch.Arrived)
+			{
+				status.bFailed = true;
+				status.bRefused = true;
+				status.bCancelled = false;
+				status.FirstFailure = status.Group == 0u ? 0u : batch.Issued.GroupEnds[status.Group - 1u];
+			}
+		}
+		Deliver(lock, Index);
+		return true;
+	}
+
+	// Every held batch delivered as reported (the teardown's, before the dispatcher's drain).
+	void ReleaseAllHeld ()
+	{
+		uint32 count = 0u;
+		{
+			const std::lock_guard lock(Mutex);
+			count = static_cast<uint32>(Batches.size());
+		}
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			(void)Release(i);
+		}
+	}
+
+	[[nodiscard]] std::vector<SIssued> GetIssued () const
+	{
+		const std::lock_guard lock(Mutex);
+		std::vector<SIssued> issued;
+		for (const SBatch& batch : Batches)
+		{
+			issued.push_back(batch.Issued);
+		}
+		return issued;
+	}
+
+	[[nodiscard]] uint32 GetIssuedCount () const
+	{
+		const std::lock_guard lock(Mutex);
+		return static_cast<uint32>(Batches.size());
+	}
+
+	// Per delivered batch, its groups in the order they were delivered.
+	[[nodiscard]] std::vector<std::vector<uint32>> GetDeliveredOrders () const
+	{
+		const std::lock_guard lock(Mutex);
+		std::vector<std::vector<uint32>> orders;
+		for (const SBatch& batch : Batches)
+		{
+			if (!batch.DeliveredOrder.empty())
+			{
+				orders.push_back(batch.DeliveredOrder);
+			}
+		}
+		return orders;
+	}
+
+	// ---- platform::IIoBackend ----
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Gate"; }
+	[[nodiscard]] uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override { return Inner.OpenFile(Path, OutError); }
+	void CloseFile (platform::HIoFile File) override { Inner.CloseFile(File); }
+	void AttachGpuDevice (void* NativeDevice) override { Inner.AttachGpuDevice(NativeDevice); }
+	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+	bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override { return Inner.GetGpuFence(Batch, Out); }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
+	{
+		// The lock is held across the fake's Issue, so a report (on the fake's thread) waits until the batch is mapped; the
+		// fake never calls a sink from its Issue or under its own lock.
+		const std::lock_guard lock(Mutex);
+		const uint32 index = static_cast<uint32>(Batches.size());
+		SBatch& batch = Batches.emplace_back();
+		batch.Issued.Writes.assign(Reads.begin(), Reads.end());
+		batch.Issued.GroupEnds.assign(GroupEnds.begin(), GroupEnds.end());
+		batch.Sink = &Sink;
+		batch.GroupCount = static_cast<uint32>(GroupEnds.size());
+		if (HoldCount > 0u)
+		{
+			--HoldCount;
+			batch.bHeld = true;
+		}
+		batch.Handle = Inner.Issue(Reads, GroupEnds, Priority, *this);
+		ByInner.insert_or_assign(batch.Handle.Value, index);
+		return batch.Handle;
+	}
+
+private:
+	struct SBatch
+	{
+		SIssued Issued;
+		platform::IIoCompletionSink* Sink = nullptr;
+		platform::HIoBatch Handle;
+		uint32 GroupCount = 0u;
+		std::vector<platform::SIoGroupStatus> Arrived;
+		std::vector<uint32> DeliveredOrder;
+		bool bHeld = false;
+		bool bDelivered = false;
+	};
+
+	void OnGroupsComplete (platform::HIoBatch InnerBatch, std::span<const platform::SIoGroupStatus> Groups) override
+	{
+		std::unique_lock lock(Mutex);
+		const auto it = ByInner.find(InnerBatch.Value);
+		if (it == ByInner.end())
+		{
+			ADD_FAILURE() << "a report for a batch the gate never issued";
+			return;
+		}
+		const uint32 index = it->second;
+		SBatch& batch = Batches[index];
+		batch.Arrived.insert(batch.Arrived.end(), Groups.begin(), Groups.end());
+		Changed.notify_all();
+		if (!batch.bHeld && batch.Arrived.size() == batch.GroupCount)
+		{
+			Deliver(lock, index);
+		}
+	}
+
+	// Batch Index's statuses to its sink: in group order, or shuffled by the seed; then unlocks.
+	void Deliver (std::unique_lock<std::mutex>& Lock, uint32 Index)
+	{
+		SBatch& batch = Batches[Index];
+		std::vector<platform::SIoGroupStatus> statuses = batch.Arrived;
+		std::sort(statuses.begin(), statuses.end(), [] (const platform::SIoGroupStatus& A, const platform::SIoGroupStatus& B) { return A.Group < B.Group; });
+		if (ShuffleSeed != 0u)
+		{
+			uint64 state = test::FakeIoMix(ShuffleSeed ^ test::FakeIoMix(Index + 1u));
+			for (size_t i = statuses.size(); i > 1u; --i)
+			{
+				state = test::FakeIoMix(state);
+				std::swap(statuses[i - 1u], statuses[static_cast<size_t>(state % i)]);
+			}
+		}
+		for (const platform::SIoGroupStatus& status : statuses)
+		{
+			batch.DeliveredOrder.push_back(status.Group);
+		}
+		batch.bDelivered = true;
+		platform::IIoCompletionSink* const sink = batch.Sink;
+		const platform::HIoBatch handle = batch.Handle;
+		Lock.unlock();
+		for (const platform::SIoGroupStatus& status : statuses)
+		{
+			sink->OnGroupsComplete(handle, std::span<const platform::SIoGroupStatus>(&status, 1u));
+		}
+	}
+
+	platform::IIoBackend& Inner;
+	const uint64 ShuffleSeed;
+	mutable std::mutex Mutex;
+	std::condition_variable Changed;
+	std::deque<SBatch> Batches;
+	std::unordered_map<uint64, uint32> ByInner;
+	uint32 HoldCount = 0u;
+};
+
+struct SGeometryWorldDesc
+{
+	CFakeIoBackend::SDesc Fake;
+	SGpuResidencyDesc Gpu;
+	uint64 ShuffleSeed = 0u;
+};
+
+/**
+ * The pool as the renderer sets it up (decision 24), over the fake device: initialized, attached to a dispatcher over the
+ * gate and the fake backend (given a device), installed; a slot table of the test's own, current, whose slots are the
+ * owners; a render context whose external waits the test reads. Tick() is one GPU tick of a new frame. Meshes come from the
+ * world's heap (make them after the world, so they go before it). Detach() is the renderer's detach (M8 decision 16's
+ * order), which the destructor runs if the test did not.
+ */
+class CGeometryWorld
+{
+public:
+	explicit CGeometryWorld (const SGeometryWorldDesc& Desc = {})
+		: Fake(Desc.Fake)
+		, Gate(Fake, Desc.ShuffleSeed)
+		, Dispatcher(Gate, Source, Workers, &Heap)
+		, bManual(Desc.Fake.Mode == CFakeIoBackend::EMode::ManualStep)
+	{
+		Table.StartUp();
+		Pool.Initialize(Device);
+		Gate.AttachGpuDevice(&DeviceToken);
+		Pool.Attach(Dispatcher, Desc.Gpu);
+		Installed.emplace(Pool);
+		Render.ExternalWaits = &Waits;
+	}
+
+	~CGeometryWorld ()
+	{
+		Detach();
+		Dispatcher.DrainForBarrier();
+		(void)Table.ShutDown();
+	}
+
+	CGeometryWorld (const CGeometryWorld&) = delete;
+	CGeometryWorld& operator= (const CGeometryWorld&) = delete;
+
+	[[nodiscard]] SSyntheticMesh Mesh (uint32 Vertices, uint32 Indices, uint32 Sections = 1u, uint32 Seed = 1u)
+	{
+		return MakeSyntheticMesh(Vertices, Indices, Sections, Seed, true, &Heap);
+	}
+
+	// A new slot named Name, published once (ContentVersion 1), as a loaded asset's.
+	HAsset NewSlot (FStringView Name)
+	{
+		SSlotInit init;
+		init.Id64 = SAssetId64 { ++NextId };
+		init.DebugName = Name;
+		init.bMapId = false;
+		const HAsset slot = Table.CreateSlot(init);
+		EXPECT_TRUE(slot.IsValid());
+		(void)Table.BumpContentVersion(slot);
+		return slot;
+	}
+
+	void Admit (HAsset Owner, const SSyntheticMesh& Mesh, bool bTransient = false)
+	{
+		SGeometryStreams streams = Mesh.Streams;
+		streams.bTransient = bTransient;
+		Pool.Admit(Owner, SIssueOrder { ++NextOrder, 0u }, streams);
+	}
+
+	HAsset AddMesh (FStringView Name, const SSyntheticMesh& Mesh, bool bTransient = false)
+	{
+		const HAsset slot = NewSlot(Name);
+		Admit(slot, Mesh, bTransient);
+		return slot;
+	}
+
+	// A model slot whose imports name Mesh (what the referrer chain finds).
+	HAsset AddModel (FStringView Name, HAsset Mesh)
+	{
+		const HAsset slot = NewSlot(Name);
+		Table.SetImports(slot, std::span<const HAsset>(&Mesh, 1u));
+		return slot;
+	}
+
+	// A replacement of Owner's mesh, as a reload's shadow admits it, with the payload swap's ContentVersion + 1.
+	void Replace (HAsset Owner, const SSyntheticMesh& Mesh, bool bBumpVersion = true)
+	{
+		Admit(Owner, Mesh);
+		if (bBumpVersion)
+		{
+			(void)Table.BumpContentVersion(Owner);
+		}
+	}
+
+	void Tick (bool bDeterministic = false)
+	{
+		++Frame;
+		Render.FrameNumber = Frame;
+		Pool.TickGpu(SResidencyContext { Frame, bDeterministic, 120u }, Render);
+		LastWaits = Waits;
+		Waits.clear();
+	}
+
+	// EnsureBlas of Model over Mesh's published version, every section opaque but those Transparent names.
+	const SBlasEntry* Blas (HAsset Model, HAsset Mesh, uint64 Signature = 1u, FStringView Name = "Blas", std::vector<uint8> Opaque = {})
+	{
+		const SGeometryBuffers* const buffers = Pool.GetBuffers(Mesh);
+		if (Opaque.empty())
+		{
+			Opaque.assign(buffers != nullptr ? buffers->Sections.size() : 0u, uint8 { 1u });
+		}
+		SBlasInputs inputs;
+		inputs.Mesh = Mesh;
+		inputs.OpaqueSections = Opaque;
+		inputs.OpacitySignature = Signature;
+		inputs.DebugName = Name;
+		return Pool.EnsureBlas(Model, inputs, Render);
+	}
+
+	// The dev seam: a batch not reported within SeamSeconds outlives its tick. False in builds without dev tools.
+	bool ShortenReportTimeout ()
+	{
+#if FRT_WITH_DEV_TOOLS
+		Pool.SetReportTimeoutForTest(SeamSeconds);
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	// The renderer's detach: held reports delivered (and a manual fake's completed), the drain, unregistration, every
+	// buffer and BLAS released.
+	void Detach ()
+	{
+		if (bDetached)
+		{
+			return;
+		}
+		bDetached = true;
+		Gate.ReleaseAllHeld();
+		if (bManual)
+		{
+			(void)Fake.CompleteAll();
+		}
+		bDrained = Pool.DrainForDetach(WaitSeconds);
+		Installed.reset();
+		Pool.ReleaseAll();
+		Gate.AttachGpuDevice(nullptr);
+	}
+
+	// The device's set GetBuffers(Mesh) names; null when nothing is published.
+	[[nodiscard]] const CFakeGeometryDevice::SBufferSet* PublishedSet (HAsset Mesh) const
+	{
+		const SGeometryBuffers* const buffers = Pool.GetBuffers(Mesh);
+		return buffers != nullptr && buffers->Gpu.Index < Device.Sets.size() ? &Device.Sets[buffers->Gpu.Index] : nullptr;
+	}
+
+	// Declared first, destroyed last: every block goes back into it. The fake comes before any block (liveness).
+	CAssetHeap Heap;
+	CFakeIoBackend Fake;
+	CGpuWriteGate Gate;
+	CSlotTable Table { 4096u };
+	jobs::CWorkerPool Workers { OneWorker() };
+	CNoChunkSource Source;
+	CIoDispatcher Dispatcher;
+	CFakeGeometryDevice Device;
+	CGpuGeometryPool Pool;
+	std::optional<CScopedGeometryPool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	std::vector<platform::SNativeFence> LastWaits;
+	uint64 Frame = 0u;
+	uint64 NextId = 0u;
+	uint64 NextOrder = 0u;
+	int DeviceToken = 0;
+	const bool bManual;
+	bool bDetached = false;
+	bool bDrained = false;
+};
+
+std::vector<FString> Names (std::initializer_list<const char*> List)
+{
+	std::vector<FString> names;
+	for (const char* name : List)
+	{
+		names.push_back(FString(name));
+	}
+	return names;
+}
+
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
+{
+	uint32 count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains(Needle) ? 1u : 0u;
+	}
+	return count;
+}
+
+FString FirstLineWith (const test::CLogCapture& Capture, FStringView Needle)
+{
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		if (entry.Line.Contains(Needle))
+		{
+			return entry.Line;
+		}
+	}
+	return FString();
+}
+
+// A mesh's GpuGeometry charge once published (decision 23): each buffer's size rounded up to the placement alignment.
+uint64 PlacedOf (const SSyntheticMesh& Mesh)
+{
+	const auto placed = [] (uint64 Bytes)
+	{
+		const uint64 alignment = graphics::rhi::GpuBufferPlacementAlignment;
+		return (Bytes + alignment - 1u) / alignment * alignment;
+	};
+	return placed(Mesh.VertexBytes.size()) + placed(Mesh.IndexBytes.size()) + placed(Mesh.RtVertexBytes.size());
+}
+
+// The code a failed mesh's line carries (FailVersion's rule: LOAD001 in dev builds, LOAD003 in a package).
+FString FailureCode ()
+{
+	return FormatDiagnosticCode(FRT_WITH_DEV_TOOLS ? Load001 : Load003);
+}
+
+/**
+ * The problems of every write the gate saw, empty when none: a write into no buffer of the device, a texture write, a group
+ * that writes two meshes, a write of size 0 or above MaxRead, a buffer whose writes do not run at increasing offsets from 0
+ * without a gap or an overlap, and a buffer of the device whose writes do not cover it exactly.
+ */
+FString CheckWrites (const CGeometryWorld& World, uint32 MaxRead)
+{
+	std::map<const void*, uint64> covered;
+	for (const CGpuWriteGate::SIssued& batch : World.Gate.GetIssued())
+	{
+		uint32 begin = 0u;
+		for (const uint32 end : batch.GroupEnds)
+		{
+			const CFakeGeometryDevice::SBufferSet* group = nullptr;
+			for (uint32 i = begin; i < end; ++i)
+			{
+				const platform::SIoRead& write = batch.Writes[i];
+				const CFakeGeometryDevice::SBufferSet* const set = World.Device.FindByNative(write.NativeResource);
+				if (set == nullptr || write.SubresourceCount != 0u)
+				{
+					return FString::Format("write {} is no buffer write of the device's", i);
+				}
+				if (group != nullptr && group != set)
+				{
+					return FString::Format("a group writes {} and {}", group->Name, set->Name);
+				}
+				group = set;
+				if (write.Size == 0u || write.Size > MaxRead || write.RawSize != write.Size || write.SourceMemory == nullptr)
+				{
+					return FString::Format("a {}-byte write into {} (at most {})", write.Size, set->Name, MaxRead);
+				}
+				uint64& next = covered[write.NativeResource];
+				if (write.BufferOffset != next)
+				{
+					return FString::Format("a write into {} at {} where {} was next", set->Name, write.BufferOffset, next);
+				}
+				next += write.Size;
+			}
+			begin = end;
+		}
+	}
+	for (const CFakeGeometryDevice::SBufferSet& set : World.Device.Sets)
+	{
+		for (uint32 stream = 0u; stream < CFakeGeometryDevice::StreamCount; ++stream)
+		{
+			const CFakeGpuBuffer* const buffer = set.Buffers[stream].get();
+			const auto it = buffer != nullptr ? covered.find(buffer) : covered.end();
+			if (buffer != nullptr && (it == covered.end() || it->second != set.Sizes[stream]))
+			{
+				return FString::Format("stream {} of {} covered to {} of {} bytes", stream, set.Name, it != covered.end() ? it->second : 0u,
+					set.Sizes[stream]);
+			}
+		}
+	}
+	return FString();
+}
+
+// Set's buffers hold Mesh's bytes now and held them when Publish was called (every write had landed by then).
+void ExpectSetHolds (const CFakeGeometryDevice::SBufferSet* Set, const SSyntheticMesh& Mesh)
+{
+	ASSERT_NE(Set, nullptr);
+	EXPECT_TRUE(Set->bPublished) << Set->Name.CStr();
+	EXPECT_EQ(Set->Sizes[0], Mesh.VertexBytes.size()) << "a buffer at exactly its stream's size";
+	EXPECT_EQ(Set->Sizes[1], Mesh.IndexBytes.size());
+	EXPECT_EQ(Set->Sizes[2], Mesh.RtVertexBytes.size());
+	EXPECT_TRUE(Set->AtPublish[0] == Mesh.VertexBytes) << Set->Name.CStr() << ": vertices at Publish";
+	EXPECT_TRUE(Set->AtPublish[1] == Mesh.IndexBytes) << Set->Name.CStr() << ": indices at Publish";
+	EXPECT_TRUE(Set->AtPublish[2] == Mesh.RtVertexBytes) << Set->Name.CStr() << ": RT vertices at Publish";
+	EXPECT_TRUE(Set->Read(EGeometryStream::Vertices) == Mesh.VertexBytes) << Set->Name.CStr() << ": vertices now";
+}
+
+void ExpectClean (const CGeometryWorld& World)
+{
+	EXPECT_EQ(World.Device.Violations, 0u);
+	EXPECT_EQ(World.Device.PublishedBeforeFence, 0u);
+	EXPECT_EQ(World.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(World.Fake.ViolationCount(), 0u);
+}
+}
+
+
+// ---------------- Uses, batches, coverage, publication ----------------
+
+TEST(GpuGeometryPoolTest, UsesCreateBuffersInUseOrderAndAnAdmittedMeshNobodyUsesGetsNone)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(4u, 6u, 1u, 2u);   // the hidden portal quad: admitted, never drawn
+	const SSyntheticMesh c = world.Mesh(64u, 192u, 3u, 3u);
+	const SSyntheticMesh d = world.Mesh(9u, 27u, 1u, 4u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset meshC = world.AddMesh("C", c);
+	const HAsset meshD = world.AddMesh("D", d);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 0u) << "Admit creates no GPU object";
+
+	world.Pool.AddGpuUse(meshC);
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshD);
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 0u) << "the buffers wait for the GPU tick";
+	EXPECT_TRUE(world.Pool.GetSlotState(meshC).bQueued);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "C", "A", "D" })) << "the use order";
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "C", "A", "D" }));
+
+	const SGeometryPoolSlotState hidden = world.Pool.GetSlotState(meshB);
+	EXPECT_TRUE(hidden.bAdmitted);
+	EXPECT_EQ(hidden.Uses, 0u);
+	EXPECT_FALSE(hidden.bQueued);
+	EXPECT_FALSE(hidden.bPublished);
+	EXPECT_EQ(world.Pool.GetBuffers(meshB), nullptr);
+
+	ExpectSetHolds(world.PublishedSet(meshA), a);
+	ExpectSetHolds(world.PublishedSet(meshC), c);
+	ExpectSetHolds(world.PublishedSet(meshD), d);
+	const SGeometryBuffers* const buffers = world.Pool.GetBuffers(meshA);
+	ASSERT_NE(buffers, nullptr);
+	EXPECT_EQ(buffers->ContentVersion, 1u) << "the slot's ContentVersion when it published";
+	EXPECT_EQ(buffers->Sections.size(), 2u);
+	EXPECT_EQ(buffers->Vertices.size(), 40u);
+	EXPECT_EQ(buffers->Indices.size(), 120u);
+	EXPECT_EQ(buffers->Sections.Data, a.Streams.Sections.Data) << "copies of the admitted spans, not of their bytes";
+	EXPECT_EQ(world.Pool.GetSlotState(meshA).IndexSrv, buffers->Gpu.IndexSrv);
+	EXPECT_EQ(world.Pool.GetSlotState(meshA).RtVertexSrv, buffers->Gpu.RtVertexSrv);
+	EXPECT_EQ(CheckWrites(world, world.Gate.GetMaxReadBytes()), FString());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, EachTickIssuesOneBatchWithOneGroupPerMesh)
+{
+	CGeometryWorld world;
+	std::vector<SSyntheticMesh> meshes;
+	std::vector<HAsset> owners;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		meshes.push_back(world.Mesh(12u + i, 36u, 1u, 10u + i));
+		owners.push_back(world.AddMesh(FString::Format("M{}", i), meshes.back()));
+	}
+	for (const uint32 i : { 2u, 0u, 4u })
+	{
+		world.Pool.AddGpuUse(owners[i]);
+	}
+	world.Tick();
+	for (const uint32 i : { 1u, 3u })
+	{
+		world.Pool.AddGpuUse(owners[i]);
+	}
+	world.Tick();
+	world.Tick();   // nothing used: nothing issued
+
+	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
+	ASSERT_EQ(issued.size(), 2u) << "one batch a tick that has work, none for a tick without";
+	const std::vector<std::vector<FString>> expected = { Names({ "M2", "M0", "M4" }), Names({ "M1", "M3" }) };
+	for (size_t b = 0u; b < issued.size(); ++b)
+	{
+		ASSERT_EQ(issued[b].GroupEnds.size(), expected[b].size()) << "one group a mesh";
+		uint32 begin = 0u;
+		for (size_t g = 0u; g < issued[b].GroupEnds.size(); ++g)
+		{
+			const uint32 end = issued[b].GroupEnds[g];
+			EXPECT_EQ(end - begin, 3u) << "three streams, each one write under the max";
+			for (uint32 i = begin; i < end; ++i)
+			{
+				const CFakeGeometryDevice::SBufferSet* const set = world.Device.FindByNative(issued[b].Writes[i].NativeResource);
+				ASSERT_NE(set, nullptr);
+				EXPECT_EQ(set->Name, expected[b][g]) << "batch " << b << " group " << g;
+			}
+			begin = end;
+		}
+	}
+	EXPECT_EQ(world.Fake.GetStats().BatchesIssued, 2u);
+	EXPECT_EQ(CheckWrites(world, world.Gate.GetMaxReadBytes()), FString());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, AStreamAboveTheMaxReadIsSplitAtIncreasingOffsetsAndEveryBufferIsWrittenExactlyOnceOver)
+{
+	constexpr uint32 MaxRead = 4096u;
+	SGeometryWorldDesc desc;
+	desc.Fake.MaxReadBytes = MaxRead;
+	CGeometryWorld world(desc);
+	// 21600 vertex bytes (six writes, the last 1120), 3600 index bytes (one), 8400 RT bytes (three, the last 208).
+	const SSyntheticMesh big = world.Mesh(300u, 900u, 3u, 5u);
+	const SSyntheticMesh little = world.Mesh(10u, 30u, 1u, 6u);
+	const HAsset meshBig = world.AddMesh("Big", big);
+	const HAsset meshSmall = world.AddMesh("Small", little);
+	world.Pool.AddGpuUse(meshBig);
+	world.Pool.AddGpuUse(meshSmall);
+	world.Tick();
+
+	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
+	ASSERT_EQ(issued.size(), 1u);
+	ASSERT_EQ(issued[0].GroupEnds.size(), 2u);
+	EXPECT_EQ(issued[0].GroupEnds[0], 10u) << "6 + 1 + 3 writes for the big mesh";
+	EXPECT_EQ(issued[0].GroupEnds[1], 13u);
+	std::vector<uint64> vertexOffsets;
+	const CFakeGeometryDevice::SBufferSet* const set = world.PublishedSet(meshBig);
+	ASSERT_NE(set, nullptr);
+	for (const platform::SIoRead& write : issued[0].Writes)
+	{
+		if (write.NativeResource == set->Buffers[0].get())
+		{
+			vertexOffsets.push_back(write.BufferOffset);
+		}
+	}
+	EXPECT_EQ(vertexOffsets, (std::vector<uint64> { 0u, 4096u, 8192u, 12288u, 16384u, 20480u }));
+	EXPECT_EQ(CheckWrites(world, MaxRead), FString());
+	ExpectSetHolds(set, big);
+	ExpectSetHolds(world.PublishedSet(meshSmall), little);
+	EXPECT_EQ(world.Pool.GetStats().UploadedBytes, big.VertexBytes.size() + big.IndexBytes.size() + big.RtVertexBytes.size()
+		+ little.VertexBytes.size() + little.IndexBytes.size() + little.RtVertexBytes.size());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, PublicationIsInTheTickThatIssuedInUseOrderAfterTheReportInEveryMode)
+{
+	for (const bool bDeterministic : { false, true })
+	{
+		SCOPED_TRACE(bDeterministic ? "deterministic" : "interactive");
+		SGeometryWorldDesc desc;
+		desc.Fake.MaxDelayMs = 3.0;   // the report comes later than the issue: the tick waits for it
+		desc.Fake.Seed = 7u;
+		CGeometryWorld world(desc);
+		const SSyntheticMesh a = world.Mesh(20u, 60u, 1u, 1u);
+		const SSyntheticMesh b = world.Mesh(30u, 90u, 2u, 2u);
+		const SSyntheticMesh c = world.Mesh(40u, 120u, 1u, 3u);
+		const HAsset meshA = world.AddMesh("A", a);
+		const HAsset meshB = world.AddMesh("B", b);
+		const HAsset meshC = world.AddMesh("C", c);
+		world.Pool.AddGpuUse(meshB);
+		world.Pool.AddGpuUse(meshC);
+		world.Pool.AddGpuUse(meshA);
+		world.Tick(bDeterministic);
+
+		EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "B", "C", "A" }));
+		for (const CFakeGeometryDevice::SOp& op : world.Device.Ops)
+		{
+			if (op.Op == EOp::Publish)
+			{
+				EXPECT_EQ(op.Frame, 1u) << "published in the tick that issued";
+				EXPECT_EQ(test::GetFakeFenceCompletedValue(op.Fence), op.Fence.Value) << "after the report: the batch's fence reached";
+			}
+		}
+		for (const HAsset mesh : { meshA, meshB, meshC })
+		{
+			EXPECT_NE(world.Pool.GetBuffers(mesh), nullptr);
+		}
+		EXPECT_EQ(world.LastWaits.size(), 3u) << "each publication's external wait on the batch's fence";
+		EXPECT_EQ(world.Pool.TakePublishedCount(), 3u);
+		EXPECT_EQ(world.Pool.TakePublishedCount(), 0u);
+		const SGeometryPoolStats stats = world.Pool.GetStats();
+		EXPECT_GT(stats.WaitMsTotal, 0.0) << "the tick blocked until the report";
+		EXPECT_EQ(stats.WaitMsMax, stats.WaitMsTotal) << "one wait";
+		EXPECT_EQ(stats.ReportTimeouts, 0u);
+		ExpectSetHolds(world.PublishedSet(meshB), b);
+		ExpectClean(world);
+	}
+}
+
+TEST(GpuGeometryPoolTest, SeededRunsWithRandomReportOrdersPublishTheUseOrderEveryTime)
+{
+	constexpr uint32 Runs = 100u;
+	constexpr uint32 MaxRead = 2048u;   // most streams split
+	// Used over three ticks, in an order that is not the admission's.
+	const std::vector<std::vector<uint32>> usesPerTick = { { 3u, 0u }, { 5u, 1u, 4u }, { 2u } };
+	std::vector<FString> expected;
+	for (const std::vector<uint32>& tick : usesPerTick)
+	{
+		for (const uint32 index : tick)
+		{
+			expected.push_back(FString::Format("M{}", index));
+		}
+	}
+	std::set<std::vector<uint32>> deliveredOrders;
+	for (uint32 run = 0u; run < Runs; ++run)
+	{
+		SCOPED_TRACE(FString::Format("seed {}", run + 1u).CStr());
+		// Every run's report order is its seed's; every tenth also has seeded delays, a few late (a timed wait costs about a
+		// timer tick, so the others keep the test within its time).
+		const bool bDelayed = run % 10u == 0u;
+		SGeometryWorldDesc desc;
+		desc.Fake.Seed = run + 1u;
+		desc.Fake.MaxDelayMs = bDelayed ? 0.5 : 0.0;
+		desc.Fake.LateFraction = bDelayed ? 0.3 : 0.0;
+		desc.Fake.LateDelayMs = bDelayed ? 1.0 : 0.0;
+		desc.Fake.MaxReadBytes = MaxRead;
+		desc.ShuffleSeed = run + 1u;
+		CGeometryWorld world(desc);
+		std::vector<SSyntheticMesh> meshes;
+		std::vector<HAsset> owners;
+		for (uint32 i = 0u; i < 6u; ++i)
+		{
+			meshes.push_back(world.Mesh(10u + 17u * i, 30u + 21u * i, 1u + i % 3u, 100u + i));
+			owners.push_back(world.AddMesh(FString::Format("M{}", i), meshes.back()));
+		}
+		for (const std::vector<uint32>& tick : usesPerTick)
+		{
+			for (const uint32 index : tick)
+			{
+				world.Pool.AddGpuUse(owners[index]);
+			}
+			world.Tick(run % 2u == 0u);
+		}
+		EXPECT_EQ(world.Device.NamesOf(EOp::Publish), expected) << "the use order";
+		EXPECT_EQ(CheckWrites(world, MaxRead), FString());
+		for (uint32 i = 0u; i < meshes.size(); ++i)
+		{
+			ExpectSetHolds(world.PublishedSet(owners[i]), meshes[i]);
+		}
+		EXPECT_EQ(world.Pool.GetStats().Published, 6u);
+		for (const std::vector<uint32>& order : world.Gate.GetDeliveredOrders())
+		{
+			deliveredOrders.insert(order);
+		}
+		world.Detach();
+		ExpectClean(world);
+		if (HasFailure())
+		{
+			break;
+		}
+	}
+	EXPECT_GT(deliveredOrders.size(), 3u) << "the seeds changed the order the groups were reported in";
+}
+
+// ---------------- Failure, use counts ----------------
+
+TEST(GpuGeometryPoolTest, AFailedGroupFailsItsMeshAloneWithOneLineNamingItsModelAndItsNeighboursPublish)
+{
+	CGeometryWorld world;
+	// The second group of the first batch (mesh B's writes) fails.
+	world.Fake.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		return CFakeIoBackend::SReadFault { 0.0, Read.Batch == 1u && Read.Group == 1u };
+	});
+	const SSyntheticMesh a = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 2u, 2u);
+	const SSyntheticMesh c = world.Mesh(40u, 120u, 1u, 3u);
+	const HAsset meshA = world.AddMesh("Models/A.gltf#mesh:#flat", a);
+	const HAsset meshB = world.AddMesh("Models/B.gltf#mesh:#flat", b);
+	const HAsset meshC = world.AddMesh("Models/C.gltf#mesh:#flat", c);
+	const HAsset modelB = world.AddModel("Models/B.gltf", meshB);
+	test::CLogCapture capture;
+	for (const HAsset mesh : { meshA, meshB, meshC })
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "Models/A.gltf#mesh:#flat", "Models/C.gltf#mesh:#flat" })) << "its neighbours publish";
+	const SGeometryPoolSlotState failed = world.Pool.GetSlotState(meshB);
+	EXPECT_TRUE(failed.bFailed);
+	EXPECT_FALSE(failed.bPublished);
+	EXPECT_FALSE(failed.bQueued);
+	EXPECT_EQ(failed.Uses, 1u) << "its use stays: it draws nothing";
+	EXPECT_EQ(failed.Bytes, 0u);
+	EXPECT_EQ(world.Pool.GetBuffers(meshB), nullptr);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u) << "one line";
+	const FString line = FirstLineWith(capture, FailureCode());
+	EXPECT_TRUE(line.Contains("Models/B.gltf#mesh:#flat")) << line.CStr();
+	EXPECT_TRUE(line.Contains("the mesh of Models/B.gltf")) << "the referrer chain: " << line.CStr();
+	EXPECT_TRUE(line.Contains("its GPU write failed")) << line.CStr();
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Failed, 1u);
+	EXPECT_EQ(stats.Published, 2u);
+	EXPECT_EQ(stats.UploadedBytes, a.VertexBytes.size() + a.IndexBytes.size() + a.RtVertexBytes.size() + c.VertexBytes.size()
+		+ c.IndexBytes.size() + c.RtVertexBytes.size()) << "a failed write uploads nothing";
+
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "Models/B.gltf#mesh:#flat" })) << "its buffers released";
+	// A use again does not write it again: it waits for a replacement.
+	world.Pool.RemoveGpuUse(meshB);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 3u);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u);
+	// A failed mesh holds up no idle: the drawn models of the others have their BLASes.
+	(void)world.Blas(world.NewSlot("Models/A.gltf"), meshA);
+	(void)world.Blas(world.NewSlot("Models/C.gltf"), meshC);
+	EXPECT_EQ(world.Blas(modelB, meshB), nullptr) << "no BLAS without published buffers";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, TheLastRemoveGpuUseReleasesTheBuffersAtTheNextTickAndANewUseWritesAgainFromTheSameBlocks)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(50u, 150u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 2u) << "the test's span and the pool's copy";
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 3u) << "and the published version's copy";
+	const void* const firstSource = world.Gate.GetIssued()[0].Writes[0].SourceMemory;
+
+	world.Pool.RemoveGpuUse(mesh);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr) << "nothing to draw from at once";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u) << "the charge drops at once";
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bAdmitted) << "the CPU streams stay";
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 2u);
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u) << "released by the next tick, behind its frame's fence";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 1u);
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
+
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u) << "written again";
+	ExpectSetHolds(world.PublishedSet(mesh), a);
+	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
+	ASSERT_EQ(issued.size(), 2u);
+	EXPECT_EQ(issued[1].Writes[0].SourceMemory, firstSource) << "from the same CPU blocks (today's re-upload)";
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Used, 1u);
+	EXPECT_EQ(stats.Published, 1u) << "distinct meshes";
+	EXPECT_EQ(stats.BuffersCreated, 6u);
+	EXPECT_EQ(stats.Released, 1u);
+	EXPECT_EQ(stats.UploadedBytes, 2u * (a.VertexBytes.size() + a.IndexBytes.size() + a.RtVertexBytes.size()));
+	EXPECT_EQ(CheckWrites(world, world.Gate.GetMaxReadBytes()), FString());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, ASecondUseAndAReplacementKeepTheUseCountAndWriteOneBufferSetEach)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh first = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh second = world.Mesh(24u, 72u, 1u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	world.Pool.AddGpuUse(mesh);
+	world.Pool.AddGpuUse(mesh);   // a second model entry
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 2u);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u) << "one buffer set for both uses";
+
+	world.Replace(mesh, second);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 2u) << "a ContentVersion change keeps the uses";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u) << "the new version once";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 2u);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, 2u);
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+
+	world.Pool.RemoveGpuUse(mesh);
+	EXPECT_NE(world.Pool.GetBuffers(mesh), nullptr) << "one use left";
+	world.Pool.RemoveGpuUse(mesh);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+	world.Pool.RemoveGpuUse(mesh);   // none left: nothing
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 0u);
+	world.Tick();
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
+	EXPECT_EQ(world.Pool.GetStats().Used, 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, UnknownOwnersAndStaleGenerationsAreNoOps)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset never = world.NewSlot("Never admitted");
+	world.Pool.AddGpuUse(never);
+	world.Pool.RemoveGpuUse(never);
+	world.Pool.ReleaseBlas(never);
+	world.Pool.Remove(never);
+	world.Pool.CancelReplacement(never);
+	EXPECT_EQ(world.Pool.GetBuffers(never), nullptr);
+	EXPECT_FALSE(world.Pool.GetSlotState(never).bAdmitted);
+	EXPECT_EQ(world.Pool.GetBuffers(HAsset {}), nullptr);
+	world.Tick();
+	EXPECT_TRUE(world.Device.Ops.empty());
+
+	// Mesh A and its model, then both slots freed and their indices reused (the table's LIFO free list) by B and its model.
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset modelA = world.NewSlot("Model A");
+	world.Pool.AddGpuUse(meshA);
+	world.Tick();
+	ASSERT_NE(world.Blas(modelA, meshA), nullptr);
+	world.Pool.ReleaseBlas(modelA);
+	world.Pool.RemoveGpuUse(meshA);
+	world.Pool.Remove(meshA);
+	world.Table.FreeSlot(modelA);
+	world.Table.FreeSlot(meshA);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset modelB = world.NewSlot("Model B");
+	ASSERT_EQ(meshB.Index, meshA.Index) << "the index was reused";
+	ASSERT_NE(meshB.Generation, meshA.Generation);
+	ASSERT_EQ(modelB.Index, modelA.Index);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	ASSERT_NE(world.Blas(modelB, meshB), nullptr);
+	const size_t opsBefore = world.Device.Ops.size();
+
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.RemoveGpuUse(meshA);
+	world.Pool.RemoveGpuUse(meshA);
+	world.Pool.ReleaseBlas(modelA);
+	world.Pool.CancelReplacement(meshA);
+	world.Pool.Remove(meshA);
+	EXPECT_EQ(world.Pool.GetBuffers(meshA), nullptr);
+	EXPECT_FALSE(world.Pool.GetSlotState(meshA).bAdmitted);
+	world.Tick();
+	EXPECT_EQ(world.Device.Ops.size(), opsBefore) << "nothing created, published or released for a stale owner";
+	const SGeometryPoolSlotState stateB = world.Pool.GetSlotState(meshB);
+	EXPECT_EQ(stateB.Uses, 1u) << "B's use count untouched";
+	EXPECT_TRUE(stateB.bPublished);
+	ExpectSetHolds(world.PublishedSet(meshB), b);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, world.Device.Blases.back().Bytes) << "B's model keeps its BLAS";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// ---------------- Writes in flight (the dev seam lets a batch outlive its tick) ----------------
+
+TEST(GpuGeometryPoolTest, RemoveWithAWriteInFlightReleasesTheBuffersOnlyAfterTheReport)
+{
+	CGeometryWorld world;
+	if (!world.ShortenReportTimeout())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	world.Gate.HoldNext(1u);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bQueued) << "its write in flight";
+	EXPECT_FALSE(world.Pool.IsIdle());
+
+	world.Pool.Remove(mesh);
+	EXPECT_FALSE(world.Pool.GetSlotState(mesh).bAdmitted);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u) << "not while its write may still land";
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 2u) << "its source kept until the report";
+
+	ASSERT_TRUE(world.Gate.Release(0u));
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 1u) << "after the report";
+	EXPECT_EQ(world.Device.CountOps(EOp::Publish), 0u) << "never published";
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 1u) << "the pool's copies gone";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, ASlotReusedWhileItsOldMeshIsStillWrittenGetsItsOwnBytesAndTheOldReportPublishesNothing)
+{
+	CGeometryWorld world;
+	if (!world.ShortenReportTimeout())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(40u, 120u, 2u, 2u);   // the same sizes, other bytes
+	const HAsset meshA = world.AddMesh("A", a);
+	world.Gate.HoldNext(1u);
+	world.Pool.AddGpuUse(meshA);
+	world.Tick();
+	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+
+	// A unloads with its write in flight; its slot is freed and its index reused by B, admitted and used before A's report.
+	world.Pool.Remove(meshA);
+	world.Table.FreeSlot(meshA);
+	const HAsset meshB = world.AddMesh("B", b);
+	ASSERT_EQ(meshB.Index, meshA.Index) << "the free list reused the index";
+	ASSERT_NE(meshB.Generation, meshA.Generation);
+	world.Pool.AddGpuUse(meshB);
+	world.Pool.AddGpuUse(meshA);   // a stale entry of A's: nothing
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "B" }));
+	EXPECT_EQ(world.Pool.GetSlotState(meshB).Uses, 1u);
+	ExpectSetHolds(world.PublishedSet(meshB), b);
+
+	ASSERT_TRUE(world.Gate.Release(0u));
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "B" })) << "A's report publishes nothing";
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "A" })) << "A's buffers go after its report";
+	const CFakeGeometryDevice::SBufferSet* const set = world.PublishedSet(meshB);
+	ASSERT_NE(set, nullptr);
+	EXPECT_EQ(set->Name, FString("B"));
+	EXPECT_TRUE(set->Read(EGeometryStream::Vertices) == b.VertexBytes) << "B's buffers hold B's bytes (read back through the fake)";
+	EXPECT_TRUE(set->Read(EGeometryStream::Indices) == b.IndexBytes);
+	EXPECT_TRUE(set->Read(EGeometryStream::RtVertices) == b.RtVertexBytes);
+	EXPECT_EQ(world.Pool.GetBuffers(meshA), nullptr);
+	EXPECT_EQ(world.Pool.GetStats().Published, 1u);
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u) << "A's batch alone outlived its tick";
+	ExpectClean(world);
+}
+
+// ---------------- Replacement (decision 33) ----------------
+
+TEST(GpuGeometryPoolTest, AReplacementKeepsTheOldVersionPublishedUntilItsOwnPublishes)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	const uint32 firstSrv = world.Pool.GetBuffers(mesh)->Gpu.IndexSrv;
+
+	world.Replace(mesh, second);
+	const SGeometryBuffers* before = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(before, nullptr);
+	EXPECT_EQ(before->Sections.size(), 3u) << "the old sections until the new buffers publish";
+	EXPECT_EQ(before->ContentVersion, 1u);
+	EXPECT_EQ(before->Gpu.IndexSrv, firstSrv);
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bQueued);
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bPublished);
+
+	world.Tick();
+	const SGeometryBuffers* const after = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(after, nullptr);
+	EXPECT_EQ(after->Sections.size(), 5u);
+	EXPECT_EQ(after->ContentVersion, 2u);
+	EXPECT_NE(after->Gpu.IndexSrv, firstSrv);
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, PlacedOf(second));
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+	EXPECT_EQ(world.Pool.GetStats().Published, 1u) << "a replacement's publication counts in Replaced";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 1u) << "the old buffers, after the new ones published";
+	EXPECT_TRUE(world.Device.Sets[0].bReleased);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedLeavesTheOldSectionsAndBuffersPublished)
+{
+	CGeometryWorld world;
+	if (!world.ShortenReportTimeout())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	ASSERT_NE(world.Blas(model, mesh), nullptr);
+	const uint32 firstSrv = world.Pool.GetBuffers(mesh)->Gpu.IndexSrv;
+	test::CLogCapture capture;
+
+	world.Replace(mesh, second);
+	world.Gate.HoldNext(1u);
+	world.Tick();
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Sections.size(), 3u) << "held: the old sections stay";
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Gpu.IndexSrv, firstSrv);
+
+	ASSERT_TRUE(world.Gate.Release(1u, true));
+	world.Tick();
+	const SGeometryBuffers* const buffers = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(buffers, nullptr);
+	EXPECT_EQ(buffers->Sections.size(), 3u) << "refused: the old sections stay";
+	EXPECT_EQ(buffers->Gpu.IndexSrv, firstSrv) << "and the old buffers";
+	EXPECT_EQ(buffers->ContentVersion, 1u);
+	ExpectSetHolds(world.PublishedSet(mesh), first);
+	const SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+	EXPECT_TRUE(state.bPublished);
+	EXPECT_FALSE(state.bFailed);
+	EXPECT_FALSE(state.bQueued);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u) << "once";
+	EXPECT_TRUE(FirstLineWith(capture, FailureCode()).Contains("the mesh loaded before stays"));
+	EXPECT_TRUE(FirstLineWith(capture, FailureCode()).Contains("refused"));
+	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u);
+	world.Tick();
+	EXPECT_TRUE(world.Device.Sets[1].bReleased) << "the refused version's buffers";
+	EXPECT_FALSE(world.Device.Sets[0].bReleased);
+	const size_t builds = world.Device.CountOps(EOp::BuildBlas);
+	EXPECT_NE(world.Blas(model, mesh), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), builds) << "the BLAS over the old version stays";
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, ASupersededReplacementQueuedOrInFlightLeaksNoBufferAndNoBlock)
+{
+	CGeometryWorld world;
+	std::vector<SSyntheticMesh> versions;
+	for (uint32 v = 0u; v < 5u; ++v)
+	{
+		versions.push_back(world.Mesh(20u + v, 60u, 1u, 1u + v));
+	}
+	const HAsset mesh = world.AddMesh("A", versions[0]);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	world.Replace(mesh, versions[1]);
+	world.Replace(mesh, versions[2]);   // before any write of the first replacement
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u) << "the superseded version was never created";
+	ExpectSetHolds(world.PublishedSet(mesh), versions[2]);
+	EXPECT_EQ(versions[1].Streams.Vertices.Block.GetRefCount(), 1u) << "no reference of the pool's left";
+	EXPECT_EQ(versions[0].Streams.Vertices.Block.GetRefCount(), 1u);
+
+	if (world.ShortenReportTimeout())
+	{
+		const test::CLogCapture capture;
+		world.Gate.HoldNext(1u);
+		world.Replace(mesh, versions[3]);
+		world.Tick();   // its write in flight past the bound
+		world.Replace(mesh, versions[4]);
+		world.Tick();
+		ExpectSetHolds(world.PublishedSet(mesh), versions[4]);
+		ASSERT_TRUE(world.Gate.Release(2u));
+		world.Tick();
+		EXPECT_EQ(world.Device.CountOps(EOp::Create), 4u);
+		EXPECT_FALSE(world.Device.Sets[2].bPublished) << "the superseded version never publishes";
+		EXPECT_TRUE(world.Device.Sets[2].bReleased);
+		EXPECT_EQ(versions[3].Streams.Vertices.Block.GetRefCount(), 1u);
+		EXPECT_EQ(world.Pool.GetStats().Replaced, 2u);
+		EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
+	}
+	world.Tick();
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 1u) << "the published version's alone";
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, CancelReplacementKeepsThePublishedVersionAndWritesTheCurrentOneWhenTheReplacementStoodInForIt)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh first = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh second = world.Mesh(30u, 90u, 2u, 2u);
+	const SSyntheticMesh third = world.Mesh(40u, 120u, 1u, 3u);
+
+	// Published, then a reload's shadow unloaded unswapped before its write: nothing is written, the old version stays.
+	const HAsset published = world.AddMesh("Published", first);
+	world.Pool.AddGpuUse(published);
+	world.Tick();
+	world.Admit(published, second);
+	world.Pool.CancelReplacement(published);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u);
+	ExpectSetHolds(world.PublishedSet(published), first);
+
+	// Never written, a replacement pending when its first use comes: the newest version is the one queued; once the
+	// replacement is cancelled the current one is written instead.
+	const HAsset unused = world.AddMesh("Unused", second);
+	world.Admit(unused, third);
+	world.Pool.AddGpuUse(unused);
+	world.Pool.CancelReplacement(unused);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u) << "one version written";
+	ExpectSetHolds(world.PublishedSet(unused), second);
+	EXPECT_EQ(third.Streams.Vertices.Block.GetRefCount(), 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u);
+	ExpectClean(world);
+}
+
+// ---------------- Empty meshes ----------------
+
+TEST(GpuGeometryPoolTest, AnEmptyMeshIsUsedWithNoCreateNoWriteNoBuffersAndNoBlas)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh nothing = world.Mesh(0u, 0u);        // FromMesh(SMesh())
+	const SSyntheticMesh noTriangles = world.Mesh(24u, 0u);   // a glTF with no triangle mesh
+	const SSyntheticMesh full = world.Mesh(30u, 90u, 1u, 3u);
+	const HAsset empty = world.AddMesh("Empty", nothing);
+	const HAsset points = world.AddMesh("Points", noTriangles);
+	const HAsset model = world.NewSlot("Model");
+	world.Pool.AddGpuUse(empty);
+	world.Pool.AddGpuUse(points);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 0u);
+	EXPECT_EQ(world.Gate.GetIssuedCount(), 0u) << "no write, so no batch";
+	for (const HAsset mesh : { empty, points })
+	{
+		EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+		const SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+		EXPECT_TRUE(state.bAdmitted);
+		EXPECT_EQ(state.Uses, 1u);
+		EXPECT_FALSE(state.bQueued);
+		EXPECT_FALSE(state.bPublished);
+		EXPECT_FALSE(state.bFailed);
+		EXPECT_EQ(state.Bytes, 0u);
+		EXPECT_EQ(world.Blas(model, mesh), nullptr);
+	}
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetStats().Used, 2u);
+	EXPECT_EQ(world.Pool.GetStats().Published, 0u);
+
+	// An empty replacement of a published mesh takes its buffers away, with no write.
+	const HAsset mesh = world.AddMesh("Full", full);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	world.Replace(mesh, nothing);
+	world.Tick();
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u);
+	EXPECT_EQ(world.Gate.GetIssuedCount(), 1u);
+	world.Tick();
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// ---------------- BLAS (decision 30) ----------------
+
+TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAgainOnEachChange)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh a2 = world.Mesh(44u, 132u, 2u, 2u);
+	const SSyntheticMesh a3 = world.Mesh(48u, 144u, 2u, 3u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 4u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b, true);   // a transient: counted apart
+	const HAsset model = world.NewSlot("Model");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+
+	const SBlasEntry* const first = world.Blas(model, meshA, 11u, "Model", { 1u, 0u });
+	ASSERT_NE(first, nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
+	EXPECT_EQ(world.Device.Blases.back().SectionCount, 2u) << "one geometry per section";
+	EXPECT_EQ(world.Device.Blases.back().OpaqueSections, (std::vector<uint8> { 1u, 0u }));
+	EXPECT_EQ(first->Mesh, meshA);
+	EXPECT_EQ(first->MeshContentVersion, 1u);
+	EXPECT_EQ(first->OpacitySignature, 11u);
+	EXPECT_EQ(first->RequestFrame, world.Frame);
+	EXPECT_FALSE(first->bCompacted);
+	EXPECT_TRUE(first->bCompactionQueried);
+	EXPECT_EQ(world.Blas(model, meshA, 11u, "Model", { 1u, 0u }), first) << "the same inputs: no build";
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
+
+	EXPECT_NE(world.Blas(model, meshA, 12u, "Model", { 0u, 0u }), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "the opacity changed";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::ReleaseBlas), 1u) << "a new object per build, the old one released";
+
+	world.Replace(meshA, a2);
+	world.Tick();
+	const SBlasEntry* const rebuilt = world.Blas(model, meshA, 12u, "Model", { 0u, 0u });
+	ASSERT_NE(rebuilt, nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u) << "the mesh's version changed";
+	EXPECT_EQ(rebuilt->MeshContentVersion, 2u);
+	EXPECT_EQ(world.Device.Blases.back().Set, world.Pool.GetBuffers(meshA)->Gpu.Index) << "built over the new buffers";
+
+	// A replacement published before its payload swap moved the slot's ContentVersion: built again all the same.
+	world.Replace(meshA, a3, false);
+	world.Tick();
+	EXPECT_NE(world.Blas(model, meshA, 12u, "Model", { 0u, 0u }), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 4u) << "new buffers under the same ContentVersion";
+
+	const SBlasEntry* const other = world.Blas(model, meshB, 12u, "Model");
+	ASSERT_NE(other, nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 5u) << "the model's mesh changed";
+	EXPECT_EQ(other->Mesh, meshB);
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.BlasBuilt, 5u);
+	EXPECT_EQ(stats.BlasBuiltCooked, 4u) << "the transient's apart";
+	EXPECT_EQ(stats.BlasBytes, world.Device.Blases.back().Bytes) << "one BLAS a model";
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, CompactionRunsAtTheBuildFramePlusThreeInUseOrderAndThePoolIsIdleWhileItIsPending)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 3u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset model1 = world.NewSlot("M1");
+	const HAsset model2 = world.NewSlot("M2");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	EXPECT_FALSE(world.Pool.IsIdle()) << "two drawn models without their BLASes";
+	ASSERT_NE(world.Blas(model2, meshB, 1u, "M2"), nullptr);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "one still lacks its BLAS";
+	ASSERT_NE(world.Blas(model1, meshA, 1u, "M1"), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a pending compaction is not work";
+	const uint64 built = world.Pool.GetStats().BlasBytes;
+	const uint64 buildFrame = world.Frame;
+
+	for (uint64 frame = buildFrame; frame < buildFrame + graphics::rhi::MaxFramesInFlight + 1u; ++frame)
+	{
+		world.Render.FrameNumber = frame;
+		world.Pool.UpdateCompaction(world.Render);
+		EXPECT_EQ(world.Device.CountOps(EOp::RequestCompaction), 0u) << "frame " << frame;
+		EXPECT_TRUE(world.Pool.IsIdle());
+	}
+	world.Render.FrameNumber = buildFrame + graphics::rhi::MaxFramesInFlight + 1u;
+	world.Pool.UpdateCompaction(world.Render);
+	EXPECT_EQ(world.Device.NamesOf(EOp::RequestCompaction), Names({ "M2", "M1" })) << "in use order";
+	EXPECT_EQ(world.Device.CountOps(EOp::Compact), 2u);
+	EXPECT_EQ(world.Pool.GetStats().Compacted, 2u);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, built / 2u) << "the compacted sizes";
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 2u) << "the sources released";
+	const SBlasEntry* const entry = world.Blas(model1, meshA, 1u, "M1");
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->bCompacted);
+	EXPECT_FALSE(entry->bCompactionQueried);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "a compacted BLAS is not built again";
+
+	// A structure that would not shrink stays as built.
+	world.Device.CompactedPercent = 100u;
+	const HAsset model3 = world.NewSlot("M3");
+	world.Pool.AddGpuUse(meshA);   // a second model entry
+	ASSERT_NE(world.Blas(model3, meshA, 1u, "M3"), nullptr);
+	world.Render.FrameNumber += graphics::rhi::MaxFramesInFlight + 1u;
+	world.Pool.UpdateCompaction(world.Render);
+	world.Render.FrameNumber += 1u;
+	world.Pool.UpdateCompaction(world.Render);
+	EXPECT_EQ(world.Device.CountOps(EOp::RequestCompaction), 3u) << "once";
+	EXPECT_EQ(world.Device.CountOps(EOp::Compact), 2u);
+	EXPECT_EQ(world.Pool.GetStats().Compacted, 2u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheBlasBuiltFromIt)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset model1 = world.NewSlot("M1");
+	const HAsset model2 = world.NewSlot("M2");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	ASSERT_NE(world.Blas(model1, meshA, 1u, "M1"), nullptr);
+	ASSERT_NE(world.Blas(model2, meshB, 1u, "M2"), nullptr);
+	const uint64 bytesB = world.Device.Blases[1].Bytes;
+
+	world.Pool.Remove(meshA);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, bytesB) << "gone from the pool at once";
+	EXPECT_EQ(world.Blas(model1, meshA, 1u, "M1"), nullptr);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::ReleaseBlas), Names({ "M1" }));
+	EXPECT_TRUE(world.Device.Blases[0].bReleased);
+	EXPECT_FALSE(world.Device.Blases[1].bReleased) << "the other mesh's model keeps its own";
+	EXPECT_TRUE(world.Device.Sets[0].bReleased) << "and the mesh's buffers";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// ---------------- Detach, timeouts ----------------
+
+TEST(GpuGeometryPoolTest, TheDetachDrainWaitsForTheBatchInFlightRefusesALateAdmitAndReleaseAllLeavesNoBatchBufferOrBlas)
+{
+	CGeometryWorld world;
+	const bool bSeam = world.ShortenReportTimeout();
+	const test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const SSyntheticMesh c = world.Mesh(20u, 60u, 1u, 3u);
+	const SSyntheticMesh late = world.Mesh(10u, 30u, 1u, 4u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset meshC = world.AddMesh("C", c);
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	ASSERT_NE(world.Blas(world.NewSlot("M1"), meshA, 1u, "M1"), nullptr);
+	ASSERT_NE(world.Blas(world.NewSlot("M2"), meshB, 1u, "M2"), nullptr);
+	if (bSeam)
+	{
+		world.Gate.HoldNext(1u);   // C's write still in flight at the detach
+	}
+	world.Pool.AddGpuUse(meshC);
+	world.Tick();
+
+	std::thread releaser;
+	if (bSeam)
+	{
+		releaser = std::thread([&world] ()
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			(void)world.Gate.Release(1u);
+		});
+	}
+	const bool bDrained = world.Pool.DrainForDetach(WaitSeconds);
+	if (releaser.joinable())
+	{
+		releaser.join();
+	}
+	EXPECT_TRUE(bDrained) << "the batch in flight reported within the bound";
+	world.bDetached = true;   // finished by hand below
+
+	const HAsset lateMesh = world.NewSlot("Late");
+	world.Admit(lateMesh, late);
+	EXPECT_FALSE(world.Pool.GetSlotState(lateMesh).bAdmitted) << "refused from the drain on";
+	EXPECT_EQ(late.Streams.Vertices.Block.GetRefCount(), 1u) << "nothing kept";
+	world.Installed.reset();
+	world.Pool.ReleaseAll();
+	world.Gate.AttachGpuDevice(nullptr);
+
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u) << "no buffer";
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 0u) << "no BLAS";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.ResidentCount, 0u);
+	EXPECT_EQ(stats.PendingCount, 0u);
+	EXPECT_EQ(stats.BlasBytes, 0u);
+	EXPECT_EQ(stats.PlacedBytes, 0u) << "no range (a fake device has no allocator; the GPU test checks the device's)";
+	EXPECT_TRUE(world.Pool.IsIdle()) << "no batch";
+	EXPECT_FALSE(world.Pool.GetSlotState(meshA).bAdmitted);
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), bSeam ? Names({ "A", "B" }) : Names({ "A", "B", "C" }))
+		<< "C's write, reported during the drain, never published";
+	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 1u);
+	EXPECT_EQ(c.Streams.Vertices.Block.GetRefCount(), 1u);
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), bSeam ? 1u : 0u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, ABatchNeverReportedCountsOneTimeoutWithOneLineAfterTheSeamBoundPublishesNothingAndShowsInTheWaitFigures)
+{
+	SGeometryWorldDesc desc;
+	desc.Fake.Mode = CFakeIoBackend::EMode::ManualStep;   // nothing reports until the test says so
+	CGeometryWorld world(desc);
+	if (!world.ShortenReportTimeout())
+	{
+		GTEST_SKIP() << "needs the dev seam: decision 26's bound is 30 s otherwise";
+	}
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	test::CLogCapture capture;
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+
+	SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.ReportTimeouts, 1u);
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
+	EXPECT_TRUE(FirstLineWith(capture, "GPU geometry writes not reported").Contains("after 0.05 s"))
+		<< FirstLineWith(capture, "GPU geometry writes not reported").CStr();
+	EXPECT_TRUE(FirstLineWith(capture, "GPU geometry writes not reported").Contains("[assets]"));
+	EXPECT_EQ(world.Device.CountOps(EOp::Publish), 0u) << "nothing published";
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_GE(stats.WaitMsMax, 49.0) << "the wait went to the bound";
+	EXPECT_GE(stats.WaitMsTotal, stats.WaitMsMax);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "a batch in flight";
+
+	world.Tick();   // nothing new to issue: no wait, no second line
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
+	EXPECT_EQ(world.Pool.GetStats().WaitMsTotal, stats.WaitMsTotal);
+
+	EXPECT_EQ(world.Fake.CompleteAll(), 1u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "A" })) << "published once it reports";
+	ExpectSetHolds(world.PublishedSet(mesh), a);
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+	ExpectClean(world);
+}
+
+// ---------------- Charges and stats (decision 23) ----------------
+
+TEST(GpuGeometryPoolTest, ChargesAndStatsFollowEveryStep)
+{
+	SGeometryWorldDesc desc;
+	CGeometryWorld world(desc);
+	EXPECT_EQ(world.Pool.GetName(), "GpuGeometry");
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), ComputeGpuPoolBudgets(desc.Gpu).Geometry);
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), 576ull * 1024u * 1024u) << "the defaults' share";
+
+	// 7200 vertex bytes, 1200 index bytes, 2800 RT bytes: three 64 KiB ranges.
+	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);
+	// 72000 + 12000 + 28000 bytes: two ranges, one and one.
+	const SSyntheticMesh bigger = world.Mesh(1000u, 3000u, 2u, 2u);
+	const SSyntheticMesh sphere = world.Mesh(50u, 150u, 1u, 3u);
+	const HAsset mesh = world.AddMesh("A", little);
+	const HAsset transient = world.AddMesh("Sphere", sphere, true);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u) << "admitted: no charge";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 0u);
+
+	world.Pool.AddGpuUse(mesh);
+	world.Pool.AddGpuUse(transient);
+	SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Used, 2u);
+	EXPECT_EQ(stats.UsedCooked, 1u);
+	EXPECT_EQ(stats.UsedTransient, 1u);
+	EXPECT_EQ(stats.PendingCount, 2u);
+	world.Tick();
+	const uint64 range = graphics::rhi::GpuBufferPlacementAlignment;
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 3u * range);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 6u * range);
+	stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.BuffersCreated, 6u);
+	EXPECT_EQ(stats.Published, 2u);
+	EXPECT_EQ(stats.ResidentCount, 2u);
+	EXPECT_EQ(stats.ResidentBytes, 6u * range);
+	EXPECT_EQ(stats.PendingCount, 0u);
+	EXPECT_EQ(stats.UploadedBytes, 7200u + 1200u + 2800u + 3600u + 600u + 1400u);
+	EXPECT_EQ(stats.Heaps, 0u) << "a fake device places nothing";
+
+	const HAsset model = world.NewSlot("Model");
+	ASSERT_NE(world.Blas(model, mesh), nullptr);
+	EXPECT_GT(world.Pool.GetStats().BlasBytes, 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 6u * range) << "BLAS bytes are in no charge";
+
+	world.Replace(mesh, bigger);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 3u * range) << "the published version's until the new one publishes";
+	world.Tick();
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 4u * range);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 7u * range);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+
+	world.Pool.RemoveGpuUse(transient);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 4u * range) << "the last use's release drops the charge at once";
+	EXPECT_EQ(world.Pool.GetStats().Released, 0u + 1u + 1u) << "the replaced version's and the transient's";
+
+	world.Pool.Remove(mesh);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u) << "Remove drops the charge synchronously";
+	EXPECT_EQ(world.Pool.GetStats().ResidentCount, 0u);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, 0u);
+	world.Tick();
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
+	stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Released, 3u) << "the replaced version's, the transient's and the removed mesh's";
+	EXPECT_EQ(stats.BlasBuilt, 1u);
+	EXPECT_EQ(stats.BlasBuiltCooked, 1u);
+	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(stats.ReportTimeouts, 0u);
+	ExpectClean(world);
+}
+
+#endif
