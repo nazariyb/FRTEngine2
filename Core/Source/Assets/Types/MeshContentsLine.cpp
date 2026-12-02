@@ -2,6 +2,7 @@
 
 #include <bit>
 
+#include "Graphics/GeometryScript.h"
 #include "Hash/StableHash.h"
 
 
@@ -40,6 +41,39 @@ void AppendWord (FString& Line, FStringView Word, const hash::SContentHash& Hash
 	Line.AppendChar(' ');
 	Hash.AppendText(Line);
 }
+
+// A generator call's argument (FormatCubeCall and the others): a float in its shortest round-trip text, a vector "(x,y,z)".
+FString CallArgument (float Value)
+{
+	return FString::Format("{}", Value);
+}
+
+FString CallArgument (const Vector3f& Value)
+{
+	return FString::Format("({},{},{})", CallArgument(Value.x), CallArgument(Value.y), CallArgument(Value.z));
+}
+
+FStringView ShapeName (graphics::SGeometryScript::EShape Shape)
+{
+	switch (Shape)
+	{
+	case graphics::SGeometryScript::EShape::Rect:
+		return "Rect";
+	}
+	return "Unknown";
+}
+
+FStringView MergeOpName (graphics::SGeometryScript::EMergeOp Op)
+{
+	switch (Op)
+	{
+	case graphics::SGeometryScript::EMergeOp::AddBase:
+		return "AddBase";
+	case graphics::SGeometryScript::EMergeOp::Cut:
+		return "Cut";
+	}
+	return "Unknown";
+}
 }
 
 FString FormatMeshContentsLine (const SMeshContents& Contents)
@@ -72,5 +106,43 @@ FString FormatMeshContentsLine (const SMeshContents& Contents)
 	AppendWord(line, "sec", sections.Finalize());
 	AppendWord(line, "stats", stats.Finalize());
 	return line;
+}
+
+FString FormatCubeCall (const Vector3f& Extent, uint32 SubdivisionsCount)
+{
+	return FString::Format("GenerateCube({},{})", CallArgument(Extent), SubdivisionsCount);
+}
+
+FString FormatSphereCall (float Radius, uint32 SliceCount, uint32 StackCount)
+{
+	return FString::Format("GenerateSphere({},{},{})", CallArgument(Radius), SliceCount, StackCount);
+}
+
+FString FormatGridCall (float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth)
+{
+	return FString::Format("GenerateGrid({},{},{},{})", CallArgument(Width), CallArgument(Depth), CellCountWidth, CellCountDepth);
+}
+
+FString FormatQuadCall (float Width, float Depth)
+{
+	return FString::Format("GenerateQuad({},{})", CallArgument(Width), CallArgument(Depth));
+}
+
+FString FormatScriptCall (const graphics::SGeometryScript& Script)
+{
+	FString call("BuildFromScript(");
+	for (uint32 i = 0u; i < Script.Ops.Count(); ++i)
+	{
+		const graphics::SGeometryScript::SOp& op = Script.Ops[i];
+		call.Append(FString::Format("{}{}:{}:({},{}):({},{})", i == 0u ? "" : ";", ShapeName(op.Shape), MergeOpName(op.Op),
+			CallArgument(op.Center.x), CallArgument(op.Center.y), CallArgument(op.HalfExtent.x), CallArgument(op.HalfExtent.y)).View());
+	}
+	call.AppendChar(')');
+	return call;
+}
+
+FString FormatPortalQuadCall (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
+{
+	return FString::Format("BuildPortalQuad({},{},{})", CallArgument(Edge1), CallArgument(Edge2), CallArgument(Normal));
 }
 }

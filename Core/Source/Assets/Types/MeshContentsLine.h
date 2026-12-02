@@ -8,6 +8,13 @@
 #include "CoreTypes.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
+#include "Math/Math.h"
+
+
+namespace frt::graphics
+{
+struct SGeometryScript;
+}
 
 
 /**
@@ -49,4 +56,20 @@ inline constexpr uint32 MeshContentsTokens = 10u;
 
 // "vb <h> ib <h> rt <h> sec <h> stats <h>" for Contents (see above), with no line end.
 [[nodiscard]] FRT_CORE_API FString FormatMeshContentsLine (const SMeshContents& Contents);
+
+/**
+ * The name of a procedural mesh's generator call: the key of MeshKernel-Demo.txt's `transient <call> ...` lines and of the
+ * smoke's `[smoke] mesh contents: transient <call> ...` lines (decisions 19, 47), here once so that the golden test, R9b's
+ * TransientMeshGoldenTest and the smoke name a call alike. The generator's name (graphics::mesh::<Name>) and its arguments'
+ * values in parentheses, separated by commas with no space: a float in its shortest round-trip text ("0.65", "1"), an
+ * integer in decimal, a vector "(x,y,z)", a geometry script its ops separated by ';', each "<shape>:<op>:(cx,cy):(hx,hy)".
+ * The values, not the source's spelling, so Demo's `Vector3f(1.f)` and Blank's `[1, 1, 1]` name one call. The generators
+ * the templates call; another one is named in the same form.
+ */
+[[nodiscard]] FRT_CORE_API FString FormatCubeCall (const Vector3f& Extent, uint32 SubdivisionsCount);
+[[nodiscard]] FRT_CORE_API FString FormatSphereCall (float Radius, uint32 SliceCount, uint32 StackCount);
+[[nodiscard]] FRT_CORE_API FString FormatGridCall (float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth);
+[[nodiscard]] FRT_CORE_API FString FormatQuadCall (float Width, float Depth);
+[[nodiscard]] FRT_CORE_API FString FormatScriptCall (const graphics::SGeometryScript& Script);
+[[nodiscard]] FRT_CORE_API FString FormatPortalQuadCall (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal);
 }

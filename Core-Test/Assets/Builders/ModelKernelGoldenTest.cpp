@@ -169,48 +169,35 @@ std::vector<SModelFile> FindDemoModels (const CMountTable& Mounts)
 // them: Demo's BuildWorld (Templates/Demo/Source/DemoGame.cpp: the floor, the pillar, the mirror, the cube, the sphere and
 // light 1, the ceiling), Demo's portal quad (WorldExtraction's BuildPortalQuad with Portal1's edges and normal), then Blank's
 // shapes (Templates/Blank/Content/Data/BlankShapes.frt's rows through BlankGame.cpp's GenerateMesh: Cube, which is Demo's
-// cube call, Floor, Light, Sphere). A call is named by its generator and its arguments' values, with no space.
+// cube call, Floor, Light, Sphere). A call is named as Core names it for the golden and the smoke alike
+// (Assets/Types/MeshContentsLine.h: FormatCubeCall and the others): its generator and its arguments' values, with no space.
 std::vector<STransientCall> GetTransientCalls ()
 {
 	using namespace graphics;
-	const auto f = [] (float Value) { return FString::Format("{}", Value); };
-	const auto v3 = [&] (const Vector3f& Value) { return FString::Format("({},{},{})", f(Value.x), f(Value.y), f(Value.z)); };
-	const auto grid = [&] (float Width, float Depth, uint32 CellsWide, uint32 CellsDeep)
+	const auto grid = [] (float Width, float Depth, uint32 CellsWide, uint32 CellsDeep)
 	{
-		return STransientCall { FString::Format("GenerateGrid({},{},{},{})", f(Width), f(Depth), CellsWide, CellsDeep),
+		return STransientCall { FormatGridCall(Width, Depth, CellsWide, CellsDeep),
 			[=] { return mesh::GenerateGrid(Width, Depth, CellsWide, CellsDeep); } };
 	};
-	const auto cube = [&] (const Vector3f& Extent, uint32 Subdivisions)
+	const auto cube = [] (const Vector3f& Extent, uint32 Subdivisions)
 	{
-		return STransientCall { FString::Format("GenerateCube({},{})", v3(Extent), Subdivisions),
-			[=] { return mesh::GenerateCube(Extent, Subdivisions); } };
+		return STransientCall { FormatCubeCall(Extent, Subdivisions), [=] { return mesh::GenerateCube(Extent, Subdivisions); } };
 	};
-	const auto sphere = [&] (float Radius, uint32 Slices, uint32 Stacks)
+	const auto sphere = [] (float Radius, uint32 Slices, uint32 Stacks)
 	{
-		return STransientCall { FString::Format("GenerateSphere({},{},{})", f(Radius), Slices, Stacks),
-			[=] { return mesh::GenerateSphere(Radius, Slices, Stacks); } };
+		return STransientCall { FormatSphereCall(Radius, Slices, Stacks), [=] { return mesh::GenerateSphere(Radius, Slices, Stacks); } };
 	};
-	const auto quad = [&] (float Width, float Depth)
+	const auto quad = [] (float Width, float Depth)
 	{
-		return STransientCall { FString::Format("GenerateQuad({},{})", f(Width), f(Depth)), [=] { return mesh::GenerateQuad(Width, Depth); } };
+		return STransientCall { FormatQuadCall(Width, Depth), [=] { return mesh::GenerateQuad(Width, Depth); } };
 	};
-	const auto script = [&] (const SGeometryScript& Script)
+	const auto script = [] (const SGeometryScript& Script)
 	{
-		FString call("BuildFromScript(");
-		for (uint32 i = 0u; i < Script.Ops.Count(); ++i)
-		{
-			const SGeometryScript::SOp& op = Script.Ops[i];
-			call.Append(FString::Format("{}Rect:{}:({},{}):({},{})", i == 0u ? "" : ";",
-				op.Op == SGeometryScript::EMergeOp::AddBase ? "AddBase" : "Cut", f(op.Center.x), f(op.Center.y), f(op.HalfExtent.x),
-				f(op.HalfExtent.y)).View());
-		}
-		call.AppendChar(')');
-		return STransientCall { call, [=] { return mesh::BuildFromScript(Script); } };
+		return STransientCall { FormatScriptCall(Script), [=] { return mesh::BuildFromScript(Script); } };
 	};
-	const auto portal = [&] (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
+	const auto portal = [] (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
 	{
-		return STransientCall { FString::Format("BuildPortalQuad({},{},{})", v3(Edge1), v3(Edge2), v3(Normal)),
-			[=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); } };
+		return STransientCall { FormatPortalQuadCall(Edge1, Edge2, Normal), [=] { return mesh::BuildPortalQuad(Edge1, Edge2, Normal); } };
 	};
 
 	// DemoGame::BuildWorld's ceiling script.
