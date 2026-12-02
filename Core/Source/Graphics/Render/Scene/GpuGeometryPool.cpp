@@ -66,12 +66,13 @@
  * published version (one geometry per section, opaque unless the model's material is not), unlimited per frame, a new
  * object per build with the old one released; it builds again when the mesh, the published version (its ContentVersion,
  * or the publication itself, which also tells two publications apart where no slot table is current and every version
- * records 0) or the opacity signature changes. UpdateCompaction walks the records in use order and compacts each at its
- * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
+ * records 0) or the opacity signature changes. A build that failed (one line, its model not ray traced) is not tried again
+ * until one of those changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
+ * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
- * it as it has GPU uses (one use per mesh per model entry, one BLAS per model: no drawn model lacks its BLAS); a pending
- * compaction is not work (decision 26).
+ * it as it has GPU uses (one use per mesh per model entry, one BLAS per model: no drawn model lacks its BLAS; a build that
+ * failed counts, settled as a failed write is); a pending compaction is not work (decision 26).
  *
  * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
@@ -236,13 +237,16 @@ struct SMeshEntry
 	bool bTransient = false;
 };
 
-// One model's BLAS: what EnsureBlas answers, and what it was built from.
+// One model's BLAS: what EnsureBlas answers, and what it was built from. After a failed build Entry.Gpu is invalid while
+// Entry's mesh, ContentVersion and opacity signature, MeshKey and PublishSerial are still that build's inputs.
 struct SBlasRecord
 {
 	assets::HAsset Model;
 	SBlasEntry Entry;
 	uint64 MeshKey = 0u;
 	uint64 PublishSerial = 0u;
+	bool bAttempted = false;   // built, or failed, for those inputs: not built again until one of them changes
+	bool bCounted = false;     // counted in its mesh's BlasRefs (IsIdle): a failed build is settled too
 	bool bBuildFailureLogged = false;
 };
 }
@@ -795,25 +799,28 @@ struct CGpuGeometryPool::SImpl
 
 	// ---- BLAS ----
 
-	void AttachBlasRef (const SBlasRecord& Record)
+	// Record's build (or its failure) counts for its mesh: one drawn model the less that lacks its BLAS (IsIdle).
+	void AttachBlasRef (SBlasRecord& Record)
 	{
-		if (Record.Entry.Gpu.IsValid())
+		if (!Record.bCounted)
 		{
 			if (const auto it = Entries.find(Record.MeshKey); it != Entries.end())
 			{
 				++it->second.BlasRefs;
+				Record.bCounted = true;
 			}
 		}
 	}
 
-	void DetachBlasRef (const SBlasRecord& Record)
+	void DetachBlasRef (SBlasRecord& Record)
 	{
-		if (Record.Entry.Gpu.IsValid())
+		if (Record.bCounted)
 		{
 			if (const auto it = Entries.find(Record.MeshKey); it != Entries.end() && it->second.BlasRefs > 0u)
 			{
 				--it->second.BlasRefs;
 			}
+			Record.bCounted = false;
 		}
 	}
 
@@ -1303,10 +1310,11 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	}
 	SBlasRecord& record = *slot;
 	const uint64 meshKey = KeyOf(Inputs.Mesh);
-	if (record.Entry.Gpu.IsValid() && record.MeshKey == meshKey && record.PublishSerial == version.PublishSerial
+	if (record.bAttempted && record.MeshKey == meshKey && record.PublishSerial == version.PublishSerial
 		&& record.Entry.MeshContentVersion == version.Buffers.ContentVersion && record.Entry.OpacitySignature == Inputs.OpacitySignature)
 	{
-		return &record.Entry;
+		// Built from these inputs, or failed from them (logged once; the device would fail it alike): nothing to build.
+		return record.Entry.Gpu.IsValid() ? &record.Entry : nullptr;
 	}
 	// One flag per section of the published version; a short list leaves the rest opaque.
 	std::vector<uint8> opaque(version.Sections.size(), uint8 { 1u });
@@ -1327,6 +1335,13 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	record.Entry = SBlasEntry {};
 	record.MeshKey = meshKey;
 	record.PublishSerial = version.PublishSerial;
+	record.Entry.Mesh = Inputs.Mesh;
+	record.Entry.MeshContentVersion = version.Buffers.ContentVersion;
+	record.Entry.OpacitySignature = Inputs.OpacitySignature;
+	record.bAttempted = true;
+	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not ray traced),
+	// and is tried again only when its inputs change.
+	impl.AttachBlasRef(record);
 	if (!built.IsValid())
 	{
 		if (!record.bBuildFailureLogged)
@@ -1338,9 +1353,6 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	}
 	record.bBuildFailureLogged = false;
 	record.Entry.Gpu = built;
-	record.Entry.Mesh = Inputs.Mesh;
-	record.Entry.MeshContentVersion = version.Buffers.ContentVersion;
-	record.Entry.OpacitySignature = Inputs.OpacitySignature;
 	record.Entry.RequestFrame = Render.FrameNumber;
 	record.Entry.bCompacted = false;
 	record.Entry.bCompactionQueried = true;   // the build writes its compacted size

@@ -1628,6 +1628,60 @@ TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAg
 	ExpectClean(world);
 }
 
+TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInputsAndHoldsUpNoIdle)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	const test::CLogCapture capture;
+	world.Device.FailBuilds = 1u;
+	EXPECT_EQ(world.Blas(modelA, meshA, 1u, "Model A"), nullptr) << "its build failed";
+	ASSERT_NE(world.Blas(modelB, meshB, 1u, "Model B"), nullptr) << "a neighbour's builds";
+	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
+	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains("Model A")) << FirstLineWith(capture, "could not be built").CStr();
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not ray traced";
+
+	// The next frames ask for the same BLAS: nothing is built again (the device would fail it alike), nothing logged again.
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Tick();
+		EXPECT_EQ(world.Blas(modelA, meshA, 1u, "Model A"), nullptr);
+	}
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u);
+	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, 1u) << "B's";
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, world.Device.Blases.back().Bytes);
+
+	// Another input (the opacity) builds again, and succeeds.
+	const SBlasEntry* const built = world.Blas(modelA, meshA, 2u, "Model A");
+	ASSERT_NE(built, nullptr);
+	EXPECT_EQ(built->OpacitySignature, 2u);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+
+	// Released (the 600-frame rule) with its use kept: the drawn model lacks its BLAS again, so the pool is not idle; a
+	// failed build of it after that settles again.
+	world.Pool.ReleaseBlas(modelA);
+	EXPECT_FALSE(world.Pool.IsIdle());
+	world.Device.FailBuilds = 1u;
+	EXPECT_EQ(world.Blas(modelA, meshA, 2u, "Model A"), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(CountLines(capture, "could not be built"), 2u) << "a new record's failure, logged once";
+	world.Pool.ReleaseBlas(modelA);
+	world.Pool.Remove(meshA);
+	world.Tick();
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
 TEST(GpuGeometryPoolTest, CompactionRunsAtTheBuildFramePlusThreeInUseOrderAndThePoolIsIdleWhileItIsPending)
 {
 	CGeometryWorld world;
