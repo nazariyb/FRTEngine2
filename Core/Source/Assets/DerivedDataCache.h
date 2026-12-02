@@ -464,9 +464,12 @@ public:
 	 * a delete or a replace would fail. The check reads and hashes each value file, whatever SetVerifyValues says. What is
 	 * judged damaged is deleted only while it is still the file judged (platform::RemoveFileIfSame): another repair of the
 	 * key, or a second process, may store the key's whole files between the judgement and the delete, and those stay. True
-	 * when no damaged file stays (none was there, all was whole, or it is gone now); false when a damaged one stays (another
-	 * program holds it without share-delete): the caller must not rebuild into the DDC expecting it replaced. Thread-safe
-	 * like the other calls.
+	 * when no damaged file stays (none was there, all was whole, or it is gone now) and the loads can open what stays; false
+	 * when a damaged one stays (another program holds it without share-delete), or when all is whole but a handle still
+	 * refuses a reader that shares only reading - the host's DirectStorage reads - on the record or one of its value files
+	 * (write or delete access, no shared reading, a pending delete: platform::ProbeOpenSharingReadOnly). Either way the caller
+	 * must not rebuild into the DDC: a damaged file would not be replaced, and a rebuild stored beside such a holder would
+	 * publish the same files, whose read would fail the same way. Thread-safe like the other calls.
 	 */
 	bool DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key);
 

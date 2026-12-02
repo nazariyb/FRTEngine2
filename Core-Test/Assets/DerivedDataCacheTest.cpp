@@ -176,8 +176,8 @@ constexpr int64 HourFileTicks = 3600ll * 10'000'000ll;
 class CHeldFile
 {
 public:
-	CHeldFile (const std::filesystem::path& Path, DWORD ShareMode)
-		: Handle(CreateFileW(Path.c_str(), GENERIC_READ, ShareMode, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))
+	CHeldFile (const std::filesystem::path& Path, DWORD ShareMode, DWORD Access = GENERIC_READ)
+		: Handle(CreateFileW(Path.c_str(), Access, ShareMode, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr))
 	{}
 
 	~CHeldFile ()
@@ -1844,6 +1844,55 @@ TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedLeavesWhatIsWholeAndDeletesWha
 	EXPECT_FALSE(std::filesystem::exists(valuePath));
 	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key)) << "nothing there is nothing damaged";
 	EXPECT_FALSE(Ddc.DeleteRecordIfDamaged("Bad/Bucket", key));
+}
+
+// M8 XF5: DeleteRecordIfDamaged leaves a whole record and its whole value files untouched, but answers false while a handle
+// that refuses the host's DirectStorage reads (which share reading only) still holds one of them - write access, delete
+// access (a rename's or a delete's handle kept open), no shared reading - so the rebuild builds in memory: stored, it would
+// publish the same files, and its read would fail on the same holder (LOAD001). Readers that share reading, as DirectStorage's
+// own, do not count, and once the holder lets go the call answers true. Before, it answered true beside every holder.
+TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedAnswersFalseWhileAHandleRefusesTheLoadsOnAWholeFile)
+{
+	FString error;
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 122u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Header", RandomBytes(500u, 121u)), MakeValue("Data", largeValue) });
+	const hash::SContentHash key = MakeStaticKey(12u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const platform::SFileIdentity recordIdentity = identity(recordPath);
+	const platform::SFileIdentity valueIdentity = identity(valuePath);
+	constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+	struct SHolder
+	{
+		const char* What;
+		DWORD Access;
+		DWORD Share;
+		bool bRefusesTheLoads;
+	};
+	const SHolder holders[] = {
+		{ "a writer sharing reading", GENERIC_WRITE, FILE_SHARE_READ, true },
+		{ "a rename's handle kept open", DELETE | SYNCHRONIZE, ShareAll, true },
+		{ "a reader sharing nothing", GENERIC_READ, 0u, true },
+		{ "a DirectStorage-like reader", GENERIC_READ, FILE_SHARE_READ, false },
+		{ "a reader sharing everything", GENERIC_READ, ShareAll, false },
+	};
+	for (const std::filesystem::path& held : { recordPath, valuePath })
+	{
+		for (const SHolder& holder : holders)
+		{
+			SCOPED_TRACE(::testing::Message() << holder.What << " on the " << (held == recordPath ? "record" : "value file"));
+			const CHeldFile file(held, holder.Share, holder.Access);
+			ASSERT_TRUE(file.IsValid());
+			EXPECT_EQ(Ddc.DeleteRecordIfDamaged("Test", key), !holder.bRefusesTheLoads);
+			EXPECT_TRUE(identity(recordPath) == recordIdentity) << "the whole record was deleted or replaced";
+			EXPECT_TRUE(identity(valuePath) == valueIdentity) << "the whole value file was deleted or replaced";
+		}
+	}
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	Ddc.SetVerifyValues(true);
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
 }
 
 // M8 XF5: the repair deletes a file it judged damaged only while the name still holds that file. Another repair of the key

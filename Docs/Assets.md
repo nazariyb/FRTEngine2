@@ -2253,8 +2253,11 @@ worktree on the machine shares it, without locks.
   keeps such a file only while it is still there once touched, and writes it after all when a collection or another
   repair deleted it in between. The repair deletes a file it judged damaged only while the name still holds that file
   (`platform::RemoveFileIfSame`, by the identity taken before the read), so the whole files another repair of the key
-  or a second process stored in between stay. A value or record whose replace fails, past its retries, because another
-  writer stored the same bytes counts as stored.
+  or a second process stored in between stay. When everything reads back whole but a handle still refuses a reader
+  that shares only reading on one of the files (write or delete access, no shared reading, a pending delete:
+  `platform::ProbeOpenSharingReadOnly`), the rebuild runs in memory, as beside a damaged file that is held: stored, it
+  would publish the same files, and its read would fail on the same holder. A value or record whose replace fails, past
+  its retries, because another writer stored the same bytes counts as stored.
 - **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
   status; since M6 format 2 with each step's value locations and source stamp, since M8 format 3 with the AnalyzeStamp

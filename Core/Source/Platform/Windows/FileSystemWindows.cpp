@@ -1072,6 +1072,32 @@ bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& I
 	return true;
 }
 
+EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path)
+{
+	const std::filesystem::path win32 = windows::ToWin32Path(Path);
+	const CScopedHandle file(CreateFileW(win32.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+	if (file.IsValid())
+	{
+		return EFileFailure::None;
+	}
+	switch (GetLastError())
+	{
+		case ERROR_FILE_NOT_FOUND:
+		case ERROR_PATH_NOT_FOUND:
+			return EFileFailure::NotFound;
+		case ERROR_SHARING_VIOLATION:
+		case ERROR_LOCK_VIOLATION:
+			return EFileFailure::InUse;
+		case ERROR_DELETE_PENDING:
+			return EFileFailure::Denied;
+		case ERROR_ACCESS_DENIED:
+			// A pending delete answers this too; a directory (no backup semantics) as well, which is no file.
+			return HasAttribute(Path, FILE_ATTRIBUTE_DIRECTORY) ? EFileFailure::Other : EFileFailure::Denied;
+		default:
+			return EFileFailure::Other;
+	}
+}
+
 namespace
 {
 // Deletes the one entry at Path by a handle to it: a file, an empty directory, or a link itself (never its target), a

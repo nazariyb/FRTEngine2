@@ -1507,6 +1507,7 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 				// share-delete) keeps the record, so a later call can still find it.
 				bool bDamaged = false;
 				bool bDamagedFileStays = false;
+				std::vector<std::filesystem::path> whole { path };   // the record and its whole value files
 				for (const SParsedValue& value : parsed->Values)
 				{
 					if ((value.Flags & ValueFlagInline) != 0u)
@@ -1520,6 +1521,7 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize, valueIdentity))
 					{
 						case EValueFile::Whole:
+							whole.push_back(valuePath);
 							break;
 						case EValueFile::Missing:
 							bDamaged = true;   // the record dangles: it goes, so a rebuild that fails leaves a miss
@@ -1536,7 +1538,17 @@ bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::S
 				}
 				if (!bDamaged)
 				{
-					return true;   // whole, and its values whole: the read that failed did not fail on their bytes
+					// Whole, and its values whole: the read that failed did not fail on their bytes - another handle refused
+					// its open past the backend's retries, or it failed for a moment. While a handle still refuses a reader
+					// that shares only reading, as the host's DirectStorage reads do (write or delete access, no shared
+					// reading, a pending delete), a rebuild stored here would publish these same files and its read would fail
+					// the same way (LOAD001): false, so the caller builds in memory, as beside a held damaged file (M8 XF5).
+					// Readers that share reading, as DirectStorage's own, do not refuse it; a file gone since is written again.
+					return std::none_of(whole.begin(), whole.end(), [] (const std::filesystem::path& File)
+					{
+						const platform::EFileFailure failure = platform::ProbeOpenSharingReadOnly(File);
+						return failure != platform::EFileFailure::None && failure != platform::EFileFailure::NotFound;
+					});
 				}
 				if (bDamagedFileStays)
 				{

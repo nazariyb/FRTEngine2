@@ -372,6 +372,18 @@ FRT_CORE_API bool RemoveFileIfSame (const std::filesystem::path& Path, const SFi
 template <NarrowText T>
 bool RemoveFileIfSame (const T&, const SFileIdentity&, FString* = nullptr) = delete;
 
+// Whether a reader that shares only reading - the host's DirectStorage reads of the derived-data cache (§8.6) - can open
+// the file at Path now: EFileFailure::None when it can; InUse while another handle refuses it (one with write or delete
+// access - a writer, a rename's or a delete's handle kept open - or one that shares no reading); Denied while its delete is
+// pending, or without permission; NotFound when there is no file; Other for anything else (a directory). Readers that share
+// reading do not refuse it. For its moment the probe's own handle refuses a writer, a rename over the file and a delete.
+//
+// Windows: CreateFileW with GENERIC_READ and FILE_SHARE_READ, closed at once.
+[[nodiscard]] FRT_CORE_API EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path);
+
+template <NarrowText T>
+EFileFailure ProbeOpenSharingReadOnly (const T&) = delete;
+
 // Deletes Path for good - no Recycle Bin - and, when it is a directory, everything below it: for FRT's own output trees,
 // which are made again rather than restored (a cook's <Target>.tmp and <Target>.old, cook --verify's directory). True when
 // nothing is at Path afterwards, also when nothing was there. A link (a junction, a symbolic link) is deleted itself, never

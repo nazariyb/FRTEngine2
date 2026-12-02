@@ -1070,12 +1070,14 @@ public:
 		// file fails its read for good. The Put below (Overwrite) then writes what went and leaves what holds its bytes.
 		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecordIfDamaged(Plan.DeleteBucket, Plan.DeleteKey))
 		{
-			// A damaged value file is held: a Put would not replace it, so this rebuild stays in memory (BuildProvider.h).
+			// A damaged value file is held, so a Put would not replace it; or all is whole but a handle still refuses the
+			// loads' reads of it (write or delete access beside DirectStorage, which shares reading only), so a Put would
+			// publish the same files and the next read would fail the same way. This rebuild stays in memory (BuildProvider.h).
 			bForceTransient = true;
 		}
 		if (bForceTransient)
 		{
-			return RunTransient(source, settings, "its DDC record is held and could not be replaced");
+			return RunTransient(source, settings, "its DDC files are held: a damaged one cannot be replaced, or the loads cannot open them");
 		}
 		if (!Plan.bBypass)
 		{

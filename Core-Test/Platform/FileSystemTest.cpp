@@ -1257,6 +1257,55 @@ TEST_F(FileSystemTest, RemoveFileIfSameDeletesOnlyTheFileItsIdentityNames)
 	EXPECT_FALSE(std::filesystem::exists(file));
 }
 
+// M8 XF5: ProbeOpenSharingReadOnly says whether a reader that shares only reading - DirectStorage's open - can open the file
+// now: readers that share reading do not refuse it; write access, delete access (a rename's handle kept open) and a reader
+// that shares nothing do (InUse), and so does a pending delete (Denied); no file is NotFound, a directory Other. The probe
+// leaves the file as it was.
+TEST_F(FileSystemTest, ProbeOpenSharingReadOnlyNamesWhatRefusesAReaderThatSharesOnlyReading)
+{
+	const std::filesystem::path file = File("Зонд 探测.bin");
+	const std::vector<uint8> bytes = MakeBytes(2000u, 46u);
+	ASSERT_TRUE(platform::WriteFileBytes(file, bytes));
+	constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+	struct SHolder
+	{
+		const char* What;
+		DWORD Access;
+		DWORD Share;
+		platform::EFileFailure Expected;
+	};
+	const SHolder holders[] = {
+		{ "a reader sharing reading", GENERIC_READ, FILE_SHARE_READ, platform::EFileFailure::None },
+		{ "a reader sharing everything", GENERIC_READ, ShareAll, platform::EFileFailure::None },
+		{ "an attribute writer (a touch)", FILE_WRITE_ATTRIBUTES, ShareAll, platform::EFileFailure::None },
+		{ "a writer sharing everything", GENERIC_WRITE, ShareAll, platform::EFileFailure::InUse },
+		{ "a rename's handle", DELETE | SYNCHRONIZE, ShareAll, platform::EFileFailure::InUse },
+		{ "a reader sharing nothing", GENERIC_READ, 0u, platform::EFileFailure::InUse },
+	};
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), platform::EFileFailure::None);
+	for (const SHolder& holder : holders)
+	{
+		SCOPED_TRACE(holder.What);
+		const HANDLE handle = CreateFileW(file.c_str(), holder.Access, holder.Share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+		EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), holder.Expected);
+		CloseHandle(handle);
+	}
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), platform::EFileFailure::None);
+	EXPECT_EQ(platform::ReadFileBytes(file).value_or(std::vector<uint8>()), bytes);
+
+	const HANDLE deleter = CreateFileW(file.c_str(), DELETE, ShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
+	FILE_DISPOSITION_INFO_EX posix = {};
+	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+	ASSERT_TRUE(SetFileInformationByHandle(deleter, FileDispositionInfoEx, &posix, sizeof(posix)));
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), platform::EFileFailure::Denied) << "a pending delete";
+	CloseHandle(deleter);
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(file), platform::EFileFailure::NotFound);
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(File("Немає") / "a.bin"), platform::EFileFailure::NotFound);
+	EXPECT_EQ(platform::ProbeOpenSharingReadOnly(Dir), platform::EFileFailure::Other);
+}
+
 // What the cook deletes its <Target>.tmp and <Target>.old with: a tree whose files the file layer wrote past MAX_PATH
 // (std::filesystem::remove_all fails there), a read-only file and an empty directory in it, and a junction to a directory
 // outside it, which goes as a link while its target stays. A file held open without FILE_SHARE_DELETE is refused: the

@@ -37,7 +37,11 @@
 // - (j) two assets with the same bytes share one step key, record and value file (as Demo's three copies of one JPEG): the
 //   rebuild after one's read failed for a moment, its files whole, leaves those files in place for the twin's loads - no
 //   delete, no replace, with or without readers holding them as DirectStorage does - and stores, never builds in memory
-//   (M8 XF5; failed on db6dff8, whose rebuild deleted and rewrote them, or went to memory beside the held files).
+//   (M8 XF5; failed on db6dff8, whose rebuild deleted and rewrote them, or went to memory beside the held files);
+// - (k) but while a handle that refuses DirectStorage's open still holds one of those whole files (write or delete access,
+//   kept open past the backend's retries), the rebuild runs in memory and leaves the files as they are: stored, it would
+//   publish the same files and the next read would fail on the same holder (M8 XF5's review; failed on 8294a42, whose
+//   rebuild kept and published them again).
 // Dev builds only (the build service is a dev tool, and only Debug and Development check a value's raw hash on read).
 // Every wait is bounded (test::LoadNowWithin, PumpUntil inside EnsureNow, a 60 s registry scan).
 #include <gtest/gtest.h>
@@ -1093,6 +1097,70 @@ TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentL
 	ASSERT_NE(payload, nullptr);
 	EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
 		<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
+	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u);
+	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Line.Contains("LOAD001")) << entry.Line.CStr();
+	}
+	DropManager();
+}
+
+// (k) M8 XF5's review: the read failed because a handle refuses DirectStorage's open of the twins' whole files - write access
+// on the record, delete access (a rename's handle kept open) on the value file, both past the backend's retries - and that
+// holder is still there when the repair runs. A rebuild stored in the DDC would keep and publish the same files, and the
+// load's second read would fail on the same holder (LOAD001), so the repair builds in memory: the asset is Ready with a
+// transient build, its locations not the DDC's, and the files stay as they are for the twin. Once the holder lets go the
+// twin loads them with no failure. Failed on 8294a42: the rebuild kept and published the held files again.
+TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadAHandleStillRefusesRunsInMemoryAndLeavesTheFiles)
+{
+	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
+	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
+	const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	ASSERT_EQ(locations.size(), 1u);
+	ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
+	const std::filesystem::path value = Ddc.GetRoot() / locations[0].File.ToPath();
+	const std::filesystem::path record = TheFileIn("Records");
+	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const platform::SFileIdentity valueIdentity = identity(value);
+	const platform::SFileIdentity recordIdentity = identity(record);
+	ASSERT_TRUE(valueIdentity.IsValid() && recordIdentity.IsValid());
+
+	MakeService();   // a restart: both are state hits, their locations published without a read
+	test::GCountingTestBuilder.ResetBuildCount();
+	Ddc.ResetCounters();
+	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
+	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
+	const HANDLE writer = CreateFileW(record.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const HANDLE renamer = CreateFileW(value.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	EXPECT_NE(writer, INVALID_HANDLE_VALUE);
+	EXPECT_NE(renamer, INVALID_HANDLE_VALUE);
+	const EEnsureResult repair = Service->ReportReadFailure(Id);
+	const EEnsureResult rebuilt = Service->EnsureNow(Id);
+	const std::vector<SDdcValueLocation> rebuiltLocations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	for (const HANDLE holder : { writer, renamer })
+	{
+		if (holder != INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(holder);
+		}
+	}
+	EXPECT_NE(repair, EEnsureResult::Failed);
+	EXPECT_EQ(rebuilt, EEnsureResult::Ready);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the repair rebuilt it";
+	EXPECT_EQ(Service->GetCounters().TransientBuilds, 1u) << "built in memory, not stored beside the holder";
+	EXPECT_FALSE(rebuiltLocations == locations) << "the held DDC files were published again";
+	EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+	EXPECT_TRUE(identity(value) == valueIdentity) << "the value file the twin reads was deleted or replaced";
+	EXPECT_TRUE(identity(record) == recordIdentity) << "the record the twin reads was deleted or replaced";
+
+	CStreamableManager& manager = MakeManager();
+	test::CLogCapture capture;
+	const HAsset slot = test::LoadNowWithin(manager, TwinId, 10.0);
+	Pump();
+	EXPECT_TRUE(assets::detail::IsReady(slot));
 	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u);
 	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
