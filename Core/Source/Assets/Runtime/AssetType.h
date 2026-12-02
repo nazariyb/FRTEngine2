@@ -125,8 +125,15 @@ struct SDecodeOutput
  * bDeterministic the type takes fixed steps and ignores time (§8.10), otherwise it returns Continue once the platform
  * clock passes DeadlineSeconds (0: no deadline). ResolveId maps an import as authored (a GUID and sub-id from the cooked
  * import table) to its canonical SAssetId64 through the catalog's alias index (decision 22); FindSlot gives the slot of a
- * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle. ErrorCode and ErrorText report
- * a Failed result.
+ * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle; for a transient
+ * (CStreamableManager::CEngineAccess::RegisterTransient, M9a decision 34) it gives each import's slot by its authored id
+ * whatever that slot's state, so the type decides what a Failed or still-loading import means. ErrorCode and ErrorText
+ * report a Failed result.
+ *
+ * A payload that keeps a handle FindSlot gave (a model's mesh and materials) names that slot: the manager records the
+ * slots each Finalize took, and a Cached owner whose recorded slot went is not revived in place but loads again in its
+ * own slot, Finalize running again and ContentVersion + 1 (M9a decision 2); an owner whose payload names only ids
+ * revives with no Finalize.
  *
  * Owner (M8 decision 19): the live slot the payload is for - a reload's shadow, a hidden slot of its own, finalizes for the
  * slot it swaps into, so a type that keys state outside the payload (the GpuTextures pool, by HAsset) keys it by Owner;
@@ -228,6 +235,9 @@ public:
 
 	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
 	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
+	// The bytes of the slots whose pool this is: the input of its budget, eviction and admission. CpuData's counts only the
+	// slots whose type's GetPool() is null; every slot's CPU bytes, a GPU pool's slots' included, are its separate charged
+	// figure (CCpuDataPool::GetChargedBytes, M9a decision 23).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
 	// Inside the CPU Pump (step 8): the pool's own bookkeeping. Eviction and admission are the manager's, for every pool
 	// (M8 decision 49): after this tick it evicts the pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it
