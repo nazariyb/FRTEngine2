@@ -916,6 +916,7 @@ void CStreamableManager::SImpl::RetirePayload (HAsset Slot, SSlotLoad& Load)
 		RetiredPayloads.push_back(SRetiredPayload { Slot, Load.Type, payload, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot) });
 	}
 	ChargeSlot(Slot, Load, 0u);
+	Load.bRetiredUnreplaced = true;   // its reload's Reloaded or Failed reports the change; a free before either, Unloaded
 }
 
 void CStreamableManager::SImpl::UnloadRetiredPayloads ()
@@ -1054,6 +1055,12 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(Slot)), context);
 			--NoWaitDepth;
+			Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
+		}
+		else if (load->bRetiredUnreplaced && state != EAssetState::Unbound)
+		{
+			// The revive rule took its published payload and its reload goes unfinished: what it published is gone all the same
+			// (an Unbound slot listed Unbound when the barrier took it).
 			Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
 		}
 		for (SRetiredPayload& retired : RetiredPayloads)
@@ -1773,6 +1780,7 @@ void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 	// An Unbound slot that loaded again after a module load is a reload of the same slot (decision 24).
 	const EAssetChange change = Load.bRebind ? EAssetChange::Reloaded : EAssetChange::Published;
 	Load.bRebind = false;
+	Load.bRetiredUnreplaced = false;
 	Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), change, version });
 	++Totals.PublishedTotal;
 	if (Load.bChanged)
@@ -1789,6 +1797,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 		return;
 	}
 	Load.bRebind = false;
+	Load.bRetiredUnreplaced = false;   // Failed is listed below
 	ChargeSlot(Slot, Load, 0u);
 	Table.SetPayload(Slot, Load.Type != nullptr ? Load.Type->GetPlaceholder(EPlaceholder::Failed, Table.GetType(Slot), Load.RowType) : nullptr);
 	Table.SetErrorText(Slot, Load.FailText);

@@ -18,7 +18,8 @@
 //   ContentVersion + 1, Reloaded - while a control whose payload names no slot revives in place with no Finalize. The old
 //   payload outlives the request's walk and its nested wait: unloaded in the next full Pump's step 7, as a swap's old
 //   payload, so a raw pointer from Get() taken before stays valid until then (§8.3). An owner whose asset changed while it
-//   was Cached loads again with the dependencies its record lists now, and its change is read by that load.
+//   was Cached loads again with the dependencies its record lists now, and its change is read by that load. A reload given
+//   up before it published lists the slot Unloaded when it is freed.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -703,5 +704,61 @@ TEST(StreamableTransient, ACachedOwnerWhoseAssetChangedLoadsAgainWithTheDependen
 	assets::detail::ReleasePublicRef(ownerSlot);
 	world.Handles.push_back(std::move(again));
 	world.Pump();
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 2's reload given up: the request that started the owner's reload in its own slot goes before the reload
+// published (its reads never complete). The next Pump stops the reload and frees the slot, and lists it Unloaded at the
+// version it had published - GetChanges said Published, and the payload is gone - and step 7 unloads the retired payload as
+// an eviction's: the freed slot published nothing since that a pool could keep for it.
+TEST(StreamableTransient, AnOwnersReloadGivenUpBeforeItPublishesListsItUnloadedAndItsOldPayloadGoesAsAnEvictions)
+{
+	CDependencyPool pool;
+	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 mesh = TestId(2u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { ModelText("model", { TestGuid(2u) }) });
+	world.AddAsset(mesh, test::STestAssetTypes::BlobIndex, { "mesh" });
+	world.Catalog.AddHardDependency(owner, mesh);
+	{
+		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		ASSERT_TRUE(WaitFor(world, [&] { world.Fake.CompleteAll(); return first.IsComplete(); }));
+		ASSERT_FALSE(first.HasFailures());
+	}
+	world.Pump();
+	const HAsset ownerSlot = world.Table.Find(owner);
+	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached);
+	EvictDependencies(world, pool);
+	ASSERT_FALSE(world.Table.Find(mesh).IsValid());
+	world.Types.Model.ResetCounters();
+	std::vector<SUnloadContext> unloads;
+	world.Types.Model.UnloadHook = [&] (const SUnloadContext& Ctx) { unloads.push_back(Ctx); };
+
+	{
+		CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		EXPECT_FALSE(again.IsComplete());
+		EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its reload started: the payload it published retired";
+	}
+	EXPECT_EQ(world.Types.Model.Unloads, 0u);
+	world.Pump();
+	world.Types.Model.UnloadHook = nullptr;
+	EXPECT_FALSE(world.Table.IsLive(ownerSlot)) << "nothing holds it: its reload stopped and the slot went";
+	uint32 unloaded = 0u;
+	for (const SStreamableChange& change : world.Get().GetChanges())
+	{
+		if (change.Change == EAssetChange::Unloaded && change.Slot == ownerSlot)
+		{
+			++unloaded;
+			EXPECT_EQ(change.ContentVersion, 1u) << "the version it had published";
+		}
+	}
+	EXPECT_EQ(unloaded, 1u) << "the published payload's end is listed, as an eviction's would be";
+	EXPECT_EQ(world.Types.Model.Unloads, 1u) << "the retired payload, in this Pump's step 7";
+	EXPECT_EQ(world.Types.Model.Destroyed, 1u);
+	ASSERT_EQ(unloads.size(), 1u);
+	EXPECT_EQ(unloads[0].Owner, ownerSlot);
+	EXPECT_FALSE(unloads[0].bSwapped) << "as an eviction's: its slot published nothing since";
 	world.Engine().UnregisterPool(pool);
 }

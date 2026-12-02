@@ -261,6 +261,8 @@ struct SSlotLoad
 	                                         // module load (decision 24), a Cached owner whose named dependency was made again
 	                                         // (M9a decision 2): publishes Reloaded
 	bool bUnboundReported = false;           // its "type gone" LOAD001 was logged
+	bool bRetiredUnreplaced = false;         // its published payload was retired (M9a decision 2) and its reload has neither
+	                                         // published nor failed: a slot freed meanwhile lists Unloaded
 	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CPU charge)
 	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes)
 	bool bResidentCharge = false;            // its CPU charge counts in the CpuData pool's resident bytes (its pool was CpuData
