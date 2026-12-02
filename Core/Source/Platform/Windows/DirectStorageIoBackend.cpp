@@ -148,8 +148,8 @@
  * the file queues, and on a GPU queue too (D8's fix pass: a cancel that met a queued 16 MiB write logged "1 request(s)
  * failed", 0x800703E3 ERROR_OPERATION_ABORTED) - and a failed GPU request is what made DirectStorage fail every later GPU
  * write of the device in D8's probe (see "GPU writes"; the aborted one did not, on WARP, but nothing promises that), so a
- * barrier's Cancel(0, 0) during streaming must not risk every later texture and mesh upload of the process. A GPU write is at most
- * 16 MiB from memory: letting it finish costs the barrier little.
+ * barrier's Cancel(0, 0) during streaming must not risk every later texture and mesh upload of the process. A GPU write
+ * is at most 16 MiB from memory: letting it finish costs the barrier little.
  *
  * Refused (SIoGroupStatus::bRefused: the group fails at once, logged, nothing read; M8 decision 17): a GPU write in a
  * batch that also reads into CPU memory, a memory source with a CPU destination, GDeflate (M12), a raw size that differs
