@@ -258,8 +258,8 @@ struct SSlotLoad
 	bool bReserved = false;                  // Queued for a request admission holds back: no load yet (a walk starts it)
 	bool bRestart = false;                   // the next walk that reaches it starts its load again (its asset changed)
 	bool bRebind = false;                    // a slot that had published loading again in place - an Unbound slot after a
-	                                         // module load (decision 24), a Cached owner whose named dependency was made again
-	                                         // (M9a decision 2): publishes Reloaded
+	                                         // module load (decision 24), a Cached owner whose named dependency went (M9a
+	                                         // decision 2): publishes Reloaded
 	bool bUnboundReported = false;           // its "type gone" LOAD001 was logged
 	bool bRetiredUnreplaced = false;         // its published payload was retired (M9a decision 2) and its reload has neither
 	                                         // published nor failed: a slot freed meanwhile lists Unloaded
