@@ -342,9 +342,12 @@ struct CGpuGeometryPool::SImpl
 		SVersion* const newest = Entry.Replacement != nullptr ? Entry.Replacement : Entry.Current;
 		if (newest == nullptr || newest->State != EVersionState::Admitted || (newest == Entry.Current && newest->IsEmpty()))
 		{
-			if (newest != nullptr && newest->State == EVersionState::Writing)
+			if (newest != nullptr && (newest->State == EVersionState::Writing || newest->State == EVersionState::Written))
 			{
-				newest->bReleaseOnReport = false;   // in flight already, and wanted again
+				// On its way already, and wanted again: written, it publishes at the next GPU tick. A batch that outlived its
+				// tick is Written from the CPU tick that took its report in (the next Pump) until that GPU tick, so a use
+				// that came back in between must keep it too.
+				newest->bReleaseOnReport = false;
 			}
 			return;
 		}

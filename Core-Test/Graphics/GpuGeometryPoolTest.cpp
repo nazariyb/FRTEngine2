@@ -437,6 +437,13 @@ public:
 		Waits.clear();
 	}
 
+	// The pool's CPU tick, as the next full Pump's step 8 runs it before that frame's GPU tick: the reports of a batch that
+	// outlived its tick are taken in.
+	void TickCpu ()
+	{
+		Pool.TickCpu(SResidencyContext { Frame + 1u, false, 120u });
+	}
+
 	// EnsureBlas of Model over Mesh's published version, every section opaque but those Transparent names.
 	const SBlasEntry* Blas (HAsset Model, HAsset Mesh, uint64 Signature = 1u, FStringView Name = "Blas", std::vector<uint8> Opaque = {})
 	{
@@ -1169,6 +1176,57 @@ TEST(GpuGeometryPoolTest, ASlotReusedWhileItsOldMeshIsStillWrittenGetsItsOwnByte
 	EXPECT_EQ(world.Pool.GetBuffers(meshA), nullptr);
 	EXPECT_EQ(world.Pool.GetStats().Published, 1u);
 	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u) << "A's batch alone outlived its tick";
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, AUseThatComesBackBeforeALateReportPublishesKeepsTheMeshWrittenAndPublished)
+{
+	CGeometryWorld world;
+	if (!world.HasSeam())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	const test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Gate.HoldNext(1u);
+	world.TickPastTheSeam();
+	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+
+	// The 600-frame rule takes A's last use while its write is in flight; the report then arrives and the next Pump's CPU
+	// tick takes it in (both versions written, not yet published); B's last use goes only then. Both models are drawn
+	// again in that frame's geometry-use pass, before its GPU tick.
+	world.Pool.RemoveGpuUse(meshA);
+	ASSERT_TRUE(world.Gate.Release(0u));
+	world.TickCpu();
+	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "written, not yet published";
+	world.Pool.RemoveGpuUse(meshB);
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "A", "B" })) << "a use came back: published, not released";
+	ExpectSetHolds(world.PublishedSet(meshA), a);
+	ExpectSetHolds(world.PublishedSet(meshB), b);
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u) << "written once";
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u);
+	for (const HAsset mesh : { meshA, meshB })
+	{
+		const SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+		EXPECT_EQ(state.Uses, 1u);
+		EXPECT_TRUE(state.bPublished);
+		EXPECT_FALSE(state.bQueued);
+	}
+	EXPECT_EQ(world.Pool.GetResidentBytes(), PlacedOf(a) + PlacedOf(b));
+	EXPECT_FALSE(world.Pool.IsIdle()) << "two drawn models without their BLASes";
+	ASSERT_NE(world.Blas(world.NewSlot("Model A"), meshA), nullptr);
+	ASSERT_NE(world.Blas(world.NewSlot("Model B"), meshB), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
 	ExpectClean(world);
 }
 
