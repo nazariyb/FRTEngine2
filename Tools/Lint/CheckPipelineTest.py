@@ -5,6 +5,9 @@ The lint's own SELF_TEST runs on every invocation; these cover what it cannot: t
 (after an operator and through a parenthesized name too), the stb exemptions' reach (each one use in its one file:
 the two pow calls, the two fopen calls, the twelve globals, nothing more), the Texture kernel's ImagesDecoded counter
 (TextureKernel.cpp only, ahead of piece K8) and the vendored header read whole as the lint reads it, clean in every gate.
+M9a (decision 18) adds the Assimp tree's exemption (that tree alone, never FRT code), cgltf.h's one fopen ahead of the
+Translate:Model.Gltf row, and the model pipeline's files scanned by name before any row lists them (the lint itself over
+files a test writes: a hit in an unlisted kernel file fails, the model-imports counter is exempt in MeshTypes.cpp alone).
 Verify runs it beside 'lint pipeline' (the 'lint pipeline self-test' step).
 
     python -I Tools/Lint/CheckPipelineTest.py
@@ -12,8 +15,10 @@ Verify runs it beside 'lint pipeline' (the 'lint pipeline self-test' step).
 Standard library only.
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
@@ -22,6 +27,7 @@ import CheckPipeline as cp  # noqa: E402
 GATE = 'crt-transcendental'
 ROW_FILE = 'Core/Source/Assets/Pipeline/Builders/TextureKernel.cpp'
 STB = 'ThirdParty/Stb/stb_image.h'
+CGLTF = 'ThirdParty/cgltf/cgltf.h'
 # stb_image.h's two pow lines as v2.30 has them (lines 1869 and 1895).
 STB_LDR_TO_HDR = '         output[i*comp + k] = (float) (pow(data[i*comp+k]/255.0f, stbi__l2h_gamma) * stbi__l2h_scale);'
 STB_HDR_TO_LDR = '         float z = (float) pow(data[i*comp+k]*stbi__h2l_scale_i, stbi__h2l_gamma_i) * 255 + 0.5f;'
@@ -158,6 +164,129 @@ class KernelCounterExemption(unittest.TestCase):
                                                   gate='mutable-global'), [3])
         other = 'namespace frt::assets\n{\nstd::atomic<uint64> DecodedBytes { 0u };\n}\n'
         self.assertEqual(flagged_after_exemptions(ROW_FILE, other, gate='mutable-global'), [3])
+
+
+class AssimpTreeExemption(unittest.TestCase):
+    """M9a decision 18: ThirdParty/assimp/ is exempt as a tree, by name, ahead of the Translate:Model.Gltf row that lists it;
+    nothing else is, and never FRT code."""
+
+    def test_only_the_assimp_tree_is_exempt(self):
+        self.assertEqual([prefix for prefix, _ in cp.EXEMPT_TREES], ['ThirdParty/assimp/'])
+        for relative in ('ThirdParty/assimp/code/AssetLib/glTF2/glTF2Importer.cpp', 'ThirdParty/assimp/include/assimp/scene.h',
+                         'ThirdParty/Assimp/code/Common/Importer.cpp', 'ThirdParty\\assimp\\VERSION.txt'):
+            with self.subTest(relative=relative):
+                self.assertEqual(cp.exempt_tree(relative), 'ThirdParty/assimp/')
+        for relative in (STB, 'ThirdParty/cgltf/cgltf.h', 'ThirdParty/assimpx/a.cpp', 'Core/Source/ThirdParty/assimp/a.cpp',
+                         *(pattern.replace('*', 'cpp') for pattern in cp.NAMED_SOURCES)):
+            with self.subTest(relative=relative):
+                self.assertIsNone(cp.exempt_tree(relative))
+
+    def test_its_reason_names_the_recording_io_and_the_proofs(self):
+        reason = dict(cp.EXEMPT_TREES)['ThirdParty/assimp/']
+        for words in ('decision 18', 'AssimpRecordingIo', '--determinism-check', 'AssimpThresholdCosinesAreEqualWithAndWithoutFma3'):
+            self.assertIn(words, reason)
+        self.assertEqual(cp.check_trees(cp.EXEMPT_TREES), [])
+
+    def test_a_tree_outside_third_party_or_over_a_named_file_is_refused(self):
+        self.assertTrue(cp.check_trees([('Core/Source/Assets/', 'no')]))
+        self.assertTrue(cp.check_trees([('ThirdParty/', 'everything')]))
+        self.assertTrue(cp.check_trees([('ThirdParty/assimp/', '')]))
+        with mock.patch.object(cp, 'NAMED_SOURCES', ['ThirdParty/assimp/code/Mine.*']):
+            self.assertTrue(cp.check_trees(cp.EXEMPT_TREES))
+
+
+class CgltfExemption(unittest.TestCase):
+    """cgltf.h, which the Translate:Model.Gltf row lists (M9a decision 48): its one file access, exempt by use."""
+
+    def test_the_vendored_header_passes_every_gate_and_its_one_fopen_is_the_exemption(self):
+        header = Path(cp.ROOT) / CGLTF
+        if not header.is_file():
+            self.skipTest(f'no {CGLTF}')
+        found = cp.check_text(header.read_text(encoding='utf-8', errors='replace'))
+        self.assertEqual(sum(len(hits) for hits in found.values()), 1, found)
+        self.assertEqual(len(found['raw-file']), 1)
+        text = header.read_text(encoding='utf-8', errors='replace')
+        for gate in cp.GATE_NAMES:
+            with self.subTest(gate=gate):
+                self.assertEqual(flagged_after_exemptions(CGLTF, text, gate=gate), [])
+
+    def test_another_open_in_the_header_or_the_same_in_frt_code_is_flagged(self):
+        self.assertEqual(flagged_after_exemptions(CGLTF, '\tFILE* f = fopen(other, "rb");\n', gate='raw-file'), [1])
+        self.assertEqual(flagged_after_exemptions('Core/Source/Assets/Pipeline/GltfParse.cpp', '\tFILE* file = fopen(path, "rb");\n',
+                                                  gate='raw-file'), [1])
+
+
+class NamedSources(unittest.TestCase):
+    """M9a decision 18: the model pipeline's files are scanned by name before a row lists them, and pass every gate."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def write(self, relative, text):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+
+    def lint(self, listed=()):
+        lines = []
+        code = cp.lint(list(listed), str(self.root), say=lines.append)
+        return code, lines
+
+    def test_every_kernel_file_the_brief_names_is_named(self):
+        names = ' '.join(cp.NAMED_SOURCES)
+        for stem in ('Types/MeshDerived.', 'Types/MeshTypes.', 'Builders/ModelKernel.', 'Builders/ModelIntermediate.',
+                     'Builders/MeshBuilder.', 'Builders/ModelBuilder.', 'Importers/GltfLabels.', 'Importers/GltfTranslate.',
+                     'Importers/AssimpRecordingIo.'):
+            self.assertIn(stem, names)
+
+    def test_an_unlisted_named_file_is_scanned_and_a_hit_fails(self):
+        self.write('Core/Source/Assets/Types/MeshDerived.cpp', 'float Area (float X)\n{\n\treturn std::pow(X, 2.0f);\n}\n')
+        self.write('Core/Source/Assets/Types/MeshDerived.h', '#pragma once\nfloat Area (float X);\n')
+        self.write('Core/Source/Assets/Types/MeshDerived.txt', 'std::pow(X, 2.0f)\n')
+        self.write('Core/Source/Assets/Types/MeshDerivedOther.cpp', 'float B = std::pow(X, 2.0f);\n')
+        self.assertEqual(cp.named_sources(str(self.root)), ['Core/Source/Assets/Types/MeshDerived.cpp',
+                                                            'Core/Source/Assets/Types/MeshDerived.h'])
+        code, lines = self.lint()
+        self.assertEqual(code, 1)
+        self.assertIn('crt-transcendental   Core/Source/Assets/Types/MeshDerived.cpp:3: return std::pow(X, 2.0f);', lines)
+        self.assertTrue(lines[-1].startswith('total 1 hit(s) in 2 pipeline file(s) (2 by name only)'), lines[-1])
+
+    def test_a_named_file_the_list_names_too_is_scanned_once(self):
+        self.write('Core/Source/Assets/Pipeline/Builders/ModelKernel.cpp', 'float F (float X)\n{\n\treturn sinf(X);\n}\n')
+        code, lines = self.lint(['Core/Source/Assets/Pipeline/Builders/ModelKernel.cpp'])
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(1 for line in lines if line.startswith('crt-transcendental ')), 1)
+        self.assertTrue(lines[-1].startswith('total 1 hit(s) in 1 pipeline file(s) (0 by name only)'), lines[-1])
+
+    def test_the_model_imports_counter_is_exempt_in_mesh_types_only(self):
+        counter = 'namespace frt::assets\n{\nstd::atomic<uint64> ModelImports { 0u };\n}\n'
+        self.write('Core/Source/Assets/Types/MeshTypes.cpp', counter)
+        code, lines = self.lint()
+        self.assertEqual(code, 0, lines)
+        self.write('Core/Source/Assets/Types/MeshTypes.cpp', counter.replace('ModelImports', 'ModelReads'))
+        self.assertEqual(self.lint()[0], 1)
+        self.write('Core/Source/Assets/Types/MeshTypes.cpp', '')
+        self.write('Core/Source/Assets/Types/MeshDerived.cpp', counter)
+        self.assertEqual(self.lint()[0], 1)
+
+    def test_a_listed_assimp_file_is_counted_not_read_and_a_missing_one_still_fails(self):
+        self.write('ThirdParty/assimp/code/Common/DefaultIOSystem.cpp', 'FILE* f = fopen(name, "rb");\nstatic int Count = 0;\n')
+        code, lines = self.lint(['ThirdParty/assimp/code/Common/DefaultIOSystem.cpp'])
+        self.assertEqual(code, 0, lines)
+        self.assertTrue(lines[-1].endswith('1 file(s) of ThirdParty/assimp/ not read (exempt tree)'), lines[-1])
+        code, lines = self.lint(['ThirdParty/assimp/code/Common/Gone.cpp'])
+        self.assertEqual(code, 1)
+        self.assertTrue(any(line.startswith('missing') for line in lines))
+
+    def test_the_tree_holds_no_named_file_with_a_hit(self):
+        # The model pipeline's files as they are in this tree (none before S0b): each passes every gate.
+        found = cp.named_sources(cp.ROOT)
+        flagged = [(relative, gate, number) for relative in found
+                   for gate, hits in cp.check_text((Path(cp.ROOT) / relative).read_text(encoding='utf-8', errors='replace')).items()
+                   for number, line in hits if not cp.is_allowed(relative, gate, line, found)]
+        self.assertEqual(flagged, [])
 
 
 class TheLintItself(unittest.TestCase):

@@ -1,0 +1,494 @@
+"""Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the material-uses step re-scoped
+by M9a decision 40 (every live use one of the frozen golden's by GUID, caller kind and default hash; no live count fixed), the
+refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
+failed, the steps --steps selects (a pattern that names none fails the run) and FRT.bat verify's forwarding of --steps (M9a
+decision 56). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
+(Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
+step).
+
+    python -I Tools/Verify/VerifyTest.py
+
+Standard library only.
+"""
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
+sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
+import Verify as verify  # noqa: E402
+
+HEADER = verify.MATERIAL_USES_HEADER.decode('ascii')
+GUID_A = '0174a075301c40e59e0251559ceca35f'
+GUID_B = '186096d5de0a4d97bd218ed55f297ac3'
+DEFAULT = '{ albedo: { color: [ 1, 1, 1, 1 ], texture: "" }, metallic: 0 }'
+
+
+def use(guid=GUID_A, path='/Project/Models/Sponza/Sponza_mat6.frtmat.yml', caller='model:/Project/Models/Sponza/Sponza.gltf#6',
+        default_hash='e3ed85f0f826ad1f', default=DEFAULT):
+    return f'{guid} {path} {caller} {default_hash} {default}'
+
+
+def recording(*lines):
+    return ('\n'.join((HEADER, *lines)) + '\n').encode('utf-8')
+
+
+def golden_lines(name):
+    text = (verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_text(encoding='utf-8')
+    return [line for line in text.split('\n')[1:] if line]
+
+
+class MaterialUseLines(unittest.TestCase):
+    """material_uses_of: format v1's lines (MaterialUseRecorder.h), keyed by GUID, caller and default hash."""
+
+    def test_both_frozen_goldens_read_whole_with_distinct_keys(self):
+        for name, count in (('Demo', 34), ('Blank', 3)):
+            with self.subTest(name=name):
+                uses, problem = verify.Gate.material_uses_of((verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_bytes())
+                self.assertIsNone(problem)
+                self.assertEqual(len(uses), count)
+                self.assertEqual(len({key for key, _ in uses}), count)
+
+    def test_the_key_is_the_guid_the_caller_kind_and_the_hash(self):
+        # Decision 40: the caller's kind, not the model's path and Assimp index that follow model:.
+        uses, problem = verify.Gate.material_uses_of(recording(use(), use(guid=GUID_B.upper(), path='/Project/Light/light_mat0.frt',
+                                                                        caller='standalone', default_hash='a386840526b34507')))
+        self.assertIsNone(problem)
+        self.assertEqual([key for key, _ in uses], [(GUID_A, 'model', 'e3ed85f0f826ad1f'),
+                                                    (GUID_B, 'standalone', 'a386840526b34507')])
+
+    def test_quoted_paths_a_hash_in_a_model_path_and_no_guid(self):
+        lines = (use(guid='-', path='""'),
+                 use(path='"/Project/My Models/a \\"b\\" \\\\ \\x01.frt"'),
+                 use(caller='model:"/Project/My Models/Duck.gltf"#0'),
+                 use(caller='model:/Project/Models/A#B.gltf#12'))
+        uses, problem = verify.Gate.material_uses_of(recording(*lines))
+        self.assertIsNone(problem)
+        self.assertEqual([verify.Gate.MATERIAL_USE_LINE.fullmatch(line)['caller'] for _, line in uses],
+                         ['model:/Project/Models/Sponza/Sponza.gltf#6'] * 2 +
+                         ['model:"/Project/My Models/Duck.gltf"#0', 'model:/Project/Models/A#B.gltf#12'])
+        self.assertEqual([key[1] for key, _ in uses], ['model'] * 4)
+        self.assertEqual(uses[0][0][0], '-')
+
+    def test_what_is_no_recording_of_format_v1_is_refused_with_its_line(self):
+        for recorded, what in ((b'', 'first line'), (b'# FRT material uses v2\n', 'first line'), (b'\xff\xfe', 'UTF-8'),
+                               (recording(use(caller='model:/Project/Duck.gltf')), 'line 2'),
+                               (recording(use(), use(default_hash='E3ED85F0F826AD1F')), 'line 3'),
+                               (recording(use(guid='0174a075')), 'line 2'), (recording(use(default='')), 'line 2'),
+                               (recording(use(caller='model:/Project/Duck.gltf#01')), 'line 2'),
+                               (recording(use(path='/Project/a b.frt')), 'line 2')):
+            with self.subTest(recorded=recorded[:120]):
+                uses, problem = verify.Gate.material_uses_of(recorded)
+                self.assertEqual(uses, [])
+                self.assertIn(what, problem or '')
+
+
+class MaterialUsesStep(unittest.TestCase):
+    """Gate.material_uses over recordings this test writes, against the committed (frozen) goldens."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.log = self.dir / 'material-uses.log'
+
+    def record(self, name, label, data):
+        path = self.dir / f'MaterialUses-{name}-{label}.txt'
+        if data is not None:
+            path.write_bytes(data)
+        self.gate.material_use_records.append((name, label, path, self.dir / f'{label}.log'))
+
+    def run_step(self):
+        return self.gate.material_uses(self.log)
+
+    def test_recordings_equal_to_the_goldens_pass_with_their_counts(self):
+        for name in verify.TEMPLATES:
+            golden = (verify.GOLDEN_DIR / f'MaterialUses-{name}.txt').read_bytes()
+            self.record(name, 'raster', golden)
+            self.record(name, 'empty', golden)
+        self.assertEqual(self.run_step(), 'Demo: material uses: 34 live of 34 recorded, 0 unseen (2 runs); '
+                                          'Blank: material uses: 3 live of 3 recorded, 0 unseen (2 runs)')
+
+    def test_no_live_count_is_fixed_a_header_alone_and_a_subset_pass(self):
+        # After R9b's switch Demo records no use, and Blank's three until R9c's merge (decision 40).
+        self.record('Demo', 'raster', recording())
+        self.record('Demo', 'empty', recording(*golden_lines('Demo')[:5]))
+        self.record('Blank', 'raster', recording(*golden_lines('Blank')[1:]))
+        self.assertEqual(self.run_step(), 'Demo: material uses: 0-5 live of 34 recorded, 0 unseen (2 runs); '
+                                          'Blank: material uses: 2 live of 3 recorded, 0 unseen (1 run)')
+
+    def test_a_live_use_the_golden_lacks_fails_the_step_whichever_key_field_moved(self):
+        demo = golden_lines('Demo')
+        model_line = next(line for line in demo if line.split(' ')[2].startswith('model:'))
+        guid, path, caller, default_hash, default = model_line.split(' ', 4)
+        blank_guid, blank_path, blank_caller, blank_hash, blank_default = golden_lines('Blank')[0].split(' ', 4)
+        self.assertEqual(blank_caller, 'standalone')
+        moved = {'guid': ('Demo', demo, model_line, ' '.join((GUID_B, path, caller, default_hash, default))),
+                 'model to standalone': ('Demo', demo, model_line, ' '.join((guid, path, 'standalone', default_hash, default))),
+                 'standalone to model': ('Blank', golden_lines('Blank'), golden_lines('Blank')[0],
+                                         ' '.join((blank_guid, blank_path, 'model:/Project/Blank.gltf#0', blank_hash, blank_default))),
+                 'hash': ('Demo', demo, model_line, ' '.join((guid, path, caller, '0123456789abcdef', default)))}
+        for field, (name, lines, replaced, changed) in moved.items():
+            with self.subTest(field=field):
+                self.gate.material_use_records.clear()
+                self.log.unlink(missing_ok=True)
+                other = 'Blank' if name == 'Demo' else 'Demo'
+                self.record(other, 'raster', recording())
+                self.record(name, 'raster', recording(*(line for line in lines if line != replaced), changed))
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.run_step()
+                self.assertIn(f'{name}: material uses: {len(lines)} live of {len(lines)} recorded, 1 unseen in the run "raster"',
+                              str(failure.exception))
+                self.assertIn(changed, self.log.read_text(encoding='utf-8'))
+
+    def test_the_requested_path_is_not_part_of_the_key(self):
+        guid, path, caller, default_hash, default = golden_lines('Blank')[0].split(' ', 4)
+        self.record('Demo', 'raster', recording())
+        self.record('Blank', 'raster', recording(' '.join((guid, '/Project/Materials/Elsewhere.frt', caller, default_hash, default))))
+        self.assertIn('Blank: material uses: 1 live of 3 recorded, 0 unseen', self.run_step())
+
+    def test_a_models_path_and_index_are_not_part_of_the_key(self):
+        # Decision 40 keys by caller kind: a model call site the migrations saw, whose model path the caller scope spells
+        # otherwise (a resolved or quoted path) or whose Assimp index moved, is still that call site.
+        lines = []
+        for number, line in enumerate(golden_lines('Demo')):
+            guid, path, caller, default_hash, default = line.split(' ', 4)
+            if caller.startswith('model:'):
+                caller = ('model:"P:/Engine/Templates/Demo/Content/A Model.gltf"#' if number % 2 else 'model:/Project/Other.gltf#') + str(number)
+            lines.append(' '.join((guid, path, caller, default_hash, default)))
+        self.record('Demo', 'raster', recording(*lines))
+        self.record('Blank', 'raster', recording())
+        self.assertIn('Demo: material uses: 34 live of 34 recorded, 0 unseen', self.run_step())
+
+    def test_a_missing_or_malformed_recording_and_a_template_with_none_fail(self):
+        cases = {'no file': (None, 'wrote no'),
+                 'no header': (b'0174a075301c40e59e0251559ceca35f /P standalone 0123456789abcdef {}\n', 'format v1'),
+                 'a bad line': (recording('not a use'), 'line 2 is no use')}
+        for what, (data, expected) in cases.items():
+            with self.subTest(what=what):
+                self.gate.material_use_records.clear()
+                self.record('Demo', what.replace(' ', '-'), data)
+                self.record('Blank', 'raster', recording())
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.run_step()
+                self.assertIn(expected, str(failure.exception))
+        self.gate.material_use_records.clear()
+        self.record('Demo', 'raster', recording())
+        with self.assertRaises(verify.StepFailed) as failure:
+            self.run_step()
+        self.assertIn('Blank: no Development capture run in place recorded', str(failure.exception))
+
+
+class UpdateMaterialUses(unittest.TestCase):
+    def test_the_switch_is_refused_with_the_reason_and_runs_nothing(self):
+        for argv, reason in ((['--update-material-uses'], 'frozen migration input since M9a: record into another file'),
+                             (['--update-material-uses', '--steps=x, y*', '--steps=,(z)'],
+                              "--steps runs some of the gate's steps (here 'x', 'y*', '(z)');")):
+            with self.subTest(argv=argv):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
+                    verify.parse_options(argv)
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn(reason, stderr.getvalue())
+        self.assertFalse(hasattr(verify.Gate, 'update_material_uses'))
+
+    def test_steps_still_parse_and_are_refused_beside_the_modes_that_need_every_step(self):
+        options = verify.parse_options(['--quick', '--steps=docs name*,lint *', '--steps=Core-Test (Development)'])
+        self.assertEqual(verify.Gate(options).only, ['docs name*', 'lint *', 'Core-Test (Development)'])
+        for argv in (['--update-goldens', '--steps=x'], ['--record-baselines', '--steps=x']):
+            with self.subTest(argv=argv):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    verify.parse_options(argv)
+
+
+class StepsNameSteps(unittest.TestCase):
+    """Gate.run with --steps: only the steps a pattern names run (and ALWAYS_RUN), and a pattern that names no step of the
+    mode fails the run. Gate.step is replaced by one that asks the real selected() and runs nothing; the run directory is
+    a temporary one."""
+
+    def run_gate(self, *argv):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        gate = verify.Gate(verify.parse_options(list(argv)))
+        gate.run_dir = Path(folder.name) / 'Last'
+        gate.logs = gate.run_dir / 'Logs'
+        ran = []
+
+        def fake_step(gate_, name, function, *arguments, needs=(), makes=()):
+            if not gate_.selected(name):
+                gate_.report(name, 'left out', None, '--steps')
+                return False
+            ran.append(name)
+            gate_.report(name, 'ok', 0.0)
+            return True
+        with mock.patch.object(verify.Gate, 'step', fake_step), mock.patch.object(verify, 'git', lambda *arguments: ''), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = gate.run()
+        always = [name for name in ran if any(verify.fnmatch.fnmatchcase(name, pattern) for pattern in gate.ALWAYS_RUN)]
+        failed = [(name, detail) for name, status, _, detail in gate.results if status == 'FAILED']
+        return code, [name for name in ran if name not in always], always, failed
+
+    def test_only_the_named_steps_run_and_every_pattern_named_one(self):
+        code, ran, always, failed = self.run_gate('--steps=capture Demo * (Debug),lint pipeline*', '--steps=assets docs --check')
+        self.assertEqual((code, failed), (0, []))
+        self.assertEqual(ran, ['lint pipeline', 'lint pipeline self-test', 'capture Demo raster (Debug)',
+                               'capture Demo path traced (Debug)'])
+        self.assertIn('git status', always)
+        self.assertIn('build engine (Debug)', always)
+
+    def test_a_pattern_that_names_no_step_of_the_mode_fails_the_run(self):
+        # The brief's own spelling: no step is called "captures", and quick mode has no capture at all; a case slip; an
+        # exact name holding the comma that separates patterns.
+        cases = ((('--quick', '--steps=captures'), ['captures']),
+                 (('--quick', '--steps=capture *'), ['capture *']),
+                 (('--steps=Lint strings,lint strings',), ['Lint strings']),
+                 (('--steps=captures from an empty and a warm DDC, Demo (Debug)',),
+                  ['captures from an empty and a warm DDC', 'Demo (Debug)']))
+        for argv, unnamed in cases:
+            with self.subTest(argv=argv):
+                code, _, _, failed = self.run_gate(*argv)
+                self.assertEqual(code, 1)
+                self.assertEqual([name for name, _ in failed], [f'--steps {pattern!r}' for pattern in unnamed])
+                self.assertIn('names no step of the', failed[0][1])
+
+    def test_a_step_the_mode_skips_is_named(self):
+        code, ran, _, failed = self.run_gate('--steps=captures with SyncLoadPolicy=Fail')
+        self.assertEqual((code, ran, failed), (0, [], []))
+
+
+class DocsPlaceholders(unittest.TestCase):
+    """The docs step fails on any [[ in Docs/Assets.md, naming its line (M9a decision 56)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / 'Core' / 'Source' / 'Assets').mkdir(parents=True)
+        (self.root / 'Docs').mkdir()
+        (self.root / 'Core' / 'Source' / 'Assets' / 'AssetDiagnosticCodes.h').write_text(
+            'inline constexpr DiagnosticCode Load001 = DiagnosticCode("LOAD001");\n', encoding='utf-8')
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.log = self.root / 'docs.log'
+
+    def docs(self, text):
+        (self.root / 'Docs' / 'Assets.md').write_text(text, encoding='utf-8')
+        with mock.patch.object(verify, 'ROOT', self.root), \
+                mock.patch.object(verify.Gate, 'assets_json', lambda gate, log, command, code: [{'verb': 'scan'}]):
+            return self.gate.docs_coverage(self.log)
+
+    def test_named_verbs_and_codes_with_no_placeholder_pass(self):
+        self.assertEqual(self.docs('# Assets\n`scan` and LOAD001; a list [ [1] ] and a link [x](y)\n'),
+                         '1 verbs and 1 codes named, no [[ placeholder')
+
+    def test_a_placeholder_fails_naming_its_line(self):
+        with self.assertRaises(verify.StepFailed) as failure:
+            self.docs('# Assets\n`scan` and LOAD001\n\nThe first start took [[orchestrator: ms]] ms.\n')
+        self.assertIn("holds 1 [[ placeholder(s): line 4 ('The first start took [[orchestrator: ms]] ms.')", str(failure.exception))
+        self.assertIn('Docs/Assets.md:4:', self.log.read_text(encoding='utf-8'))
+
+    def test_a_placeholder_and_a_missing_code_are_both_named(self):
+        with self.assertRaises(verify.StepFailed) as failure:
+            self.docs('`scan` [[x]]\n')
+        self.assertIn('does not name the code LOAD001', str(failure.exception))
+        self.assertIn('line 1', str(failure.exception))
+
+    def test_the_line_numbers_of_every_placeholder(self):
+        self.assertEqual(verify.Gate.docs_placeholders('a\n[[b]]\nc [[d\n'), [(2, '[[b]]'), (3, 'c [[d')])
+
+
+NIGHTLY_PATTERNS = tuple(verify.NIGHTLY_REGISTRY_FILTER.split(':'))
+# Every pattern the Core-Test step checks: a listing of all of them is one where nothing is missing.
+LISTED_PATTERNS = (*verify.REGISTRY_GATE_TESTS, *NIGHTLY_PATTERNS)
+
+
+def listing_of(patterns=LISTED_PATTERNS, drop=(), disable=()):
+    """A --gtest_list_tests listing with one test per pattern ('*' as X, '?' as Y), as Core-Test prints it: the patterns
+    in Drop left out, those in Disable with their test named DISABLED_."""
+    suites = {}
+    for pattern in patterns:
+        if pattern in drop:
+            continue
+        suite, _, test = pattern.replace('*', 'X').replace('?', 'Y').partition('.')
+        suites.setdefault(suite, []).append(('DISABLED_' if pattern in disable else '') + test)
+    return ''.join(f'{suite}.\n' + ''.join(f'  {test}\n' for test in tests) for suite, tests in suites.items())
+
+
+class GateListWhenATestFailed(unittest.TestCase):
+    """The Core-Test step checks REGISTRY_GATE_TESTS and NIGHTLY_REGISTRY_FILTER whether or not the suite passed (M9a
+    decision 56, N8's request; the brief's gate-list hygiene), against one listing of the executable's tests; a listing
+    that fails is named once."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.binaries = Path(folder.name)
+        (self.binaries / 'Core-Test-Development-Default.exe').write_bytes(b'')
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.log = self.binaries / 'core-test.log'
+
+    def core_test(self, code, output, listing=None, listing_code=0):
+        """Core-Test's step with the suite's run answering Code and Output, and its listing Listing (by default every
+        pattern named) and ListingCode; returns (the detail or StepFailed, the listing command lines)."""
+        listings = []
+
+        def fake_run(command, log, **_):
+            if '--gtest_list_tests' in command:
+                listings.append(command)
+                Path(log).write_text(listing_of() if listing is None else listing, encoding='utf-8')
+                return listing_code, 0.5
+            Path(log).write_text(output, encoding='utf-8')
+            return code, 1.0
+        # env_for would make a user-data directory under the tree's Local/Verify/Last: none is needed here.
+        with mock.patch.object(verify, 'BINARIES', self.binaries), mock.patch.object(verify, 'run', fake_run), \
+                mock.patch.object(verify.Gate, 'env_for', lambda gate, log: {}):
+            try:
+                return self.gate.core_test(self.log, 'Development'), listings
+            except verify.StepFailed as failure:
+                return failure, listings
+
+    def test_a_failing_suite_also_names_the_gate_tests_it_lost(self):
+        result, listings = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n',
+                                          listing_of(drop={'MaterialBridgeTest.*'}))
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertEqual(len(listings), 1)
+        self.assertTrue(str(result).startswith('10 passed, 1 failed: '), str(result))
+        self.assertIn('A.B', str(result))
+        self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialBridgeTest.*"), str(result))
+
+    def test_a_timed_out_suite_is_listed_too(self):
+        result, listings = self.core_test(None, '', listing_of(drop={'CoreSchemaLockTest.*'}))
+        self.assertEqual(len(listings), 1)
+        self.assertTrue(str(result).startswith('timed out; '))
+        self.assertIn('missing or disabled: CoreSchemaLockTest.*', str(result))
+
+    def test_a_failing_suite_with_every_gate_test_says_only_what_failed(self):
+        result, listings = self.core_test(1, '[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n')
+        self.assertEqual(len(listings), 1)
+        self.assertTrue(str(result).startswith('0 passed, 1 failed: '), str(result))
+        self.assertNotIn(';', str(result))
+
+    def test_a_passing_suite_fails_on_a_lost_or_disabled_gate_test_and_passes_without(self):
+        gate = "; the gate's tests are missing or disabled: "
+        nightly = "; the nightly's benchmark patterns name no test: {} (NIGHTLY_REGISTRY_FILTER)"
+        for listing, lost in ((listing_of(drop={'WarpBackendTest.*', 'DeterministicStreaming.*'}),
+                               gate + 'DeterministicStreaming.*, WarpBackendTest.*'),
+                              (listing_of(disable={'CookedLayoutTest.*'}), gate + 'CookedLayoutTest.*'),
+                              (listing_of(drop={'AnalyzeBenchmarkTest.*', 'TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat'}),
+                               nightly.format('AnalyzeBenchmarkTest.*, TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat')),
+                              ('', gate + ', '.join(verify.REGISTRY_GATE_TESTS) + nightly.format(', '.join(NIGHTLY_PATTERNS)))):
+            with self.subTest(lost=lost[:80]):
+                result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing)
+                self.assertEqual(str(result), f'10 passed{lost}')
+        result, listings = self.core_test(0, '[  PASSED  ] 10 tests.\n')
+        self.assertEqual(result, '10 passed')
+        self.assertEqual(listings, [[self.binaries / 'Core-Test-Development-Default.exe', '--gtest_list_tests']])
+
+    def test_a_suite_that_cannot_start_is_listed_once_and_blames_no_pattern(self):
+        # A DLL not found (0xC0000135) or a crash in a static initializer fails the listing as it failed the suite; a
+        # deadlock there times it out. Either is one problem, after one listing, not one per gate pattern.
+        for listing_code, said in ((-1073741515, 'exit code -1073741515'), (None, f'timed out after {verify.LIST_TIMEOUT} s')):
+            with self.subTest(listing_code=listing_code):
+                result, listings = self.core_test(None if listing_code is None else listing_code, '', '', listing_code)
+                self.assertEqual(len(listings), 1)
+                self.assertIn(f'; its test list could not be read (--gtest_list_tests: {said}; ', str(result))
+                self.assertNotIn('missing or disabled', str(result))
+                self.assertFalse([pattern for pattern in LISTED_PATTERNS if pattern in str(result)], str(result))
+
+    def test_a_lost_nightly_benchmark_fails_the_step_whether_or_not_the_suite_passed(self):
+        # A stage's piece renames a benchmark NIGHTLY_REGISTRY_FILTER names: the stage's gate fails, not the nightly.
+        for code, output in ((0, '[  PASSED  ] 10 tests.\n'), (1, '[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n')):
+            with self.subTest(code=code):
+                result, listings = self.core_test(code, output, listing_of(drop={'TextureStreamingBenchmarkTest.SixtyFourCooked*'}))
+                self.assertEqual(len(listings), 1)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertTrue(str(result).endswith("; the nightly's benchmark patterns name no test: "
+                                                     "TextureStreamingBenchmarkTest.SixtyFourCooked* (NIGHTLY_REGISTRY_FILTER)"),
+                                str(result))
+                self.assertNotIn('missing or disabled', str(result))
+
+    def test_a_disabled_nightly_benchmark_counts_as_named(self):
+        # The nightly runs DISABLED_ benchmarks (--gtest_also_run_disabled_tests); only the gate's own tests must be enabled.
+        result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing_of(disable={'AnalyzeBenchmarkTest.*', 'RulesScan.*Budget*'}))
+        self.assertEqual(result, '10 passed')
+
+
+class GtestNames(unittest.TestCase):
+    """The listing's names, GoogleTest's filter match and its disabled rule, as the gate-list check applies them."""
+
+    def test_names_of_plain_typed_and_parameterized_tests(self):
+        listing = ('$ Core-Test.exe --gtest_list_tests\nA.\n  B\n  DISABLED_C\nTyped/0.  # TypeParam = int\n  D\n'
+                   'Prefix/Param.\n  E/0  # GetParam() = 1\n# exit code 0 after 0.5 s\n')
+        self.assertEqual(verify.Gate.test_names(listing), ['A.B', 'A.DISABLED_C', 'Typed/0.D', 'Prefix/Param.E/0'])
+
+    def test_the_filter_match(self):
+        match = lambda pattern, name: bool(verify.Gate.gtest_pattern(pattern).fullmatch(name))  # noqa: E731
+        self.assertTrue(match('DocumentGatherBenchmark.FiveThousandRowTable*', 'DocumentGatherBenchmark.FiveThousandRowTableX'))
+        self.assertTrue(match('SnapshotTest.*AndJournal*', 'SnapshotTest.SnapshotAndJournalMeetTheirBudgets'))
+        self.assertTrue(match('A.B?', 'A.B1'))
+        self.assertFalse(match('A.B?', 'A.B'))
+        self.assertFalse(match('A.B', 'A.BC'))
+        self.assertFalse(match('A.B', 'XA.B'))
+        self.assertFalse(match('A.[B]', 'A.B'))
+        self.assertTrue(match('A.[B]', 'A.[B]'))
+        self.assertFalse(match('A.B', 'AxB'))
+
+    def test_the_disabled_rule(self):
+        for name, disabled in (('A.B', False), ('A.DISABLED_B', True), ('DISABLED_A.B', True), ('P/DISABLED_A.B/0', True),
+                               ('A.B/DISABLED_0', True), ('A.NOT_DISABLED_B', False)):
+            with self.subTest(name=name):
+                self.assertEqual(verify.Gate.gtest_disabled(name), disabled)
+
+
+class FrtBatForwardsSteps(unittest.TestCase):
+    """FRT.bat verify (Premake/tools.lua) hands every --steps=<patterns> to Verify.py whole. With --update-material-uses,
+    which Verify.py refuses whatever comes with it, the refusal names --steps only when --steps arrived, with the patterns
+    it got: one split at its space stops argparse earlier, at an unrecognized argument, all dropped leave the
+    frozen-goldens refusal, and one dropped or altered (only the last forwarded, a caret left in) changes the patterns
+    named. Every outcome runs nothing - the test first checks, in this process, that this Verify.py refuses both command
+    lines, so that it never starts a run that would build, start the engine and record."""
+
+    def frt_verify(self, *arguments):
+        for argv in (list(arguments), [argument for argument in arguments if not argument.startswith('--steps')]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit, msg=f'{argv} would run'):
+                verify.parse_options(argv)
+        # As Verify runs FRT.bat (run): the batch file itself, which Windows starts through cmd.exe.
+        process = subprocess.run([str(verify.FRT), 'verify', *arguments], cwd=verify.ROOT, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        return process.returncode, process.stdout.decode('utf-8', errors='replace')
+
+    def test_steps_reach_verify_whole(self):
+        if not verify.FRT.is_file() or os.name != 'nt':
+            self.skipTest('no FRT.bat')
+        # Spaces, '*', parentheses, a second '=' and a ':' (step names hold them all), the option given twice and a comma.
+        code, output = self.frt_verify('--update-material-uses', '--steps=capture Demo (Debug)*',
+                                       '--steps=lint *,captures with -Ddc:Verify=100 (*)')
+        self.assertNotEqual(code, 0)
+        self.assertNotIn('unrecognized arguments', output)
+        # Every pattern as given, in order, and nothing else: only the last --steps, a pattern cut at a space or a caret
+        # left in reads otherwise.
+        self.assertIn("--steps runs some of the gate's steps (here 'capture Demo (Debug)*', 'lint *', "
+                      "'captures with -Ddc:Verify=100 (*)');", output)
+
+    def test_update_material_uses_is_refused_through_frt_bat(self):
+        if not verify.FRT.is_file() or os.name != 'nt':
+            self.skipTest('no FRT.bat')
+        code, output = self.frt_verify('--update-material-uses')
+        self.assertNotEqual(code, 0)
+        self.assertIn('frozen migration input since M9a: record into another file', output)
+
+
+if __name__ == '__main__':
+    result = unittest.main(exit=False, verbosity=1).result
+    count = result.testsRun
+    if result.wasSuccessful():
+        print(f'verify self-test: {count} tests passed')
+        sys.exit(0)
+    sys.exit(1)
