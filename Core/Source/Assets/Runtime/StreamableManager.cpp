@@ -3110,10 +3110,17 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	request->Entries.push_back(std::move(entry));
 	request->Flags.store(0u, std::memory_order_release);
 	impl.Table.AddRef(slot, ESlotCount::Public);
-	// Its request pins its hard closure, as a walk pins a read asset's (§8.7): its imports and, through their load records,
-	// theirs - so a wait on it finalizes what it waits for too (a wait round finalizes only its requests' pins, §8.4).
-	std::vector<HAsset> toPin(load.Deps.begin(), load.Deps.end());
+	// Its request pins its hard closure, as a request's walk pins a read asset's (§8.7), so a wait on it finalizes what it
+	// waits for too (a wait round finalizes only its requests' pins, §8.4). A Pump transient's import that an id lookup finds
+	// is walked as a root of that request, keyed before the transient: the closure it has now is pinned however it got
+	// there - a reserved (admission-held) import starts, a Cached one revives, each with its dependencies - so no later walk
+	// of its own request adds what this one lacks. An import no id lookup finds (another transient: its imports are fixed)
+	// is pinned with its imports the same way. A Now transient's request completes before this returns: it pins its imports'
+	// closures as they are and starts nothing, its type judging each import's state.
+	std::vector<HAsset> toPin(load.Deps.rbegin(), load.Deps.rend());
 	std::vector<HAsset> pinned;
+	std::vector<HAsset> started;
+	uint32 walked = 0u;
 	while (!toPin.empty())
 	{
 		const HAsset dep = toPin.back();
@@ -3123,18 +3130,29 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 			continue;
 		}
 		pinned.push_back(dep);
+		const SAssetId64 depId = impl.Table.GetId64(dep);
+		if (Publish == ETransientPublish::Pump && !impl.bGated && impl.Table.Find(depId) == dep)
+		{
+			(void)impl.WalkClosure(*request, walked++, depId, started);   // may move Loads: nothing below keeps a reference across it
+			continue;
+		}
 		impl.Table.AddRef(dep, ESlotCount::InFlight);
 		request->Pins.push_back(dep);
 		if (const SSlotLoad* depLoad = impl.LoadOf(dep))
 		{
-			toPin.insert(toPin.end(), depLoad->Deps.begin(), depLoad->Deps.end());
+			toPin.insert(toPin.end(), depLoad->Deps.rbegin(), depLoad->Deps.rend());
 		}
+	}
+	if (!started.empty())
+	{
+		(void)impl.AdvanceLoads(started);
 	}
 	impl.Table.AddRef(slot, ESlotCount::InFlight);
 	request->Pins.push_back(slot);
 	request->bPinsHeld = true;
-	load.OrderKey = SIssueOrder { request->Sequence, 0u };
-	load.IssueFrame = request->IssueFrame;
+	SSlotLoad& self = impl.Loads[slot.Index];
+	self.OrderKey = SIssueOrder { request->Sequence, static_cast<uint64>(walked) << 32u };   // after the walks' keys
+	self.IssueFrame = request->IssueFrame;
 	impl.StartLoad(slot, Priority);   // no runtime type: a pending LOAD001, failed at the next finalize pass (Now: below)
 	if (type != nullptr)
 	{
@@ -3144,12 +3162,12 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 			const uint32 size = static_cast<uint32>(block.GetSize());
 			chunks.push_back(pipeline::SReadChunk { block, size, size, EChunkCodec::None, hash::SContentHash {}, true });
 		}
-		load.TransientChunks = chunks;   // kept (refcounted blocks) until it publishes: a restart decodes them again
+		self.TransientChunks = chunks;   // kept (refcounted blocks) until it publishes: a restart decodes them again
 		if (Publish == ETransientPublish::Pump || impl.bGated)
 		{
 			// A Now registration during a module barrier (none is expected: nothing may decode then) publishes once it is over.
 			frt_assert(Publish == ETransientPublish::Pump);
-			impl.SubmitDecode(slot, load, std::move(chunks));
+			impl.SubmitDecode(slot, self, std::move(chunks));
 			return handle;
 		}
 	}

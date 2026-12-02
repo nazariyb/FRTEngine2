@@ -421,9 +421,10 @@ public:
 		 * finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never cooked,
 		 * never deduplicated: one slot per call, which no id lookup finds, so two identical calls share an Id64 and never a
 		 * slot. Imports: its hard dependencies by slot (STransientImport), each pinned with a private ref until it unloads.
-		 * Publish: Pump (M6's form) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool
-		 * tick or a registry callback). The handle holds it; once nothing does, the next Pump frees it (never Cached: nothing
-		 * could find it again), and its imports' private refs go with it.
+		 * Publish: Pump (M6's form: its request walks each import's closure as a request's walk does, so a wait on the handle
+		 * finalizes them too) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool tick
+		 * or a registry callback). The handle holds it; once nothing does, the next Pump frees it, Ready or Failed (never
+		 * Cached: nothing could find it again), and its imports' private refs go with it.
 		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},

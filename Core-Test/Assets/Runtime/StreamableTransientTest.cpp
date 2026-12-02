@@ -6,7 +6,8 @@
 //   pinned with a private ref while the transient lives, answered to its Finalize by its authored id (ResolveId, FindSlot)
 //   even when no id lookup finds it (another transient), and released when the transient unloads.
 // - Now does not wait for an import that still loads (its type judges what FindSlot answers); Pump waits for it, like a
-//   read load's owner. An import whose slot Failed reaches the type, which decides (the test model keeps it); a Now
+//   read load's owner, and its request walks each import's closure when it registers, as a request's walk does - an
+//   import admission held starts - so a wait on its handle finalizes the imports' dependencies too. An import whose slot Failed reaches the type, which decides (the test model keeps it); a Now
 //   transient whose Decode or Finalize fails publishes its Failed placeholder with one LOAD001 line, as a read load fails.
 // - Two identical registrations are two slots sharing one Id64, which no id lookup finds (no deduplication).
 // - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
@@ -772,4 +773,53 @@ TEST(StreamableTransient, AnOwnersReloadGivenUpBeforeItPublishesListsItUnloadedA
 	EXPECT_EQ(unloads[0].Owner, ownerSlot);
 	EXPECT_FALSE(unloads[0].bSwapped) << "as an eviction's: its slot published nothing since";
 	world.Engine().UnregisterPool(pool);
+}
+
+
+// ---------------- A Pump transient's request ----------------
+
+// A Pump transient waits for its imports, so its request pins each import's closure as a request's walk pins a read
+// asset's (§8.7): walked when it registers, not copied from the import's record as it was then. An import reserved by its
+// own request while admission held that request (decision 20) - no dependencies known yet - is walked and started with its
+// dependency by the transient's request, so a wait on the transient finalizes that dependency too, even when the import's
+// own request is admitted inside the wait (a wait round finalizes only its requests' pins, §8.4).
+TEST(StreamableTransient, APumpTransientsRequestWalksAnAdmissionHeldImportSoAWaitOnItFinalizesTheImportsDependency)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 filler = TestId(1u);
+	const SAssetId64 import = TestId(2u);
+	const SAssetId64 dep = TestId(3u);
+	world.AddAsset(filler, test::STestAssetTypes::BlobIndex, { "ffffffffffff" });
+	world.AddAsset(import, test::STestAssetTypes::ModelIndex, { ModelText("import", { TestGuid(3u) }) });
+	world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dependency" });
+	world.Catalog.AddHardDependency(import, dep);
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&filler, 1u), ELoadPriority::High));
+	ASSERT_TRUE(world.Handles.back().WaitUntilComplete(10.0));
+	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	const uint64 budget = cpu.GetBudgetBytes();
+	cpu.SetBudgetBytes(cpu.GetResidentBytes() - 1u);
+	ASSERT_TRUE(cpu.IsOverBudget());
+	CStreamableHandle held = world.Get().Request(std::span<const SAssetId64>(&import, 1u));
+	const HAsset importSlot = held.GetSlot();
+	ASSERT_TRUE(importSlot.IsValid()) << "a reserved slot";
+	ASSERT_EQ(world.StateOf(importSlot), EAssetState::Queued);
+	ASSERT_EQ(world.Get().GetStats().AdmissionWaiting, 1u);
+
+	const STransientImport imports[] = { { SAssetId { TestGuid(2u), 0u }, importSlot } };
+	CStreamableHandle transient = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(2u) }), imports,
+		ETransientPublish::Pump);
+	cpu.SetBudgetBytes(budget);   // room again: a round of the wait below admits the held request
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0)) << "the wait finalized the import and its dependency";
+	EXPECT_FALSE(transient.HasFailures());
+	const HAsset depSlot = world.Table.Find(dep);
+	ASSERT_TRUE(depSlot.IsValid());
+	EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+	EXPECT_EQ(world.StateOf(importSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(importSlot).Deps, std::vector<HAsset>({ depSlot }));
+	EXPECT_EQ(ModelOf(transient.GetSlot()).Deps, std::vector<HAsset>({ importSlot }));
+	EXPECT_TRUE(ModelOf(transient.GetSlot()).bDepsSettled);
+	ASSERT_TRUE(WaitFor(world, [&] { return held.IsComplete(); })) << "the import's own request completes too";
+	EXPECT_FALSE(held.HasFailures());
+	world.Handles.push_back(std::move(held));
+	world.Handles.push_back(std::move(transient));
 }
