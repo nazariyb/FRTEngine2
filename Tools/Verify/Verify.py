@@ -13,10 +13,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
   2. Core-Test in Debug and Development, each also listing its tests once, whether or not a test failed, against
-     REGISTRY_GATE_TESTS (every pattern must name an enabled test; a listing that fails is named once); in full mode
-     also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the GpuRun.py lock
-     the caller holds), which must all run and pass - none skipped, as many run as are listed - or, with none
-     compiled, print "0 GPU tests (none compiled)";
+     REGISTRY_GATE_TESTS (every pattern must name an enabled test) and NIGHTLY_REGISTRY_FILTER (every pattern must
+     name a test, a DISABLED_ one too; M9a), a listing that fails named once; in full mode also Development's GPU
+     tests (M8 decision 40: GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which
+     must all run and pass - none skipped, as many run as are listed - or, with none compiled, print "0 GPU tests
+     (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
      files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8, and since M9a the
      model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
@@ -522,7 +523,9 @@ REGISTRY_GATE_TESTS = (
     'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
-# one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
+# one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
+# in every Core-Test step (Gate.gate_list_problems), so a rename fails a stage's gate, not the nightly after the merges.
+# RegistryBenchmarkTest.* includes
 # DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows (the deferred computed-tag step at 100k + 500k);
 # DocumentGatherBenchmark.* is the D7 YAML gate at 5k and 50k rows (and the 16-thread run, reported); SnapshotTest's
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
@@ -1190,11 +1193,13 @@ class Gate:
         return counts
 
     def gate_list_problems(self, exe, log):
-        """What Exe's test list says against the gate's list: empty when every REGISTRY_GATE_TESTS pattern names an
+        """What Exe's test list says against the gate's lists: empty when every REGISTRY_GATE_TESTS pattern names an
         enabled test (the golden dumps, the query fuzz test and the 10k registry budgets must run in every Core-Test
-        step, so a rename or a DISABLED_ fails the step), else one text per problem. core_test asks whether or not the
-        suite passed (M9a decision 56): a change that renames a gate test fails here at once, even while another test
-        fails, so it keeps the name or carries the REGISTRY_GATE_TESTS hunk. The list is read once, unfiltered, and
+        step, so a rename or a DISABLED_ fails the step) and every NIGHTLY_REGISTRY_FILTER pattern names a test, the
+        DISABLED_ ones included (a renamed benchmark would otherwise surface only at the nightly, after the merges), else
+        one text per problem. core_test asks whether or not the suite passed (M9a decision 56 and the brief's gate-list
+        hygiene): a change that renames a test either list names fails here at once, even while another test fails, so
+        it keeps the name or carries the Verify.py hunk. The list is read once, unfiltered, and
         matched here (gtest_pattern): a suite that failed to start, crashing or hanging before its first test, fails
         that one listing too, which is named once, with its exit code, after at most LIST_TIMEOUT, and blames no pattern;
         its output stays beside Log."""
@@ -1209,7 +1214,14 @@ class Gate:
         enabled = [name for name in tests if not self.gtest_disabled(name)]
         missing = [pattern for pattern, match in ((p, self.gtest_pattern(p).fullmatch) for p in REGISTRY_GATE_TESTS)
                    if not any(map(match, enabled))]
-        return ["the gate's tests are missing or disabled: " + ', '.join(missing)] if missing else []
+        # The nightly's patterns name DISABLED_ benchmarks too (it runs them): any compiled test counts, as in
+        # missing_nightly_patterns, which judges Release's executable at the nightly itself.
+        nightly = [pattern for pattern, match in ((p, self.gtest_pattern(p).fullmatch) for p in NIGHTLY_REGISTRY_FILTER.split(':'))
+                   if not any(map(match, tests))]
+        problems = ["the gate's tests are missing or disabled: " + ', '.join(missing)] if missing else []
+        if nightly:
+            problems.append('the nightly\'s benchmark patterns name no test: ' + ', '.join(nightly) + ' (NIGHTLY_REGISTRY_FILTER)')
+        return problems
 
     @staticmethod
     def test_names(listing):

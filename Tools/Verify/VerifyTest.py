@@ -281,7 +281,12 @@ class DocsPlaceholders(unittest.TestCase):
         self.assertEqual(verify.Gate.docs_placeholders('a\n[[b]]\nc [[d\n'), [(2, '[[b]]'), (3, 'c [[d')])
 
 
-def listing_of(patterns, drop=(), disable=()):
+NIGHTLY_PATTERNS = tuple(verify.NIGHTLY_REGISTRY_FILTER.split(':'))
+# Every pattern the Core-Test step checks: a listing of all of them is one where nothing is missing.
+LISTED_PATTERNS = (*verify.REGISTRY_GATE_TESTS, *NIGHTLY_PATTERNS)
+
+
+def listing_of(patterns=LISTED_PATTERNS, drop=(), disable=()):
     """A --gtest_list_tests listing with one test per pattern ('*' as X, '?' as Y), as Core-Test prints it: the patterns
     in Drop left out, those in Disable with their test named DISABLED_."""
     suites = {}
@@ -294,8 +299,9 @@ def listing_of(patterns, drop=(), disable=()):
 
 
 class GateListWhenATestFailed(unittest.TestCase):
-    """The Core-Test step checks REGISTRY_GATE_TESTS whether or not the suite passed (M9a decision 56, N8's request),
-    against one listing of the executable's tests; a listing that fails is named once."""
+    """The Core-Test step checks REGISTRY_GATE_TESTS and NIGHTLY_REGISTRY_FILTER whether or not the suite passed (M9a
+    decision 56, N8's request; the brief's gate-list hygiene), against one listing of the executable's tests; a listing
+    that fails is named once."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -307,13 +313,13 @@ class GateListWhenATestFailed(unittest.TestCase):
 
     def core_test(self, code, output, listing=None, listing_code=0):
         """Core-Test's step with the suite's run answering Code and Output, and its listing Listing (by default every
-        gate pattern named) and ListingCode; returns (the detail or StepFailed, the listing command lines)."""
+        pattern named) and ListingCode; returns (the detail or StepFailed, the listing command lines)."""
         listings = []
 
         def fake_run(command, log, **_):
             if '--gtest_list_tests' in command:
                 listings.append(command)
-                Path(log).write_text(listing_of(verify.REGISTRY_GATE_TESTS) if listing is None else listing, encoding='utf-8')
+                Path(log).write_text(listing_of() if listing is None else listing, encoding='utf-8')
                 return listing_code, 0.5
             Path(log).write_text(output, encoding='utf-8')
             return code, 1.0
@@ -327,7 +333,7 @@ class GateListWhenATestFailed(unittest.TestCase):
 
     def test_a_failing_suite_also_names_the_gate_tests_it_lost(self):
         result, listings = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n',
-                                          listing_of(verify.REGISTRY_GATE_TESTS, drop={'MaterialBridgeTest.*'}))
+                                          listing_of(drop={'MaterialBridgeTest.*'}))
         self.assertIsInstance(result, verify.StepFailed)
         self.assertEqual(len(listings), 1)
         self.assertTrue(str(result).startswith('10 passed, 1 failed: '), str(result))
@@ -335,7 +341,7 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialBridgeTest.*"), str(result))
 
     def test_a_timed_out_suite_is_listed_too(self):
-        result, listings = self.core_test(None, '', listing_of(verify.REGISTRY_GATE_TESTS, drop={'CoreSchemaLockTest.*'}))
+        result, listings = self.core_test(None, '', listing_of(drop={'CoreSchemaLockTest.*'}))
         self.assertEqual(len(listings), 1)
         self.assertTrue(str(result).startswith('timed out; '))
         self.assertIn('missing or disabled: CoreSchemaLockTest.*', str(result))
@@ -347,13 +353,17 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertNotIn(';', str(result))
 
     def test_a_passing_suite_fails_on_a_lost_or_disabled_gate_test_and_passes_without(self):
-        for listing, lost in ((listing_of(verify.REGISTRY_GATE_TESTS, drop={'WarpBackendTest.*', 'DeterministicStreaming.*'}),
-                               'DeterministicStreaming.*, WarpBackendTest.*'),
-                              (listing_of(verify.REGISTRY_GATE_TESTS, disable={'CookedLayoutTest.*'}), 'CookedLayoutTest.*'),
-                              ('', ', '.join(verify.REGISTRY_GATE_TESTS))):
+        gate = "; the gate's tests are missing or disabled: "
+        nightly = "; the nightly's benchmark patterns name no test: {} (NIGHTLY_REGISTRY_FILTER)"
+        for listing, lost in ((listing_of(drop={'WarpBackendTest.*', 'DeterministicStreaming.*'}),
+                               gate + 'DeterministicStreaming.*, WarpBackendTest.*'),
+                              (listing_of(disable={'CookedLayoutTest.*'}), gate + 'CookedLayoutTest.*'),
+                              (listing_of(drop={'AnalyzeBenchmarkTest.*', 'TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat'}),
+                               nightly.format('AnalyzeBenchmarkTest.*, TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat')),
+                              ('', gate + ', '.join(verify.REGISTRY_GATE_TESTS) + nightly.format(', '.join(NIGHTLY_PATTERNS)))):
             with self.subTest(lost=lost[:80]):
                 result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing)
-                self.assertEqual(str(result), f"10 passed; the gate's tests are missing or disabled: {lost}")
+                self.assertEqual(str(result), f'10 passed{lost}')
         result, listings = self.core_test(0, '[  PASSED  ] 10 tests.\n')
         self.assertEqual(result, '10 passed')
         self.assertEqual(listings, [[self.binaries / 'Core-Test-Development-Default.exe', '--gtest_list_tests']])
@@ -367,7 +377,24 @@ class GateListWhenATestFailed(unittest.TestCase):
                 self.assertEqual(len(listings), 1)
                 self.assertIn(f'; its test list could not be read (--gtest_list_tests: {said}; ', str(result))
                 self.assertNotIn('missing or disabled', str(result))
-                self.assertFalse([pattern for pattern in verify.REGISTRY_GATE_TESTS if pattern in str(result)], str(result))
+                self.assertFalse([pattern for pattern in LISTED_PATTERNS if pattern in str(result)], str(result))
+
+    def test_a_lost_nightly_benchmark_fails_the_step_whether_or_not_the_suite_passed(self):
+        # A stage's piece renames a benchmark NIGHTLY_REGISTRY_FILTER names: the stage's gate fails, not the nightly.
+        for code, output in ((0, '[  PASSED  ] 10 tests.\n'), (1, '[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n')):
+            with self.subTest(code=code):
+                result, listings = self.core_test(code, output, listing_of(drop={'TextureStreamingBenchmarkTest.SixtyFourCooked*'}))
+                self.assertEqual(len(listings), 1)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertTrue(str(result).endswith("; the nightly's benchmark patterns name no test: "
+                                                     "TextureStreamingBenchmarkTest.SixtyFourCooked* (NIGHTLY_REGISTRY_FILTER)"),
+                                str(result))
+                self.assertNotIn('missing or disabled', str(result))
+
+    def test_a_disabled_nightly_benchmark_counts_as_named(self):
+        # The nightly runs DISABLED_ benchmarks (--gtest_also_run_disabled_tests); only the gate's own tests must be enabled.
+        result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing_of(disable={'AnalyzeBenchmarkTest.*', 'RulesScan.*Budget*'}))
+        self.assertEqual(result, '10 passed')
 
 
 class GtestNames(unittest.TestCase):
