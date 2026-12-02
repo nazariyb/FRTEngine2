@@ -528,7 +528,7 @@ struct SStepPlan
 	std::optional<SBuildStateEntry> Previous;
 	bool bRetry = false;                 // a Retry cleared the step: a recorded failure builds again
 	bool bBypass = false;                // decision 36's rebuild: neither BuildState nor the DDC is trusted
-	bool bDeleteRecord = false;          // ... and the record goes first
+	bool bDeleteRecord = false;          // ... and what of the record is damaged goes first (DeleteRecordIfDamaged)
 	FString DeleteBucket;
 	hash::SContentHash DeleteKey;
 	bool bCrashed = false;
@@ -1065,14 +1065,19 @@ public:
 
 		// 5. The DDC.
 		bool bForceTransient = false;
-		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecord(Plan.DeleteBucket, Plan.DeleteKey))
+		// What of the record is damaged goes, and nothing else (M8 XF5): another asset with the same inputs has the same key,
+		// and its load may be reading the whole files now - DirectStorage's open fails beside a delete's handle, and a deleted
+		// file fails its read for good. The Put below (Overwrite) then writes what went and leaves what holds its bytes.
+		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecordIfDamaged(Plan.DeleteBucket, Plan.DeleteKey))
 		{
-			// A value file is held: a Put would not replace it, so this rebuild stays in memory (BuildProvider.h).
+			// A damaged value file is held, so a Put would not replace it; or all is whole but a handle still refuses the
+			// loads' reads of it (write or delete access beside DirectStorage, which shares reading only), so a Put would
+			// publish the same files and the next read would fail the same way. This rebuild stays in memory (BuildProvider.h).
 			bForceTransient = true;
 		}
 		if (bForceTransient)
 		{
-			return RunTransient(source, settings, "its DDC record is held and could not be replaced");
+			return RunTransient(source, settings, "its DDC files are held: a damaged one cannot be replaced, or the loads cannot open them");
 		}
 		if (!Plan.bBypass)
 		{
@@ -1141,8 +1146,9 @@ public:
 			record.Values.push_back(std::move(stored));
 		}
 		FString putError;
-		// Decision 36's rebuild after a failed read writes every value file again, even one of the expected size: it may be
-		// the damaged file the read failed on (M8 decision 2).
+		// Decision 36's rebuild after a failed read writes again every value file that does not read back with its bytes, even
+		// one of the expected size: it may be the damaged file the read failed on (M8 decision 2), and a same-size damaged file
+		// never matches. One that reads back with them stays for the loads of the same key (M8 XF5).
 		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
 			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
@@ -2097,8 +2103,9 @@ struct CBuildService::SImpl
 	/**
 	 * Gives every stored upstream output a step found unreadable (CDamagedUpstreams) decision 36's rebuild, as
 	 * ReportReadFailure does for an asset whose own read failed (M8 decision 2): its next step - its own Ensure's, or the one
-	 * Resolve plans for a step that needs it - trusts neither BuildState nor the DDC, deletes the record its summary named
-	 * and overwrites every value file it writes. An upstream whose repair is armed already, or whose step under its key is
+	 * Resolve plans for a step that needs it - trusts neither BuildState nor the DDC, deletes what of the record its summary
+	 * named is damaged and overwrites every value file it writes that does not read back with its bytes (M8 XF5: whole files
+	 * stay for the loads of the same key). An upstream whose repair is armed already, or whose step under its key is
 	 * that rebuild, is left to it. One whose own request is open on a step planned without the repair is armed all the same:
 	 * that request's commit leaves the repair armed (CommitStore ends it only for a rebuild). A finished step that handed the
 	 * damaged output on stops answering the upstream's key once nothing of the upstream's own waits on it
@@ -2784,14 +2791,16 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	{
 		return EEnsureResult::Ready;   // the failed read was of an earlier stored output: an unsaved build in memory serves now
 	}
-	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then the record goes
-	// in the rebuild's step (DeleteRecord on its worker). The rebuild trusts no value file on disk (M8 decision 2): DDC
+	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then what of the record
+	// is damaged goes in the rebuild's step (DeleteRecordIfDamaged on its worker; a whole record and whole value files stay
+	// for the loads of the same key that read them, M8 XF5). The rebuild trusts no value file on disk (M8 decision 2): DDC
 	// files are written without a flush, and BuildState's durable append can name values that a power loss left
 	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
 	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
-	// damaged value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
-	// One that reads back whole stays: values are content-addressed, and another key may have put it again since this
-	// read failed - deleting it would fail that key's next read (the check reads and hashes each file once, here).
+	// damaged value file a failed read named goes now, by path while the name still holds the file judged, and the
+	// rebuild's Put overwrites what does not read back with its bytes (EPutValues::Overwrite). One that reads back whole
+	// stays: values are content-addressed, and another key may have put it again since this read failed - deleting it
+	// would fail that key's next read (the check reads and hashes each file once, here).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
 		for (const SDdcValueLocation& location : published->second)

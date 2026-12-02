@@ -87,13 +87,19 @@ class CConfig;
  * a package). Any parse or checksum failure is a miss, and the file is deleted; a value whose raw hash
  * does not match is a miss and deleted too. A miss costs a rebuild, never a bad hit - as long as the
  * rebuild does not trust the damaged file: the rebuild after a failed read (the build service's
- * ReportReadFailure) deletes the value files it read and stores with EPutValues::Overwrite, so a value
- * file of the expected size is written again, not skipped. Writes are atomic and idempotent: the
- * editor, AssetTool and a second editor share one store without locks, and the last writer of a key
- * simply wins with equal bytes; a value whose replace fails because another writer has just stored the
- * same content-addressed file counts as stored. A reader that loses a race with a writer or a collector
- * sees a miss, never a bad hit. What this gives up: after an OS crash or a power loss, recently stored
- * values may be lost and rebuilt, as UE's FileSystemCacheStore accepts.
+ * ReportReadFailure) deletes what of the value files it read and of their record is damaged
+ * (DeleteValueFileIfDamaged, DeleteRecordIfDamaged) and stores with EPutValues::Overwrite, so a value
+ * file of the expected size is written again unless it reads back with exactly these bytes - a damaged
+ * one never does - and is never skipped on its size alone. Writes are atomic and idempotent: the
+ * editor, AssetTool and a second editor share one store without locks, and a put of a key that is
+ * there already leaves what holds its bytes in place - a value file that reads back with them (with
+ * SkipExisting, one of the expected size), the record when it equals this one but for its build time -
+ * and replaces only what differs (M8 XF5): loads of the key may be reading those files, and the host's
+ * DirectStorage reads, which share reading only, and a rename cannot both have one at once. A value or
+ * record whose replace fails because another writer has just stored the same bytes counts as stored. A
+ * reader that loses a race with a writer or a collector sees a miss, never a bad hit. What this gives up:
+ * after an OS crash or a power loss, recently stored values may be lost and rebuilt, as UE's
+ * FileSystemCacheStore accepts.
  *
  * Thread-safe once open: build steps read and write it from worker threads (§7.8), and calls on
  * different manifests never wait for each other. Open, Close and destruction are not: they change the
@@ -124,8 +130,9 @@ inline constexpr double DdcDefaultMaxGB = 20.0;
 
 // What PutRecord (and Put) does with a large value whose content-addressed file is already there with
 // the expected size. SkipExisting reuses it - the same bytes, which every reader checks anyway.
-// Overwrite writes it again: for the rebuild after a failed read (M8 decision 2), when the file there
-// is the one that failed (a power loss can leave it zero-filled or torn at its full size).
+// Overwrite writes it again unless it reads back with exactly the bytes the put would write: for the
+// rebuild after a failed read (M8 decision 2), when the file there may be the one that failed (a power
+// loss can leave it zero-filled or torn at its full size); a whole one stays in place (M8 XF5).
 enum class EPutValues : uint8
 {
 	SkipExisting,
@@ -138,6 +145,15 @@ enum class EDdcGcMode : uint8
 	Delete,
 	DryRun,
 };
+
+// Core-Test (CDerivedDataCache::SetRaceHookForTest): the moments between the store judging a file and acting on it, in
+// which another process's write or collection, or another repair of the same key, may change the file (M8 XF5).
+enum class EDdcRaceWindow : uint8
+{
+	BeforeKeep,     // PutRecord found a value file or the record holding its bytes, and touches it next to keep it
+	BeforeDelete,   // DeleteRecordIfDamaged or DeleteValueFileIfDamaged judged a file damaged, and deletes it next
+};
+using FDdcRaceHook = void (*) (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context);
 
 
 // One discovered input of a build step (§7.6): a file a step read through ReadFile, a file an
@@ -386,7 +402,8 @@ public:
 	// stays, and the next Put rewrites the value).
 	[[nodiscard]] std::optional<SDdcRecord> GetRecord (FStringView Bucket, const hash::SContentHash& Key, EDdcRead Read = EDdcRead::Values);
 	// Writes Record's values (the large ones as content-addressed files, unless already there with the
-	// expected size and Values is SkipExisting), then the record. Value names must be unique and
+	// expected size and Values is SkipExisting, or holding exactly their bytes), then the record (unless
+	// the record there equals it but for its build time, BuildMs). Value names must be unique and
 	// non-empty. Returns false, with the reason, if a write failed or the record is invalid; a failed
 	// write leaves at most unreferenced files.
 	bool PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError = nullptr,
@@ -417,7 +434,8 @@ public:
 	 * value file it names are gone afterwards (deleted now, or there was none). False when one of them still exists
 	 * (another program holds it without share-delete): then the record is kept whenever a value file stayed, so a later
 	 * call can still find that file, and a Put would not replace it - the caller must not rebuild into the DDC expecting
-	 * fresh bytes. Thread-safe like the other calls.
+	 * fresh bytes. Thread-safe like the other calls. The build service's rebuild after a failed read uses
+	 * DeleteRecordIfDamaged instead, which leaves whole files to the loads that read them (M8 XF5).
 	 */
 	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
 
@@ -428,11 +446,34 @@ public:
 	 * can leave one zero-filled or torn at its full size, and the record that names it may be damaged too, so DeleteRecord
 	 * cannot be relied on to find it. A file that reads back whole is kept: values are content-addressed, so it may be
 	 * another key's, put again since the failed read (deleting it would fail that key's next read). The check reads and
-	 * hashes the file, whatever SetVerifyValues says. An inline location (a range of its record file) is left alone: the
-	 * record is DeleteRecord's. True when no damaged file stays (none was there, it was whole, or it is gone now); false
-	 * when a damaged one stays (another program holds it without share-delete). Thread-safe like the other calls.
+	 * hashes the file, whatever SetVerifyValues says. A damaged file is deleted only while it is still the file judged
+	 * (platform::RemoveFileIfSame): one that another put renamed over the name since holds that put's whole bytes and stays
+	 * (M8 XF5). An inline location (a range of its record file) is left alone: the record is DeleteRecord's. True when no
+	 * damaged file stays (none was there, it was whole, or it is gone now); false when a damaged one stays (another program
+	 * holds it without share-delete). Thread-safe like the other calls.
 	 */
 	bool DeleteValueFileIfDamaged (const SDdcValueLocation& Location);
+
+	/**
+	 * The rebuild's DeleteRecord after a failed read (M6 decision 36, M8 decision 2; the build service's step planned with the
+	 * repair): deletes what of Key's record in Bucket is damaged, so the rebuild's Put (EPutValues::Overwrite) writes it
+	 * again, and leaves what is whole (M8 XF5). A value file the record names goes when it is damaged as
+	 * DeleteValueFileIfDamaged judges it; the record goes when it cannot be parsed (or read), when an inline value does not
+	 * decode to its raw hash, or when a value file it names was damaged or is missing - but not while a damaged value file
+	 * stays, so a later call can still find that file. A whole record whose value files are all whole stays, and so do they:
+	 * the read that failed did not fail on their bytes (another handle refused the open past the backend's retries), and
+	 * other loads of the same content-addressed files - another asset with the same inputs - may be reading them now, which
+	 * a delete or a replace would fail. The check reads and hashes each value file, whatever SetVerifyValues says. What is
+	 * judged damaged is deleted only while it is still the file judged (platform::RemoveFileIfSame): another repair of the
+	 * key, or a second process, may store the key's whole files between the judgement and the delete, and those stay. True
+	 * when no damaged file stays (none was there, all was whole, or it is gone now) and the loads can open what stays; false
+	 * when a damaged one stays (another program holds it without share-delete), or when all is whole but a handle still
+	 * refuses a reader that shares only reading - the host's DirectStorage reads - on the record or one of its value files
+	 * (write or delete access, no shared reading, a pending delete: platform::ProbeOpenSharingReadOnly). Either way the caller
+	 * must not rebuild into the DDC: a damaged file would not be replaced, and a rebuild stored beside such a holder would
+	 * publish the same files, whose read would fail the same way. Thread-safe like the other calls.
+	 */
+	bool DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key);
 
 	// Puts (Key, Inputs) first in StaticKey's manifest: any older set with the same Key goes, and at
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other
@@ -495,6 +536,10 @@ public:
 	// determinism check (§7.7). Read only here: empty when the file is missing.
 	[[nodiscard]] std::vector<FString> ReadToolVerdicts () const;
 
+	// Core-Test: Hook(Window, Path, Context) runs on the calling thread at each EDdcRaceWindow, with the path of the file
+	// judged; null removes it. While no call runs.
+	void SetRaceHookForTest (FDdcRaceHook Hook, void* Context = nullptr) noexcept;
+
 private:
 	struct SAtomicCounters
 	{
@@ -526,6 +571,11 @@ private:
 	// since they change Root under them (see the class comment).
 	mutable std::atomic<uint32> CallsInFlight = 0u;
 	struct SCallScope;
+
+	// SetRaceHookForTest's hook and its context; RunRaceHook calls it, when set.
+	std::atomic<FDdcRaceHook> RaceHook = nullptr;
+	void* RaceHookContext = nullptr;
+	void RunRaceHook (EDdcRaceWindow Window, const std::filesystem::path& Path) const;
 
 	// The access log of the current day, and the records this instance already logged in it: each
 	// record is logged once per instance and day, which is all an LRU by session needs.

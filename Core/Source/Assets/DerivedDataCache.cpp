@@ -432,7 +432,10 @@ void ChooseInlineValues (const SDdcRecord& Record, std::vector<SEncodedValue>& V
 	}
 }
 
-std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord& Record, std::span<const SEncodedValue> Values)
+// The record file of Record and its encoded Values, with BuildMs as its build time (PutRecord compares a record already
+// there with this one at that record's build time).
+std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord& Record, std::span<const SEncodedValue> Values,
+	uint64 BuildMs)
 {
 	std::vector<uint8> bytes;
 	bytes.reserve(static_cast<size_t>(GetRecordBaseSize(Record, Values)));
@@ -455,7 +458,7 @@ std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord
 		}
 	}
 	AppendHash(bytes, Record.LogHash);
-	AppendVarint(bytes, Record.BuildMs);
+	AppendVarint(bytes, BuildMs);
 	bytes.push_back(static_cast<uint8>(Record.bDeterministic ? 1u : 0u));
 	AppendChecksum(bytes);
 	return bytes;
@@ -611,6 +614,52 @@ std::optional<std::pair<uint8, std::span<const uint8>>> ParseValueFile (std::spa
 		return std::nullopt;
 	}
 	return std::make_pair(codec, Bytes.subspan(reader.GetPosition()));
+}
+
+// What a .val file holds as far as any reader can tell: the value of RawHash (its header and its bytes decode to the raw
+// hash, checked whatever SetVerifyValues says), nothing (missing), or anything else - a file a power loss left
+// zero-filled, torn or truncated, or one that cannot be read now.
+enum class EValueFile : uint8
+{
+	Whole,
+	Missing,
+	Damaged,
+};
+
+// OutIdentity: the file judged, as GetFileIdentity named it just before the read (DeleteJudgedFile).
+EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SContentHash& RawHash, uint64 RawSize,
+	platform::SFileIdentity& OutIdentity)
+{
+	OutIdentity = platform::GetFileIdentity(Path).value_or(platform::SFileIdentity {});
+	std::vector<uint8> bytes;
+	switch (ReadWholeFile(Path, bytes))
+	{
+		case EReadResult::Missing:
+			return EValueFile::Missing;
+		case EReadResult::Ok:
+			if (const auto parsed = ParseValueFile(bytes, RawHash, RawSize);
+				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, RawSize, RawHash, true).has_value())
+			{
+				return EValueFile::Whole;
+			}
+			return EValueFile::Damaged;
+		case EReadResult::Failed:
+			break;
+	}
+	return EValueFile::Damaged;
+}
+
+// Deletes the file at Path that had Identity when it was judged damaged, and never one that another put renamed over the
+// name since, which holds that put's whole bytes: another repair of the same key (another asset with the same inputs), a
+// second process (M8 XF5). True when the judged file is not there afterwards: deleted now, gone already, or replaced. One
+// judged with no identity (none was there an instant before the read) is not deleted: true only once nothing is there.
+bool DeleteJudgedFile (const std::filesystem::path& Path, const platform::SFileIdentity& Identity)
+{
+	if (Identity.IsValid() && platform::RemoveFileIfSame(Path, Identity))
+	{
+		return true;
+	}
+	return !platform::Stat(Path).has_value();
 }
 }
 
@@ -875,6 +924,20 @@ std::vector<FString> CDerivedDataCache::ReadToolVerdicts () const
 	return verdicts;
 }
 
+void CDerivedDataCache::SetRaceHookForTest (FDdcRaceHook Hook, void* Context) noexcept
+{
+	RaceHookContext = Context;
+	RaceHook.store(Hook, std::memory_order_release);
+}
+
+void CDerivedDataCache::RunRaceHook (EDdcRaceWindow Window, const std::filesystem::path& Path) const
+{
+	if (const FDdcRaceHook hook = RaceHook.load(std::memory_order_acquire))
+	{
+		hook(Window, Path, RaceHookContext);
+	}
+}
+
 
 // ---------------- Writing ----------------
 
@@ -985,13 +1048,34 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			const std::optional<platform::SFileStat> stat = platform::Stat(path);
 			return stat && !stat->bDirectory && stat->Size == expectedSize;
 		};
+		std::optional<std::vector<uint8>> file;   // the .val file's bytes, encoded once when needed
+		const auto encoded = [&file, &value] () -> const std::vector<uint8>&
+		{
+			if (!file)
+			{
+				file = EncodeValueFile(value);
+			}
+			return *file;
+		};
+		// The file there holds exactly the bytes this put would write: read back, so a file a power loss left zero-filled or
+		// torn at its full size never passes (M8 XF5).
+		const auto holdsTheseBytes = [&path, &encoded] ()
+		{
+			std::vector<uint8> bytes;
+			return ReadWholeFile(path, bytes) == EReadResult::Ok && bytes == encoded();
+		};
 		const bool bWasThere = isThere();
-		if (bWasThere && Values == EPutValues::SkipExisting)
+		// SkipExisting trusts a file of the expected size; Overwrite - the rebuild after a failed read - only one that reads
+		// back with these bytes, and writes any other again. A file that holds them is not replaced: loads of the same
+		// content-addressed value may be reading it now, and DirectStorage, which shares reading only, cannot open it
+		// beside a rename's handle, nor the rename replace it beside DirectStorage's (M8 XF5).
+		if (bWasThere && (Values == EPutValues::SkipExisting || holdsTheseBytes()))
 		{
 			// Content-addressed: the same bytes are there already (a reader checks them anyway). It may
 			// be an old leftover that a collection in another process is about to delete as unreferenced:
 			// its write time moves to now first, which that collection checks before it deletes a value
 			// (CollectGarbage). If it vanished meanwhile, it is written after all.
+			RunRaceHook(EDdcRaceWindow::BeforeKeep, path);
 			if (platform::TouchFile(path) || platform::Stat(path).has_value())
 			{
 				Counters.ValueWritesSkipped.fetch_add(1u, std::memory_order_relaxed);
@@ -999,14 +1083,14 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			}
 		}
 		FString writeError;
-		if (!WriteViaTmp(path, EncodeValueFile(value), &writeError))
+		if (!WriteViaTmp(path, encoded(), &writeError))
 		{
-			// The replace race (M8 decision 2): another writer (a second editor, AssetTool) stored the same
-			// content-addressed file between the check above and this replace, and the replace failed on
-			// it (access denied while that writer's rename completes). Its bytes are the same as these, so
-			// the value is stored. Not after Overwrite found the file there: then the file is the damaged
-			// one this write was to replace.
-			if (!bWasThere && isThere())
+			// The replace race (M8 decision 2): another writer (a second editor, AssetTool, another asset with the same
+			// inputs) stored the same content-addressed file between the check above and this replace, which then failed
+			// on it past its retries (a reader holding it without share-delete, a pending delete). Its bytes are the same
+			// as these, so the value is stored: a file that appeared with the expected size (SkipExisting), or one that reads
+			// back with exactly these bytes (either way; not a damaged file Overwrite found there).
+			if ((Values == EPutValues::SkipExisting && !bWasThere && isThere()) || holdsTheseBytes())
 			{
 				Counters.ValueWritesSkipped.fetch_add(1u, std::memory_order_relaxed);
 				continue;
@@ -1020,11 +1104,52 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 		Counters.ValueWrites.fetch_add(1u, std::memory_order_relaxed);
 	}
 
-	if (!WriteViaTmp(GetRecordPath(Bucket, Key), EncodeRecord(Key, Record, values), OutError))
+	// The record of this key that a put stored already - another asset with the same inputs (Demo ships three copies of
+	// one JPEG), a second process, the rebuild after a read that failed for a moment - is left in place when it is this
+	// one but for its build time, which only reports read: replacing it would gain nothing, and loads of the key may be
+	// reading it now (the values' reason above; M8 XF5). Its checksum holds, or it would not parse.
+	const std::filesystem::path recordPath = GetRecordPath(Bucket, Key);
+	const std::vector<uint8> recordBytes = EncodeRecord(Key, Record, values, Record.BuildMs);
+	const auto holdsThisRecord = [&] ()
 	{
-		return false;
+		std::vector<uint8> existing;
+		if (ReadWholeFile(recordPath, existing) != EReadResult::Ok)
+		{
+			return false;
+		}
+		const std::optional<SParsedRecord> parsed = ParseRecord(existing, Key);
+		return parsed.has_value() && existing == (parsed->Record.BuildMs == Record.BuildMs ? recordBytes
+			: EncodeRecord(Key, Record, values, parsed->Record.BuildMs));
+	};
+	// Kept as a reused value is: its write time moves to now, so it counts as just written (CollectGarbage), and only while
+	// it is still there once touched - a collection in another process, or another repair of the key that judged it damaged,
+	// may delete it between the check and the touch, and then it is written after all, so a put that succeeds always leaves
+	// its record behind.
+	const auto keepRecord = [&] ()
+	{
+		if (!holdsThisRecord())
+		{
+			return false;
+		}
+		RunRaceHook(EDdcRaceWindow::BeforeKeep, recordPath);
+		return platform::TouchFile(recordPath) || platform::Stat(recordPath).has_value();
+	};
+	if (!keepRecord())
+	{
+		if (FString writeError; WriteViaTmp(recordPath, recordBytes, &writeError))
+		{
+			Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
+		}
+		else if (!holdsThisRecord())
+		{
+			// Not the replace race of another writer of this record, which would leave this record there: a failure.
+			if (OutError != nullptr)
+			{
+				*OutError = std::move(writeError);
+			}
+			return false;
+		}
 	}
-	Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
 	LogAccess(Bucket, Key);
 	return true;
 }
@@ -1346,22 +1471,96 @@ bool CDerivedDataCache::DeleteValueFileIfDamaged (const SDdcValueLocation& Locat
 		return true;
 	}
 	const std::filesystem::path path = GetValuePath(hash);
+	// Whole: perhaps another key's, put again since the read that failed. Unreadable is damaged, as far as any reader can tell.
+	// A damaged one goes only while it is still the file judged: another put may have stored the whole value since (M8 XF5).
+	platform::SFileIdentity identity;
+	if (CheckValueFile(path, hash, Location.RawSize, identity) != EValueFile::Damaged)
+	{
+		return true;
+	}
+	RunRaceHook(EDdcRaceWindow::BeforeDelete, path);
+	return DeleteJudgedFile(path, identity);
+}
+
+bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key)
+{
+	FRT_CPU_SCOPE("Assets.Ddc.DeleteRecordIfDamaged");
+	const SCallScope call(*this);
+	if (!IsOpen() || !IsValidBucket(Bucket))
+	{
+		return false;
+	}
+	const std::filesystem::path path = GetRecordPath(Bucket, Key);
+	// What is judged damaged goes only while it is still the file judged (DeleteJudgedFile): another repair of the key or a
+	// second process may store the key's whole files between the judgement and the delete, and a delete by path would take
+	// those - the files the other's read-back and loads open next (M8 XF5).
+	const platform::SFileIdentity recordIdentity = platform::GetFileIdentity(path).value_or(platform::SFileIdentity {});
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(path, bytes))
 	{
 		case EReadResult::Missing:
 			return true;
 		case EReadResult::Ok:
-			if (const auto parsed = ParseValueFile(bytes, hash, Location.RawSize);
-				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, Location.RawSize, hash, true).has_value())
+			if (const std::optional<SParsedRecord> parsed = ParseRecord(bytes, Key))
 			{
-				return true;   // whole: perhaps another key's, put again since the read that failed
+				// Its values first, as DeleteRecord: a damaged value file that stays (another program holds it without
+				// share-delete) keeps the record, so a later call can still find it.
+				bool bDamaged = false;
+				bool bDamagedFileStays = false;
+				std::vector<std::filesystem::path> whole { path };   // the record and its whole value files
+				for (const SParsedValue& value : parsed->Values)
+				{
+					if ((value.Flags & ValueFlagInline) != 0u)
+					{
+						bDamaged = bDamaged
+							|| !DecodeStored(value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, true).has_value();
+						continue;
+					}
+					const std::filesystem::path valuePath = GetValuePath(value.RawHash);
+					platform::SFileIdentity valueIdentity;
+					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize, valueIdentity))
+					{
+						case EValueFile::Whole:
+							whole.push_back(valuePath);
+							break;
+						case EValueFile::Missing:
+							bDamaged = true;   // the record dangles: it goes, so a rebuild that fails leaves a miss
+							break;
+						case EValueFile::Damaged:
+							bDamaged = true;
+							RunRaceHook(EDdcRaceWindow::BeforeDelete, valuePath);
+							if (!DeleteJudgedFile(valuePath, valueIdentity))
+							{
+								bDamagedFileStays = true;
+							}
+							break;
+					}
+				}
+				if (!bDamaged)
+				{
+					// Whole, and its values whole: the read that failed did not fail on their bytes - another handle refused
+					// its open past the backend's retries, or it failed for a moment. While a handle still refuses a reader
+					// that shares only reading, as the host's DirectStorage reads do (write or delete access, no shared
+					// reading, a pending delete), a rebuild stored here would publish these same files and its read would fail
+					// the same way (LOAD001): false, so the caller builds in memory, as beside a held damaged file (M8 XF5).
+					// Readers that share reading, as DirectStorage's own, do not refuse it; a file gone since is written again.
+					return std::none_of(whole.begin(), whole.end(), [] (const std::filesystem::path& File)
+					{
+						const platform::EFileFailure failure = platform::ProbeOpenSharingReadOnly(File);
+						return failure != platform::EFileFailure::None && failure != platform::EFileFailure::NotFound;
+					});
+				}
+				if (bDamagedFileStays)
+				{
+					return false;
+				}
 			}
-			break;
+			break;   // a record that cannot be parsed, or that names a damaged or missing value: it goes
 		case EReadResult::Failed:
-			break;   // unreadable is damaged, as far as any reader can tell
+			break;   // unreadable is damaged, as far as any reader can tell: deleted, if it can be
 	}
-	return platform::RemoveFile(path) || !platform::Stat(path).has_value();
+	RunRaceHook(EDdcRaceWindow::BeforeDelete, path);
+	return DeleteJudgedFile(path, recordIdentity);
 }
 
 

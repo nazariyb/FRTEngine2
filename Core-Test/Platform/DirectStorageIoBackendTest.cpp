@@ -10,7 +10,8 @@
 // runtime loads from beside the executable, whose directory is where dstorage.dll looks for its core after System32
 // (the layout proof, in child processes); a DirectStorage handle shares reading only, so it blocks a replace or a
 // delete of its file until it closes (the share mode), and the dispatcher therefore closes DDC files once their groups
-// reported; no image imports dstorage.dll, and AssetTool starts without the runtime.
+// reported, while an open that a handle with delete access refuses (a DDC writer's rename, a delete) is tried again for
+// IoOpenRetryBudgetMs (M8 XF5); no image imports dstorage.dll, and AssetTool starts without the runtime.
 //
 // Through the streamable manager (piece D6c; V11, I25's random-order runs, V15's DirectStorage half): a fixed fixture of
 // small DDC values - 100 blobs, one whose decode fails, one a request cancels at once, and a three-level model-like
@@ -1523,6 +1524,94 @@ TEST_F(DirectStorageIoBackendTest, ADirectStorageHandleSharesOnlyReadingSoItBloc
 		EXPECT_TRUE(platform::RemoveFile(win32, &error)) << error.CStr();
 		EXPECT_FALSE(std::filesystem::exists(win32));
 		EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+	}
+}
+
+TEST_F(DirectStorageIoBackendTest, AnOpenThatADeleteAccessHandleRefusesIsTriedAgainForItsBudget)
+{
+	// The other side of the share mode (M8 XF5): DirectStorage, sharing reading only, cannot open a file while any handle with
+	// delete access is open on it - a DDC writer's rename handle, which names the file after its rename until it closes, or
+	// RemoveFile's - and gets 0x80070020; nor one whose delete is pending (0x80070005). Each window is one call long, so
+	// OpenFile tries again for IoOpenRetryBudgetMs (IoBackend.h): the empty-DDC Demo run's LOAD001 was a texture's second read
+	// meeting another writer's handle on a value or record of the same content-addressed key. A holder that lets go within the
+	// budget costs a short wait and the file reads whole; one that holds on fails the open after about the budget, never at
+	// once and never much later; a missing file fails at once.
+	using namespace std::chrono_literals;
+	const auto elapsedMs = [] (std::chrono::steady_clock::time_point Start)
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
+	};
+	for (const platform::SIoBackendDesc& desc : { DevHostDesc(), GameDesc() })
+	{
+		SCOPED_TRACE(desc.bDevHost ? "dev host" : "game");
+		std::unique_ptr<IIoBackend> backend = CreateBackend(desc);
+		ASSERT_NE(backend, nullptr);
+		const FString path = WriteTestFile("Перейменований 重命名.val", 66u, 65536u);
+		const std::filesystem::path win32 = path.ToPath();
+		const auto holdForDelete = [&win32] ()
+		{
+			return CreateFileW(win32.c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+				FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+		};
+
+		// Let go 5 ms after the open began: the open waits for it, and the file reads whole through the handle it gives. The
+		// releasing thread is running before the open begins and waits for bOpening, so neither its start nor a loaded
+		// machine eats much of the open's budget, whose margin stays about 80 ms even at the default timer resolution.
+		{
+			const HANDLE holder = holdForDelete();
+			ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+			std::atomic<bool> bOpening = false;
+			std::thread release([holder, &bOpening]
+			{
+				while (!bOpening.load(std::memory_order_acquire))
+				{
+					std::this_thread::yield();
+				}
+				std::this_thread::sleep_for(5ms);
+				CloseHandle(holder);
+			});
+			FString error;
+			bOpening.store(true, std::memory_order_release);
+			const HIoFile file = backend->OpenFile(path, &error);
+			release.join();
+			ASSERT_TRUE(file.IsValid()) << "refused for 5 ms: " << error.CStr();
+			std::vector<uint8> bytes(65536u, 0xCDu);
+			SIoRead read;
+			read.File = file;
+			read.Size = static_cast<uint32>(bytes.size());
+			read.RawSize = read.Size;
+			read.Memory = bytes.data();
+			CSink sink;
+			const uint32 end = 1u;
+			(void)backend->Issue(std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal, sink);
+			ASSERT_TRUE(sink.WaitFor(1u));
+			EXPECT_FALSE(sink.GetReports()[0].Status.bFailed);
+			EXPECT_EQ(bytes, FileBytes(66u, 65536u));
+			backend->CloseFile(file);
+		}
+
+		// Held for a second: the open fails after about the budget, with the sharing violation.
+		{
+			const HANDLE holder = holdForDelete();
+			ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+			std::thread release([holder] { std::this_thread::sleep_for(1000ms); CloseHandle(holder); });
+			const auto start = std::chrono::steady_clock::now();
+			FString error;
+			const HIoFile file = backend->OpenFile(path, &error);
+			const auto ms = elapsedMs(start);
+			release.join();
+			EXPECT_FALSE(file.IsValid());
+			EXPECT_TRUE(error.Contains("0x80070020")) << error.CStr();
+			EXPECT_GE(ms, int64(platform::IoOpenRetryBudgetMs) - 5) << "tried again for the budget";
+			EXPECT_LT(ms, 800) << "and not much longer";
+		}
+
+		// A missing file fails at once.
+		const auto start = std::chrono::steady_clock::now();
+		FString error;
+		EXPECT_FALSE(backend->OpenFile(FString::FromPath(Dir / FStringView("Немає 没有.val").ToPath()), &error).IsValid());
+		EXPECT_LT(elapsedMs(start), int64(platform::IoOpenRetryBudgetMs) / 2) << error.CStr();
+		EXPECT_TRUE(error.Contains("0x80070002")) << error.CStr();
 	}
 }
 

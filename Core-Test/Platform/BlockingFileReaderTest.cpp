@@ -1,7 +1,8 @@
 // CBlockingFileReader (Platform/BlockingFileReader.h): positional reads return exactly the bytes at
 // their offset, stop cleanly at the end of the file, work past 2 GB and 4 GB and beyond what one OS
-// call reads, say when a failure is a file in use (worth a retry), and never stand in the way of a
-// writer - an in-place write or an atomic replace goes through while the reader is open.
+// call reads, say when a failure is a file in use (worth a retry) or one whose delete is pending
+// (Denied), and never stand in the way of a writer - an in-place write or an atomic replace goes
+// through while the reader is open.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -173,6 +174,31 @@ TEST_F(BlockingFileReaderTest, OpenFailsForMissingFilesAndDirectories)
 	error.Clear();
 	EXPECT_FALSE(reader.Open(Dir, &error));
 	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_EQ(reader.GetLastFailure(), platform::EFileFailure::Other);
+}
+
+// M8 XF5: a file whose delete is pending - RemoveFile's handle with its POSIX disposition still open -
+// answers access denied, which says Denied (an I/O backend's OpenFile tries it again; IoOpenRetryBudgetMs),
+// as no permission would, while a directory stays Other; once the delete's handle closes the file is gone.
+TEST_F(BlockingFileReaderTest, AFileWhoseDeleteIsPendingIsDenied)
+{
+	const std::filesystem::path file = Dir / FStringView("Видаляється 删除中.bin").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(file, MakePattern(4096u)));
+	const HANDLE deleter = CreateFileW(file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
+	FILE_DISPOSITION_INFO_EX posix = {};
+	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+	ASSERT_TRUE(SetFileInformationByHandle(deleter, FileDispositionInfoEx, &posix, sizeof(posix)));
+
+	platform::CBlockingFileReader reader;
+	FString error;
+	EXPECT_FALSE(reader.Open(file, &error));
+	EXPECT_EQ(reader.GetLastFailure(), platform::EFileFailure::Denied) << error.CStr();
+	CloseHandle(deleter);
+	EXPECT_FALSE(reader.Open(file));
+	EXPECT_EQ(reader.GetLastFailure(), platform::EFileFailure::NotFound);
+	EXPECT_FALSE(reader.Open(Dir));
 	EXPECT_EQ(reader.GetLastFailure(), platform::EFileFailure::Other);
 }
 

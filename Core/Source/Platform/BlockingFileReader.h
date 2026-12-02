@@ -23,7 +23,9 @@ enum class EFileFailure : uint8
 	NotFound,   // no such file, or a directory on the way is missing
 	InUse,      // another process holds the file, or the bytes asked for, in a way that refuses this access for now
 	            // (Windows: a sharing violation - a writer that denies reading - or a byte-range lock from LockFileEx)
-	Other,      // anything else: no access, a directory, a device error, a reader that is not open
+	Denied,     // access to a file (not a directory) denied: no permission, or a delete that is pending, which Windows
+	            // answers alike (an I/O backend's OpenFile tries again for IoOpenRetryBudgetMs, IoBackend.h)
+	Other,      // anything else: a directory, a device error, a reader that is not open
 };
 
 /**

@@ -250,6 +250,14 @@ FStringView GetDirectStorageErrorName (HRESULT Result) noexcept
 #undef FRT_DSTORAGE_ERROR_NAME
 }
 
+// What Factory->OpenFile answers while another handle refuses the open for now (IoOpenRetryBudgetMs, IoBackend.h): a
+// sharing violation, a byte-range lock, or access denied - which is also what a file whose delete is pending answers.
+bool IsOpenRefusedForNow (HRESULT Result) noexcept
+{
+	return Result == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) || Result == HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION)
+		|| Result == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) || Result == HRESULT_FROM_WIN32(ERROR_DELETE_PENDING);
+}
+
 // "0x89240007 E_DSTORAGE_END_OF_FILE", or "0x80070002 The system cannot find the file specified." for a system code.
 FString DescribeResult (HRESULT Result)
 {
@@ -913,10 +921,37 @@ HIoFile CDirectStorageIoBackend::OpenFile (FStringView Path, FString* OutError)
 	{
 		SetError(OutError, FString("no path to open"));
 	}
-	else if (const HRESULT result = Factory->OpenFile(windows::ToWin32Path(Path.ToPath()).c_str(), IID_PPV_ARGS(&file)); FAILED(result))
+	else
 	{
-		file = nullptr;
-		SetError(OutError, FString::Format("DirectStorage cannot open '{}': {}", Path, DescribeResult(result)));
+		// DirectStorage opens sharing reading only (DirectStorageIoBackendTest's share-mode proof), so a DDC writer's rename
+		// handle or RemoveFile's - each holds delete access for one call - refuses it with a sharing violation, and a pending
+		// delete with access denied: tried again for IoOpenRetryBudgetMs (IoBackend.h; M8 XF5). A missing file fails at once.
+		const std::filesystem::path win32 = windows::ToWin32Path(Path.ToPath());
+		const auto start = std::chrono::steady_clock::now();
+		const auto deadline = start + std::chrono::milliseconds(IoOpenRetryBudgetMs);
+		std::chrono::milliseconds sleep { 1 };
+		uint32 tries = 1u;
+		HRESULT result = Factory->OpenFile(win32.c_str(), IID_PPV_ARGS(&file));
+		while (FAILED(result) && IsOpenRefusedForNow(result))
+		{
+			const auto now = std::chrono::steady_clock::now();
+			if (now >= deadline)
+			{
+				break;
+			}
+			std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(sleep, deadline - now));
+			sleep = std::min(sleep * 2, std::chrono::milliseconds(IoOpenRetryMaxSleepMs));
+			file = nullptr;
+			result = Factory->OpenFile(win32.c_str(), IID_PPV_ARGS(&file));
+			++tries;
+		}
+		if (FAILED(result))
+		{
+			file = nullptr;
+			const FString retried = tries == 1u ? FString() : FString::Format(" ({} tries in {} ms)", tries,
+				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+			SetError(OutError, FString::Format("DirectStorage cannot open '{}': {}{}", Path, DescribeResult(result), retried));
+		}
 	}
 	if (file == nullptr)
 	{
