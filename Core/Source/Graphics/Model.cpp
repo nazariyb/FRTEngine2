@@ -106,6 +106,22 @@ SMaterial MakeDefaultMaterial (const aiMaterial& Material, const assets::SModelM
 	m.MetallicRoughnessTexturePath = texture(assets::EModelMaterialSlot::MetallicRoughness);
 	m.EmissiveTexturePath = texture(assets::EModelMaterialSlot::Emissive);
 	m.OcclusionTexturePath = texture(assets::EModelMaterialSlot::Occlusion);
+
+	// The kernel applies the emissive-texture fixup when the material names an emissive texture (the URI as written: it
+	// probes nothing); ImportMaterial applied it when the texture path found above was not empty. They differ only where
+	// MakeMaterialRelative empties a URI - an absolute path on another root than the model's, which std::filesystem::relative
+	// makes an empty path with no error - and there ImportMaterial had neither the texture nor the fixup: so has this, with
+	// the factors the kernel reads from the material without its emissive texture. Until R9b deletes this import.
+	if (m.EmissiveTexturePath.IsEmpty() && !Description.SlotUris[static_cast<uint32>(assets::EModelMaterialSlot::Emissive)].IsEmpty())
+	{
+		aiMaterial withoutTexture;
+		aiMaterial::CopyPropertyList(&withoutTexture, &Material);
+		withoutTexture.RemoveProperty(AI_MATKEY_TEXTURE(aiTextureType_EMISSIVE, 0));
+		assets::SModelMaterial factors;
+		assets::ConvertMaterial(withoutTexture, factors);
+		m.Emissive = SColor(factors.Emissive[0], factors.Emissive[1], factors.Emissive[2], 1.0f);
+		m.EmissiveIntensity = factors.EmissiveIntensity;
+	}
 	return m;
 }
 }

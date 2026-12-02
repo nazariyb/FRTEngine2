@@ -9,6 +9,8 @@
 // - ConvertMaterial reads today's factors and slots: with no key at all SMaterial{}'s factors (metallic 0), base colour (else
 //   diffuse), metallic 0 without its key, the emissive intensity only with some emission, the alpha mode by name, each slot's
 //   first candidate texture with its URI escapes decoded, and an emissive texture with no intensity emits white at 1;
+// - the runtime import (SRenderModel::LoadFromFile, until R9b) applies that emissive-texture fixup only where it keeps the
+//   texture, as before the kernel: an absolute URI on another root than the model's gives no texture and no fixup;
 // - ComputeMeshDerived writes each vertex's 28-byte RT record (position, octahedral snorm2x16 normal, octahedral snorm2x16
 //   tangent with the handedness in bit 0, uv), the bounds over every vertex, and per section its area accumulated in double
 //   from float cross products - a float-only sum differs on the data used here, so the rule is seen - its centroid from
@@ -30,8 +32,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <intrin.h>
 #include <math.h>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -42,7 +46,12 @@
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
+#include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialLibrary.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -414,6 +423,117 @@ TEST(ModelKernelTest, AModelMaterialsDefaultsAreTodaysForAMaterialWithNoKey)
 	ExpectTodaysDefaults(SModelMaterial {});
 }
 
+
+namespace
+{
+// One triangle drawn twice, with two materials that name only an emissive texture (glTF's emissiveFactor defaults to black):
+// "Away" by an absolute URI on another root than the model's (filled in by the test), "Here" by a relative one with no file.
+constexpr FStringLiteral EmissiveGltf = R"json({
+	"asset": { "version": "2.0" },
+	"scene": 0,
+	"scenes": [ { "nodes": [ 0 ] } ],
+	"nodes": [ { "mesh": 0 } ],
+	"meshes": [ { "primitives": [
+		{ "attributes": { "POSITION": 0, "NORMAL": 1 }, "material": 0 },
+		{ "attributes": { "POSITION": 0, "NORMAL": 1 }, "material": 1 } ] } ],
+	"materials": [
+		{ "name": "Away", "emissiveTexture": { "index": 0 } },
+		{ "name": "Here", "emissiveTexture": { "index": 1 } } ],
+	"textures": [ { "source": 0 }, { "source": 1 } ],
+	"images": [ { "uri": "@AWAY@" }, { "uri": "glow.png" } ],
+	"buffers": [ { "uri": "triangle.bin", "byteLength": 72 } ],
+	"bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 72 } ],
+	"accessors": [
+		{ "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [ 0, 0, 0 ], "max": [ 1, 1, 0 ] },
+		{ "bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC3" } ]
+}
+)json";
+
+// Positions, then normals.
+constexpr float EmissiveTriangle[18] = {
+	0.0f, 0.0f, 0.0f,   1.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f,
+	0.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f,
+};
+
+// A file named on the root of a drive that exists and is not Dir's, for which std::filesystem::relative to Dir is an empty
+// path with no error - the case the runtime's MakeMaterialRelative empties (a drive that does not exist gives an error
+// instead, and the runtime keeps the path as written). Empty: no such drive.
+std::filesystem::path FindFileOnAnotherRoot (const std::filesystem::path& Dir)
+{
+	const FString own = FString::FromPath(Dir.root_name()).ToUpper();
+	for (char letter = 'C'; letter <= 'Z'; ++letter)
+	{
+		const char root[4] = { letter, ':', '/', '\0' };
+		if (own == FStringView(root, 2u))
+		{
+			continue;
+		}
+		const std::filesystem::path rootPath = FStringView(root).ToPath();
+		std::error_code ec;
+		if (!std::filesystem::is_directory(rootPath, ec))
+		{
+			continue;
+		}
+		const std::filesystem::path file = rootPath / "FRT ModelKernelTest none" / "glow.png";
+		const std::filesystem::path relative = std::filesystem::relative(file, Dir, ec);
+		if (!ec && relative.empty())
+		{
+			return file;
+		}
+	}
+	return {};
+}
+}
+
+TEST(ModelKernelTest, TheRuntimeImportAppliesTheEmissiveTextureFixupOnlyWhereItKeepsTheTexture)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT ModelKernelTest {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	ASSERT_TRUE(std::filesystem::create_directories(dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	struct SRemove
+	{
+		std::filesystem::path Dir;
+		~SRemove () { std::error_code ignored; std::filesystem::remove_all(Dir, ignored); }
+	} remove { dir };
+
+	const std::filesystem::path awayFile = FindFileOnAnotherRoot(dir);
+	if (awayFile.empty())
+	{
+		GTEST_SKIP() << "no drive besides " << FString::FromPath(dir.root_name()).CStr() << ": an absolute texture URI cannot name another root";
+	}
+	const FString away = FString::FromPath(awayFile, EPathStyle::Generic);
+	ASSERT_TRUE(awayFile.is_absolute()) << away.CStr();
+	ASSERT_TRUE(platform::WriteFileText(dir / "Emissive.gltf", FString(EmissiveGltf).Replace("@AWAY@", away.View())));
+	ASSERT_TRUE(platform::WriteFileText(dir / "triangle.bin",
+		FStringView(reinterpret_cast<const char*>(EmissiveTriangle), static_cast<uint32>(sizeof(EmissiveTriangle)))));
+
+	graphics::CMaterialLibrary library;
+	const graphics::SRenderModel model = graphics::SRenderModel::LoadFromFile(dir / "Emissive.gltf", {}, library);
+	const graphics::SMaterial* awayMaterial = nullptr;
+	const graphics::SMaterial* hereMaterial = nullptr;
+	for (uint32 n = 0u; n < model.Materials.Count(); ++n)
+	{
+		awayMaterial = model.Materials[n]->Name == FStringView("Away") ? &*model.Materials[n] : awayMaterial;
+		hereMaterial = model.Materials[n]->Name == FStringView("Here") ? &*model.Materials[n] : hereMaterial;
+	}
+	ASSERT_NE(awayMaterial, nullptr);
+	ASSERT_NE(hereMaterial, nullptr);
+
+	// The URI the runtime kept (missing file or not): the texture, white emission at 1.
+	EXPECT_EQ(hereMaterial->EmissiveTexturePath, FString("glow.png"));
+	EXPECT_TRUE(SameFloat(hereMaterial->Emissive.R, 1.0f) && SameFloat(hereMaterial->Emissive.G, 1.0f) && SameFloat(hereMaterial->Emissive.B, 1.0f));
+	EXPECT_TRUE(SameFloat(hereMaterial->EmissiveIntensity, 1.0f));
+
+	// The absolute URI on another root: made relative to the model it is an empty path, so today's runtime had no texture and
+	// applied no fixup (the kernel's description has it, keyed on the URI as written; the runtime keeps its own rule until R9b).
+	EXPECT_TRUE(awayMaterial->EmissiveTexturePath.IsEmpty()) << awayMaterial->EmissiveTexturePath.CStr() << " (URI " << away.CStr() << ")";
+	EXPECT_TRUE(SameFloat(awayMaterial->Emissive.R, 0.0f) && SameFloat(awayMaterial->Emissive.G, 0.0f) && SameFloat(awayMaterial->Emissive.B, 0.0f)
+		&& SameFloat(awayMaterial->Emissive.A, 1.0f)) << "black: glTF's emissiveFactor default, alpha 1";
+	EXPECT_TRUE(SameFloat(awayMaterial->EmissiveIntensity, 0.0f)) << awayMaterial->EmissiveIntensity;
+}
 
 
 #if __has_include(<assimp/scene.h>)
