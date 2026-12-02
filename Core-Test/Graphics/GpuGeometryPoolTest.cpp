@@ -3,8 +3,10 @@
 // CFakeIoBackend, whose buffer writes land in the device's CFakeGpuBuffers, behind a gate of the test's own that records
 // every write it is asked for and can deliver a batch's reports in a seeded order, or hold them, or turn them into
 // refusals. Owners are slots of a small CSlotTable the test makes current, so ContentVersions, debug names, the referrer
-// chain and a slot index reused under a new generation are the real table's. Every wait is bounded (the pool's own wait
-// by decision 26's bound or the dev seam's, the gate's and the drain's by WaitSeconds). Invariants:
+// chain and a slot index reused under a new generation are the real table's. Every wait is bounded: the pool's own wait by
+// WaitSeconds through the dev seam (decision 26's 30 s without it), shortened to SeamSeconds only for a tick whose batch
+// the test holds, so a tick that must publish never times out on a loaded machine; the gate's and the drain's by
+// WaitSeconds. Invariants:
 // - Uses (decision 25): buffers are created at the first GPU tick after a mesh's first use, in use order, each at exactly
 //   its stream's size; an admitted mesh nobody uses gets none (the hidden portal); one batch a tick, one group a mesh.
 // - Coverage (decision 28): a stream above the backend's GetMaxReadBytes() is split at increasing offsets, and for every
@@ -322,6 +324,16 @@ struct SGeometryWorldDesc
 	uint64 ShuffleSeed = 0u;
 };
 
+// Every report later than the seam's bound (a loaded machine's scheduling, made certain): a test that holds one batch past
+// the seam proves that its other ticks still publish.
+SGeometryWorldDesc ReportsLaterThanTheSeam ()
+{
+	SGeometryWorldDesc desc;
+	desc.Fake.LateFraction = 1.0;
+	desc.Fake.LateDelayMs = 2000.0 * SeamSeconds;
+	return desc;
+}
+
 /**
  * The pool as the renderer sets it up (decision 24), over the fake device: initialized, attached to a dispatcher over the
  * gate and the fake backend (given a device), installed; a slot table of the test's own, current, whose slots are the
@@ -344,6 +356,9 @@ public:
 		Pool.Attach(Dispatcher, Desc.Gpu);
 		Installed.emplace(Pool);
 		Render.ExternalWaits = &Waits;
+#if FRT_WITH_DEV_TOOLS
+		Pool.SetReportTimeoutForTest(WaitSeconds);   // a tick that must publish fails within the test's bound, not decision 26's 30 s
+#endif
 	}
 
 	~CGeometryWorld ()
@@ -438,14 +453,23 @@ public:
 		return Pool.EnsureBlas(Model, inputs, Render);
 	}
 
-	// The dev seam: a batch not reported within SeamSeconds outlives its tick. False in builds without dev tools.
-	bool ShortenReportTimeout ()
+	// The dev seam can shorten decision 26's bound, so a batch can outlive its tick. False in builds without dev tools.
+	[[nodiscard]] static constexpr bool HasSeam ()
+	{
+		return FRT_WITH_DEV_TOOLS != 0;
+	}
+
+	// One GPU tick whose batch the test holds or never completes: the seam's bound (SeamSeconds) for this tick alone, so it
+	// outlives the tick. Every other tick must publish, so it keeps WaitSeconds, however loaded the machine is (several
+	// worktrees build at once). Without the seam (Release): a plain tick.
+	void TickPastTheSeam ()
 	{
 #if FRT_WITH_DEV_TOOLS
 		Pool.SetReportTimeoutForTest(SeamSeconds);
-		return true;
+		Tick();
+		Pool.SetReportTimeoutForTest(WaitSeconds);
 #else
-		return false;
+		Tick();
 #endif
 	}
 
@@ -1071,7 +1095,7 @@ TEST(GpuGeometryPoolTest, UnknownOwnersAndStaleGenerationsAreNoOps)
 TEST(GpuGeometryPoolTest, RemoveWithAWriteInFlightReleasesTheBuffersOnlyAfterTheReport)
 {
 	CGeometryWorld world;
-	if (!world.ShortenReportTimeout())
+	if (!world.HasSeam())
 	{
 		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
 	}
@@ -1080,7 +1104,7 @@ TEST(GpuGeometryPoolTest, RemoveWithAWriteInFlightReleasesTheBuffersOnlyAfterThe
 	const HAsset mesh = world.AddMesh("A", a);
 	world.Gate.HoldNext(1u);
 	world.Pool.AddGpuUse(mesh);
-	world.Tick();
+	world.TickPastTheSeam();
 	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
 	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bQueued) << "its write in flight";
 	EXPECT_FALSE(world.Pool.IsIdle());
@@ -1104,8 +1128,8 @@ TEST(GpuGeometryPoolTest, RemoveWithAWriteInFlightReleasesTheBuffersOnlyAfterThe
 
 TEST(GpuGeometryPoolTest, ASlotReusedWhileItsOldMeshIsStillWrittenGetsItsOwnBytesAndTheOldReportPublishesNothing)
 {
-	CGeometryWorld world;
-	if (!world.ShortenReportTimeout())
+	CGeometryWorld world(ReportsLaterThanTheSeam());
+	if (!world.HasSeam())
 	{
 		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
 	}
@@ -1115,7 +1139,7 @@ TEST(GpuGeometryPoolTest, ASlotReusedWhileItsOldMeshIsStillWrittenGetsItsOwnByte
 	const HAsset meshA = world.AddMesh("A", a);
 	world.Gate.HoldNext(1u);
 	world.Pool.AddGpuUse(meshA);
-	world.Tick();
+	world.TickPastTheSeam();
 	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
 
 	// A unloads with its write in flight; its slot is freed and its index reused by B, admitted and used before A's report.
@@ -1187,8 +1211,8 @@ TEST(GpuGeometryPoolTest, AReplacementKeepsTheOldVersionPublishedUntilItsOwnPubl
 
 TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedLeavesTheOldSectionsAndBuffersPublished)
 {
-	CGeometryWorld world;
-	if (!world.ShortenReportTimeout())
+	CGeometryWorld world(ReportsLaterThanTheSeam());
+	if (!world.HasSeam())
 	{
 		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
 	}
@@ -1204,7 +1228,7 @@ TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedL
 
 	world.Replace(mesh, second);
 	world.Gate.HoldNext(1u);
-	world.Tick();
+	world.TickPastTheSeam();
 	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
 	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
 	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Sections.size(), 3u) << "held: the old sections stay";
@@ -1238,7 +1262,7 @@ TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedL
 
 TEST(GpuGeometryPoolTest, ASupersededReplacementQueuedOrInFlightLeaksNoBufferAndNoBlock)
 {
-	CGeometryWorld world;
+	CGeometryWorld world(ReportsLaterThanTheSeam());
 	std::vector<SSyntheticMesh> versions;
 	for (uint32 v = 0u; v < 5u; ++v)
 	{
@@ -1255,12 +1279,12 @@ TEST(GpuGeometryPoolTest, ASupersededReplacementQueuedOrInFlightLeaksNoBufferAnd
 	EXPECT_EQ(versions[1].Streams.Vertices.Block.GetRefCount(), 1u) << "no reference of the pool's left";
 	EXPECT_EQ(versions[0].Streams.Vertices.Block.GetRefCount(), 1u);
 
-	if (world.ShortenReportTimeout())
+	if (world.HasSeam())
 	{
 		const test::CLogCapture capture;
 		world.Gate.HoldNext(1u);
 		world.Replace(mesh, versions[3]);
-		world.Tick();   // its write in flight past the bound
+		world.TickPastTheSeam();   // its write in flight past the bound
 		world.Replace(mesh, versions[4]);
 		world.Tick();
 		ExpectSetHolds(world.PublishedSet(mesh), versions[4]);
@@ -1508,8 +1532,8 @@ TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheBlasBuiltFromIt)
 
 TEST(GpuGeometryPoolTest, TheDetachDrainWaitsForTheBatchInFlightRefusesALateAdmitAndReleaseAllLeavesNoBatchBufferOrBlas)
 {
-	CGeometryWorld world;
-	const bool bSeam = world.ShortenReportTimeout();
+	CGeometryWorld world(ReportsLaterThanTheSeam());
+	const bool bSeam = world.HasSeam();
 	const test::CLogCapture capture;
 	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
 	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
@@ -1528,7 +1552,7 @@ TEST(GpuGeometryPoolTest, TheDetachDrainWaitsForTheBatchInFlightRefusesALateAdmi
 		world.Gate.HoldNext(1u);   // C's write still in flight at the detach
 	}
 	world.Pool.AddGpuUse(meshC);
-	world.Tick();
+	world.TickPastTheSeam();
 
 	std::thread releaser;
 	if (bSeam)
@@ -1578,7 +1602,7 @@ TEST(GpuGeometryPoolTest, ABatchNeverReportedCountsOneTimeoutWithOneLineAfterThe
 	SGeometryWorldDesc desc;
 	desc.Fake.Mode = CFakeIoBackend::EMode::ManualStep;   // nothing reports until the test says so
 	CGeometryWorld world(desc);
-	if (!world.ShortenReportTimeout())
+	if (!world.HasSeam())
 	{
 		GTEST_SKIP() << "needs the dev seam: decision 26's bound is 30 s otherwise";
 	}
@@ -1586,7 +1610,7 @@ TEST(GpuGeometryPoolTest, ABatchNeverReportedCountsOneTimeoutWithOneLineAfterThe
 	const HAsset mesh = world.AddMesh("A", a);
 	test::CLogCapture capture;
 	world.Pool.AddGpuUse(mesh);
-	world.Tick();
+	world.TickPastTheSeam();
 
 	SGeometryPoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.ReportTimeouts, 1u);
