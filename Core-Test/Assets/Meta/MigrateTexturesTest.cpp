@@ -346,7 +346,7 @@ FString Describe (const SMigrateResult& Result)
 
 // A recording (format v1) of one use: the material Guid (empty: `-`) requested at MaterialPath by the Skull model, with Default.
 std::filesystem::path WriteRecording (const CTextureProject& Project, FStringView Name, FStringView Guid, FStringView MaterialPath,
-	const graphics::SMaterial& Default)
+	const graphics::SMaterialFields& Default)
 {
 	graphics::SMaterialUse use;
 	use.Guid = Guid.IsEmpty() ? SGuid {} : *SGuid::Parse(Guid);
@@ -617,12 +617,12 @@ TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootWithoutRe
 		EXPECT_EQ(SnapshotFiles(project.Root()), before);
 	}
 
-	graphics::SMaterial imported;
+	graphics::SMaterialFields imported;
 	imported.BaseColorTexturePath = "skull_albedo.png";
 	imported.NormalTexturePath = "skull_normal.png";
 	imported.MetallicRoughnessTexturePath = "skull_mr.png";
 	imported.OcclusionTexturePath = "skull_ao.png";
-	graphics::SMaterial lost;
+	graphics::SMaterialFields lost;
 	lost.MetallicRoughnessTexturePath = "skull_rough.png";
 	const std::filesystem::path uses[] =
 	{
@@ -671,7 +671,7 @@ TEST(MigrateTextures, AFieldABaseDecidesIsAUseOfEachDocumentThatInheritsItAndNoR
 	project.WriteAsset("Materials/Дитя1.frt", child, MaterialGuids[1]);
 	project.WriteAsset("Materials/Дитя2.frt", child, MaterialGuids[2]);
 	project.WriteAsset("Materials/Фарба.frt", paint, MaterialGuids[3]);
-	graphics::SMaterial defaults;
+	graphics::SMaterialFields defaults;
 	defaults.NormalTexturePath = "../Textures/Шум.png";
 	defaults.MetallicRoughnessTexturePath = "../Textures/Шорсткість.png";
 	const std::filesystem::path uses[] = { WriteRecording(project, "Child-uses.txt", MaterialGuids[1], "/Project/Materials/Дитя1.frt", defaults) };

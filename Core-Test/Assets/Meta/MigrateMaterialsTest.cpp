@@ -348,7 +348,7 @@ const SDiagnostic* FindProblem (const SMigrateResult& Result, FStringView Subjec
 
 // A recording (format v1) of one use of the material at MaterialPath (GUID Guid) by a model, with Default as its default.
 std::filesystem::path WriteRecording (const CMaterialProject& Project, FStringView Name, FStringView Guid, FStringView MaterialPath,
-	const graphics::SMaterial& Default)
+	const graphics::SMaterialFields& Default)
 {
 	graphics::SMaterialUse use;
 	use.Guid = *SGuid::Parse(Guid);
@@ -412,7 +412,7 @@ TEST(MigrateMaterials, AV3NullIsLeftOutAndTheCompareAgreesWithTheRuntimesReadUnd
 {
 	CMaterialProject project("Нулі матеріалу");
 	project.WriteAsset("Materials/Nulls.frtmat.yml", NullsBytes, OtherGuid);
-	graphics::SMaterial imported;
+	graphics::SMaterialFields imported;
 	imported.BaseColorTexturePath = "../Textures/Rock.png";
 	imported.NormalTexturePath = "../Textures/Moss.png";
 	imported.Roughness = 0.3f;
@@ -467,7 +467,7 @@ TEST(MigrateMaterials, RefusedFilesAreLeftAsTheyAreWhileTheOthersAreConvertedAnd
 		EXPECT_EQ(project.Read("Materials/Glow.frtmat.yml"), GlowBytes);
 		EXPECT_EQ(project.Read("Materials/Камінь.frtmat.yml"), StoneV4);
 	}
-	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterial());
+	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterialFields());
 	const std::filesystem::path uses[] = { recording };
 	CMigrateRig rig(project, true);
 	ASSERT_TRUE(rig.bOpened);
@@ -531,7 +531,7 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 	CMaterialProject project("Різниця матеріалу");
 	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneBytes, StoneGuid);
 	project.WriteAsset("Materials/Glow.frtmat.yml", GlowBytes, ChildGuid);
-	graphics::SMaterial translucent;
+	graphics::SMaterialFields translucent;
 	translucent.Emissive = SColor(0.0f, 0.0f, 0.0f, 0.5f);
 	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", translucent);
 	const std::filesystem::path uses[] = { recording };

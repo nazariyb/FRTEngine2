@@ -108,8 +108,8 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/TextAssetIO.h"
-#include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -145,15 +145,15 @@ constexpr int32 LegacyHeaderVersion = 4;
 // How deep a `base:` chain is followed before it is taken for a cycle.
 constexpr uint32 MaxBaseDepth = 32u;
 
-// The slots (MaterialTextureSlots, EnsureMaterial's order) and, for each, the SMaterial member a recorded default holds its
-// string in.
+// The slots (MaterialTextureSlots, EnsureMaterial's order) and, for each, the member of the migrations' record
+// (SMaterialFields, decision 61) a recorded default holds its string in.
 constexpr std::span<const SMaterialTextureSlot> Slots = MaterialTextureSlots;
-constexpr FString graphics::SMaterial::* DefaultFields[std::size(MaterialTextureSlots)] =
+constexpr FString graphics::SMaterialFields::* DefaultFields[std::size(MaterialTextureSlots)] =
 {
-	&graphics::SMaterial::BaseColorTexturePath,
-	&graphics::SMaterial::NormalTexturePath,
-	&graphics::SMaterial::MetallicRoughnessTexturePath,
-	&graphics::SMaterial::EmissiveTexturePath,
+	&graphics::SMaterialFields::BaseColorTexturePath,
+	&graphics::SMaterialFields::NormalTexturePath,
+	&graphics::SMaterialFields::MetallicRoughnessTexturePath,
+	&graphics::SMaterialFields::EmissiveTexturePath,
 };
 static_assert(MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTexture && MaterialTextureSlots[1].Leaf == EMaterialLeaf::NormalTexture
 	&& MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture && MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
@@ -870,7 +870,7 @@ public:
 				decided = *mask;
 			}
 			// Missing (`-`, or a GUID no record has now): the runtime hands out the caller's default, every leaf undecided.
-			const graphics::SMaterial defaults = graphics::MakeRecordedDefault(use);
+			const graphics::SMaterialFields defaults = graphics::MakeRecordedDefault(use);
 			const FString caller = use.IsStandalone() ? FString("standalone") : FString::Format("model:{}#{}", use.ModelPath, use.AssimpIndex);
 			for (uint32 slot = 0u; slot < Slots.size(); ++slot)
 			{
