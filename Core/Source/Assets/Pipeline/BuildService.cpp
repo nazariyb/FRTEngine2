@@ -3466,6 +3466,8 @@ struct CBuildService::SImpl
 		{
 			return EnsureCheck(Id, Priority);
 		}
+		// What upstream steps ended with goes into Entries before a plan copies its entry from there (M9a decision 12).
+		CommitUpstreamRuns();
 		SAssetState& state = Assets[Id];
 		if (state.Status != EAssetStatus::Building)
 		{
@@ -3542,7 +3544,6 @@ struct CBuildService::SImpl
 		// the settings the entry was keyed with, and every other part of it from now. An Upstream input is judged by the
 		// Upstream rule (M9a decision 12), whose judgements this pump's later steps share; a step found current counts as a
 		// state hit once per pump, whether it was judged first as another's upstream or here.
-		CommitUpstreamRuns();
 		PrepareJudgements();
 		std::vector<FString> upstreams;
 		if (IsEntryCurrentOnMainThread(p, 0u, upstreams))
