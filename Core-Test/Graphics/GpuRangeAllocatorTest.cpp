@@ -217,6 +217,11 @@ TEST(GpuRangeAllocatorTest, TheStatsCountHeapsReservedUsedPeakAndRanges)
 	EXPECT_EQ(stats.UsedBytes, Unit);
 	EXPECT_EQ(stats.PeakUsedBytes, 14u * Unit) << "the peak stays";
 	EXPECT_EQ(stats.Ranges, 1u);
+	// A later, smaller use does not lower it either.
+	const SGpuHeapRange c = Take(allocator, 2u * Unit);
+	EXPECT_EQ(allocator.GetStats().UsedBytes, 3u * Unit);
+	EXPECT_EQ(allocator.GetStats().PeakUsedBytes, 14u * Unit) << "a smaller use after the frees lowered the peak";
+	EXPECT_FALSE(allocator.Free(c));
 	EXPECT_TRUE(allocator.Free(b));
 	allocator.ReleaseHeap(b.Heap);
 	stats = allocator.GetStats();
