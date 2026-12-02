@@ -1,0 +1,59 @@
+# FRT mesh kernel golden v1
+# Written once, in Development, from the runtime's code before the model kernel existed (M9a decision 19): per Demo glTF
+# (mount path order) through SRenderModel::LoadFromFile (a detached material library, no texture override) and
+# EnsureModel's CPU part, then per Assimp material its glTF material (GltfAssimpMaterialOrder; "default": the one Assimp
+# appends) and the XXH3-64 of the material-use recorder's text of the default ImportMaterial gave; per distinct procedural
+# mesh of the templates (Demo's BuildWorld, Demo's portal quad, Blank's shapes) through its generator and FromMesh. Hashes
+# are BLAKE3-160 (Assets/Types/MeshContentsLine.h). A frozen record: never written again.
+/Project/Models/Cube/Cube.gltf vertices 36 indices 36 sections 1 materials 2 vb 5541f64d370d9adf6fb3fb127a806c4d0986997b ib ca450122c65f010e7a993cdfbe29b249f1ebd618 rt 42b38e7e66f5dbd80c741c7544721aebd7bf6160 sec ad4f9ea930036bbb0604137d480d8c87e36f4a4a stats 170eea26e19d8bebb9056cb3d76c4744d265f93a
+/Project/Models/Cube/Cube.gltf material 0 gltf 0 default ee41144e141e561e
+/Project/Models/Cube/Cube.gltf material 1 gltf default default c644c6496923530d
+/Project/Models/Duck/Duck.gltf vertices 2399 indices 12636 sections 1 materials 2 vb b71d68a0539b3f658b369b89f0142318406185c6 ib 599aa6593ff11f301a06ead5b1311b0c52c10438 rt f90c8e67acdab06c655c66579587e9ec88543214 sec d4804b686eb0551568223fd6708e24f848caa013 stats a21ac4c23bfd513c8dd4c435484a291aa03567d2
+/Project/Models/Duck/Duck.gltf material 0 gltf 0 default c2bbf962caeec943
+/Project/Models/Duck/Duck.gltf material 1 gltf default default c644c6496923530d
+/Project/Models/Fox/Fox.gltf vertices 1728 indices 1728 sections 1 materials 2 vb fc93ac5216ca963a38d0693f34fb00a99582ad79 ib d013104a4925cad7f3d9950baf3ddac634086233 rt 95fde3f3a49ef339745246caf9ef3f3d810d2b30 sec 8119351dd0ebffc100e4952e4e36b125f4ddd417 stats bd68d488511cdbec5f948128372ccfcef6cb91c9
+/Project/Models/Fox/Fox.gltf material 0 gltf 0 default f6862f1d14437c40
+/Project/Models/Fox/Fox.gltf material 1 gltf default default c644c6496923530d
+/Project/Models/Lantern/Lantern.gltf vertices 4145 indices 16182 sections 1 materials 2 vb 9c1a3ddae8e6ac5425d17b25d22e5a758a4ed62d ib 993ec58a074e5314f63f67dfd0e5d662c9b0d905 rt 0325f049fac5404d520d9c24877fe498dcf6d848 sec 25f2834f6c0069b01d13b91ba0cc81b943ed2484 stats 21147a886a2ca8d6fd814f27f2b56e1df6cb32da
+/Project/Models/Lantern/Lantern.gltf material 0 gltf 0 default 5df2c93b669b878e
+/Project/Models/Lantern/Lantern.gltf material 1 gltf default default c644c6496923530d
+/Project/Models/Skull/scene.gltf vertices 17358 indices 93048 sections 1 materials 2 vb 909817ca1ae870f00fbccbb65abc2672b10778a5 ib 1b0fd35276a84f1c21fc1385d94eb33663ef9db0 rt 568f33478df6dc81600da38443b919815f00763f sec 44c50d34235f3876daa6316bd8ebb22c1463e0ef stats 9a637a208f447847c29d92422fa418a98f4738dc
+/Project/Models/Skull/scene.gltf material 0 gltf 0 default 87ecbec03fd09942
+/Project/Models/Skull/scene.gltf material 1 gltf default default c644c6496923530d
+/Project/Models/Sponza/Sponza.gltf vertices 192496 indices 786801 sections 25 materials 26 vb c12a37f01b0b18a8acb29bb28c9a8ecb45efd7d7 ib 64e555eb03cd0eea97692ff392977a6a6e068818 rt 58ab06f6e997f047e06fec3fea8f677ba848f88c sec cdabf83e045bb2bf42daaf9678cd3955295ab83c stats 0e6a847530fe1482d5ed1604b04167a7bb196861
+/Project/Models/Sponza/Sponza.gltf material 0 gltf 0 default 3278c76e06c3cbde
+/Project/Models/Sponza/Sponza.gltf material 1 gltf 3 default 7d158592b9cbbfe2
+/Project/Models/Sponza/Sponza.gltf material 2 gltf 1 default 00d5f3ee3801a50f
+/Project/Models/Sponza/Sponza.gltf material 3 gltf 4 default 7445d9126a6a41a6
+/Project/Models/Sponza/Sponza.gltf material 4 gltf 5 default 2114509213a5e64f
+/Project/Models/Sponza/Sponza.gltf material 5 gltf 6 default c7e984d9b86e1afb
+/Project/Models/Sponza/Sponza.gltf material 6 gltf 7 default e3ed85f0f826ad1f
+/Project/Models/Sponza/Sponza.gltf material 7 gltf 8 default f61bcae63703d618
+/Project/Models/Sponza/Sponza.gltf material 8 gltf 9 default 5ace81ebada38fff
+/Project/Models/Sponza/Sponza.gltf material 9 gltf 10 default 97a66980db86211b
+/Project/Models/Sponza/Sponza.gltf material 10 gltf 11 default fe7d829538c87162
+/Project/Models/Sponza/Sponza.gltf material 11 gltf 12 default bfaf6c7040a1ddd0
+/Project/Models/Sponza/Sponza.gltf material 12 gltf 2 default fd7fc74c180a48d6
+/Project/Models/Sponza/Sponza.gltf material 13 gltf 13 default 88a6bfddb3050eb4
+/Project/Models/Sponza/Sponza.gltf material 14 gltf 14 default 9bd7e607aae4c58c
+/Project/Models/Sponza/Sponza.gltf material 15 gltf 15 default 2b6d7caf55900133
+/Project/Models/Sponza/Sponza.gltf material 16 gltf 16 default e0e2654043613bf4
+/Project/Models/Sponza/Sponza.gltf material 17 gltf 17 default 87f4f469e9fe3acb
+/Project/Models/Sponza/Sponza.gltf material 18 gltf 18 default 15094e4dfaa5f102
+/Project/Models/Sponza/Sponza.gltf material 19 gltf 19 default 5151f36680dc7071
+/Project/Models/Sponza/Sponza.gltf material 20 gltf 20 default 1ed65a15681d8414
+/Project/Models/Sponza/Sponza.gltf material 21 gltf 21 default 7f31fbcd662d7c70
+/Project/Models/Sponza/Sponza.gltf material 22 gltf 22 default 4ad4f8f261f949a5
+/Project/Models/Sponza/Sponza.gltf material 23 gltf 23 default 7838217c3db3ced2
+/Project/Models/Sponza/Sponza.gltf material 24 gltf 24 default f4a8b609cf583465
+/Project/Models/Sponza/Sponza.gltf material 25 gltf default default c644c6496923530d
+transient GenerateGrid(10,10,16,16) vb b46a0c34cac17aca5bd1c4ce526ad5d69d05e8ec ib f8b1d24427d59999a19587a6802ee891788c5a06 rt dcd83f90a6e10fe1773bf93801ec8669433a79a6 sec 3a1a54c6b2bbca4714c85d325c4416053b31d4b2 stats b2bf8b5407bf47783ddf62c394b2f00be9f5ba77
+transient GenerateCube((0.65,1.8,0.65),1) vb 107d8c222e9373932e55d99b95bc03090454f321 ib 287c63bce66a0441a7a98a2ea88ff743d22d1349 rt cda4611c98d598bf1175652634d9babd15aae64e sec e09f38aea8a97a196217b340c625f1522d350c07 stats cb8f7a17cae205015a3da5fddeedc564a39bac16
+transient GenerateQuad(3,3) vb 5c2f0d7cabe996e2338aade8704694290fb7ffdb ib c86126d9907eb6897ee4bf3dfd30af020f9a9f0b rt d9234a0444ab0631da9f60d48e6ad066df07fa98 sec 2a4e75d7801d90e5a982ddb19d3e0c562a3ca277 stats 6230d461a481622232004b0e25d2dd68db1c6526
+transient GenerateCube((1,1,1),1) vb 8335825f9def9aec44c9ae6bec1dbaa9f62a66d6 ib 287c63bce66a0441a7a98a2ea88ff743d22d1349 rt bd5d25fec378852ee390d8b31df14e2326dfefcd sec e09f38aea8a97a196217b340c625f1522d350c07 stats c29f3881a7653bc7b1ad813c1f79619a1b613dc3
+transient GenerateSphere(0.3,30,30) vb 5e98d8908ca77350202e218c9b849eb5a81929c3 ib a22eb1de1f9e9345e639192956f8dc4d57212049 rt 649f97651043a9646365b2bc1766fc6b5c26708e sec c98cc2cc654c508efe6be29e632d08b2199a7065 stats 43dec8858de85bc085a0d023ed1977e0235acfd9
+transient BuildFromScript(Rect:AddBase:(0,0):(5.1,3);Rect:Cut:(-1.5,0):(0.5,0.8)) vb 5d07a406917737bd02a64aca1c7f354d561dd410 ib 91e5091e3b8119d5f75f04c1e011d855370ddc58 rt 39214f55a0cde7df61038defc1862a12b8ec4768 sec 230eeddb904d877bada1a75ed880100cd25ed777 stats b1427173996703c7212a5c76f22208abd2790496
+transient BuildPortalQuad((0.75,0,0),(0,0.8,0),(0,0,-1)) vb e8d5f883ed97cbd162e1f394dccb20cf8cca1a99 ib cc9bd1c21535709eb29cdd15b1436428fe90af61 rt 05b138db333087e40c96049aa5368470d06ba4c3 sec 2a4e75d7801d90e5a982ddb19d3e0c562a3ca277 stats e8d5dab24787b79886475af3beee3dbc92b23bd4
+transient GenerateGrid(12,12,16,16) vb 6aa969a4027cf1934f5350298688d8668bc93f1b ib f8b1d24427d59999a19587a6802ee891788c5a06 rt 66d09ebd0328040dbeb7f0a18221155f63999f78 sec 3a1a54c6b2bbca4714c85d325c4416053b31d4b2 stats b92ff9b26fe1b471e807c4ca853b1fa409eb1a09
+transient GenerateSphere(0.2,24,24) vb 1da854b79de608d10ebbaeb63f097f6248fe2cb4 ib 7c8e47fd0372792745075e1a9293913f4c597db9 rt 7ae54f463da7971526fdebc8207d59f836525a60 sec adc13dc803f9d2a9da03b77e6ebd7a517124bad1 stats f4e0d30b1bae11e270db3cf3f9c03ecda8ccda4d
+transient GenerateSphere(0.6,32,32) vb 94382c0305f03a2c0b632cbe97b2b31845d6dd8b ib 3c84a9c5d83163f8f64344ea2aa40a666d6a71d1 rt 97fbc99640c7b552a4bd418d655adbacd5f89f35 sec 6dfed76aacb80c101935e64251dd17cfdf0bdcb7 stats 4200d35faab8f5e6b39cbc86f7078f5af178189b
