@@ -615,6 +615,36 @@ std::optional<std::pair<uint8, std::span<const uint8>>> ParseValueFile (std::spa
 	}
 	return std::make_pair(codec, Bytes.subspan(reader.GetPosition()));
 }
+
+// What a .val file holds as far as any reader can tell: the value of RawHash (its header and its bytes decode to the raw
+// hash, checked whatever SetVerifyValues says), nothing (missing), or anything else - a file a power loss left
+// zero-filled, torn or truncated, or one that cannot be read now.
+enum class EValueFile : uint8
+{
+	Whole,
+	Missing,
+	Damaged,
+};
+
+EValueFile CheckValueFile (const std::filesystem::path& Path, const hash::SContentHash& RawHash, uint64 RawSize)
+{
+	std::vector<uint8> bytes;
+	switch (ReadWholeFile(Path, bytes))
+	{
+		case EReadResult::Missing:
+			return EValueFile::Missing;
+		case EReadResult::Ok:
+			if (const auto parsed = ParseValueFile(bytes, RawHash, RawSize);
+				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, RawSize, RawHash, true).has_value())
+			{
+				return EValueFile::Whole;
+			}
+			return EValueFile::Damaged;
+		case EReadResult::Failed:
+			break;
+	}
+	return EValueFile::Damaged;
+}
 }
 
 
@@ -1399,20 +1429,69 @@ bool CDerivedDataCache::DeleteValueFileIfDamaged (const SDdcValueLocation& Locat
 		return true;
 	}
 	const std::filesystem::path path = GetValuePath(hash);
+	// Whole: perhaps another key's, put again since the read that failed. Unreadable is damaged, as far as any reader can tell.
+	return CheckValueFile(path, hash, Location.RawSize) != EValueFile::Damaged || platform::RemoveFile(path)
+		|| !platform::Stat(path).has_value();
+}
+
+bool CDerivedDataCache::DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key)
+{
+	FRT_CPU_SCOPE("Assets.Ddc.DeleteRecordIfDamaged");
+	const SCallScope call(*this);
+	if (!IsOpen() || !IsValidBucket(Bucket))
+	{
+		return false;
+	}
+	const std::filesystem::path path = GetRecordPath(Bucket, Key);
 	std::vector<uint8> bytes;
 	switch (ReadWholeFile(path, bytes))
 	{
 		case EReadResult::Missing:
 			return true;
 		case EReadResult::Ok:
-			if (const auto parsed = ParseValueFile(bytes, hash, Location.RawSize);
-				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, Location.RawSize, hash, true).has_value())
+			if (const std::optional<SParsedRecord> parsed = ParseRecord(bytes, Key))
 			{
-				return true;   // whole: perhaps another key's, put again since the read that failed
+				// Its values first, as DeleteRecord: a damaged value file that stays (another program holds it without
+				// share-delete) keeps the record, so a later call can still find it.
+				bool bDamaged = false;
+				bool bDamagedFileStays = false;
+				for (const SParsedValue& value : parsed->Values)
+				{
+					if ((value.Flags & ValueFlagInline) != 0u)
+					{
+						bDamaged = bDamaged
+							|| !DecodeStored(value.Stored, (value.Flags & ValueFlagZstd) != 0u, value.RawSize, value.RawHash, true).has_value();
+						continue;
+					}
+					const std::filesystem::path valuePath = GetValuePath(value.RawHash);
+					switch (CheckValueFile(valuePath, value.RawHash, value.RawSize))
+					{
+						case EValueFile::Whole:
+							break;
+						case EValueFile::Missing:
+							bDamaged = true;   // the record dangles: it goes, so a rebuild that fails leaves a miss
+							break;
+						case EValueFile::Damaged:
+							bDamaged = true;
+							if (!platform::RemoveFile(valuePath) && platform::Stat(valuePath).has_value())
+							{
+								bDamagedFileStays = true;
+							}
+							break;
+					}
+				}
+				if (!bDamaged)
+				{
+					return true;   // whole, and its values whole: the read that failed did not fail on their bytes
+				}
+				if (bDamagedFileStays)
+				{
+					return false;
+				}
 			}
-			break;
+			break;   // a record that cannot be parsed, or that names a damaged or missing value: it goes
 		case EReadResult::Failed:
-			break;   // unreadable is damaged, as far as any reader can tell
+			break;   // unreadable is damaged, as far as any reader can tell: deleted, if it can be
 	}
 	return platform::RemoveFile(path) || !platform::Stat(path).has_value();
 }

@@ -11,7 +11,8 @@
 // value at the same moment both succeed (the replace race counts as stored), and the repair after a
 // failed read deletes a value file only when it is damaged (DeleteValueFileIfDamaged). A put of a key
 // whose files are there leaves the value file that holds its bytes and the record that equals it but
-// for its build time in place, also while readers hold them as DirectStorage does (M8 XF5).
+// for its build time in place, also while readers hold them as DirectStorage does, and the rebuild's
+// DeleteRecordIfDamaged deletes only what is damaged (M8 XF5).
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
 // a writer just reused; Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
@@ -1738,6 +1739,73 @@ TEST_F(DerivedDataCacheTest, DeleteRecordKeepsTheRecordWhileAValueFileItNamesCan
 	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
 	EXPECT_FALSE(std::filesystem::exists(recordPath));
 	EXPECT_FALSE(std::filesystem::exists(valuePath));
+}
+
+// M8 XF5: the rebuild's DeleteRecordIfDamaged deletes what of a record is damaged and nothing else. A whole record with a
+// whole value file stays, untouched, also while readers hold both as DirectStorage does (another asset with the same inputs
+// loading them); a zero-filled value file goes with the record that names it, and the next Overwrite put writes both; a
+// missing value file takes the record with it (it would dangle); a record that cannot be parsed goes alone; a damaged value
+// file held without share-delete stays with its record and the call says so, until the holder lets go.
+TEST_F(DerivedDataCacheTest, DeleteRecordIfDamagedLeavesWhatIsWholeAndDeletesWhatIsDamaged)
+{
+	FString error;
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 92u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Header", RandomBytes(500u, 91u)), MakeValue("Data", largeValue) });
+	const hash::SContentHash key = MakeStaticKey(9u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const platform::SFileIdentity recordIdentity = identity(recordPath);
+	const platform::SFileIdentity valueIdentity = identity(valuePath);
+	const std::vector<uint8> zeros(static_cast<size_t>(std::filesystem::file_size(valuePath)), 0u);
+
+	{
+		const CHeldFile heldRecord(recordPath, FILE_SHARE_READ);
+		const CHeldFile heldValue(valuePath, FILE_SHARE_READ);
+		ASSERT_TRUE(heldRecord.IsValid() && heldValue.IsValid());
+		EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	}
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	EXPECT_TRUE(identity(recordPath) == recordIdentity);
+	EXPECT_TRUE(identity(valuePath) == valueIdentity);
+	Ddc.SetVerifyValues(true);
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+
+	ASSERT_TRUE(platform::WriteFileBytes(valuePath, zeros));
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	Ddc.ResetCounters();
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error, EPutValues::Overwrite)) << error.CStr();
+	EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 1u);
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+
+	ASSERT_TRUE(platform::RemoveFile(valuePath));
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath)) << "a record whose value file is missing dangles";
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+
+	ASSERT_TRUE(platform::WriteFileAtomic(recordPath, std::vector<uint8>(64u, 0u)));
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_TRUE(std::filesystem::exists(valuePath)) << "named by no record that can be parsed, and whole";
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+
+	ASSERT_TRUE(platform::WriteFileBytes(valuePath, zeros));
+	{
+		const CHeldFile heldValue(valuePath, FILE_SHARE_READ);
+		ASSERT_TRUE(heldValue.IsValid());
+		EXPECT_FALSE(Ddc.DeleteRecordIfDamaged("Test", key));
+		EXPECT_TRUE(std::filesystem::exists(recordPath));
+		EXPECT_TRUE(std::filesystem::exists(valuePath));
+	}
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
+	EXPECT_TRUE(Ddc.DeleteRecordIfDamaged("Test", key)) << "nothing there is nothing damaged";
+	EXPECT_FALSE(Ddc.DeleteRecordIfDamaged("Bad/Bucket", key));
 }
 
 // The build service's repair after a failed read (M8 decision 2) deletes the value files the read named only where they are

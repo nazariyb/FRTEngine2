@@ -34,6 +34,10 @@
 //   (f)-(i) failed on the M8 tip d297760: the retried consumer was handed the finished step's output again and failed for
 //   good (BUILD001 in a cook, a kept last good output and an error line in a load), and the upstream's own rebuild
 //   joined the finished step and published its damaged locations again (LOAD001 after the second read failure).
+// - (j) two assets with the same bytes share one step key, record and value file (as Demo's three copies of one JPEG): the
+//   rebuild after one's read failed for a moment, its files whole, leaves those files in place for the twin's loads - no
+//   delete, no replace, with or without readers holding them as DirectStorage does - and stores, never builds in memory
+//   (M8 XF5; failed on db6dff8, whose rebuild deleted and rewrote them, or went to memory beside the held files).
 // Dev builds only (the build service is a dev tool, and only Debug and Development check a value's raw hash on read).
 // Every wait is bounded (test::LoadNowWithin, PumpUntil inside EnsureNow, a 60 s registry scan).
 #include <gtest/gtest.h>
@@ -83,6 +87,8 @@
 #include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -309,6 +315,7 @@ protected:
 	static constexpr FStringLiteral AssetPath = "/Project/Data/Значення.durable";
 	static constexpr FStringLiteral DownstreamPath = "/Project/Data/Споживач.durup";
 	static constexpr FStringLiteral SecondPath = "/Project/Data/Другий споживач.durup";
+	static constexpr FStringLiteral TwinPath = "/Project/Data/Близнюк.durable";
 	static constexpr FStringLiteral UpstreamGuid = "6c0f3e2d1b4a49588e7d6c5b4a392817";
 	static constexpr uint32 SourceBytes = 200u * 1024u;
 
@@ -327,6 +334,13 @@ protected:
 		ASSERT_TRUE(platform::WriteFileBytes(source, Source, true, &error)) << error.CStr();
 		Expected.assign({ 'c', 'o', 'u', 'n', 't', 'i', 'n', 'g', ':' });
 		Expected.insert(Expected.end(), Source.begin(), Source.end());
+		if (bWithTwin)
+		{
+			// The same bytes under another name: the same step key, so one record and one value file for both (Demo ships
+			// three copies of one JPEG).
+			ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Близнюк.durable").ToPath(), Source, true,
+				&error)) << error.CStr();
+		}
 		if (bWithDownstream)
 		{
 			// The counting asset's GUID fixed by its meta, and an upstream-builder asset that reads its Header value.
@@ -382,6 +396,11 @@ protected:
 		{
 			SecondId = IdOf(SecondPath);
 			ASSERT_TRUE(SecondId.IsValid());
+		}
+		if (bWithTwin)
+		{
+			TwinId = IdOf(TwinPath);
+			ASSERT_TRUE(TwinId.IsValid());
 		}
 #endif
 	}
@@ -624,6 +643,8 @@ protected:
 	bool bWithSecondConsumer = false;          // (f)-(h): a second upstream-builder asset reads it too
 	SAssetId64 SecondId;
 	std::vector<uint8> SecondExpected;
+	bool bWithTwin = false;                    // (j): an asset with the counting asset's bytes, so its step's key
+	SAssetId64 TwinId;
 	float ServiceVerifyPercent = 0.0f;                    // MakeService's -Ddc:Verify
 	std::optional<jobs::ECommitOrder> ServiceCommitOrder; // ... and commit order (unset: the pool's)
 };
@@ -995,5 +1016,88 @@ TEST_F(BuildServiceDurabilityTwoConsumersTest, AnUpstreamLoadedWhileAConsumerHol
 	EXPECT_EQ(Service->EnsureNow(DownstreamId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
 	ExpectBuiltWithoutFailure(DownstreamId, DownstreamExpected, "the consumer");
 	ExpectOneRepairAndNoFailure(capture);
+	DropManager();
+}
+
+// (j)'s fixture: a twin of the counting asset, with its bytes.
+class BuildServiceDurabilityTwinTest : public BuildServiceDurabilityTest
+{
+protected:
+	BuildServiceDurabilityTwinTest () { bWithTwin = true; }
+};
+
+// (j) M8 XF5: two assets with the same bytes share one step key, one record and one value file, as Demo's three copies of
+// one JPEG do. The rebuild after one's read failed for a moment - another handle refused its open past the backend's
+// retries, its files whole - rebuilds it (the repair, M8 decision 2) and leaves those files as they are: no delete and no
+// replace, since the twin's loads read them - its DirectStorage reads, which share reading only, fail beside a delete's or
+// a rename's handle and keep both from going through. Whether such readers hold the files or not, the asset ends with the
+// twin's stored locations, not a build kept in memory, and the twin, loaded afterwards, reads them with no failure. Failed
+// on db6dff8: with the files held the rebuild went to memory (DeleteRecord could not delete the held value file), and
+// without them DeleteRecord deleted both and the put wrote them again under new identities.
+TEST_F(BuildServiceDurabilityTwinTest, TheRebuildAfterAReadThatFailedForAMomentLeavesTheWholeFilesItsTwinReads)
+{
+	ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
+	ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
+	const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+	ASSERT_EQ(locations.size(), 1u);
+	ASSERT_TRUE(locations[0].File.View().StartsWith("Values/")) << locations[0].File.CStr();
+	ASSERT_TRUE(Service->GetLocations(TwinId).value_or(std::vector<SDdcValueLocation>()) == locations) << "one key, one value file";
+	const std::filesystem::path value = Ddc.GetRoot() / locations[0].File.ToPath();
+	const std::filesystem::path record = TheFileIn("Records");
+	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const platform::SFileIdentity valueIdentity = identity(value);
+	const platform::SFileIdentity recordIdentity = identity(record);
+	ASSERT_TRUE(valueIdentity.IsValid() && recordIdentity.IsValid());
+
+	for (const bool bHeld : { true, false })
+	{
+		SCOPED_TRACE(bHeld ? "the twin's DirectStorage reads hold both files" : "nothing holds them");
+		MakeService();   // a restart: both are state hits, their locations published without a read
+		test::GCountingTestBuilder.ResetBuildCount();
+		Ddc.ResetCounters();
+		ASSERT_EQ(Service->EnsureNow(TwinId), EEnsureResult::Ready);
+		ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
+		std::vector<HANDLE> holders;
+		if (bHeld)
+		{
+			for (const std::filesystem::path& path : { value, record })
+			{
+				holders.push_back(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+					nullptr));
+				ASSERT_NE(holders.back(), INVALID_HANDLE_VALUE);
+			}
+		}
+		const EEnsureResult repair = Service->ReportReadFailure(Id);
+		const EEnsureResult rebuilt = Service->EnsureNow(Id);
+		for (const HANDLE holder : holders)
+		{
+			CloseHandle(holder);
+		}
+		EXPECT_NE(repair, EEnsureResult::Failed);
+		EXPECT_EQ(rebuilt, EEnsureResult::Ready);
+		EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the repair rebuilt it";
+		EXPECT_EQ(Service->GetCounters().TransientBuilds, 0u) << "stored, not kept in memory";
+		EXPECT_TRUE(Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>()) == locations) << "the twin's stored value";
+		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
+		EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+		EXPECT_TRUE(identity(value) == valueIdentity) << "the value file the twin reads was deleted or replaced";
+		EXPECT_TRUE(identity(record) == recordIdentity) << "the record the twin reads was deleted or replaced";
+	}
+
+	CStreamableManager& manager = MakeManager();
+	test::CLogCapture capture;
+	const HAsset slot = test::LoadNowWithin(manager, TwinId, 10.0);
+	Pump();
+	EXPECT_TRUE(assets::detail::IsReady(slot));
+	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
+	ASSERT_NE(payload, nullptr);
+	EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
+		<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
+	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u);
+	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Line.Contains("LOAD001")) << entry.Line.CStr();
+	}
 	DropManager();
 }

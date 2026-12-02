@@ -423,7 +423,8 @@ public:
 	 * value file it names are gone afterwards (deleted now, or there was none). False when one of them still exists
 	 * (another program holds it without share-delete): then the record is kept whenever a value file stayed, so a later
 	 * call can still find that file, and a Put would not replace it - the caller must not rebuild into the DDC expecting
-	 * fresh bytes. Thread-safe like the other calls.
+	 * fresh bytes. Thread-safe like the other calls. The build service's rebuild after a failed read uses
+	 * DeleteRecordIfDamaged instead, which leaves whole files to the loads that read them (M8 XF5).
 	 */
 	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
 
@@ -439,6 +440,22 @@ public:
 	 * when a damaged one stays (another program holds it without share-delete). Thread-safe like the other calls.
 	 */
 	bool DeleteValueFileIfDamaged (const SDdcValueLocation& Location);
+
+	/**
+	 * The rebuild's DeleteRecord after a failed read (M6 decision 36, M8 decision 2; the build service's step planned with the
+	 * repair): deletes what of Key's record in Bucket is damaged, so the rebuild's Put (EPutValues::Overwrite) writes it
+	 * again, and leaves what is whole (M8 XF5). A value file the record names goes when it is damaged as
+	 * DeleteValueFileIfDamaged judges it; the record goes when it cannot be parsed (or read), when an inline value does not
+	 * decode to its raw hash, or when a value file it names was damaged or is missing - but not while a damaged value file
+	 * stays, so a later call can still find that file. A whole record whose value files are all whole stays, and so do they:
+	 * the read that failed did not fail on their bytes (another handle refused the open past the backend's retries), and
+	 * other loads of the same content-addressed files - another asset with the same inputs - may be reading them now, which
+	 * a delete or a replace would fail. The check reads and hashes each value file, whatever SetVerifyValues says. True when
+	 * no damaged file stays (none was there, all was whole, or it is gone now); false when a damaged one stays (another
+	 * program holds it without share-delete): the caller must not rebuild into the DDC expecting it replaced. Thread-safe
+	 * like the other calls.
+	 */
+	bool DeleteRecordIfDamaged (FStringView Bucket, const hash::SContentHash& Key);
 
 	// Puts (Key, Inputs) first in StaticKey's manifest: any older set with the same Key goes, and at
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other
