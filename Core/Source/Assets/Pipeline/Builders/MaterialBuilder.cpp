@@ -59,11 +59,11 @@
  * Problems are Reported with their field path (`base`, a field's); a `base:` that cannot be used is BUILD001 (decision 13):
  * one that names nothing (the build service records the absent asset, so the material builds again once it appears), one
  * that names a sub-asset its asset does not have (a `material:` label the glTF no longer has: "names no sub-asset <label>
- * of <model>", M9a decision 16), a base whose output is no frt.Material, a sub-asset of another kind than `material:`
- * (refused before anything is asked for), and a base whose output the build service cannot hand over (built in memory
- * only, which the service reports itself, or gone from the DDC: the BUILD001 then says it is the consequence). A cycle is
- * the scheduler's. A model material is BUILD001 when its intermediate cannot be had or read, or describes no material (or
- * two) of the sub-asset's label.
+ * of <model>", M9a decision 16), a base whose output is no frt.Material, a sub-asset of another kind than `material:` or
+ * one named by its native id (`sub: $<hex>`, which says nothing of its kind; both refused before anything is asked for),
+ * and a base whose output the build service cannot hand over (built in memory only, which the service reports itself, or
+ * gone from the DDC: the BUILD001 then says it is the consequence). A cycle is the scheduler's. A model material is
+ * BUILD001 when its intermediate cannot be had or read, or describes no material (or two) of the sub-asset's label.
  */
 namespace frt::assets
 {
@@ -550,10 +550,12 @@ private:
 
 	/**
 	 * The root `base:` as a reference (decision 14): `{ $asset, sub?, path? }` or null (no base). A malformed map, a text
-	 * form or a row reference is DATA009. A sub-asset is a base when it can be a material: a model's `material:` entry
-	 * (built from the model's intermediate, M9a decision 17) or one named by its native id (`sub: $<hex>`, whose output
-	 * ReadBase checks); a sub-asset of any other kind (`mesh:`, `image:`, a texture's `variant:`) is BUILD001, refused
-	 * before anything is asked for.
+	 * form or a row reference is DATA009. A sub-asset is a base when its label says it is a model's `material:` entry
+	 * (built from the model's intermediate, M9a decision 17). Any other is BUILD001, refused before anything is asked for:
+	 * a sub-asset of another kind (`mesh:`, `image:`, a texture's `variant:`), and one named by its native id (`sub:
+	 * $<hex>`), whose kind the builder cannot tell - asked for, an `image:` entry (no build in M9a) would fail in the
+	 * scheduler with no code and no field path, and a `mesh:` one would build an unrelated mesh first. Canonical writers
+	 * spell a sub-asset by its label whenever the label gives its id, so only a hand-written base meets this.
 	 */
 	static EBuildResult ReadBaseReference (IBuildContext& Context, HDataNode Node, SArchiveRef& Out)
 	{
@@ -570,7 +572,14 @@ private:
 				Out.Row, Out.Id.Guid.ToString()), BaseKey, Node);
 			return EBuildResult::Failed;
 		}
-		if (!Out.IsNull() && Out.Id.SubId != 0u && !Out.Sub.IsEmpty() && !Out.Sub.View().StartsWith(MaterialSubPrefix))
+		if (!Out.IsNull() && Out.Id.SubId != 0u && Out.Sub.IsEmpty())
+		{
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names the sub-asset {} by its native id, which "
+				"does not say it is a material: name a model's material by its label (sub: \"material:<label>\")", DescribeId(Out.Id)),
+				BaseKey, Node);
+			return EBuildResult::Failed;
+		}
+		if (!Out.IsNull() && Out.Id.SubId != 0u && !Out.Sub.View().StartsWith(MaterialSubPrefix))
 		{
 			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names the sub-asset {} ({}), not a material",
 				DescribeId(Out.Id), Out.Sub), BaseKey, Node);
@@ -592,11 +601,11 @@ private:
 		case EInputResult::Missing:
 			if (Ref.Id.SubId != 0u)
 			{
-				// No record has the sub-asset: a `material:` label the model's source no longer has (renamed or gone; REF005
-				// and SubAssets.Renamed arrive with M11's Confirm rename, M9a decision 16), or a model that went.
+				// No record has the sub-asset (ReadBaseReference let only a `material:` label through): a label the model's
+				// source no longer has (renamed or gone; REF005 and SubAssets.Renamed arrive with M11's Confirm rename, M9a
+				// decision 16), or a model that went.
 				data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names no sub-asset {} of {} (path hint {})",
-					Ref.Sub.IsEmpty() ? FString::Format("${:016x}", Ref.Id.SubId) : Ref.Sub, Ref.Id.Guid.ToString(),
-					Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
+					Ref.Sub, Ref.Id.Guid.ToString(), Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
 				return EBuildResult::Failed;
 			}
 			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names nothing ({}, path hint {})", DescribeId(Ref.Id),

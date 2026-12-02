@@ -16,8 +16,9 @@
 //   no error, and both probes are asked (recorded Build:Path inputs); an empty slot asks nothing;
 // - a document whose `base:` names the sub-asset reads its Header by the sub-asset's id and overrides it per leaf (a group
 //   leaf it states, a null texture), keeping every other leaf decided; a `base:` naming a `mesh:`, `image:` or `variant:`
-//   entry is BUILD001 "not a material" at `base`, asking nothing; one naming a label the model no longer has is BUILD001
-//   at `base` naming the label and the model;
+//   entry is BUILD001 "not a material" at `base`, asking nothing; one naming a sub-asset by its native id (`sub: $<hex>`,
+//   whose kind the builder cannot tell) is BUILD001 at `base` asking for the label, also asking nothing - even when the
+//   id is a material's; one naming a label the model no longer has is BUILD001 at `base` naming the label and the model;
 // - the base never follows SubAssets.Remap: a document that is its own model's Remap target asks for the imported
 //   material's Header (never its own) and builds; the sub-asset's build asks no Remap either;
 // - an intermediate not current yet gives NeedInputs once and nothing else; one the context cannot hand over, one that
@@ -695,13 +696,39 @@ TEST(MaterialFromModelTest, ABaseNamingAMeshAnImageOrAVariantIsBuild001NotAMater
 	}
 }
 
+TEST(MaterialFromModelTest, ABaseNamingASubAssetByItsNativeIdIsBuild001AskingForTheLabelAndAsksForNothing)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	// Asked for, an `image:` entry (no build in M9a) would fail in the scheduler with no code and no field path, and a
+	// `mesh:` entry would build the model's mesh first: the builder cannot tell a native id's kind, so it refuses every one,
+	// a material's own id among them (the label is the way to name it).
+	for (const uint64 id : { uint64 { 0xffu }, MakeSubId(BodyLabel), MakeSubId("mesh:#flat"), MakeSubId("image:Колір") })
+	{
+		const std::unique_ptr<CModelBuildContext> document = MakeDocumentContext(FString::Format(
+			"base: {{ $asset: {}, sub: ${:016x}, path: {} }}\nroughness: 0.5\n", ModelGuid, id, ModelPath).View());
+		document->Serve(SubAsset(BodyLabel), {});
+		EBuildResult result = EBuildResult::Ok;
+		EXPECT_FALSE(Build(*document, &result).has_value());
+		EXPECT_EQ(result, EBuildResult::Failed);
+		ASSERT_EQ(document->Diagnostics.size(), 1u) << document->Describe().CStr();
+		EXPECT_EQ(document->Diagnostics[0].Code, Build001);
+		EXPECT_EQ(document->Diagnostics[0].Message, FString::Format("base: names the sub-asset {}#{:016x} by its native id, which does not "
+			"say it is a material: name a model's material by its label (sub: \"material:<label>\")", Guid(ModelGuid).ToString(), id).View())
+			<< document->Describe().CStr();
+		EXPECT_EQ(document->Diagnostics[0].FieldPath, FStringView("base"));
+		EXPECT_EQ(document->Diagnostics[0].Subject, FStringView(DocumentPath));
+		EXPECT_TRUE(document->UpstreamsAsked.empty()) << "refused before anything is asked for";
+		EXPECT_TRUE(document->IntermediatesAsked.empty());
+	}
+}
+
 TEST(MaterialFromModelTest, ABaseNamingALabelTheModelNoLongerHasIsBuild001AtBaseNamingTheLabelAndTheModel)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	const std::pair<FString, FString> cases[] = {
 		{ FString::Format("sub: \"material:Gone\", path: {}", ModelPath), FString::Format("base: names no sub-asset material:Gone of {} (path hint {})",
 			Guid(ModelGuid).ToString(), ModelPath) },
-		{ FString("sub: $00000000000000ff"), FString::Format("base: names no sub-asset $00000000000000ff of {} (path hint none)",
+		{ FString("sub: \"material:Колишній\""), FString::Format("base: names no sub-asset material:Колишній of {} (path hint none)",
 			Guid(ModelGuid).ToString()) },
 	};
 	for (const auto& [reference, message] : cases)
