@@ -3107,11 +3107,14 @@ bool AreGpuTestsOn ()
  * side up to MaxSide, or one batch in eight up to LargeSide; Normal or High at random), as frames would: after each issue it
  * publishes as the GpuTextures pool will - the unpublished batches in issue order, stopping at the first not yet reported -
  * checking at each publication that the batch's fence is reached, and reads the first and last mip of every texture of
- * one published batch in five back. Every report is counted against its fence by the sink. Returns how many batches were reported after a batch issued
- * after them. With bBuffers (M9a decision 27), each batch also writes 0 to 2 buffers, one group each, after its textures:
- * up to MaxSide * MaxSide * 4 bytes, or one buffer in eight up to 20 MiB, split as the GpuGeometry pool splits a stream -
- * into writes of GetMaxReadBytes() at increasing offsets, the last shorter - and read back whole where its batch's textures
- * are.
+ * one published batch in five back. Every report is counted against its fence by the sink. Returns how many batches were
+ * reported after a batch issued after them. With bBuffers (M9a decision 27), each batch also writes 0 to 2 buffers, one
+ * group each, after its textures: up to MaxSide * MaxSide * 4 bytes, or one buffer in eight up to 20 MiB, in writes of at
+ * most GetMaxReadBytes() at increasing offsets. Half of them, at random, are split as the GpuGeometry pool splits a stream
+ * - writes of GetMaxReadBytes(), the last shorter - and read back whole where their batch's textures are; the other half
+ * start with a write of an odd length below that, so every later write of the buffer is at an odd offset from an unaligned
+ * source address, and each such buffer is read back whole at its batch's publication (on the hardware adapter the pool's
+ * split alone never leaves offsets 0 and 16 MiB or the vector's aligned base: D9's review).
  */
 uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 LargeSide, uint64 Seed, bool bBuffers = false)
 {
@@ -3135,11 +3138,14 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		uint32 Groups = 0u;
 		std::vector<std::unique_ptr<CTestTexture>> Textures;
 		std::vector<std::unique_ptr<CTestBuffer>> Buffers;
+		std::vector<uint8> OddOffsets;   // per buffer: written at odd offsets (read back at every publication)
 		std::deque<std::vector<uint8>> Sources;
 	};
 	const uint32 maxWriteBytes = backend->GetMaxReadBytes();
 	uint32 buffersWritten = 0u;
 	uint32 buffersSplit = 0u;
+	uint32 buffersAtOddOffsets = 0u;
+	uint32 oddBuffersReadBack = 0u;
 	std::deque<SIssued> unpublished;
 	CBackendFirst backendFirst(backend);
 	std::vector<uint64> issueOrder;
@@ -3158,16 +3164,21 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 			{
 				EXPECT_FALSE(report.Status.bFailed) << "batch " << front.Batch.Value << " group " << report.Status.Group;
 			}
-			if (publishOrder.size() % 5u == 0u)
+			const bool bReadBack = publishOrder.size() % 5u == 0u;
+			if (bReadBack)
 			{
 				for (std::unique_ptr<CTestTexture>& texture : front.Textures)
 				{
 					EXPECT_TRUE(ReadsBackAsWritten(*texture, fence, 0u, 1u));
 					EXPECT_TRUE(ReadsBackAsWritten(*texture, fence, texture->Mips - 1u, 1u));
 				}
-				for (std::unique_ptr<CTestBuffer>& buffer : front.Buffers)
+			}
+			for (size_t n = 0u; n < front.Buffers.size(); ++n)
+			{
+				if (bReadBack || front.OddOffsets[n] != 0u)
 				{
-					EXPECT_TRUE(BufferReadsBackAsWritten(*buffer, fence, 0u, buffer->Size));
+					EXPECT_TRUE(BufferReadsBackAsWritten(*front.Buffers[n], fence, 0u, front.Buffers[n]->Size));
+					oddBuffersReadBack += front.OddOffsets[n] != 0u ? 1u : 0u;
 				}
 			}
 			publishOrder.push_back(front.Batch.Value);
@@ -3200,14 +3211,21 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 			const uint64 size = 1u + random() % limit;
 			CTestBuffer& buffer = *issued.Buffers.emplace_back(std::make_unique<CTestBuffer>(Device, nextTexture++, size));
 			EXPECT_NE(buffer.GetNative(), nullptr) << buffer.Error.CStr();
-			for (uint64 offset = 0u; offset < size; offset += maxWriteBytes)
+			// The first write: GetMaxReadBytes() (or the whole buffer), or an odd length in [1, that] - after which every
+			// write of the buffer starts at an odd offset (GetMaxReadBytes() is even) from an unaligned source address.
+			const uint64 whole = std::min<uint64>(maxWriteBytes, size);
+			const uint64 first = random() % 2u == 0u ? whole : 1u + 2u * (random() % ((whole + 1u) / 2u));
+			for (uint64 offset = 0u; offset < size;)
 			{
-				const uint32 bytes = static_cast<uint32>(std::min<uint64>(maxWriteBytes, size - offset));
-				writes.push_back(MakeBufferWrite(buffer.GetNative(), offset, buffer.Bytes.data() + offset, bytes));
+				const uint64 bytes = offset == 0u ? first : std::min<uint64>(maxWriteBytes, size - offset);
+				writes.push_back(MakeBufferWrite(buffer.GetNative(), offset, buffer.Bytes.data() + offset, static_cast<uint32>(bytes)));
+				offset += bytes;
 			}
 			groupEnds.push_back(static_cast<uint32>(writes.size()));
+			issued.OddOffsets.push_back(first < whole ? 1u : 0u);
 			++buffersWritten;
 			buffersSplit += size > maxWriteBytes ? 1u : 0u;
+			buffersAtOddOffsets += first < whole ? 1u : 0u;
 		}
 		issued.Groups = textures + buffers;
 		groupsIssued += textures + buffers;
@@ -3240,8 +3258,14 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 	EXPECT_EQ(stats.ReadsInFlight, 0u);
 	backend.reset();
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
-	std::printf("[          ] %u batches, %zu groups (%u buffers, %u split), %u reported after a later-issued batch, %u fenced reports, "
-		"%u before their fence\n", Batches, groupsIssued, buffersWritten, buffersSplit, lateReports, sink.GetFencedReports(), sink.GetViolations());
+	if (bBuffers)
+	{
+		EXPECT_GT(oddBuffersReadBack, 0u) << "no buffer written at odd offsets was read back";
+		EXPECT_EQ(oddBuffersReadBack, buffersAtOddOffsets) << "every buffer written at odd offsets is read back";
+	}
+	std::printf("[          ] %u batches, %zu groups (%u buffers, %u split, %u at odd offsets), %u reported after a later-issued batch, "
+		"%u fenced reports, %u before their fence\n", Batches, groupsIssued, buffersWritten, buffersSplit, buffersAtOddOffsets, lateReports,
+		sink.GetFencedReports(), sink.GetViolations());
 	return lateReports;
 }
 
@@ -4581,8 +4605,9 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 // Decision 9 on a real GPU: 200 batches of mixed sizes (one in eight with sides up to 2048, a 16 MiB mip 0) at Normal and
 // High, every report counted against its batch's fence - 0 before it - published in issue order, read back equal. From M9a
 // (decision 27, piece D9) the batches mix buffer writes with the texture writes: 0 to 2 buffers a batch, one in eight up to
-// 20 MiB and split into writes of GetMaxReadBytes() at increasing offsets, read back whole in the published batches whose
-// textures are read back; DirectStorage logs no error record (RunGpuBatches).
+// 20 MiB, in writes of at most GetMaxReadBytes() at increasing offsets - half split as the pool splits a stream and read back
+// whole in the published batches whose textures are read back, half written at odd offsets from unaligned sources after an
+// odd first write and each read back whole; DirectStorage logs no error record (RunGpuBatches).
 TEST(DirectStorageGpuTest, TwoHundredBatchesOfMixedSizesAreReportedOnlyOnceTheirFenceIsReached)
 {
 	if (!AreGpuTestsOn())
