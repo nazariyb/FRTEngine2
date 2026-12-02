@@ -170,13 +170,17 @@ TEST(StreamableTransient, ANowTransientIsReadyOnReturnAndHoldsItsImportsWithPriv
 }
 
 // Now finalizes past an import that still loads - its type judges what FindSlot answers (the test model names the slot) -
-// so it is Ready on return; a Pump transient with the same import waits in WaitingDeps until the import settled, like a
-// read load's owner.
-TEST(StreamableTransient, ANowTransientNamesAnImportStillLoadingWhileAPumpOneWaitsForIt)
+// so it is Ready on return. A Pump transient with such an import waits in WaitingDeps until the import settled, like a
+// read load's owner: a wait on its handle finalizes the import too (its request pins its imports' closure), and the
+// transient holds its import from the start, so a ref taken on it while it loads keeps the import loading once the
+// transient's request and the import's own handle went (as a walked owner holds its dependencies, §8.7).
+TEST(StreamableTransient, ANowTransientNamesALoadingImportWhileAPumpOneHoldsItAndWaitsForIt)
 {
 	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
 	const SAssetId64 slow = TestId(2u);
+	const SAssetId64 later = TestId(3u);
 	world.AddAsset(slow, test::STestAssetTypes::BlobIndex, { "slow" });
+	world.AddAsset(later, test::STestAssetTypes::BlobIndex, { "later" });
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&slow, 1u)));
 	const HAsset slowSlot = world.Handles.back().GetSlot();
 	ASSERT_TRUE(WaitFor(world, [&] { return world.Fake.GetPendingGroupCount() >= 1u; }));
@@ -184,23 +188,49 @@ TEST(StreamableTransient, ANowTransientNamesAnImportStillLoadingWhileAPumpOneWai
 	const STransientImport imports[] = { { SAssetId { TestGuid(2u), 0u }, slowSlot } };
 	const FString text = ModelText("model", { TestGuid(2u) });
 
-	CStreamableHandle now = Register(world, 1u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Now);
-	EXPECT_TRUE(now.IsComplete());
-	EXPECT_EQ(world.StateOf(now.GetSlot()), EAssetState::Ready);
-	EXPECT_EQ(ModelOf(now.GetSlot()).Deps, std::vector<HAsset>({ slowSlot })) << "its Finalize was answered the loading import's slot";
-	EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Reading) << "and nothing waited for it";
+	{
+		CStreamableHandle now = Register(world, 1u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Now);
+		EXPECT_TRUE(now.IsComplete());
+		EXPECT_EQ(world.StateOf(now.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(ModelOf(now.GetSlot()).Deps, std::vector<HAsset>({ slowSlot })) << "its Finalize was answered the loading import's slot";
+		EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Reading) << "and nothing waited for it";
+	}
+	world.Pump();   // the Now transient goes, and its private ref on the import with it
 
 	CStreamableHandle pumped = Register(world, 2u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
 	EXPECT_FALSE(pumped.IsComplete());
 	const HAsset pumpedSlot = pumped.GetSlot();
 	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(pumpedSlot) == EAssetState::WaitingDeps; })) << "decoded, waiting for its import";
 	world.Fake.CompleteAll();
-	ASSERT_TRUE(pumped.WaitUntilComplete(10.0));
+	ASSERT_TRUE(pumped.WaitUntilComplete(10.0)) << "the wait finalized its import too";
 	EXPECT_EQ(world.StateOf(slowSlot), EAssetState::Ready);
 	EXPECT_EQ(world.StateOf(pumpedSlot), EAssetState::Ready);
 	EXPECT_EQ(ModelOf(pumpedSlot).Deps, std::vector<HAsset>({ slowSlot }));
-	world.Handles.push_back(std::move(now));
 	world.Handles.push_back(std::move(pumped));
+
+	CStreamableHandle laterHandle = world.Get().Request(std::span<const SAssetId64>(&later, 1u));
+	const HAsset laterSlot = laterHandle.GetSlot();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Fake.GetPendingGroupCount() >= 1u; }));
+	const STransientImport laterImports[] = { { SAssetId { TestGuid(3u), 0u }, laterSlot } };
+	CStreamableHandle held = Register(world, 3u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(3u) }), laterImports,
+		ETransientPublish::Pump);
+	const HAsset heldSlot = held.GetSlot();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(heldSlot) == EAssetState::WaitingDeps; }));
+	assets::detail::AddPublicRef(heldSlot);   // a ref taken on it mid-load (a TAssetPtr)
+	held.Release();
+	laterHandle.Release();
+	world.Pump();
+	ASSERT_TRUE(world.Table.IsLive(laterSlot)) << "the loading transient holds its import: it keeps loading";
+	EXPECT_EQ(world.StateOf(laterSlot), EAssetState::Reading);
+	EXPECT_EQ(world.CountOf(laterSlot, ESlotCount::Private), 1u);
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(heldSlot) == EAssetState::Ready; }));
+	EXPECT_EQ(ModelOf(heldSlot).Deps, std::vector<HAsset>({ laterSlot }));
+	EXPECT_EQ(world.StateOf(laterSlot), EAssetState::Ready);
+	assets::detail::ReleasePublicRef(heldSlot);
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(heldSlot));
+	EXPECT_EQ(world.StateOf(laterSlot), EAssetState::Cached) << "a catalog asset: its last ref gone, Cached";
 }
 
 // A Now transient whose Decode fails is Failed on return with its Failed placeholder and one LOAD001 line, as a read load
