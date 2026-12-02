@@ -104,6 +104,86 @@ uint32 PackSnorm2x16 (float U, float V)
 	return (static_cast<uint32>(qu) & 0xFFFFu) | (static_cast<uint32>(qv) << 16u);
 }
 
+// EnsureModel's CPU part (M9a decision 19), moved here verbatim so that ModelKernelGoldenTest can record what it gives
+// (ComputeModelGpuInputsForTest): the RT records, the model bounds and each section's area, centroid and bounds.
+void ComputeModelGpuInputs (const SRenderModel& Model, SModelGpuInputs& Out)
+{
+	const uint32 vertexCount = Model.Vertices.Count();
+	std::vector<uint8> rt(static_cast<size_t>(vertexCount) * gpu::RtVertexStride);
+	DirectX::XMFLOAT3 bmin = { 1e30f, 1e30f, 1e30f };
+	DirectX::XMFLOAT3 bmax = { -1e30f, -1e30f, -1e30f };
+	for (uint32 i = 0; i < vertexCount; ++i)
+	{
+		const SVertex& v = Model.Vertices[i];
+		uint32* dst = reinterpret_cast<uint32*>(rt.data() + static_cast<size_t>(i) * gpu::RtVertexStride);
+		memcpy(dst, &v.Position, 12u);
+		bmin = { (std::min)(bmin.x, v.Position.x), (std::min)(bmin.y, v.Position.y), (std::min)(bmin.z, v.Position.z) };
+		bmax = { (std::max)(bmax.x, v.Position.x), (std::max)(bmax.y, v.Position.y), (std::max)(bmax.z, v.Position.z) };
+
+		float nu, nv;
+		PackOctahedral(v.Normal.x, v.Normal.y, v.Normal.z, nu, nv);
+		dst[3] = PackSnorm2x16(nu, nv);
+
+		// Tangent sign: does the stored bitangent agree with cross(N, T)?
+		const float cx = v.Normal.y * v.Tangent.z - v.Normal.z * v.Tangent.y;
+		const float cy = v.Normal.z * v.Tangent.x - v.Normal.x * v.Tangent.z;
+		const float cz = v.Normal.x * v.Tangent.y - v.Normal.y * v.Tangent.x;
+		const float handed = cx * v.Bitangent.x + cy * v.Bitangent.y + cz * v.Bitangent.z;
+		float tu, tv;
+		PackOctahedral(v.Tangent.x, v.Tangent.y, v.Tangent.z, tu, tv);
+		dst[4] = (PackSnorm2x16(tu, tv) & ~1u) | (handed < 0.0f ? 1u : 0u);
+		memcpy(dst + 5, &v.Uv, 8u);
+	}
+	Out.RtVertices = std::move(rt);
+	Out.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3{};
+	Out.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3{};
+
+	// Per-section surface area and centroid, for the raster preview's energy balance and
+	// emitter stand-ins (instances scale them; the triangles themselves stay on the GPU).
+	Out.SectionArea.assign(Model.Sections.Count(), 0.0f);
+	Out.SectionCentroid.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
+	Out.SectionBoundsMin.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
+	Out.SectionBoundsMax.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
+	for (uint32 s = 0; s < Model.Sections.Count(); ++s)
+	{
+		const SRenderSection& section = Model.Sections[s];
+		double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
+		DirectX::XMFLOAT3 smin = { 1e30f, 1e30f, 1e30f };
+		DirectX::XMFLOAT3 smax = { -1e30f, -1e30f, -1e30f };
+		for (uint32 t = 0; t + 2u < section.IndexCount; t += 3u)
+		{
+			const uint32 base = section.IndexOffset + t;
+			if (base + 2u >= Model.Indices.Count())
+			{
+				break;
+			}
+			const Vector3f& a = Model.Vertices[Model.Indices[base + 0u] + section.VertexOffset].Position;
+			const Vector3f& b = Model.Vertices[Model.Indices[base + 1u] + section.VertexOffset].Position;
+			const Vector3f& c = Model.Vertices[Model.Indices[base + 2u] + section.VertexOffset].Position;
+			const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+			const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+			const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+			const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
+			for (const Vector3f* v : { &a, &b, &c })
+			{
+				smin = { (std::min)(smin.x, v->x), (std::min)(smin.y, v->y), (std::min)(smin.z, v->z) };
+				smax = { (std::max)(smax.x, v->x), (std::max)(smax.y, v->y), (std::max)(smax.z, v->z) };
+			}
+			area += triArea;
+			cx += triArea * (a.x + b.x + c.x) / 3.0;
+			cy += triArea * (a.y + b.y + c.y) / 3.0;
+			cz += triArea * (a.z + b.z + c.z) / 3.0;
+		}
+		Out.SectionArea[s] = static_cast<float>(area);
+		Out.SectionBoundsMin[s] = smax.x >= smin.x ? smin : Out.BoundsMin;
+		Out.SectionBoundsMax[s] = smax.x >= smin.x ? smax : Out.BoundsMax;
+		if (area > 0.0)
+		{
+			Out.SectionCentroid[s] = { static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area) };
+		}
+	}
+}
+
 // Walker/Vose alias table. Weights must be >= 0; an all-zero set degrades to uniform.
 void BuildAliasTable (const std::vector<float>& Weights, std::vector<gpu::SAliasEntry>& Out)
 {
@@ -299,6 +379,14 @@ bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Store
 #endif
 }
 
+
+#if FRT_WITH_DEV_TOOLS
+void ComputeModelGpuInputsForTest (const SRenderModel& Model, SModelGpuInputs& Out)
+{
+	Out = SModelGpuInputs {};
+	ComputeModelGpuInputs(Model, Out);
+}
+#endif
 
 void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& InLiveObjects,
 	rhi::CPipelineLibrary& InPipelines)
@@ -557,78 +645,15 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		Device->Destroy(entry.Indices);
 
 		const uint32 vertexCount = Model.Vertices.Count();
-		std::vector<uint8> rt(static_cast<size_t>(vertexCount) * gpu::RtVertexStride);
-		DirectX::XMFLOAT3 bmin = { 1e30f, 1e30f, 1e30f };
-		DirectX::XMFLOAT3 bmax = { -1e30f, -1e30f, -1e30f };
-		for (uint32 i = 0; i < vertexCount; ++i)
-		{
-			const SVertex& v = Model.Vertices[i];
-			uint32* dst = reinterpret_cast<uint32*>(rt.data() + static_cast<size_t>(i) * gpu::RtVertexStride);
-			memcpy(dst, &v.Position, 12u);
-			bmin = { (std::min)(bmin.x, v.Position.x), (std::min)(bmin.y, v.Position.y), (std::min)(bmin.z, v.Position.z) };
-			bmax = { (std::max)(bmax.x, v.Position.x), (std::max)(bmax.y, v.Position.y), (std::max)(bmax.z, v.Position.z) };
-
-			float nu, nv;
-			PackOctahedral(v.Normal.x, v.Normal.y, v.Normal.z, nu, nv);
-			dst[3] = PackSnorm2x16(nu, nv);
-
-			// Tangent sign: does the stored bitangent agree with cross(N, T)?
-			const float cx = v.Normal.y * v.Tangent.z - v.Normal.z * v.Tangent.y;
-			const float cy = v.Normal.z * v.Tangent.x - v.Normal.x * v.Tangent.z;
-			const float cz = v.Normal.x * v.Tangent.y - v.Normal.y * v.Tangent.x;
-			const float handed = cx * v.Bitangent.x + cy * v.Bitangent.y + cz * v.Bitangent.z;
-			float tu, tv;
-			PackOctahedral(v.Tangent.x, v.Tangent.y, v.Tangent.z, tu, tv);
-			dst[4] = (PackSnorm2x16(tu, tv) & ~1u) | (handed < 0.0f ? 1u : 0u);
-			memcpy(dst + 5, &v.Uv, 8u);
-		}
-		entry.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3{};
-		entry.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3{};
-
-		// Per-section surface area and centroid, for the raster preview's energy balance and
-		// emitter stand-ins (instances scale them; the triangles themselves stay on the GPU).
-		entry.SectionArea.assign(Model.Sections.Count(), 0.0f);
-		entry.SectionCentroid.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		entry.SectionBoundsMin.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		entry.SectionBoundsMax.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		for (uint32 s = 0; s < Model.Sections.Count(); ++s)
-		{
-			const SRenderSection& section = Model.Sections[s];
-			double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
-			DirectX::XMFLOAT3 smin = { 1e30f, 1e30f, 1e30f };
-			DirectX::XMFLOAT3 smax = { -1e30f, -1e30f, -1e30f };
-			for (uint32 t = 0; t + 2u < section.IndexCount; t += 3u)
-			{
-				const uint32 base = section.IndexOffset + t;
-				if (base + 2u >= Model.Indices.Count())
-				{
-					break;
-				}
-				const Vector3f& a = Model.Vertices[Model.Indices[base + 0u] + section.VertexOffset].Position;
-				const Vector3f& b = Model.Vertices[Model.Indices[base + 1u] + section.VertexOffset].Position;
-				const Vector3f& c = Model.Vertices[Model.Indices[base + 2u] + section.VertexOffset].Position;
-				const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
-				const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
-				const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-				const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
-				for (const Vector3f* v : { &a, &b, &c })
-				{
-					smin = { (std::min)(smin.x, v->x), (std::min)(smin.y, v->y), (std::min)(smin.z, v->z) };
-					smax = { (std::max)(smax.x, v->x), (std::max)(smax.y, v->y), (std::max)(smax.z, v->z) };
-				}
-				area += triArea;
-				cx += triArea * (a.x + b.x + c.x) / 3.0;
-				cy += triArea * (a.y + b.y + c.y) / 3.0;
-				cz += triArea * (a.z + b.z + c.z) / 3.0;
-			}
-			entry.SectionArea[s] = static_cast<float>(area);
-			entry.SectionBoundsMin[s] = smax.x >= smin.x ? smin : entry.BoundsMin;
-			entry.SectionBoundsMax[s] = smax.x >= smin.x ? smax : entry.BoundsMax;
-			if (area > 0.0)
-			{
-				entry.SectionCentroid[s] = { static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area) };
-			}
-		}
+		SModelGpuInputs inputs;
+		ComputeModelGpuInputs(Model, inputs);
+		const std::vector<uint8>& rt = inputs.RtVertices;
+		entry.BoundsMin = inputs.BoundsMin;
+		entry.BoundsMax = inputs.BoundsMax;
+		entry.SectionArea = std::move(inputs.SectionArea);
+		entry.SectionCentroid = std::move(inputs.SectionCentroid);
+		entry.SectionBoundsMin = std::move(inputs.SectionBoundsMin);
+		entry.SectionBoundsMax = std::move(inputs.SectionBoundsMax);
 
 		// Each buffer in Common, as nvrhi creates every buffer of the default heap, with the usage flags nvrhi's D3D12
 		// backend ignores (d3d12-buffer.cpp:62-135) and its validation layer and Vulkan read: the BLAS build's inputs

@@ -68,6 +68,27 @@ struct SSceneStats
 	uint64 TextureBytes = 0u;
 };
 
+// What CGpuScene::EnsureModel computes on the CPU from a model's streams before it uploads them (asset-manager M9a decision
+// 19): the RT vertex stream (gpu::RtVertexStride bytes per vertex), the bounds over every vertex (zero without one), and per
+// section its surface area, its area-weighted centroid (zero without area) and its bounds (the model's without a triangle).
+struct SModelGpuInputs
+{
+	std::vector<uint8> RtVertices;
+	DirectX::XMFLOAT3 BoundsMin = {};
+	DirectX::XMFLOAT3 BoundsMax = {};
+	std::vector<float> SectionArea;
+	std::vector<DirectX::XMFLOAT3> SectionCentroid;
+	std::vector<DirectX::XMFLOAT3> SectionBoundsMin;
+	std::vector<DirectX::XMFLOAT3> SectionBoundsMax;
+};
+
+#if FRT_WITH_DEV_TOOLS
+// Test seam (M9a piece K9a, decision 19; dev builds with the renderer): EnsureModel's CPU part for Model - the one function
+// EnsureModel calls - on the calling thread, into Out (replaced). ModelKernelGoldenTest records and checks
+// Core-Test/Assets/Golden/MeshKernel-Demo.txt through it. Until R9b deletes it.
+FRT_CORE_API void ComputeModelGpuInputsForTest (const SRenderModel& Model, SModelGpuInputs& Out);
+#endif
+
 // Raster preview draw (one per instance x section).
 struct SSceneDraw
 {
