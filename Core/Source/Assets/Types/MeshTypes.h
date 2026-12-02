@@ -35,9 +35,13 @@
  *          12  u16 VertexLayout (EVertexLayout::Vertex72)  14  u16 RtLayout (ERtVertexLayout: Rt28, or None without the stream)
  *          16  u32 Flags (MeshFlagHasRtStream; every other bit zero)
  *          20  f32 BoundsMin[3]    32  f32 BoundsMax[3]
- *          44  SCookedMeshSection[SectionCount], 64 bytes each - graphics::SMeshSection's image, field by field:
+ *          44  the section table: SectionCount records of 64 bytes - graphics::SMeshSection's image, field by field:
  *                0 u32 IndexOffset   4 u32 IndexCount   8 u32 VertexOffset   12 u32 VertexCount   16 u32 MaterialIndex
  *               20 u32 Reserved 0   24 f32 Area   28 f32 Centroid[3]   40 f32 BoundsMin[3]   52 f32 BoundsMax[3]
+ *
+ * Decision 20 calls one such record SCookedMeshSection: the name of this byte layout, not of a C++ type. The section record at
+ * run time and in the builders is graphics::SMeshSection (one type, decision 3), and the cooked bytes are read and written
+ * field by field (SCookedMeshView::GetSection and CopySections, WriteCookedMesh), never as a struct.
  *
  * A reader accepts a Header only when its bulk table is exactly that (sizes from the counts) and every section's index and
  * vertex ranges lie inside the streams, its index count a multiple of 3: a changed layout rule is a new MeshTypeVersion.
@@ -114,7 +118,7 @@ inline constexpr uint32 MeshFlagHasRtStream = 1u << 0u;     // the cooked mesh h
 inline constexpr uint32 MeshFlagCpuRtResident = 1u << 1u;   // reserved: 0 until M9b (never set in a cooked header)
 
 inline constexpr uint32 CookedMeshPayloadBytes = 44u;   // SCookedMesh before its section table
-inline constexpr uint32 CookedMeshSectionBytes = 64u;   // one SCookedMeshSection
+inline constexpr uint32 CookedMeshSectionBytes = 64u;   // one section record of the table
 inline constexpr uint32 CookedModelPayloadBytes = 12u;  // SCookedModel's payload without its MaterialImports
 
 // The builder's value names of a cooked mesh's bulk chunks, in chunk order (1, 2, 3).
