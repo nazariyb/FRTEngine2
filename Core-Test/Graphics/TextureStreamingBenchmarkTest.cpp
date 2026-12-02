@@ -631,9 +631,12 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / Count);
 		deviceUs.push_back(run.Device.Seconds * 1e6 / Count);
 	}
-	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
+	// Guards (decision 42, from M8's merge on d4570ab: 10 runs alone and 3 whole-suite runs per build; the formula's value,
+	// then db6dff8's): Finalize 5.1 (6.3) us -> 8 us in Development, 4.1 (4.0) us -> 6 us in Release; Issue 4.2 (5.0) us
+	// in Development and 4.1 (3.7) us in Release -> 6 us.
+	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, 6.0, 8.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
-	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
+	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, 6.0, 6.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
 	CheckBudget(Prefix, "DeviceUsPerTexture", Median(deviceUs), SBudget {}, "us",
 		"(median of 5 passes: the fake device's calls' CPU time inside those ticks, not the pool's cost)", false);
@@ -665,7 +668,9 @@ TEST(TextureStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentTextures)
 	}
 	EXPECT_EQ(run.TexturePool.GetResidencyEpoch(), epoch) << "an idle frame publishes and releases nothing";
 	EXPECT_TRUE(run.TexturePool.IsIdle());
-	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget {}, "us",
+	// Guard (decision 42, M8's merge): the formula gives 4.8 (2.8) us in Development, 2.8 (3.0) us in Release, at the
+	// timer's 0.1 us steps -> 5 us in both builds.
+	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget { -1.0, -1.0, 5.0, 5.0 }, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 textures published, nothing to do)");
 }
 
@@ -747,11 +752,14 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 		finalizeUs.push_back(run.Timed.FinalizeSeconds * 1e6 / count);
 		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / count);
 	}
-	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms",
+	// Guards (decision 42, M8's merge on d4570ab; Development only, the case is dev-only; the formula's value, then
+	// db6dff8's): LoadMs 29.3 (24.9) ms -> 35 ms; MainThreadUsPerTexture 129 (130) us -> 150 us; Finalize 6.6 (5.6) us
+	// -> 8 us; Issue 6.5 (4.9) us -> 8 us.
+	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget { -1.0, -1.0, -1.0, 35.0 }, "ms",
 		"(median of 5 passes, each a new stage over the warm BuildState and DDC: the claims to every texture published, 256x256 each)");
 	if (bThreadClock)
 	{
-		CheckBudget(Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget {}, "us",
+		CheckBudget(Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget { -1.0, -1.0, -1.0, 150.0 }, "us",
 			"(median of 5 passes: the main thread's CPU time, less the test doubles' calls' CPU time on it)");
 		CheckBudget(Prefix, "DoublesUsPerTexture", Median(doublesUs), SBudget {}, "us",
 			"(median of 5 passes: those calls' CPU time - the I/O backend's Issue with the blocking reads, and the fake device - not "
@@ -761,9 +769,9 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 	{
 		std::printf("%s MainThreadUsPerTexture not measured: no thread clock on this platform\n", Prefix);
 	}
-	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
+	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0, -1.0, -1.0, 8.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
-	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
+	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget { -1.0, -1.0, -1.0, 8.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
 	std::printf("%s %u textures: cold pass (every texture built) %.1f ms, warm-up %.1f ms; passes (ms):", Prefix, count, coldMs, warmUpMs);
 	for (const double ms : loadMs)

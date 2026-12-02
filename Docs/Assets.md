@@ -1407,10 +1407,13 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   `SixtyFourTexturesLoadThroughThePoolFromAWarmDdc` (dev builds: `LoadMs`, `MainThreadUsPerTexture`,
   `FinalizeUsPerTexture`, `IssueUsPerTexture`), and `SixtyFourCookedTexturesLoadThroughThePool` and
   `IdlePumpWithTwoHundredResidentTextures` (Release-capable, over loose cooked chunks and the fake device; in the nightly,
-  new figures judged from M9a) report their figures and guard none of them yet: decision 42's guards come from runs on
-  the merged tip, in a commit of their own; `TextureBuildBenchmarkTest.BuildsDemoSizedTexturesAtAFixedRate`
-  (`DecodeMipsMsPerMiB`) is guarded in Development. `FinalizeUsPerTexture` is reported against the design target of
-  200 us.
+  new figures judged from M9a) are guarded by decision 42's rule from runs on the merged tip (10 alone, 3 whole-suite
+  runs per build): the warm-DDC case in Development (`LoadMs` 35 ms, `MainThreadUsPerTexture` 150 us,
+  `FinalizeUsPerTexture` and `IssueUsPerTexture` 8 us), the cooked case's `FinalizeUsPerTexture` (8 us in Development,
+  6 us in Release) and `IssueUsPerTexture` (6 us), and `IdlePumpUs` (5 us); the cooked case's `LoadMs` and
+  `DeviceUsPerTexture` and the warm case's `DoublesUsPerTexture` are reported only.
+  `TextureBuildBenchmarkTest.BuildsDemoSizedTexturesAtAFixedRate` (`DecodeMipsMsPerMiB`) is guarded in Development (10
+  ms/MiB). `FinalizeUsPerTexture` is reported against the design target of 200 us.
 
 ## Cooking and packages (M6)
 

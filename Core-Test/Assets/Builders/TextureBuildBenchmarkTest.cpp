@@ -189,6 +189,8 @@ TEST(TextureBuildBenchmarkTest, BuildsDemoSizedTexturesAtAFixedRate)
 	const double median = times[times.size() / 2u];
 	std::printf("%s %u images, %.2f MiB of mip 0 a pass; passes %.1f .. %.1f ms\n", Prefix, static_cast<uint32>(images.size()), mib, times.front(),
 		times.back());
+	// Development guard (decision 42): at M8's merge on d4570ab the formula (10 runs alone, 3 whole-suite runs) gave 6.1 ms/MiB
+	// (5.1 at db6dff8), so the 10 ms/MiB guard K8b set holds unchanged.
 	CheckBudget(Prefix, "DecodeMipsMsPerMiB", median / mib, SBudget { -1.0, -1.0, -1.0, 10.0 }, "ms/MiB");
 #endif
 }
