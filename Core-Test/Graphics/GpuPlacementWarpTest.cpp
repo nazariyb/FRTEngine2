@@ -19,11 +19,14 @@
 // - The stale-bytes case (port R15: placed memory is not zeroed): buffer A placed in a range, filled with 0xCD by the upload
 //   path and destroyed; after its fence buffer B is placed in the same range and written through CDirectStorageIoBackend's
 //   split buffer writes; B reads back as its own bytes over its whole size. The control, the same case with one split write
-//   skipped, shows 0xCD in that write's range, so a writer that left a gap would be caught.
+//   skipped, shows 0xCD in that write's range, so a writer that left a gap would be caught. On a tree whose DirectStorage
+//   backend takes buffer destinations (D9's, DirectStorageTakesBufferDestinations) a refusal fails both; only a tree
+//   without them skips.
 // - The reuse case on a WARP device with the D3D12 debug layer and GPU-based validation (a child process: the layer is
-//   process-wide): a placed texture and a placed buffer written through DirectStorage, released, their ranges placed
-//   again and written, published (the external wait and the transition) and read back through a copy, with no debug-layer
-//   message. Its hardware twin is GpuPlacementGpuTest (decision 28's aliasing question).
+//   process-wide): a placed texture and a placed buffer written through DirectStorage (the buffer only on a tree that takes
+//   buffer destinations, else through the upload path), released, their ranges placed again and written, published (the
+//   external wait and the transition) and read back through a copy, with no debug-layer message. Its hardware twin is
+//   GpuPlacementGpuTest (decision 28's aliasing question).
 // WARP is the software adapter, not a hardware device: no GPU lock, the normal suite. Dev, non-Headless builds only
 // (GpuTestSupport is compiled out of Release and *-Headless). Every wait is bounded.
 #include <gtest/gtest.h>
@@ -456,6 +459,18 @@ std::unique_ptr<rhi::IGpuBackend> MakeWarpBackend ()
 	return backend;
 }
 
+/**
+ * Whether this tree's DirectStorage backend takes buffer destinations (M9a decision 27, piece D9). D9 brings them together
+ * with the WARP I/O test buffer (GpuTestSupport.h's CIoTestBuffer), which S0b's stub leaves invalid until then
+ * (GpuIoTestSupport.cpp), so the buffer cases tell "not on this tree yet" from a refusal they must fail on. D9 merges before
+ * H9: from then on this is true, and a refused, unreported or upload-path buffer write fails the cases.
+ */
+[[nodiscard]] bool DirectStorageTakesBufferDestinations ()
+{
+	const rhi::gputest::CIoTestBuffer buffer(Unit);
+	return buffer.IsValid();
+}
+
 // The device's placement faults for one scope (Device.cpp's dev seam), none again when it ends.
 class CPlacementFaults
 {
@@ -538,7 +553,15 @@ std::optional<SStaleBytes> RunStaleBytes (rhi::IGpuBackend& Backend, uint64 Byte
 	EXPECT_TRUE(written.bReported) << "DirectStorage did not report the writes in 30 s";
 	if (written.bRefused)
 	{
-		OutSkip = "DirectStorage refuses buffer destinations on this tree (they arrive with M9a's piece D9)";
+		if (DirectStorageTakesBufferDestinations())
+		{
+			ADD_FAILURE() << "DirectStorage refused the split buffer writes of " << Bytes << " bytes (at most " << result.Split
+				<< " each), although this tree's backend takes buffer destinations";
+		}
+		else
+		{
+			OutSkip = "DirectStorage refuses buffer destinations on this tree (they arrive with M9a's piece D9)";
+		}
 		rig.Device.Destroy(b);
 		rig.Device.Destroy(keeper);
 		return std::nullopt;
@@ -875,6 +898,7 @@ TEST(GpuPlacementWarpTest, AStaleRangeReusedByABufferWrittenThroughSplitDirectSt
 	if (!result)
 	{
 		ASSERT_FALSE(skip.IsEmpty()) << "the case could not run";
+		ASSERT_FALSE(DirectStorageTakesBufferDestinations()) << "a skip on a tree that takes buffer destinations";
 		GTEST_SKIP() << skip.CStr();
 	}
 	ASSERT_EQ(result->Read.size(), result->Expected.size());
@@ -896,6 +920,7 @@ TEST(GpuPlacementWarpTest, TheStaleBytesControlWithOneSplitWriteSkippedShowsTheO
 	if (!result)
 	{
 		ASSERT_FALSE(skip.IsEmpty()) << "the case could not run";
+		ASSERT_FALSE(DirectStorageTakesBufferDestinations()) << "a skip on a tree that takes buffer destinations";
 		GTEST_SKIP() << skip.CStr();
 	}
 	ASSERT_EQ(result->Read.size(), result->Expected.size());
@@ -1074,6 +1099,12 @@ void ExpectPlacementReuseWithoutDebugLayerMessages (FStringView Adapter)
 	ASSERT_FALSE(line.IsEmpty()) << child.Output.CStr();
 	EXPECT_TRUE(line.Contains(" texture_range=same texture=equal ")) << line.CStr();
 	EXPECT_TRUE(line.Contains(" buffer_range=same buffer=equal ")) << line.CStr();
+	if (DirectStorageTakesBufferDestinations())
+	{
+		// The buffer half of the question is decided only by DirectStorage writes into the reused range.
+		EXPECT_TRUE(line.Contains(" buffer_writes=directstorage ")) << "this tree's DirectStorage takes buffer destinations, so "
+			"the case writes its buffers through it: " << line.CStr();
+	}
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
 }
 }
