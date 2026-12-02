@@ -42,16 +42,20 @@
  * (a GPU write: "GPU writes" below). A failed read fails its group (SIoGroupStatus::FirstFailure names the first). GetMaxReadBytes() is
  * SDesc::MaxReadBytes when set, else the inner backend's when wrapped, else platform::MaxIoRequestBytes.
  *
- * GPU writes (M8 decisions 3, 9, 17; piece S0b). A read with NativeResource set is a GPU write; its NativeResource is a
- * CFakeGpuTexture the test owns (one byte buffer per subresource, in the footprint layout of a one-subresource range) and
- * its source is SourceMemory, which the fake checks for liveness as it does a CPU destination. A memory-source write of
- * SubresourceCount subresources from FirstSubresource copies each from its offset in the range's footprint layout (Size
- * must be the range's footprint total, assets::ComputeTextureFootprints); one with RegionBottom > RegionTop copies those
- * rows of the one subresource FirstSubresource (Size: the rows' footprint, the last row unpadded). A write the backend
- * would never accept is refused - its group fails with SIoGroupStatus::bRefused - as DirectStorage's backend refuses it:
- * no device attached (AttachGpuDevice), a file source or no source memory, a buffer destination (SubresourceCount 0, until
- * M9a), a backend codec, or more than GetMaxReadBytes() (a GPU write is never split). A write of the wrong size or outside
- * its texture fails its group without the flag. A batch whose every group writes the GPU is a GPU batch: it has a fence
+ * GPU writes (M8 decisions 3, 9, 17; piece S0b; buffer writes M9a decision 27, piece S0b). A read with NativeResource set
+ * is a GPU write; its NativeResource is a test-owned CFakeGpuTexture (one byte buffer per subresource, in the footprint
+ * layout of a one-subresource range) or CFakeGpuBuffer (one byte buffer) - GetNative() of either - and its source is
+ * SourceMemory, which the fake checks for liveness as it does a CPU destination. A memory-source write of SubresourceCount
+ * subresources from FirstSubresource copies each from its offset in the range's footprint layout (Size must be the range's
+ * footprint total, assets::ComputeTextureFootprints); one with RegionBottom > RegionTop copies those rows of the one
+ * subresource FirstSubresource (Size: the rows' footprint, the last row unpadded). A buffer write (SubresourceCount 0)
+ * copies Size bytes to BufferOffset of its buffer: a stream larger than GetMaxReadBytes() arrives as several writes at
+ * increasing offsets, which the caller splits. A write the backend would never accept is refused - its group fails with
+ * SIoGroupStatus::bRefused - as DirectStorage's backend refuses it: no device attached (AttachGpuDevice), a file source or
+ * no source memory, a backend codec, more than GetMaxReadBytes() (a GPU write is never split by a backend), a buffer write
+ * of size 0, past its buffer's end or into a texture, and a texture write into a buffer. A texture write of the wrong size
+ * or outside its texture fails its group without the flag. A batch whose every group writes the GPU is a GPU batch (texture
+ * and buffer writes mix freely): it has a fence
  * (GetGpuFence: an SFakeGpuFence of its own, value 1), and it completes whole, as DirectStorage reports a GPU batch only
  * once its fence reached the batch's value (decision 9): when it comes due (its groups' latest delay; seeded across
  * batches, so batches still complete out of issue order) every write lands, the fence is signalled, and then each group is
@@ -108,17 +112,30 @@ struct SFakeGpuFence
 	return Fence.Fence != nullptr ? static_cast<const SFakeGpuFence*>(Fence.Fence)->Completed.load(std::memory_order_acquire) : 0u;
 }
 
+// What a fake GPU destination is: SIoRead::NativeResource points at this base of a CFakeGpuTexture or a CFakeGpuBuffer
+// (their GetNative()), so the fake tells a texture given as a buffer, or a buffer as a texture, from the right one.
+enum class EFakeGpuResourceKind : uint8
+{
+	Texture,
+	Buffer,
+};
+
+struct SFakeGpuResource
+{
+	EFakeGpuResourceKind Kind = EFakeGpuResourceKind::Texture;
+};
+
 /**
  * A GPU destination for the fake (SIoRead::NativeResource = GetNative()): an RGBA8 texture of MipCount mips as one byte
  * buffer per subresource, each in the footprint layout of a one-subresource range (rows at RowPitch, the last unpadded;
  * assets::ComputeTextureFootprints), zero until written. The test owns it; the fake writes it under its lock, and the
  * test reads it once the writes' groups reported.
  */
-class CFakeGpuTexture
+class CFakeGpuTexture : private SFakeGpuResource
 {
 public:
 	CFakeGpuTexture (uint32 InWidth, uint32 InHeight, uint32 InMipCount)
-		: Width(InWidth), Height(InHeight), MipCount(InMipCount)
+		: SFakeGpuResource { EFakeGpuResourceKind::Texture }, Width(InWidth), Height(InHeight), MipCount(InMipCount)
 	{
 		for (uint32 mip = 0u; mip < MipCount; ++mip)
 		{
@@ -129,7 +146,11 @@ public:
 		}
 	}
 
-	[[nodiscard]] void* GetNative () noexcept { return this; }
+	[[nodiscard]] void* GetNative () noexcept { return static_cast<SFakeGpuResource*>(this); }
+	[[nodiscard]] static CFakeGpuTexture& FromNative (void* Native) noexcept
+	{
+		return static_cast<CFakeGpuTexture&>(*static_cast<SFakeGpuResource*>(Native));
+	}
 
 	// Mip's rows without their padding (width * 4 bytes each).
 	[[nodiscard]] std::vector<uint8> ReadTight (uint32 Mip) const
@@ -156,6 +177,34 @@ public:
 	std::vector<std::vector<uint8>> Subresources;
 	uint32 WritesLanded = 0u;
 };
+
+/**
+ * A GPU buffer destination for the fake (M9a decision 27; SIoRead::NativeResource = GetNative()): Size bytes, zero until
+ * written. The test owns it; the fake writes it under its lock, and the test reads Bytes once the writes' groups reported.
+ */
+class CFakeGpuBuffer : private SFakeGpuResource
+{
+public:
+	explicit CFakeGpuBuffer (uint64 Size)
+		: SFakeGpuResource { EFakeGpuResourceKind::Buffer }, Bytes(static_cast<size_t>(Size), uint8 { 0u })
+	{
+	}
+
+	[[nodiscard]] void* GetNative () noexcept { return static_cast<SFakeGpuResource*>(this); }
+	[[nodiscard]] static CFakeGpuBuffer& FromNative (void* Native) noexcept
+	{
+		return static_cast<CFakeGpuBuffer&>(*static_cast<SFakeGpuResource*>(Native));
+	}
+
+	std::vector<uint8> Bytes;
+	uint32 WritesLanded = 0u;
+};
+
+// The kind of the fake GPU destination Native points at (a CFakeGpuTexture's or CFakeGpuBuffer's GetNative()).
+[[nodiscard]] inline EFakeGpuResourceKind GetFakeGpuResourceKind (const void* Native) noexcept
+{
+	return static_cast<const SFakeGpuResource*>(Native)->Kind;
+}
 
 class CFakeIoBackend final : public platform::IIoBackend, private platform::IIoCompletionSink
 {
@@ -464,7 +513,6 @@ public:
 				read.Read = Reads[i];
 				read.bLandsIfCancelled = (FakeIoMix(base ^ (0xCA9CE1ull + i)) & 1u) != 0u;
 				read.bGpu = Reads[i].NativeResource != nullptr;
-				read.bRefused = read.bGpu && IsGpuWriteRefusedLocked(Reads[i], maxReadBytes);
 				group.bGpu = group.bGpu || read.bGpu;
 				if (GetLiveAddress(read.Read) != nullptr && bCheckLiveness)
 				{
@@ -514,6 +562,19 @@ public:
 				it->bWrapped = false;
 			}
 			GpuFences.insert_or_assign(batchSequence, std::make_unique<SFakeGpuFence>());
+		}
+
+		// The refusals, for the fake's own groups only (an unwrapped batch, or a GPU batch): a wrapped batch that mixes GPU
+		// writes with reads into memory is the inner backend's whole, and its destinations need not be the fake's.
+		if (Inner == nullptr || bGpuBatch)
+		{
+			for (auto it = Pending.end() - static_cast<std::ptrdiff_t>(GroupEnds.size()); it != Pending.end(); ++it)
+			{
+				for (SRead& read : it->Reads)
+				{
+					read.bRefused = read.bGpu && IsGpuWriteRefusedLocked(read.Read, maxReadBytes);
+				}
+			}
 		}
 
 		platform::IIoBackend* inner = Inner;
@@ -723,12 +784,27 @@ private:
 		return Io.NativeResource != nullptr ? Io.SourceMemory : Io.Memory;
 	}
 
-	// Whether the backend would never accept GPU write Io (decision 17), as DirectStorage's refuses it: no device, a file
-	// source or no source memory, a buffer destination (until M9a), a backend codec, larger than one read may be.
+	// Whether the backend would never accept GPU write Io (decision 17; M9a decision 27), as DirectStorage's refuses it: no
+	// device, a file source or no source memory, a backend codec, larger than one read may be; a buffer write of size 0, past
+	// its buffer's end or into a texture; a texture write into a buffer.
 	[[nodiscard]] bool IsGpuWriteRefusedLocked (const platform::SIoRead& Io, uint32 MaxReadBytes) const noexcept
 	{
-		return AttachedDevice == nullptr || Io.File.IsValid() || Io.SourceMemory == nullptr || Io.SubresourceCount == 0u
-			|| Io.Codec != platform::EIoCodec::None || Io.Size > MaxReadBytes;
+		if (AttachedDevice == nullptr || Io.File.IsValid() || Io.SourceMemory == nullptr || Io.Codec != platform::EIoCodec::None
+			|| Io.Size > MaxReadBytes)
+		{
+			return true;
+		}
+		const EFakeGpuResourceKind kind = GetFakeGpuResourceKind(Io.NativeResource);
+		if (Io.SubresourceCount != 0u)
+		{
+			return kind != EFakeGpuResourceKind::Texture;
+		}
+		if (kind != EFakeGpuResourceKind::Buffer)
+		{
+			return true;
+		}
+		const uint64 bytes = CFakeGpuBuffer::FromNative(Io.NativeResource).Bytes.size();
+		return Io.Size == 0u || Io.BufferOffset > bytes || Io.Size > bytes - Io.BufferOffset;
 	}
 
 	// Whether Read's destination is still the CAssetHeap block it was at Issue (always, for unchecked plain memory or no
@@ -862,8 +938,9 @@ private:
 		return true;
 	}
 
-	// One GPU write into its CFakeGpuTexture (see the header comment), whose source's liveness FinishLocked checked; false
-	// when it fails. A cancelled write lands or not by the seed.
+	// One GPU write into its CFakeGpuTexture or CFakeGpuBuffer (see the header comment), whose source's liveness
+	// FinishLocked checked and which the refusal checked is of the write's kind; false when it fails. A cancelled write lands
+	// or not by the seed.
 	bool WriteGpuLocked (const SRead& Read)
 	{
 		const platform::SIoRead& io = Read.Read;
@@ -871,7 +948,18 @@ private:
 		{
 			return false;
 		}
-		CFakeGpuTexture& texture = *static_cast<CFakeGpuTexture*>(io.NativeResource);
+		if (io.SubresourceCount == 0u)
+		{
+			CFakeGpuBuffer& buffer = CFakeGpuBuffer::FromNative(io.NativeResource);
+			if (Read.bInjectedFailure || io.Size == 0u || io.BufferOffset > buffer.Bytes.size() || io.Size > buffer.Bytes.size() - io.BufferOffset)
+			{
+				return false;
+			}
+			std::memcpy(buffer.Bytes.data() + io.BufferOffset, io.SourceMemory, io.Size);
+			++buffer.WritesLanded;
+			return true;
+		}
+		CFakeGpuTexture& texture = CFakeGpuTexture::FromNative(io.NativeResource);
 		const uint8* const source = static_cast<const uint8*>(io.SourceMemory);
 		if (Read.bInjectedFailure || io.FirstSubresource >= texture.MipCount || io.SubresourceCount > texture.MipCount - io.FirstSubresource)
 		{
