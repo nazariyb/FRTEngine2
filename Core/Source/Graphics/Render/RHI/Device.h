@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "Containers/String.h"
@@ -191,9 +192,10 @@ public:
 	// requested size: the allocation is AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize),
 	// R12); a CPU-visible buffer is mapped once here. The slots' views are written through the bindless table
 	// (writeDescriptorTable).
-	// Placement (SGpuPlacement): a placed resource is made at exactly the description's size, as a committed one is
-	// (placed memory is not zeroed: its writer covers every byte), and its views are the same. Until M9a's piece H9
-	// implements placement, Placement must name no allocator (asserted).
+	// Placement (SGpuPlacement, asset-manager M9a decision 28): a placed resource is made at exactly the description's size,
+	// as a committed one is (placed memory is not zeroed: its writer covers every byte), in the state a committed one starts
+	// in (GetCreationState; only default-heap buffers are placed, asserted, so a placed buffer starts in Common), and its
+	// views are the same. Its range (Placed) returns to its allocator through Destroy, once the release fence is reached.
 	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {}, SGpuPlacement Placement = {});
 	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {}, SGpuPlacement Placement = {});
 	// A placement allocator of the device's own, named Name ("GpuTextures", "GpuGeometry": one per asset pool, decision 28).
@@ -227,11 +229,25 @@ public:
 		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
 
 private:
+	// An object to release once its fence is reached, and for a placed one its range and the allocator the range returns to
+	// then (decision 28: never before the release fence of its resource, so no write lands in a reused range).
 	struct SPendingRelease
 	{
 		uint64 FenceValue = 0u;
 		nvrhi::RefCountPtr<nvrhi::IResource> NvrhiObject;
+		SGpuHeapRange Range;
+		CGpuHeapAllocator* Allocator = nullptr;
 	};
+
+	// The placement path of CreateBuffer and CreateTexture: Buffer or Texture (one of them), created virtual from a
+	// description named Name, is given a range of Allocator's (its get*MemoryRequirements) and bound there (bind*Memory).
+	// Returns the range, recorded for Destroy; throws as a failed creation does when no range or no bind can be had. A device
+	// whose first placement fails to bind is taken for a resource heap tier 1 device, on which nvrhi's heaps take render
+	// targets and depth textures only (d3d12-device.cpp:1313-1316): one line says so, and every later placement on it is
+	// refused without a try.
+	SGpuHeapRange Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name);
+	// Destroy's release of a placed resource: Object with its range, which returns to its allocator once the fence is reached.
+	void DeferRelease (nvrhi::IResource* Object, const SGpuHeapRange& Range);
 
 	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
@@ -253,6 +269,11 @@ private:
 
 	// CreateHeapAllocator's, in creation order; destroyed in Shutdown after its last deferred releases.
 	std::vector<std::unique_ptr<CGpuHeapAllocator>> HeapAllocators;
+	// Each live placed resource's allocator, by its nvrhi object (an SGpuHeapRange names a heap of its allocator, not the
+	// allocator): Destroy retires the range to it. Main thread, as creation and Destroy are.
+	std::unordered_map<const nvrhi::IResource*, CGpuHeapAllocator*> PlacedAllocators;
+	bool bAnyPlaced = false;          // a placement has bound on this device
+	bool bPlacementRefused = false;   // its first placement failed to bind: taken for a heap tier 1 device
 
 	uint64 SubmissionFence = 1u;
 };

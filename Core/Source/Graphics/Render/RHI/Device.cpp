@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "Log/Log.h"
 
@@ -419,10 +421,16 @@ void CDevice::BeginFrame (uint64 SubmissionFenceValue)
 
 void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
 {
+	// The ranges of the placed resources retired here, returned to their allocators once the objects are gone.
+	std::vector<std::pair<CGpuHeapAllocator*, SGpuHeapRange>> ranges;
 	{
 		std::lock_guard lock(ReleaseMutex);
 		while (!PendingReleases.empty() && PendingReleases.front().FenceValue <= CompletedFenceValue)
 		{
+			if (PendingReleases.front().Allocator != nullptr)
+			{
+				ranges.emplace_back(PendingReleases.front().Allocator, PendingReleases.front().Range);
+			}
 			PendingReleases.pop_front();
 		}
 		while (!PendingDescriptors.empty() && PendingDescriptors.front().FenceValue <= CompletedFenceValue)
@@ -437,6 +445,13 @@ void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
 	{
 		LiveObjects->Sweep();
 	}
+	// Decision 28: a placed resource's range returns only now, after the release fence of its resource (every write into
+	// it reported and every frame that read it done), so whatever is placed there next is written into memory nothing else
+	// touches any more. An emptied heap is released by its allocator.
+	for (const auto& [allocator, range] : ranges)
+	{
+		allocator->Free(range);
+	}
 }
 
 void CDevice::DeferRelease (nvrhi::IResource* Object)
@@ -449,6 +464,34 @@ void CDevice::DeferRelease (nvrhi::IResource* Object)
 	SPendingRelease& entry = PendingReleases.emplace_back();
 	entry.FenceValue = SubmissionFence;
 	entry.NvrhiObject = Object;
+}
+
+void CDevice::DeferRelease (nvrhi::IResource* Object, const SGpuHeapRange& Range)
+{
+	if (!Object)
+	{
+		return;
+	}
+	CGpuHeapAllocator* allocator = nullptr;
+	if (Range.IsValid())
+	{
+		const auto it = PlacedAllocators.find(Object);
+		frt_assert(it != PlacedAllocators.end());
+		if (it != PlacedAllocators.end())
+		{
+			allocator = it->second;
+			PlacedAllocators.erase(it);
+		}
+	}
+	std::lock_guard lock(ReleaseMutex);
+	SPendingRelease& entry = PendingReleases.emplace_back();
+	entry.FenceValue = SubmissionFence;
+	entry.NvrhiObject = Object;
+	if (allocator != nullptr)
+	{
+		entry.Range = Range;
+		entry.Allocator = allocator;
+	}
 }
 
 void CDevice::DeferFreeDescriptor (uint32 BindlessIndex)
@@ -469,8 +512,8 @@ void CDevice::Destroy (SGpuBuffer& Buffer)
 	}
 	DeferFreeDescriptor(Buffer.Srv);
 	DeferFreeDescriptor(Buffer.Uav);
-	// nvrhi's object holds the D3D12 resource, which goes with it.
-	DeferRelease(Buffer.Buffer.Get());
+	// nvrhi's object holds the D3D12 resource, which goes with it; a placed one's range returns with the same fence.
+	DeferRelease(Buffer.Buffer.Get(), Buffer.Placed);
 	Buffer = {};
 }
 
@@ -481,7 +524,7 @@ void CDevice::Destroy (SGpuTexture& Texture)
 	{
 		DeferFreeDescriptor(Texture.MipUavs[mip]);
 	}
-	DeferRelease(Texture.Texture.Get());
+	DeferRelease(Texture.Texture.Get(), Texture.Placed);
 	Texture = {};
 }
 
@@ -506,11 +549,45 @@ SGpuHeapAllocatorStats CDevice::GetHeapAllocatorStats () const
 	return sum;
 }
 
+SGpuHeapRange CDevice::Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name)
+{
+	frt_assert((Buffer != nullptr) != (Texture != nullptr));
+	const FStringView kind = Buffer != nullptr ? FStringView("buffer") : FStringView("texture");
+	if (bPlacementRefused)
+	{
+		throw std::runtime_error("placement is refused on this device (resource heap tier 1)");
+	}
+	const nvrhi::MemoryRequirements requirements = Buffer != nullptr ? NvrhiDevice->getBufferMemoryRequirements(Buffer)
+		: NvrhiDevice->getTextureMemoryRequirements(Texture);
+	const CGpuHeapAllocator::SPlacement placement = Allocator.Allocate(requirements);
+	if (placement.Heap == nullptr)
+	{
+		// The allocator or nvrhi has logged why.
+		throw std::runtime_error(FString::Format("the placement allocator '{}' has no room for the {} '{}'", Allocator.GetName(), kind, Name).CStr());
+	}
+	const bool bBound = Buffer != nullptr ? NvrhiDevice->bindBufferMemory(Buffer, placement.Heap, placement.Offset)
+		: NvrhiDevice->bindTextureMemory(Texture, placement.Heap, placement.Offset);
+	if (!bBound)
+	{
+		// nvrhi has logged why, as "[nvrhi] error: ...". Nothing was placed: the range goes back at once.
+		Allocator.Free(placement.Range);
+		if (!bAnyPlaced)
+		{
+			// The first placement of the device: a resource heap tier 1 device makes heaps for render targets and depth
+			// textures only (nvrhi's createHeap, d3d12-device.cpp:1313-1316), so no asset resource can ever be placed on it.
+			bPlacementRefused = true;
+			log::Error("rhi", "error: the first placed {} '{}' could not be bound in its heap: placement needs resource heap tier 2 "
+				"(ALLOW_ALL_BUFFERS_AND_TEXTURES), and this device is taken for a tier 1 device; placement is refused on it from now on",
+				kind, Name);
+		}
+		throw std::runtime_error(FString::Format("nvrhi: the {} '{}' could not be placed", kind, Name).CStr());
+	}
+	bAnyPlaced = true;
+	return placement.Range;
+}
+
 SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views, SGpuPlacement Placement)
 {
-	// Placement arrives with M9a's piece H9 (decision 28): until then every buffer is committed.
-	frt_assert(Placement.Allocator == nullptr);
-	(void)Placement;
 	frt_assert(Desc.byteSize > 0u);
 	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
 	frt_assert(!Desc.keepInitialState);
@@ -520,15 +597,27 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 	frt_assert(Views.Uav == EBufferViewKind::None || Desc.canHaveUAVs);
 	frt_assert((Views.Srv != EBufferViewKind::Raw && Views.Uav != EBufferViewKind::Raw) || Desc.canHaveRawViews);
 
-	// The allocation is 16-byte aligned; the views and copies cover the requested size (R12).
+	// Only the default heap places (decision 28: asset buffers): a CPU-visible buffer has a heap of its own kind.
+	frt_assert(Placement.Allocator == nullptr || Desc.cpuAccess == nvrhi::CpuAccessMode::None);
+	frt_assert(!Desc.isVirtual && !Desc.isVolatile);
+
+	// The allocation is 16-byte aligned, placed or committed; the views and copies cover the requested size (R12).
 	nvrhi::BufferDesc allocation = Desc;
 	allocation.byteSize = AlignUp(Desc.byteSize, 16u);
+	allocation.isVirtual = Placement.Allocator != nullptr;
 	SGpuBuffer buffer;
 	buffer.Buffer = NvrhiDevice->createBuffer(allocation);
 	if (!buffer.Buffer)
 	{
 		// nvrhi has logged why, as "[nvrhi] error: ...".
 		throw std::runtime_error("nvrhi: a buffer could not be created");
+	}
+	if (Placement.Allocator != nullptr)
+	{
+		// Created virtual: its memory is a range of the allocator's, bound at the range's offset, in COMMON (nvrhi creates a
+		// placed default-heap buffer there, d3d12-buffer.cpp:379-381).
+		buffer.Placed = Place(buffer.Buffer.Get(), nullptr, *Placement.Allocator, DebugName(Desc));
+		PlacedAllocators.emplace(buffer.Buffer.Get(), Placement.Allocator);
 	}
 	LiveObjects->Add(buffer.Buffer.Get(), "buffer", DebugName(Desc));
 	buffer.Size = Desc.byteSize;
@@ -611,21 +700,28 @@ nvrhi::ResourceStates CDevice::GetCreationState (const nvrhi::BufferDesc& Desc)
 
 SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views, SGpuPlacement Placement)
 {
-	// Placement arrives with M9a's piece H9 (decision 28): until then every texture is committed.
-	frt_assert(Placement.Allocator == nullptr);
-	(void)Placement;
 	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
 	frt_assert(!Desc.keepInitialState);
 	const bool b3D = Desc.dimension == nvrhi::TextureDimension::Texture3D;
 	// The dimensions the engine creates, and the only ones DepthOrArraySize describes.
 	frt_assert(b3D || Desc.dimension == nvrhi::TextureDimension::Texture2DArray || Desc.dimension == nvrhi::TextureDimension::Texture2D);
+	frt_assert(!Desc.isVirtual && !Desc.isTiled);
 
+	nvrhi::TextureDesc creation = Desc;
+	creation.isVirtual = Placement.Allocator != nullptr;
 	SGpuTexture texture;
-	texture.Texture = NvrhiDevice->createTexture(Desc);
+	texture.Texture = NvrhiDevice->createTexture(creation);
 	if (!texture.Texture)
 	{
 		// nvrhi has logged why, as "[nvrhi] error: ...".
 		throw std::runtime_error("nvrhi: a texture could not be created");
+	}
+	if (Placement.Allocator != nullptr)
+	{
+		// Created virtual: its memory is a range of the allocator's (64 KiB aligned, getTextureMemoryRequirements), bound at
+		// the range's offset in its initial state (d3d12-texture.cpp:461-496), as a committed texture is created in it.
+		texture.Placed = Place(nullptr, texture.Texture.Get(), *Placement.Allocator, DebugName(Desc));
+		PlacedAllocators.emplace(texture.Texture.Get(), Placement.Allocator);
 	}
 	LiveObjects->Add(texture.Texture.Get(), "texture", DebugName(Desc));
 	// The description's format: a typeless texture says so in its description (isTypeless).
