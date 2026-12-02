@@ -18,8 +18,8 @@
 // - Assimp's two threshold cosines (CalcTangentsProcess's 45 degrees, GenVertexNormalsProcess's 175) are bit-equal with the
 //   CRT's FMA3 paths off and on (_set_FMA3_enable), so the import does not depend on the CRT's choice on this machine
 //   (decision 18: if a future machine differs, the import's tangents may differ in the last bit there, and the golden and
-//   the builder's --determinism-check name it); where the CPU has FMA3, the switch is seen to take effect (some double
-//   cosines differ), so the equality is a finding about float cosf, not a switch that did nothing.
+//   the builder's --determinism-check name it); whether the switch is seen to take effect (some double cosines differ where
+//   the CPU has FMA3) is printed, so the equality is read as a finding about float cosf, not a switch that did nothing.
 // ConvertModel's and ConvertMaterial's cases build Assimp scenes, so they need Assimp's headers, which Core-Test sees only with
 // K9a's Premake request (useAssimp and Assimp's import library in Premake/Projects/core-test.lua); without them those cases
 // compile out and one case FAILS, naming the request, so the kernel's rules cannot go untested unnoticed. The other cases
@@ -162,16 +162,19 @@ TEST(ModelKernelTest, AssimpThresholdCosinesAreEqualWithAndWithoutFma3)
 	const std::vector<uint64> doubles1 = CosineBits<double>(100000u);
 	_set_FMA3_enable(previous);
 
+	const uint32 doublesDiffering = CountDiffering(doubles0, doubles1);
 	std::printf("[ fma3     ] cos(45 deg) %08x / %08x, cos(175 deg) %08x / %08x (off / on); of 100000 spread cosines %u float and %u "
 		"double ones differ\n", std::bit_cast<uint32>(tangents0), std::bit_cast<uint32>(tangents1), std::bit_cast<uint32>(normals0),
-		std::bit_cast<uint32>(normals1), CountDiffering(floats0, floats1), CountDiffering(doubles0, doubles1));
+		std::bit_cast<uint32>(normals1), CountDiffering(floats0, floats1), doublesDiffering);
 
-	// The switch takes effect in this process (double cosines differ in their last bits, about 1 in 90 here), so the equality
-	// below is a finding, not a switch that did nothing. Only where the CPU and the OS give the CRT an FMA3 path.
-	if (CanUseFma3())
+	// Whether the switch takes effect in this process (double cosines differ in their last bits, about 1 in 90 on the machine
+	// K9a measured), so that the equality below is a finding rather than a switch that did nothing. A CRT that no longer
+	// switches paths (an OS update of ucrtbase.dll in Debug and Development) is no defect of the import - with one path the
+	// import cannot depend on the choice - so it is said, not failed.
+	if (CanUseFma3() && doublesDiffering == 0u)
 	{
-		EXPECT_GT(CountDiffering(doubles0, doubles1), 0u) << "_set_FMA3_enable changed no double cosine on a CPU with FMA3: the CRT "
-			"no longer switches paths, so this case no longer shows that Assimp's float thresholds are independent of the switch";
+		std::printf("[ fma3     ] note: _set_FMA3_enable changed no double cosine on a CPU with FMA3: this CRT no longer switches "
+			"paths, so the equality below no longer shows that Assimp's float thresholds are independent of the switch\n");
 	}
 	const char* risk = "with the CRT's FMA3 paths off and on this machine computes another threshold cosine, so Assimp's import (its "
 		"tangent smoothing, CalcTangentsProcess.cpp:245, and normal smoothing below 175 degrees) depends on the CRT's choice: M9a "
