@@ -12,10 +12,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
-  2. Core-Test in Debug and Development, each also listing REGISTRY_GATE_TESTS, whether or not a test failed (every
-     pattern must name an enabled test); in full mode also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER
-     with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which must all run and pass - none skipped,
-     as many run as are listed - or, with none compiled, print "0 GPU tests (none compiled)";
+  2. Core-Test in Debug and Development, each also listing its tests once, whether or not a test failed, against
+     REGISTRY_GATE_TESTS (every pattern must name an enabled test; a listing that fails is named once); in full mode
+     also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the GpuRun.py lock
+     the caller holds), which must all run and pass - none skipped, as many run as are listed - or, with none
+     compiled, print "0 GPU tests (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
      files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8, and since M9a the
      model pipeline's files by name before a row lists them, ThirdParty/assimp/ exempt as a tree) and its
@@ -622,6 +623,8 @@ CAPTURE_TIMEOUT = 900
 SMOKE_TIMEOUT = 900
 TEST_TIMEOUT = 1800
 LINT_TIMEOUT = 600
+# A Core-Test listing (--gtest_list_tests) takes about a second; one past this hung in the executable's start.
+LIST_TIMEOUT = 120
 GENERATE_TIMEOUT = 600
 
 
@@ -1140,13 +1143,13 @@ class Gate:
         self.timings.append((f'Core-Test {config}', f'{seconds:.1f} s'))
         # Whether or not the suite passed (M9a decision 56, N8's request): a failing test would otherwise hide a gate test
         # renamed, removed or DISABLED_ in the same change until the failure is fixed.
-        missing = self.missing_gate_tests(exe, log)
-        gate = "; the gate's tests are missing or disabled: " + ', '.join(missing) if missing else ''
+        problems = self.gate_list_problems(exe, log)
+        gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
             names = re.findall(r'\[  FAILED  \] (\S+)', text)
             raise StepFailed(('timed out; ' if code is None else '') + counts +
                              (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}') + gate)
-        if missing:
+        if problems:
             raise StepFailed(counts + gate)
         return counts
 
@@ -1186,22 +1189,55 @@ class Gate:
             raise StepFailed(f'{counts}: {len(enabled)} listed, {ran} ran')
         return counts
 
-    def missing_gate_tests(self, exe, log):
-        """The REGISTRY_GATE_TESTS patterns that name no enabled test of Exe: the golden dumps, the query fuzz test
-        and the 10k registry budgets must run in every Core-Test step, so a rename or a DISABLED_ fails the step, and
-        core_test asks whether or not the suite passed (M9a decision 56): a change that renames a gate test fails here
-        at once, even while another test fails, so it keeps the name or carries the REGISTRY_GATE_TESTS hunk."""
+    def gate_list_problems(self, exe, log):
+        """What Exe's test list says against the gate's list: empty when every REGISTRY_GATE_TESTS pattern names an
+        enabled test (the golden dumps, the query fuzz test and the 10k registry budgets must run in every Core-Test
+        step, so a rename or a DISABLED_ fails the step), else one text per problem. core_test asks whether or not the
+        suite passed (M9a decision 56): a change that renames a gate test fails here at once, even while another test
+        fails, so it keeps the name or carries the REGISTRY_GATE_TESTS hunk. The list is read once, unfiltered, and
+        matched here (gtest_pattern): a suite that failed to start, crashing or hanging before its first test, fails
+        that one listing too, which is named once, with its exit code, after at most LIST_TIMEOUT, and blames no pattern;
+        its output stays beside Log."""
         listing = Path(log).with_suffix('.tests')
-        missing = []
-        for pattern in REGISTRY_GATE_TESTS:
-            code, _ = run([exe, '--gtest_list_tests', f'--gtest_filter={pattern}'], listing, cwd=ROOT, env=self.env_for(log),
-                          timeout=LINT_TIMEOUT)
-            names = [line for line in listing.read_bytes().decode('utf-8', errors='replace').splitlines()
-                     if line.startswith('  ') and not line.strip().startswith('DISABLED_')]
-            if code != 0 or not names:
-                missing.append(pattern)
-            listing.unlink(missing_ok=True)
-        return missing
+        listing.unlink(missing_ok=True)
+        code, _ = run([exe, '--gtest_list_tests'], listing, cwd=ROOT, env=self.env_for(log), timeout=LIST_TIMEOUT)
+        if code != 0:
+            return [f'its test list could not be read (--gtest_list_tests: '
+                    f'{f"timed out after {LIST_TIMEOUT} s" if code is None else f"exit code {code}"}; {listing})']
+        tests = self.test_names(listing.read_bytes().decode('utf-8', errors='replace'))
+        listing.unlink(missing_ok=True)
+        enabled = [name for name in tests if not self.gtest_disabled(name)]
+        missing = [pattern for pattern, match in ((p, self.gtest_pattern(p).fullmatch) for p in REGISTRY_GATE_TESTS)
+                   if not any(map(match, enabled))]
+        return ["the gate's tests are missing or disabled: " + ', '.join(missing)] if missing else []
+
+    @staticmethod
+    def test_names(listing):
+        """The names (Suite.Test) a --gtest_list_tests listing's text holds, the DISABLED_ ones included; a typed or
+        parameterized test's comment (# TypeParam = ..., # GetParam() = ...) dropped."""
+        tests, suite = [], None
+        for line in listing.splitlines():
+            name = line.split('#', 1)[0].rstrip()
+            if not name:
+                continue
+            if not line.startswith(' ') and name.endswith('.'):
+                suite = name
+            elif line.startswith('  ') and suite:
+                tests.append(suite + name.strip())
+        return tests
+
+    @staticmethod
+    def gtest_pattern(pattern):
+        """GoogleTest's match of one positive --gtest_filter pattern over a full name, as a regex to fullmatch: '*' any
+        text, '?' one character, everything else itself."""
+        return re.compile(''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in pattern))
+
+    @staticmethod
+    def gtest_disabled(name):
+        """Whether GoogleTest leaves the test Name (Suite.Test) out unless asked for disabled tests: its suite's or its
+        own name is DISABLED_* or */DISABLED_* (kDisableTestFilter; the second form is a parameterized prefix's)."""
+        suite, _, test = name.partition('.')
+        return any(part.startswith('DISABLED_') or '/DISABLED_' in part for part in (suite, test))
 
     def lint(self, log, script):
         code, _ = run([sys.executable, '-I', ROOT / script], log, cwd=ROOT, env=self.env_for(log), timeout=LINT_TIMEOUT)
@@ -1555,18 +1591,7 @@ class Gate:
         """The names (Suite.Test) of Exe's tests that Filter selects, the DISABLED_ ones included; None when the
         listing fails."""
         listing = output_of([exe, '--gtest_list_tests', '--gtest_also_run_disabled_tests', f'--gtest_filter={gtest_filter}'])
-        if listing is None:
-            return None
-        tests, suite = [], None
-        for line in listing.decode('utf-8', errors='replace').splitlines():
-            name = line.split('#', 1)[0].rstrip()
-            if not name:
-                continue
-            if not line.startswith(' ') and name.endswith('.'):
-                suite = name
-            elif line.startswith('  ') and suite:
-                tests.append(suite + name.strip())
-        return tests
+        return None if listing is None else Gate.test_names(listing.decode('utf-8', errors='replace'))
 
     @classmethod
     def missing_nightly_patterns(cls, exe):
