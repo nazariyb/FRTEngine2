@@ -78,6 +78,17 @@ inline constexpr uint32 IoPriorityCount = 4u;
 // may take less (IIoBackend::GetMaxReadBytes).
 inline constexpr uint32 MaxIoRequestBytes = 16u << 20u;
 
+// How long a backend's OpenFile retries an open that another handle refuses for now (M8 XF5). Windows refuses one with a
+// sharing violation while a handle with delete access is open on the file: a DDC writer's rename handle (it names the file
+// after its rename until it closes) or RemoveFile's handle, which DirectStorage refuses because it shares reading only. A
+// byte-range lock refuses one too, and so does a delete that is pending, which answers access denied. Each of these
+// windows is one call long, so the backend sleeps 1, 2, 4 ... ms (at most IoOpenRetryMaxSleepMs each) and tries again,
+// until the open succeeds or this many milliseconds of wall time have passed since the first try. Past that, the open
+// fails as it did before this retry existed, and the load counts a failed read: decision 36's miss. A missing file is a
+// miss at once. Nothing else is retried.
+inline constexpr uint32 IoOpenRetryBudgetMs = 100u;
+inline constexpr uint32 IoOpenRetryMaxSleepMs = 20u;
+
 // The backend's codec. zstd is not one: the decoder decompresses it (decision 14).
 enum class EIoCodec : uint8
 {
@@ -203,7 +214,8 @@ public:
 	[[nodiscard]] virtual uint32 GetMaxReadBytes () const { return MaxIoRequestBytes; }
 
 	// Synchronous; a worker's open task, never the main thread or the I/O thread. Path is absolute, UTF-8. Invalid on
-	// failure, with the reason in OutError when given.
+	// failure, with the reason in OutError when given. An open another handle refuses for now (a sharing violation, a
+	// byte-range lock, a pending delete) is tried again for up to IoOpenRetryBudgetMs before it fails.
 	virtual HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) = 0;
 	// Only once no read of File is in flight (the dispatcher's LRU guarantees it). Any thread.
 	virtual void CloseFile (HIoFile File) = 0;

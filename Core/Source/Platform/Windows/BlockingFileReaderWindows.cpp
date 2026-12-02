@@ -23,9 +23,24 @@ EFileFailure ToFileFailure (DWORD Error) noexcept
 	case ERROR_SHARING_VIOLATION:
 	case ERROR_LOCK_VIOLATION:
 		return EFileFailure::InUse;
+	case ERROR_DELETE_PENDING:
+		return EFileFailure::Denied;
 	default:
 		return EFileFailure::Other;
 	}
+}
+
+// Open's failure: ToFileFailure's, except that access denied to a file - no permission, or a delete that is pending (its
+// deleter's handle still open), which CreateFileW answers alike - is Denied, and to a directory (opened without backup
+// semantics) stays Other.
+EFileFailure ToOpenFailure (const std::filesystem::path& Path, DWORD Error) noexcept
+{
+	if (Error != ERROR_ACCESS_DENIED)
+	{
+		return ToFileFailure(Error);
+	}
+	const DWORD attributes = GetFileAttributesW(windows::ToWin32Path(Path).c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u ? EFileFailure::Other : EFileFailure::Denied;
 }
 }
 
@@ -64,7 +79,7 @@ bool CBlockingFileReader::Open (const std::filesystem::path& Path, FString* OutE
 	if (!file.IsValid())
 	{
 		const DWORD error = GetLastError();
-		LastFailure = ToFileFailure(error);
+		LastFailure = ToOpenFailure(Path, error);
 		windows::SetError(OutError, "Cannot open", Path, error);
 		return false;
 	}

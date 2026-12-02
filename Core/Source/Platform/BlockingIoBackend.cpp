@@ -1,8 +1,12 @@
 #include "Platform/BlockingIoBackend.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -44,6 +48,31 @@ FStringView FindRefusal (const SIoRead& Read) noexcept
 		return "a read with no destination";
 	}
 	return {};
+}
+
+// Reader.Open(Path), tried again while another handle refuses it for now (IoOpenRetryBudgetMs, IoBackend.h; M8 XF5): the
+// reader shares everything, so only a holder that shares no reading, a byte-range lock or a pending delete - RemoveFile's
+// handle still open, which answers access denied - refuses it, each for one call. A missing file, a directory and every
+// other failure fail at once; a refusal past the budget fails with its own reason.
+bool OpenRetryingWhileRefused (CBlockingFileReader& Reader, const std::filesystem::path& Path, FString* OutError)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(IoOpenRetryBudgetMs);
+	std::chrono::milliseconds sleep { 1 };
+	while (true)
+	{
+		if (Reader.Open(Path, OutError))
+		{
+			return true;
+		}
+		const EFileFailure failure = Reader.GetLastFailure();
+		const auto now = std::chrono::steady_clock::now();
+		if ((failure != EFileFailure::InUse && failure != EFileFailure::Denied) || now >= deadline)
+		{
+			return false;
+		}
+		std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(sleep, deadline - now));
+		sleep = std::min(sleep * 2, std::chrono::milliseconds(IoOpenRetryMaxSleepMs));
+	}
 }
 }
 
@@ -94,7 +123,7 @@ FStringView CBlockingIoBackend::GetName () const noexcept
 HIoFile CBlockingIoBackend::OpenFile (FStringView Path, FString* OutError)
 {
 	auto reader = std::make_unique<CBlockingFileReader>();
-	if (Path.IsEmpty() || !reader->Open(FString(Path).ToPath(), OutError))
+	if (Path.IsEmpty() || !OpenRetryingWhileRefused(*reader, FString(Path).ToPath(), OutError))
 	{
 		if (Path.IsEmpty() && OutError != nullptr)
 		{
