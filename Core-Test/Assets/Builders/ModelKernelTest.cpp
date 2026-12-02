@@ -1,6 +1,6 @@
 // The model kernel's rules (Assets/Pipeline/Builders/ModelKernel.h, Assets/Types/MeshDerived.h; AssetManager-Design §7.7,
-// §14.3; M9a decisions 11, 18; piece K9a), each on a synthetic Assimp scene built here, so a rule the golden's six models
-// happen not to reach is still held (MeshKernel-Demo.txt holds the whole of today's output for the templates). Invariants:
+// §14.3; M9a decisions 11, 18; piece K9a), each on data built here, so a rule the golden's six models happen not to reach is
+// still held (MeshKernel-Demo.txt holds the whole of today's output for the templates). Invariants:
 // - ConvertModel skips a mesh without the triangle bit or without normals, lays the rest out at cumulative offsets in aiMesh
 //   order with their material indices, copies positions, normals, tangents, the first uv set and the first colour set, and
 //   negates the bitangent; without tangents or bitangents it writes (1, 0, 0) and (0, 0, 1), without uvs (0, 0), without
@@ -9,21 +9,26 @@
 // - ConvertMaterial reads today's factors and slots: base colour (else diffuse), metallic 0 without its key, the emissive
 //   intensity only with some emission, the alpha mode by name, each slot's first candidate texture with its URI escapes
 //   decoded, and an emissive texture with no intensity emits white at 1;
-// - ComputeMeshDerived accumulates a section's area in double from float cross products - a float-only sum differs on the
-//   scene used here, so the rule is seen - its centroid from (a + b + c) summed in float, its bounds over its triangles, and
-//   falls back to the model's bounds for a section without a triangle;
+// - ComputeMeshDerived writes each vertex's 28-byte RT record (position, octahedral snorm2x16 normal, octahedral snorm2x16
+//   tangent with the handedness in bit 0, uv), the bounds over every vertex, and per section its area accumulated in double
+//   from float cross products - a float-only sum differs on the data used here, so the rule is seen - its centroid from
+//   (a + b + c) summed in float, its bounds over its triangles (section-local indices from its VertexOffset, a trailing index
+//   short of a triangle ignored), and the model's bounds for a section without a triangle;
 // - the kernel's outputs are equal from 8 threads at once (pure: no shared state);
 // - Assimp's two threshold cosines (CalcTangentsProcess's 45 degrees, GenVertexNormalsProcess's 175) are bit-equal with the
 //   CRT's FMA3 paths off and on (_set_FMA3_enable), so the import does not depend on the CRT's choice on this machine
 //   (decision 18: if a future machine differs, the import's tangents may differ in the last bit there, and the golden and
 //   the builder's --determinism-check name it); where the CPU has FMA3, the switch is seen to take effect (some double
 //   cosines differ), so the equality is a finding about float cosf, not a switch that did nothing.
-// The scene cases need Assimp's headers, which Core-Test sees only with K9a's Premake request (useAssimp in core-test.lua);
-// without them they compile out and one case says so. Every configuration.
+// ConvertModel's and ConvertMaterial's cases build Assimp scenes, so they need Assimp's headers, which Core-Test sees only with
+// K9a's Premake request (useAssimp and Assimp's import library in Premake/Projects/core-test.lua); without them those cases
+// compile out and one case FAILS, naming the request, so the kernel's rules cannot go untested unnoticed. The other cases
+// need no Assimp header. Every configuration.
 #include <gtest/gtest.h>
 
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <intrin.h>
 #include <math.h>
@@ -32,9 +37,11 @@
 
 #include "TestCommon.h"
 
+#include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Pipeline/Builders/ModelKernel.h"
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
+#include "Containers/String.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -89,6 +96,54 @@ uint32 CountDiffering (const std::vector<uint64>& A, const std::vector<uint64>& 
 	}
 	return differing;
 }
+
+bool SameFloat (float A, float B)
+{
+	return std::bit_cast<uint32>(A) == std::bit_cast<uint32>(B);
+}
+
+bool SameFloat3 (const DirectX::XMFLOAT3& A, float X, float Y, float Z)
+{
+	return SameFloat(A.x, X) && SameFloat(A.y, Y) && SameFloat(A.z, Z);
+}
+
+bool SameSections (std::span<const graphics::SMeshSection> A, std::span<const graphics::SMeshSection> B)
+{
+	return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SMeshSection)) == 0);
+}
+
+// A vertex at (X, Y, Z) facing +z, with a tangent along +x, a bitangent along +y, no uv and a white colour.
+graphics::SVertex MakeVertex (float X, float Y, float Z)
+{
+	graphics::SVertex vertex;
+	vertex.Position = Vector3f(X, Y, Z);
+	vertex.Uv = Vector2f(0.0f, 0.0f);
+	vertex.Normal = Vector3f(0.0f, 0.0f, 1.0f);
+	vertex.Tangent = Vector3f(1.0f, 0.0f, 0.0f);
+	vertex.Bitangent = Vector3f(0.0f, 1.0f, 0.0f);
+	vertex.Color = DirectX::XMFLOAT4(1.0f, 1.0f, 1.0f, 1.0f);
+	return vertex;
+}
+
+graphics::SMeshSection MakeSection (uint32 IndexOffset, uint32 IndexCount, uint32 VertexOffset, uint32 VertexCount, uint32 MaterialIndex)
+{
+	graphics::SMeshSection section;
+	section.IndexOffset = IndexOffset;
+	section.IndexCount = IndexCount;
+	section.VertexOffset = VertexOffset;
+	section.VertexCount = VertexCount;
+	section.MaterialIndex = MaterialIndex;
+	return section;
+}
+
+// Word I (of 7) of vertex V's RT record.
+uint32 RtWord (const SMeshDerived& Derived, size_t V, uint32 I)
+{
+	uint32 word = 0u;
+	std::memcpy(&word, Derived.RtVertices.data() + V * SRtVertexBytes + I * 4u, 4u);
+	return word;
+}
+
 }
 
 
@@ -124,6 +179,205 @@ TEST(ModelKernelTest, AssimpThresholdCosinesAreEqualWithAndWithoutFma3)
 	EXPECT_EQ(std::bit_cast<uint32>(tangents0), std::bit_cast<uint32>(tangents1)) << risk;
 	EXPECT_EQ(std::bit_cast<uint32>(normals0), std::bit_cast<uint32>(normals1)) << risk;
 }
+
+TEST(ModelKernelTest, SectionAreaAccumulatesInDoubleCentroidsSumInFloatAndAnEmptySectionTakesTheModelBounds)
+{
+	std::vector<graphics::SVertex> vertices;
+	std::vector<uint32> indices;
+
+	// Section 0: one right triangle of area 2^25 (legs 2^13), then 1000 of area 0.5: in float every 0.5 is lost next to 2^25
+	// (its ulp is 4), in double they add up.
+	const auto triangle = [&] (float X, float Y, float Leg)
+	{
+		const uint32 first = static_cast<uint32>(vertices.size());
+		vertices.push_back(MakeVertex(X, Y, 0.0f));
+		vertices.push_back(MakeVertex(X + Leg, Y, 0.0f));
+		vertices.push_back(MakeVertex(X, Y + Leg, 0.0f));
+		indices.insert(indices.end(), { first, first + 1u, first + 2u });
+	};
+	triangle(0.0f, 0.0f, 8192.0f);
+	for (uint32 i = 0u; i < 1000u; ++i)
+	{
+		triangle(-10.0f - static_cast<float>(i % 7u), -3.0f - static_cast<float>(i % 5u), 1.0f);
+	}
+	const uint32 firstCount = static_cast<uint32>(vertices.size());
+
+	// Section 1: three vertices and no triangle.
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		vertices.push_back(MakeVertex(static_cast<float>(i), 9000.0f + static_cast<float>(i % 2u), 0.0f));
+	}
+
+	// Section 2: its indices are section-local (from its VertexOffset): one triangle of area 3, then one index short of a
+	// second triangle, which names a vertex no triangle uses.
+	const uint32 thirdVertexOffset = static_cast<uint32>(vertices.size());
+	const uint32 thirdIndexOffset = static_cast<uint32>(indices.size());
+	vertices.push_back(MakeVertex(100.0f, 0.0f, 0.0f));
+	vertices.push_back(MakeVertex(102.0f, 0.0f, 0.0f));
+	vertices.push_back(MakeVertex(100.0f, 3.0f, 0.0f));
+	vertices.push_back(MakeVertex(500.0f, 500.0f, 500.0f));
+	indices.insert(indices.end(), { 0u, 1u, 2u, 3u });
+
+	std::vector<graphics::SMeshSection> sections = {
+		MakeSection(0u, firstCount, 0u, firstCount, 5u),
+		MakeSection(firstCount, 0u, firstCount, 3u, 6u),
+		MakeSection(thirdIndexOffset, 4u, thirdVertexOffset, 4u, 7u),
+	};
+	SMeshDerived derived;
+	derived.RtVertices.resize(5u);
+	ComputeMeshDerived(vertices, indices, sections, derived);
+
+	// The rule written out again for section 0: double sums of float cross products and of float (a + b + c), and the float-only
+	// sum the rule is not.
+	double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
+	float floatArea = 0.0f;
+	for (uint32 t = 0u; t < firstCount; t += 3u)
+	{
+		const Vector3f& a = vertices[t].Position;
+		const Vector3f& b = vertices[t + 1u].Position;
+		const Vector3f& c = vertices[t + 2u].Position;
+		const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
+		const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
+		const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+		const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
+		area += triArea;
+		floatArea += static_cast<float>(triArea);
+		cx += triArea * (a.x + b.x + c.x) / 3.0;
+		cy += triArea * (a.y + b.y + c.y) / 3.0;
+		cz += triArea * (a.z + b.z + c.z) / 3.0;
+	}
+	ASSERT_FALSE(SameFloat(static_cast<float>(area), floatArea)) << "the data must tell a double sum from a float one";
+	EXPECT_TRUE(SameFloat(sections[0].Area, static_cast<float>(area))) << sections[0].Area << " vs " << static_cast<float>(area)
+		<< " (a float-only sum gives " << floatArea << ")";
+	EXPECT_TRUE(SameFloat3(sections[0].Centroid, static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area)));
+	EXPECT_TRUE(SameFloat3(sections[0].BoundsMin, -16.0f, -7.0f, 0.0f) && SameFloat3(sections[0].BoundsMax, 8192.0f, 8192.0f, 0.0f))
+		<< "a section's bounds are its triangles'";
+
+	EXPECT_TRUE(SameFloat3(derived.BoundsMin, -16.0f, -7.0f, 0.0f) && SameFloat3(derived.BoundsMax, 8192.0f, 9001.0f, 500.0f))
+		<< "the model's bounds cover every vertex: the faceless section's and the one no triangle names too";
+	EXPECT_TRUE(SameFloat(sections[1].Area, 0.0f));
+	EXPECT_TRUE(SameFloat3(sections[1].Centroid, 0.0f, 0.0f, 0.0f));
+	EXPECT_EQ(std::memcmp(&sections[1].BoundsMin, &derived.BoundsMin, sizeof(DirectX::XMFLOAT3)), 0) << "no triangle: the model's bounds";
+	EXPECT_EQ(std::memcmp(&sections[1].BoundsMax, &derived.BoundsMax, sizeof(DirectX::XMFLOAT3)), 0);
+
+	// Section 2 by hand: area 0.5 * |(2, 0, 0) x (0, 3, 0)| = 3; centroid (302 / 3, 1, 0); bounds over its one triangle, so
+	// neither section 0's vertices (the indices are section-local) nor the vertex only the trailing index names.
+	EXPECT_TRUE(SameFloat(sections[2].Area, 3.0f)) << sections[2].Area;
+	EXPECT_TRUE(SameFloat3(sections[2].Centroid, static_cast<float>(302.0 / 3.0), 1.0f, 0.0f));
+	EXPECT_TRUE(SameFloat3(sections[2].BoundsMin, 100.0f, 0.0f, 0.0f) && SameFloat3(sections[2].BoundsMax, 102.0f, 3.0f, 0.0f));
+
+	EXPECT_EQ(derived.RtVertices.size(), vertices.size() * SRtVertexBytes) << "Out is replaced";
+	for (uint32 s = 0u; s < sections.size(); ++s)
+	{
+		EXPECT_EQ(sections[s].MaterialIndex, 5u + s) << "the ranges and material indices stay as given";
+	}
+	EXPECT_EQ(sections[2].IndexOffset, thirdIndexOffset);
+	EXPECT_EQ(sections[2].VertexOffset, thirdVertexOffset);
+}
+
+TEST(ModelKernelTest, TheRtRecordIsThePositionTheOctahedralNormalAndTangentWithItsHandednessAndTheUv)
+{
+	// Each vertex's expected words 3 (normal) and 4 (tangent, handedness in bit 0), from the octahedral map (the L1-normalized
+	// x and y, folded over for z < 0) quantized to snorm16 with lround (half away from zero), by hand.
+	std::vector<graphics::SVertex> vertices(5u);
+	vertices[0] = MakeVertex(1.0f, -2.0f, 3.5f);
+	vertices[0].Uv = Vector2f(0.25f, 0.75f);                  // N +z: (0, 0); T +x: (1, 0); cross(N, T) = +y = B: right-handed
+	vertices[1] = MakeVertex(0.0f, 0.0f, 0.0f);
+	vertices[1].Bitangent = Vector3f(0.0f, -1.0f, 0.0f);      // B against cross(N, T): bit 0 set
+	vertices[2] = MakeVertex(0.0f, 0.0f, 0.0f);
+	vertices[2].Normal = Vector3f(0.0f, 0.0f, -1.0f);         // folded: (1, 1)
+	vertices[2].Tangent = Vector3f(0.0f, -1.0f, 0.0f);        // (0, -1); cross(N, T) = -x
+	vertices[2].Bitangent = Vector3f(1.0f, 0.0f, 0.0f);       // against it: bit 0 set
+	vertices[3] = MakeVertex(0.0f, 0.0f, 0.0f);
+	vertices[3].Normal = Vector3f(0.5f, 0.25f, -0.25f);       // folded: ((1 - 0.25), (1 - 0.5)) = (0.75, 0.5) -> 24575.25, 16383.5
+	vertices[3].Tangent = Vector3f(-0.5f, -0.25f, 0.25f);     // (-0.5, -0.25) -> -16383.5, -8191.75
+	vertices[3].Bitangent = Vector3f(0.0f, 0.0f, 0.0f);       // no handedness: bit 0 clear
+	vertices[4] = MakeVertex(0.0f, 0.0f, 0.0f);
+	vertices[4].Normal = Vector3f(0.0f, 0.0f, 0.0f);          // the zero vector maps to (0, 0)
+	vertices[4].Tangent = Vector3f(0.0f, 0.0f, 0.0f);
+	const uint32 expectedNormal[5] = { 0x00000000u, 0x00000000u, 0x7FFF7FFFu, 0x40005FFFu, 0x00000000u };
+	const uint32 expectedTangent[5] = { 0x00007FFEu, 0x00007FFFu, 0x80010001u, 0xE000C000u, 0x00000000u };
+
+	SMeshDerived derived;
+	ComputeMeshDerived(vertices, std::span<const uint32>(), std::span<graphics::SMeshSection>(), derived);
+	ASSERT_EQ(derived.RtVertices.size(), vertices.size() * SRtVertexBytes);
+	for (size_t v = 0u; v < vertices.size(); ++v)
+	{
+		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes, &vertices[v].Position, 12u), 0) << v << ": the position's bytes";
+		EXPECT_EQ(RtWord(derived, v, 3u), expectedNormal[v]) << v << ": the normal";
+		EXPECT_EQ(RtWord(derived, v, 4u), expectedTangent[v]) << v << ": the tangent and its handedness";
+		EXPECT_EQ(std::memcmp(derived.RtVertices.data() + v * SRtVertexBytes + 20u, &vertices[v].Uv, 8u), 0) << v << ": the uv's bytes";
+	}
+	EXPECT_TRUE(SameFloat3(derived.BoundsMin, 0.0f, -2.0f, 0.0f) && SameFloat3(derived.BoundsMax, 1.0f, 0.0f, 3.5f));
+
+	// No vertex: no record, zero bounds, and a section with no triangle takes those.
+	std::vector<graphics::SMeshSection> sections = { MakeSection(0u, 0u, 0u, 0u, 0u) };
+	ComputeMeshDerived(std::span<const graphics::SVertex>(), std::span<const uint32>(), sections, derived);
+	EXPECT_TRUE(derived.RtVertices.empty()) << "Out is replaced";
+	EXPECT_TRUE(SameFloat3(derived.BoundsMin, 0.0f, 0.0f, 0.0f) && SameFloat3(derived.BoundsMax, 0.0f, 0.0f, 0.0f));
+	EXPECT_TRUE(SameFloat3(sections[0].BoundsMin, 0.0f, 0.0f, 0.0f) && SameFloat3(sections[0].BoundsMax, 0.0f, 0.0f, 0.0f));
+}
+
+TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
+{
+	std::vector<graphics::SVertex> vertices;
+	std::vector<uint32> indices;
+	std::vector<graphics::SMeshSection> sections;
+	for (uint32 s = 0u; s < 6u; ++s)
+	{
+		const uint32 first = static_cast<uint32>(vertices.size());
+		const uint32 count = 200u + 37u * s;
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			graphics::SVertex vertex = MakeVertex(static_cast<float>(i) * 0.37f, static_cast<float>(s) + static_cast<float>(i % 3u) * 0.11f,
+				static_cast<float>(i % 5u) * -0.07f);
+			vertex.Normal = Vector3f(0.1f * static_cast<float>(i % 7u), -0.3f, 0.2f * static_cast<float>(s));
+			vertex.Bitangent = Vector3f(1.0f, 0.0f, static_cast<float>(i) * 0.001f);
+			vertex.Uv = Vector2f(static_cast<float>(i) * 0.01f, 0.5f);
+			vertices.push_back(vertex);
+		}
+		const uint32 indexOffset = static_cast<uint32>(indices.size());
+		for (uint32 i = 0u; i + 2u < count; ++i)
+		{
+			indices.insert(indices.end(), { i, i + 1u, i + 2u });
+		}
+		sections.push_back(MakeSection(indexOffset, static_cast<uint32>(indices.size()) - indexOffset, first, count, s));
+	}
+
+	struct SOutput
+	{
+		std::vector<graphics::SMeshSection> Sections;
+		SMeshDerived Derived;
+	};
+	const auto run = [&] (SOutput& Out)
+	{
+		Out.Sections = sections;
+		ComputeMeshDerived(vertices, indices, Out.Sections, Out.Derived);
+	};
+	SOutput serial;
+	run(serial);
+
+	constexpr uint32 Threads = 8u;
+	std::vector<SOutput> outputs(Threads);
+	std::vector<std::thread> threads;
+	for (uint32 t = 0u; t < Threads; ++t)
+	{
+		threads.emplace_back([&, t] { for (uint32 i = 0u; i < 20u; ++i) { run(outputs[t]); } });
+	}
+	for (std::thread& thread : threads)
+	{
+		thread.join();
+	}
+	for (const SOutput& output : outputs)
+	{
+		EXPECT_TRUE(SameSections(output.Sections, serial.Sections));
+		EXPECT_EQ(output.Derived.RtVertices, serial.Derived.RtVertices);
+		EXPECT_EQ(std::memcmp(&output.Derived.BoundsMin, &serial.Derived.BoundsMin, sizeof(DirectX::XMFLOAT3)), 0);
+		EXPECT_EQ(std::memcmp(&output.Derived.BoundsMax, &serial.Derived.BoundsMax, sizeof(DirectX::XMFLOAT3)), 0);
+	}
+}
+
+
 
 
 #if __has_include(<assimp/scene.h>)
@@ -218,19 +472,9 @@ SMeshSpec Strip (uint32 Count, float Y, unsigned int Material)
 	return spec;
 }
 
-bool SameFloat (float A, float B)
-{
-	return std::bit_cast<uint32>(A) == std::bit_cast<uint32>(B);
-}
-
 bool SameVertices (const std::vector<graphics::SVertex>& A, const std::vector<graphics::SVertex>& B)
 {
 	return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SVertex)) == 0);
-}
-
-bool SameSections (std::span<const graphics::SMeshSection> A, std::span<const graphics::SMeshSection> B)
-{
-	return A.size() == B.size() && (A.empty() || std::memcmp(A.data(), B.data(), A.size() * sizeof(graphics::SMeshSection)) == 0);
 }
 
 // Sections for ComputeMeshDerived from ConvertModel's.
@@ -239,11 +483,8 @@ std::vector<graphics::SMeshSection> ToMeshSections (const SModelStreams& Streams
 	std::vector<graphics::SMeshSection> sections(Streams.Sections.size());
 	for (size_t s = 0u; s < sections.size(); ++s)
 	{
-		sections[s].IndexOffset = Streams.Sections[s].IndexOffset;
-		sections[s].IndexCount = Streams.Sections[s].IndexCount;
-		sections[s].VertexOffset = Streams.Sections[s].VertexOffset;
-		sections[s].VertexCount = Streams.Sections[s].VertexCount;
-		sections[s].MaterialIndex = Streams.Sections[s].MaterialIndex;
+		sections[s] = MakeSection(Streams.Sections[s].IndexOffset, Streams.Sections[s].IndexCount, Streams.Sections[s].VertexOffset,
+			Streams.Sections[s].VertexCount, Streams.Sections[s].MaterialIndex);
 	}
 	return sections;
 }
@@ -425,72 +666,6 @@ TEST(ModelKernelTest, ConvertMaterialReadsTodaysFactorsSlotsAndTheEmissiveTextur
 	EXPECT_TRUE(SameFloat(readLit.Emissive[0], 2.0f) && SameFloat(readLit.EmissiveIntensity, 4.0f)) << "some emission takes the strength";
 }
 
-TEST(ModelKernelTest, SectionAreaAccumulatesInDoubleCentroidsSumInFloatAndAnEmptySectionTakesTheModelBounds)
-{
-	// One right triangle of area 2^25 (legs 2^13), then 1000 of area 0.5: in float every 0.5 is lost next to 2^25 (its ulp
-	// is 4), in double they add up.
-	SMeshSpec spec;
-	const auto add = [&] (float X, float Y, float Leg)
-	{
-		const uint32 base = static_cast<uint32>(spec.Positions.size());
-		spec.Positions.emplace_back(X, Y, 0.0f);
-		spec.Positions.emplace_back(X + Leg, Y, 0.0f);
-		spec.Positions.emplace_back(X, Y + Leg, 0.0f);
-		for (uint32 i = 0u; i < 3u; ++i)
-		{
-			spec.Normals.emplace_back(0.0f, 0.0f, 1.0f);
-		}
-		spec.Faces.push_back({ base, base + 1u, base + 2u });
-	};
-	add(0.0f, 0.0f, 8192.0f);
-	for (uint32 i = 0u; i < 1000u; ++i)
-	{
-		add(-10.0f - static_cast<float>(i % 7u), -3.0f - static_cast<float>(i % 5u), 1.0f);
-	}
-	SMeshSpec faceless = Strip(3u, 9000.0f, 1u);
-	faceless.Faces.clear();
-	const std::unique_ptr<aiScene> scene = MakeScene({ spec, faceless });
-
-	SModelStreams streams;
-	FString error;
-	ASSERT_TRUE(ConvertModel(*scene, SModelConvertOptions {}, streams, error)) << error.CStr();
-	std::vector<graphics::SMeshSection> sections = ToMeshSections(streams);
-	SMeshDerived derived;
-	ComputeMeshDerived(streams.Vertices, streams.Indices, sections, derived);
-	ASSERT_EQ(sections.size(), 2u);
-
-	// The rule written out again: double sums of float cross products and of float (a + b + c), and the float-only sum.
-	double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
-	float floatArea = 0.0f;
-	for (size_t t = 0u; t < spec.Faces.size(); ++t)
-	{
-		const graphics::SVertex* v = &streams.Vertices[t * 3u];
-		const float e1x = v[1].Position.x - v[0].Position.x, e1y = v[1].Position.y - v[0].Position.y;
-		const float e2x = v[2].Position.x - v[0].Position.x, e2y = v[2].Position.y - v[0].Position.y;
-		const float nz = e1x * e2y - e1y * e2x;
-		const double triArea = 0.5 * std::sqrt(static_cast<double>(nz) * nz);
-		area += triArea;
-		floatArea += static_cast<float>(triArea);
-		cx += triArea * (v[0].Position.x + v[1].Position.x + v[2].Position.x) / 3.0;
-		cy += triArea * (v[0].Position.y + v[1].Position.y + v[2].Position.y) / 3.0;
-		cz += triArea * (v[0].Position.z + v[1].Position.z + v[2].Position.z) / 3.0;
-	}
-	ASSERT_FALSE(SameFloat(static_cast<float>(area), floatArea)) << "the scene must tell a double sum from a float one";
-	EXPECT_TRUE(SameFloat(sections[0].Area, static_cast<float>(area))) << sections[0].Area << " vs " << static_cast<float>(area)
-		<< " (a float-only sum gives " << floatArea << ")";
-	EXPECT_TRUE(SameFloat(sections[0].Centroid.x, static_cast<float>(cx / area)) && SameFloat(sections[0].Centroid.y, static_cast<float>(cy / area))
-		&& SameFloat(sections[0].Centroid.z, static_cast<float>(cz / area)));
-	EXPECT_TRUE(SameFloat(sections[0].BoundsMin.x, -16.0f) && SameFloat(sections[0].BoundsMin.y, -7.0f) && SameFloat(sections[0].BoundsMax.x, 8192.0f)
-		&& SameFloat(sections[0].BoundsMax.y, 8192.0f)) << "a section's bounds are its triangles'";
-
-	EXPECT_TRUE(SameFloat(derived.BoundsMax.y, 9001.0f)) << "the model's bounds cover every vertex, the faceless mesh's too";
-	EXPECT_TRUE(SameFloat(sections[1].Area, 0.0f));
-	EXPECT_TRUE(SameFloat(sections[1].Centroid.x, 0.0f) && SameFloat(sections[1].Centroid.y, 0.0f) && SameFloat(sections[1].Centroid.z, 0.0f));
-	EXPECT_EQ(std::memcmp(&sections[1].BoundsMin, &derived.BoundsMin, sizeof(DirectX::XMFLOAT3)), 0) << "no triangle: the model's bounds";
-	EXPECT_EQ(std::memcmp(&sections[1].BoundsMax, &derived.BoundsMax, sizeof(DirectX::XMFLOAT3)), 0);
-	EXPECT_EQ(derived.RtVertices.size(), streams.Vertices.size() * SRtVertexBytes);
-}
-
 TEST(ModelKernelTest, TheKernelGivesEqualOutputsFromEightThreadsAtOnce)
 {
 	std::vector<SMeshSpec> specs;
@@ -553,8 +728,10 @@ TEST(ModelKernelTest, TheKernelGivesEqualOutputsFromEightThreadsAtOnce)
 
 TEST(ModelKernelTest, TheSyntheticSceneCasesNeedAssimpsHeaders)
 {
-	GTEST_SKIP() << "Core-Test does not see Assimp's headers (no useAssimp in Premake/Projects/core-test.lua): the synthetic-scene "
-		"cases of the model kernel compile in once M9a piece K9a's Premake request is applied";
+	FAIL() << "Core-Test does not see Assimp's headers (no useAssimp in Premake/Projects/core-test.lua), so the model kernel's "
+		"synthetic-scene cases (ConvertModel's and ConvertMaterial's rules, M9a decision 18) are compiled out: M9a piece K9a's "
+		"Premake request (useAssimp() and Assimp's import library where Core is a DLL, in core-test.lua) must be applied before "
+		"this branch merges";
 }
 
 #endif
