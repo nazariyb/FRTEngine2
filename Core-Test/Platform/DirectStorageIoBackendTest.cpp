@@ -4285,7 +4285,8 @@ TEST_F(DirectStorageIoBackendTest, ABatchMixingTextureMipsAndBufferWritesReports
  * write into a buffer. Each is followed by a valid buffer write on the
  * same backend, so the same factory and queues, that lands - the next 4 KiB of a witness buffer, read back with every earlier
  * one - so nothing was poisoned; the refused writes' destinations read back untouched; one line names each refusal, and
- * DirectStorage logs no error record.
+ * DirectStorage logs no error record. A buffer of another device needs a second device, the hardware adapter's:
+ * DirectStorageGpuTest.ABufferOfAnotherDeviceIsRefusedAtIssueAndTheWritesAroundItLandOnTheSameFactory.
  */
 TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndAValidWriteAfterEachLandsOnTheSameFactory)
 {
@@ -4618,6 +4619,83 @@ TEST(DirectStorageGpuTest, TwoHundredBatchesOfMixedSizesAreReportedOnlyOnceTheir
 	void* const device = gputest::GetHardwareIoTestDevice(&error);
 	ASSERT_NE(device, nullptr) << error.CStr();
 	(void)RunGpuBatches(device, 200u, 256u, 2048u, 9u, true);
+}
+
+/**
+ * The buffer write's device check (M9a decision 27) on two real devices: the I/O test device (WARP) and the hardware
+ * adapter's are two devices of one process, so a write into a buffer of the hardware device, issued to a backend the WARP
+ * device is attached to, is refused at Issue - its group alone, with one line naming a buffer of another device - before
+ * DirectStorage sees it, which would fail every later GPU write of the factory on the device (D8's probe). After a first
+ * valid write made the GPU queue, the group beside the refused one in its batch and the next batch's write, on the same
+ * backend and so the same factory and queue, land and read back equal; the foreign buffer reads back untouched (zero), and
+ * DirectStorage logs no error record. D3D12 makes one device per adapter in a process, so the second device is the hardware
+ * adapter's and the case a *GpuTest*.
+ */
+TEST(DirectStorageGpuTest, ABufferOfAnotherDeviceIsRefusedAtIssueAndTheWritesAroundItLandOnTheSameFactory)
+{
+	if (!AreGpuTestsOn())
+	{
+		GTEST_SKIP() << "the hardware adapter's tests run with FRT_GPU_TESTS=1, under the GPU lock (decision 40)";
+	}
+	FString error;
+	void* const hardware = gputest::GetHardwareIoTestDevice(&error);
+	ASSERT_NE(hardware, nullptr) << error.CStr();
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	ASSERT_NE(device, hardware) << "two devices: WARP's and the hardware adapter's";
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = platform::CreateHostIoBackend(DevHostDesc(), &error);
+	ASSERT_NE(backend, nullptr) << error.CStr();
+	backend->AttachGpuDevice(device);
+	CTestBuffer foreign(hardware, 140u, 8192u);
+	CTestBuffer witness(device, 141u, 3u * 4096u);
+	ASSERT_NE(foreign.GetNative(), nullptr) << foreign.Error.CStr();
+	ASSERT_NE(witness.GetNative(), nullptr) << witness.Error.CStr();
+
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const uint32 oneGroup[] = { 1u };
+	std::vector<SIoRead> before;
+	AddBufferWrites(witness, 0u, 4096u, 1u, before);
+	const HIoBatch first = backend->Issue(before, oneGroup, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(1u));
+	ASSERT_EQ(sink.Of(first).size(), 1u);
+	EXPECT_FALSE(sink.Of(first)[0].Status.bFailed) << "the first valid write, which made the GPU queue";
+
+	std::vector<SIoRead> mixed;
+	mixed.push_back(MakeBufferWrite(foreign.GetNative(), 0u, foreign.Bytes.data(), 256u));
+	AddBufferWrites(witness, 4096u, 8192u, 1u, mixed);
+	const uint32 twoGroups[] = { 1u, 2u };
+	const HIoBatch refused = backend->Issue(mixed, twoGroups, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(3u));
+	const std::vector<CGpuSink::SReport> reports = sink.Of(refused);
+	ASSERT_EQ(reports.size(), 2u);
+	EXPECT_TRUE(reports[0].Status.bFailed && reports[0].Status.bRefused && !reports[0].Status.bCancelled)
+		<< "the foreign buffer's group is refused";
+	EXPECT_EQ(reports[0].Status.FirstFailure, 0u);
+	EXPECT_FALSE(reports[1].Status.bFailed) << "the group beside the refused one lands";
+
+	std::vector<SIoRead> after;
+	AddBufferWrites(witness, 8192u, 3u * 4096u, 1u, after);
+	const HIoBatch last = backend->Issue(after, oneGroup, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(4u));
+	ASSERT_EQ(sink.Of(last).size(), 1u);
+	EXPECT_FALSE(sink.Of(last)[0].Status.bFailed) << "a write after the refusal failed: the factory was poisoned";
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(last, fence));
+	EXPECT_TRUE(BufferReadsBackAsWritten(witness, fence, 0u, witness.Size));
+	EXPECT_TRUE(BufferReadsBackAsWritten(foreign, platform::SNativeFence {}, 0u, 0u)) << "the refused write landed";
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+
+	uint32 named = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		named += entry.Line.Contains(" refused: ") && entry.Line.Contains("a buffer of another device than the attached one") ? 1u : 0u;
+	}
+	EXPECT_EQ(named, 1u) << "the refusal is logged once, naming the other device";
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u) << "DirectStorage never saw the foreign buffer";
 }
 
 // The bad request on a real GPU (RunBadBand): the middle group's band past its subresource fails that group alone, its two
