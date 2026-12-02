@@ -407,8 +407,12 @@ void CDevice::Shutdown ()
 	Bindings.Shutdown(*this);
 	ProcessDeferredReleases(~0ull);
 	// The placement allocators after the last deferred releases (asset-manager M9a decision 28): every range Destroy retired
-	// has returned to its allocator by now.
+	// has returned to its allocator by now; one that has not belongs to a resource never destroyed, which its allocator
+	// reports as it goes.
 	HeapAllocators.clear();
+	PlacedAllocators.clear();
+	bAnyPlaced = false;
+	bPlacementRefused = false;
 	Bindless.Shutdown();
 	LiveObjects = nullptr;
 	NvrhiDevice = nullptr;
@@ -617,7 +621,7 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 		// Created virtual: its memory is a range of the allocator's, bound at the range's offset, in COMMON (nvrhi creates a
 		// placed default-heap buffer there, d3d12-buffer.cpp:379-381).
 		buffer.Placed = Place(buffer.Buffer.Get(), nullptr, *Placement.Allocator, DebugName(Desc));
-		PlacedAllocators.emplace(buffer.Buffer.Get(), Placement.Allocator);
+		PlacedAllocators.insert_or_assign(buffer.Buffer.Get(), Placement.Allocator);
 	}
 	LiveObjects->Add(buffer.Buffer.Get(), "buffer", DebugName(Desc));
 	buffer.Size = Desc.byteSize;
@@ -721,7 +725,7 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 		// Created virtual: its memory is a range of the allocator's (64 KiB aligned, getTextureMemoryRequirements), bound at
 		// the range's offset in its initial state (d3d12-texture.cpp:461-496), as a committed texture is created in it.
 		texture.Placed = Place(nullptr, texture.Texture.Get(), *Placement.Allocator, DebugName(Desc));
-		PlacedAllocators.emplace(texture.Texture.Get(), Placement.Allocator);
+		PlacedAllocators.insert_or_assign(texture.Texture.Get(), Placement.Allocator);
 	}
 	LiveObjects->Add(texture.Texture.Get(), "texture", DebugName(Desc));
 	// The description's format: a typeless texture says so in its description (isTypeless).
