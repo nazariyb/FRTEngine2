@@ -41,7 +41,8 @@
  * The GPU tick (TickGpu, after the GpuTextures pool's, inside CGpuScene::Update):
  *  1. the batches reported since the last tick (a batch only outlives its tick past decision 26's bound): each written
  *     version publishes as in 4, a failed or refused group fails its mesh alone, a group the barrier's CancelAll cancelled
- *     goes back into the queue at its place with its buffers kept, and a version its owner let go is released;
+ *     goes back into the queue at its place with its buffers kept (unless a replacement admitted since is its owner's
+ *     newest version, which alone is ever queued: then its buffers go), and a version its owner let go is released;
  *  2. the buffer sets and BLASes let go since the last tick are released (IGeometryDeviceOps::Release and ReleaseBlas:
  *     Destroy and DeferRelease, which retire them with the frame's fence);
  *  3. issue: every queued version in use order gets its three buffers (IGeometryDeviceOps::Create, each at exactly its
@@ -512,9 +513,13 @@ struct CGpuGeometryPool::SImpl
 				else if (WasCancelled(status))
 				{
 					// The barrier cancelled it: back into the queue at its place, its buffers (still in COMMON) kept, unless
-					// nothing uses it any more.
+					// nothing uses it any more, or a replacement admitted since is its owner's newest version (one version of
+					// an owner is queued at most: the newest, which its use already queued): then it waits, admitted and
+					// without buffers, for the replacement to publish (and drop it) or to go (and queue it again).
 					batch.Versions[group] = nullptr;
-					if (version->bReleaseOnReport)
+					const SMeshEntry* const entry = FindEntry(version->Owner);
+					const bool bSuperseded = entry != nullptr && entry->Replacement != nullptr && entry->Replacement != version;
+					if (version->bReleaseOnReport || bSuperseded)
 					{
 						version->bReleaseOnReport = false;
 						ReleaseGpu(*version);
@@ -715,6 +720,9 @@ struct CGpuGeometryPool::SImpl
 			AppendWrites(*version, maxRead, writes);
 			groupEnds.push_back(static_cast<uint32>(writes.size()));
 			selected.push_back(version);
+			// Writing from here on: should a later version of this loop drop it (an empty replacement publishing), it stays
+			// for this batch's report (bDropped) rather than being freed under the writes just appended.
+			version->State = EVersionState::Writing;
 		}
 		if (selected.empty())
 		{
@@ -730,10 +738,6 @@ struct CGpuGeometryPool::SImpl
 		for (const platform::SIoRead& write : writes)
 		{
 			batch.WriteSizes.push_back(write.Size);
-		}
-		for (SVersion* const version : batch.Versions)
-		{
-			version->State = EVersionState::Writing;
 		}
 		Batches.push_back(std::move(owned));
 		// A synchronous backend reports inside the call: the batch is in Batches already, and its sink takes the reports.

@@ -1230,6 +1230,69 @@ TEST(GpuGeometryPoolTest, AUseThatComesBackBeforeALateReportPublishesKeepsTheMes
 	ExpectClean(world);
 }
 
+TEST(GpuGeometryPoolTest, ABarrierCancelWritesTheNewestVersionAgainAndReleasesACurrentOneAReplacementSuperseded)
+{
+	SGeometryWorldDesc desc;
+	desc.Fake.Mode = CFakeIoBackend::EMode::ManualStep;   // nothing reports until the test, or a cancel, says so
+	desc.Fake.bReportCancelledAtOnce = true;
+	desc.Fake.bCancelledReadsMayLand = false;
+	CGeometryWorld world(desc);
+	if (!world.HasSeam())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	const test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const SSyntheticMesh c = world.Mesh(20u, 60u, 1u, 3u);
+	const SSyntheticMesh c2 = world.Mesh(24u, 72u, 1u, 4u);
+	const SSyntheticMesh nothing = world.Mesh(0u, 0u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset meshC = world.AddMesh("C", c);
+	for (const HAsset mesh : { meshA, meshB, meshC })
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.TickPastTheSeam();
+	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+
+	// Reloads while that batch is in flight: B's mesh is empty now (no triangles), C's another one. Then a module barrier's
+	// CancelAll: the three groups report cancelled, none of their writes landed.
+	world.Replace(meshB, nothing);
+	world.Replace(meshC, c2);
+	world.Dispatcher.DrainForBarrier();
+	world.TickPastTheSeam();
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 2u) << "the next batch is the test's too";
+	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
+	ASSERT_EQ(issued.size(), 2u);
+	ASSERT_EQ(issued[1].GroupEnds.size(), 2u) << "A's current version again, and C's replacement: no group for a superseded version";
+	EXPECT_EQ(world.Device.FindByNative(issued[1].Writes.front().NativeResource), &world.Device.Sets[0]) << "A's buffers kept";
+	EXPECT_EQ(world.Device.FindByNative(issued[1].Writes.back().NativeResource), &world.Device.Sets[3]) << "C's replacement's";
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 4u);
+	EXPECT_EQ(world.Pool.GetBuffers(meshB), nullptr) << "the empty replacement took B's place, with no buffers";
+	EXPECT_FALSE(world.Pool.GetSlotState(meshB).bQueued);
+
+	EXPECT_EQ(world.Fake.CompleteAll(), 1u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "A", "C" }));
+	ExpectSetHolds(world.PublishedSet(meshA), a);
+	ExpectSetHolds(world.PublishedSet(meshC), c2);
+	EXPECT_TRUE(world.Device.Sets[1].bReleased) << "B's buffers, never written";
+	EXPECT_TRUE(world.Device.Sets[2].bReleased) << "C's old version's buffers, never written";
+	EXPECT_EQ(b.Streams.Vertices.Block.GetRefCount(), 1u) << "the superseded versions leave the pool";
+	EXPECT_EQ(c.Streams.Vertices.Block.GetRefCount(), 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u) << "neither B's nor C's old version was ever published";
+	EXPECT_EQ(world.Pool.GetStats().Published, 2u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), PlacedOf(a) + PlacedOf(c2));
+	ASSERT_NE(world.Blas(world.NewSlot("Model A"), meshA), nullptr);
+	ASSERT_NE(world.Blas(world.NewSlot("Model C"), meshC), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "B's empty mesh needs no BLAS";
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 2u);
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 2u);
+	ExpectClean(world);
+}
+
 // ---------------- Replacement (decision 33) ----------------
 
 TEST(GpuGeometryPoolTest, AReplacementKeepsTheOldVersionPublishedUntilItsOwnPublishes)
