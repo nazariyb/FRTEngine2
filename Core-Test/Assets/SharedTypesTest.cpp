@@ -14,6 +14,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/BuilderGuard.h"
 #include "Assets/Discovery/ScanTypes.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RuleTypes.h"
@@ -850,4 +851,42 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(rule, ECookRule::EditorOnly);
 	// A combination has no single name: flags print bit by bit.
 	EXPECT_TRUE(enum_::ToString(EDepFlags::Build | EDepFlags::Path).IsEmpty());
+}
+
+// M9a decision 12 (piece S0b): every Core importer has a row of the columns beyond SImporterDesc, in table order, and its
+// Translate builder is that row's; the dev-only seam gives one more importer (a test's) a Translate step with a version of
+// its own, for its scope only, and names that one importer alone.
+TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepForItsScope)
+{
+	for (const SImporterDesc& importer : GetImporters())
+	{
+		const SImporterTableRow* row = FindImporterTableRow(importer.Name);
+		ASSERT_NE(row, nullptr) << importer.Name.GetData();
+		EXPECT_EQ(FStringView(row->Importer), FStringView(importer.Name));
+		EXPECT_EQ(GetTranslateBuilder(importer), FStringView(row->TranslateBuilder)) << importer.Name.GetData();
+	}
+	EXPECT_EQ(FindImporterTableRow("model.gltf"), FindImporterTableRow("Model.Gltf")) << "the portable fold";
+	EXPECT_EQ(FindImporterTableRow("Test.Translated"), nullptr) << "a game importer has no Core row";
+	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("Model.Gltf")).IsEmpty());
+	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("DataTable.Csv")).IsEmpty()) << "its Translate stays in process until M10";
+
+#if FRT_WITH_DEV_TOOLS
+	static constexpr SImporterDesc game { "Test.Translated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };
+	SBuilderKeyVersion version;
+	version.Version.Bytes[0] = 0x9Au;
+	version.Version.Bytes[15] = 0x01u;
+	SBuilderKeyVersion found;
+	EXPECT_TRUE(GetTranslateBuilder(game).IsEmpty());
+	EXPECT_FALSE(FindTranslateRowForTest("Translate:Test", found));
+	{
+		const CScopedTranslateRowForTest seam("test.translated", "Translate:Test", version);
+		EXPECT_EQ(GetTranslateBuilder(game), "Translate:Test") << "the importer's name under the fold";
+		ASSERT_TRUE(FindTranslateRowForTest("Translate:Test", found));
+		EXPECT_EQ(found, version);
+		EXPECT_FALSE(FindTranslateRowForTest("translate:test", found)) << "a builder name is key content: exact";
+		EXPECT_TRUE(GetTranslateBuilder(*FindImporter("Raw")).IsEmpty()) << "the seam names one importer";
+	}
+	EXPECT_TRUE(GetTranslateBuilder(game).IsEmpty()) << "withdrawn with its scope";
+	EXPECT_FALSE(FindTranslateRowForTest("Translate:Test", found));
+#endif
 }

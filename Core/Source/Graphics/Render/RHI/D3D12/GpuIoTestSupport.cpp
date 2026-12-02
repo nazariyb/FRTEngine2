@@ -417,6 +417,47 @@ bool CIoTestTexture::ReadBackMip (uint32 Mip, const platform::SNativeFence& Fenc
 {
 	return ReadBackIoTestTextureMip(Impl->Resource, Mip, Fence, Out, OutError);
 }
+
+
+// ---- The buffer half (M9a decision 27): S0b's stubs of D9's code; no buffer is made until D9 ("arrives with D9") ----
+
+struct CIoTestBuffer::SImpl
+{
+	uint64 Bytes = 0u;
+};
+
+CIoTestBuffer::CIoTestBuffer (uint64 Bytes)
+	: Impl(std::make_unique<SImpl>())
+{
+	Impl->Bytes = Bytes;
+}
+
+CIoTestBuffer::~CIoTestBuffer () = default;
+
+bool CIoTestBuffer::IsValid () const noexcept
+{
+	return false;
+}
+
+void* CIoTestBuffer::GetNative () const noexcept
+{
+	return nullptr;
+}
+
+uint64 CIoTestBuffer::GetSize () const noexcept
+{
+	return Impl->Bytes;
+}
+
+bool CIoTestBuffer::ReadBack (const platform::SNativeFence& /*Fence*/, std::vector<uint8>& Out, FString* OutError)
+{
+	Out.clear();
+	if (OutError != nullptr)
+	{
+		*OutError = FString("the I/O test buffer arrives with D9");
+	}
+	return false;
+}
 }
 
 #endif

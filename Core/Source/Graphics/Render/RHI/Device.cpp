@@ -404,6 +404,9 @@ void CDevice::Shutdown ()
 	// then what else this holds.
 	Bindings.Shutdown(*this);
 	ProcessDeferredReleases(~0ull);
+	// The placement allocators after the last deferred releases (asset-manager M9a decision 28): every range Destroy retired
+	// has returned to its allocator by now.
+	HeapAllocators.clear();
 	Bindless.Shutdown();
 	LiveObjects = nullptr;
 	NvrhiDevice = nullptr;
@@ -482,8 +485,32 @@ void CDevice::Destroy (SGpuTexture& Texture)
 	Texture = {};
 }
 
-SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views)
+CGpuHeapAllocator& CDevice::CreateHeapAllocator (FStringView Name)
 {
+	frt_assert(NvrhiDevice != nullptr);
+	return *HeapAllocators.emplace_back(std::make_unique<CGpuHeapAllocator>(*NvrhiDevice, Name));
+}
+
+SGpuHeapAllocatorStats CDevice::GetHeapAllocatorStats () const
+{
+	SGpuHeapAllocatorStats sum;
+	for (const std::unique_ptr<CGpuHeapAllocator>& allocator : HeapAllocators)
+	{
+		const SGpuHeapAllocatorStats stats = allocator->GetStats();
+		sum.Heaps += stats.Heaps;
+		sum.ReservedBytes += stats.ReservedBytes;
+		sum.UsedBytes += stats.UsedBytes;
+		sum.PeakUsedBytes += stats.PeakUsedBytes;
+		sum.Ranges += stats.Ranges;
+	}
+	return sum;
+}
+
+SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views, SGpuPlacement Placement)
+{
+	// Placement arrives with M9a's piece H9 (decision 28): until then every buffer is committed.
+	frt_assert(Placement.Allocator == nullptr);
+	(void)Placement;
 	frt_assert(Desc.byteSize > 0u);
 	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
 	frt_assert(!Desc.keepInitialState);
@@ -582,8 +609,11 @@ nvrhi::ResourceStates CDevice::GetCreationState (const nvrhi::BufferDesc& Desc)
 	}
 }
 
-SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views)
+SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views, SGpuPlacement Placement)
 {
+	// Placement arrives with M9a's piece H9 (decision 28): until then every texture is committed.
+	frt_assert(Placement.Allocator == nullptr);
+	(void)Placement;
 	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
 	frt_assert(!Desc.keepInitialState);
 	const bool b3D = Desc.dimension == nvrhi::TextureDimension::Texture3D;

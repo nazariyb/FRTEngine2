@@ -42,17 +42,22 @@
  * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
  * consecutive reads of at most that size, all in the chunk's group.
  *
- * GPU destinations (AssetManager-Design §8.6, §15 I25; M8 decisions 3, 6, 9, 17). From M8 a batch may write GPU resources
- * from memory: each read has SourceMemory set (File invalid) and NativeResource set, a resource the caller created in
- * COMMON (DirectStorage's destination rule) on the device AttachGpuDevice gave. A texture write names SubresourceCount > 0
- * subresources from FirstSubresource (DirectStorage's MULTIPLE_SUBRESOURCES_RANGE: one mip, or a tail's range), or, with
- * RegionBottom > RegionTop, the rows [RegionTop, RegionBottom) of the one subresource FirstSubresource (TEXTURE_REGION: a
- * band of a mip), and its Size is that range's GetCopyableFootprints total (the last row unpadded). A buffer write
- * (SubresourceCount 0, BufferOffset) is refused by every backend until M9a. File-source GPU reads come with M12's paks;
- * M8's GPU queues are memory-source queues, one per priority used, created on the first GPU batch. A GPU write is never
- * split: one larger than GetMaxReadBytes() is refused. A refusal - a GPU destination on a backend without a device or with
- * none at all (CBlockingIoBackend), a buffer destination, a file source with a GPU destination, a backend codec it does not
- * take - is SIoGroupStatus::bRefused, which the loader fails at once (decision 17) instead of treating as a DDC miss.
+ * GPU destinations (AssetManager-Design §8.6, §15 I25; M8 decisions 3, 6, 9, 17; M9a decision 27). From M8 a batch may
+ * write GPU resources from memory: each read has SourceMemory set (File invalid) and NativeResource set, a resource the
+ * caller created in COMMON (DirectStorage's destination rule) on the device AttachGpuDevice gave. A texture write names
+ * SubresourceCount > 0 subresources from FirstSubresource (DirectStorage's MULTIPLE_SUBRESOURCES_RANGE: one mip, or a tail's
+ * range), or, with RegionBottom > RegionTop, the rows [RegionTop, RegionBottom) of the one subresource FirstSubresource
+ * (TEXTURE_REGION: a band of a mip), and its Size is that range's GetCopyableFootprints total (the last row unpadded). From
+ * M9a a buffer write - SubresourceCount 0: Size bytes at BufferOffset of a buffer resource (DirectStorage's
+ * DESTINATION_BUFFER) - is accepted by a backend with a device (CDirectStorageIoBackend from M9a's piece D9; CBlockingIoBackend
+ * never). File-source GPU reads come with M12's paks; the GPU queues are memory-source queues, one per priority used, created
+ * on the first GPU batch, and a batch may mix texture and buffer writes. A GPU write is never split by a backend or the
+ * dispatcher: one larger than GetMaxReadBytes() is refused, and a buffer stream larger than that is split by its caller
+ * into writes at increasing BufferOffset (the GpuGeometry pool, all in one group). A refusal - a GPU destination on a
+ * backend without a device or with none at all (CBlockingIoBackend), a file source with a GPU destination, a backend codec
+ * it does not take, a write larger than GetMaxReadBytes(), and for a buffer write a size of 0 (an invalid request would
+ * poison every later GPU write of the backend's factory), an end past the buffer's or a resource that is no buffer - is
+ * SIoGroupStatus::bRefused, which the loader fails at once (decision 17) instead of treating as a DDC miss.
  *
  * The GPU-batch contract (decision 9): a batch with a GPU destination is reported - every group of it - only once the
  * backend's fence for that batch has reached the batch's value (DirectStorage orders neither the fence's signal nor a set

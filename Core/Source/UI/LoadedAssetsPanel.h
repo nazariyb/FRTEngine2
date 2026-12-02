@@ -36,8 +36,12 @@ class IReflectedAccess;
  *   file's size, and (M7) a material slot's entry in the installed material bridge - a copy of its decoded
  *   SMaterialData, with a note naming the live SMaterial's Version and address, the leaves its present mask decides
  *   and where the other fields come from (the first caller's default, or SMaterial's). The view also rebuilds when the
- *   live Version or the installed bridge changes, so a late default's re-apply shows. References in a payload are shown
- *   as the catalog names their targets.
+ *   live Version or the installed bridge changes, so a late default's re-apply shows. (M8, piece V8) A texture slot's
+ *   payload, graphics::STexture (size, mips, colour space, format, mean colour, tight and footprint bytes), with the
+ *   installed GpuTextures pool's state for it (assets::ITexturePool::GetSlotState: queued, written, published, failed, the
+ *   SRV, the bytes it charges), rebuilt when that state changes too. References in a payload are shown as the catalog
+ *   names their targets;
+ * - the installed GpuTextures pool's figures beside the manager's stats (M8: published, pending, staging, charged).
  *
  * CLoadedAssetsModel is the window without ImGui (what Core-Test checks: the rows it would draw); CLoadedAssetsPanel draws
  * it (ImGui builds; Headless builds declare Draw and define nothing). Both read the streamable manager the caller passes -

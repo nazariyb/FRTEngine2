@@ -170,6 +170,22 @@ bool DescribeNativeTexture (void* NativeResource, uint32& OutWidth, uint32& OutH
 	OutMipCount = desc.MipLevels;
 	return true;
 }
+
+bool DescribeNativeBuffer (void* NativeResource, uint64& OutBytes)
+{
+	OutBytes = 0u;
+	if (NativeResource == nullptr)
+	{
+		return false;
+	}
+	const D3D12_RESOURCE_DESC desc = static_cast<ID3D12Resource*>(NativeResource)->GetDesc();
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+	{
+		return false;
+	}
+	OutBytes = desc.Width;
+	return true;
+}
 }
 
 #endif

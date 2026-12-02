@@ -5,11 +5,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <new>
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Types/TextureTypes.h"
@@ -194,6 +196,38 @@ constexpr SImporterDesc Importers[] = {
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
 	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, GltfSettings, false },
 };
+
+// The rows' columns beyond SImporterDesc (ImporterTable.h's SImporterTableRow), row for row in Importers' order: a Translate
+// step's builder name (M9a decision 12).
+constexpr SImporterTableRow ImporterRows[] = {
+	{ "Texture", {} },
+	{ "Model.Gltf", {} },
+	{ "Material.Legacy", {} },
+	{ "Input.Legacy", {} },
+	{ "Raw", {} },
+	{ "Document", {} },
+	{ "DataTable.Csv", {} },
+	{ "Texture.Psd", {} },
+	{ "Texture.Krita", {} },
+	{ "Model.Blender", {} },
+};
+
+consteval bool AreImporterRowsAligned () noexcept
+{
+	if (std::size(ImporterRows) != std::size(Importers))
+	{
+		return false;
+	}
+	for (size_t i = 0u; i < std::size(Importers); ++i)
+	{
+		if (FStringView(ImporterRows[i].Importer) != FStringView(Importers[i].Name))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+static_assert(AreImporterRowsAligned(), "ImporterRows names Importers' rows in their order");
 
 // Extensions whose main type differs from their importer's MainType.
 struct SExtensionType
@@ -538,6 +572,19 @@ std::span<const SImporterDesc> GetImporters () noexcept
 	return Importers;
 }
 
+const SImporterTableRow* FindImporterTableRow (FStringView Importer) noexcept
+{
+	const SStringEqualIgnoreCase equal;
+	for (const SImporterTableRow& row : ImporterRows)
+	{
+		if (equal(Importer, row.Importer))
+		{
+			return &row;
+		}
+	}
+	return nullptr;
+}
+
 const SImporterDesc* FindImporter (FStringView Name) noexcept
 {
 	const SStringEqualIgnoreCase equal;
@@ -643,6 +690,69 @@ FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Nam
 		}
 	}
 	return FStringView();
+}
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// SetTranslateRowForTest's seam: replaced and freed on the main thread while nothing builds.
+struct STranslateSeam
+{
+	FString Importer;
+	FString TranslateBuilder;
+	SBuilderKeyVersion Version;
+};
+
+std::atomic<const STranslateSeam*> TranslateSeam { nullptr };
+}
+
+void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version)
+{
+	delete TranslateSeam.exchange(nullptr, std::memory_order_acq_rel);
+	if (Importer.IsEmpty())
+	{
+		return;
+	}
+	TranslateSeam.store(new STranslateSeam { FString(Importer), FString(TranslateBuilder), Version }, std::memory_order_release);
+}
+
+bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out)
+{
+	const STranslateSeam* const seam = TranslateSeam.load(std::memory_order_acquire);
+	if (seam == nullptr || seam->TranslateBuilder != TranslateBuilder)
+	{
+		return false;
+	}
+	Out = seam->Version;
+	return true;
+}
+
+CScopedTranslateRowForTest::~CScopedTranslateRowForTest ()
+{
+	SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});
+}
+#endif
+
+FString GetTranslateBuilder (const SImporterDesc& Importer)
+{
+	const SImporterDesc* const first = std::data(Importers);
+	const std::less<const SImporterDesc*> before;
+	if (!before(&Importer, first) && before(&Importer, first + std::size(Importers)))
+	{
+		const FStringView builder = ImporterRows[static_cast<size_t>(&Importer - first)].TranslateBuilder;
+		if (!builder.IsEmpty())
+		{
+			return FString(builder);
+		}
+	}
+#if FRT_WITH_DEV_TOOLS
+	if (const STranslateSeam* const seam = TranslateSeam.load(std::memory_order_acquire);
+		seam != nullptr && SStringEqualIgnoreCase()(FStringView(seam->Importer), FStringView(Importer.Name)))
+	{
+		return seam->TranslateBuilder;
+	}
+#endif
+	return FString();
 }
 
 uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept
