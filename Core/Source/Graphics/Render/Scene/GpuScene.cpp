@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 
 #include "EnginePaths.h"
@@ -15,6 +16,7 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/TextureType.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
@@ -75,112 +77,40 @@ DirectX::XMFLOAT3 EvalProceduralSkyCpu (const SSkyConstants& Sky, float DirY)
 		Sky.GroundColor.B + (sb - Sky.GroundColor.B) * skyT };
 }
 
-void PackOctahedral (float X, float Y, float Z, float& OutU, float& OutV)
-{
-	const float l1 = std::abs(X) + std::abs(Y) + std::abs(Z);
-	if (l1 <= 0.0f)
-	{
-		OutU = 0.0f;
-		OutV = 0.0f;
-		return;
-	}
-	X /= l1;
-	Y /= l1;
-	if (Z < 0.0f)
-	{
-		const float ox = (1.0f - std::abs(Y)) * (X >= 0.0f ? 1.0f : -1.0f);
-		const float oy = (1.0f - std::abs(X)) * (Y >= 0.0f ? 1.0f : -1.0f);
-		X = ox;
-		Y = oy;
-	}
-	OutU = X;
-	OutV = Y;
-}
-
-uint32 PackSnorm2x16 (float U, float V)
-{
-	const int32 qu = static_cast<int32>(std::lround(std::clamp(U, -1.0f, 1.0f) * 32767.0f));
-	const int32 qv = static_cast<int32>(std::lround(std::clamp(V, -1.0f, 1.0f) * 32767.0f));
-	return (static_cast<uint32>(qu) & 0xFFFFu) | (static_cast<uint32>(qv) << 16u);
-}
-
-// EnsureModel's CPU part (M9a decision 19), moved here verbatim so that ModelKernelGoldenTest can record what it gives
-// (ComputeModelGpuInputsForTest): the RT records, the model bounds and each section's area, centroid and bounds.
+// EnsureModel's CPU part (M9a decisions 18, 19), through the one function the Mesh builder and FromMesh use too
+// (assets::ComputeMeshDerived, today's code lifted unchanged): the RT records, the model bounds and each section's area,
+// centroid and bounds. ModelKernelGoldenTest checks it through ComputeModelGpuInputsForTest.
 void ComputeModelGpuInputs (const SRenderModel& Model, SModelGpuInputs& Out)
 {
-	const uint32 vertexCount = Model.Vertices.Count();
-	std::vector<uint8> rt(static_cast<size_t>(vertexCount) * gpu::RtVertexStride);
-	DirectX::XMFLOAT3 bmin = { 1e30f, 1e30f, 1e30f };
-	DirectX::XMFLOAT3 bmax = { -1e30f, -1e30f, -1e30f };
-	for (uint32 i = 0; i < vertexCount; ++i)
+	static_assert(gpu::RtVertexStride == assets::SRtVertexBytes, "the RT records the shaders read are the kernel's");
+	const uint32 sectionCount = Model.Sections.Count();
+	std::vector<SMeshSection> sections(sectionCount);
+	for (uint32 s = 0; s < sectionCount; ++s)
 	{
-		const SVertex& v = Model.Vertices[i];
-		uint32* dst = reinterpret_cast<uint32*>(rt.data() + static_cast<size_t>(i) * gpu::RtVertexStride);
-		memcpy(dst, &v.Position, 12u);
-		bmin = { (std::min)(bmin.x, v.Position.x), (std::min)(bmin.y, v.Position.y), (std::min)(bmin.z, v.Position.z) };
-		bmax = { (std::max)(bmax.x, v.Position.x), (std::max)(bmax.y, v.Position.y), (std::max)(bmax.z, v.Position.z) };
-
-		float nu, nv;
-		PackOctahedral(v.Normal.x, v.Normal.y, v.Normal.z, nu, nv);
-		dst[3] = PackSnorm2x16(nu, nv);
-
-		// Tangent sign: does the stored bitangent agree with cross(N, T)?
-		const float cx = v.Normal.y * v.Tangent.z - v.Normal.z * v.Tangent.y;
-		const float cy = v.Normal.z * v.Tangent.x - v.Normal.x * v.Tangent.z;
-		const float cz = v.Normal.x * v.Tangent.y - v.Normal.y * v.Tangent.x;
-		const float handed = cx * v.Bitangent.x + cy * v.Bitangent.y + cz * v.Bitangent.z;
-		float tu, tv;
-		PackOctahedral(v.Tangent.x, v.Tangent.y, v.Tangent.z, tu, tv);
-		dst[4] = (PackSnorm2x16(tu, tv) & ~1u) | (handed < 0.0f ? 1u : 0u);
-		memcpy(dst + 5, &v.Uv, 8u);
+		const SRenderSection& from = Model.Sections[s];
+		sections[s].IndexOffset = from.IndexOffset;
+		sections[s].IndexCount = from.IndexCount;
+		sections[s].VertexOffset = from.VertexOffset;
+		sections[s].VertexCount = from.VertexCount;
+		sections[s].MaterialIndex = from.MaterialIndex;
 	}
-	Out.RtVertices = std::move(rt);
-	Out.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3{};
-	Out.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3{};
+	assets::SMeshDerived derived;
+	assets::ComputeMeshDerived(std::span<const SVertex>(Model.Vertices.GetData(), Model.Vertices.Count()),
+		std::span<const uint32>(Model.Indices.GetData(), Model.Indices.Count()), sections, derived);
 
-	// Per-section surface area and centroid, for the raster preview's energy balance and
-	// emitter stand-ins (instances scale them; the triangles themselves stay on the GPU).
-	Out.SectionArea.assign(Model.Sections.Count(), 0.0f);
-	Out.SectionCentroid.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-	Out.SectionBoundsMin.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-	Out.SectionBoundsMax.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-	for (uint32 s = 0; s < Model.Sections.Count(); ++s)
+	Out.RtVertices = std::move(derived.RtVertices);
+	Out.BoundsMin = derived.BoundsMin;
+	Out.BoundsMax = derived.BoundsMax;
+	Out.SectionArea.resize(sectionCount);
+	Out.SectionCentroid.resize(sectionCount);
+	Out.SectionBoundsMin.resize(sectionCount);
+	Out.SectionBoundsMax.resize(sectionCount);
+	for (uint32 s = 0; s < sectionCount; ++s)
 	{
-		const SRenderSection& section = Model.Sections[s];
-		double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
-		DirectX::XMFLOAT3 smin = { 1e30f, 1e30f, 1e30f };
-		DirectX::XMFLOAT3 smax = { -1e30f, -1e30f, -1e30f };
-		for (uint32 t = 0; t + 2u < section.IndexCount; t += 3u)
-		{
-			const uint32 base = section.IndexOffset + t;
-			if (base + 2u >= Model.Indices.Count())
-			{
-				break;
-			}
-			const Vector3f& a = Model.Vertices[Model.Indices[base + 0u] + section.VertexOffset].Position;
-			const Vector3f& b = Model.Vertices[Model.Indices[base + 1u] + section.VertexOffset].Position;
-			const Vector3f& c = Model.Vertices[Model.Indices[base + 2u] + section.VertexOffset].Position;
-			const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
-			const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
-			const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-			const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
-			for (const Vector3f* v : { &a, &b, &c })
-			{
-				smin = { (std::min)(smin.x, v->x), (std::min)(smin.y, v->y), (std::min)(smin.z, v->z) };
-				smax = { (std::max)(smax.x, v->x), (std::max)(smax.y, v->y), (std::max)(smax.z, v->z) };
-			}
-			area += triArea;
-			cx += triArea * (a.x + b.x + c.x) / 3.0;
-			cy += triArea * (a.y + b.y + c.y) / 3.0;
-			cz += triArea * (a.z + b.z + c.z) / 3.0;
-		}
-		Out.SectionArea[s] = static_cast<float>(area);
-		Out.SectionBoundsMin[s] = smax.x >= smin.x ? smin : Out.BoundsMin;
-		Out.SectionBoundsMax[s] = smax.x >= smin.x ? smax : Out.BoundsMax;
-		if (area > 0.0)
-		{
-			Out.SectionCentroid[s] = { static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area) };
-		}
+		Out.SectionArea[s] = sections[s].Area;
+		Out.SectionCentroid[s] = sections[s].Centroid;
+		Out.SectionBoundsMin[s] = sections[s].BoundsMin;
+		Out.SectionBoundsMax[s] = sections[s].BoundsMax;
 	}
 }
 

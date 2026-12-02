@@ -12,12 +12,14 @@
 #include <assimp/material.h>
 
 #include <cstdio>
+#include <cstring>
 
 #include "Mesh.h"
+#include "Assets/Pipeline/Builders/ModelKernel.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
 #include "Graphics/AssimpWideIO.h"
 #include "Memory/Memory.h"
-#include "Text/Uri.h"
 
 #include "Render/MaterialLibrary.h"
 #include "Render/MaterialUseRecorder.h"
@@ -29,37 +31,26 @@ namespace
 {
 // Assimp reports a URI as written (glTF), so an escaped name ("Brick%20Wall.png") is decoded when
 // only the decoded form names a file next to the model - as CAssimpWideIOSystem opens the model's
-// buffers. Embedded textures ("*N") have no escapes.
-std::filesystem::path ToTexturePath (FStringView Uri, const std::filesystem::path& ModelDir)
+// buffers. Embedded textures ("*N") have no escapes. Uri and DecodedUri are the model kernel's
+// (ConvertMaterial: the URI as written, and its escapes decoded, empty when it has none); empty Uri:
+// no texture. The probe of the runtime import until R9b (M9a decision 15: Translate's is the registry's).
+std::filesystem::path ToTexturePath (FStringView Uri, FStringView DecodedUri, const std::filesystem::path& ModelDir)
 {
+	if (Uri.IsEmpty())
+	{
+		return {};
+	}
 	std::filesystem::path path = Uri.ToPath();
 	std::error_code ec;
-	if (const std::optional<FString> decoded = text::DecodeUriEscapes(Uri); decoded && !std::filesystem::exists(ModelDir / path, ec))
+	if (!DecodedUri.IsEmpty() && !std::filesystem::exists(ModelDir / path, ec))
 	{
-		std::filesystem::path decodedPath = decoded->ToPath();
+		std::filesystem::path decodedPath = DecodedUri.ToPath();
 		if (std::filesystem::exists(ModelDir / decodedPath, ec))
 		{
 			return decodedPath;
 		}
 	}
 	return path;
-}
-
-std::filesystem::path FindTexturePath (const aiMaterial* Material, std::initializer_list<std::pair<aiTextureType, unsigned int>> Candidates, const std::filesystem::path& ModelDir)
-{
-	for (const auto& [type, index] : Candidates)
-	{
-		if (Material->GetTextureCount(type) <= index)
-		{
-			continue;
-		}
-		aiString name;
-		if (Material->GetTexture(type, index, &name) == AI_SUCCESS && name.length > 0)
-		{
-			return ToTexturePath(FStringView(name.data, name.length), ModelDir);
-		}
-	}
-	return {};
 }
 
 // Assimp reports texture URIs as authored (relative to the model). Materials live next to the
@@ -76,83 +67,45 @@ FString MakeMaterialRelative (const std::filesystem::path& TexturePath, const st
 	return FString::FromPath(ec ? TexturePath : rel, EPathStyle::Generic);
 }
 
-SMaterial ImportMaterial (const aiMaterial* Material, FStringView FallbackName, const std::filesystem::path& MaterialDir)
+// A model material's default as the runtime imported it until M9a (ImportMaterial): the model kernel's description
+// (ConvertMaterial: the factors, the emissive-texture fixup and each slot's URI), the material's Assimp name (else
+// FallbackName), the shader names, and each slot's texture file found next to the model (ToTexturePath) relative to it.
+SMaterial MakeDefaultMaterial (const aiMaterial& Material, const assets::SModelMaterial& Description, FStringView FallbackName,
+	const std::filesystem::path& MaterialDir)
 {
+	static_assert(static_cast<uint8>(assets::EModelAlphaMode::Opaque) == static_cast<uint8>(EAlphaMode::Opaque)
+		&& static_cast<uint8>(assets::EModelAlphaMode::Mask) == static_cast<uint8>(EAlphaMode::Mask)
+		&& static_cast<uint8>(assets::EModelAlphaMode::Blend) == static_cast<uint8>(EAlphaMode::Blend));
+
 	SMaterial m;
 	aiString aiName;
-	m.Name = Material->Get(AI_MATKEY_NAME, aiName) == AI_SUCCESS && aiName.length > 0 ? FStringView(aiName.data, aiName.length) : FallbackName;
+	m.Name = Material.Get(AI_MATKEY_NAME, aiName) == AI_SUCCESS && aiName.length > 0 ? FStringView(aiName.data, aiName.length) : FallbackName;
 	m.VertexShaderName = "VertexShader";
 	m.PixelShaderName = "PixelShader";
 
-	aiColor4D baseColor(1.0f, 1.0f, 1.0f, 1.0f);
-	if (Material->Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS ||
-		Material->Get(AI_MATKEY_COLOR_DIFFUSE, baseColor) == AI_SUCCESS)
-	{
-		m.DiffuseAlbedo = SColor(baseColor.r, baseColor.g, baseColor.b, baseColor.a);
-	}
+	m.DiffuseAlbedo = SColor(Description.BaseColor[0], Description.BaseColor[1], Description.BaseColor[2], Description.BaseColor[3]);
+	m.Metallic = Description.Metallic;
+	m.Roughness = Description.Roughness;
+	m.Emissive = SColor(Description.Emissive[0], Description.Emissive[1], Description.Emissive[2], 1.0f);
+	m.EmissiveIntensity = Description.EmissiveIntensity;
+	m.AlphaMode = static_cast<EAlphaMode>(Description.AlphaMode);
+	m.AlphaCutoff = Description.AlphaCutoff;
+	m.bDoubleSided = Description.bDoubleSided;
+	m.SpecularFactor = Description.SpecularFactor;
+	m.Ior = Description.Ior;
+	m.Transmission = Description.Transmission;
 
-	// glTF defaults are metallic 1, roughness 1 (the factors multiply the texture). Formats
-	// without PBR keys get a dielectric.
-	float metallic = 0.0f;
-	m.Metallic = Material->Get(AI_MATKEY_METALLIC_FACTOR, metallic) == AI_SUCCESS ? metallic : 0.0f;
-	float roughness = 1.0f;
-	if (Material->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS)
+	const auto texture = [&] (assets::EModelMaterialSlot Slot)
 	{
-		m.Roughness = roughness;
-	}
-
-	aiColor3D emissive(0.0f, 0.0f, 0.0f);
-	if (Material->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS)
-	{
-		m.Emissive = SColor(emissive.r, emissive.g, emissive.b, 1.0f);
-		const bool bAnyEmission = emissive.r > 0.0f || emissive.g > 0.0f || emissive.b > 0.0f;
-		float strength = 1.0f;
-		Material->Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
-		m.EmissiveIntensity = bAnyEmission ? strength : 0.0f;
-	}
-
-	aiString alphaMode;
-	if (Material->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS)
-	{
-		const FStringView mode(alphaMode.data, alphaMode.length);
-		m.AlphaMode = mode == "MASK" ? EAlphaMode::Mask : (mode == "BLEND" ? EAlphaMode::Blend : EAlphaMode::Opaque);
-	}
-	Material->Get(AI_MATKEY_GLTF_ALPHACUTOFF, m.AlphaCutoff);
-
-	int twoSided = 0;
-	if (Material->Get(AI_MATKEY_TWOSIDED, twoSided) == AI_SUCCESS)
-	{
-		m.bDoubleSided = twoSided != 0;
-	}
-
-	float specularFactor = 1.0f;
-	if (Material->Get(AI_MATKEY_SPECULAR_FACTOR, specularFactor) == AI_SUCCESS)
-	{
-		m.SpecularFactor = specularFactor;
-	}
-	Material->Get(AI_MATKEY_REFRACTI, m.Ior);
-	Material->Get(AI_MATKEY_TRANSMISSION_FACTOR, m.Transmission);
-
-	m.BaseColorTexturePath = MakeMaterialRelative(
-		FindTexturePath(Material, { { aiTextureType_BASE_COLOR, 0u }, { aiTextureType_DIFFUSE, 0u } }, MaterialDir), MaterialDir);
-	m.NormalTexturePath = MakeMaterialRelative(
-		FindTexturePath(Material, { { aiTextureType_NORMALS, 0u } }, MaterialDir), MaterialDir);
-	// glTF's packed metallic-roughness texture: its own type since assimp 6, UNKNOWN before; it is
-	// also reported as METALNESS and DIFFUSE_ROUGHNESS.
-	m.MetallicRoughnessTexturePath = MakeMaterialRelative(
-		FindTexturePath(Material, { { aiTextureType_GLTF_METALLIC_ROUGHNESS, 0u }, { aiTextureType_UNKNOWN, 0u }, { aiTextureType_METALNESS, 0u }, { aiTextureType_DIFFUSE_ROUGHNESS, 0u } }, MaterialDir), MaterialDir);
-	m.EmissiveTexturePath = MakeMaterialRelative(
-		FindTexturePath(Material, { { aiTextureType_EMISSIVE, 0u } }, MaterialDir), MaterialDir);
-	m.OcclusionTexturePath = MakeMaterialRelative(
-		FindTexturePath(Material, { { aiTextureType_LIGHTMAP, 0u }, { aiTextureType_AMBIENT_OCCLUSION, 0u } }, MaterialDir), MaterialDir);
-
-	// An emissive texture with a zero factor would be invisible; exporters that only set the
-	// texture mean "emit what the texture says".
-	if (!m.EmissiveTexturePath.IsEmpty() && m.EmissiveIntensity <= 0.0f)
-	{
-		m.Emissive = SColor(1.0f, 1.0f, 1.0f, 1.0f);
-		m.EmissiveIntensity = 1.0f;
-	}
+		const uint32 slot = static_cast<uint32>(Slot);
+		return MakeMaterialRelative(ToTexturePath(Description.SlotUris[slot].View(), Description.SlotDecodedUris[slot].View(), MaterialDir),
+			MaterialDir);
+	};
+	m.BaseColorTexturePath = texture(assets::EModelMaterialSlot::BaseColor);
+	m.NormalTexturePath = texture(assets::EModelMaterialSlot::Normal);
+	m.MetallicRoughnessTexturePath = texture(assets::EModelMaterialSlot::MetallicRoughness);
+	m.EmissiveTexturePath = texture(assets::EModelMaterialSlot::Emissive);
+	m.OcclusionTexturePath = texture(assets::EModelMaterialSlot::Occlusion);
 	return m;
 }
 }
@@ -172,6 +125,8 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 	importer.SetIOHandler(new CAssimpWideIOSystem());
 	importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
 	const FString fileName = FString::FromPath(File);
+	// Every Assimp import is counted (M9a decision 18: the host lines' `imports`).
+	assets::NoteModelImport();
 	const aiScene* scene = importer.ReadFile(
 		fileName.CStr(),
 		aiProcess_Triangulate |
@@ -184,6 +139,16 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 	if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode)
 	{
 		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), importer.GetErrorString());
+		frt_assert(false);
+		return {};
+	}
+
+	// The flattened streams and the sections, through the model kernel (M9a decision 18), as Translate makes them.
+	assets::SModelStreams streams;
+	FString convertError;
+	if (!assets::ConvertModel(*scene, assets::SModelConvertOptions {}, streams, convertError))
+	{
+		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), convertError.CStr());
 		frt_assert(false);
 		return {};
 	}
@@ -202,7 +167,9 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 		frt_assert(material);
 
 		const FString materialName = FString::Format("{}_mat{}", materialBaseName, materialIndex);
-		SMaterial defaultMaterial = ImportMaterial(material, materialName, materialDir);
+		assets::SModelMaterial description;
+		assets::ConvertMaterial(*material, description);
+		SMaterial defaultMaterial = MakeDefaultMaterial(*material, description, materialName, materialDir);
 
 		// Optional override used by the demo for models whose glTF lacks a base colour texture.
 		if (!TextureOverride.empty() && defaultMaterial.BaseColorTexturePath.IsEmpty())
@@ -218,96 +185,28 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 		result.Materials.Add(MaterialLibrary.LoadOrCreateMaterial(materialPath, defaultMaterial));
 	}
 
-	// Sections: one per aiMesh, section-local indices into one shared vertex/index buffer.
-	uint32 indexNum = 0u;
-	uint32 vertexNum = 0u;
+	// Sections: one per aiMesh with triangles and normals, section-local indices into one shared vertex/index buffer, as the
+	// kernel made them (SourceMesh, the importer's own bookkeeping, is not kept: nothing reads it).
 	result.Sections = TArray<SRenderSection>(scene->mNumMeshes);
-	for (uint32 i = 0; i < scene->mNumMeshes; ++i)
+	for (const assets::SModelSection& from : streams.Sections)
 	{
-		const aiMesh* srcMesh = scene->mMeshes[i];
-		frt_assert(srcMesh);
-		if (!(srcMesh->mPrimitiveTypes & aiPrimitiveType_TRIANGLE) || !srcMesh->mNormals)
-		{
-			continue;
-		}
 		SRenderSection& section = result.Sections.Add();
-		section.MaterialIndex = srcMesh->mMaterialIndex;
-		section.IndexOffset = indexNum;
-		section.VertexOffset = vertexNum;
-		section.IndexCount = srcMesh->mNumFaces * 3u;
-		section.VertexCount = srcMesh->mNumVertices;
-		section.SourceMesh = i;
-		indexNum += section.IndexCount;
-		vertexNum += section.VertexCount;
+		section.MaterialIndex = from.MaterialIndex;
+		section.IndexOffset = from.IndexOffset;
+		section.VertexOffset = from.VertexOffset;
+		section.IndexCount = from.IndexCount;
+		section.VertexCount = from.VertexCount;
 	}
 
-	result.Vertices.SetSizeUninitialized(vertexNum);
-	result.Indices.SetSizeUninitialized(indexNum);
-
-	for (uint32 s = 0; s < result.Sections.Count(); ++s)
+	result.Vertices.SetSizeUninitialized(static_cast<uint32>(streams.Vertices.size()));
+	result.Indices.SetSizeUninitialized(static_cast<uint32>(streams.Indices.size()));
+	if (!streams.Vertices.empty())
 	{
-		const SRenderSection& section = result.Sections[s];
-		const aiMesh* srcMesh = scene->mMeshes[section.SourceMesh];
-
-		for (uint32 v = 0; v < section.VertexCount; ++v)
-		{
-			SVertex& vertex = result.Vertices[section.VertexOffset + v];
-			const aiVector3D& p = srcMesh->mVertices[v];
-			const aiVector3D& n = srcMesh->mNormals[v];
-			vertex.Position = Vector3f(p.x, p.y, p.z);
-			vertex.Normal = Vector3f(n.x, n.y, n.z);
-
-			Vector3f tangent = Vector3f(1.0f, 0.0f, 0.0f);
-			Vector3f bitangent = Vector3f(0.0f, 0.0f, 1.0f);
-			if (srcMesh->mTangents && srcMesh->mBitangents)
-			{
-				const aiVector3D& t = srcMesh->mTangents[v];
-				const aiVector3D& b = srcMesh->mBitangents[v];
-				tangent = Vector3f(t.x, t.y, t.z);
-				// After FlipUVs assimp's bitangent points along +v of the top-left UV space,
-				// while glTF (OpenGL-convention) normal maps encode +Y toward -v. The shader
-				// rebuilds the bitangent as cross(N, T) * sign, so store the glTF one: -b.
-				bitangent = Vector3f(-b.x, -b.y, -b.z);
-			}
-			vertex.Tangent = tangent;
-			vertex.Bitangent = bitangent;
-
-			if (srcMesh->mTextureCoords[0])
-			{
-				vertex.Uv.x = srcMesh->mTextureCoords[0][v].x;
-				vertex.Uv.y = srcMesh->mTextureCoords[0][v].y;
-			}
-			else
-			{
-				vertex.Uv = Vector2f(0.0f, 0.0f);
-			}
-
-			if (srcMesh->mColors[0])
-			{
-				const aiColor4D& c = srcMesh->mColors[0][v];
-				vertex.Color = DirectX::XMFLOAT4(c.r, c.g, c.b, c.a);
-			}
-			else
-			{
-				vertex.Color = DirectX::XMFLOAT4(1.0f, 1.0f, 1.0f, 1.0f);
-			}
-		}
-
-		for (uint32 f = 0; f < srcMesh->mNumFaces; ++f)
-		{
-			const aiFace& face = srcMesh->mFaces[f];
-			uint32* indices = &result.Indices[section.IndexOffset + f * 3u];
-			if (face.mNumIndices == 3u)
-			{
-				indices[0] = face.mIndices[0];
-				indices[1] = face.mIndices[1];
-				indices[2] = face.mIndices[2];
-			}
-			else
-			{
-				indices[0] = indices[1] = indices[2] = 0u; // degenerate, invisible
-			}
-		}
+		std::memcpy(result.Vertices.GetData(), streams.Vertices.data(), streams.Vertices.size() * sizeof(SVertex));
+	}
+	if (!streams.Indices.empty())
+	{
+		std::memcpy(result.Indices.GetData(), streams.Indices.data(), streams.Indices.size() * sizeof(uint32));
 	}
 
 	return result;
