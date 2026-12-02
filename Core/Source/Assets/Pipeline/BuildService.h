@@ -54,6 +54,29 @@ class CWorkerPool;
  * step cannot read (its record gone or damaged behind a current BuildState entry, M8 decision 2) gets decision 36's
  * rebuild, as a failed read does, and the request whose step failed on it runs once more.
  *
+ * Translate steps (M9a decision 12; §7.1, §7.2, §7.6). A record whose importer's Core row (or, in tests, the seam
+ * SetTranslateRowForTest) names a TranslateBuilder has one more step: the importer's Translate, scheduler key
+ * "I:<record id64>", BuildState step { record GUID, TranslateBuilder }, DDC bucket Intermediate. Its KeyBlob holds the
+ * TranslateBuilder's BuilderVersions.inl row (else the seam's version; a name neither has is BUILD003,
+ * FindTranslateKeyVersion), the source, and the resolved settings record of the importer's settings type (baseline-omitted,
+ * enums by name: one generic writer); its context is the builders' (ReadSource, ReadInputFile and ResolvePath recorded). The
+ * record's steps read its values through IBuildContext::GetIntermediate, recorded as an Upstream input
+ * "I:<record id64>/<value>" by content, so the importer translates once per source change for all of them; and they key
+ * without the source (§7.4: "absent for steps fed only by upstream outputs"), so a source edit that leaves the intermediate's
+ * bytes as they were rebuilds none of them (early cutoff); one that reads the source anyway records it as a File input.
+ * GetSubAssetRemap answers from the record's Hard | Declared edge at FieldPath "SubAssets.Remap.<label>" (M9a decision 16)
+ * and records a "Remap" input: the label, and the target's id or none.
+ *
+ * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
+ * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
+ * next Tick or commit, a cycle never current) and records the input's hash for the named value; a step published so counts
+ * as a state hit with every upstream step it rests on, each once per Pump (StateHits). So a warm `base:` chain or model runs
+ * nothing. A step built only as another's
+ * upstream (a Translate step, a `base:`) commits its BuildState entry as a requested step does (an owner's only), though it
+ * counts in no step counter (Translated counts Translate runs). A File input whose hash the registry does not hold (a
+ * glTF's .bin: the registry hashes no file without a record) is current on the main thread while the registry's stat of it is
+ * the one the entry recorded it at (SBuildStateEntry::FileStamps), as the source is by its stamp.
+ *
  * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
  * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while it is absent) and
  * the last good Key and locations, which stay published (Ensure: Ready, GetFailure: why); with no last good output Ensure
@@ -105,6 +128,7 @@ class CAssetHeap;
 class CAssetRegistry;
 class CDdcChunkSource;
 class CIoDispatcher;
+struct SBuilderKeyVersion;
 
 struct SBuildServiceDesc
 {
@@ -152,6 +176,11 @@ struct SBuildServiceCounters
 	uint64 StateAppends = 0u;           // BuildState.log records written
 	uint64 JournalAppends = 0u;         // BuildJournal.log lines written
 	uint64 Publications = 0u;           // CDdcChunkSource::Publish and PublishTransient calls
+	// M9a (decision 12): importer Translate runs (a -Ddc:Verify rebuild of one included), not in Builds. A Translate step the
+	// main thread finds current runs none and counts in StateHits - as every upstream step does that a step published from the
+	// main thread rests on, once per Pump; one its own step finds current on a worker runs none and, like any step built only
+	// as another's upstream, counts in no step counter (Steps, Builds and the worker's hits count requested steps).
+	uint64 Translated = 0u;
 };
 
 // A failed or crashed step, as `assets status` lists it (decision 54).
@@ -241,4 +270,11 @@ private:
  * either for writing: `assets status`' builds section in a process that runs no build service. Empty when neither exists.
  */
 [[nodiscard]] FRT_CORE_API std::vector<SBuildStepProblem> ReadBuildStepProblems (const std::filesystem::path& Root);
+
+/**
+ * The version a Translate step named TranslateBuilder keys with (M9a decision 12): its Assets/BuilderVersions.inl row's,
+ * through the builders' own lookup (GetBuilderKeyVersion: the source guard included); else, in dev builds, the test seam's
+ * (FindTranslateRowForTest); false for a name neither has, with OutError the BUILD003 error its step fails with. Any thread.
+ */
+[[nodiscard]] FRT_CORE_API bool FindTranslateKeyVersion (FStringView TranslateBuilder, SBuilderKeyVersion& Out, FString* OutError = nullptr);
 }

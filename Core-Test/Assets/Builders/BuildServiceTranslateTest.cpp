@@ -1,0 +1,1027 @@
+// The build service's Translate step (Assets/Pipeline/BuildService.h; M9a decisions 12 and 16, piece P9), over a scratch
+// project with non-ASCII paths and a DDC of its own (never the machine's). A test importer ("Test.TranslatingImporter",
+// frt.GltfSettings: every field Analyze-relevant, as Model.Gltf's) gets a Translate step through the test seam
+// (CScopedTranslateRowForTest, until K9b's Translate:Model.Gltf row exists); its counting Translate reads the source, a
+// companion data file (ReadInputFile) and a probed texture path (ResolvePath) and writes the value "Intermediate"; two test
+// builders read it through GetIntermediate - one for the record (asking GetSubAssetRemap for each part's label) and one
+// for each of its two `part:` sub-assets. Invariants:
+// - the importer translates once for the record's three steps, requested one after the other, and once when the three
+//   are scheduled at once on 8 workers (a barrier in the builders makes all three ask GetIntermediate together); the
+//   Translate step records its BuildState entry (step { record GUID, TranslateBuilder }, its value's name, its inputs and
+//   the companion's stamp) although nothing requested it, and its steps key without the source;
+// - a warm start translates nothing, runs no builder and reads no source: every step - the three and the Translate step -
+//   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended;
+// - a read-only service (as the in-place hosts open it) translates and builds from an empty DDC with no state append, the
+//   owner's BuildState.log unchanged in bytes and write time;
+// - a settings edit translates again and rebuilds the three steps; a `SubAssets.Remap` edit rebuilds only the step that
+//   asked GetSubAssetRemap, translating nothing; a source edit translates again, and when the intermediate's bytes do not
+//   change (a comment line) no step builds again and every output stays where it was (early cutoff), while an edit of
+//   what it reads rebuilds them; an edit of the companion (a ReadInputFile input) and a texture added at the probed path
+//   (a ResolvePath input that answered nothing) each translate again;
+// - `--determinism-check` over the three steps reports no BUILD002;
+// - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
+//   holds - no second translation - in this service and the next;
+// - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
+//   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
+// Dev builds only (the build service is a dev tool); every wait bounded (EnsureNow and PumpUntil with deadlines, a
+// barrier of 10 s at most).
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Builders/TestBuilders.h"
+#include "Assets/Rules/RulesTestUtils.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/BuildState.h"
+#include "Assets/BuilderGuard.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "BuildConfig.h"
+#include "Hash/Compression.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+// ---------------- What the test pipeline counts ----------------
+
+std::atomic<uint32> GTranslateRuns { 0u };    // the importer's Translate calls
+std::atomic<uint32> GMainRuns { 0u };         // the record's builder's Build calls ...
+std::atomic<uint32> GMainBuilds { 0u };       // ... that built (GetIntermediate answered)
+std::atomic<uint32> GPartRuns { 0u };
+std::atomic<uint32> GPartBuilds { 0u };
+std::atomic<uint32> GSourceReads { 0u };      // ReadSource calls of any step (the service's read hook)
+// The barrier the builders meet before they ask GetIntermediate: off at 0; else each of the first Expected runs waits (10 s
+// at most) until all have arrived, and every later run passes.
+std::atomic<uint32> GBarrierExpected { 0u };
+std::atomic<uint32> GBarrierArrived { 0u };
+
+void ResetCounts ()
+{
+	for (std::atomic<uint32>* count : { &GTranslateRuns, &GMainRuns, &GMainBuilds, &GPartRuns, &GPartBuilds, &GSourceReads, &GBarrierExpected,
+		&GBarrierArrived })
+	{
+		count->store(0u, std::memory_order_release);
+	}
+}
+
+void CountSourceRead (const SBuildStepId& /*Step*/)
+{
+	GSourceReads.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+void MeetAtTheBarrier ()
+{
+	const uint32 expected = GBarrierExpected.load(std::memory_order_acquire);
+	if (expected == 0u || GBarrierArrived.fetch_add(1u, std::memory_order_acq_rel) >= expected)
+	{
+		return;
+	}
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (GBarrierArrived.load(std::memory_order_acquire) < expected && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+FStringView AsText (std::span<const uint8> Bytes)
+{
+	return FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size()));
+}
+
+std::vector<uint8> ToBytes (FStringView Text)
+{
+	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+}
+
+// The lines of Text, without line breaks.
+std::vector<FStringView> SplitLines (FStringView Text)
+{
+	std::vector<FStringView> lines;
+	FStringView rest = Text;
+	while (!rest.IsEmpty())
+	{
+		const FStringView line = rest.ConsumeToken('\n');
+		if (!line.IsEmpty())
+		{
+			lines.push_back(line);
+		}
+	}
+	return lines;
+}
+
+
+// ---------------- The importers ----------------
+
+constexpr FStringLiteral TranslatingImporterName = "Test.TranslatingImporter";
+constexpr FStringLiteral TranslateBuilderName = "Translate:Test.TranslatingImporter";
+constexpr FStringLiteral TranslateVersionGuid = "7b2e9c4d1a3f4e5b8c6d0e1f2a3b4c5d";
+constexpr FStringLiteral MainBuilderName = "Test.TranslatedMain";
+constexpr FStringLiteral PartBuilderName = "Test.TranslatedPart";
+constexpr FStringLiteral PartLabels[] = { "part:alpha", "part:beta" };
+constexpr FStringLiteral TranslatingExtensions[] = { ".tlate" };
+constexpr FStringLiteral PlainExtensions[] = { ".notl" };
+
+/**
+ * ".tlate" files: an frt.Raw record with the sub-assets part:alpha and part:beta, the record built by the main builder and
+ * each part by the part builder. Analyze hashes the file (as Model.Gltf's reads a .gltf whole) and declares every
+ * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
+ * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
+ * "# ..." is a comment it skips; "fail" fails it with BUILD001; any other line it copies. Then the resolved ScaleFactor.
+ */
+class CTranslatingImporter final : public IAssetImporter
+{
+public:
+	CTranslatingImporter ()
+	{
+		Desc.Name = TranslatingImporterName;
+		Desc.Extensions = TranslatingExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("3c1d5e7f9a2b4c6d8e0f1a2b3c4d5e6f").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.SettingsType = "frt.GltfSettings";
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	{
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(In.Path);
+		if (!bytes)
+		{
+			return false;
+		}
+		Out.ContentHash = hash::HashContent(*bytes);
+		const FStringView folder = GetMountPathParent(In.FileMountPath);
+		for (FStringView line : SplitLines(AsText(*bytes)))
+		{
+			if (line.RemoveFromStart("bin "))
+			{
+				Out.Companions.push_back(FString::Format("{}/{}", folder, line));
+			}
+		}
+		for (const FStringLiteral label : PartLabels)
+		{
+			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+			sub.Label = label;
+			sub.SubId = MakeSubId(label);
+			sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
+		}
+		return true;
+	}
+
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { MainBuilderName, 0u });
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			if (sub.Label.View().StartsWith("part:"))
+			{
+				Out.push_back(SBuildRequest { PartBuilderName, sub.SubId });
+			}
+		}
+	}
+
+	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	{
+		GTranslateRuns.fetch_add(1u, std::memory_order_acq_rel);
+		const FStringView folder = GetMountPathParent(Context.GetAsset().MountPath);
+		std::vector<uint8>& value = Out.Add("Intermediate");
+		test::detail::AppendText(value, "intermediate\n");
+		for (FStringView line : SplitLines(AsText(Context.ReadSource())))
+		{
+			if (line.StartsWith('#'))
+			{
+				continue;
+			}
+			if (line == "fail")
+			{
+				SDiagnostic diagnostic;
+				diagnostic.Code = Build001;
+				diagnostic.Severity = ESeverity::Error;
+				diagnostic.Message = "Test.TranslatingImporter: the source asks to fail";
+				Context.Report(diagnostic);
+				return EBuildResult::Failed;
+			}
+			if (line.RemoveFromStart("bin "))
+			{
+				std::vector<uint8> bytes;
+				const EInputResult read = Context.ReadInputFile(FString::Format("{}/{}", folder, line).View(), bytes);
+				test::detail::AppendText(value, FString::Format("bin {}: {}\n", line,
+					read == EInputResult::Ok ? hash::HashContent(bytes).ToString() : FString("missing")).View());
+				continue;
+			}
+			if (line.RemoveFromStart("texture "))
+			{
+				const SAssetId id = Context.ResolvePath(FString::Format("{}/{}", folder, line).View(), FStringView());
+				test::detail::AppendText(value, FString::Format("texture {}: {}\n", line, id.IsValid() ? id.Guid.ToString() : FString("none")).View());
+				continue;
+			}
+			test::detail::AppendText(value, FString::Format("{}\n", line).View());
+		}
+		test::detail::AppendText(value, FString::Format("scale {}\n", FindSettingValue(Settings, "ScaleFactor")).View());
+		return EBuildResult::Ok;
+	}
+
+private:
+	SImporterDesc Desc {};
+};
+
+// ".notl" files: an frt.Raw record the part builder builds, whose importer has no Translate step.
+class CPlainImporter final : public IAssetImporter
+{
+public:
+	CPlainImporter ()
+	{
+		Desc.Name = "Test.PlainImporter";
+		Desc.Extensions = PlainExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("4d2e6f8a0b3c4d7e9f1a2b3c4d5e6f70").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { PartBuilderName, 0u }); }
+
+private:
+	SImporterDesc Desc {};
+};
+
+const CTranslatingImporter GTranslatingImporter;
+const CPlainImporter GPlainImporter;
+
+
+// ---------------- The builders ----------------
+
+// The intermediate into Out, or the result the builder returns (NeedInputs while the Translate step is not current).
+std::optional<EBuildResult> ReadIntermediate (IBuildContext& Context, std::vector<uint8>& Out)
+{
+	MeetAtTheBarrier();
+	SBlobView blob;
+	switch (Context.GetIntermediate("Intermediate", blob))
+	{
+		case EInputResult::Ok:
+			test::detail::AppendBytes(Out, blob.Bytes);
+			return std::nullopt;
+		case EInputResult::NotReady:
+			return EBuildResult::NeedInputs;
+		case EInputResult::Missing:
+		case EInputResult::Failed:
+			break;
+	}
+	SDiagnostic diagnostic;
+	diagnostic.Severity = ESeverity::Error;
+	diagnostic.Message = "the test builder has no intermediate to read";
+	Context.Report(diagnostic);
+	return EBuildResult::Failed;
+}
+
+// The record's step: Header = "main\n", the intermediate, then GetSubAssetRemap's answer for each part's label.
+class CTranslatedMainBuilder final : public test::CTestBuilderBase
+{
+public:
+	CTranslatedMainBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(MainBuilderName, "8c3f0d5e2b4a4f6c9d7e1f2a3b4c5d6e"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		GMainRuns.fetch_add(1u, std::memory_order_acq_rel);
+		std::vector<uint8> intermediate;
+		if (const std::optional<EBuildResult> result = ReadIntermediate(Context, intermediate))
+		{
+			return *result;
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "main\n");
+		test::detail::AppendBytes(header, intermediate);
+		for (const FStringLiteral label : PartLabels)
+		{
+			SAssetId target;
+			const bool bRemapped = Context.GetSubAssetRemap(label, target);
+			test::detail::AppendText(header, FString::Format("remap {} -> {}\n", label, bRemapped ? target.Guid.ToString() : FString("none")).View());
+		}
+		GMainBuilds.fetch_add(1u, std::memory_order_acq_rel);
+		return EBuildResult::Ok;
+	}
+};
+
+// A part's step: Header = "part <mount path>\n", then the intermediate.
+class CTranslatedPartBuilder final : public test::CTestBuilderBase
+{
+public:
+	CTranslatedPartBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(PartBuilderName, "9d4a1e6f3c5b4a7d8e0f2a3b4c5d6e7f"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		GPartRuns.fetch_add(1u, std::memory_order_acq_rel);
+		std::vector<uint8> intermediate;
+		if (const std::optional<EBuildResult> result = ReadIntermediate(Context, intermediate))
+		{
+			return *result;
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, FString::Format("part {}\n", Context.GetAsset().MountPath).View());
+		test::detail::AppendBytes(header, intermediate);
+		GPartBuilds.fetch_add(1u, std::memory_order_acq_rel);
+		return EBuildResult::Ok;
+	}
+};
+
+CTranslatedMainBuilder GMainBuilder;
+CTranslatedPartBuilder GPartBuilder;
+
+reflect::SRegisterContext MakeRegisterContext ()
+{
+	reflect::SRegisterContext context;
+	context.ModuleName = "Core-Test.Translate";
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = 0x7Au;
+	}
+	return context;
+}
+
+SBuilderKeyVersion MakeSeamVersion ()
+{
+	SBuilderKeyVersion version;
+	version.Version = SGuid::Parse(TranslateVersionGuid).value_or(SGuid {});
+	return version;
+}
+
+std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
+{
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
+	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+// A KeyBlob's root field of record type named Name, by its encoding (Assets/KeyWriter.h: type 3, the name's length, the name).
+bool HasRecordField (std::span<const uint8> Blob, FStringView Name)
+{
+	std::vector<uint8> field { 3u, static_cast<uint8>(Name.Len()) };
+	test::detail::AppendText(field, Name);
+	return std::search(Blob.begin(), Blob.end(), field.begin(), field.end()) != Blob.end();
+}
+
+constexpr FStringLiteral ShipGuid = "0a1b2c3d4e5f46a7b8c9d0e1f2a3b4c5";
+constexpr FStringLiteral TargetGuid = "1b2c3d4e5f6a47b8c9d0e1f2a3b4c5d6";
+constexpr FStringLiteral ShipPath = "/Project/Моделі/Корабель.tlate";
+constexpr FStringLiteral DataPath = "/Project/Моделі/Корабель дані.tdat";
+constexpr FStringLiteral ProbePath = "/Project/Моделі/Зонд.png";
+constexpr FStringLiteral ShipSource = "part alpha\nbin Корабель дані.tdat\ntexture Зонд.png\n";
+
+
+// ---------------- The fixture ----------------
+
+class BuildServiceTranslateTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+#if !FRT_WITH_DEV_TOOLS
+		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
+#else
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Переклад 翻译 {}", test->line()).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\n");
+		FString error;
+		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
+		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Translate" });
+		static const reflect::SRegisterContext context = MakeRegisterContext();
+		bRegistered = true;   // TearDown unregisters whatever did register (an unregistered one is refused harmlessly)
+		ASSERT_TRUE(RegisterGameImporter(GTranslatingImporter, context));
+		ASSERT_TRUE(RegisterGameImporter(GPlainImporter, context));
+		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GMainBuilder, context));
+		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
+		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
+		ResetCounts();
+		WriteContent("Моделі/Корабель.tlate", ShipSource);
+		WriteMeta("Моделі/Корабель.tlate", ShipGuid);
+		WriteContent("Моделі/Корабель дані.tdat", "ship data, version 1");
+		WriteContent("Цілі/Ціль.notl", "a remap target");
+		WriteMeta("Цілі/Ціль.notl", TargetGuid);
+#endif
+	}
+
+	void TearDown () override
+	{
+		Services.clear();
+		Chunks.clear();
+		if (Registry)
+		{
+			Registry->ShutDown();
+			Registry.reset();
+		}
+		Pool.reset();
+		if (bRegistered)
+		{
+			(void)UnregisterGameImporter(GTranslatingImporter);
+			(void)UnregisterGameImporter(GPlainImporter);
+			(void)CBuilderRegistry::Get().Unregister(GMainBuilder);
+			(void)CBuilderRegistry::Get().Unregister(GPartBuilder);
+		}
+		Seam.reset();
+		ExtraDdc.Close();
+		Ddc.Close();
+		Tree.reset();
+		ResetCounts();
+	}
+
+	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return Tree->Tree.ProjectContent() / Relative.ToPath(); }
+
+	void WriteContent (FStringView Relative, FStringView Text) const
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(ContentPath(Relative).parent_path(), ec);
+		ASSERT_TRUE(platform::WriteFileBytes(ContentPath(Relative), Text.AsBytes())) << FString(Relative).CStr();
+	}
+
+	void WriteMeta (FStringView Relative, FStringView Guid, FStringView Rest = {}) const
+	{
+		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, Rest).View());
+	}
+
+	void StartRegistry ()
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Pool = Pool.get();
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
+		ASSERT_TRUE(Settle());
+		Ship = IdOf(ShipPath);
+		for (size_t i = 0u; i < std::size(PartLabels); ++i)
+		{
+			Parts[i] = IdOf(FString::Format("{}#{}", ShipPath, PartLabels[i]).View());
+		}
+	}
+
+	bool Settle ()
+	{
+		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+	}
+
+	// The registry sees the files at MountPaths (an edit, a file added) before the next service plans.
+	void Rescan (std::initializer_list<FStringView> MountPaths)
+	{
+		std::vector<FString> paths;
+		for (const FStringView path : MountPaths)
+		{
+			paths.emplace_back(path);
+		}
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+		ASSERT_TRUE(Settle());
+	}
+
+	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr)
+	{
+		CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
+		Chunks.push_back(std::make_unique<CDdcChunkSource>(ddc.GetRoot()));
+		SBuildServiceDesc desc;
+		desc.Ddc = &ddc;
+		desc.Registry = Registry.get();
+		desc.Pool = Pool.get();
+		desc.ChunkSource = Chunks.back().get();
+		desc.Heap = &Heap;
+		desc.StateRoot = ProjectDir();
+		desc.bWriter = bWriter;
+		desc.Target = ETarget::Win64_D3D12;
+		FString error;
+		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
+		EXPECT_NE(service, nullptr) << error.CStr();
+		service->SetReadSourceHookForTest(&CountSourceRead);
+		Services.push_back(std::move(service));
+		return *Services.back();
+	}
+
+	// Ends every service (its logs closed) and zeroes what the next one is judged by.
+	void EndServices ()
+	{
+		Services.clear();
+		Ddc.ResetCounters();
+		ResetCounts();
+	}
+
+	[[nodiscard]] SAssetId64 IdOf (FStringView MountPath) const
+	{
+		const CRegistryView& view = Registry->Live();
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		EXPECT_TRUE(record.has_value()) << FString(MountPath).CStr() << " has no record";
+		return record && view.GetRecord(*record, data) ? data.Id64 : SAssetId64 {};
+	}
+
+	[[nodiscard]] std::vector<SAssetId64> Steps () const { return { Ship, Parts[0], Parts[1] }; }
+
+	// The three steps, built by Service; each Ready.
+	void BuildAll (CBuildService& Service)
+	{
+		for (const SAssetId64 id : Steps())
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	}
+
+	// An owner service built the three cold, then ended.
+	void BuildCold ()
+	{
+		CBuildService& cold = MakeService();
+		BuildAll(cold);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EndServices();
+	}
+
+	// The published Header's bytes, as a loader reads a stored value through the chunk source.
+	[[nodiscard]] std::vector<uint8> HeaderOf (SAssetId64 Id) const
+	{
+		SIoChunkLocation location;
+		if (!Chunks.back()->Resolve(SIoChunkId::Make(Id, 0u, EIoChunkKind::Header), location) || location.IsMemory())
+		{
+			return {};
+		}
+		FString path;
+		if (!Chunks.back()->OpenFile(location.FileIndex, path))
+		{
+			return {};
+		}
+		const std::vector<uint8> file = ReadBytes(path.ToPath());
+		if (location.Offset + location.StoredSize > file.size())
+		{
+			return {};
+		}
+		std::vector<uint8> stored(file.begin() + static_cast<ptrdiff_t>(location.Offset),
+			file.begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
+		if (location.Codec == EChunkCodec::Zstd)
+		{
+			return compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8>());
+		}
+		return location.Codec == EChunkCodec::None ? stored : std::vector<uint8>();
+	}
+
+	[[nodiscard]] FString HeaderTextOf (SAssetId64 Id) const
+	{
+		const std::vector<uint8> header = HeaderOf(Id);
+		return FString(AsText(header));
+	}
+
+	// Every step's latest BuildState entry, as a read-only run reads the owner's log.
+	[[nodiscard]] std::vector<SBuildStateEntry> ReadEntries () const
+	{
+		std::vector<SBuildStateEntry> entries;
+		(void)CBuildStateLog::ReadEntries(GetBuildStatePath(ProjectDir()), [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); },
+			nullptr, EBuildStateRead::WithKeyBlob);
+		return entries;
+	}
+
+	[[nodiscard]] std::optional<SBuildStateEntry> EntryOf (FStringView Builder, FStringView Label = {}) const
+	{
+		for (SBuildStateEntry& entry : ReadEntries())
+		{
+			if (entry.Step.Builder == Builder && entry.Step.Label == Label)
+			{
+				return std::move(entry);
+			}
+		}
+		return std::nullopt;
+	}
+
+	static FString Failure (CBuildService& Service, SAssetId64 Id)
+	{
+		FString why;
+		(void)Service.GetFailure(Id, why);
+		return why;
+	}
+
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	CDerivedDataCache Ddc;
+	CDerivedDataCache ExtraDdc;
+	CAssetHeap Heap;
+	std::unique_ptr<jobs::CWorkerPool> Pool;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
+	std::vector<std::unique_ptr<CBuildService>> Services;
+	std::optional<CScopedTranslateRowForTest> Seam;
+	bool bRegistered = false;
+	SAssetId64 Ship;
+	SAssetId64 Parts[2];
+};
+}
+
+
+TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceForTheThreeStepsOfItsRecord)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	BuildAll(service);
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "once for the record and its two parts";
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(GPartBuilds.load(), 2u);
+	EXPECT_EQ(GMainRuns.load(), 2u) << "NeedInputs once, then built";
+	EXPECT_EQ(GPartRuns.load(), 4u) << "each part: NeedInputs once (its step then finds the Translate step's entry current), then built";
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.Translated, 1u);
+	EXPECT_EQ(counters.Builds, 3u) << "each step's run that built (a restart is the scheduler's), not the importer's";
+	EXPECT_EQ(counters.Failed, 0u);
+	EXPECT_EQ(GSourceReads.load(), 1u) << "the Translate step's: no builder of its steps reads the source";
+
+	// Each step's output holds the intermediate: the source's lines, the companion's hash, no texture yet, the scale.
+	const FString main = HeaderTextOf(Ship);
+	EXPECT_TRUE(main.StartsWith("main\nintermediate\npart alpha\nbin Корабель дані.tdat: ")) << main.CStr();
+	EXPECT_TRUE(main.Contains("texture Зонд.png: none\nscale 1\n")) << main.CStr();
+	EXPECT_TRUE(main.Contains("remap part:alpha -> none\nremap part:beta -> none\n")) << main.CStr();
+	EXPECT_TRUE(HeaderTextOf(Parts[1]).StartsWith(FString::Format("part {}#part:beta\nintermediate\n", ShipPath).View())) << HeaderTextOf(Parts[1]).CStr();
+
+	// The Translate step's entry, recorded although nothing requested it: its step, its value, its inputs and the companion's
+	// stamp, keyed with the source and the seam's version.
+	const std::optional<SBuildStateEntry> translate = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(translate.has_value()) << "the Translate step committed its entry";
+	EXPECT_EQ(translate->Step.Asset, SGuid::Parse(ShipGuid).value_or(SGuid {}).ToString());
+	EXPECT_EQ(translate->Status, EBuildStatus::Ok);
+	EXPECT_EQ(translate->ValueNames, std::vector<FString> { FString("Intermediate") });
+	ASSERT_EQ(translate->Locations.size(), 1u);
+	EXPECT_TRUE(translate->Source.Hash.IsValid());
+	EXPECT_NE(translate->AnalyzeStamp, 0u) << "the stamp of the settings it was keyed with";
+	bool bFileInput = false;
+	bool bPathInput = false;
+	for (const SDdcInput& input : translate->Inputs)
+	{
+		bFileInput = bFileInput || (input.Kind == "File" && input.Name == DataPath);
+		bPathInput = bPathInput || (input.Kind == "Path" && input.Name == ProbePath);
+	}
+	EXPECT_TRUE(bFileInput && bPathInput) << "the companion read and the texture probe, recorded";
+	ASSERT_EQ(translate->FileStamps.size(), 1u) << "the companion's stat, which the registry holds no hash for";
+	EXPECT_EQ(translate->FileStamps[0].Name, DataPath);
+	EXPECT_TRUE(HasRecordField(translate->KeyBlob, "Source")) << "a Translate step keys its source";
+	EXPECT_TRUE(AsText(translate->KeyBlob).Contains(TranslateBuilderName)) << "its Builder field";
+
+	// Its steps read its value as an Upstream input, by content, and key without the source (§7.4).
+	for (const FStringView label : { FStringView(), FStringView(PartLabels[0]), FStringView(PartLabels[1]) })
+	{
+		SCOPED_TRACE(FString(label).CStr());
+		const std::optional<SBuildStateEntry> entry = EntryOf(label.IsEmpty() ? MainBuilderName : PartBuilderName, label);
+		ASSERT_TRUE(entry.has_value());
+		EXPECT_FALSE(HasRecordField(entry->KeyBlob, "Source")) << "fed by the intermediate";
+		const auto upstream = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "Upstream"; });
+		ASSERT_NE(upstream, entry->Inputs.end());
+		EXPECT_EQ(upstream->Name, FString::Format("I:{:016x}/Intermediate", Ship.Value));
+		EXPECT_EQ(upstream->Hash, translate->Locations[0].RawHash);
+	}
+}
+
+TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceWhenItsThreeStepsAskTogetherOnEightWorkers)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GBarrierExpected.store(3u, std::memory_order_release);
+	for (const SAssetId64 id : Steps())
+	{
+		ASSERT_EQ(service.Ensure(id, EBuildPriority::Escalated), EEnsureResult::Building);
+	}
+	const auto allReady = [&]
+	{
+		for (const SAssetId64 id : Steps())
+		{
+			if (service.Ensure(id, EBuildPriority::Escalated) != EEnsureResult::Ready)
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	ASSERT_TRUE(service.PumpUntil(allReady, 30.0));
+	EXPECT_GE(GBarrierArrived.load(), 3u) << "all three met at the barrier, then asked for the intermediate together";
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "one Translate step for the three needs";
+	EXPECT_EQ(service.GetCounters().Translated, 1u);
+	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+	EXPECT_EQ(service.GetCounters().Failed, 0u);
+}
+
+TEST_F(BuildServiceTranslateTest, AWarmStartTranslatesNothingRunsNoBuilderAndEveryStepIsAMainThreadStateHit)
+{
+	StartRegistry();
+	BuildCold();
+	std::vector<std::vector<SDdcValueLocation>> built;
+	{
+		CBuildService& again = MakeService();
+		BuildAll(again);
+		for (const SAssetId64 id : Steps())
+		{
+			built.push_back(again.GetLocations(id).value_or(std::vector<SDdcValueLocation>()));
+		}
+		EndServices();
+	}
+	const std::vector<uint8> logBefore = ReadBytes(GetBuildStatePath(ProjectDir()));
+	CBuildService& warm = MakeService();
+	for (size_t i = 0u; i < Steps().size(); ++i)
+	{
+		EXPECT_EQ(warm.Ensure(Steps()[i], EBuildPriority::Visible), EEnsureResult::Ready) << i << ": " << Failure(warm, Steps()[i]).CStr();
+		EXPECT_EQ(warm.GetLocations(Steps()[i]), std::optional<std::vector<SDdcValueLocation>>(built[i])) << i;
+	}
+	const SBuildServiceCounters counters = warm.GetCounters();
+	EXPECT_EQ(counters.StateHits, 4u) << "the three steps and their Translate step, each judged on the main thread";
+	EXPECT_EQ(counters.Steps, 0u) << "no step on a worker";
+	EXPECT_EQ(counters.Builds, 0u);
+	EXPECT_EQ(counters.Translated, 0u);
+	EXPECT_EQ(counters.StateAppends, 0u);
+	EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 0u);
+	EXPECT_EQ(GSourceReads.load(), 0u) << "no source read";
+	const SDdcCounters ddc = Ddc.GetCounters();
+	EXPECT_EQ(ddc.ManifestHits + ddc.ManifestMisses + ddc.RecordHits + ddc.RecordMisses, 0u) << "no DDC read";
+	EXPECT_TRUE(warm.IsIdle());
+	EndServices();
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), logBefore) << "nothing appended";
+}
+
+TEST_F(BuildServiceTranslateTest, AReadOnlyServiceTranslatesAndBuildsFromAnEmptyDdcAndAppendsNoState)
+{
+	StartRegistry();
+	{
+		(void)MakeService();   // an owner made the log, with no step in it yet
+		EndServices();
+	}
+	const std::filesystem::path logPath = GetBuildStatePath(ProjectDir());
+	const std::vector<uint8> logBefore = ReadBytes(logPath);
+	ASSERT_FALSE(logBefore.empty());
+	const std::optional<platform::SFileStat> statBefore = platform::Stat(logPath);
+	ASSERT_TRUE(statBefore.has_value());
+	FString error;
+	ASSERT_TRUE(ExtraDdc.Open(Tree->Tree.Root / FStringView("Порожній DDC").ToPath(), &error)) << error.CStr();
+
+	CBuildService& readOnly = MakeService(false, &ExtraDdc);
+	BuildAll(readOnly);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(readOnly.GetCounters().Translated, 1u);
+	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+	EXPECT_EQ(readOnly.GetCounters().StateAppends, 0u) << "a read-only service appends nothing, a Translate entry included";
+	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n"));
+	EndServices();
+	EXPECT_EQ(ReadBytes(logPath), logBefore);
+	const std::optional<platform::SFileStat> statAfter = platform::Stat(logPath);
+	ASSERT_TRUE(statAfter.has_value());
+	EXPECT_EQ(statAfter->LastWriteTime, statBefore->LastWriteTime) << "the log not written";
+}
+
+TEST_F(BuildServiceTranslateTest, ASettingsEditTranslatesAgainAndRebuildsItsSteps)
+{
+	StartRegistry();
+	BuildCold();
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, "Settings:\n  ScaleFactor: 2\n");
+	Rescan({ "/Project/Моделі" });
+	{
+		CBuildService& edited = MakeService();
+		EXPECT_EQ(edited.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "its Translate step's settings changed";
+		BuildAll(edited);
+		EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again";
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u) << "the three steps rebuilt over the new intermediate";
+		EXPECT_TRUE(HeaderTextOf(Ship).Contains("scale 2\n")) << HeaderTextOf(Ship).CStr();
+		EXPECT_TRUE(HeaderTextOf(Parts[0]).Contains("scale 2\n"));
+		EndServices();
+	}
+	CBuildService& next = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(next.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(next, id).CStr();
+	}
+	EXPECT_EQ(next.GetCounters().StateHits, 4u) << "the new stamp recorded: the main thread's fast path again";
+	EXPECT_EQ(next.GetCounters().Steps, 0u);
+}
+
+TEST_F(BuildServiceTranslateTest, ARemapEditRebuildsOnlyTheStepThatAskedForItAndTranslatesNothing)
+{
+	StartRegistry();
+	BuildCold();
+	const FString partBefore = HeaderTextOf(Parts[0]);
+	// A meta's SubAssets enter the record's AnalyzeStamp (Rules.cpp), so the edit re-analyzes it and every step of the record
+	// goes to a worker once, which records the new stamp; only the record's step, which asked GetSubAssetRemap, builds.
+	WriteMeta("Моделі/Корабель.tlate", ShipGuid, FString::Format("SubAssets:\n  Remap:\n    \"part:alpha\": {{ $asset: {} }}\n", TargetGuid).View());
+	Rescan({ "/Project/Моделі" });
+	{
+		CBuildService& edited = MakeService();
+		EXPECT_EQ(edited.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "its Remap input changed";
+		BuildAll(edited);
+		EXPECT_EQ(GTranslateRuns.load(), 0u) << "the Translate step is current: Remap is no input of it";
+		EXPECT_EQ(GMainBuilds.load(), 1u) << "the step that asked GetSubAssetRemap rebuilt";
+		EXPECT_EQ(GPartBuilds.load(), 0u) << "the parts asked nothing of Remap: their entries current";
+		const FString main = HeaderTextOf(Ship);
+		EXPECT_TRUE(main.Contains(FString::Format("remap part:alpha -> {}\nremap part:beta -> none\n",
+			SGuid::Parse(TargetGuid).value_or(SGuid {}).ToString()).View())) << main.CStr();
+		EXPECT_EQ(HeaderTextOf(Parts[0]), partBefore);
+		const std::optional<SBuildStateEntry> entry = EntryOf(MainBuilderName);
+		ASSERT_TRUE(entry.has_value());
+		size_t remaps = 0u;
+		for (const SDdcInput& input : entry->Inputs)
+		{
+			remaps += input.Kind == "Remap" ? 1u : 0u;
+		}
+		EXPECT_EQ(remaps, 2u) << "one Remap input per label asked, the answer none included";
+		EndServices();
+	}
+
+	// The next start: the Remap answer judged on the main thread from the registry's edge, every step a state hit.
+	CBuildService& next = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(next.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(next, id).CStr();
+	}
+	EXPECT_EQ(next.GetCounters().StateHits, 4u);
+	EXPECT_EQ(next.GetCounters().Steps, 0u);
+}
+
+TEST_F(BuildServiceTranslateTest, ASourceEditTranslatesAgainAndAStepWhoseIntermediateDidNotChangeIsNotRebuilt)
+{
+	StartRegistry();
+	BuildCold();
+	std::vector<std::vector<SDdcValueLocation>> before;
+	{
+		CBuildService& service = MakeService();
+		BuildAll(service);
+		for (const SAssetId64 id : Steps())
+		{
+			before.push_back(service.GetLocations(id).value_or(std::vector<SDdcValueLocation>()));
+		}
+		EndServices();
+	}
+
+	// A comment line: the source's hash moves, the intermediate's bytes do not.
+	WriteContent("Моделі/Корабель.tlate", FString::Format("# a comment the importer skips\n{}", ShipSource).View());
+	Rescan({ ShipPath });
+	{
+		CBuildService& commented = MakeService();
+		EXPECT_EQ(commented.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "its Translate step's source changed";
+		BuildAll(commented);
+		EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again";
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u) << "early cutoff: no step built again";
+		for (size_t i = 0u; i < Steps().size(); ++i)
+		{
+			EXPECT_EQ(commented.GetLocations(Steps()[i]), std::optional<std::vector<SDdcValueLocation>>(before[i])) << i << ": the same output";
+		}
+		EndServices();
+	}
+	CBuildService& warm = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(warm, id).CStr();
+	}
+	EXPECT_EQ(warm.GetCounters().StateHits, 4u) << "the new Translate entry recorded, the steps' still current";
+	EndServices();
+
+	// A line it reads: translated again, and every step rebuilt with it.
+	WriteContent("Моделі/Корабель.tlate", "part alpha, edited\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	CBuildService& edited = MakeService();
+	BuildAll(edited);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+	EXPECT_TRUE(HeaderTextOf(Parts[1]).Contains("\npart alpha, edited\n")) << HeaderTextOf(Parts[1]).CStr();
+}
+
+TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtAPathItProbedEachTranslateAgain)
+{
+	StartRegistry();
+	BuildCold();
+
+	// The companion it read (ReadInputFile): judged by its stamp on the main thread, then hashed again on a worker.
+	WriteContent("Моделі/Корабель дані.tdat", "ship data, version 2");
+	Rescan({ DataPath });
+	{
+		CBuildService& service = MakeService();
+		EXPECT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building) << "the companion's stat moved";
+		BuildAll(service);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+		EXPECT_TRUE(HeaderTextOf(Ship).Contains(FString::Format("bin Корабель дані.tdat: {}\n",
+			hash::HashContent(ToBytes("ship data, version 2")).ToString()).View())) << HeaderTextOf(Ship).CStr();
+		EndServices();
+	}
+
+	// A texture at the path it probed and found nothing at (ResolvePath): a record answers now.
+	WriteContent("Моделі/Зонд.png", "not a PNG: a record all the same");
+	Rescan({ ProbePath });
+	const SAssetId64 probe = IdOf(ProbePath);
+	ASSERT_TRUE(probe.IsValid());
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "the probe answers another id";
+	BuildAll(service);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	SAssetData data;
+	const std::optional<SRecordId> record = Registry->Live().FindByPath(ProbePath);
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
+	EXPECT_TRUE(HeaderTextOf(Ship).Contains(FString::Format("texture Зонд.png: {}\n", data.Id.Guid.ToString()).View())) << HeaderTextOf(Ship).CStr();
+}
+
+TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOverItsStepsReportsNoBuild002)
+{
+	StartRegistry();
+	CBuildService& service = MakeService(false);
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
+	}
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.DeterminismChecks, 3u);
+	EXPECT_EQ(counters.DeterminismMismatches, 0u) << "no BUILD002";
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the checks read one intermediate";
+	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 6u) << "each step built twice";
+}
+
+TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001NamingTheTranslateStep)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	const FString translateStep = SBuildStepId { SGuid::Parse(ShipGuid).value_or(SGuid {}).ToString(), FString(TranslateBuilderName), FString(),
+		FString() }.ToString();
+	{
+		CBuildService& service = MakeService();
+		for (const SAssetId64 id : Steps())
+		{
+			EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+			const FString why = Failure(service, id);
+			EXPECT_TRUE(why.Contains(FString::Format("BUILD001 error: its Translate step {} failed", translateStep).View())) << why.CStr();
+			EXPECT_TRUE(why.Contains("the source asks to fail")) << why.CStr();
+		}
+		EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated once for the three";
+		EXPECT_EQ(GMainRuns.load(), 1u) << "each step ran once (to NeedInputs) and failed on its input";
+		EXPECT_EQ(GPartRuns.load(), 2u);
+		EXPECT_EQ(service.GetCounters().Failed, 3u);
+		for (const SAssetId64 id : Steps())
+		{
+			EXPECT_EQ(service.Ensure(id, EBuildPriority::Visible), EEnsureResult::Failed) << "the failure holds";
+		}
+		EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 4u);
+		const std::optional<SBuildStateEntry> entry = EntryOf(TranslateBuilderName);
+		ASSERT_TRUE(entry.has_value());
+		EXPECT_EQ(entry->Status, EBuildStatus::Failed) << "the Translate step's failure recorded, with what it read";
+		EndServices();
+	}
+	CBuildService& next = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(next.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+		EXPECT_TRUE(Failure(next, id).Contains("BUILD001 error: its Translate step")) << Failure(next, id).CStr();
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "the recorded failure holds: no second translation";
+}
+
+TEST_F(BuildServiceTranslateTest, AStepOfARecordWithoutATranslateStepGetsMissingWithBuild001)
+{
+	StartRegistry();
+	const SAssetId64 target = IdOf("/Project/Цілі/Ціль.notl");
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.EnsureNow(target, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const FString why = Failure(service, target);
+	EXPECT_TRUE(why.Contains("BUILD001 error: no Translate step for Test.PlainImporter")) << why.CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 0u);
+	EXPECT_EQ(GPartRuns.load(), 1u) << "Missing, not NotReady: no restart";
+}
+
+TEST_F(BuildServiceTranslateTest, ATranslateNameWithNeitherARowNorASeamHasNoKeyVersionAndIsBuild003)
+{
+	SBuilderKeyVersion version;
+	FString error;
+	EXPECT_FALSE(FindTranslateKeyVersion("Translate:Test.NoSuchImporter", version, &error));
+	EXPECT_TRUE(error.StartsWith("BUILD003 error: no Assets/BuilderVersions.inl row names the Translate step 'Translate:Test.NoSuchImporter'"))
+		<< error.CStr();
+	EXPECT_FALSE(version.Version.IsValid());
+
+	// The seam's name (this fixture's), as K9b's row will give Translate:Model.Gltf its own.
+	error.Clear();
+	ASSERT_TRUE(FindTranslateKeyVersion(TranslateBuilderName, version, &error)) << error.CStr();
+	EXPECT_EQ(version, MakeSeamVersion());
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter(TranslatingImporterName)), FString(TranslateBuilderName));
+	EXPECT_EQ(FindTranslateKeyVersion("Translate:Model.Gltf", version), FindBuilder("Translate:Model.Gltf") != nullptr)
+		<< "Model.Gltf's: its BuilderVersions.inl row once K9b adds it";
+	Seam.reset();
+	EXPECT_FALSE(FindTranslateKeyVersion(TranslateBuilderName, version)) << "the seam withdrawn";
+}
