@@ -79,12 +79,13 @@ const IAssetType& GetUnboundAssetType () noexcept
 struct CAssetTypeRegistry::SStorage
 {
 	// Entry for entry: who registered it. Core's types (Register) have bModule false; a module type (RegisterModuleType)
-	// keeps its module's image until ReleaseModule (then bReleased, until a module registers its name again).
+	// keeps its module's image and build until ReleaseModule (then bReleased, until a module registers its name again).
 	struct SModuleOwner
 	{
 		bool bModule = false;
 		bool bReleased = false;
 		platform::SModuleImage Image;
+		platform::SCodeStamp CodeStamp;   // with Image, which load of the module registered it
 		FStringView ModuleName;   // a copy in NameBytes, kept while released (a reload that reached no release compares it)
 	};
 
@@ -314,9 +315,17 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		{
 			return refuse(FString::Format("the name is {}'s already", owner.ModuleName.IsEmpty() ? FStringView("another module") : owner.ModuleName).View());
 		}
-		if (!owner.bReleased && other.Runtime == Info.Runtime && bSameImage)
+		// This very load of the module (its image and its build) registered the name: the same object again is its index,
+		// and another object is a second type under one name, refused (the first stands). Another load - the module rebuilt
+		// and mapped at the same address, or mapped at another - that no release reached since (a host without the release
+		// listener: the old object went with its image) rebinds the index, as a released type's reload does.
+		if (!owner.bReleased && bSameImage && owner.CodeStamp == Module.CodeStamp)
 		{
-			return other.Index;   // the same object of the same image again
+			if (other.Runtime == Info.Runtime)
+			{
+				return other.Index;
+			}
+			return refuse("this load of the module registered another object under that name already");
 		}
 		self = match;
 	}
@@ -389,7 +398,7 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 		entry.Index = static_cast<EAssetTypeIndex>(self);
 	}
 	s.Entries[self] = entry;
-	s.Owners[self] = SStorage::SModuleOwner { true, false, Module.Image, storedModuleName };
+	s.Owners[self] = SStorage::SModuleOwner { true, false, Module.Image, Module.CodeStamp, storedModuleName };
 	s.Count = (std::max)(s.Count, self + 1u);   // after the entry is whole
 	return entry.Index;
 }

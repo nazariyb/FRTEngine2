@@ -108,20 +108,22 @@ public:
 	EAssetTypeIndex Register (const SAssetTypeInfo& Info);
 
 	/**
-	 * A game module's asset type (M9a decision 8), owned by the module Module names (its image, for ReleaseModule, and its
-	 * name, for messages): main thread, while the module registers its types - before the asset stage, or after its
-	 * barrier, the stage gated - so no worker reads the table meanwhile. Info's strings are copied (a name equal to the
-	 * one stored is not copied again). Info.Runtime->GetPool() is called once.
+	 * A game module's asset type (M9a decision 8), owned by the module Module names (its image, for ReleaseModule, its
+	 * build, to tell its loads apart, and its name, for messages): main thread, while the module registers its types -
+	 * before the asset stage, or after its barrier, the stage gated - so no worker reads the table meanwhile. Info's
+	 * strings are copied (a name equal to the one stored is not copied again). Info.Runtime->GetPool() is called once.
 	 *
 	 * Its index is kept across module reloads by name: Info.Name equal byte for byte to a released module type's name
 	 * rebinds that index to Info (its loader, role, version and strings: a renamed type is a new index, the old one stays
-	 * released), and so does a type its own module (by name or image) registered and no release reached since (a reload
-	 * on a host without the release listener: the old object went with its image); the same object again returns its
-	 * index. Refused (Invalid, one warning naming the module, the type and why, the reason in GetLastErrorText) when the
-	 * name is not a type name; Info.Runtime is null (a game type loads through its own decoder, in every configuration);
-	 * GetPool() answers a pool (decision 7: a game type's slots are CpuData, GPU pools are not module ABI); the name or a
-	 * former name is a Core type's (named), another module's bound type's, another type's in another case, or a former
-	 * name of another type; or the table is full.
+	 * released), and so does a type its own module (by name or image) registered in another load (another image, or
+	 * another build at the same image) that no release reached since (a reload on a host without the release listener:
+	 * the old object went with its image); the same object of the same load again returns its index. Refused (Invalid,
+	 * one warning naming the module, the type and why, the reason in GetLastErrorText) when the name is not a type name;
+	 * Info.Runtime is null (a game type loads through its own decoder, in every configuration); GetPool() answers a pool
+	 * (decision 7: a game type's slots are CpuData, GPU pools are not module ABI); the same load (image and build)
+	 * registered another object under the name (the first stands); the name or a former name is a Core type's (named),
+	 * another module's bound type's, another type's in another case, or a former name of another type; or the table is
+	 * full.
 	 */
 	EAssetTypeIndex RegisterModuleType (const SAssetTypeInfo& Info, const reflect::SRegisterContext& Module);
 	/**

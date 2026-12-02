@@ -15,6 +15,9 @@
 // - A renamed type is a new index; the released index keeps its name, and its slot stays Unbound.
 // - Two modules' types stay apart: one may not take the other's bound name, and one module's barrier unbinds only its own
 //   types' slots.
+// - One load of a module (its image and its build) registers one object per name: a second object under a name it
+//   registered is refused with one warning, the first kept; another load of the module that no release reached (a host
+//   without the release listener) rebinds the index, whether mapped at the same address or at another.
 // - Refusals, each with one warning naming the type: a Core type's name (or a former name that is one), no Runtime (no
 //   decoder), a GetPool() that answers a pool (asked once), a malformed name; nothing is appended.
 // - MakeModuleAssetTypeRegistrar's Add registers into the process registry what RegisterModuleType accepts and refuses
@@ -68,6 +71,14 @@ platform::SModuleImage ImageOf (uint8 (&Bytes)[16]) noexcept
 reflect::SRegisterContext ContextOf (uint8 (&Bytes)[16], FStringView ModuleName) noexcept
 {
 	return reflect::SRegisterContext { ImageOf(Bytes), platform::SCodeStamp {}, ModuleName };
+}
+
+// The same, for the build Build of the module (a code stamp whose first byte is Build).
+reflect::SRegisterContext ContextOf (uint8 (&Bytes)[16], FStringView ModuleName, uint8 Build) noexcept
+{
+	reflect::SRegisterContext context = ContextOf(Bytes, ModuleName);
+	context.CodeStamp.Bytes[0] = Build;
+	return context;
 }
 
 // The core release listener's step for asset types: CAssetTypeRegistry::ReleaseModule in the barrier's ReleaseModule
@@ -451,6 +462,47 @@ TEST(GameAssetTypeTest, TwoModulesTypesStayApartInTheRegistryAndAtOneModulesBarr
 	NotifyLoaded(world, ImageOf(GModuleAReloaded));
 	world.Pump();
 	EXPECT_EQ(world.StateOf(slotB), EAssetState::Ready);
+}
+
+// One load of a module - its image and its build - registers one object per name: a second object under a name that
+// load registered (a game's mistake) is refused with one warning naming the type and the first object stays bound; the
+// first object again is its index. Another load of the same module that no release reached (a host without the release
+// listener; the old object went with its image) rebinds the index to its object: the module rebuilt and mapped at the
+// same address, or mapped at another.
+TEST(GameAssetTypeTest, ASecondObjectUnderANameOfTheSameLoadIsRefusedWhileAnotherLoadOfItsModuleRebindsTheIndex)
+{
+	CAssetTypeRegistry registry;
+	RegisterCoreAssetTypes(registry);
+	const reflect::SRegisterContext load = ContextOf(GModuleA, "ModuleA", 1u);
+	CCountingType first { "GameTest.Twice", nullptr };
+	CCountingType second { "GameTest.Twice", nullptr };
+	CCountingType third { "GameTest.Twice", nullptr };
+	const EAssetTypeIndex index = registry.RegisterModuleType(first.Info, load);
+	ASSERT_NE(index, EAssetTypeIndex::Invalid);
+	const uint32 count = registry.GetCount();
+	{
+		test::CLogCapture capture;
+		EXPECT_EQ(registry.RegisterModuleType(second.Info, load), EAssetTypeIndex::Invalid);
+		EXPECT_EQ(CountWarnings(capture, "ModuleA: game asset type 'GameTest.Twice' refused: this load of the module registered "
+			"another object under that name already"), 1u);
+		EXPECT_TRUE(registry.GetLastErrorText().Contains("registered another object under that name already"));
+		EXPECT_EQ(registry.Get(index).Runtime, &first) << "the first object stays bound";
+		EXPECT_EQ(registry.RegisterModuleType(first.Info, load), index) << "the first object again";
+		EXPECT_EQ(capture.GetEntries().size(), 1u);
+	}
+
+	const reflect::SRegisterContext rebuilt = ContextOf(GModuleA, "ModuleA", 2u);
+	EXPECT_EQ(registry.RegisterModuleType(second.Info, rebuilt), index) << "rebuilt, mapped at the same address";
+	EXPECT_EQ(registry.Get(index).Runtime, &second);
+	EXPECT_TRUE(registry.IsBound(index));
+	EXPECT_TRUE(registry.IsOfImage(index, rebuilt.Image));
+
+	const reflect::SRegisterContext moved = ContextOf(GModuleAReloaded, "ModuleA", 2u);
+	EXPECT_EQ(registry.RegisterModuleType(third.Info, moved), index) << "mapped at another address";
+	EXPECT_EQ(registry.Get(index).Runtime, &third);
+	EXPECT_TRUE(registry.IsOfImage(index, moved.Image));
+	EXPECT_FALSE(registry.IsOfImage(index, load.Image));
+	EXPECT_EQ(registry.GetCount(), count) << "nothing appended";
 }
 
 // What RegisterModuleType refuses, each with one warning naming the type and nothing appended: a Core type's name (as
