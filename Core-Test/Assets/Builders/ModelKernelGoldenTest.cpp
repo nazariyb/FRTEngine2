@@ -23,7 +23,13 @@
 // output: FRT_UPDATE_GOLDENS=1 fails here and writes nothing, and the lines are still compared. The reader is strict (header,
 // the shape of every line, mount path order, the materials of each model in index order, the models exactly Demo's committed
 // glTFs, the transients exactly the templates' calls). Each LoadFromFile counts one Assimp import (NoteModelImport). The
-// models are read in place, read-only.#include <gtest/gtest.h>
+// models are read in place, read-only.
+// TheAssimpMaterialOrderMatchesAssimp holds the golden's "gltf <Order[N]>" to Assimp itself (decision 10): on all six Demo
+// glTFs, ImportMaterial(N)'s base colour, metallic and roughness factors and its base-colour, normal and metallic-roughness
+// texture URIs are glTF material Order[N]'s (GltfAssimpMaterialOrder over cgltf's parse), read from the JSON by Core's own
+// JSON reader (Core-Test does not see cgltf's header); Sponza's 25 materials differ in those facts and its order is not the
+// document's, so a wrong order fails.
+#include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
@@ -31,6 +37,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <utility>
@@ -46,6 +53,7 @@
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
 #include "EnginePaths.h"
 #include "Graphics/GeometryScript.h"
 #include "Graphics/Mesh.h"
@@ -56,6 +64,9 @@
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeJson.h"
+#include "Text/Uri.h"
 
 #if !defined(FRT_HEADLESS)
 #include "Graphics/Render/Scene/GpuScene.h"
@@ -140,11 +151,12 @@ std::vector<SModelFile> FindDemoModels (const CMountTable& Mounts)
 			{
 				continue;
 			}
-			const std::optional<FString> mountPath = Mounts.ToMountPath(it->path());
-			EXPECT_TRUE(mountPath.has_value()) << FString::FromPath(it->path()).CStr() << " has no mount path";
+			const std::filesystem::path& file = it->path();
+			const std::optional<FString> mountPath = Mounts.ToMountPath(file);
+			EXPECT_TRUE(mountPath.has_value()) << FString::FromPath(file).CStr() << " has no mount path";
 			if (mountPath)
 			{
-				models.push_back(SModelFile { *mountPath, it->path() });
+				models.push_back(SModelFile { *mountPath, file });
 			}
 		}
 		EXPECT_FALSE(ec) << FString::FromPath(mount.ContentDir).CStr() << ": " << ec.message();
@@ -658,4 +670,156 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::printf("[ golden   ] %u lines of %u models and %u transient meshes reproduced%s; %.2f s\n", compared, static_cast<uint32>(models.size()),
 		static_cast<uint32>(transients.size()), scope, seconds);
+}
+
+namespace
+{
+// What a glTF material says of the fields ImportMaterial reads first (decision 10's check): its base colour factor, metallic
+// and roughness factors (glTF's defaults when absent) and the URIs of its base colour, normal and metallic-roughness
+// textures (empty: none), read from the document's JSON by Core's own JSON reader, apart from cgltf, whose parse gives the
+// order under test.
+struct SGltfMaterialFacts
+{
+	float BaseColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float Metallic = 1.0f;
+	float Roughness = 1.0f;
+	FString BaseColorUri;
+	FString NormalUri;
+	FString MetallicRoughnessUri;
+
+	[[nodiscard]] FString Fingerprint () const
+	{
+		return FString::Format("{} {} {} {} {} {} | {} | {} | {}", BaseColor[0], BaseColor[1], BaseColor[2], BaseColor[3], Metallic, Roughness,
+			BaseColorUri, NormalUri, MetallicRoughnessUri);
+	}
+};
+
+// The image URI a texture info ({ "index": <texture> }) names through textures[index].source; empty without one.
+FString TextureUri (const reflect::HDataNode& Root, const reflect::HDataNode& TextureInfo)
+{
+	const std::optional<int64> texture = TextureInfo.FindChild("index").AsInt64();
+	if (!texture)
+	{
+		return {};
+	}
+	const std::optional<int64> image = Root.FindChild("textures").GetValue(static_cast<uint32>(*texture)).FindChild("source").AsInt64();
+	if (!image)
+	{
+		return {};
+	}
+	const std::optional<FStringView> uri = Root.FindChild("images").GetValue(static_cast<uint32>(*image)).FindChild("uri").AsText();
+	return uri ? FString(*uri) : FString();
+}
+
+std::vector<SGltfMaterialFacts> ReadGltfMaterialFacts (const std::filesystem::path& File, FString& Error)
+{
+	std::vector<SGltfMaterialFacts> facts;
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(File, &Error);
+	if (!bytes)
+	{
+		return facts;
+	}
+	reflect::CDataTree tree;
+	SDiagnostic diagnostic;
+	if (!reflect::ParseJson(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), tree, &diagnostic))
+	{
+		Error = FString::Format("{}:{}: {}", diagnostic.Line, diagnostic.Column, diagnostic.Message);
+		return facts;
+	}
+	const reflect::HDataNode root = tree.GetRoot();
+	const reflect::HDataNode materials = root.FindChild("materials");
+	for (uint32 i = 0u; i < materials.GetCount(); ++i)
+	{
+		const reflect::HDataNode material = materials.GetValue(i);
+		const reflect::HDataNode pbr = material.FindChild("pbrMetallicRoughness");
+		SGltfMaterialFacts& fact = facts.emplace_back();
+		const reflect::HDataNode factor = pbr.FindChild("baseColorFactor");
+		for (uint32 c = 0u; c < 4u && c < factor.GetCount(); ++c)
+		{
+			fact.BaseColor[c] = static_cast<float>(factor.GetValue(c).AsDouble().value_or(1.0));
+		}
+		fact.Metallic = static_cast<float>(pbr.FindChild("metallicFactor").AsDouble().value_or(1.0));
+		fact.Roughness = static_cast<float>(pbr.FindChild("roughnessFactor").AsDouble().value_or(1.0));
+		fact.BaseColorUri = TextureUri(root, pbr.FindChild("baseColorTexture"));
+		fact.NormalUri = TextureUri(root, material.FindChild("normalTexture"));
+		fact.MetallicRoughnessUri = TextureUri(root, pbr.FindChild("metallicRoughnessTexture"));
+	}
+	return facts;
+}
+
+// Whether a material's texture string (relative to the model's folder) is the glTF's URI: as written, or decoded when only
+// the decoded form names a file next to the model (the runtime's probe).
+bool IsTextureOfUri (const FString& TexturePath, const FString& Uri)
+{
+	if (TexturePath == Uri)
+	{
+		return true;
+	}
+	const std::optional<FString> decoded = text::DecodeUriEscapes(Uri.View());
+	return decoded.has_value() && TexturePath == *decoded;
+}
+}
+
+
+TEST(ModelKernelGoldenTest, TheAssimpMaterialOrderMatchesAssimp)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CMountTable mounts = ResolveDemoMounts();
+	const std::vector<SModelFile> models = FindDemoModels(mounts);
+	ASSERT_EQ(models.size(), 6u) << "the six committed Demo glTFs";
+
+	for (const SModelFile& model : models)
+	{
+		SCOPED_TRACE(model.MountPath.CStr());
+		FString error;
+		const std::optional<std::vector<uint32>> order = ReadMaterialOrder(model.File, error);
+		ASSERT_TRUE(order.has_value()) << error.CStr();
+		const std::vector<SGltfMaterialFacts> facts = ReadGltfMaterialFacts(model.File, error);
+		ASSERT_FALSE(facts.empty()) << error.CStr();
+
+		graphics::CMaterialLibrary library;
+		const graphics::SRenderModel loaded = graphics::SRenderModel::LoadFromFile(model.File, {}, library);
+		ASSERT_EQ(loaded.Materials.Count(), order->size() + 1u) << "Assimp imports the materials its retrieval reaches, then its default";
+
+		// Assimp's material N is glTF material Order[N]: ImportMaterial(N)'s factors and texture URIs are that material's.
+		for (uint32 n = 0u; n < order->size(); ++n)
+		{
+			ASSERT_LT((*order)[n], facts.size());
+			const SGltfMaterialFacts& expected = facts[(*order)[n]];
+			const graphics::SMaterial& material = *loaded.Materials[n];
+			const FString what = FString::Format("Assimp material {} as glTF material {}", n, (*order)[n]);
+			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.R, expected.BaseColor[0]) << what.CStr();
+			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.G, expected.BaseColor[1]) << what.CStr();
+			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.B, expected.BaseColor[2]) << what.CStr();
+			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.A, expected.BaseColor[3]) << what.CStr();
+			EXPECT_FLOAT_EQ(material.Metallic, expected.Metallic) << what.CStr();
+			EXPECT_FLOAT_EQ(material.Roughness, expected.Roughness) << what.CStr();
+			EXPECT_TRUE(IsTextureOfUri(material.BaseColorTexturePath, expected.BaseColorUri)) << what.CStr() << ": base colour '"
+				<< material.BaseColorTexturePath.CStr() << "', the glTF's '" << expected.BaseColorUri.CStr() << "'";
+			EXPECT_TRUE(IsTextureOfUri(material.NormalTexturePath, expected.NormalUri)) << what.CStr() << ": normal '"
+				<< material.NormalTexturePath.CStr() << "', the glTF's '" << expected.NormalUri.CStr() << "'";
+			EXPECT_TRUE(IsTextureOfUri(material.MetallicRoughnessTexturePath, expected.MetallicRoughnessUri)) << what.CStr()
+				<< ": metallic-roughness '" << material.MetallicRoughnessTexturePath.CStr() << "', the glTF's '"
+				<< expected.MetallicRoughnessUri.CStr() << "'";
+		}
+
+		// Sponza's order is not the document's, and its materials are told apart by these facts alone, so an order that
+		// differs from Assimp's (the document's, say) fails above.
+		if (model.MountPath.View().EndsWith("/Sponza.gltf"))
+		{
+			std::set<FString> fingerprints;
+			for (const SGltfMaterialFacts& fact : facts)
+			{
+				fingerprints.insert(fact.Fingerprint());
+			}
+			EXPECT_EQ(facts.size(), 25u);
+			EXPECT_EQ(fingerprints.size(), facts.size()) << "Sponza's 25 materials must differ in the facts compared, or the check is blind";
+			std::vector<uint32> identity(order->size());
+			for (uint32 n = 0u; n < identity.size(); ++n)
+			{
+				identity[n] = n;
+			}
+			EXPECT_NE(*order, identity) << "Sponza's Assimp order is not its document order (decision 10)";
+		}
+	}
 }
