@@ -20,6 +20,7 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Log/Log.h"
 #include "Platform/IoBackend.h"
@@ -51,8 +52,10 @@
  *     fence);
  *  4. issue: the queue walked in order under the upload budget (decision 7: tight bytes charged, the first texture of a tick
  *     always goes, the walk stops at the first that does not fit); each texture's resource is created in COMMON at its
- *     issue (decision 6), and its chunks become one group of memory-source writes (a Mip chunk one subresource, a band its
- *     rows of one, the Tail its subresource range), all of the tick in one batch at Normal through
+ *     issue (decision 6), placed in a heap of the pool's allocator (M9a decisions 28, 29: CDevice::CreateHeapAllocator
+ *     ("GpuTextures"), so its memory is not zeroed), and its chunks become one group of memory-source writes (a Mip chunk
+ *     one subresource, a band its rows of one, the Tail its subresource range), which cover every subresource, so nothing
+ *     a released texture left in the range is published, all of the tick in one batch at Normal through
  *     CIoDispatcher::IssueGpuWrites;
  *  5. in deterministic mode, a wait on the CPU until that batch is reported (at most 30 s, then one line, and the batch is
  *     handled as in interactive mode from then on, decision 9), then publication as in 2.
@@ -125,19 +128,23 @@ constexpr uint64 PoolCancelTag = ~0ull;
 }
 #endif
 
-// The nvrhi device side (decision 6): textures through CDevice, their native resource through the backend.
+// The nvrhi device side (decision 6): textures through CDevice, placed in the heaps of the allocator the device gave the
+// pool (M9a decisions 28, 29), their native resource through the backend. The allocator is the device's: a range a
+// released texture leaves returns to it with the release fence, even after these ops are gone.
 class CNvrhiTextureDeviceOps final : public ITextureDeviceOps
 {
 public:
-	CNvrhiTextureDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend) noexcept
+	CNvrhiTextureDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend, rhi::CGpuHeapAllocator& InAllocator) noexcept
 		: Device(InDevice)
 		, Backend(InBackend)
+		, Allocator(InAllocator)
 	{}
 
 	STextureGpu Create (const STextureCreateDesc& Desc) override
 	{
 		// RGBA8 typeless in COMMON, DirectStorage's destination state, read through an sRGB view for Srgb and a linear one
-		// otherwise; named after its mount path.
+		// otherwise; named after its mount path; placed (64 KiB aligned, getTextureMemoryRequirements). Its charge stays the
+		// cooked header's footprint; the allocator's figures report the placed bytes.
 		nvrhi::TextureDesc desc;
 		desc.setWidth(Desc.Width).setHeight(Desc.Height).setMipLevels(Desc.MipCount)
 			.setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
@@ -150,7 +157,7 @@ public:
 		rhi::SGpuTexture texture;
 		try
 		{
-			texture = Device.CreateTexture(desc, views);
+			texture = Device.CreateTexture(desc, views, rhi::SGpuPlacement { &Allocator });
 		}
 		catch (const std::exception& Error)
 		{
@@ -242,6 +249,7 @@ public:
 		const nvrhi::TextureDesc desc = texture.Texture->getDesc();
 		nvrhi::IDevice* const device = Device.GetNvrhi();
 		nvrhi::TextureDesc stagingDesc = desc;
+		stagingDesc.isVirtual = false;   // the texture is placed (its description says virtual); its staging copy is not
 		stagingDesc.debugName = "FRT texture readback";
 		nvrhi::StagingTextureHandle staging = device->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
 		nvrhi::CommandListHandle list = staging ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
@@ -304,6 +312,7 @@ public:
 private:
 	rhi::CDevice& Device;
 	rhi::IGpuBackend& Backend;
+	rhi::CGpuHeapAllocator& Allocator;
 	std::vector<rhi::SGpuTexture> Textures;
 	std::vector<uint32> Free;
 };
@@ -1079,7 +1088,9 @@ CGpuTexturePool::~CGpuTexturePool ()
 
 void CGpuTexturePool::Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend)
 {
-	Impl->NvrhiOps = std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend);
+	// The pool's placement allocator is the device's (M9a decision 28), which outlives these ops: it goes at the device's
+	// shutdown, after the last deferred releases, so every range ReleaseAll retires returns to it first.
+	Impl->NvrhiOps = std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuTextures"));
 	Impl->Ops = Impl->NvrhiOps.get();
 }
 
@@ -1128,11 +1139,10 @@ uint64 CGpuTexturePool::GetBudgetBytes () const
 	{
 		return impl.BudgetOverride;
 	}
-	// Decision 8: (DeterministicGpuBudgetMB - IoStagingMB) x GpuTextureShare, rounded to whole KiB, so 0.7 of 1920 MB is
-	// 1344 MB exactly although 0.7f is not.
-	const uint64 total = impl.Desc.DeterministicGpuBudgetMB > impl.Desc.IoStagingMB ? impl.Desc.DeterministicGpuBudgetMB - impl.Desc.IoStagingMB : 0u;
-	const double kib = static_cast<double>(total) * 1024.0 * static_cast<double>(impl.Desc.GpuTextureShare);
-	return static_cast<uint64>(std::llround(std::max(kib, 0.0))) * 1024u;
+	// Decision 8's (DeterministicGpuBudgetMB - IoStagingMB) x GpuTextureShare, rounded to whole KiB (0.7 of 1920 MB is 1344
+	// MB exactly although 0.7f is not), through the one split of the GPU total between the GPU pools (M9a decision 24): the
+	// same figure for every share in [0, 1], which the asset stage clamps it to.
+	return assets::ComputeGpuPoolBudgets(impl.Desc).Textures;
 }
 
 uint64 CGpuTexturePool::GetResidentBytes () const
