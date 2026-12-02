@@ -853,8 +853,11 @@ TEST(LoadedAssetsPanelTest, ATextureSlotShowsItsPayloadAndThePoolsStateFromQueue
 	model.Refresh(world.World.Get());
 	const ui::SLoadedAssetRow row = model.DescribeSlot(slot);
 	EXPECT_EQ(row.AssetType, "frt.Texture");
-	EXPECT_EQ(row.Bytes, world.World.Table.GetResidentBytes(slot, GpuTexturesColumn)) << "the slot's charges";
-	EXPECT_EQ(row.Bytes, first.Plan.FootprintBytes);
+	// The slot's charges: its GPU footprint and, in the CpuData column, its CPU bytes (M9a decision 23: every slot's).
+	const uint64 cpuBytes = world.World.Table.GetResidentBytes(slot, CpuDataPoolColumn);
+	EXPECT_GT(cpuBytes, 0u) << "its payload's TLSF bytes";
+	EXPECT_EQ(row.Bytes, world.World.Table.GetResidentBytes(slot, GpuTexturesColumn) + cpuBytes) << "the slot's charges";
+	EXPECT_EQ(row.Bytes, first.Plan.FootprintBytes + cpuBytes);
 	const FString firstLine = FString::Format("frt.Texture: 256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.027, 0.250, 0.500, 1.000); {} tight bytes, "
 		"{} footprint bytes", first.Plan.TightBytes, first.Plan.FootprintBytes);
 	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", firstLine, PoolLine("queued", "no SRV", first.Plan.FootprintBytes)));
