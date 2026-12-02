@@ -905,17 +905,10 @@ void CStreamableManager::SImpl::ReloadCachedOwner (HAsset Slot, SIssueOrder Key,
 {
 	SSlotLoad& load = Loads[Slot.Index];
 	frt_assert(Table.GetState(Slot) == EAssetState::Cached && load.Type != nullptr && !load.bActive);
-	// Its published payload goes with its type's code, as an eviction's would (the slot itself stays: its handles, refs and
-	// ContentVersion are kept), and so does its CPU charge; StartLoad gives it its Loading placeholder at once.
-	void* const payload = const_cast<void*>(Table.GetPayload(Slot));
-	if (payload != nullptr)
-	{
-		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, Slot, false };
-		++NoWaitDepth;
-		load.Type->Unload(payload, context);
-		--NoWaitDepth;
-	}
-	ChargeSlot(Slot, load, 0u);
+	// Its published payload leaves the slot (the slot itself stays: its handles, refs and ContentVersion are kept) and is
+	// unloaded in the next full Pump's step 7, for this walk may run mid-frame or in a nested wait (§8.3); its CPU charge goes
+	// now. StartLoad gives the slot its Loading placeholder at once.
+	RetirePayload(Slot, load);
 	// Like a walk's start of a load (WalkClosure's leave): its Deps already name the dependencies' slots now, so it holds them
 	// from now on; its load reads and decodes again and its Finalize resolves the new slots.
 	load.OrderKey = Key;
@@ -923,6 +916,35 @@ void CStreamableManager::SImpl::ReloadCachedOwner (HAsset Slot, SIssueOrder Key,
 	StartLoad(Slot, Priority);
 	TakeDepRefs(load);
 	load.bRebind = true;   // the same slot, a new payload: Reloaded, ContentVersion + 1
+}
+
+void CStreamableManager::SImpl::RetirePayload (HAsset Slot, SSlotLoad& Load)
+{
+	void* const payload = const_cast<void*>(Table.GetPayload(Slot));
+	if (payload != nullptr && Load.Type != nullptr)
+	{
+		RetiredPayloads.push_back(SRetiredPayload { Slot, Load.Type, payload, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot) });
+	}
+	ChargeSlot(Slot, Load, 0u);
+}
+
+void CStreamableManager::SImpl::UnloadRetiredPayloads ()
+{
+	std::vector<SRetiredPayload> retired;
+	retired.swap(RetiredPayloads);   // an Unload that retires another (none should) leaves it for the next call
+	for (const SRetiredPayload& entry : retired)
+	{
+		bool bSwapped = entry.bNewerUnloaded;
+		if (!entry.bSlotFreed)
+		{
+			const EAssetState state = Table.GetState(entry.Slot);
+			bSwapped = state == EAssetState::Ready || state == EAssetState::Cached;   // it published again since it retired
+		}
+		SUnloadContext context { entry.Slot, entry.Id, entry.AssetType, entry.ReflectedType, false, false, entry.Slot, bSwapped };
+		++NoWaitDepth;
+		entry.Type->Unload(entry.Payload, context);
+		--NoWaitDepth;
+	}
 }
 
 void CStreamableManager::SImpl::TakeDepRefs (SSlotLoad& Load)
@@ -1035,13 +1057,24 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 				UnknownPaths.erase(it);
 			}
 		}
-		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
+		const bool bUnloads = (state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr;
+		if (bUnloads)
 		{
 			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(Slot)), context);
 			--NoWaitDepth;
 			Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Unloaded, Table.GetContentVersion(Slot) });
+		}
+		for (SRetiredPayload& retired : RetiredPayloads)
+		{
+			if (retired.Slot == Slot)
+			{
+				// Still unloaded in step 7 (a raw pointer into it lives until then): as a swap's old payload when the one this
+				// unloaded was published since it retired.
+				retired.bSlotFreed = true;
+				retired.bNewerUnloaded = bUnloads;
+			}
 		}
 		if (load->CachedPos != ~0u)
 		{
@@ -1487,6 +1520,8 @@ void CStreamableManager::SImpl::DiscardDecodeDone ()
 			DiscardDecodeJob(*entry.Job);
 		}
 	}
+	// Like them, the payloads M9a decision 2's revive rule retired go before a barrier releases their code, or for good.
+	UnloadRetiredPayloads();
 }
 
 bool CStreamableManager::SImpl::AreDepsSettled (const SSlotLoad& Load) const noexcept
@@ -2324,8 +2359,8 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 {
 	// Decision 53: something queued, building, reading, decoding, open-pending or about to finalize, or a catalog,
 	// provider or pool that can still change what the wait waits for - and, for a Frame-scope wait whose rounds are full
-	// Pumps, changes to publish, reloads to start and shadows to swap.
-	if (Scope == EPumpScope::Frame && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty()))
+	// Pumps, changes to publish, reloads to start, shadows to swap and retired payloads to unload.
+	if (Scope == EPumpScope::Frame && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty() || !RetiredPayloads.empty()))
 	{
 		return true;
 	}
@@ -2627,9 +2662,11 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	progressed += FinalizePass(EPumpScope::Frame, Params.FinalizeBudgetMs);
 	progressed += UpdateRequests();
 
-	// 7. Hot-reload swaps of CPU payloads (decision 37).
-	progressed += static_cast<uint32>(PendingSwaps.size());
+	// 7. Hot-reload swaps of CPU payloads (decision 37), then the payloads M9a decision 2's revive rule retired since the last
+	// full Pump unloaded (§8.3: raw pointers into them were valid until this Pump).
+	progressed += static_cast<uint32>(PendingSwaps.size() + RetiredPayloads.size());
 	ApplySwaps();
+	UnloadRetiredPayloads();
 
 	// 8. CPU pool ticks (§8.7; M8 decision 49): each registered pool's TickCpu (the CpuData pool's high-water trim), then the
 	// manager evicts that pool's Cached slots while it is over budget; then admission, whenever CpuData is under its budget,
@@ -2667,7 +2704,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 
 bool CStreamableManager::SImpl::IsIdle () const
 {
-	if (!ActiveLoads.empty() || !DecodeDone.empty() || !Pending.empty() || !PendingSwaps.empty() || !ReloadQueue.empty()
+	if (!ActiveLoads.empty() || !DecodeDone.empty() || !Pending.empty() || !PendingSwaps.empty() || !RetiredPayloads.empty() || !ReloadQueue.empty()
 		|| Link->DecodesInFlight.load(std::memory_order_relaxed) != 0u)
 	{
 		return false;

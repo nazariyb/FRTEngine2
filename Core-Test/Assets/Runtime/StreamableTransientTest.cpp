@@ -14,8 +14,10 @@
 // - A transient whose last ref goes is freed at the next Pump, never Cached and never found again, its imports with it;
 //   a world dropped and built again leaves the same resident counts (slots per state, CPU charged and resident bytes).
 // - Decision 2's revive rule: a Cached owner whose payload names a dependency's slot (FindSlot) that its dependency's pool
-//   evicted is unloaded and loads again in its own slot when it is asked for - not Ready until its Finalize named the new
-//   slot, ContentVersion + 1, Reloaded - while a control whose payload names no slot revives in place with no Finalize.
+//   evicted loads again in its own slot when it is asked for - not Ready until its Finalize named the new slot,
+//   ContentVersion + 1, Reloaded - while a control whose payload names no slot revives in place with no Finalize. The old
+//   payload outlives the request's walk and its nested wait: unloaded in the next full Pump's step 7, as a swap's old
+//   payload, so a raw pointer from Get() taken before stays valid until then (§8.3).
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -506,9 +508,11 @@ private:
 // Decision 2: a model-like owner whose Finalize took its mesh's slot through FindSlot (a handle in its payload) goes Cached
 // with the mesh; the mesh's pool evicts the mesh (TrimPool; in Release, which has no such seam, the same walk from that
 // pool's budget pressure in a Pump's step 8); asked for again, the owner is not revived in place - its
-// payload would name a dead generation - but unloaded and loaded again in its own slot: not Ready, its Loading placeholder
-// serving, until its new Finalize named the mesh's new slot; ContentVersion 2, one Reloaded change. A control whose payload
-// names no slot (its mesh is the catalog's edge alone) revives in place with no Finalize, waiting for its mesh, as in M8.
+// payload would name a dead generation - but loaded again in its own slot: not Ready, its Loading placeholder serving,
+// until its new Finalize named the mesh's new slot; ContentVersion 2, one Reloaded change. Its old payload outlives the
+// request and its wait - a raw pointer taken before still reads it - and is unloaded in the next full Pump's step 7, as a
+// swap's old payload (§8.3). A control whose payload names no slot (its mesh is the catalog's edge alone) revives in place
+// with no Finalize, waiting for its mesh, as in M8.
 TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainInItsOwnSlotWhileAnIdOnlyOneRevivesInPlace)
 {
 	CDependencyPool pool;
@@ -556,14 +560,19 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	ASSERT_EQ(world.StateOf(ownerSlot), EAssetState::Cached) << "the owners are CpuData's: not that pool's to evict";
 	ASSERT_EQ(world.StateOf(controlSlot), EAssetState::Cached);
 	world.Types.Model.ResetCounters();
+	std::vector<SUnloadContext> unloads;
+	world.Types.Model.UnloadHook = [&] (const SUnloadContext& Ctx) { unloads.push_back(Ctx); };
+	const test::STestModel* const before = &ModelOf(ownerSlot);   // a raw pointer from Get(): valid until the next full Pump
 
 	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
 	EXPECT_FALSE(again.IsComplete()) << "not Ready until its new Finalize";
 	EXPECT_EQ(again.GetSlot(), ownerSlot) << "its own slot";
-	EXPECT_EQ(world.Types.Model.Unloads, 1u) << "its old payload went with its type's code";
 	EXPECT_EQ(world.TextOf(ownerSlot), "Test.Model:loading") << "its Loading placeholder serves meanwhile";
 	ASSERT_TRUE(again.WaitUntilComplete(10.0));
 	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(world.Types.Model.Unloads, 0u) << "its old payload outlives the request's walk and its nested wait (§8.3, §8.11)";
+	ASSERT_EQ(world.Types.Model.Destroyed, 0u);
+	EXPECT_EQ(before->Deps, std::vector<HAsset>({ oldMesh })) << "read through the raw pointer taken before";
 	const HAsset newMesh = world.Table.Find(mesh);
 	ASSERT_TRUE(newMesh.IsValid());
 	EXPECT_NE(newMesh, oldMesh);
@@ -574,6 +583,13 @@ TEST(StreamableTransient, ACachedOwnerWhosePayloadNamesAnEvictedSlotLoadsAgainIn
 	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 2u) << "ContentVersion + 1";
 	EXPECT_EQ(world.CountOf(newMesh, ESlotCount::Private), 1u);
 	world.Pump();
+	EXPECT_EQ(world.Types.Model.Unloads, 1u) << "unloaded with its type's code in this full Pump's step 7";
+	EXPECT_EQ(world.Types.Model.Destroyed, 1u);
+	world.Types.Model.UnloadHook = nullptr;
+	ASSERT_EQ(unloads.size(), 1u);
+	EXPECT_EQ(unloads[0].Slot, ownerSlot);
+	EXPECT_EQ(unloads[0].Owner, ownerSlot);
+	EXPECT_TRUE(unloads[0].bSwapped) << "as a swap's old payload: its slot published again since";
 	ASSERT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Reloaded), 1u);
 	for (const SStreamableChange& change : world.Get().GetChanges())
 	{

@@ -52,8 +52,9 @@
  * eviction). Every revival is a closure walk over the owner's dependency ids, which makes such a dependency again; the
  * owner then waits in WaitingDeps with its published payload until the dependency settled (no Finalize, no new
  * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed. Unless its payload names the slot
- * that went (M9a decision 2: its Finalize took it through FindSlot, a handle in the payload): then it is unloaded and
- * loads again in its own slot (Decode, Finalize, Reloaded with ContentVersion + 1), so no payload names a dead generation.
+ * that went (M9a decision 2: its Finalize took it through FindSlot, a handle in the payload): then it loads again in its
+ * own slot (Decode, Finalize, Reloaded with ContentVersion + 1), so no payload names a dead generation, and its old payload
+ * is unloaded in the next full Pump's step 7 (raw pointers into it stay valid until then, §8.3: RetiredPayloads).
  *
  * Transients (§8.14; M9a decision 34): a slot RegisterTransient makes over chunks in memory - never in the id map, never
  * read, never Cached (freed at zero refs) - whose imports are its hard dependencies by slot, private refs from the start.
@@ -418,6 +419,24 @@ struct CStreamableManager::SImpl
 	std::unique_ptr<CCpuDataPool> CpuPool;
 	std::vector<HAsset> ReloadQueue;                  // changed slots, handled in the next full Pump's step 2
 	std::vector<HAsset> PendingSwaps;                 // finalized shadows, swapped in step 7
+	/**
+	 * A published payload M9a decision 2's revive rule took out of its slot - inside a request's walk, a LoadNow or a nested
+	 * wait as much as in a full Pump - kept whole until the next full Pump's step 7 unloads it, after the swaps: raw pointers
+	 * from Get() stay valid until the next full Pump, and a nested wait never ends that (§8.3, §8.11). A module barrier's
+	 * Discard step, UnloadAll and the manager's end unload it sooner (DiscardDecodeDone), while its type's code is mapped.
+	 */
+	struct SRetiredPayload
+	{
+		HAsset Slot;
+		const IAssetType* Type = nullptr;
+		void* Payload = nullptr;
+		SAssetId64 Id;
+		EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+		reflect::TypeId ReflectedType = reflect::InvalidTypeId;
+		bool bSlotFreed = false;                      // FreeSlotNow freed its slot since
+		bool bNewerUnloaded = false;                  // ... and unloaded then a payload its slot had published since
+	};
+	std::vector<SRetiredPayload> RetiredPayloads;
 	std::vector<HAsset> UnboundSlots;                 // Unbound slots the next resume decides
 	std::unique_ptr<CStreamableReleaseListener> ReleaseListener;
 	bool bListening = false;
@@ -462,12 +481,22 @@ struct CStreamableManager::SImpl
 	void ReviveHeldCached (HAsset Slot);
 	/**
 	 * M9a decision 2's revive rule: a Cached owner whose payload names a dependency's slot (NamedSlots) that went and was
-	 * made again in another slot is not revived in place - its payload would name a dead generation. Its payload is
-	 * unloaded with its type's code (Owner = Slot, not a swap), its CPU charge dropped, and its load starts again in its own
-	 * slot (bRebind: Reloaded with ContentVersion + 1 once it publishes), keyed at Key; it is not Ready until then. The walk
-	 * that found the new slot calls it with the owner's Deps already pointing there; the caller lists it as started.
+	 * made again in another slot is not revived in place - its payload would name a dead generation. Its payload leaves the
+	 * slot (RetirePayload: unloaded in the next full Pump's step 7), its CPU charge dropped, and its load starts again in its
+	 * own slot (bRebind: Reloaded with ContentVersion + 1 once it publishes), keyed at Key; it is not Ready until then. The
+	 * walk that found the new slot calls it with the owner's Deps already pointing there; the caller lists it as started.
 	 */
 	void ReloadCachedOwner (HAsset Slot, SIssueOrder Key, uint64 IssueFrame, ELoadPriority Priority);
+	// Slot's published payload out of the slot into RetiredPayloads (M9a decision 2; §8.3), its CPU charge dropped now: the
+	// slot's next load charges its own. The caller gives the slot its Loading placeholder (StartLoad).
+	void RetirePayload (HAsset Slot, SSlotLoad& Load);
+	/**
+	 * Every retired payload unloaded with its type's code, Owner = its slot: as a swap's old payload (bSwapped) when its slot
+	 * published a newer payload since - a pool keyed by the slot keeps that payload's state, or lost it with FreeSlotNow's
+	 * unload of it - else as an eviction's, for its slot has published nothing since that a pool could keep for it (a type
+	 * admits to its pool when its Finalize is done). Step 7, after the swaps; DiscardDecodeDone.
+	 */
+	void UnloadRetiredPayloads ();
 	bool NeedsRetry (HAsset Slot, SSlotLoad& Load);
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
@@ -499,6 +528,8 @@ struct CStreamableManager::SImpl
 		reflect::TypeId ReflectedType);
 	void DiscardLoadOutput (HAsset Slot, SSlotLoad& Load);
 	void DiscardDecodeJob (pipeline::SDecodeJob& Job);
+	// The decode jobs queued and not yet handled, discarded (DiscardDecodeJob); then the retired payloads unloaded
+	// (UnloadRetiredPayloads) - at a barrier's Discard step with the old code still mapped, in UnloadAll and at the end.
 	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
 	bool FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds);
