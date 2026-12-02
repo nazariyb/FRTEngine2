@@ -45,7 +45,8 @@
  *     newest version, which alone is ever queued: then its buffers go), and a version its owner let go is released;
  *  2. the buffer sets and BLASes let go since the last tick are released (IGeometryDeviceOps::Release and ReleaseBlas:
  *     Destroy and DeferRelease, which retire them with the frame's fence);
- *  3. issue: every queued version in use order gets its three buffers (IGeometryDeviceOps::Create, each at exactly its
+ *  3. issue: every queued version in use order (but a reload's replacement whose payload has not taken the owner's slot
+ *     yet, which keeps its place: AwaitsSwap) gets its three buffers (IGeometryDeviceOps::Create, each at exactly its
  *     stream's byte size), and its streams become one group of memory-source buffer writes, each stream split into writes of
  *     at most the backend's GetMaxReadBytes() at increasing BufferOffset, covering [0, size) exactly, never a zero-size write
  *     (an empty stream gets no buffer and no write); all of them one batch at Normal through CIoDispatcher::IssueGpuWrites;
@@ -64,9 +65,9 @@
  * The BLAS code (decision 30) is the GPU scene's of before M9a, moved here: EnsureBlas builds a model's BLAS from its mesh's
  * published version (one geometry per section, opaque unless the model's material is not), unlimited per frame, a new
  * object per build with the old one released; it builds again when the mesh, the published version (its ContentVersion,
- * or the publication itself: a replacement may publish before its payload swap bumps the slot's ContentVersion) or the
- * opacity signature changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
- * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
+ * or the publication itself, which also tells two publications apart where no slot table is current and every version
+ * records 0) or the opacity signature changes. UpdateCompaction walks the records in use order and compacts each at its
+ * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
  * it as it has GPU uses (one use per mesh per model entry, one BLAS per model: no drawn model lacks its BLAS); a pending
@@ -134,6 +135,8 @@ struct SVersion
 	EVersionState State = EVersionState::Admitted;
 	bool bDropped = false;           // its owner let it go while a batch writes it: released when the batch reports
 	bool bReleaseOnReport = false;   // its uses went to zero while a batch writes it: its buffers go when the batch reports
+	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
+	uint32 AdmittedContentVersion = 0u;
 	uint64 PublishSerial = 0u;       // which publication it is (the BLAS's staleness check)
 	SGeometryBuffers Buffers;        // what GetBuffers answers once published
 
@@ -298,6 +301,24 @@ struct CGpuGeometryPool::SImpl
 		}
 		Version.Gpu = SGeometryGpu {};
 		Version.Buffers = SGeometryBuffers {};
+	}
+
+	// Decision 33: a reload's replacement is written only once its payload took the owner's slot. A shadow finalized in a
+	// Wait-scope Pump admits its mesh at once, while the swap comes in the next full Pump's step 7 (ContentVersion + 1); a
+	// GPU tick in between would publish the new bytes under the old ContentVersion for good (nothing tells the pool of the
+	// swap but that number), and should the shadow then be discarded unswapped, its CancelReplacement would find the
+	// replacement published already, drawn for a payload the slot never took. So until the owner's ContentVersion moves
+	// past the one it was admitted under, it keeps its place in the queue unwritten, and the published version stays. An
+	// in-slot load (a revive) bumps the version as its Finalize returns, before any GPU tick, so it never waits.
+	[[nodiscard]] static bool AwaitsSwap (SVersion& Version)
+	{
+		if (!Version.bAwaitsSwap)
+		{
+			return false;
+		}
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		Version.bAwaitsSwap = table != nullptr && table->IsLive(Version.Owner) && table->GetContentVersion(Version.Owner) == Version.AdmittedContentVersion;
+		return Version.bAwaitsSwap;
 	}
 
 	// The version goes: its buffers released, its CPU streams' references dropped. It must be in no queue or live batch.
@@ -688,6 +709,11 @@ struct CGpuGeometryPool::SImpl
 		std::vector<uint32> groupEnds;
 		for (SVersion* const version : queued)
 		{
+			if (AwaitsSwap(*version))
+			{
+				QueueVersion(version);   // its place kept for a later tick
+				continue;
+			}
 			if (version->IsEmpty())
 			{
 				// Only a replacement is queued empty: it replaces the owner's buffers with none, with no write.
@@ -1085,9 +1111,12 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	}
 	// Decision 33: a replacement, whatever the state of the owner's version (published, on its way, or failed). That version
 	// stays the owner's until the replacement publishes, so a reload's shadow unloaded unswapped (CancelReplacement) leaves the
-	// owner the version its payload describes. A replacement still pending is superseded: the newer one wins.
+	// owner the version its payload describes. A replacement still pending is superseded: the newer one wins. It is written
+	// once its payload took the slot (AwaitsSwap), so it publishes under the ContentVersion its bytes are.
 	impl.DropVersion(entry.Replacement);
 	entry.Replacement = version;
+	version->bAwaitsSwap = table != nullptr && table->IsLive(Owner);
+	version->AdmittedContentVersion = version->bAwaitsSwap ? table->GetContentVersion(Owner) : 0u;
 	if (entry.Current->State == EVersionState::Queued)
 	{
 		impl.Unqueue(entry.Current);   // the newest version is the one written

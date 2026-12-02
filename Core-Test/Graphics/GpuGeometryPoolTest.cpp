@@ -24,7 +24,9 @@
 // - Replacement (decision 33): the old version stays published until the new one publishes; a replacement with another
 //   section count, held and then refused, leaves the old sections and buffers published (LOAD001 once); a superseded
 //   replacement, queued or in flight, leaks no buffer and no block reference; CancelReplacement keeps what is published,
-//   and writes the current version when the replacement had stood in for its write.
+//   and writes the current version when the replacement had stood in for its write; a replacement admitted before its
+//   payload swap (a Wait-scope Pump's shadow) is written only after the swap, so it publishes under the slot's new
+//   ContentVersion, and a shadow discarded unswapped is dropped unpublished.
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
@@ -418,14 +420,13 @@ public:
 		return slot;
 	}
 
-	// A replacement of Owner's mesh, as a reload's shadow admits it, with the payload swap's ContentVersion + 1.
-	void Replace (HAsset Owner, const SSyntheticMesh& Mesh, bool bBumpVersion = true)
+	// A replacement of Owner's mesh as a reload's shadow admits it in a full Pump's step 6, then that Pump's swap (step 7:
+	// ContentVersion + 1), both before the frame's GPU tick. (A shadow finalized in a Wait-scope Pump admits without the
+	// swap, which waits for the next full Pump: Admit, then Table.BumpContentVersion later.)
+	void Replace (HAsset Owner, const SSyntheticMesh& Mesh)
 	{
 		Admit(Owner, Mesh);
-		if (bBumpVersion)
-		{
-			(void)Table.BumpContentVersion(Owner);
-		}
+		(void)Table.BumpContentVersion(Owner);
 	}
 
 	void Tick (bool bDeterministic = false)
@@ -1330,6 +1331,61 @@ TEST(GpuGeometryPoolTest, AReplacementKeepsTheOldVersionPublishedUntilItsOwnPubl
 	ExpectClean(world);
 }
 
+TEST(GpuGeometryPoolTest, AReplacementAdmittedBeforeItsPayloadSwapIsWrittenOnlyAfterItAndRecordsTheSwappedVersion)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const SSyntheticMesh third = world.Mesh(30u, 90u, 2u, 3u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	ASSERT_NE(world.Blas(model, mesh), nullptr);
+	const uint32 firstSrv = world.Pool.GetBuffers(mesh)->Gpu.IndexSrv;
+
+	// A reload's shadow finalized in a Wait-scope Pump admits its mesh at once, while the swap of its payload into the slot
+	// waits for the next full Pump's step 7: a GPU tick in between writes nothing, and the version published stays.
+	world.Admit(mesh, second);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u) << "not written before its payload took the slot";
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Gpu.IndexSrv, firstSrv);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Sections.size(), 3u);
+	SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+	EXPECT_TRUE(state.bPublished);
+	EXPECT_TRUE(state.bQueued) << "the newest version waits";
+	EXPECT_EQ(state.PublishedContentVersion, 1u);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "a used mesh's newest version is not written yet";
+
+	// The swap (ContentVersion 2), then the GPU tick: written, and published under the version its bytes are.
+	(void)world.Table.BumpContentVersion(mesh);
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->ContentVersion, world.Table.GetContentVersion(mesh));
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, 2u);
+	const SBlasEntry* const rebuilt = world.Blas(model, mesh);
+	ASSERT_NE(rebuilt, nullptr);
+	EXPECT_EQ(rebuilt->MeshContentVersion, 2u);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u);
+
+	// A shadow admitted the same way and then discarded unswapped (its Unload: CancelReplacement) after a GPU tick: it is
+	// dropped, never published, and the slot's payload and the published version still agree.
+	world.Admit(mesh, third);
+	world.Tick();
+	world.Pool.CancelReplacement(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u);
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->ContentVersion, 2u);
+	EXPECT_EQ(third.Streams.Vertices.Block.GetRefCount(), 1u) << "no reference of the pool's left";
+	EXPECT_EQ(first.Streams.Vertices.Block.GetRefCount(), 1u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+	ExpectClean(world);
+}
+
 TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedLeavesTheOldSectionsAndBuffersPublished)
 {
 	CGeometryWorld world(ReportsLaterThanTheSeam());
@@ -1548,11 +1604,18 @@ TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAg
 	EXPECT_EQ(rebuilt->MeshContentVersion, 2u);
 	EXPECT_EQ(world.Device.Blases.back().Set, world.Pool.GetBuffers(meshA)->Gpu.Index) << "built over the new buffers";
 
-	// A replacement published before its payload swap moved the slot's ContentVersion: built again all the same.
-	world.Replace(meshA, a3, false);
+	// A replacement admitted before its payload swap: no new buffers until the swap, so the BLAS stays; then built again over
+	// the new ones.
+	world.Admit(meshA, a3);
 	world.Tick();
-	EXPECT_NE(world.Blas(model, meshA, 12u, "Model", { 0u, 0u }), nullptr);
-	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 4u) << "new buffers under the same ContentVersion";
+	EXPECT_EQ(world.Blas(model, meshA, 12u, "Model", { 0u, 0u }), rebuilt);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u) << "the published version did not change";
+	(void)world.Table.BumpContentVersion(meshA);
+	world.Tick();
+	const SBlasEntry* const third = world.Blas(model, meshA, 12u, "Model", { 0u, 0u });
+	ASSERT_NE(third, nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 4u);
+	EXPECT_EQ(third->MeshContentVersion, 3u);
 
 	const SBlasEntry* const other = world.Blas(model, meshB, 12u, "Model");
 	ASSERT_NE(other, nullptr);
