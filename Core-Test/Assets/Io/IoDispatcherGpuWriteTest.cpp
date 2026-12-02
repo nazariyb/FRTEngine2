@@ -292,9 +292,11 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuG
 		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
 		const platform::SIoRead writes[] = { MakeWrite(texture, 0u, 1u, 1u, TagOf(1u)), MakeWrite(texture, 1u, 5u, 2u, TagOf(2u)) };
 		const uint32 groupEnds[] = { 1u, 2u };
+		// Before the issue, whose moment the fake's delay counts from, so a test thread held up after it cannot shorten
+		// the drain this measures below the delay.
+		const auto start = std::chrono::steady_clock::now();
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, drained);
 		EXPECT_FALSE(dispatcher.IsIdle());
-		const auto start = std::chrono::steady_clock::now();
 		dispatcher.DrainForBarrier();
 		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the GPU batch reported";
 		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
@@ -470,9 +472,9 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryBuff
 		groupEnds.push_back(static_cast<uint32>(writes.size()));
 		AddBufferWrites(second, 2u, 32768u, TagOf(2u), writes);
 		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		const auto start = std::chrono::steady_clock::now();   // before the issue the fake's delay counts from
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, drained);
 		EXPECT_FALSE(dispatcher.IsIdle());
-		const auto start = std::chrono::steady_clock::now();
 		dispatcher.DrainForBarrier();
 		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the buffer groups reported";
 		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
