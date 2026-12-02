@@ -6,9 +6,9 @@
 //   negates the bitangent; without tangents or bitangents it writes (1, 0, 0) and (0, 0, 1), without uvs (0, 0), without
 //   colours white; a face of other than three indices becomes 0, 0, 0; ScaleFactor multiplies positions only (1 keeps every
 //   bit); a scene that counts meshes it does not hold is refused;
-// - ConvertMaterial reads today's factors and slots: base colour (else diffuse), metallic 0 without its key, the emissive
-//   intensity only with some emission, the alpha mode by name, each slot's first candidate texture with its URI escapes
-//   decoded, and an emissive texture with no intensity emits white at 1;
+// - ConvertMaterial reads today's factors and slots: with no key at all SMaterial{}'s factors (metallic 0), base colour (else
+//   diffuse), metallic 0 without its key, the emissive intensity only with some emission, the alpha mode by name, each slot's
+//   first candidate texture with its URI escapes decoded, and an emissive texture with no intensity emits white at 1;
 // - ComputeMeshDerived writes each vertex's 28-byte RT record (position, octahedral snorm2x16 normal, octahedral snorm2x16
 //   tangent with the handedness in bit 0, uv), the bounds over every vertex, and per section its area accumulated in double
 //   from float cross products - a float-only sum differs on the data used here, so the rule is seen - its centroid from
@@ -42,6 +42,7 @@
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
+#include "Graphics/Render/Material.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -144,6 +145,30 @@ uint32 RtWord (const SMeshDerived& Derived, size_t V, uint32 I)
 	return word;
 }
 
+// What today's ImportMaterial gave a material with no key (it started from SMaterial{} and wrote metallic 0 when the key was
+// absent; the emission's alpha is always 1): Material's factors must be those, field by field, each slot without a texture.
+void ExpectTodaysDefaults (const SModelMaterial& Material)
+{
+	const graphics::SMaterial defaults;
+	EXPECT_TRUE(SameFloat(Material.BaseColor[0], defaults.DiffuseAlbedo.R) && SameFloat(Material.BaseColor[1], defaults.DiffuseAlbedo.G)
+		&& SameFloat(Material.BaseColor[2], defaults.DiffuseAlbedo.B) && SameFloat(Material.BaseColor[3], defaults.DiffuseAlbedo.A)) << "base colour";
+	EXPECT_TRUE(SameFloat(Material.Metallic, 0.0f)) << "metallic";
+	EXPECT_TRUE(SameFloat(Material.Roughness, defaults.Roughness)) << "roughness";
+	EXPECT_TRUE(SameFloat(Material.Emissive[0], defaults.Emissive.R) && SameFloat(Material.Emissive[1], defaults.Emissive.G)
+		&& SameFloat(Material.Emissive[2], defaults.Emissive.B)) << "emissive";
+	EXPECT_TRUE(SameFloat(defaults.Emissive.A, 1.0f)) << "the runtime writes the emission's alpha as 1, which SMaterial{}'s must be";
+	EXPECT_TRUE(SameFloat(Material.EmissiveIntensity, defaults.EmissiveIntensity)) << "emissive intensity";
+	EXPECT_EQ(static_cast<uint8>(Material.AlphaMode), static_cast<uint8>(defaults.AlphaMode)) << "alpha mode";
+	EXPECT_TRUE(SameFloat(Material.AlphaCutoff, defaults.AlphaCutoff)) << "alpha cutoff";
+	EXPECT_EQ(Material.bDoubleSided, defaults.bDoubleSided) << "double-sided";
+	EXPECT_TRUE(SameFloat(Material.SpecularFactor, defaults.SpecularFactor)) << "specular factor";
+	EXPECT_TRUE(SameFloat(Material.Ior, defaults.Ior)) << "ior";
+	EXPECT_TRUE(SameFloat(Material.Transmission, defaults.Transmission)) << "transmission";
+	for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
+	{
+		EXPECT_TRUE(Material.SlotUris[slot].IsEmpty() && Material.SlotDecodedUris[slot].IsEmpty()) << "slot " << slot;
+	}
+}
 }
 
 
@@ -380,6 +405,14 @@ TEST(ModelKernelTest, MeshDerivedDataIsEqualFromEightThreadsAtOnce)
 	}
 }
 
+TEST(ModelKernelTest, AModelMaterialsDefaultsAreTodaysForAMaterialWithNoKey)
+{
+	FRT_TEST_MEMORY_POOL();
+	// ConvertMaterial starts from SModelMaterial{} and reads only the keys a material has (ConvertMaterialReadsTodaysFactors...
+	// below, with Assimp's headers), so SModelMaterial{}'s factors are what a model material lacking a key gets, in the
+	// runtime, in Translate and in the Material builder: they must be today's, which came from SMaterial{}.
+	ExpectTodaysDefaults(SModelMaterial {});
+}
 
 
 
@@ -620,11 +653,13 @@ TEST(ModelKernelTest, ConvertMaterialReadsTodaysFactorsSlotsAndTheEmissiveTextur
 	SModelMaterial defaults;
 	defaults.Label = FString("material:#0");
 	defaults.GltfIndex = 4u;
+	defaults.Metallic = 0.75f;
+	defaults.SlotUris[0] = FString("stale.png");
 	ConvertMaterial(empty, defaults);
 	EXPECT_EQ(defaults.Label, FString("material:#0")) << "Label and GltfIndex are the caller's";
 	EXPECT_EQ(defaults.GltfIndex, 4u);
-	EXPECT_TRUE(defaults.IsStoredEqual([] { SModelMaterial m; m.Label = FString("material:#0"); m.GltfIndex = 4u; return m; }()))
-		<< "no key: today's defaults (white, metallic 0, roughness 1, no emission, opaque, cutoff 0.5)";
+	// No key: today's factors, SMaterial{}'s field by field (not SModelMaterial{}'s, which this function starts from).
+	ExpectTodaysDefaults(defaults);
 
 	aiMaterial material;
 	const aiColor4D diffuse(0.5f, 0.25f, 0.125f, 1.0f);
