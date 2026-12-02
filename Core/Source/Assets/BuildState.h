@@ -210,7 +210,8 @@ struct SBuildStateLogStats
  * step's record without it whenever it records that step again (a worker's state hit that refreshes a stamp, a rebuild,
  * a failure), so the revision that adds it reads a record without it as the field's default, never as damage. Compact
  * keeps the field: it copies each latest record whole. M9a's ValueNames and FileStamps are the first such fields: an M8 host
- * reads past them, and a record whose lists do not parse reads with both empty.
+ * reads past them, and a record whose lists do not parse reads with both empty. A field a later revision appends goes after
+ * them, and a record that has it then writes the two lists too, empty or not.
  *
  * (integers little-endian, varint unsigned LEB128, Str = varint length + UTF-8, Hash = 20 bytes).
  * KeyBlobs are stored once per distinct blob - most steps share builder, version and settings blocks

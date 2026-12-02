@@ -450,7 +450,9 @@ protected:
 			(void)CBuilderRegistry::Get().Unregister(GMainBuilder);
 			(void)CBuilderRegistry::Get().Unregister(GPartBuilder);
 		}
+#if FRT_WITH_DEV_TOOLS
 		Seam.reset();
+#endif
 		ExtraDdc.Close();
 		Ddc.Close();
 		Tree.reset();
@@ -632,7 +634,9 @@ protected:
 	std::unique_ptr<CAssetRegistry> Registry;
 	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
 	std::vector<std::unique_ptr<CBuildService>> Services;
-	std::optional<CScopedTranslateRowForTest> Seam;
+#if FRT_WITH_DEV_TOOLS
+	std::optional<CScopedTranslateRowForTest> Seam;   // the importer's Translate row until K9b's (dev only, as the seam is)
+#endif
 	bool bRegistered = false;
 	SAssetId64 Ship;
 	SAssetId64 Parts[2];
@@ -1022,6 +1026,8 @@ TEST_F(BuildServiceTranslateTest, ATranslateNameWithNeitherARowNorASeamHasNoKeyV
 	EXPECT_EQ(GetTranslateBuilder(*FindImporter(TranslatingImporterName)), FString(TranslateBuilderName));
 	EXPECT_EQ(FindTranslateKeyVersion("Translate:Model.Gltf", version), FindBuilder("Translate:Model.Gltf") != nullptr)
 		<< "Model.Gltf's: its BuilderVersions.inl row once K9b adds it";
+#if FRT_WITH_DEV_TOOLS
 	Seam.reset();
 	EXPECT_FALSE(FindTranslateKeyVersion(TranslateBuilderName, version)) << "the seam withdrawn";
+#endif
 }
