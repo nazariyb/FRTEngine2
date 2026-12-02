@@ -62,8 +62,9 @@
  * of <model>", M9a decision 16), a base whose output is no frt.Material, a sub-asset of another kind than `material:` or
  * one named by its native id (`sub: $<hex>`, which says nothing of its kind; both refused before anything is asked for),
  * and a base whose output the build service cannot hand over (built in memory only, which the service reports itself, or
- * gone from the DDC: the BUILD001 then says it is the consequence). A cycle is the scheduler's. A model material is
- * BUILD001 when its intermediate cannot be had or read, or describes no material (or two) of the sub-asset's label.
+ * gone from the DDC: the BUILD001 then says it is the consequence). A cycle is the scheduler's. A model material whose
+ * intermediate the build service cannot hand over fails with the service's BUILD001 (its own error, the consequence, has
+ * no code); one whose intermediate does not read, or describes no material (or two) of the sub-asset's label, is BUILD001.
  */
 namespace frt::assets
 {
@@ -475,13 +476,21 @@ private:
 		case EInputResult::NotReady:
 			return EBuildResult::NeedInputs;
 		case EInputResult::Missing:
+			// The build service reports a record whose importer has no Translate step with its own BUILD001 (the contract of
+			// IBuildContext::GetIntermediate); a Translate step that wrote no such value it records without a report. This
+			// error is the consequence, so it has no code: one cause, one BUILD001.
+			data_build::Report(Context, ESeverity::Error, 0u, FString::Format("a model material is built from its model's intermediate, "
+				"and this record has none: its importer has no Translate step (the build service's BUILD001 names it), or that step "
+				"wrote no '{}' value", ModelIntermediateValue));
+			return EBuildResult::Failed;
 		case EInputResult::Failed:
 		default:
-			// The build service says why (a record whose importer has no Translate step, a Translate that failed); this is
-			// the consequence, so the failure carries its code.
-			data_build::Report(Context, ESeverity::Error, Build001, FString("a model material is built from its model's intermediate, "
-				"which this build cannot read: the record's importer has no Translate step, or that step failed (the build service's "
-				"error names it)"));
+			// A Translate step built in memory only (the service reports it, with BUILD001), or its DDC record gone or damaged
+			// (the service repairs it and runs this step again). A Translate step that failed never gets here: the scheduler
+			// fails the steps that need it first. The consequence again, without a code.
+			data_build::Report(Context, ESeverity::Error, 0u, FString("a model material is built from its model's intermediate, which "
+				"this build cannot read: its Translate step was built in memory only (the build service's BUILD001 names it) or its "
+				"output is gone from the DDC"));
 			return EBuildResult::Failed;
 		}
 		SModelIntermediate intermediate;

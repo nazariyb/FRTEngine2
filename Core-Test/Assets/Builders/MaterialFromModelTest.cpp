@@ -21,8 +21,10 @@
 //   id is a material's; one naming a label the model no longer has is BUILD001 at `base` naming the label and the model;
 // - the base never follows SubAssets.Remap: a document that is its own model's Remap target asks for the imported
 //   material's Header (never its own) and builds; the sub-asset's build asks no Remap either;
-// - an intermediate not current yet gives NeedInputs once and nothing else; one the context cannot hand over, one that
-//   does not read, and one that describes no material (or two) of the sub-asset's label are one BUILD001 each.
+// - an intermediate not current yet gives NeedInputs once and nothing else; one the build service cannot hand over fails
+//   with the service's own BUILD001 where it reports one and one uncoded error of the builder's (the consequence), never a
+//   second BUILD001; one that does not read, and one that describes no material (or two) of the sub-asset's label, are one
+//   BUILD001 each.
 // The builder is dev-only (Release registers none): every case skips in Release.
 #include <gtest/gtest.h>
 
@@ -171,6 +173,15 @@ public:
 			Out.Bytes = Intermediate;
 			Out.Hash = hash::HashContent(Intermediate);
 		}
+		else if (bIntermediateReports)
+		{
+			// As the build service does for a record with no Translate step, or one built in memory only.
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "the build service's own error";
+			Diagnostics.push_back(std::move(diagnostic));
+		}
 		return IntermediateResult;
 	}
 	bool GetSubAssetRemap (FStringView Label, SAssetId& Out) override
@@ -234,6 +245,7 @@ public:
 	STargetView Target { "D3D12", "Win64-D3D12" };
 	std::vector<uint8> Intermediate;
 	EInputResult IntermediateResult = EInputResult::Ok;
+	bool bIntermediateReports = false;   // a Missing or Failed answer comes with the service's BUILD001
 	std::vector<SRecordPath> Records;
 	std::vector<std::pair<FString, SAssetId>> Remaps;
 	std::vector<SUpstream> Upstreams;
@@ -775,7 +787,7 @@ TEST(MaterialFromModelTest, TheBaseNeverFollowsRemapSoADocumentThatIsItsModelsRe
 	EXPECT_EQ(Bits(Decode(*header, Guid(DocumentGuid)).Data.Metallic), Bits(1.0f));
 }
 
-TEST(MaterialFromModelTest, AnIntermediateNotCurrentGivesNeedInputsAndOneThatCannotBeHadReadOrMatchedIsOneBuild001)
+TEST(MaterialFromModelTest, AnIntermediateNotCurrentGivesNeedInputsAndOneTheServiceCannotHandOverAddsNoSecondBuild001)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
 	const SModelMaterial materials[] = { BodyMaterial(), DefaultMaterial() };
@@ -790,17 +802,47 @@ TEST(MaterialFromModelTest, AnIntermediateNotCurrentGivesNeedInputsAndOneThatCan
 		EXPECT_TRUE(context->PathsAsked.empty());
 		EXPECT_TRUE(context->References.empty());
 	}
-	for (const EInputResult answer : { EInputResult::Missing, EInputResult::Failed })
+	// The build service's answers (P9's GetIntermediate): Missing with its BUILD001 (no Translate step) or without a report
+	// (the Translate step wrote no such value); Failed with its BUILD001 (built in memory only) or without (its DDC record
+	// gone, repaired and run again). The builder adds one error of its own, the consequence, with no code.
+	struct SCase
+	{
+		EInputResult Answer;
+		bool bServiceReports;
+		FStringLiteral Message;
+	};
+	constexpr FStringLiteral MissingMessage = "a model material is built from its model's intermediate, and this record has none: its "
+		"importer has no Translate step (the build service's BUILD001 names it), or that step wrote no 'Intermediate' value";
+	constexpr FStringLiteral FailedMessage = "a model material is built from its model's intermediate, which this build cannot read: "
+		"its Translate step was built in memory only (the build service's BUILD001 names it) or its output is gone from the DDC";
+	const SCase cases[] = {
+		{ EInputResult::Missing, true, MissingMessage }, { EInputResult::Missing, false, MissingMessage },
+		{ EInputResult::Failed, true, FailedMessage }, { EInputResult::Failed, false, FailedMessage },
+	};
+	for (const SCase& item : cases)
 	{
 		const std::unique_ptr<CModelBuildContext> context = MakeSubAssetContext(BodyLabel, materials);
-		context->IntermediateResult = answer;
+		context->IntermediateResult = item.Answer;
+		context->bIntermediateReports = item.bServiceReports;
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(Build(*context, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
-		ASSERT_EQ(context->Diagnostics.size(), 1u) << context->Describe().CStr();
-		EXPECT_TRUE(context->Has(Build001, "which this build cannot read")) << context->Describe().CStr();
-		EXPECT_EQ(context->Diagnostics[0].Subject, context->Path.View());
+		ASSERT_EQ(context->Diagnostics.size(), item.bServiceReports ? 2u : 1u) << context->Describe().CStr();
+		EXPECT_EQ(std::count_if(context->Diagnostics.begin(), context->Diagnostics.end(), [] (const SDiagnostic& Diagnostic)
+			{ return Diagnostic.Code == Build001; }), item.bServiceReports ? 1 : 0) << "one cause, one BUILD001: " << context->Describe().CStr();
+		const SDiagnostic& own = context->Diagnostics.back();
+		EXPECT_EQ(own.Code, 0u);
+		EXPECT_EQ(own.Severity, ESeverity::Error);
+		EXPECT_EQ(own.Message, FStringView(item.Message)) << context->Describe().CStr();
+		EXPECT_EQ(own.Subject, context->Path.View());
+		EXPECT_TRUE(context->PathsAsked.empty());
 	}
+}
+
+TEST(MaterialFromModelTest, AnIntermediateThatDoesNotReadOrDescribesNoMaterialOrTwoOfTheLabelIsOneBuild001)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const SModelMaterial materials[] = { BodyMaterial(), DefaultMaterial() };
 	{
 		const std::unique_ptr<CModelBuildContext> context = MakeSubAssetContext(BodyLabel, materials);
 		context->Intermediate = { 'F', 'R', 'M', 'I', 9u };
