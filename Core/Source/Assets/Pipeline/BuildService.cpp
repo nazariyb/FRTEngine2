@@ -2758,6 +2758,7 @@ struct CBuildService::SImpl
 			}
 			run = std::move(plan.Run);
 			run->Plan.bCommitAsUpstream = true;   // nothing requested it: its run commits its entry itself (M9a decision 12)
+			(void)FindRecordedSettings(run->Plan);   // an entry whose KeyBlob is lost is recorded again (bRecordKeyBlob)
 		}
 		else if (const std::optional<SAssetId64> record = ParseTranslateKey(Key); record && !bQuiesced)
 		{
@@ -2776,6 +2777,7 @@ struct CBuildService::SImpl
 			}
 			run = std::move(plan.Run);
 			run->Plan.bCommitAsUpstream = true;
+			(void)FindRecordedSettings(run->Plan);
 		}
 		else
 		{

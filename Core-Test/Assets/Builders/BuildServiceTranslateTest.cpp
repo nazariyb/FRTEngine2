@@ -35,6 +35,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -61,6 +62,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "BuildConfig.h"
@@ -400,6 +402,39 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 {
 	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
 	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+// Zeroes every KeyBlob record of the BuildState.log at Path in place (as BuildServiceSettingsTest does: a crash leaves a log's
+// last-written bytes zeroed on this machine). Returns how many it zeroed.
+size_t ZeroKeyBlobRecords (const std::filesystem::path& Path)
+{
+	const std::vector<uint8> bytes = ReadBytes(Path);
+	std::vector<std::pair<size_t, size_t>> blobs;
+	for (size_t offset = 8u; offset < bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(bytes, offset);
+		if (!frame)
+		{
+			ADD_FAILURE() << "no record at " << offset;
+			return 0u;
+		}
+		if (frame->Kind == 2u)
+		{
+			blobs.emplace_back(offset, frame->Size);
+		}
+		offset += frame->Size;
+	}
+	std::fstream file(Path, std::ios::in | std::ios::out | std::ios::binary);
+	EXPECT_TRUE(file.is_open());
+	for (const auto& [offset, size] : blobs)
+	{
+		const std::vector<char> zeros(size, '\0');
+		file.seekp(static_cast<std::streamoff>(offset));
+		file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+	}
+	file.flush();
+	EXPECT_TRUE(file.good());
+	return blobs.size();
 }
 
 // A KeyBlob's root field of record type named Name, by its encoding (Assets/KeyWriter.h: type 3, the name's length, the name).
@@ -816,6 +851,31 @@ TEST_F(BuildServiceTranslateTest, AReadOnlyServiceTranslatesAndBuildsFromAnEmpty
 	const std::optional<platform::SFileStat> statAfter = platform::Stat(logPath);
 	ASSERT_TRUE(statAfter.has_value());
 	EXPECT_EQ(statAfter->LastWriteTime, statBefore->LastWriteTime) << "the log not written";
+}
+
+// The Translate step's KeyBlob lost (its blob record zeroed): it cannot key the main thread's judgement, so its steps go to
+// workers once. Its own run, resolved only as their upstream, records its entry again with the blob, as a requested step's
+// state hit does (M8 decision 25's self-heal), and the next start is all main-thread state hits again.
+TEST_F(BuildServiceTranslateTest, ATranslateEntryWhoseKeyBlobIsLostIsRecordedAgainByItsUpstreamRun)
+{
+	StartRegistry();
+	BuildCold();
+	ASSERT_EQ(ZeroKeyBlobRecords(GetBuildStatePath(ProjectDir())), 4u) << "the three steps' and the Translate step's";
+	{
+		CBuildService& first = MakeService();
+		BuildAll(first);
+		EXPECT_EQ(GTranslateRuns.load(), 0u) << "its worker's state hit translates nothing";
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u);
+		EXPECT_EQ(first.GetCounters().StateAppends, 4u) << "each entry recorded again with its blob, the Translate step's included";
+		EndServices();
+	}
+	CBuildService& second = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(second.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(second, id).CStr();
+	}
+	EXPECT_EQ(second.GetCounters().StateHits, 4u);
+	EXPECT_EQ(second.GetCounters().Steps, 0u);
 }
 
 TEST_F(BuildServiceTranslateTest, ASettingsEditTranslatesAgainAndRebuildsItsSteps)
