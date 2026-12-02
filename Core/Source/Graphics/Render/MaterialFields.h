@@ -115,7 +115,12 @@ struct FRT_CORE_API SMaterialFields
 /**
  * The one conversion from a payload (decision 61): Material's fields above, every other member left out. Over v9's
  * texture strings, copied as they are; R9b re-points it to v10's texture ids (each id's record's mount path) and changes
- * nothing else that a migration calls.
+ * nothing else that a migration calls. What the re-point keeps and what it cannot: a null id gives an empty string, so a
+ * default with no texture (SMaterial{}'s, and every standalone default the frozen MaterialUses goldens hold) formats to
+ * v9's text and hash after it too (MaterialUseRecorderTest and MaterialFieldsTest pin SMaterial{}'s); a texture id's mount
+ * path is not the string a v9 caller passed (relative to the material's folder, as a model's texture override was:
+ * `DuckCM.png`), so a default with a texture records another text and hash than v9 did. After R9b no template records
+ * one (models no longer call the façade, decision 40), and a v9 recording of one stays the migration input it was.
  */
 [[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (const SMaterial& Material);
 

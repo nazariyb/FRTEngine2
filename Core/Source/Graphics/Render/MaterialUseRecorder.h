@@ -18,8 +18,10 @@
  * record every distinct use of a material on the legacy library, and both M7 migrations, the field-equal check and M9a's
  * `model-materials` act on those recordings (the committed goldens Core-Test/Assets/Golden/MaterialUses-{Blank,Demo}.txt),
  * never on file names alone. A recorded default is the migrations' record, SMaterialFields (MaterialFields.h; M9a decision
- * 61): the format reads and writes it, and a payload's default reaches it through ToMaterialFields alone, so the text and
- * hash of a default stay v9's across the v10 bump.
+ * 61): the format reads and writes it, and a payload's default reaches it through ToMaterialFields alone. Across the v10
+ * bump a default's text and hash stay v9's wherever ToMaterialFields still gives v9's strings: a default with no texture
+ * (SMaterial{}'s, every standalone line of both goldens) keeps them, a texture id's mount path is not the string a v9
+ * caller passed (ToMaterialFields says which and why).
  *
  * Core-internal: no game-facing header includes this file, and nothing here is module ABI.
  */
