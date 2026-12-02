@@ -203,6 +203,8 @@ public:
 		}
 		cgltf_data& data = *document;
 		CLabelMaker labels(In, Out);
+		// The declaration order - the reserved labels, the meshes', the materials', then the images' - decides which label of
+		// a SubId is declared; GltfMaterialLabels (GltfLabels.cpp) replays it up to the materials', so change both together.
 		// What Translate builds (decisions 9, 10), first, for every glTF.
 		(void)labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh);
 		(void)labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material);

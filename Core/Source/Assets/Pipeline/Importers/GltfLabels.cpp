@@ -209,18 +209,31 @@ FString DecodeGltfJsonString (const char* Raw, bool& bOutReplaced)
 	return decoded;
 }
 
-std::vector<FString> GltfMaterialLabels (const cgltf_data& Data)
+std::vector<SGltfMaterialLabel> GltfMaterialLabels (const cgltf_data& Data)
 {
-	std::vector<FString> labels;
-	labels.reserve(Data.materials_count);
-	TStringMap<uint32> uses;
+	// Analyze's declarations (GltfImporter.cpp) in its order, through a CLabelSet of the same rules: the reserved labels, every
+	// mesh's, then every material's. Its image labels come after the materials', so they never decide a material's.
+	importers::CLabelSet labels;
+	for (const FStringLiteral reserved : { FlatMeshLabel, DefaultMaterialLabel })
+	{
+		const FString label(reserved);
+		(void)labels.Claim(label, MakeSubId(label));
+	}
+	bool bReplaced = false;
+	for (cgltf_size i = 0u; i < Data.meshes_count; ++i)
+	{
+		const FString label = labels.Next("mesh", DecodeGltfJsonString(Data.meshes[i].name, bReplaced), i);
+		(void)labels.Claim(label, MakeSubId(label));
+	}
+	std::vector<SGltfMaterialLabel> materials;
+	materials.reserve(Data.materials_count);
 	for (cgltf_size i = 0u; i < Data.materials_count; ++i)
 	{
-		bool bReplaced = false;
-		const FString name = DecodeGltfJsonString(Data.materials[i].name, bReplaced);
-		labels.push_back(importers::CLabelMaker::MakeLabel("material", name, i, uses));
+		SGltfMaterialLabel& material = materials.emplace_back();
+		material.Label = labels.Next("material", DecodeGltfJsonString(Data.materials[i].name, bReplaced), i);
+		material.bDeclared = labels.Claim(material.Label, MakeSubId(material.Label)) == nullptr;
 	}
-	return labels;
+	return materials;
 }
 
 FString GltfMaterialLabel (const cgltf_data& Data, uint32 GltfIndex)
@@ -229,8 +242,8 @@ FString GltfMaterialLabel (const cgltf_data& Data, uint32 GltfIndex)
 	{
 		return FString();
 	}
-	std::vector<FString> labels = GltfMaterialLabels(Data);
-	return std::move(labels[GltfIndex]);
+	std::vector<SGltfMaterialLabel> labels = GltfMaterialLabels(Data);
+	return labels[GltfIndex].bDeclared ? std::move(labels[GltfIndex].Label) : FString();
 }
 
 std::vector<uint32> GltfAssimpMaterialOrder (const cgltf_data& Data)
@@ -280,7 +293,7 @@ FString GltfMaterialLabelOfAssimpIndex (const cgltf_data& Data, std::span<const 
 
 namespace frt::assets::importers
 {
-FString CLabelMaker::MakeLabel (FStringView Kind, FStringView Name, uint64 Index, TStringMap<uint32>& Uses)
+FString CLabelSet::Next (FStringView Kind, FStringView Name, uint64 Index)
 {
 	FString label(Kind);
 	label += ':';
@@ -300,26 +313,31 @@ FString CLabelMaker::MakeLabel (FStringView Kind, FStringView Name, uint64 Index
 	return label;
 }
 
+const FString* CLabelSet::Claim (const FString& Label, uint64 SubId)
+{
+	const auto [existing, bInserted] = Labels.try_emplace(SubId, Label);
+	return bInserted ? nullptr : &existing->second;
+}
+
 SSubEntryDecl* CLabelMaker::Add (FStringView Kind, FStringView Name, uint64 Index, reflect::TypeId Type)
 {
-	return Declare(MakeLabel(Kind, Name, Index, Uses), Kind, Index, Type);
+	return Declare(Labels.Next(Kind, Name, Index), Kind, Index, Type);
 }
 
 SSubEntryDecl* CLabelMaker::AddReserved (FStringView Label, reflect::TypeId Type)
 {
-	// Not counted in Uses: an object of the same label is a collision (an error), never its "#2".
+	// Not counted as a use: an object of the same label is a collision (an error), never its "#2".
 	return Declare(FString(Label), "reserved label", 0u, Type);
 }
 
 SSubEntryDecl* CLabelMaker::Declare (FString Label, FStringView Kind, uint64 Index, reflect::TypeId Type)
 {
 	const uint64 subId = MakeSubId(Label);
-	const auto [existing, bInserted] = Labels.try_emplace(subId, Label);
-	if (!bInserted)
+	if (const FString* const existing = Labels.Claim(Label, subId))
 	{
 		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
 			FString::Format("the {} '{}' (index {}) has the sub-asset id {:016x} of '{}': it gets no sub-entry (rename one of them)",
-				Kind, Label, Index, subId, existing->second));
+				Kind, Label, Index, subId, *existing));
 		diagnostic.Subject = FString::Format("{}#{}", In.FileMountPath, Label);
 		Out.Diagnostics.push_back(std::move(diagnostic));
 		return nullptr;
