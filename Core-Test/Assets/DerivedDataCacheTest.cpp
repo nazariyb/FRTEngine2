@@ -9,7 +9,9 @@
 // a rebuild must never trust a value file of the expected size it did not read: EPutValues::Overwrite
 // writes it again where SkipExisting reuses it, two processes storing the same content-addressed
 // value at the same moment both succeed (the replace race counts as stored), and the repair after a
-// failed read deletes a value file only when it is damaged (DeleteValueFileIfDamaged).
+// failed read deletes a value file only when it is damaged (DeleteValueFileIfDamaged). A put of a key
+// whose files are there leaves the value file that holds its bytes and the record that equals it but
+// for its build time in place, also while readers hold them as DirectStorage does (M8 XF5).
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
 // a writer just reused; Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
@@ -1035,6 +1037,89 @@ TEST_F(DerivedDataCacheTest, OverwriteRewritesAValueFileOfTheExpectedSize)
 		Ddc.SetVerifyValues(true);
 		ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
 	}
+	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
+}
+
+// M8 XF5: a put of a key whose files are there already - another asset with the same inputs (Demo's three copies of one
+// JPEG), a second process, the rebuild after a read that failed for a moment - leaves in place the value file that holds its
+// bytes and the record that equals it but for its build time, with either EPutValues. While readers hold both as the host's
+// DirectStorage reads do (sharing reading only) - which a replace cannot get past, and whose opens fail beside a rename's
+// handle - the put succeeds at once and replaces neither; while readers hold them sharing delete too (whose replace would
+// go through) it replaces neither either. Failed on db6dff8: the record's replace failed after its 1 s of retries
+// beside the first readers, and replaced the record beside the second.
+TEST_F(DerivedDataCacheTest, APutOfAKeyThatIsThereLeavesItsFilesInPlaceWhileReadersHoldThem)
+{
+	const hash::SContentHash key = MakeStaticKey(7u);
+	SDdcRecord record = MakeRecord({ MakeValue("Small", RandomBytes(500u, 71u)), MakeValue("Large", RandomBytes(300u * 1024u, 72u)) });
+	FString error;
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(record.Values[1].Bytes));
+	const std::vector<uint8> recordBytes = ReadBytes(recordPath);
+	const auto identity = [] (const std::filesystem::path& Path) { return platform::Stat(Path).value_or(platform::SFileStat {}).Identity; };
+	const platform::SFileIdentity recordIdentity = identity(recordPath);
+	const platform::SFileIdentity valueIdentity = identity(valuePath);
+	ASSERT_TRUE(recordIdentity.IsValid() && valueIdentity.IsValid());
+
+	for (const DWORD share : { DWORD(FILE_SHARE_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE) })
+	{
+		for (const EPutValues values : { EPutValues::SkipExisting, EPutValues::Overwrite })
+		{
+			SCOPED_TRACE(::testing::Message() << (share == FILE_SHARE_READ ? "readers sharing reading only" : "readers sharing delete")
+				<< (values == EPutValues::Overwrite ? ", Overwrite" : ", SkipExisting"));
+			const CHeldFile heldRecord(recordPath, share);
+			const CHeldFile heldValue(valuePath, share);
+			ASSERT_TRUE(heldRecord.IsValid() && heldValue.IsValid());
+			record.BuildMs += 1000u;   // another build of the same step: only its time differs
+			Ddc.ResetCounters();
+			const auto start = std::chrono::steady_clock::now();
+			EXPECT_TRUE(Ddc.PutRecord("Test", key, record, &error, values)) << error.CStr();
+			EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms) << "no replace waited out its retries";
+			EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+			EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
+			EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 1u);
+			EXPECT_TRUE(identity(recordPath) == recordIdentity) << "the record was replaced";
+			EXPECT_TRUE(identity(valuePath) == valueIdentity) << "the value file was replaced";
+			EXPECT_TRUE(ReadBytes(recordPath) == recordBytes) << "the first build's record, its time included";
+		}
+	}
+	Ddc.SetVerifyValues(true);
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
+}
+
+// M8 XF5: a record of the same key with other bytes (a builder that is not deterministic) is still replaced, its replace
+// retried while a reader that shares no delete holds the old one: a reader that lets go within the retries' second costs a
+// wait, one that holds on fails the put after about that second, naming the replace, and leaves the old record whole.
+TEST_F(DerivedDataCacheTest, ARecordWithOtherBytesIsReplacedOnceItsReaderLetsGoAndAPutFailsAfterItsRetries)
+{
+	const hash::SContentHash key = MakeStaticKey(8u);
+	const SDdcRecord first = MakeRecord({ MakeValue("Small", RandomBytes(500u, 81u)) });
+	const SDdcRecord second = MakeRecord({ MakeValue("Small", RandomBytes(500u, 82u)) });
+	FString error;
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, first, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+
+	{
+		const HANDLE holder = CreateFileW(recordPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+			nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		std::thread release([holder] { std::this_thread::sleep_for(50ms); CloseHandle(holder); });
+		EXPECT_TRUE(Ddc.PutRecord("Test", key, second, &error)) << error.CStr();
+		release.join();
+		ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), second);
+	}
+	{
+		const CHeldFile holder(recordPath, FILE_SHARE_READ);
+		ASSERT_TRUE(holder.IsValid());
+		const auto start = std::chrono::steady_clock::now();
+		EXPECT_FALSE(Ddc.PutRecord("Test", key, first, &error));
+		const auto waited = std::chrono::steady_clock::now() - start;
+		EXPECT_TRUE(error.Contains("Cannot replace")) << error.CStr();
+		EXPECT_GE(waited, 900ms) << "retried for about a second";
+		EXPECT_LT(waited, 5s);
+	}
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), second);
 	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
 }
 

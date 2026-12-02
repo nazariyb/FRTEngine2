@@ -89,11 +89,15 @@ class CConfig;
  * rebuild does not trust the damaged file: the rebuild after a failed read (the build service's
  * ReportReadFailure) deletes the value files it read and stores with EPutValues::Overwrite, so a value
  * file of the expected size is written again, not skipped. Writes are atomic and idempotent: the
- * editor, AssetTool and a second editor share one store without locks, and the last writer of a key
- * simply wins with equal bytes; a value whose replace fails because another writer has just stored the
- * same content-addressed file counts as stored. A reader that loses a race with a writer or a collector
- * sees a miss, never a bad hit. What this gives up: after an OS crash or a power loss, recently stored
- * values may be lost and rebuilt, as UE's FileSystemCacheStore accepts.
+ * editor, AssetTool and a second editor share one store without locks, and a put of a key that is
+ * there already leaves what holds its bytes in place - a value file that reads back with them (with
+ * SkipExisting, one of the expected size), the record when it equals this one but for its build time -
+ * and replaces only what differs (M8 XF5): loads of the key may be reading those files, and the host's
+ * DirectStorage reads, which share reading only, and a rename cannot both have one at once. A value or
+ * record whose replace fails because another writer has just stored the same bytes counts as stored. A
+ * reader that loses a race with a writer or a collector sees a miss, never a bad hit. What this gives up:
+ * after an OS crash or a power loss, recently stored values may be lost and rebuilt, as UE's
+ * FileSystemCacheStore accepts.
  *
  * Thread-safe once open: build steps read and write it from worker threads (§7.8), and calls on
  * different manifests never wait for each other. Open, Close and destruction are not: they change the
@@ -124,8 +128,9 @@ inline constexpr double DdcDefaultMaxGB = 20.0;
 
 // What PutRecord (and Put) does with a large value whose content-addressed file is already there with
 // the expected size. SkipExisting reuses it - the same bytes, which every reader checks anyway.
-// Overwrite writes it again: for the rebuild after a failed read (M8 decision 2), when the file there
-// is the one that failed (a power loss can leave it zero-filled or torn at its full size).
+// Overwrite writes it again unless it reads back with exactly the bytes the put would write: for the
+// rebuild after a failed read (M8 decision 2), when the file there may be the one that failed (a power
+// loss can leave it zero-filled or torn at its full size); a whole one stays in place (M8 XF5).
 enum class EPutValues : uint8
 {
 	SkipExisting,
@@ -386,7 +391,8 @@ public:
 	// stays, and the next Put rewrites the value).
 	[[nodiscard]] std::optional<SDdcRecord> GetRecord (FStringView Bucket, const hash::SContentHash& Key, EDdcRead Read = EDdcRead::Values);
 	// Writes Record's values (the large ones as content-addressed files, unless already there with the
-	// expected size and Values is SkipExisting), then the record. Value names must be unique and
+	// expected size and Values is SkipExisting, or holding exactly their bytes), then the record (unless
+	// the record there equals it but for its build time, BuildMs). Value names must be unique and
 	// non-empty. Returns false, with the reason, if a write failed or the record is invalid; a failed
 	// write leaves at most unreferenced files.
 	bool PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError = nullptr,

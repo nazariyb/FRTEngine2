@@ -432,7 +432,10 @@ void ChooseInlineValues (const SDdcRecord& Record, std::vector<SEncodedValue>& V
 	}
 }
 
-std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord& Record, std::span<const SEncodedValue> Values)
+// The record file of Record and its encoded Values, with BuildMs as its build time (PutRecord compares a record already
+// there with this one at that record's build time).
+std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord& Record, std::span<const SEncodedValue> Values,
+	uint64 BuildMs)
 {
 	std::vector<uint8> bytes;
 	bytes.reserve(static_cast<size_t>(GetRecordBaseSize(Record, Values)));
@@ -455,7 +458,7 @@ std::vector<uint8> EncodeRecord (const hash::SContentHash& Key, const SDdcRecord
 		}
 	}
 	AppendHash(bytes, Record.LogHash);
-	AppendVarint(bytes, Record.BuildMs);
+	AppendVarint(bytes, BuildMs);
 	bytes.push_back(static_cast<uint8>(Record.bDeterministic ? 1u : 0u));
 	AppendChecksum(bytes);
 	return bytes;
@@ -985,8 +988,28 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			const std::optional<platform::SFileStat> stat = platform::Stat(path);
 			return stat && !stat->bDirectory && stat->Size == expectedSize;
 		};
+		std::optional<std::vector<uint8>> file;   // the .val file's bytes, encoded once when needed
+		const auto encoded = [&file, &value] () -> const std::vector<uint8>&
+		{
+			if (!file)
+			{
+				file = EncodeValueFile(value);
+			}
+			return *file;
+		};
+		// The file there holds exactly the bytes this put would write: read back, so a file a power loss left zero-filled or
+		// torn at its full size never passes (M8 XF5).
+		const auto holdsTheseBytes = [&path, &encoded] ()
+		{
+			std::vector<uint8> bytes;
+			return ReadWholeFile(path, bytes) == EReadResult::Ok && bytes == encoded();
+		};
 		const bool bWasThere = isThere();
-		if (bWasThere && Values == EPutValues::SkipExisting)
+		// SkipExisting trusts a file of the expected size; Overwrite - the rebuild after a failed read - only one that reads
+		// back with these bytes, and writes any other again. A file that holds them is not replaced: loads of the same
+		// content-addressed value may be reading it now, and DirectStorage, which shares reading only, cannot open it
+		// beside a rename's handle, nor the rename replace it beside DirectStorage's (M8 XF5).
+		if (bWasThere && (Values == EPutValues::SkipExisting || holdsTheseBytes()))
 		{
 			// Content-addressed: the same bytes are there already (a reader checks them anyway). It may
 			// be an old leftover that a collection in another process is about to delete as unreferenced:
@@ -999,14 +1022,14 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			}
 		}
 		FString writeError;
-		if (!WriteViaTmp(path, EncodeValueFile(value), &writeError))
+		if (!WriteViaTmp(path, encoded(), &writeError))
 		{
-			// The replace race (M8 decision 2): another writer (a second editor, AssetTool) stored the same
-			// content-addressed file between the check above and this replace, and the replace failed on
-			// it (access denied while that writer's rename completes). Its bytes are the same as these, so
-			// the value is stored. Not after Overwrite found the file there: then the file is the damaged
-			// one this write was to replace.
-			if (!bWasThere && isThere())
+			// The replace race (M8 decision 2): another writer (a second editor, AssetTool, another asset with the same
+			// inputs) stored the same content-addressed file between the check above and this replace, which then failed
+			// on it past its retries (a reader holding it without share-delete, a pending delete). Its bytes are the same
+			// as these, so the value is stored: a file that appeared with the expected size (SkipExisting), or one that reads
+			// back with exactly these bytes (either way; not a damaged file Overwrite found there).
+			if ((Values == EPutValues::SkipExisting && !bWasThere && isThere()) || holdsTheseBytes())
 			{
 				Counters.ValueWritesSkipped.fetch_add(1u, std::memory_order_relaxed);
 				continue;
@@ -1020,11 +1043,41 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 		Counters.ValueWrites.fetch_add(1u, std::memory_order_relaxed);
 	}
 
-	if (!WriteViaTmp(GetRecordPath(Bucket, Key), EncodeRecord(Key, Record, values), OutError))
+	// The record of this key that a put stored already - another asset with the same inputs (Demo ships three copies of
+	// one JPEG), a second process, the rebuild after a read that failed for a moment - is left in place when it is this
+	// one but for its build time, which only reports read: replacing it would gain nothing, and loads of the key may be
+	// reading it now (the values' reason above; M8 XF5). Its checksum holds, or it would not parse.
+	const std::filesystem::path recordPath = GetRecordPath(Bucket, Key);
+	const std::vector<uint8> recordBytes = EncodeRecord(Key, Record, values, Record.BuildMs);
+	const auto holdsThisRecord = [&] ()
 	{
+		std::vector<uint8> existing;
+		if (ReadWholeFile(recordPath, existing) != EReadResult::Ok)
+		{
+			return false;
+		}
+		const std::optional<SParsedRecord> parsed = ParseRecord(existing, Key);
+		return parsed.has_value() && existing == (parsed->Record.BuildMs == Record.BuildMs ? recordBytes
+			: EncodeRecord(Key, Record, values, parsed->Record.BuildMs));
+	};
+	if (holdsThisRecord())
+	{
+		// As a reused value: its write time moves to now, so it counts as just written (CollectGarbage).
+		(void)platform::TouchFile(recordPath);
+	}
+	else if (FString writeError; WriteViaTmp(recordPath, recordBytes, &writeError))
+	{
+		Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
+	}
+	else if (!holdsThisRecord())
+	{
+		// Not the replace race of another writer of this record, which would leave this record there: a failure.
+		if (OutError != nullptr)
+		{
+			*OutError = std::move(writeError);
+		}
 		return false;
 	}
-	Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
 	LogAccess(Bucket, Key);
 	return true;
 }
