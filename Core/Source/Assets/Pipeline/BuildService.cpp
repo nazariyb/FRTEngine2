@@ -221,6 +221,19 @@ struct SKeyParts
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
+/**
+ * A value of the record's Translate step that a step of the record keys by output hash (§7.4 "Declared": a static
+ * upstream, M9a decision 12): its name and its raw hash and size. Taken when the step is keyed - on its worker from the
+ * Translate step's DDC record (CStepRunner::ReadDeclared), on the main thread from its current BuildState entry
+ * (DeclaredFromEntry) - so it is no part of the plan.
+ */
+struct SDeclaredValue
+{
+	FString Name;
+	hash::SContentHash Hash;
+	uint64 Size = 0u;
+};
+
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
 
 // Nesting a KeyBlob of a real builder never comes near; deeper is taken for damage.
@@ -390,10 +403,16 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * RecordedSettings (M8 decision 25): a recorded KeyBlob's "Settings" record (FindKeyBlobRecord) takes the place of the
  * builder's WriteKeySettings. A record is self-delimiting and canonical (its fields sorted when it was written), so the
  * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
+ *
+ * Declared (M9a decision 12; §7.4 "Declared ... StaticUpstreams"): for a step of a record with a Translate step, which keys
+ * no source, the Translate step's values by output hash, as "Declared" { "Translate:<value>": { Hash, Size } }. So the
+ * step's StaticKey follows the content it is fed by: the steps of two models differ in it (each its own DDC manifest, not
+ * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
+ * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder* Builder, const SResolvedSettings& Settings,
 	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError,
-	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt)
+	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt, std::span<const SDeclaredValue> Declared = {})
 {
 	CKeyWriter key;
 	bool bDiscriminators = false;
@@ -470,6 +489,18 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 		key.BeginRecord("Source");
 		key.WriteHash160("Hash", *SourceHash);
 		key.WriteU64("Size", SourceSize);
+		key.EndRecord();
+	}
+	if (!Declared.empty())
+	{
+		key.BeginRecord("Declared");
+		for (const SDeclaredValue& value : Declared)
+		{
+			key.BeginRecord(FString::Format("Translate:{}", value.Name).View());
+			key.WriteHash160("Hash", value.Hash);
+			key.WriteU64("Size", value.Size);
+			key.EndRecord();
+		}
 		key.EndRecord();
 	}
 	if (!Parts.Label.IsEmpty())
@@ -660,7 +691,8 @@ struct SStepPlan
 	FString TranslateKey;
 	FString TranslateStepText;
 	// The source enters the key (its Source record) and is read before the step runs. False for a step of a record with a
-	// Translate step: it is fed by the intermediate (§7.4), and reads its source, if at all, as a recorded File input.
+	// Translate step: it is fed by the intermediate (§7.4), whose values it keys instead (MakeKeyBlob's Declared), and reads
+	// its source, if at all, as a recorded File input.
 	bool bKeySource = true;
 	// Resolved only as another step's upstream (M9a decision 12): its run hands its outcome to UpstreamCommits, so the owner
 	// commits its BuildState entry as a requested step's.
@@ -856,6 +888,13 @@ void NoteFileStamp (std::vector<SBuildFileStamp>& Out, SBuildFileStamp Stamp)
 bool RecordsFileStamps (const SStepPlan& Plan) noexcept
 {
 	return Plan.Translator != nullptr;
+}
+
+// Whether Plan is a step fed by its record's Translate step (M9a decision 12), not that step itself: it keys the Translate
+// step's values (SDeclaredValue), so it needs that step before its key is made.
+bool IsFedByTranslate (const SStepPlan& Plan) noexcept
+{
+	return !Plan.TranslateKey.IsEmpty() && Plan.Translator == nullptr;
 }
 
 // A file read whole with its stat before and after, for a recorded input: the bytes (nullopt: unreadable) and its stamp.
@@ -1100,9 +1139,10 @@ public:
 
 	/**
 	 * M9a decision 12: the value named Value of the Translate step of the record this (sub)asset belongs to, by content, as
-	 * GetUpstream reads an asset's (the step needs "I:<record id64>", whose summary the scheduler hands the restarted step),
-	 * recorded as the Upstream input "I:<record id64>/<Value>". Missing with BUILD001 for a record whose importer has no
-	 * Translate step, and for a Translate step itself (its own intermediate is what it writes).
+	 * GetUpstream reads an asset's (the step needs "I:<record id64>", whose summary the scheduler hands the restarted step:
+	 * since the step keys that step's values, CStepRunner::Execute needs it before the builder runs, so NotReady is only a
+	 * fallback), recorded as the Upstream input "I:<record id64>/<Value>". Missing with BUILD001 for a record whose importer
+	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes).
 	 */
 	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
@@ -1383,6 +1423,25 @@ public:
 			Out.Entry.ValueNames = Plan.Previous->ValueNames;
 		}
 
+		// 0. A step fed by its record's Translate step keys that step's values (MakeKeyBlob's Declared), so it needs that step
+		// before anything else: the scheduler builds it first - one step for every step of the record - and this step's
+		// builder never runs only to ask GetIntermediate and restart. Once it is there, a state hit is judged with its summary
+		// in hand (a recorded Upstream input of it is current), so a step whose own inputs did not change runs no builder.
+		std::vector<SDeclaredValue> declared;
+		if (IsFedByTranslate(Plan))
+		{
+			const std::vector<uint8>* const summary = Step.FindInput(Plan.TranslateKey);
+			if (summary == nullptr)
+			{
+				Out.bRestarted = true;
+				return SBuildStepResult::Need({ Plan.TranslateKey });
+			}
+			if (std::optional<SBuildStepResult> failed = ReadDeclared(*summary, declared))
+			{
+				return std::move(*failed);
+			}
+		}
+
 		// 1. The source: read whole, hashed, and stamped with the registry's stat when the file still has it. A step whose key
 		// holds no source (bKeySource: a step of a record with a Translate step) reads it only if its builder asks
 		// (CBuildContext::ReadSource, a recorded File input).
@@ -1433,7 +1492,7 @@ public:
 		SBuilderKeyVersion version;
 		FString keyError;
 		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(Plan.KeyParts, Plan.Builder, settings, sourceHash, source.size(), version,
-			&keyError);
+			&keyError, std::nullopt, declared);
 		if (!keyBlob)
 		{
 			return Fail(FString::Format("its key cannot be written: {}", keyError));
@@ -1627,6 +1686,45 @@ public:
 	}
 
 private:
+	/**
+	 * The values of the record's Translate step, by output hash, into OutDeclared, from the summary the scheduler handed this
+	 * step: its DDC record's metadata, the values in their order (as the main thread takes them from its BuildState entry,
+	 * DeclaredFromEntry). None for a Translate step built in memory only: this step keys without them, and its builder's
+	 * GetIntermediate says why it cannot read the value. A record gone or damaged behind the Translate step's current entry
+	 * (M8 decision 2) is reported as GetIntermediate reports it - the Translate step is rebuilt with the repair and this
+	 * step's request runs again - and fails this run: the result returned.
+	 */
+	std::optional<SBuildStepResult> ReadDeclared (std::span<const uint8> Summary, std::vector<SDeclaredValue>& OutDeclared)
+	{
+		SUpstreamSummary upstream;
+		if (!DecodeUpstreamSummary(Summary, upstream))
+		{
+			Out.bRecordFailure = false;
+			return Fail("its Translate step's summary does not decode");
+		}
+		if (!upstream.InMemory.IsEmpty())
+		{
+			return std::nullopt;
+		}
+		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::MetadataOnly);
+		if (!record)
+		{
+			const SDamagedUpstream damaged { Plan.RecordId, upstream.Bucket, upstream.Key, true };
+			if (Plan.DamagedUpstreams != nullptr)
+			{
+				Plan.DamagedUpstreams->Add(damaged);
+			}
+			Out.DamagedUpstreams.push_back(damaged);
+			Out.bRecordFailure = false;
+			return Fail("its Translate step's stored intermediate is not readable from the DDC: it is built again");
+		}
+		for (const SDdcValue& value : record->Values)
+		{
+			OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+		}
+		return std::nullopt;
+	}
+
 	/**
 	 * The file's settings as Analyze resolves them (the rules, then its meta), and in OutStamp the AnalyzeStamp they give
 	 * the record, made as the registry makes it (AssetRegistry.cpp: the importer's AnalyzeVersion and the AnalyzeHash with
@@ -2588,6 +2686,21 @@ struct CBuildService::SImpl
 		return std::nullopt;
 	}
 
+	// A Translate step's values by output hash from its BuildState entry, in the order its worker reads them from its DDC
+	// record (CStepRunner::ReadDeclared: Locations follow the record's values); false when the entry names none.
+	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, std::vector<SDeclaredValue>& Out)
+	{
+		if (Entry.ValueNames.empty() || Entry.ValueNames.size() != Entry.Locations.size())
+		{
+			return false;
+		}
+		for (size_t i = 0u; i < Entry.ValueNames.size(); ++i)
+		{
+			Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+		}
+		return true;
+	}
+
 	// The file has a VCS001 problem (CRLF in a hashed text file): its steps build in memory (decision 46), never from BuildState.
 	[[nodiscard]] bool HasVcs001 (FStringView FileMountPath) const
 	{
@@ -2602,7 +2715,8 @@ struct CBuildService::SImpl
 	/**
 	 * The fast path's judgement (decisions 25, 36; M9a decision 12), with no I/O: Plan's recorded entry has the StaticKey Plan
 	 * keys with now - recomputed from the recorded settings (FindRecordedSettings, for an importer with settings) and the
-	 * source's hash the registry or the entry's stamp gives (a step whose key holds no source needs none) - and every input
+	 * source's hash the registry or the entry's stamp gives (a step whose key holds no source needs none), and for a step
+	 * fed by its record's Translate step the values that step's current entry records (JudgeUpstream) - and every input
 	 * it recorded is current on the main thread. False for a step that does not take the fast path: not a Store step, a
 	 * repair's (bypass), one without an entry, and an Ok entry -Ddc:Verify selects (a worker rebuilds and compares it). Its
 	 * Status is the caller's to read; a crashed step's refusal too. OutUpstreams: the upstream steps it rests on
@@ -2633,9 +2747,21 @@ struct CBuildService::SImpl
 				return false;
 			}
 		}
+		// A step fed by its record's Translate step keys that step's values, which its current entry records (the Upstream
+		// rule judges it; not current: this step goes to a worker, which needs the Translate step first).
+		std::vector<SDeclaredValue> declared;
+		if (IsFedByTranslate(Plan))
+		{
+			const SBuildStateEntry* const translate = JudgeUpstream(SUpstreamInputName { Plan.RecordId, true, FStringView() }, Depth + 1u);
+			if (translate == nullptr || !DeclaredFromEntry(*translate, declared))
+			{
+				return false;
+			}
+			OutUpstreams.push_back(Plan.TranslateKey);
+		}
 		SBuilderKeyVersion version;
 		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(Plan.KeyParts, Plan.Builder, SResolvedSettings {},
-			sourceHash ? &*sourceHash : nullptr, Plan.FileSize, version, nullptr, recordedSettings);
+			sourceHash ? &*sourceHash : nullptr, Plan.FileSize, version, nullptr, recordedSettings, declared);
 		return keyBlob && MakeStaticKey(*keyBlob) == Plan.Previous->StaticKey
 			&& AreInputsCurrentOnMainThread(Plan, *Plan.Previous, Depth, OutUpstreams);
 	}

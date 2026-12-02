@@ -6,18 +6,21 @@
 // builders read it through GetIntermediate - one for the record (asking GetSubAssetRemap for each part's label) and one
 // for each of its two `part:` sub-assets. Invariants:
 // - the importer translates once for the record's three steps, requested one after the other, and once when the three
-//   are scheduled at once on 8 workers (a barrier in the builders makes all three ask GetIntermediate together); the
-//   Translate step records its BuildState entry (step { record GUID, TranslateBuilder }, its value's name, its inputs and
-//   the companion's stamp) although nothing requested it, and its steps key without the source;
+//   are scheduled at once on 8 workers (each needs the Translate step before its builder runs; a barrier in the builders
+//   holds the three until all are there); the Translate step records its BuildState entry (step { record GUID,
+//   TranslateBuilder }, its value's name, its inputs and the companion's stamp) although nothing requested it, and its
+//   steps key its value by output hash (§7.4 "Declared"), not the source, and run their builders once;
 // - a warm start translates nothing, runs no builder and reads no source: every step - the three and the Translate step -
 //   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended;
 // - a read-only service (as the in-place hosts open it) translates and builds from an empty DDC with no state append, the
 //   owner's BuildState.log unchanged in bytes and write time;
 // - a settings edit translates again and rebuilds the three steps; a `SubAssets.Remap` edit rebuilds only the step that
-//   asked GetSubAssetRemap, translating nothing; a source edit translates again, and when the intermediate's bytes do not
-//   change (a comment line) no step builds again and every output stays where it was (early cutoff), while an edit of
-//   what it reads rebuilds them; an edit of the companion (a ReadInputFile input) and a texture added at the probed path
-//   (a ResolvePath input that answered nothing) each translate again;
+//   asked GetSubAssetRemap, running no other builder and translating nothing; a source edit translates again, and when
+//   the intermediate's bytes do not change (a comment line) no step builds again and every output stays where it was
+//   (early cutoff), while an edit of what it reads rebuilds them; an edit of the companion (a ReadInputFile input) and a
+//   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
+// - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
+//   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
 // - `--determinism-check` over the three steps reports no BUILD002;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
 //   holds - no second translation - in this service and the next;
@@ -27,7 +30,8 @@
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
 // requesting step (the 8-worker case translates 3 times, its Translate taking 100 ms so that no step finds another's value
-// stored first); a read-only service's logs opened for appending; no BUILD001 naming the Translate step.
+// stored first); a read-only service's logs opened for appending; no BUILD001 naming the Translate step. The fix pass's
+// cases were seen failing against P9's first tip (7fb0d928's BuildService.cpp): see each case.
 // Dev builds only (the build service is a dev tool); every wait bounded (EnsureNow and PumpUntil with deadlines, a
 // barrier of 10 s at most).
 #include <gtest/gtest.h>
@@ -714,8 +718,8 @@ TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceForTheThreeStepsOfIts
 	EXPECT_EQ(GTranslateRuns.load(), 1u) << "once for the record and its two parts";
 	EXPECT_EQ(GMainBuilds.load(), 1u);
 	EXPECT_EQ(GPartBuilds.load(), 2u);
-	EXPECT_EQ(GMainRuns.load(), 2u) << "NeedInputs once, then built";
-	EXPECT_EQ(GPartRuns.load(), 4u) << "each part: NeedInputs once (its step then finds the Translate step's entry current), then built";
+	EXPECT_EQ(GMainRuns.load(), 1u) << "built once: its step needed the Translate step before its builder ran";
+	EXPECT_EQ(GPartRuns.load(), 2u) << "each part built once";
 	const SBuildServiceCounters counters = service.GetCounters();
 	EXPECT_EQ(counters.Translated, 1u);
 	EXPECT_EQ(counters.Builds, 3u) << "each step's run that built (a restart is the scheduler's), not the importer's";
@@ -753,13 +757,17 @@ TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceForTheThreeStepsOfIts
 	EXPECT_TRUE(HasRecordField(translate->KeyBlob, "Source")) << "a Translate step keys its source";
 	EXPECT_TRUE(AsText(translate->KeyBlob).Contains(TranslateBuilderName)) << "its Builder field";
 
-	// Its steps read its value as an Upstream input, by content, and key without the source (§7.4).
+	// Its steps read its value as an Upstream input, by content, and key it by output hash instead of the source (§7.4:
+	// "Declared", a static upstream).
 	for (const FStringView label : { FStringView(), FStringView(PartLabels[0]), FStringView(PartLabels[1]) })
 	{
 		SCOPED_TRACE(FString(label).CStr());
 		const std::optional<SBuildStateEntry> entry = EntryOf(label.IsEmpty() ? MainBuilderName : PartBuilderName, label);
 		ASSERT_TRUE(entry.has_value());
 		EXPECT_FALSE(HasRecordField(entry->KeyBlob, "Source")) << "fed by the intermediate";
+		EXPECT_TRUE(HasRecordField(entry->KeyBlob, "Declared")) << "the intermediate's value, keyed";
+		EXPECT_TRUE(std::search(entry->KeyBlob.begin(), entry->KeyBlob.end(), std::begin(translate->Locations[0].RawHash.Bytes),
+			std::end(translate->Locations[0].RawHash.Bytes)) != entry->KeyBlob.end()) << "by its output hash";
 		const auto upstream = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "Upstream"; });
 		ASSERT_NE(upstream, entry->Inputs.end());
 		EXPECT_EQ(upstream->Name, FString::Format("I:{:016x}/Intermediate", Ship.Value));
@@ -773,6 +781,8 @@ TEST_F(BuildServiceTranslateTest, TheImporterTranslatesOnceWhenItsThreeStepsAskT
 	CBuildService& service = MakeService();
 	GBarrierExpected.store(3u, std::memory_order_release);
 	GTranslateDelayMs.store(100u, std::memory_order_release);   // three Translate steps made at once would each translate
+	// The three are requested at once: each needs the Translate step at its first run, before its builder (which the barrier
+	// then holds until all three are there).
 	for (const SAssetId64 id : Steps())
 	{
 		ASSERT_EQ(service.Ensure(id, EBuildPriority::Escalated), EEnsureResult::Building);
@@ -917,7 +927,9 @@ TEST_F(BuildServiceTranslateTest, ARemapEditRebuildsOnlyTheStepThatAskedForItAnd
 	BuildCold();
 	const FString partBefore = HeaderTextOf(Parts[0]);
 	// A meta's SubAssets enter the record's AnalyzeStamp (Rules.cpp), so the edit re-analyzes it and every step of the record
-	// goes to a worker once, which records the new stamp; only the record's step, which asked GetSubAssetRemap, builds.
+	// goes to a worker once, which records the new stamp; only the record's step, which asked GetSubAssetRemap, builds, and
+	// no other builder runs at all: each step needs the Translate step (a state hit) first and then judges its entry with
+	// it. (Seen failing against P9's first tip: each part's builder ran once, to NeedInputs.)
 	WriteMeta("Моделі/Корабель.tlate", ShipGuid, FString::Format("SubAssets:\n  Remap:\n    \"part:alpha\": {{ $asset: {} }}\n", TargetGuid).View());
 	Rescan({ "/Project/Моделі" });
 	{
@@ -926,7 +938,9 @@ TEST_F(BuildServiceTranslateTest, ARemapEditRebuildsOnlyTheStepThatAskedForItAnd
 		BuildAll(edited);
 		EXPECT_EQ(GTranslateRuns.load(), 0u) << "the Translate step is current: Remap is no input of it";
 		EXPECT_EQ(GMainBuilds.load(), 1u) << "the step that asked GetSubAssetRemap rebuilt";
+		EXPECT_EQ(GMainRuns.load(), 1u) << "its builder ran once";
 		EXPECT_EQ(GPartBuilds.load(), 0u) << "the parts asked nothing of Remap: their entries current";
+		EXPECT_EQ(GPartRuns.load(), 0u) << "no part's builder ran";
 		const FString main = HeaderTextOf(Ship);
 		EXPECT_TRUE(main.Contains(FString::Format("remap part:alpha -> {}\nremap part:beta -> none\n",
 			SGuid::Parse(TargetGuid).value_or(SGuid {}).ToString()).View())) << main.CStr();
@@ -1034,6 +1048,54 @@ TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtA
 	EXPECT_TRUE(HeaderTextOf(Ship).Contains(FString::Format("texture Зонд.png: {}\n", data.Id.Guid.ToString()).View())) << HeaderTextOf(Ship).CStr();
 }
 
+// Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own
+// intermediates' values (Declared), so each step has a manifest of its own, and a start without BuildState over the same
+// DDC (a fresh worktree, a lost log) finds every step there: no builder runs and nothing is translated. (Seen failing
+// against P9's first tip, whose steps keyed neither the source nor the intermediate: one manifest per builder and label for
+// every model, from which the latest models' input sets evicted the others', so their steps built again.)
+TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllHitTheDdcWithoutBuildState)
+{
+	constexpr uint32 Count = 5u;
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		const FString file = FString::Format("Флот/Корабель {}.tlate", i);
+		WriteContent(file.View(), FString::Format("part {}\n", i).View());
+		WriteMeta(file.View(), FString::Format("5f0e1d2c3b4a4958a7b6c5d4e3f2a1{:02x}", i).View());
+	}
+	StartRegistry();
+	std::vector<SAssetId64> steps;
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		const FString path = FString::Format("/Project/Флот/Корабель {}.tlate", i);
+		steps.push_back(IdOf(path.View()));
+		for (const FStringLiteral label : PartLabels)
+		{
+			steps.push_back(IdOf(FString::Format("{}#{}", path, label).View()));
+		}
+	}
+	{
+		CBuildService& cold = MakeService();
+		for (const SAssetId64 id : steps)
+		{
+			ASSERT_EQ(cold.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(cold, id).CStr();
+		}
+		EXPECT_EQ(GTranslateRuns.load(), Count);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u * Count);
+		EndServices();
+	}
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec)) << "BuildState lost";
+	CBuildService& stateless = MakeService();
+	for (const SAssetId64 id : steps)
+	{
+		ASSERT_EQ(stateless.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(stateless, id).CStr();
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "each Translate step a DDC hit";
+	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u) << "every step a DDC hit";
+	EXPECT_EQ(stateless.GetCounters().DdcHits, 3u * Count);
+}
+
 TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOverItsStepsReportsNoBuild002)
 {
 	StartRegistry();
@@ -1110,14 +1172,14 @@ TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001
 			EXPECT_TRUE(why.Contains("the source asks to fail")) << why.CStr();
 		}
 		EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated once for the three";
-		EXPECT_EQ(GMainRuns.load(), 1u) << "each step ran once (to NeedInputs) and failed on its input";
-		EXPECT_EQ(GPartRuns.load(), 2u);
+		EXPECT_EQ(GMainRuns.load(), 0u) << "each step needed the Translate step first and failed on it: no builder ran";
+		EXPECT_EQ(GPartRuns.load(), 0u);
 		EXPECT_EQ(service.GetCounters().Failed, 3u);
 		for (const SAssetId64 id : Steps())
 		{
 			EXPECT_EQ(service.Ensure(id, EBuildPriority::Visible), EEnsureResult::Failed) << "the failure holds";
 		}
-		EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 4u);
+		EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 1u);
 		const std::optional<SBuildStateEntry> entry = EntryOf(TranslateBuilderName);
 		ASSERT_TRUE(entry.has_value());
 		EXPECT_EQ(entry->Status, EBuildStatus::Failed) << "the Translate step's failure recorded, with what it read";
