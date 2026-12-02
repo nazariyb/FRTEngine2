@@ -413,7 +413,11 @@ SMOKE_TEXTURES = ('Demo',)
 # colour-space pattern (decisions 27, 28); textures and a cooked sub-asset's record in the cook (decision 29); the warm
 # fast path for settings and the version-2 BuildState log rewritten (decisions 25, 37); fix A (decision 2): the build
 # service's repairs after a damaged value, an upstream's too, the DDC's zero-filled value, overwrite and two writers of
-# one value, and FileSystemTest's Fast writes; GPU writes through the dispatcher, the fake backend and DirectStorage
+# one value, and FileSystemTest's Fast writes, with M8 XF5's fix of the empty-DDC LOAD001: assets with the same inputs
+# and their repairs (BuildServiceDurabilityTwinTest, the in-memory rebuild beside a holder the loads cannot open past
+# included), puts that keep a key's equal files, the repair that deletes only what is damaged and only the file it
+# judged (FileSystemTest's RemoveFileIfSame and ProbeOpenSharingReadOnly), and both backends' open retry
+# (BlockingFileReaderTest's Denied, BlockingIoBackendTest's and DirectStorageIoBackendTest's retry cases); GPU writes through the dispatcher, the fake backend and DirectStorage
 # (each memory-source write, the issue order, the fake's parity case, which is DirectStorageIoBackendTest's, and the hold
 # before a device's first GPU queue), refusals as load failures (decision 17), the manager's eviction and admission for
 # every pool and the reload contexts (StreamablePools, StreamableReloadContexts: decisions 49, 19), the registry's
@@ -452,14 +456,23 @@ REGISTRY_GATE_TESTS = (
     'ProblemList.ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecordsTextureColorspaces',
     'CookTextureTest.*', 'CookedRegistryTest.ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndItsOwnFileHashLabelPaths',
     'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
-    'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*',
+    'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
     *('DerivedDataCacheTest.' + name for name in (
         'AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain',
         'TwoProcessesStoringTheSameContentAddressedValueBothSucceed', 'OverwriteRewritesAValueFileOfTheExpectedSize',
-        'DeleteValueFileIfDamagedDeletesOnlyADamagedExternalValueFile')),
+        'DeleteValueFileIfDamagedDeletesOnlyADamagedExternalValueFile',
+        'APutOfAKeyThatIsThereLeavesItsFilesInPlaceWhileReadersHoldThem',
+        'ARecordWithOtherBytesIsReplacedOnceItsReaderLetsGoAndAPutFailsAfterItsRetries',
+        'AFileAPutWouldKeepThatVanishesBeforeItsTouchIsWrittenAfterAll',
+        'DeleteRecordIfDamagedLeavesWhatIsWholeAndDeletesWhatIsDamaged',
+        'DeleteRecordIfDamagedAnswersFalseWhileAHandleRefusesTheLoadsOnAWholeFile',
+        'ADamagedFileThatAnotherPutReplacesBeforeItsDeleteStays')),
     *('FileSystemTest.' + name for name in (
         'AFastWriteSurvivesAKilledWriter', 'AFastWriteReplacesAtomicallyAndLeavesNoTemporaryFile',
-        'AReaderSeesTheOldOrTheNewBytesOfAFastWrite')),
+        'AReaderSeesTheOldOrTheNewBytesOfAFastWrite', 'RemoveFileIfSameDeletesOnlyTheFileItsIdentityNames',
+        'ProbeOpenSharingReadOnlyNamesWhatRefusesAReaderThatSharesOnlyReading')),
+    'BlockingFileReaderTest.AFileWhoseDeleteIsPendingIsDenied',
+    'BlockingIoBackendTest.AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMissingFileFailsAtOnce',
     'IoDispatcherGpuWriteTest.*',
     *('DirectStorageIoBackendTest.' + name for name in (
         'GpuWritesItNeverTakesAreRefusedInTheirOwnGroupsBeforeAnyDeviceCall',
@@ -474,7 +487,8 @@ REGISTRY_GATE_TESTS = (
         'TheDetachWaitsForGpuBatchesAndAReattachMakesTheQueuesAgain',
         'TheFakeAndDirectStorageReportTheSameGroupsWithTheSameStatusesForTheSameGpuBatches',
         'ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead',
-        'AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead')),
+        'AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead',
+        'AnOpenThatADeleteAccessHandleRefusesIsTriedAgainForItsBudget')),
     *('FakeIoBackend.' + name for name in (
         'AMemorySourceWriteOfAMipChainLandsInItsSubresourcesAndReportsAfterItsFence',
         'ABandWriteFillsItsRowsAloneAndAWrongSizeFailsWithoutTheRefusalFlag',
