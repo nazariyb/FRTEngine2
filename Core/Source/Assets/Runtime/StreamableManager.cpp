@@ -1854,8 +1854,10 @@ void CStreamableManager::SImpl::OnZero (HAsset Slot)
 		AbortLoad(Slot, *load);
 		FreeSlotNow(Slot);
 	}
-	else if (state == EAssetState::Failed && load->bChanged)
+	else if (state == EAssetState::Failed && (load->bChanged || load->bTransient))
 	{
+		// Made again by the next request (its asset changed); or a transient, which nothing could find or load again (§8.14:
+		// freed at the next Pump once released, as a Ready one is).
 		FreeSlotNow(Slot);
 	}
 	else if (state == EAssetState::Unbound && !bResumePending)

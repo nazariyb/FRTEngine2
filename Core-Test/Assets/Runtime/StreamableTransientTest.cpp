@@ -11,7 +11,8 @@
 // - Two identical registrations are two slots sharing one Id64, which no id lookup finds (no deduplication).
 // - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
 //   deadline, so a missing assert fails the test instead of hanging the suite).
-// - A transient whose last ref goes is freed at the next Pump, never Cached and never found again, its imports with it;
+// - A transient whose last ref goes is freed at the next Pump, Ready or Failed, never Cached and never found again, its
+//   imports with it;
 //   a world dropped and built again leaves the same resident counts (slots per state, CPU charged and resident bytes).
 // - Decision 2's revive rule: a Cached owner whose payload names a dependency's slot (FindSlot) that its dependency's pool
 //   evicted loads again in its own slot when it is asked for - not Ready until its Finalize named the new slot,
@@ -240,10 +241,12 @@ TEST(StreamableTransient, ANowTransientNamesALoadingImportWhileAPumpOneHoldsItAn
 // A Now transient whose Decode fails is Failed on return with its Failed placeholder and one LOAD001 line, as a read load
 // fails. An owner importing it is answered that Failed slot - only through its import: no id lookup finds a transient - and
 // its type decides: the test model keeps it, in Now and in Pump alike (a Failed import is settled, so nothing waits). A
-// type that refuses (its Finalize fails) is Failed with one more LOAD001 and drops its import's ref at once.
+// type that refuses (its Finalize fails) is Failed with one more LOAD001 and drops its import's ref at once. Released, the
+// Failed transients go at the next Pump like Ready ones (nothing could find them again), silently.
 TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndANowFailureIsOneLoad001)
 {
 	CStreamableTestWorld world;
+	const uint32 liveBefore = world.Table.GetLiveCount();
 	test::CLogCapture capture;
 	CStreamableHandle broken = Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh");
 	ASSERT_TRUE(broken.IsComplete());
@@ -275,8 +278,16 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	EXPECT_EQ(world.TextOf(refused.GetSlot()), "Test.Model:failed");
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
 	EXPECT_EQ(world.CountOf(brokenSlot, ESlotCount::Private), 2u) << "a Failed owner holds none of its imports";
-	world.Handles.push_back(std::move(broken));
-	world.Handles.push_back(std::move(refused));
+
+	const HAsset refusedSlot = refused.GetSlot();
+	refused.Release();
+	broken.Release();
+	world.Handles.clear();   // the two models importing it
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(refusedSlot)) << "a Failed transient goes at its zero refs, as a Ready one does: nothing finds it again";
+	EXPECT_FALSE(world.Table.IsLive(brokenSlot)) << "its importers' private refs went with them: freed in the same Pump";
+	EXPECT_EQ(world.Table.GetLiveCount(), liveBefore);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "going logs nothing";
 }
 
 // No deduplication (§8.14; M9b's): two registrations of one identity are two slots sharing its Id64, Now and Pump alike, and
