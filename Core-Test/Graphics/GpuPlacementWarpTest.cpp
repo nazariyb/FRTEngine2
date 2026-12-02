@@ -9,6 +9,13 @@
 // - Placed resources start in Common, the engine state nvrhi creates them in (DirectStorage's destination rule).
 // - A release pending when the resource's creator has gone frees its range into the live allocator at
 //   ProcessDeferredReleases, and one pending at CDevice::Shutdown is freed before the allocators go (no leak line).
+// - A placed resource released through the public DeferRelease instead of Destroy still returns its range with its fence,
+//   and one [rhi] error line says it should have gone through Destroy; a creation that throws after its bind returns its
+//   range at once.
+// - Refusal (decision 28's heap tier 2): a bind that fails on a device that places fails that resource alone (the next is
+//   placed, no refusal line); a device on which neither its first placement nor a probe buffer can bind refuses placement
+//   in one line and makes every resource asked to be placed from then on committed, which works as before (faults made
+//   through Device.cpp's dev seam, as WARP and the RTX 4080 are both tier 2).
 // - The stale-bytes case (port R15: placed memory is not zeroed): buffer A placed in a range, filled with 0xCD by the upload
 //   path and destroyed; after its fence buffer B is placed in the same range and written through CDirectStorageIoBackend's
 //   split buffer writes; B reads back as its own bytes over its whole size. The control, the same case with one split write
@@ -59,6 +66,13 @@ namespace frt::graphics::rhi::gputest
 FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (bool bHardware, bool bDebugLayer, bool bGpuBasedValidation,
 	FString* OutError);
 FRT_CORE_API std::vector<FString> TakePlacementTestBackendMessages (IGpuBackend& Backend);
+}
+
+namespace frt::graphics::rhi
+{
+// Device.cpp's dev test seam (Device.h is S0b's): the next Binds binds of placed resources fail as a bind nvrhi refused (the
+// placement probe's too when bProbe), and the next AfterBind creations of a placed resource throw right after their bind.
+FRT_CORE_API void SetPlacementFaultsForTest (uint32 Binds, bool bProbe, uint32 AfterBind);
 }
 
 
@@ -442,6 +456,46 @@ std::unique_ptr<rhi::IGpuBackend> MakeWarpBackend ()
 	return backend;
 }
 
+// The device's placement faults for one scope (Device.cpp's dev seam), none again when it ends.
+class CPlacementFaults
+{
+public:
+	CPlacementFaults (uint32 Binds, bool bProbe, uint32 AfterBind)
+	{
+		rhi::SetPlacementFaultsForTest(Binds, bProbe, AfterBind);
+	}
+
+	~CPlacementFaults ()
+	{
+		rhi::SetPlacementFaultsForTest(0u, false, 0u);
+	}
+
+	CPlacementFaults (const CPlacementFaults&) = delete;
+	CPlacementFaults& operator= (const CPlacementFaults&) = delete;
+};
+
+// The captured warning and error lines.
+[[nodiscard]] size_t CountWarningsAndErrors (const test::CLogCapture& Capture)
+{
+	size_t count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Level == log::ELevel::Error || entry.Level == log::ELevel::Warning ? 1u : 0u;
+	}
+	return count;
+}
+
+// The captured lines that contain Text.
+[[nodiscard]] size_t CountLines (const test::CLogCapture& Capture, const char* Text)
+{
+	size_t count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains(Text) ? 1u : 0u;
+	}
+	return count;
+}
+
 /**
  * The stale-bytes case on Backend: buffer A (Bytes bytes) placed, filled with 0xCD by the upload path, destroyed and its
  * fence passed; buffer B placed in the same range and written through DirectStorage's split buffer writes (Skip left out:
@@ -683,6 +737,130 @@ TEST(GpuPlacementWarpTest, AReleasePendingAfterItsCreatorWentFreesItsRangeIntoTh
 	{
 		EXPECT_FALSE(entry.Line.Contains("still placed")) << entry.Line.CStr();
 	}
+}
+
+
+TEST(GpuPlacementWarpTest, APlacedBufferReleasedThroughDeferReleaseStillReturnsItsRangeWithItsFenceAndOneLineSaysDestroy)
+{
+	const std::unique_ptr<rhi::IGpuBackend> backend = MakeWarpBackend();
+	ASSERT_TRUE(backend);
+	test::CLogCapture capture;
+	CPlacementRig rig(*backend);
+	rhi::SGpuBuffer keep = rig.Buffer(Unit);   // the heap stays live throughout
+	rhi::SGpuBuffer buffer = rig.Buffer(2u * Unit);
+	const rhi::SGpuHeapRange range = buffer.Placed;
+	ASSERT_TRUE(range.IsValid());
+	// The wrong door: the object alone, as a release of any other nvrhi object. Its view is freed by hand, as Destroy would.
+	rig.Device.DeferRelease(buffer.Buffer.Get());
+	rig.Device.DeferFreeDescriptor(buffer.Srv);
+	buffer = {};
+	EXPECT_EQ(CountLines(capture, "released through DeferRelease"), 1u) << "one line names the wrong door";
+	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 2u) << "a range came back before its release fence";
+	(void)rig.Frame([] (nvrhi::ICommandList&) {});
+	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 1u) << "the range was lost: it did not return with its fence";
+	rhi::SGpuBuffer again = rig.Buffer(2u * Unit);
+	EXPECT_EQ(again.Placed, range) << "the next buffer of its size takes the returned range";
+	rig.Device.Destroy(again);
+	rig.Device.Destroy(keep);
+	EXPECT_EQ(CountLines(capture, "released through DeferRelease"), 1u) << "Destroy says nothing";
+}
+
+TEST(GpuPlacementWarpTest, ACreationThatThrowsAfterItsBindReturnsItsRangeAtOnce)
+{
+	const std::unique_ptr<rhi::IGpuBackend> backend = MakeWarpBackend();
+	ASSERT_TRUE(backend);
+	CPlacementRig rig(*backend);
+	rhi::SGpuBuffer keep = rig.Buffer(Unit);   // the heap stays live throughout
+	{
+		const CPlacementFaults faults(0u, false, 1u);
+		EXPECT_ANY_THROW((void)rig.Buffer(2u * Unit, "PlacementTest thrown buffer"));
+	}
+	// No fence: the range came back as the creation threw (nothing used the buffer).
+	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 1u) << "a buffer creation that threw kept its range";
+	{
+		const CPlacementFaults faults(0u, false, 1u);
+		EXPECT_ANY_THROW((void)rig.Texture(64u, 64u, 1u, "PlacementTest thrown texture"));
+	}
+	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 1u) << "a texture creation that threw kept its range";
+	rhi::SGpuBuffer next = rig.Buffer(2u * Unit);
+	EXPECT_EQ(next.Placed.Heap, keep.Placed.Heap);
+	EXPECT_EQ(next.Placed.Offset, keep.Placed.Offset + keep.Placed.Bytes) << "the next buffer takes the range the thrown ones had";
+	rig.Device.Destroy(next);
+	rig.Device.Destroy(keep);
+}
+
+TEST(GpuPlacementWarpTest, ABindThatFailsOnADeviceThatPlacesFailsThatResourceAlone)
+{
+	const std::unique_ptr<rhi::IGpuBackend> backend = MakeWarpBackend();
+	ASSERT_TRUE(backend);
+	test::CLogCapture capture;
+	CPlacementRig rig(*backend);
+	{
+		// The device's first bind fails, the probe binds: the device places, so only that resource fails.
+		const CPlacementFaults faults(1u, false, 0u);
+		EXPECT_ANY_THROW((void)rig.Buffer(1000u, "PlacementTest first"));
+	}
+	EXPECT_EQ(CountLines(capture, "placement is refused"), 0u) << "one failed bind refused the device";
+	EXPECT_EQ(rig.Allocator->GetStats().Ranges, 0u) << "the failed bind's range came back";
+	rhi::SGpuBuffer buffer = rig.Buffer(1000u);
+	rhi::SGpuTexture texture = rig.Texture(32u, 32u, 1u);
+	EXPECT_TRUE(buffer.Placed.IsValid()) << "the next buffer is placed";
+	EXPECT_TRUE(texture.Placed.IsValid()) << "the next texture is placed";
+	{
+		// A bind that fails once placement has bound on the device: that resource alone, without a probe.
+		const CPlacementFaults faults(1u, true, 0u);
+		EXPECT_ANY_THROW((void)rig.Buffer(1000u, "PlacementTest later"));
+	}
+	rhi::SGpuBuffer after = rig.Buffer(1000u);
+	EXPECT_TRUE(after.Placed.IsValid());
+	EXPECT_EQ(CountLines(capture, "placement is refused"), 0u);
+	rig.Device.Destroy(buffer);
+	rig.Device.Destroy(texture);
+	rig.Device.Destroy(after);
+}
+
+TEST(GpuPlacementWarpTest, ADeviceThatCannotBindAProbeEitherRefusesPlacementInOneLineAndCommitsWhatIsAskedToBePlaced)
+{
+	const std::unique_ptr<rhi::IGpuBackend> backend = MakeWarpBackend();
+	ASSERT_TRUE(backend);
+	test::CLogCapture capture;
+	CPlacementRig rig(*backend);
+	rhi::SGpuBuffer buffer;
+	rhi::SGpuTexture texture;
+	{
+		// Every bind fails, the probe's too: what a resource heap tier 1 device does with nvrhi's heaps.
+		const CPlacementFaults faults(~0u, true, 0u);
+		buffer = rig.Buffer(3u * Unit + 1000u, "PlacementTest refused buffer");
+		texture = rig.Texture(64u, 48u, 4u, "PlacementTest refused texture");
+	}
+	ASSERT_TRUE(buffer.IsValid()) << "the device that refused placement made the buffer committed";
+	ASSERT_TRUE(texture.IsValid()) << "and the texture";
+	EXPECT_FALSE(buffer.Placed.IsValid());
+	EXPECT_FALSE(texture.Placed.IsValid());
+	EXPECT_EQ(CountLines(capture, "placement is refused"), 1u) << "one line, at the refusal";
+	EXPECT_EQ(CountWarningsAndErrors(capture), 1u) << "and no other";
+	rhi::SGpuBuffer later = rig.Buffer(1000u);
+	EXPECT_FALSE(later.Placed.IsValid()) << "refused for good, without another try";
+	EXPECT_EQ(CountWarningsAndErrors(capture), 1u);
+	const rhi::SGpuHeapAllocatorStats stats = rig.Allocator->GetStats();
+	EXPECT_EQ(stats.Ranges, 0u);
+	EXPECT_EQ(stats.Heaps, 0u) << "the heap the first try made went with its range";
+	// Committed, they work as before placement.
+	EXPECT_EQ(buffer.State, nvrhi::ResourceStates::Common);
+	EXPECT_EQ(texture.State, nvrhi::ResourceStates::Common);
+	const std::vector<uint8> data = SeededBytes(static_cast<size_t>(3u * Unit + 1000u), 31u);
+	Upload(rig, buffer, data);
+	EXPECT_TRUE(rig.ReadBack(buffer, data.size()) == data);
+	const std::vector<uint8> texels = SeededBytes(64u * 48u * 4u, 32u);
+	const void* const mip = texels.data();
+	(void)rig.Frame([&] (nvrhi::ICommandList& List)
+	{
+		rig.Device.UploadTexture(&List, texture, &mip, 1u, nvrhi::ResourceStates::ShaderResource);
+	});
+	EXPECT_TRUE(rig.ReadBack(texture, 0u) == texels);
+	rig.Device.Destroy(buffer);
+	rig.Device.Destroy(texture);
+	rig.Device.Destroy(later);
 }
 
 
