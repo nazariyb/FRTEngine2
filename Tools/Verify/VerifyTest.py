@@ -1,5 +1,5 @@
 """Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the material-uses step re-scoped
-by M9a decision 40 (every live use one of the frozen golden's by GUID, caller and default hash; no live count fixed), the
+by M9a decision 40 (every live use one of the frozen golden's by GUID, caller kind and default hash; no live count fixed), the
 refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
 failed, the steps --steps selects (a pattern that names none fails the run) and FRT.bat verify's forwarding of --steps (M9a
 decision 56). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
@@ -56,11 +56,12 @@ class MaterialUseLines(unittest.TestCase):
                 self.assertEqual(len(uses), count)
                 self.assertEqual(len({key for key, _ in uses}), count)
 
-    def test_the_key_is_the_guid_the_caller_and_the_hash(self):
+    def test_the_key_is_the_guid_the_caller_kind_and_the_hash(self):
+        # Decision 40: the caller's kind, not the model's path and Assimp index that follow model:.
         uses, problem = verify.Gate.material_uses_of(recording(use(), use(guid=GUID_B.upper(), path='/Project/Light/light_mat0.frt',
                                                                         caller='standalone', default_hash='a386840526b34507')))
         self.assertIsNone(problem)
-        self.assertEqual([key for key, _ in uses], [(GUID_A, 'model:/Project/Models/Sponza/Sponza.gltf#6', 'e3ed85f0f826ad1f'),
+        self.assertEqual([key for key, _ in uses], [(GUID_A, 'model', 'e3ed85f0f826ad1f'),
                                                     (GUID_B, 'standalone', 'a386840526b34507')])
 
     def test_quoted_paths_a_hash_in_a_model_path_and_no_guid(self):
@@ -70,8 +71,10 @@ class MaterialUseLines(unittest.TestCase):
                  use(caller='model:/Project/Models/A#B.gltf#12'))
         uses, problem = verify.Gate.material_uses_of(recording(*lines))
         self.assertIsNone(problem)
-        self.assertEqual([key[1] for key, _ in uses], ['model:/Project/Models/Sponza/Sponza.gltf#6'] * 2 +
+        self.assertEqual([verify.Gate.MATERIAL_USE_LINE.fullmatch(line)['caller'] for _, line in uses],
+                         ['model:/Project/Models/Sponza/Sponza.gltf#6'] * 2 +
                          ['model:"/Project/My Models/Duck.gltf"#0', 'model:/Project/Models/A#B.gltf#12'])
+        self.assertEqual([key[1] for key, _ in uses], ['model'] * 4)
         self.assertEqual(uses[0][0][0], '-')
 
     def test_what_is_no_recording_of_format_v1_is_refused_with_its_line(self):
@@ -123,20 +126,27 @@ class MaterialUsesStep(unittest.TestCase):
                                           'Blank: material uses: 2 live of 3 recorded, 0 unseen (1 run)')
 
     def test_a_live_use_the_golden_lacks_fails_the_step_whichever_key_field_moved(self):
-        line = golden_lines('Demo')[0]
-        guid, path, caller, default_hash, default = line.split(' ', 4)
-        moved = {'guid': ' '.join((GUID_B, path, caller, default_hash, default)),
-                 'caller': ' '.join((guid, path, caller.replace('#6', '#7'), default_hash, default)),
-                 'standalone': ' '.join((guid, path, 'standalone', default_hash, default)),
-                 'hash': ' '.join((guid, path, caller, '0123456789abcdef', default))}
-        for field, changed in moved.items():
+        demo = golden_lines('Demo')
+        model_line = next(line for line in demo if line.split(' ')[2].startswith('model:'))
+        guid, path, caller, default_hash, default = model_line.split(' ', 4)
+        blank_guid, blank_path, blank_caller, blank_hash, blank_default = golden_lines('Blank')[0].split(' ', 4)
+        self.assertEqual(blank_caller, 'standalone')
+        moved = {'guid': ('Demo', demo, model_line, ' '.join((GUID_B, path, caller, default_hash, default))),
+                 'model to standalone': ('Demo', demo, model_line, ' '.join((guid, path, 'standalone', default_hash, default))),
+                 'standalone to model': ('Blank', golden_lines('Blank'), golden_lines('Blank')[0],
+                                         ' '.join((blank_guid, blank_path, 'model:/Project/Blank.gltf#0', blank_hash, blank_default))),
+                 'hash': ('Demo', demo, model_line, ' '.join((guid, path, caller, '0123456789abcdef', default)))}
+        for field, (name, lines, replaced, changed) in moved.items():
             with self.subTest(field=field):
                 self.gate.material_use_records.clear()
                 self.log.unlink(missing_ok=True)
-                self.record('Demo', 'raster', recording(*golden_lines('Demo')[1:], changed))
+                other = 'Blank' if name == 'Demo' else 'Demo'
+                self.record(other, 'raster', recording())
+                self.record(name, 'raster', recording(*(line for line in lines if line != replaced), changed))
                 with self.assertRaises(verify.StepFailed) as failure:
                     self.run_step()
-                self.assertIn('Demo: material uses: 34 live of 34 recorded, 1 unseen in the run "raster"', str(failure.exception))
+                self.assertIn(f'{name}: material uses: {len(lines)} live of {len(lines)} recorded, 1 unseen in the run "raster"',
+                              str(failure.exception))
                 self.assertIn(changed, self.log.read_text(encoding='utf-8'))
 
     def test_the_requested_path_is_not_part_of_the_key(self):
@@ -144,6 +154,19 @@ class MaterialUsesStep(unittest.TestCase):
         self.record('Demo', 'raster', recording())
         self.record('Blank', 'raster', recording(' '.join((guid, '/Project/Materials/Elsewhere.frt', caller, default_hash, default))))
         self.assertIn('Blank: material uses: 1 live of 3 recorded, 0 unseen', self.run_step())
+
+    def test_a_models_path_and_index_are_not_part_of_the_key(self):
+        # Decision 40 keys by caller kind: a model call site the migrations saw, whose model path the caller scope spells
+        # otherwise (a resolved or quoted path) or whose Assimp index moved, is still that call site.
+        lines = []
+        for number, line in enumerate(golden_lines('Demo')):
+            guid, path, caller, default_hash, default = line.split(' ', 4)
+            if caller.startswith('model:'):
+                caller = ('model:"P:/Engine/Templates/Demo/Content/A Model.gltf"#' if number % 2 else 'model:/Project/Other.gltf#') + str(number)
+            lines.append(' '.join((guid, path, caller, default_hash, default)))
+        self.record('Demo', 'raster', recording(*lines))
+        self.record('Blank', 'raster', recording())
+        self.assertIn('Demo: material uses: 34 live of 34 recorded, 0 unseen', self.run_step())
 
     def test_a_missing_or_malformed_recording_and_a_template_with_none_fail(self):
         cases = {'no file': (None, 'wrote no'),

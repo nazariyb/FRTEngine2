@@ -112,8 +112,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      deterministic mode (no claim-order break) and build from the shared DDC as its state says (check_builds_from).
      Every in-place capture run is read-only: its builds line appends no BuildState record. Every one of these in-place capture runs in Development records its material uses
      (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and every use
-     each recording holds must be one of Core-Test/Assets/Golden/MaterialUses-<template>.txt (its GUID, its caller and
-     its default's hash: a call site the migrations never saw fails the step), the step printing "material uses: <n> live
+     each recording holds must be one of Core-Test/Assets/Golden/MaterialUses-<template>.txt (its GUID, its caller's
+     kind and its default's hash: a call site the migrations never saw fails the step), the step printing "material uses: <n> live
      of <m> recorded, 0 unseen" per template with no live count fixed (M9a decision 40: once models are assets, models
      call no material facade and the live uses shrink); those goldens are frozen migration input since M9a, which
      nobody records again (--update-material-uses refuses). Then the
@@ -382,12 +382,12 @@ GOLDENS = (
 # M7 decision 9, M9a decision 40: the material-use recordings (Core/Source/Graphics/Render/MaterialUseRecorder.h). Every
 # in-place capture run of a template in this configuration records its material uses (-Assets:RecordMaterialUses=<file>),
 # and every use a recording holds must be a use of GOLDEN_DIR/MaterialUses-<template>.txt: the same material GUID, caller
-# (standalone, or model:<model>#<Assimp index>) and default hash, a call site the migrations saw (design 14.3 step 2
-# recomputes old(N) from the default each call site passed). Since M9a those goldens are frozen migration input, as
-# MaterialFields.txt is: M7's G7 and C7c recorded them from behaviour observed before it was migrated, M9a's model-materials
-# migration reads them, and nobody records them again (--update-material-uses refuses: MATERIAL_USES_FROZEN). The live uses
-# only shrink - models stop calling the material facade at R9b's switch (Demo 0 live of 34), Blank's game code at R9c's (0
-# live of 3) - so the step fixes no live count.
+# kind (standalone, or model whatever model path and Assimp index follow model:) and default hash, a call site the
+# migrations saw (design 14.3 step 2 recomputes old(N) from the default each call site passed). Since M9a those goldens
+# are frozen migration input, as MaterialFields.txt is: M7's G7 and C7c recorded them from behaviour observed before it
+# was migrated, M9a's model-materials migration reads them, and nobody records them again (--update-material-uses
+# refuses: MATERIAL_USES_FROZEN). The live uses only shrink - models stop calling the material facade at R9b's switch
+# (Demo 0 live of 34), Blank's game code at R9c's (0 live of 3) - so the step fixes no live count.
 MATERIAL_USES_CONFIG = 'Development'
 # M8 decision 40: Core-Test's GPU tests - tests that need the hardware adapter (where DirectStorage refuses WARP: D8's
 # probe decides), named *GpuTest* and skipped unless FRT_GPU_TESTS=1. Every full verify runs them in this configuration,
@@ -2986,15 +2986,23 @@ class Gate:
     # A use line of format v1 (MaterialUseRecorder.h): the material's GUID (32 hex) or -, the requested path, the caller -
     # standalone, or model:<model path>#<Assimp index> - the default's hash (16 lowercase hex) and the default. A path is
     # plain (no space, quote or backslash) or double-quoted with \" \\ \xHH escapes; a model's plain path ends at its last
-    # '#'. A call site is known by the GUID, the caller and the hash (decision 40): the default is what the hash hashes.
+    # '#'. A call site is known by the GUID, the caller's kind and the hash (decision 40), not by the model's path and index
+    # (caller_kind): the material's GUID already names the model's material, and how the caller scope spells the model's
+    # path may change before R9b ends the model calls (K9 re-routes the load, S0d moves the recorder). The default is what
+    # the hash hashes.
     MATERIAL_USE_LINE = re.compile(r'(?P<guid>[0-9A-Fa-f]{32}|-) (?:"(?:[^"\\]|\\.)*"|[^ "\\]+) '
                                    r'(?P<caller>standalone|model:(?:"(?:[^"\\]|\\.)*"|[^ "\\]+)#(?:0|[1-9][0-9]*)) '
                                    r'(?P<hash>[0-9a-f]{16}) \S.*')
 
+    @staticmethod
+    def caller_kind(caller):
+        """A use's caller's kind, decision 40's key: 'model' for model:<path>#<index>, else the caller (standalone)."""
+        return 'model' if caller.startswith('model:') else caller
+
     @classmethod
     def material_uses_of(cls, recorded):
         """(uses, problem) of a material-use recording's bytes: uses, its lines after format v1's header in their order,
-        each (key, line) with key = (GUID in lower case, caller, default hash); problem, None or why the bytes are no
+        each (key, line) with key = (GUID in lower case, caller kind, default hash); problem, None or why the bytes are no
         format v1 recording (no header, not UTF-8, the first line that is no use)."""
         try:
             text = recorded.decode('utf-8')
@@ -3010,13 +3018,13 @@ class Gate:
             match = cls.MATERIAL_USE_LINE.fullmatch(line)
             if not match:
                 return [], f'line {number} is no use of format v1: {line[:100]!r}'
-            uses.append(((match['guid'].lower(), match['caller'], match['hash']), line))
+            uses.append(((match['guid'].lower(), cls.caller_kind(match['caller']), match['hash']), line))
         return uses, None
 
     def material_uses(self, log):
         """M7 decision 9, re-scoped by M9a decision 40: every in-place capture run of a template in MATERIAL_USES_CONFIG
         recorded its material uses (take_capture), and every use each recording holds is a use of
-        GOLDEN_DIR/MaterialUses-<template>.txt, the frozen migration input: the same GUID, caller and default hash
+        GOLDEN_DIR/MaterialUses-<template>.txt, the frozen migration input: the same GUID, caller kind and default hash
         (material_uses_of), so a call site the migrations never saw fails the step. No live count is fixed: the live uses
         shrink as M9a's switch takes the models off the material facade (Demo 0 live of 34) and R9c Blank's game code (0
         live of 3). Positive evidence: the golden is format v1 with at least one use, each template has at least one
@@ -3049,7 +3057,7 @@ class Gate:
                 if unseen:
                     with open(log, 'a', encoding='utf-8') as f:
                         f.write(f'{name}: the run "{label}" ({recording}) recorded {len(unseen)} use(s) that '
-                                f'{golden_path.name} lacks (GUID, caller, default hash):\n' + ''.join(f'  {line}\n' for line in unseen))
+                                f'{golden_path.name} lacks (GUID, caller kind, default hash):\n' + ''.join(f'  {line}\n' for line in unseen))
                     raise StepFailed(f'{name}: material uses: {len(uses)} live of {len(golden)} recorded, {len(unseen)} unseen in the '
                                      f'run "{label}" (first: {unseen[0][:100]!r}; each one is in the log): a call site the '
                                      f'migrations never saw, to migrate; {golden_path.name} is frozen (decision 40)')
