@@ -117,13 +117,13 @@ constexpr const char* TextureGuids[] = {
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
 // The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
 // 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
-// row's GUID b6d8ba8079e94c8791fc2bad9ef31ed7.
+// row's GUID db55828b4125455e96b85325a1e9a615 (M9a piece B9).
 constexpr FStringLiteral MaterialKeyGolden =
 	"04"
 	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
 	"01074275696c646572" "084d6174657269616c"
 	"030853657474696e6773" "00"
-	"020756657273696f6e" "b6d8ba8079e94c8791fc2bad9ef31ed7";
+	"020756657273696f6e" "db55828b4125455e96b85325a1e9a615";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()

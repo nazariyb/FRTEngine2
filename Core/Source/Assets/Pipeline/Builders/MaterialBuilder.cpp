@@ -9,19 +9,21 @@
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
+#include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 
 /**
- * The Material builder (MaterialBuilder.h; M7 decisions 12, 13, 49; piece B7). A builder source (Assets/BuilderVersions.inl,
- * the Material row): a pure function of what it reads through IBuildContext, so Tools/Lint/CheckPipeline.py passes over it.
- * It shares the DataAsset builder's reading and cooking (data_build: ReadDocumentTree, ResolveTextReferences, CImportTable,
- * WriteHeaderChunk), so a material document cooks as a data asset document does; what it adds is the present mask and
- * `base:`.
+ * The Material builder (MaterialBuilder.h; M7 decisions 12, 13, 49; piece B7; M9a decisions 15-17, piece B9). A builder
+ * source (Assets/BuilderVersions.inl, the Material row): a pure function of what it reads through IBuildContext, so
+ * Tools/Lint/CheckPipeline.py passes over it. It shares the DataAsset builder's reading and cooking (data_build:
+ * ReadDocumentTree, ResolveTextReferences, CImportTable, WriteHeaderChunk), so a material document cooks as a data asset
+ * document does; what it adds is the present mask, `base:` and a model's `material:` sub-assets.
  *
  * Build, on a worker, never creating a typed instance (M6 decision 15):
  * 1. the type through GetType("frt.Material") - a recorded Schema input, so the DDC key follows the type's cook SchemaHash
@@ -33,26 +35,232 @@
  * 3. `base:` (a reserved root key, decision 14: `{ $asset, sub?, path? }`): GetUpstream(base, "Header") - NotReady returns
  *    NeedInputs, and the scheduler restarts the step once the base built; the base's Header must be a frt.Material of this
  *    build's TypeVersion and cook schema; its payload's mask and stream read back with reflect::ReadCookedTree (the base's
- *    self-imports given its GUID) and pruned to the leaves its mask decides;
+ *    self-imports given its GUID) and pruned to the leaves its mask decides. A base may be a model's `material:` sub-asset
+ *    (M9a decision 17): asked for by its own id, never through SubAssets.Remap (M9a decision 16), so a document that is its
+ *    model's Remap target names the imported material, not itself;
  * 4. WriteCookedFromTree over [GetDefaultsTree(frt.Material), base, document] (the C++ defaults layer is the walker's), so
  *    a document key overrides the base per leaf and a null or `~` group tombstones the base's values for that group (they
  *    take the C++ defaults: orchestrator decision after S0); the import table (CImportTable) over the merged layers, so the
  *    base's texture imports that survive merge into the output's;
  * 5. the payload: u64 PresentMask = the base's mask | ComputeMaterialPresentMask(document), then the stream; the Header:
  *    TypeVersion MaterialTypeVersion, TypeId = XXH3_64("frt.Material"), the cook SchemaHash's first 8 bytes, LayoutHash 0.
+ * A model's `material:` sub-asset (M9a decision 17; the importer's GetBuilds names this builder for it) takes steps 2'-4'
+ * instead of 2-4, and never reads its source (the model's file):
+ * 2'. the intermediate: GetIntermediate("Intermediate") - the Upstream value of the record's own Translate step, by
+ *     content (NotReady returns NeedInputs) - read with ReadModelIntermediate; the material is the one whose label's
+ *     sub-id (MakeSubId) is the sub-asset's;
+ * 3'. its description as a frt.Material tree, as a document would state it: the factors (each float in its shortest
+ *     round-trip text, so the stream holds Translate's bits), the alpha mode by frt.AlphaMode's name, and each slot's
+ *     texture through ModelTextureSlots' variant-first rule (M9a decision 15); normal.scale and occlusion.strength, which
+ *     the glTF import never reads, are the C++ defaults' layer;
+ * 4'. WriteCookedFromTree over [GetDefaultsTree(frt.Material), the description], the import table over the description;
+ *     the payload's mask is every leaf (MaterialAllLeavesMask, §14.1): an imported material decides all of them, so a
+ *     document whose base it is only changes what it states itself.
  * Problems are Reported with their field path (`base`, a field's); a `base:` that cannot be used is BUILD001 (decision 13):
- * one that names nothing (the build service records the absent asset, so the material builds again once it appears), a
- * base whose output is no frt.Material, a model's `material:` sub-asset (no producer until M9a), and a base whose output
- * the build service cannot hand over (built in memory only, which the service reports itself, or gone from the DDC: the
- * BUILD001 then says it is the consequence). A cycle is the scheduler's.
+ * one that names nothing (the build service records the absent asset, so the material builds again once it appears), one
+ * that names a sub-asset its asset does not have (a `material:` label the glTF no longer has: "names no sub-asset <label>
+ * of <model>", M9a decision 16), a base whose output is no frt.Material, a sub-asset of another kind than `material:`
+ * (refused before anything is asked for), and a base whose output the build service cannot hand over (built in memory
+ * only, which the service reports itself, or gone from the DDC: the BUILD001 then says it is the consequence). A cycle is
+ * the scheduler's. A model material is BUILD001 when its intermediate cannot be had or read, or describes no material (or
+ * two) of the sub-asset's label.
  */
 namespace frt::assets
 {
 namespace
 {
+using reflect::CDataTreeBuilder;
+using reflect::EScalarStyle;
 using reflect::HDataNode;
 
 constexpr FStringLiteral BaseKey = "base";
+constexpr FStringLiteral MaterialSubPrefix = "material:";
+
+/**
+ * The intermediate's texture slots (EModelMaterialSlot order) as frt.Material fields, each with the colour-space variant the
+ * GPU scene claims that slot's texture in (M8 decision 10: base colour and emissive Srgb, normal Normal, metallic-roughness
+ * Linear). The variant labels are TextureVariantLabel's (Assets/Types/TextureTypes.h), spelled here so the Material row
+ * globs no texture code; MaterialFromModelTest checks them, and the spaces, against TextureVariantLabel and the scene's
+ * slots (Assets/Meta/MigrateTextures.h, MaterialTextureSlots). Occlusion is claimed in no space (the GPU scene has no
+ * occlusion slot), so its texture is the main asset.
+ */
+struct SModelTextureSlot
+{
+	FStringLiteral Group;     // the field's group map; empty for a root field
+	FStringLiteral Key;
+	FStringLiteral Variant;   // the sub-asset label tried first; empty: the main asset only
+};
+
+constexpr SModelTextureSlot ModelTextureSlots[ModelMaterialSlotCount] = {
+	{ "albedo", "texture", "variant:Srgb" },
+	{ "normal", "texture", "variant:Normal" },
+	{ "", "metallicRoughnessTexture", "variant:Linear" },
+	{ "emissive", "texture", "variant:Srgb" },
+	{ "occlusion", "texture", "" },
+};
+static_assert(static_cast<uint32>(EModelMaterialSlot::BaseColor) == 0u && static_cast<uint32>(EModelMaterialSlot::Normal) == 1u
+	&& static_cast<uint32>(EModelMaterialSlot::MetallicRoughness) == 2u && static_cast<uint32>(EModelMaterialSlot::Emissive) == 3u
+	&& static_cast<uint32>(EModelMaterialSlot::Occlusion) == 4u && ModelMaterialSlotCount == 5u, "ModelTextureSlots' order");
+
+// The intermediate stores graphics::EAlphaMode's values (ModelIntermediate.h).
+[[nodiscard]] constexpr graphics::EAlphaMode ToAlphaMode (EModelAlphaMode Mode) noexcept
+{
+	switch (Mode)
+	{
+	case EModelAlphaMode::Mask: return graphics::EAlphaMode::Mask;
+	case EModelAlphaMode::Blend: return graphics::EAlphaMode::Blend;
+	case EModelAlphaMode::Opaque:
+	default: return graphics::EAlphaMode::Opaque;
+	}
+}
+
+// frt.AlphaMode's name for Mode (its reflected entry, so the tree spells it as a document does); empty when none has it.
+[[nodiscard]] FStringView AlphaModeName (const reflect::CTypeRegistry& Types, EModelAlphaMode Mode) noexcept
+{
+	const reflect::TypeId type = Types.Find(reflect::TTypeTraits<graphics::EAlphaMode>::Name).Type;
+	const reflect::STypeInfo* const info = type != reflect::InvalidTypeId ? Types.Get(type) : nullptr;
+	if (info != nullptr)
+	{
+		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			if (entry.Value == static_cast<int64>(ToAlphaMode(Mode)))
+			{
+				return entry.Name;
+			}
+		}
+	}
+	return {};
+}
+
+// A float field's text: the shortest that reads back as the same float (Reflect/CanonicalEmitter.h).
+void WriteNumber (CDataTreeBuilder& Builder, float Value)
+{
+	FString text;
+	reflect::AppendCanonicalNumber(text, Value);
+	Builder.Scalar(text.View(), EScalarStyle::Plain, 0u, 0u);
+}
+
+// A colour field: SColor's `[r, g, b, a]`.
+void WriteColour (CDataTreeBuilder& Builder, FStringView Key, float R, float G, float B, float A)
+{
+	Builder.Key(Key, 0u, 0u);
+	Builder.BeginSequence(0u, 0u, reflect::ECollectionStyle::Flow);
+	for (const float channel : { R, G, B, A })
+	{
+		WriteNumber(Builder, channel);
+	}
+	Builder.End();
+}
+
+void WriteNumberField (CDataTreeBuilder& Builder, FStringView Key, float Value)
+{
+	Builder.Key(Key, 0u, 0u);
+	WriteNumber(Builder, Value);
+}
+
+/**
+ * A slot's texture under Key (M9a decision 15; M8 decision 10's variant-first rule): the slot's variant of the texture at
+ * MountPath when its record has one, else its main asset, each probe an IBuildContext::ResolvePath - a recorded Build:Path
+ * input, so a texture or variant that appears or goes rebuilds the material - written as `{ $asset, sub?, path }`; a null
+ * when no record answers (an image no importer claims, a file gone), which renders the factors alone, as today's texture
+ * manager did for a file it could not load, and is no error. An empty MountPath is no texture in the slot and asks nothing.
+ */
+void WriteSlotTexture (IBuildContext& Context, CDataTreeBuilder& Builder, FStringView Key, FStringView MountPath, FStringView Variant)
+{
+	Builder.Key(Key, 0u, 0u);
+	SAssetId id;
+	FStringView label;
+	if (!MountPath.IsEmpty() && !Variant.IsEmpty())
+	{
+		id = Context.ResolvePath(MountPath, Variant);
+		label = Variant;
+	}
+	if (!MountPath.IsEmpty() && !id.IsValid())
+	{
+		id = Context.ResolvePath(MountPath, FStringView());
+		label = {};
+	}
+	if (!id.IsValid())
+	{
+		Builder.Null(0u, 0u);
+		return;
+	}
+	SArchiveRef ref;
+	ref.Id = id;
+	// The label as text when it gives the id; any other sub-asset by its native id (`sub: $<hex>`).
+	ref.Sub = id.SubId != 0u && !label.IsEmpty() && MakeSubId(label) == id.SubId ? FString(label) : FString();
+	// The hint is for people and is never cooked; one the reference writer would refuse is left out.
+	ref.Path = IsWellFormedMountPath(MountPath) ? FString(MountPath) : FString();
+	FString error;
+	if (!reflect::WriteAssetRefNode(Builder, ref, &error))
+	{
+		Builder.Fail(FString::Format("the texture {} is no reference the tree can hold: {}", MountPath, error).View(), 0u, 0u);
+	}
+}
+
+// Material's description as a frt.Material tree (step 3' above), in descriptor order.
+void WriteModelMaterialTree (IBuildContext& Context, const reflect::CTypeRegistry& Types, const SModelMaterial& Material,
+	CDataTreeBuilder& Builder)
+{
+	const auto slot = [&] (EModelMaterialSlot Slot)
+	{
+		const uint32 index = static_cast<uint32>(Slot);
+		WriteSlotTexture(Context, Builder, ModelTextureSlots[index].Key, Material.SlotMountPaths[index].View(), ModelTextureSlots[index].Variant);
+	};
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+
+	Builder.Key("albedo", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	WriteColour(Builder, "color", Material.BaseColor[0], Material.BaseColor[1], Material.BaseColor[2], Material.BaseColor[3]);
+	slot(EModelMaterialSlot::BaseColor);
+	Builder.End();
+
+	WriteNumberField(Builder, "metallic", Material.Metallic);
+	WriteNumberField(Builder, "roughness", Material.Roughness);
+
+	Builder.Key("emissive", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	WriteColour(Builder, "color", Material.Emissive[0], Material.Emissive[1], Material.Emissive[2], 1.0f);
+	WriteNumberField(Builder, "intensity", Material.EmissiveIntensity);
+	slot(EModelMaterialSlot::Emissive);
+	Builder.End();
+
+	slot(EModelMaterialSlot::MetallicRoughness);
+
+	// normal.scale and occlusion.strength: the C++ defaults' layer (the glTF import never reads them).
+	Builder.Key("normal", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	slot(EModelMaterialSlot::Normal);
+	Builder.End();
+	Builder.Key("occlusion", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	slot(EModelMaterialSlot::Occlusion);
+	Builder.End();
+
+	Builder.Key("alpha", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	Builder.Key("mode", 0u, 0u);
+	const FStringView mode = AlphaModeName(Types, Material.AlphaMode);
+	if (mode.IsEmpty())
+	{
+		Builder.Fail("frt.AlphaMode has no entry for the intermediate's alpha mode", 0u, 0u);
+	}
+	Builder.Scalar(mode, EScalarStyle::Plain, 0u, 0u);
+	WriteNumberField(Builder, "cutoff", Material.AlphaCutoff);
+	Builder.End();
+
+	Builder.Key("doubleSided", 0u, 0u);
+	Builder.Scalar(Material.bDoubleSided ? FStringView("true") : FStringView("false"), EScalarStyle::Plain, 0u, 0u);
+
+	Builder.Key("specular", 0u, 0u);
+	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
+	WriteNumberField(Builder, "factor", Material.SpecularFactor);
+	WriteNumberField(Builder, "ior", Material.Ior);
+	WriteNumberField(Builder, "transmission", Material.Transmission);
+	Builder.End();
+
+	Builder.End();
+}
 
 // A reference's id as people read it: the GUID, and `#` with the sub-id when there is one.
 FString DescribeId (const SAssetId& Id)
@@ -170,6 +378,11 @@ public:
 				reflect::TTypeTraits<graphics::SMaterialData>::Name));
 			return EBuildResult::Failed;
 		}
+		if (asset.Id.SubId != 0u)
+		{
+			// A frt.Material sub-asset is a model's `material:` entry: a document is always a main asset.
+			return BuildModelMaterial(Context, *info, Out);
+		}
 
 		// 2. The document.
 		reflect::CDataTree document;
@@ -250,10 +463,97 @@ public:
 	}
 
 private:
+	// Steps 2'-4' (see the file's comment): a model's `material:` sub-asset, from its record's intermediate.
+	static EBuildResult BuildModelMaterial (IBuildContext& Context, const reflect::STypeInfo& Material, SBuildOutputs& Out)
+	{
+		const SBuildAssetInfo& asset = Context.GetAsset();
+		SBlobView blob;
+		switch (Context.GetIntermediate(ModelIntermediateValue, blob))
+		{
+		case EInputResult::Ok:
+			break;
+		case EInputResult::NotReady:
+			return EBuildResult::NeedInputs;
+		case EInputResult::Missing:
+		case EInputResult::Failed:
+		default:
+			// The build service says why (a record whose importer has no Translate step, a Translate that failed); this is
+			// the consequence, so the failure carries its code.
+			data_build::Report(Context, ESeverity::Error, Build001, FString("a model material is built from its model's intermediate, "
+				"which this build cannot read: the record's importer has no Translate step, or that step failed (the build service's "
+				"error names it)"));
+			return EBuildResult::Failed;
+		}
+		SModelIntermediate intermediate;
+		FString why;
+		if (!ReadModelIntermediate(blob.Bytes, intermediate, why))
+		{
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("its model's intermediate does not read: {}", why));
+			return EBuildResult::Failed;
+		}
+		const SModelMaterial* material = nullptr;
+		uint32 matches = 0u;
+		FString labels;
+		for (const SModelMaterial& candidate : intermediate.Materials)
+		{
+			labels.AppendFormat("{}{}", labels.IsEmpty() ? "" : ", ", candidate.Label);
+			if (MakeSubId(candidate.Label.View()) == asset.Id.SubId)
+			{
+				material = material != nullptr ? material : &candidate;
+				++matches;
+			}
+		}
+		if (matches != 1u)
+		{
+			data_build::Report(Context, ESeverity::Error, Build001, matches == 0u
+				? FString::Format("its model's intermediate describes no material of this sub-asset's label (sub-id {:016x}; it describes {})",
+					asset.Id.SubId, labels.IsEmpty() ? FStringView("none") : labels.View())
+				: FString::Format("its model's intermediate describes {} materials labelled {}", matches, material->Label));
+			return EBuildResult::Failed;
+		}
+		if (Context.IsCancelled())
+		{
+			return EBuildResult::Cancelled;
+		}
+
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		CDataTreeBuilder builder;
+		WriteModelMaterialTree(Context, types, *material, builder);
+		reflect::CDataTree description;
+		SDiagnostic error;
+		if (!builder.Finish(description, &error))
+		{
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("the description of {} does not make a {} tree: {}",
+				material->Label, Material.Name, error.Message));
+			return EBuildResult::Failed;
+		}
+		const HDataNode layers[] = { description.GetRoot() };
+		reflect::SWalkOptions options;
+		options.Subject = asset.MountPath;
+		data_build::CImportTable imports(Context, description.GetRoot());
+		std::vector<uint8> payload;
+		AppendCookedLe(payload, graphics::MaterialAllLeavesMask, 8u);
+		reflect::SWalkReport walk;
+		const bool bCooked = reflect::WriteCookedFromTree(Material.Id, layers, imports, payload, reflect::cooked::EVariant::Cook, options, &walk);
+		if (!data_build::ReportWalk(Context, walk) || !bCooked || imports.HasErrors())
+		{
+			if (!walk.HasErrors() && !imports.HasErrors())
+			{
+				data_build::Report(Context, ESeverity::Error, 0u, FString::Format("the material {} does not cook as {}", material->Label, Material.Name));
+			}
+			return EBuildResult::Failed;
+		}
+		data_build::WriteHeaderChunk(graphics::MaterialTypeVersion, Material.Name, GetCookedHashPrefix(Material.Schema.SchemaHashCook), 0u,
+			imports.GetImports(), payload, Out.Add("Header"));
+		return EBuildResult::Ok;
+	}
+
 	/**
 	 * The root `base:` as a reference (decision 14): `{ $asset, sub?, path? }` or null (no base). A malformed map, a text
-	 * form or a row reference is DATA009; a sub-asset is BUILD001 - in M7 the only frt.Material sub-assets are a model's
-	 * `material:` entries, which nothing builds until M9a, and any other sub-asset is no material.
+	 * form or a row reference is DATA009. A sub-asset is a base when it can be a material: a model's `material:` entry
+	 * (built from the model's intermediate, M9a decision 17) or one named by its native id (`sub: $<hex>`, whose output
+	 * ReadBase checks); a sub-asset of any other kind (`mesh:`, `image:`, a texture's `variant:`) is BUILD001, refused
+	 * before anything is asked for.
 	 */
 	static EBuildResult ReadBaseReference (IBuildContext& Context, HDataNode Node, SArchiveRef& Out)
 	{
@@ -270,12 +570,10 @@ private:
 				Out.Row, Out.Id.Guid.ToString()), BaseKey, Node);
 			return EBuildResult::Failed;
 		}
-		if (!Out.IsNull() && Out.Id.SubId != 0u)
+		if (!Out.IsNull() && Out.Id.SubId != 0u && !Out.Sub.IsEmpty() && !Out.Sub.View().StartsWith(MaterialSubPrefix))
 		{
-			const bool bMaterialSub = Out.Sub.IsEmpty() || Out.Sub.View().StartsWith("material:");
-			data_build::Report(Context, ESeverity::Error, Build001, bMaterialSub
-				? FString::Format("base: names the sub-asset {}: material sub-assets of models are built from M9a", DescribeId(Out.Id))
-				: FString::Format("base: names the sub-asset {} ({}), not a material", DescribeId(Out.Id), Out.Sub), BaseKey, Node);
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names the sub-asset {} ({}), not a material",
+				DescribeId(Out.Id), Out.Sub), BaseKey, Node);
 			return EBuildResult::Failed;
 		}
 		return EBuildResult::Ok;
@@ -292,6 +590,15 @@ private:
 		case EInputResult::NotReady:
 			return EBuildResult::NeedInputs;
 		case EInputResult::Missing:
+			if (Ref.Id.SubId != 0u)
+			{
+				// No record has the sub-asset: a `material:` label the model's source no longer has (renamed or gone; REF005
+				// and SubAssets.Renamed arrive with M11's Confirm rename, M9a decision 16), or a model that went.
+				data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names no sub-asset {} of {} (path hint {})",
+					Ref.Sub.IsEmpty() ? FString::Format("${:016x}", Ref.Id.SubId) : Ref.Sub, Ref.Id.Guid.ToString(),
+					Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
+				return EBuildResult::Failed;
+			}
 			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: names nothing ({}, path hint {})", DescribeId(Ref.Id),
 				Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
 			return EBuildResult::Failed;
