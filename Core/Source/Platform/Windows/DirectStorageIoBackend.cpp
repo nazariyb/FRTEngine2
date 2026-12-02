@@ -85,11 +85,11 @@
  * range's footprint total (a band's: its rows at the subresource's pitch, the last unpadded); a buffer write needs a buffer
  * of the attached device, a Size above 0 and [BufferOffset, BufferOffset + Size) inside its width. One that fails a check
  * fails its group without reaching DirectStorage - a texture write without the refusal flag (the caller's error), a buffer
- * write refused (below), as a zero-size request, which DirectStorage takes for an invalid argument, would be - because
- * DirectStorage 1.3.0 never isolates a bad GPU-destination request: D8's probe (a
- * TEXTURE_REGION box past its subresource, on WARP and on an RTX 4080) saw every later GPU write of the process's factory on
- * that device fail with E_INVALIDARG and land nothing - on a new queue too, and on WARP the writes submitted with it as
- * well - until every queue and the factory were released. A DirectStorage error on a GPU queue (unexpected after the
+ * write refused (below; CheckBufferWrite) - because DirectStorage 1.3.0 never isolates a bad GPU-destination request: D8's
+ * probe (a TEXTURE_REGION box past its subresource, on WARP and on an RTX 4080) saw every later GPU write of the process's
+ * factory on that device fail with E_INVALIDARG and land nothing - on a new queue too, and on WARP the writes submitted
+ * with it as well - until every queue and the factory were released, and D9's mutation runs saw the same for a buffer
+ * write past its buffer's end and a texture given as a buffer. A DirectStorage error on a GPU queue (unexpected after the
  * checks) is logged with that warning.
  *
  * A GPU queue is made only while no file read is in flight. DirectStorage 1.3.0 makes a device's staging buffers with the
@@ -620,17 +620,18 @@ bool IsOnDevice (ID3D12Resource& Resource, ID3D12Device* Device) noexcept
 
 /**
  * A buffer write of a GPU batch (SubresourceCount 0; M9a decision 27), whose device, source, codec and size against one
- * request CheckGpuWrite has checked: refused - every failure here is one, because DirectStorage would take the request for
- * an invalid argument and fail every later GPU write of the factory on the device (D8's probe) - for 0 bytes (before any
- * call on its resource), a resource that is no buffer (a texture given as one), a buffer of another device than the
- * attached one, or [BufferOffset, BufferOffset + Size) past the buffer's width; else it fills Out's destination.
+ * request CheckGpuWrite has checked: refused - every failure here is one - for 0 bytes (before any call on its resource), a
+ * resource that is no buffer (a texture given as one), a buffer of another device than the attached one, or [BufferOffset,
+ * BufferOffset + Size) past the buffer's width; else it fills Out's destination. None of them may reach DirectStorage. D9's
+ * mutation runs on WARP, each check taken out in turn: a write past the buffer's end and a texture given as a buffer each
+ * reached it and failed the next valid buffer write of the factory on the device (D8's poisoning, for buffers); a 0-byte
+ * write, enqueued as a request once the enqueue's zero-size skip was taken out too, ended the process (0xC0000409).
  */
 SCheck CheckBufferWrite (const SIoRead& Read, ID3D12Device* Device, SRead& Out)
 {
 	if (Read.Size == 0u)
 	{
-		return { "a buffer write of 0 bytes (DirectStorage takes a zero-size request for an invalid argument, which would fail every later "
-			"GPU write of its factory on the device)" };
+		return { "a buffer write of 0 bytes (DirectStorage is never given an empty request)" };
 	}
 	auto* const resource = static_cast<ID3D12Resource*>(Read.NativeResource);
 	const D3D12_RESOURCE_DESC desc = resource->GetDesc();

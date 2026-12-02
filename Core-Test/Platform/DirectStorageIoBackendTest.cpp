@@ -1038,7 +1038,7 @@ TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGp
 // at its resource or its device, which are fakes here, so this runs in Release too (Headless-guarded, as every
 // GPU-destination test is) - and the batch's other groups
 // are unaffected: without a device every write is refused; with one, a buffer write of 0 bytes (M9a decision 27: refused
-// before its resource is looked at, as DirectStorage would take it for an invalid argument), a file source, no source
+// before its resource is looked at; DirectStorage is never given an empty request), a file source, no source
 // memory, a backend codec and a write longer than one request (GetMaxReadBytes: never split) each refuse their group; a
 // group with two refused writes names its first. A refusal is logged as one, and nothing reaches DirectStorage. (Buffer
 // writes on a device: the buffer cases below.)
@@ -4297,7 +4297,8 @@ TEST_F(DirectStorageIoBackendTest, BufferWritesItNeverTakesAreRefusedAtIssueAndA
 		{ "an offset past the end", MakeBufferWrite(target.GetNative(), 8193u, target.Bytes.data(), 16u), "bytes [8193, 8209) of a buffer of 8192 bytes" },
 		{ "an end past the buffer's", MakeBufferWrite(target.GetNative(), 8184u, target.Bytes.data(), 16u), "bytes [8184, 8200) of a buffer of 8192 bytes" },
 		{ "more than one request", MakeBufferWrite(large.GetNative(), 0u, large.Bytes.data(), maxBytes + 1u), "more than one request takes" },
-		{ "a texture given as a buffer", MakeBufferWrite(texture.GetNative(), 0u, target.Bytes.data(), 256u), "a texture given as a buffer" },
+		// 16 bytes: inside the texture's Width (32), so only the resource's kind refuses it.
+		{ "a texture given as a buffer", MakeBufferWrite(texture.GetNative(), 0u, target.Bytes.data(), 16u), "a texture given as a buffer" },
 		{ "a texture write into a buffer", textureWrite, "a texture write into a buffer" },
 	};
 
