@@ -4,12 +4,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -112,17 +114,16 @@ struct SFakeGpuFence
 	return Fence.Fence != nullptr ? static_cast<const SFakeGpuFence*>(Fence.Fence)->Completed.load(std::memory_order_acquire) : 0u;
 }
 
-// What a fake GPU destination is: SIoRead::NativeResource points at this base of a CFakeGpuTexture or a CFakeGpuBuffer
-// (their GetNative()), so the fake tells a texture given as a buffer, or a buffer as a texture, from the right one.
+/**
+ * What a fake GPU destination is: the first member of CFakeGpuTexture and CFakeGpuBuffer, which are standard-layout
+ * (static_asserted below), so SIoRead::NativeResource - their GetNative(), the object itself - also points at their Kind
+ * and the fake tells a texture given as a buffer, or a buffer as a texture, from the right one. A test may cast a
+ * NativeResource straight back to the class it made (static_cast<CFakeGpuTexture*>, as M8's tests do) or use FromNative.
+ */
 enum class EFakeGpuResourceKind : uint8
 {
 	Texture,
 	Buffer,
-};
-
-struct SFakeGpuResource
-{
-	EFakeGpuResourceKind Kind = EFakeGpuResourceKind::Texture;
 };
 
 /**
@@ -131,11 +132,11 @@ struct SFakeGpuResource
  * assets::ComputeTextureFootprints), zero until written. The test owns it; the fake writes it under its lock, and the
  * test reads it once the writes' groups reported.
  */
-class CFakeGpuTexture : private SFakeGpuResource
+class CFakeGpuTexture
 {
 public:
 	CFakeGpuTexture (uint32 InWidth, uint32 InHeight, uint32 InMipCount)
-		: SFakeGpuResource { EFakeGpuResourceKind::Texture }, Width(InWidth), Height(InHeight), MipCount(InMipCount)
+		: Width(InWidth), Height(InHeight), MipCount(InMipCount)
 	{
 		for (uint32 mip = 0u; mip < MipCount; ++mip)
 		{
@@ -146,11 +147,8 @@ public:
 		}
 	}
 
-	[[nodiscard]] void* GetNative () noexcept { return static_cast<SFakeGpuResource*>(this); }
-	[[nodiscard]] static CFakeGpuTexture& FromNative (void* Native) noexcept
-	{
-		return static_cast<CFakeGpuTexture&>(*static_cast<SFakeGpuResource*>(Native));
-	}
+	[[nodiscard]] void* GetNative () noexcept { return this; }
+	[[nodiscard]] static CFakeGpuTexture& FromNative (void* Native) noexcept { return *static_cast<CFakeGpuTexture*>(Native); }
 
 	// Mip's rows without their padding (width * 4 bytes each).
 	[[nodiscard]] std::vector<uint8> ReadTight (uint32 Mip) const
@@ -170,6 +168,7 @@ public:
 		return tight;
 	}
 
+	const EFakeGpuResourceKind Kind = EFakeGpuResourceKind::Texture;   // first (see EFakeGpuResourceKind)
 	uint32 Width = 0u;
 	uint32 Height = 0u;
 	uint32 MipCount = 0u;
@@ -182,28 +181,32 @@ public:
  * A GPU buffer destination for the fake (M9a decision 27; SIoRead::NativeResource = GetNative()): Size bytes, zero until
  * written. The test owns it; the fake writes it under its lock, and the test reads Bytes once the writes' groups reported.
  */
-class CFakeGpuBuffer : private SFakeGpuResource
+class CFakeGpuBuffer
 {
 public:
 	explicit CFakeGpuBuffer (uint64 Size)
-		: SFakeGpuResource { EFakeGpuResourceKind::Buffer }, Bytes(static_cast<size_t>(Size), uint8 { 0u })
+		: Bytes(static_cast<size_t>(Size), uint8 { 0u })
 	{
 	}
 
-	[[nodiscard]] void* GetNative () noexcept { return static_cast<SFakeGpuResource*>(this); }
-	[[nodiscard]] static CFakeGpuBuffer& FromNative (void* Native) noexcept
-	{
-		return static_cast<CFakeGpuBuffer&>(*static_cast<SFakeGpuResource*>(Native));
-	}
+	[[nodiscard]] void* GetNative () noexcept { return this; }
+	[[nodiscard]] static CFakeGpuBuffer& FromNative (void* Native) noexcept { return *static_cast<CFakeGpuBuffer*>(Native); }
 
+	const EFakeGpuResourceKind Kind = EFakeGpuResourceKind::Buffer;   // first (see EFakeGpuResourceKind)
 	std::vector<uint8> Bytes;
 	uint32 WritesLanded = 0u;
 };
 
+// Both are standard-layout with Kind first, so each object and its Kind are pointer-interconvertible: a NativeResource is
+// the object (static_cast back to its class is exact) and also its Kind. A virtual function or a base with members would
+// break both; this refuses to compile then.
+static_assert(std::is_standard_layout_v<CFakeGpuTexture> && offsetof(CFakeGpuTexture, Kind) == 0u);
+static_assert(std::is_standard_layout_v<CFakeGpuBuffer> && offsetof(CFakeGpuBuffer, Kind) == 0u);
+
 // The kind of the fake GPU destination Native points at (a CFakeGpuTexture's or CFakeGpuBuffer's GetNative()).
 [[nodiscard]] inline EFakeGpuResourceKind GetFakeGpuResourceKind (const void* Native) noexcept
 {
-	return static_cast<const SFakeGpuResource*>(Native)->Kind;
+	return *static_cast<const EFakeGpuResourceKind*>(Native);
 }
 
 class CFakeIoBackend final : public platform::IIoBackend, private platform::IIoCompletionSink
