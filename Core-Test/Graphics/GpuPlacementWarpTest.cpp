@@ -26,7 +26,11 @@
 //   process-wide): a placed texture and a placed buffer written through DirectStorage (the buffer only on a tree that takes
 //   buffer destinations, else through the upload path), released, their ranges placed again and written, published (the
 //   external wait and the transition) and read back through a copy, with no debug-layer message. Its hardware twin is
-//   GpuPlacementGpuTest (decision 28's aliasing question).
+//   GpuPlacementGpuTest. The child then runs the aliasing control: two buffers and two textures each bound to one range at
+//   once and written one after the other in one command list with no aliasing barrier, which D3D12 asks for there; its
+//   message count is printed beside the case's, so a run shows whether the layer reports a missing aliasing barrier at all
+//   (on this machine's layer it does not: decision 28's answer rests on the D3D12 rules the case follows, see
+//   RunAliasingControl).
 // WARP is the software adapter, not a hardware device: no GPU lock, the normal suite. Dev, non-Headless builds only
 // (GpuTestSupport is compiled out of Release and *-Headless). Every wait is bounded.
 #include <gtest/gtest.h>
@@ -45,6 +49,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <nvrhi/nvrhi.h>
@@ -957,6 +962,100 @@ void WriteOutput (const FString& Text)
  * range, written, published and read back through a copy. Prints one "reuse ..." line of what it saw, then the debug
  * layer's messages, one "message: ..." line each.
  */
+/**
+ * The aliasing control (decision 28's aliasing question), on the reuse case's device once the case is done: two buffers and
+ * two textures, each pair bound to one range at once (one range of Rig's allocator, both objects bound at its offset), each
+ * pair written one after the other through the upload path in one command list with no aliasing barrier between them, which
+ * D3D12 asks for there (the second becomes the range's active resource while the first's copy may still run in the same
+ * ExecuteCommandLists). Returns the messages the debug layer raised for it, which the case's line counts apart: an
+ * observation printed, not a check. A layer that reports none here cannot tell the reuse case's "no message" from a missing
+ * barrier, and the case's answer then rests on the D3D12 rules the pools follow: a range is placed again only after the
+ * release fence of its previous resource was reached on the CPU, so the two are never used in one ExecuteCommandLists, and
+ * the new resource is written whole before anything reads it (port R15), with no render-target or depth texture among the
+ * asset resources (none needs a Clear, Copy or DiscardResource to initialise it).
+ */
+std::vector<FString> RunAliasingControl (CPlacementRig& Rig)
+{
+	rhi::IGpuBackend& backend = Rig.Backend;
+	{
+		CPlacementRig& rig = Rig;
+		nvrhi::IDevice& device = *backend.GetDevice();
+		// Wrapped in the engine's structs for CBarrierBatch, never recorded as placed: they go as nvrhi objects.
+		const auto bindPair = [&] (auto First, auto Second, const nvrhi::MemoryRequirements& Requirements, auto Bind)
+		{
+			const rhi::CGpuHeapAllocator::SPlacement placement = rig.Allocator->Allocate(Requirements);
+			const bool bBound = placement.Heap != nullptr && Bind(First, placement) && Bind(Second, placement);
+			return std::pair(bBound, placement.Range);
+		};
+		nvrhi::BufferDesc bufferDesc = AssetBufferDesc(Unit, "Aliasing control buffer");
+		bufferDesc.isVirtual = true;
+		rhi::SGpuBuffer firstBuffer;
+		rhi::SGpuBuffer secondBuffer;
+		firstBuffer.Buffer = device.createBuffer(bufferDesc);
+		secondBuffer.Buffer = device.createBuffer(bufferDesc);
+		const auto [bBuffers, bufferRange] = bindPair(firstBuffer.Buffer.Get(), secondBuffer.Buffer.Get(),
+			device.getBufferMemoryRequirements(firstBuffer.Buffer), [&] (nvrhi::IBuffer* Buffer, const rhi::CGpuHeapAllocator::SPlacement& At)
+		{
+			return device.bindBufferMemory(Buffer, At.Heap, At.Offset);
+		});
+		nvrhi::TextureDesc textureDesc = AssetTextureDesc(64u, 64u, 1u, "Aliasing control texture");
+		textureDesc.isVirtual = true;
+		rhi::SGpuTexture firstTexture;
+		rhi::SGpuTexture secondTexture;
+		firstTexture.Texture = device.createTexture(textureDesc);
+		secondTexture.Texture = device.createTexture(textureDesc);
+		const auto [bTextures, textureRange] = bindPair(firstTexture.Texture.Get(), secondTexture.Texture.Get(),
+			device.getTextureMemoryRequirements(firstTexture.Texture), [&] (nvrhi::ITexture* Texture, const rhi::CGpuHeapAllocator::SPlacement& At)
+		{
+			return device.bindTextureMemory(Texture, At.Heap, At.Offset);
+		});
+		if (bBuffers && bTextures)
+		{
+			for (rhi::SGpuTexture* texture : { &firstTexture, &secondTexture })
+			{
+				texture->Width = 64u;
+				texture->Height = 64u;
+				texture->MipLevels = 1u;
+				texture->DepthOrArraySize = 1u;
+				texture->Format = nvrhi::Format::RGBA8_UNORM;
+			}
+			for (rhi::SGpuBuffer* buffer : { &firstBuffer, &secondBuffer })
+			{
+				buffer->Size = Unit;
+			}
+			const std::vector<uint8> one = SeededBytes(static_cast<size_t>(Unit), 41u);
+			const std::vector<uint8> two = SeededBytes(static_cast<size_t>(Unit), 42u);
+			const void* const texelsOne = one.data();
+			const void* const texelsTwo = two.data();
+			(void)rig.Frame([&] (nvrhi::ICommandList& List)
+			{
+				rig.Device.UploadBuffer(&List, firstBuffer, one.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
+				rig.Device.UploadBuffer(&List, secondBuffer, two.data(), Unit, 0u, nvrhi::ResourceStates::ShaderResource);
+				rig.Device.UploadTexture(&List, firstTexture, &texelsOne, 1u, nvrhi::ResourceStates::ShaderResource);
+				rig.Device.UploadTexture(&List, secondTexture, &texelsTwo, 1u, nvrhi::ResourceStates::ShaderResource);
+			});
+		}
+		// The frame's fence was waited for: nothing uses them any more.
+		firstBuffer = {};
+		secondBuffer = {};
+		firstTexture = {};
+		secondTexture = {};
+		if (bufferRange.IsValid())
+		{
+			rig.Allocator->Free(bufferRange);
+		}
+		if (textureRange.IsValid())
+		{
+			rig.Allocator->Free(textureRange);
+		}
+		if (!bBuffers || !bTextures)
+		{
+			WriteOutput(FString("error=the aliasing control could not bind its pairs\n"));
+		}
+	}
+	return rhi::gputest::TakePlacementTestBackendMessages(backend);
+}
+
 bool RunReuseCase (rhi::IGpuBackend& Backend)
 {
 	bool bOk = true;
@@ -966,6 +1065,8 @@ bool RunReuseCase (rhi::IGpuBackend& Backend)
 		c = c == ' ' ? '_' : c;
 	}
 	FString line = FString::Format("reuse adapter={}", adapter);
+	std::vector<FString> messages;
+	std::vector<FString> controlMessages;
 	{
 		CPlacementRig rig(Backend);
 		CDirectStorageWriter writer(Backend);
@@ -1044,13 +1145,25 @@ bool RunReuseCase (rhi::IGpuBackend& Backend)
 		line += FString::Format(" buffer_writes={} buffer_range={} buffer={}", bDirectStorage ? "directstorage" : "upload",
 			bBufferSame ? "same" : "other", bBufferEqual ? "equal" : "differ");
 		bOk = bOk && bBufferSame && bBufferEqual;
+		// The case's messages, then the control's on the same device (a backend's shader-visible heap takes one CDevice's
+		// table: a second rig cannot start at heap index 0); what the rig's shutdown raises counts as the case's.
+		(void)rig.Frame([] (nvrhi::ICommandList&) {});
+		messages = rhi::gputest::TakePlacementTestBackendMessages(Backend);
+		controlMessages = RunAliasingControl(rig);
 		rig.Shutdown();
 	}
-	const std::vector<FString> messages = rhi::gputest::TakePlacementTestBackendMessages(Backend);
-	line += FString::Format(" messages={}\n", messages.size());
+	for (FString& message : rhi::gputest::TakePlacementTestBackendMessages(Backend))
+	{
+		messages.push_back(std::move(message));
+	}
+	line += FString::Format(" aliasing_control_messages={} messages={}\n", controlMessages.size(), messages.size());
 	for (const FString& message : messages)
 	{
 		line += FString::Format("message: {}\n", message);
+	}
+	for (const FString& message : controlMessages)
+	{
+		line += FString::Format("aliasing control message: {}\n", message);
 	}
 	WriteOutput(line);
 	return bOk;
@@ -1105,6 +1218,7 @@ void ExpectPlacementReuseWithoutDebugLayerMessages (FStringView Adapter)
 		EXPECT_TRUE(line.Contains(" buffer_writes=directstorage ")) << "this tree's DirectStorage takes buffer destinations, so "
 			"the case writes its buffers through it: " << line.CStr();
 	}
+	EXPECT_TRUE(line.Contains(" aliasing_control_messages=")) << line.CStr();
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
 }
 }
