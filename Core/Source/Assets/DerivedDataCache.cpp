@@ -908,6 +908,20 @@ std::vector<FString> CDerivedDataCache::ReadToolVerdicts () const
 	return verdicts;
 }
 
+void CDerivedDataCache::SetRaceHookForTest (FDdcRaceHook Hook, void* Context) noexcept
+{
+	RaceHookContext = Context;
+	RaceHook.store(Hook, std::memory_order_release);
+}
+
+void CDerivedDataCache::RunRaceHook (EDdcRaceWindow Window, const std::filesystem::path& Path) const
+{
+	if (const FDdcRaceHook hook = RaceHook.load(std::memory_order_acquire))
+	{
+		hook(Window, Path, RaceHookContext);
+	}
+}
+
 
 // ---------------- Writing ----------------
 
@@ -1045,6 +1059,7 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 			// be an old leftover that a collection in another process is about to delete as unreferenced:
 			// its write time moves to now first, which that collection checks before it deletes a value
 			// (CollectGarbage). If it vanished meanwhile, it is written after all.
+			RunRaceHook(EDdcRaceWindow::BeforeKeep, path);
 			if (platform::TouchFile(path) || platform::Stat(path).has_value())
 			{
 				Counters.ValueWritesSkipped.fetch_add(1u, std::memory_order_relaxed);
@@ -1090,23 +1105,34 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 		return parsed.has_value() && existing == (parsed->Record.BuildMs == Record.BuildMs ? recordBytes
 			: EncodeRecord(Key, Record, values, parsed->Record.BuildMs));
 	};
-	if (holdsThisRecord())
+	// Kept as a reused value is: its write time moves to now, so it counts as just written (CollectGarbage), and only while
+	// it is still there once touched - a collection in another process, or another repair of the key that judged it damaged,
+	// may delete it between the check and the touch, and then it is written after all, so a put that succeeds always leaves
+	// its record behind.
+	const auto keepRecord = [&] ()
 	{
-		// As a reused value: its write time moves to now, so it counts as just written (CollectGarbage).
-		(void)platform::TouchFile(recordPath);
-	}
-	else if (FString writeError; WriteViaTmp(recordPath, recordBytes, &writeError))
-	{
-		Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
-	}
-	else if (!holdsThisRecord())
-	{
-		// Not the replace race of another writer of this record, which would leave this record there: a failure.
-		if (OutError != nullptr)
+		if (!holdsThisRecord())
 		{
-			*OutError = std::move(writeError);
+			return false;
 		}
-		return false;
+		RunRaceHook(EDdcRaceWindow::BeforeKeep, recordPath);
+		return platform::TouchFile(recordPath) || platform::Stat(recordPath).has_value();
+	};
+	if (!keepRecord())
+	{
+		if (FString writeError; WriteViaTmp(recordPath, recordBytes, &writeError))
+		{
+			Counters.RecordWrites.fetch_add(1u, std::memory_order_relaxed);
+		}
+		else if (!holdsThisRecord())
+		{
+			// Not the replace race of another writer of this record, which would leave this record there: a failure.
+			if (OutError != nullptr)
+			{
+				*OutError = std::move(writeError);
+			}
+			return false;
+		}
 	}
 	LogAccess(Bucket, Key);
 	return true;

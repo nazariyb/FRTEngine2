@@ -144,6 +144,14 @@ enum class EDdcGcMode : uint8
 	DryRun,
 };
 
+// Core-Test (CDerivedDataCache::SetRaceHookForTest): the moments between the store judging a file and acting on it, in
+// which another process's write or collection, or another repair of the same key, may change the file (M8 XF5).
+enum class EDdcRaceWindow : uint8
+{
+	BeforeKeep,     // PutRecord found a value file or the record holding its bytes, and touches it next to keep it
+};
+using FDdcRaceHook = void (*) (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context);
+
 
 // One discovered input of a build step (§7.6): a file a step read through ReadFile, a file an
 // external tool reported, an undeclared upstream output, a config value, a legacy path resolution.
@@ -518,6 +526,10 @@ public:
 	// determinism check (§7.7). Read only here: empty when the file is missing.
 	[[nodiscard]] std::vector<FString> ReadToolVerdicts () const;
 
+	// Core-Test: Hook(Window, Path, Context) runs on the calling thread at each EDdcRaceWindow, with the path of the file
+	// judged; null removes it. While no call runs.
+	void SetRaceHookForTest (FDdcRaceHook Hook, void* Context = nullptr) noexcept;
+
 private:
 	struct SAtomicCounters
 	{
@@ -549,6 +561,11 @@ private:
 	// since they change Root under them (see the class comment).
 	mutable std::atomic<uint32> CallsInFlight = 0u;
 	struct SCallScope;
+
+	// SetRaceHookForTest's hook and its context; RunRaceHook calls it, when set.
+	std::atomic<FDdcRaceHook> RaceHook = nullptr;
+	void* RaceHookContext = nullptr;
+	void RunRaceHook (EDdcRaceWindow Window, const std::filesystem::path& Path) const;
 
 	// The access log of the current day, and the records this instance already logged in it: each
 	// record is logged once per instance and day, which is all an LRU by session needs.

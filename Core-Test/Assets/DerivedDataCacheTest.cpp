@@ -1124,6 +1124,43 @@ TEST_F(DerivedDataCacheTest, ARecordWithOtherBytesIsReplacedOnceItsReaderLetsGoA
 	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
 }
 
+// M8 XF5: a put that finds a value file or the record holding its bytes keeps it only while it is still there once touched.
+// A collection in another process, or another repair of the key that judged it damaged, may delete it between the check
+// and the touch (the race hook deletes both here, with either EPutValues): the put then writes it after all, so a put that
+// succeeds always leaves its record and value files behind. Failed for the record before this check: the put answered true
+// with no record left, which the build step's read-back then failed on ("its record cannot be read back from the DDC").
+TEST_F(DerivedDataCacheTest, AFileAPutWouldKeepThatVanishesBeforeItsTouchIsWrittenAfterAll)
+{
+	const hash::SContentHash key = MakeStaticKey(10u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Small", RandomBytes(500u, 101u)), MakeValue("Large", RandomBytes(300u * 1024u, 102u)) });
+	FString error;
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	uint32 vanished = 0u;
+	Ddc.SetRaceHookForTest([] (EDdcRaceWindow Window, const std::filesystem::path& Path, void* Context)
+	{
+		if (Window == EDdcRaceWindow::BeforeKeep && platform::RemoveFile(Path))
+		{
+			++*static_cast<uint32*>(Context);
+		}
+	}, &vanished);
+	for (const EPutValues values : { EPutValues::SkipExisting, EPutValues::Overwrite })
+	{
+		SCOPED_TRACE(values == EPutValues::Overwrite ? "Overwrite" : "SkipExisting");
+		vanished = 0u;
+		Ddc.ResetCounters();
+		EXPECT_TRUE(Ddc.PutRecord("Test", key, record, &error, values)) << error.CStr();
+		EXPECT_EQ(vanished, 2u) << "the value file and the record, each deleted between its check and its touch";
+		EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u);
+		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
+		EXPECT_EQ(Ddc.GetCounters().RecordWrites, 1u);
+		EXPECT_TRUE(std::filesystem::exists(recordPath)) << "the put succeeded and left no record";
+		ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+	}
+	Ddc.SetRaceHookForTest(nullptr);
+	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
+}
+
 // Two processes building the same steps at the same moment (the editor and AssetTool, two editors)
 // write the same files through Tmp/ and atomic renames, with no lock: each key ends with one valid
 // record and its values, and nothing torn or left over.
