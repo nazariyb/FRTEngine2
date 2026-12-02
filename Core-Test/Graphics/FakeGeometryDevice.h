@@ -15,10 +15,11 @@
  * Create makes one CFakeGpuBuffer per non-empty stream, at exactly the size asked (zero bytes until written; an empty stream
  * gets none and a null NativeForIo), hands out fresh raw-SRV indices (FirstSrv + 2 x the set's index for the indices,
  * + 1 for the RT vertices: never reused, so a test names a set by them) and the buffers as NativeForIo; FailCreates makes the
- * next creates fail. Publish records the publication, the fence it waits on and a copy of each buffer's bytes at that moment
- * (what the GPU would read from then on: a publication before the last write landed shows as a copy that differs from the
- * source), appends the fence to the context's ExternalWaits as the nvrhi device side does, and counts a publication whose
- * fence was not reached yet. Release marks the set released and remembers how many writes had landed in each buffer, so a
+ * next creates fail, DropRtNativeForIo makes the next ones give a set whose RT vertex buffer has no NativeForIo (a device side
+ * that could not hand one out). Publish records the publication, the fence it waits on and a copy of each buffer's bytes at
+ * that moment (what the GPU would read from then on: a publication before the last write landed shows as a copy that differs
+ * from the source), appends the fence to the context's ExternalWaits as the nvrhi device side does, and counts a publication
+ * whose fence was not reached yet. Release marks the set released and remembers how many writes had landed in each buffer, so a
  * write that lands after the release is counted. BuildBlas checks that its geometry is a published, unreleased set (a
  * violation otherwise), records the section count and opacity flags, and sizes the structure BlasBytesPerSection x sections
  * + BlasBaseBytes; RequestCompaction answers CompactedPercent of that (0 answers none); Compact makes a new structure of the
@@ -259,6 +260,11 @@ public:
 		set.RtVertexSrv = Desc.RtVertexBytes != 0u ? FirstSrv + 2u * index + 1u : ~0u;
 		gpu.IndexSrv = set.IndexSrv;
 		gpu.RtVertexSrv = set.RtVertexSrv;
+		if (DropRtNativeForIo > 0u)
+		{
+			--DropRtNativeForIo;
+			gpu.NativeForIo[static_cast<uint32>(graphics::EGeometryStream::RtVertices)] = nullptr;
+		}
 		return gpu;
 	}
 
@@ -456,6 +462,7 @@ public:
 	std::vector<SOp> Ops;
 	uint32 FailCreates = 0u;
 	uint32 FailedCreates = 0u;
+	uint32 DropRtNativeForIo = 0u;   // the next creates make their set but give its RT vertex buffer no native resource for I/O
 	uint32 FailBuilds = 0u;
 	uint64 BlasBaseBytes = 4096u;
 	uint64 BlasBytesPerSection = 1024u;

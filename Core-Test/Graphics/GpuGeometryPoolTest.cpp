@@ -14,13 +14,17 @@
 //   (its fence reached, its buffers' bytes the source's): it is called only after the last write of its mesh reported.
 // - Publication (decision 26): in the tick that issued, in use order, in deterministic and interactive mode alike; 100
 //   seeded runs whose reports arrive in a seeded order publish the use order every time.
-// - Failure: a failed group fails its mesh alone (one LOAD001 line naming it and the model whose mesh it is), its
-//   neighbours publish, its buffers are released and it is not written again before a replacement.
+// - Failure: a failed or refused group, and buffers that cannot be created (or lack a native resource for I/O), fail their
+//   mesh alone (one LOAD001 line naming it and the model whose mesh it is), with no write issued for buffers never made;
+//   its neighbours publish, its buffers are released and it is not written again before a replacement, which publishes.
 // - Use counts: the last RemoveGpuUse releases the buffers at the next tick (Destroy, behind the frame's fence), and a new
-//   use writes again from the same CPU blocks; a second use and a replacement keep the count and write one set each.
+//   use writes again from the same CPU blocks; a second use and a replacement keep the count and write one set each; a use
+//   that comes back while a late batch is written but not yet published keeps it, and it publishes.
 // - Unknown owners and stale generations are no-ops for AddGpuUse, RemoveGpuUse, ReleaseBlas, GetBuffers and
 //   GetSlotState; Remove with a write in flight releases only after its report; the ABA: a slot index reused by mesh B
 //   while mesh A's write is in flight: A's report publishes nothing, B publishes its own bytes, A's buffers go after it.
+// - A barrier's cancel puts an owner's newest version back in the queue with its buffers kept, and releases a current
+//   version that a replacement admitted meanwhile superseded (an empty replacement included): no group writes it.
 // - Replacement (decision 33): the old version stays published until the new one publishes; a replacement with another
 //   section count, held and then refused, leaves the old sections and buffers published (LOAD001 once); a superseded
 //   replacement, queued or in flight, leaks no buffer and no block reference; CancelReplacement keeps what is published,
@@ -31,10 +35,10 @@
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
 //   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; Remove(mesh) releases
-//   the BLAS built from it.
+//   the BLAS built from it; a failed build logs once, is not built again for the same inputs and holds up no idle.
 // - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
-//   BLAS; a batch never reported counts one timeout with one line after the seam's bound, publishes nothing, shows in the
-//   wait figures and publishes once it reports.
+//   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
+//   with one line after the seam's bound, publishes nothing, shows in the wait figures and publishes once it reports.
 // - Charges and stats follow every step (decision 23: each buffer's size rounded up to GpuBufferPlacementAlignment while
 //   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes().
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
@@ -160,14 +164,19 @@ public:
 		{
 			for (platform::SIoGroupStatus& status : batch.Arrived)
 			{
-				status.bFailed = true;
-				status.bRefused = true;
-				status.bCancelled = false;
-				status.FirstFailure = status.Group == 0u ? 0u : batch.Issued.GroupEnds[status.Group - 1u];
+				Refuse(batch, status);
 			}
 		}
 		Deliver(lock, Index);
 		return true;
+	}
+
+	// Group Group of batch BatchIndex (its issue index from 0) reports failed and refused at its first write, as a backend
+	// refuses a write it would never accept, without a hold; the batch's other groups report as they arrived.
+	void RefuseGroup (uint32 BatchIndex, uint32 Group)
+	{
+		const std::lock_guard lock(Mutex);
+		Refusals.insert({ BatchIndex, Group });
 	}
 
 	// Every held batch delivered as reported (the teardown's, before the dispatcher's drain).
@@ -281,10 +290,26 @@ private:
 		}
 	}
 
-	// Batch Index's statuses to its sink: in group order, or shuffled by the seed; then unlocks.
+	static void Refuse (const SBatch& Batch, platform::SIoGroupStatus& Status)
+	{
+		Status.bFailed = true;
+		Status.bRefused = true;
+		Status.bCancelled = false;
+		Status.FirstFailure = Status.Group == 0u ? 0u : Batch.Issued.GroupEnds[Status.Group - 1u];
+	}
+
+	// Batch Index's statuses to its sink (a group RefuseGroup named refused): in group order, or shuffled by the seed; then
+	// unlocks.
 	void Deliver (std::unique_lock<std::mutex>& Lock, uint32 Index)
 	{
 		SBatch& batch = Batches[Index];
+		for (platform::SIoGroupStatus& status : batch.Arrived)
+		{
+			if (Refusals.contains({ Index, status.Group }))
+			{
+				Refuse(batch, status);
+			}
+		}
 		std::vector<platform::SIoGroupStatus> statuses = batch.Arrived;
 		std::sort(statuses.begin(), statuses.end(), [] (const platform::SIoGroupStatus& A, const platform::SIoGroupStatus& B) { return A.Group < B.Group; });
 		if (ShuffleSeed != 0u)
@@ -316,6 +341,7 @@ private:
 	std::condition_variable Changed;
 	std::deque<SBatch> Batches;
 	std::unordered_map<uint64, uint32> ByInner;
+	std::set<std::pair<uint32, uint32>> Refusals;   // (batch index, group)
 	uint32 HoldCount = 0u;
 };
 
@@ -965,6 +991,135 @@ TEST(GpuGeometryPoolTest, AFailedGroupFailsItsMeshAloneWithOneLineNamingItsModel
 	(void)world.Blas(world.NewSlot("Models/C.gltf"), meshC);
 	EXPECT_EQ(world.Blas(modelB, meshB), nullptr) << "no BLAS without published buffers";
 	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, ARefusedGroupFailsItsMeshAloneUntilAReplacementPublishesAndItsNeighboursPublish)
+{
+	CGeometryWorld world;
+	world.Gate.RefuseGroup(0u, 1u);   // mesh B's writes in the first batch, as a backend refuses a write it never accepts
+	const SSyntheticMesh a = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 2u, 2u);
+	const SSyntheticMesh b2 = world.Mesh(36u, 108u, 3u, 4u);
+	const SSyntheticMesh c = world.Mesh(40u, 120u, 1u, 3u);
+	const HAsset meshA = world.AddMesh("Models/A.gltf#mesh:#flat", a);
+	const HAsset meshB = world.AddMesh("Models/B.gltf#mesh:#flat", b);
+	const HAsset meshC = world.AddMesh("Models/C.gltf#mesh:#flat", c);
+	const HAsset modelB = world.AddModel("Models/B.gltf", meshB);
+	test::CLogCapture capture;
+	for (const HAsset mesh : { meshA, meshB, meshC })
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "Models/A.gltf#mesh:#flat", "Models/C.gltf#mesh:#flat" }));
+	const SGeometryPoolSlotState failed = world.Pool.GetSlotState(meshB);
+	EXPECT_TRUE(failed.bFailed);
+	EXPECT_FALSE(failed.bPublished);
+	EXPECT_FALSE(failed.bQueued);
+	EXPECT_EQ(failed.Uses, 1u);
+	EXPECT_EQ(world.Pool.GetBuffers(meshB), nullptr);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u) << "one line";
+	const FString line = FirstLineWith(capture, FailureCode());
+	EXPECT_TRUE(line.Contains("Models/B.gltf#mesh:#flat")) << line.CStr();
+	const FString chain = FRT_WITH_DEV_TOOLS ? FString("the mesh of Models/B.gltf")
+		: FString::Format("the mesh of model {:016x}", world.Table.GetId64(modelB).Value);
+	EXPECT_TRUE(line.Contains(chain)) << "the referrer chain: " << line.CStr();
+	EXPECT_TRUE(line.Contains("the I/O backend refused its GPU write")) << line.CStr();
+	EXPECT_TRUE(line.Contains("-byte buffer write; the Gate backend takes at most")) << "the refused write's size and the backend's limit: "
+		<< line.CStr();
+	EXPECT_FALSE(line.Contains("the mesh loaded before stays")) << "no version of it was published before";
+	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
+	EXPECT_EQ(world.Pool.GetStats().UploadedBytes, a.VertexBytes.size() + a.IndexBytes.size() + a.RtVertexBytes.size()
+		+ c.VertexBytes.size() + c.IndexBytes.size() + c.RtVertexBytes.size()) << "a refused write uploads nothing";
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "Models/B.gltf#mesh:#flat" })) << "its buffers released";
+
+	// Its uses draw nothing until a replacement publishes; a reload of it is written and published as any replacement.
+	world.Replace(meshB, b2);
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(meshB), b2);
+	const SGeometryPoolSlotState replaced = world.Pool.GetSlotState(meshB);
+	EXPECT_TRUE(replaced.bPublished);
+	EXPECT_FALSE(replaced.bFailed);
+	EXPECT_EQ(replaced.PublishedContentVersion, 2u);
+	EXPECT_EQ(replaced.Uses, 1u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u) << "nothing of it was published before";
+	EXPECT_EQ(b.Streams.Vertices.Block.GetRefCount(), 1u) << "the failed version left the pool";
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, BuffersThatCannotBeCreatedFailTheirMeshAloneWithOneLineAndNoWrite)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 2u, 2u);
+	const SSyntheticMesh c = world.Mesh(40u, 120u, 1u, 3u);
+	const SSyntheticMesh d = world.Mesh(24u, 72u, 1u, 4u);
+	const HAsset meshA = world.AddMesh("Models/A.gltf#mesh:#flat", a);
+	const HAsset meshB = world.AddMesh("Models/B.gltf#mesh:#flat", b);
+	const HAsset meshC = world.AddMesh("Models/C.gltf#mesh:#flat", c);
+	const HAsset meshD = world.AddMesh("Models/D.gltf#mesh:#flat", d);
+	const HAsset modelB = world.AddModel("Models/B.gltf", meshB);
+	(void)world.AddModel("Models/D.gltf", meshD);
+	test::CLogCapture capture;
+
+	// B's Create fails outright; A, used after it, publishes.
+	world.Device.FailCreates = 1u;
+	world.Pool.AddGpuUse(meshB);
+	world.Pool.AddGpuUse(meshA);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "Models/B.gltf#mesh:#flat", "Models/A.gltf#mesh:#flat" }));
+	EXPECT_EQ(world.Device.FailedCreates, 1u);
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "Models/A.gltf#mesh:#flat" }));
+	EXPECT_TRUE(world.Pool.GetSlotState(meshB).bFailed);
+	EXPECT_EQ(world.Pool.GetBuffers(meshB), nullptr);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u);
+	const FString line = FirstLineWith(capture, FailureCode());
+	EXPECT_TRUE(line.Contains("Models/B.gltf#mesh:#flat")) << line.CStr();
+	const FString chain = FRT_WITH_DEV_TOOLS ? FString("the mesh of Models/B.gltf")
+		: FString::Format("the mesh of model {:016x}", world.Table.GetId64(modelB).Value);
+	EXPECT_TRUE(line.Contains(chain)) << "the referrer chain: " << line.CStr();
+	EXPECT_TRUE(line.Contains("its GPU buffers could not be created")) << line.CStr();
+
+	// D's set is made, but one of the buffers it needs has no native resource for I/O: it fails too, and the set it got is
+	// released at the next tick; C, used after it, publishes.
+	world.Device.DropRtNativeForIo = 1u;
+	world.Pool.AddGpuUse(meshD);
+	world.Pool.AddGpuUse(meshC);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "Models/A.gltf#mesh:#flat", "Models/C.gltf#mesh:#flat" }));
+	EXPECT_TRUE(world.Pool.GetSlotState(meshD).bFailed);
+	EXPECT_EQ(world.Pool.GetBuffers(meshD), nullptr);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 2u);
+	EXPECT_EQ(CountLines(capture, "Models/D.gltf#mesh:#flat (the mesh of"), 1u);
+	EXPECT_EQ(CountLines(capture, "its GPU buffers could not be created"), 2u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "Models/D.gltf#mesh:#flat" })) << "the set D got";
+
+	// No write was issued for either: each tick's batch has its one good mesh's group alone.
+	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
+	ASSERT_EQ(issued.size(), 2u);
+	for (const CGpuWriteGate::SIssued& batch : issued)
+	{
+		EXPECT_EQ(batch.GroupEnds.size(), 1u);
+	}
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Failed, 2u);
+	EXPECT_EQ(stats.Published, 2u);
+	EXPECT_EQ(stats.BuffersCreated, 6u) << "A's and C's";
+	EXPECT_EQ(stats.Released, 1u) << "D's set";
+	// A use again does not try again: a failed mesh waits for a replacement.
+	world.Pool.RemoveGpuUse(meshB);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 4u);
+	ASSERT_NE(world.Blas(world.NewSlot("Model A"), meshA), nullptr);
+	ASSERT_NE(world.Blas(world.NewSlot("Model C"), meshC), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed mesh holds up no idle";
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 2u);
 	ExpectClean(world);
 }
 
@@ -1824,7 +1979,8 @@ TEST(GpuGeometryPoolTest, TheDetachDrainWaitsForTheBatchInFlightRefusesALateAdmi
 	EXPECT_EQ(stats.ResidentCount, 0u);
 	EXPECT_EQ(stats.PendingCount, 0u);
 	EXPECT_EQ(stats.BlasBytes, 0u);
-	EXPECT_EQ(stats.PlacedBytes, 0u) << "no range (a fake device has no allocator; the GPU test checks the device's)";
+	// No placed range is left either, but a fake device places nothing (the pool's ranges are its nvrhi device side's
+	// allocator's): GpuGeometryPoolGpuTest, on the hardware adapter, checks the drain leaves none.
 	EXPECT_TRUE(world.Pool.IsIdle()) << "no batch";
 	EXPECT_FALSE(world.Pool.GetSlotState(meshA).bAdmitted);
 	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), bSeam ? Names({ "A", "B" }) : Names({ "A", "B", "C" }))
@@ -1913,7 +2069,8 @@ TEST(GpuGeometryPoolTest, ChargesAndStatsFollowEveryStep)
 	EXPECT_EQ(stats.ResidentBytes, 6u * range);
 	EXPECT_EQ(stats.PendingCount, 0u);
 	EXPECT_EQ(stats.UploadedBytes, 7200u + 1200u + 2800u + 3600u + 600u + 1400u);
-	EXPECT_EQ(stats.Heaps, 0u) << "a fake device places nothing";
+	// Heaps and PlacedBytes are the nvrhi device side's allocator's figures: a fake device places nothing, and
+	// GpuGeometryPoolGpuTest checks them.
 
 	const HAsset model = world.NewSlot("Model");
 	ASSERT_NE(world.Blas(model, mesh), nullptr);
