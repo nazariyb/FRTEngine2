@@ -1,7 +1,8 @@
 // TAssetSpan (Assets/Runtime/AssetSpan.h; AssetManager-Design §8.5, I21; M9a decision 3; piece S0b). Invariants: a span
 // made by MakeAssetSpan views exactly Count elements at its offset in its block, which it keeps alive with one reference;
-// copies share the block and the elements; the block is freed when the last span over it (and the last other holder)
-// goes; the empty span - default, or of Count 0 - holds no block and views nothing; and, where asserts are compiled in,
+// copies share the block and the elements; a move takes the reference and leaves the source the empty span; the block is
+// freed when the last span over it (and the last other holder) goes; the empty span - default, of Count 0, or moved
+// from - holds no block and views nothing; and, where asserts are compiled in,
 // a span past its block's end, a misaligned one and an index past the span assert. 24 bytes (static_assert in the
 // header, R9b pins it for v10).
 #include <gtest/gtest.h>
@@ -62,9 +63,28 @@ TEST(AssetSpanTest, ASpanViewsItsElementsAtItsOffsetAndItsCopiesShareTheBlock)
 		EXPECT_EQ(copy.Block, span.Block);
 		EXPECT_EQ(copy.Data, span.Data) << "copies share the elements";
 		EXPECT_EQ(copy.Count, span.Count);
-		const TAssetSpan<uint32> moved = std::move(copy);
+		TAssetSpan<uint32> moved = std::move(copy);
 		EXPECT_EQ(block.GetRefCount(), 3u) << "a move moves the reference";
 		EXPECT_EQ(moved[1], 3u);
+		// The moved-from span is the empty span: it views nothing once it holds no reference, so neither it nor a copy of it
+		// reads the block after the last holder freed it.
+		EXPECT_TRUE(copy.empty()) << "a moved-from span is the empty span";
+		EXPECT_EQ(copy.Data, nullptr);
+		EXPECT_EQ(copy.Count, 0u);
+		EXPECT_FALSE(copy.Block.IsValid());
+		TAssetSpan<uint32> assigned = MakeAssetSpan<uint32>(block, 4u, 1u);
+		EXPECT_EQ(block.GetRefCount(), 4u);
+		assigned = std::move(moved);
+		EXPECT_EQ(block.GetRefCount(), 3u) << "a move-assignment drops the target's reference and takes the source's";
+		EXPECT_EQ(assigned.size(), 10u);
+		EXPECT_EQ(assigned[1], 3u);
+		EXPECT_TRUE(moved.empty()) << "a span moved from by assignment is the empty span";
+		EXPECT_EQ(moved.Data, nullptr);
+		EXPECT_FALSE(moved.Block.IsValid());
+		const TAssetSpan<uint32> copyOfMovedFrom = moved;
+		EXPECT_TRUE(copyOfMovedFrom.empty());
+		EXPECT_FALSE(copyOfMovedFrom.Block.IsValid());
+		EXPECT_EQ(block.GetRefCount(), 3u);
 	}
 	EXPECT_EQ(block.GetRefCount(), 1u) << "every span let go of the block";
 }

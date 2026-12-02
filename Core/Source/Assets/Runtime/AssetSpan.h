@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 #include "Asserts.h"
 #include "CoreTypes.h"
@@ -17,7 +18,8 @@
  *
  * { SAssetHeapBlock Block; const T* Data; uint64 Count; }, 24 bytes, module ABI from v10 (pinned by GameModuleAbiTest with
  * R9b's bump). Copying a span adds one reference to its block (one atomic increment); copies share the block and the
- * elements, which nobody writes through a span. Data points into Block's memory (or is null for the empty span), and
+ * elements, which nobody writes through a span. Moving one takes its reference and leaves it the empty span (as a moved-from
+ * SAssetHeapBlock is empty). Data points into Block's memory (or is null for the empty span), and
  * [Data, Data + Count) lies inside it: MakeAssetSpan is the one way to make a non-empty span, and it asserts both. T is
  * trivially copyable and trivially destructible: the elements are bytes in a heap block, never constructed or destroyed
  * one by one.
@@ -41,6 +43,28 @@ struct TAssetSpan
 	SAssetHeapBlock Block;      // the block Data lies in; empty for the empty span
 	const T* Data = nullptr;    // the first element; null for the empty span
 	uint64 Count = 0u;          // elements
+
+	TAssetSpan () noexcept = default;
+	TAssetSpan (const TAssetSpan&) noexcept = default;
+	TAssetSpan& operator= (const TAssetSpan&) noexcept = default;
+	// A move takes the reference and leaves the source the empty span: a span that held no block but still viewed its
+	// elements would read them after their last holder freed them (and so would every copy made of it).
+	TAssetSpan (TAssetSpan&& Other) noexcept
+		: Block(std::move(Other.Block))
+		, Data(std::exchange(Other.Data, nullptr))
+		, Count(std::exchange(Other.Count, uint64 { 0u }))
+	{}
+	TAssetSpan& operator= (TAssetSpan&& Other) noexcept
+	{
+		if (this != &Other)
+		{
+			Block = std::move(Other.Block);
+			Data = std::exchange(Other.Data, nullptr);
+			Count = std::exchange(Other.Count, uint64 { 0u });
+		}
+		return *this;
+	}
+	~TAssetSpan () = default;
 
 	[[nodiscard]] size_t size () const noexcept { return static_cast<size_t>(Count); }
 	[[nodiscard]] bool empty () const noexcept { return Count == 0u; }
