@@ -25,8 +25,9 @@
 // Through the real build service over a scratch project (after piece L7: Document routes a frt.Material document to the
 // builder, gathering declares `base:`), with a DDC of its own and the builder's runs counted per step:
 // - a cold C -> B -> A restarts each dependent exactly once and builds A once; C's mask is the union of the chain's; a warm
-//   start over the same BuildState and DDC builds no output again, though each dependent still restarts once (an Upstream
-//   input is current only once the restarted step holds its upstream's summary: BuildService.cpp);
+//   start over the same BuildState and DDC runs no builder at all: every step of the chain is a main-thread state hit, an
+//   Upstream input judged current from its upstream's entry (M9a decision 12), as C still is after an unrelated file's edit
+//   (the key case below);
 // - an edit of A rebuilds B and C, and the catalog lists A, B and C to a loader that asked for them, never an unrelated
 //   material, which stays a BuildState hit;
 // - a cycle of bases fails with the scheduler's cycle error naming the chain, and nothing waits; a base naming nothing is
@@ -1632,7 +1633,7 @@ TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBas
 	CBuildService& again = MakeService();
 	ASSERT_EQ(Build(again, c), EEnsureResult::Ready) << Failure(again, c).CStr();
 	EXPECT_EQ(EntryOf(MaterialGuid)->Key, entry->Key);
-	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "its one run returned NeedInputs; its restart found the entry current";
+	EXPECT_EQ(RunsOf(MaterialGuid), 0u) << "a main-thread state hit: its Upstream input judged current from B's entry (M9a decision 12)";
 }
 
 // Facet None (decision 13): one key for Win64-D3D12 and Win64-Headless, so a Headless service is served the D3D12 build
