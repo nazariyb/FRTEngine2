@@ -25,6 +25,9 @@
 // the shape of every line, mount path order, the materials of each model in index order, the models exactly Demo's committed
 // glTFs, the transients exactly the templates' calls). Each LoadFromFile counts one Assimp import (NoteModelImport). The
 // models are read in place, read-only.
+// From K9b (decision 18) LoadFromFile imports through the one import function, ImportGltfScene, and the one I/O system; each
+// model line is also made by the route that outlives LoadFromFile (R9b deletes it): ImportGltfScene over the test's own
+// platform:: file source, ConvertModel and ComputeMeshDerived, one counted import, and it equals the golden's line too.
 // TheAssimpMaterialOrderMatchesAssimp holds the golden's "gltf <Order[N]>" to Assimp itself (decision 10): on all six Demo
 // glTFs, ImportMaterial(N)'s base colour, metallic and roughness factors and its base-colour, normal and metallic-roughness
 // texture URIs are glTF material Order[N]'s (GltfAssimpMaterialOrder over cgltf's parse), read from the JSON by Core's own
@@ -48,8 +51,11 @@
 
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Pipeline/Builders/ModelKernel.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssimpRecordingIo.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/GltfTranslate.h"
 #include "Assets/Types/MeshContentsLine.h"
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
@@ -424,6 +430,88 @@ FString FormatRecordedDefault (const graphics::SMaterialFields& M)
 	return text;
 }
 
+/**
+ * A glTF's files read by path through platform:: (the test's file source for the one recording I/O system, as LoadFromFile's
+ * until R9b): the root by its path, every other name Assimp opens as a file path.
+ */
+class CGoldenFileSource final : public IGltfFileSource
+{
+public:
+	explicit CGoldenFileSource (const std::filesystem::path& InFile)
+		: File(InFile)
+	{}
+
+	std::optional<std::span<const uint8>> ReadRoot () override
+	{
+		if (!Root)
+		{
+			Root = platform::ReadFileBytes(File);
+		}
+		return Root ? std::optional<std::span<const uint8>>(*Root) : std::nullopt;
+	}
+
+	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	{
+		return platform::ReadFileBytes(Name.ToPath());
+	}
+
+private:
+	std::filesystem::path File;
+	std::optional<std::vector<uint8>> Root;
+};
+
+// A model's line through the route that outlives LoadFromFile: ImportGltfScene over the test's file source (the settings'
+// defaults), ConvertModel and ComputeMeshDerived; OutImports: the imports it counted.
+FString ModelLineThroughImport (const SModelFile& Model, uint64& OutImports)
+{
+	const uint64 importsBefore = GetModelImportsCount();
+	const FString name = FString::FromPath(Model.File);
+	CGoldenFileSource files(Model.File);
+	CAssimpRecordingIo io(files, name.View());
+	CGltfScene scene;
+	FString error;
+	const bool bImported = ImportGltfScene(io.GetIoSystem(), name.View(), SModelSettingsEcho {}, scene, error);
+	OutImports = GetModelImportsCount() - importsBefore;
+	if (!bImported)
+	{
+		return FString::Format("{} failed {}", Model.MountPath, error);
+	}
+	// Decision 10's checks hold on the file (Translate's), so Assimp's material count is the retrieval order's plus its default.
+	const std::optional<std::span<const uint8>> root = files.ReadRoot();
+	const TGltfDataPtr document = root ? ParseGltfJson(*root, &error) : TGltfDataPtr();
+	if (!document)
+	{
+		return FString::Format("{} failed {}", Model.MountPath, error);
+	}
+	const std::vector<uint32> order = GltfAssimpMaterialOrder(*document);
+	if (!CheckGltfMaterialOrder(*scene.Get(), *document, order, error))
+	{
+		return FString::Format("{} failed {}", Model.MountPath, error);
+	}
+	SModelStreams streams;
+	if (!ConvertModel(*scene.Get(), SModelConvertOptions {}, streams, error))
+	{
+		return FString::Format("{} failed {}", Model.MountPath, error);
+	}
+	std::vector<graphics::SMeshSection> sections(streams.Sections.size());
+	for (size_t s = 0u; s < streams.Sections.size(); ++s)
+	{
+		const SModelSection& from = streams.Sections[s];
+		sections[s] = graphics::SMeshSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex };
+	}
+	SMeshDerived derived;
+	ComputeMeshDerived(streams.Vertices, streams.Indices, sections, derived);
+	SMeshContents contents;
+	contents.Vertices = AsBytes(streams.Vertices.data(), streams.Vertices.size() * SVertexBytes);
+	contents.Indices = AsBytes(streams.Indices.data(), streams.Indices.size() * sizeof(uint32));
+	contents.RtVertices = derived.RtVertices;
+	contents.Sections = sections;
+	contents.BoundsMin = derived.BoundsMin;
+	contents.BoundsMax = derived.BoundsMax;
+	return FString::Format("{} vertices {} indices {} sections {} materials {} {}", Model.MountPath, streams.Vertices.size(), streams.Indices.size(),
+		streams.Sections.size(), order.size() + 1u, FormatMeshContentsLine(contents));
+}
+
 // What one model's lines are made of now: its golden lines (the model line and one line per Assimp material, or its failed
 // line), and, in dev builds with the renderer, its model line through the GPU scene's seam as well.
 struct SModelLines
@@ -709,6 +797,11 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	{
 		SModelLines made = LinesThroughKernel(model);
 		EXPECT_EQ(made.Imports, 1u) << model.MountPath.CStr() << ": LoadFromFile counts its one Assimp import (NoteModelImport)";
+		uint64 directImports = 0u;
+		const FString direct = ModelLineThroughImport(model, directImports);
+		EXPECT_EQ(directImports, 1u) << model.MountPath.CStr() << ": ImportGltfScene counts its one Assimp import";
+		EXPECT_EQ(direct, made.Lines.empty() ? FString() : made.Lines.front()) << model.MountPath.CStr()
+			<< ": ImportGltfScene, ConvertModel and ComputeMeshDerived give another model line than LoadFromFile";
 		gpuSceneLines.push_back(std::move(made.ModelLineThroughGpuScene));
 		for (FString& line : made.Lines)
 		{

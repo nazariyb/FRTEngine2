@@ -4,9 +4,9 @@
 #include <atomic>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <utility>
-#include <assimp/Importer.hpp>
-#include <assimp/postprocess.h>
+#include <vector>
 #include <assimp/scene.h>
 #include <assimp/GltfMaterial.h>
 #include <assimp/material.h>
@@ -16,10 +16,12 @@
 
 #include "Mesh.h"
 #include "Assets/Pipeline/Builders/ModelKernel.h"
+#include "Assets/Pipeline/Importers/AssimpRecordingIo.h"
+#include "Assets/Pipeline/Importers/GltfTranslate.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
-#include "Graphics/AssimpWideIO.h"
 #include "Memory/Memory.h"
+#include "Platform/FileSystem.h"
 
 #include "Render/MaterialLibrary.h"
 #include "Render/MaterialUseRecorder.h"
@@ -124,6 +126,39 @@ SMaterial MakeDefaultMaterial (const aiMaterial& Material, const assets::SModelM
 	}
 	return m;
 }
+
+/**
+ * The runtime import's files (M9a decision 18, until R9b deletes the import): the model by its path, and every other name
+ * Assimp opens (the model's folder, then a URI) as a file path, read through platform:: - what CAssimpWideIOSystem opened
+ * before, every name Windows allows included. The two-form URI rule is the recording I/O's (AssimpRecordingIo.h).
+ */
+class CModelFileSource final : public assets::IGltfFileSource
+{
+public:
+	explicit CModelFileSource (const std::filesystem::path& InFile)
+		: File(InFile)
+	{}
+
+	std::optional<std::span<const uint8>> ReadRoot () override
+	{
+		if (!bRootRead)
+		{
+			bRootRead = true;
+			RootBytes = platform::ReadFileBytes(File);
+		}
+		return RootBytes ? std::optional<std::span<const uint8>>(*RootBytes) : std::nullopt;
+	}
+
+	std::optional<std::vector<uint8>> Read (FStringView Name) override
+	{
+		return platform::ReadFileBytes(Name.ToPath());
+	}
+
+private:
+	std::filesystem::path File;
+	bool bRootRead = false;
+	std::optional<std::vector<uint8>> RootBytes;
+};
 }
 
 SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, const std::filesystem::path& TextureOverride, CMaterialLibrary& MaterialLibrary)
@@ -135,29 +170,22 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 	//
 	// UVs: assimp stores bottom-left-origin UVs; FlipUVs restores glTF's top-left origin, which
 	// is also D3D's, and negates the bitangents to match.
-	Assimp::Importer importer;
-	// Opens the model and its side files (buffers) by their UTF-16 names, which Assimp's own
-	// handler cannot do for every name Windows allows (AssimpWideIO.h). The importer owns it.
-	importer.SetIOHandler(new CAssimpWideIOSystem());
-	importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
+	//
+	// Assimp runs through the one import function and the one I/O system (M9a decision 18; GltfTranslate.h, which owns the
+	// flags and counts the import), here over the model's files read by path, with the settings' defaults (Flatten, Generate,
+	// ScaleFactor 1): what the Model.Gltf importer's Translate step imports, so both give one scene.
 	const FString fileName = FString::FromPath(File);
-	// Every Assimp import is counted (M9a decision 18: the host lines' `imports`).
-	assets::NoteModelImport();
-	const aiScene* scene = importer.ReadFile(
-		fileName.CStr(),
-		aiProcess_Triangulate |
-		aiProcess_SortByPType |
-		aiProcess_OptimizeMeshes |
-		aiProcess_FlipUVs |
-		aiProcess_PreTransformVertices |
-		aiProcess_GenSmoothNormals |
-		aiProcess_CalcTangentSpace);
-	if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode)
+	CModelFileSource files(File);
+	assets::CAssimpRecordingIo io(files, fileName.View());
+	assets::CGltfScene imported;
+	FString importError;
+	if (!assets::ImportGltfScene(io.GetIoSystem(), fileName.View(), assets::SModelSettingsEcho {}, imported, importError))
 	{
-		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), importer.GetErrorString());
+		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), importError.CStr());
 		frt_assert(false);
 		return {};
 	}
+	const aiScene* scene = imported.Get();
 
 	// The flattened streams and the sections, through the model kernel (M9a decision 18), as Translate makes them.
 	assets::SModelStreams streams;
