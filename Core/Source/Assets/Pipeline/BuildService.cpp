@@ -883,18 +883,25 @@ SRemapTarget FindRemapTarget (const CRegistryView& View, SAssetId64 RecordId, FS
 	return remap;
 }
 
-// A Remap input's hash (RemapInputKind): the target's GUID and SubId, then its asset type, little endian.
-hash::SContentHash HashRemapResolution (const SRemapTarget& Remap) noexcept
+/**
+ * A Remap input's hash (RemapInputKind): the target's GUID and SubId (little endian), then its asset type's stable name
+ * (CAssetTypeRegistry's "frt.Material"; nothing for Invalid). Never the EAssetTypeIndex number, which RegistryTypes.h keeps
+ * out of everything persisted: a game module's asset type takes the index after Core's in registration order, so two
+ * processes may number it differently, and the hash goes into BuildState.
+ */
+hash::SContentHash HashRemapResolution (const SRemapTarget& Remap)
 {
-	uint8 bytes[SGuid::Size + 8u + 2u] = {};
-	std::memcpy(bytes, Remap.Target.Guid.Bytes, SGuid::Size);
+	std::vector<uint8> bytes(SGuid::Size + 8u);
+	std::memcpy(bytes.data(), Remap.Target.Guid.Bytes, SGuid::Size);
 	for (uint32 i = 0u; i < 8u; ++i)
 	{
 		bytes[SGuid::Size + i] = static_cast<uint8>(Remap.Target.SubId >> (8u * i));
 	}
-	const uint16 assetType = static_cast<uint16>(Remap.AssetType);
-	bytes[SGuid::Size + 8u] = static_cast<uint8>(assetType);
-	bytes[SGuid::Size + 9u] = static_cast<uint8>(assetType >> 8u);
+	if (Remap.AssetType != EAssetTypeIndex::Invalid)
+	{
+		const std::span<const uint8> name = CAssetTypeRegistry::Get().Get(Remap.AssetType).Name.AsBytes();
+		bytes.insert(bytes.end(), name.begin(), name.end());
+	}
 	return hash::HashContent(bytes);
 }
 
@@ -1258,7 +1265,8 @@ public:
 
 	/**
 	 * M9a decision 16: the record's `SubAssets.Remap` target for Label (FindRemapTarget, through the plan's registry view),
-	 * recorded as the "Remap" input Label, hashed as a ResolvePath answer is: the target's id, or the zero id for none.
+	 * recorded as the "Remap" input Label: the target's id (the zero id for none) and its asset type's name, together
+	 * (HashRemapResolution).
 	 */
 	bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
