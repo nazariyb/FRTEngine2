@@ -167,11 +167,12 @@ FRT_BUILDER("Mesh", "f2e300b6a33b4cdc965b0a7994efc6bd", "e5b4b3b90bc60e34",
 	"Core/Source/Assets/Types/CookedContainer.*")
 
 // A Model.Gltf record's model (M9a piece K9b, decisions 10, 16, 21, 48): the import table - the mesh, then each material in
-// Assimp's order or its SubAssets.Remap target (checked to be a frt.Material through its Header) - and the payload indexing
-// it, a Header only. The sources are the builder, the cooked model format, the intermediate's codec, the cooked container
-// layouts (CookedContainer's reader too: a Remap target's Header) and the asset ids (MakeSubId of each label, written into
-// the import table).
-FRT_BUILDER("Model", "3180ce87c8aa44d3845a6afa63b629d3", "6622fb23823a8813",
+// Assimp's order or its SubAssets.Remap target (checked to be a frt.Material by the asset type the registry holds for it,
+// which the Remap input records; the target is never built for it) - and the payload indexing it, a Header only. The sources
+// are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
+// CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
+// label, written into the import table).
+FRT_BUILDER("Model", "d5e68326d4084f6d9715665be4d7eb04", "59b73259935c10ee",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"

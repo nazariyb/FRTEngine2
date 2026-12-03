@@ -11,7 +11,11 @@
 //   names it (SubAssets.Remap: the file has no sub-asset ...);
 // - a hand-written Remap whose target document has the model's own imported material as its `base:` builds (no cycle): the
 //   model's import is the document, the document's base the imported material;
-// - a Remap target that is no frt.Material (a texture) is BUILD001 at SubAssets.Remap.<label>;
+// - a Remap target that is no frt.Material (a texture; a glTF-native mesh: sub-asset, which has no build) is BUILD001 at
+//   SubAssets.Remap.<label>, by the asset type the registry holds for it (decision 16);
+// - the target is never built for that check: a target whose own build fails (a `base:` naming a vanished label), or whose
+//   `base:` names the model itself, leaves the model building with the target as written, and a saved edit of the target
+//   rebuilds no model; the type is part of the recorded Remap answer, so another type under the target's id rebuilds it;
 // - the record alone is the Model builder's: a sub-asset is BUILD001; an intermediate not current yet is NeedInputs.
 // Dev builds only (the builder is dev-only); every wait bounded.
 #include <gtest/gtest.h>
@@ -224,6 +228,105 @@ TEST_F(ModelBuilderTest, ARemapTargetThatIsNoMaterialIsBuild001AtItsFieldPath)
 	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("is no frt.Material")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ARemapToASubAssetWithNoBuildIsBuild001AtItsFieldPathByTheRegistrysType)
+{
+	// mesh:#0 is a glTF-native mesh entry (frt.Mesh), which nothing builds: its type is the registry's to say, not a build's.
+	WriteModel(FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"mesh:#0\" }}\n", ModelGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf(ModelPath), &failure), EEnsureResult::Failed);
+	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("is no frt.Material (the registry holds it as frt.Mesh)")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ARemapTargetWhoseOwnBuildFailsIsKeptAsWrittenAndTheModelBuilds)
+{
+	// The document's base names a label the glTF does not have: the document's own BUILD001 (decision 16), never the model's.
+	WriteModel(RemapMeta("material:A", TargetGuid).View());
+	WriteMaterialDocument("Цілі/Зламана.frt", TargetGuid,
+		FString::Format("base: {{ $asset: {}, sub: \"material:Vanished\" }}\nroughness: 0.25\n", ModelGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SCookedModel cooked = BuildModel(service);
+	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+	EXPECT_EQ(cooked.Imports, expected) << "the target as written: its failure is its load's to report";
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Зламана.frt"), &failure), EEnsureResult::Failed);
+	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ARemapTargetWhoseBaseIsTheModelItselfClosesNoCycle)
+{
+	// A mistaken `base:` naming the model (not one of its materials): the document fails on its own (a base that is no
+	// material), and the model, which never builds its Remap target, builds.
+	WriteModel(RemapMeta("material:A", TargetGuid).View());
+	WriteMaterialDocument("Цілі/Петля.frt", TargetGuid, FString::Format("base: {{ $asset: {} }}\nroughness: 0.25\n", ModelGuid).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SCookedModel cooked = BuildModel(service);
+	const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), Asset(TargetGuid), Self(DefaultMaterialLabel) };
+	EXPECT_EQ(cooked.Imports, expected);
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Петля.frt"), &failure), EEnsureResult::Failed);
+	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
+	EXPECT_FALSE(failure.View().Contains("cycle")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ASavedEditOfARemapTargetRebuildsTheTargetAndNoModel)
+{
+	WriteModel(RemapMeta("material:A", TargetGuid).View());
+	WriteMaterialDocument("Цілі/Ціль.frt", TargetGuid, "roughness: 0.25\n");
+	StartRegistry();
+	{
+		CBuildService& service = MakeService();
+		(void)BuildModel(service);
+		FString failure;
+		EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Ціль.frt"), &failure), EEnsureResult::Ready) << failure.CStr();
+		EndServices();
+	}
+
+	// The target's content changes, its type does not: the model's inputs (its intermediate, the Remap answer) are current.
+	WriteContent("Цілі/Ціль.frt", "$type: frt.Material\n$version: 4\nroughness: 0.75\n");
+	Rescan({ "/Project/Цілі" });
+	CBuildService& service = MakeService();
+	const SCookedModel cooked = BuildModel(service);
+	EXPECT_EQ(cooked.Imports[2], Asset(TargetGuid));
+	EXPECT_EQ(service.GetCounters().Builds, 0u) << "the model is current: it never read the target's content";
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf("/Project/Цілі/Ціль.frt"), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Builds, 1u) << "the target alone";
+}
+
+TEST_F(ModelBuilderTest, ARemapTargetWhoseTypeChangesUnderTheSameIdRebuildsTheModel)
+{
+	// The Remap input records the target's asset type with its id: the material document gone and a texture taking its GUID
+	// makes the model's step stale, and its rebuild is BUILD001 (beside the last good output, which stays published: M8
+	// decision 54's rule for a failed step).
+	WriteModel(RemapMeta("material:A", TargetGuid).View());
+	WriteMaterialDocument("Цілі/Ціль.frt", TargetGuid, "roughness: 0.25\n");
+	StartRegistry();
+	{
+		CBuildService& service = MakeService();
+		(void)BuildModel(service);
+		EndServices();
+	}
+
+	std::error_code ec;
+	std::filesystem::remove(ContentPath("Цілі/Ціль.frt"), ec);
+	std::filesystem::remove(ContentPath("Цілі/Ціль.frt.meta"), ec);
+	CopyDemo("Models/Duck/DuckCM.png", "Цілі/Ціль.png");
+	WriteMeta("Цілі/Ціль.png", TargetGuid);
+	Rescan({ "/Project/Цілі" });
+	CBuildService& service = MakeService();
+	EXPECT_EQ(Build(service, IdOf(ModelPath)), EEnsureResult::Ready) << "the last good output";
+	const FString failure = Failure(service, IdOf(ModelPath));
+	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("is no frt.Material (the registry holds it as frt.Texture)")) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Builds, 1u) << "the model's step ran again";
 }
 
 TEST(ModelBuilderDirectTest, ASubAssetIsBuild001AndAnIntermediateNotCurrentYetIsNeedInputs)

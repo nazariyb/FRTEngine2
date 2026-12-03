@@ -187,7 +187,7 @@ public:
 		}
 		return IntermediateResult;
 	}
-	bool GetSubAssetRemap (FStringView Label, SAssetId& Out) override
+	bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		RemapsAsked.emplace_back(Label);
 		for (const auto& [label, target] : Remaps)
@@ -195,10 +195,12 @@ public:
 			if (label.View() == Label)
 			{
 				Out = target;
+				OutAssetType = EAssetTypeIndex::Material;
 				return true;
 			}
 		}
 		Out = SAssetId {};
+		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
 

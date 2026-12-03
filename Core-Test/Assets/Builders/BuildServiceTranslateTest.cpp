@@ -352,7 +352,8 @@ public:
 		for (const FStringLiteral label : PartLabels)
 		{
 			SAssetId target;
-			const bool bRemapped = Context.GetSubAssetRemap(label, target);
+			EAssetTypeIndex targetType = EAssetTypeIndex::Invalid;
+			const bool bRemapped = Context.GetSubAssetRemap(label, target, targetType);
 			test::detail::AppendText(header, FString::Format("remap {} -> {}\n", label, bRemapped ? target.Guid.ToString() : FString("none")).View());
 		}
 		GMainBuilds.fetch_add(1u, std::memory_order_acq_rel);

@@ -9,7 +9,6 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
-#include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/MeshTypes.h"
 
 
@@ -24,11 +23,12 @@
  * 2. the import table (decision 21): import 0 the mesh `{zero GUID, SubId("mesh:#flat")}` (a zero GUID names this asset,
  *    §4.5), then one per Assimp material: `{zero GUID, SubId(label)}`, or the target the record's `SubAssets.Remap` names for
  *    that label (GetSubAssetRemap, a recorded key input: the one place Remap is applied, decision 16). A Remap target must be
- *    a frt.Material: its Header is read (GetUpstream, by content; NotReady returns NeedInputs once every target was asked)
- *    and one whose type is another is BUILD001 at `SubAssets.Remap.<label>`, as is one whose output the build service
- *    cannot hand over; a target no record has is kept as written (the usual reference problem, which loads and the cook
- *    report). The builder asks only for the labels the intermediate has, so a Remap key naming a vanished label changes
- *    nothing (the importer's Analyze warns about it);
+ *    a frt.Material: GetSubAssetRemap answers its asset type from the registry (recorded with the target), and one of another
+ *    type is BUILD001 at `SubAssets.Remap.<label>`; a target no record has is kept as written (the usual reference problem,
+ *    which loads and the cook report). The target is never built for this: its content, its build's success (a document
+ *    whose own build fails, one built in memory only) and its `base:` are its own, so an edit of it rebuilds no model and no
+ *    model step waits on it or can close a cycle through it. The builder asks only for the labels the intermediate has, so a
+ *    Remap key naming a vanished label changes nothing (the importer's Analyze warns about it);
  * 3. the Header (WriteCookedModel): the container with that import table and the payload indexing it - MeshImport 0, the
  *    materials' imports in index order, NodeCount 0 (no node table under `Hierarchy: Flatten`).
  * Each import is also an AddReference (Hard). Settings: none keyed (they are the Translate step's).
@@ -41,6 +41,25 @@ namespace
 // (the row's globs) and tied to the importer's label at compile time.
 constexpr FStringLiteral MeshLabel = "mesh:#flat";
 static_assert(FStringView(MeshLabel) == FStringView(FlatMeshLabel), "the Mesh and Model builders' label is GltfLabels.h's FlatMeshLabel");
+
+// A Remap target's asset type, for BUILD001's message: a Core asset type's stable name, else a game module's.
+FStringView DescribeAssetType (EAssetTypeIndex Type) noexcept
+{
+	switch (Type)
+	{
+	case EAssetTypeIndex::Unknown:        return "frt.Unknown";
+	case EAssetTypeIndex::Raw:            return "frt.Raw";
+	case EAssetTypeIndex::Texture:        return "frt.Texture";
+	case EAssetTypeIndex::Model:          return "frt.Model";
+	case EAssetTypeIndex::Mesh:           return "frt.Mesh";
+	case EAssetTypeIndex::Material:       return "frt.Material";
+	case EAssetTypeIndex::InputActionMap: return "frt.InputActionMap";
+	case EAssetTypeIndex::InputAction:    return "frt.InputAction";
+	case EAssetTypeIndex::DataAsset:      return "frt.DataAsset";
+	case EAssetTypeIndex::DataTable:      return "frt.DataTable";
+	default:                              return "a game module's asset type";
+	}
+}
 
 void Report (IBuildContext& Context, uint32 Code, FString Message, FStringView FieldPath = {})
 {
@@ -114,49 +133,23 @@ public:
 		SCookedModel model;
 		model.Imports.push_back(SCookedImport { SGuid {}, MakeSubId(MeshLabel) });
 		model.MeshImport = 0u;
-		bool bNeedInputs = false;
 		bool bFailed = false;
-		const uint64 materialTypeId = GetCookedTypeId("frt.Material");
 		for (const SModelMaterial& material : intermediate.Materials)
 		{
 			SCookedImport import { SGuid {}, MakeSubId(material.Label.View()) };
 			SAssetId target;
-			if (Context.GetSubAssetRemap(material.Label.View(), target))
+			EAssetTypeIndex targetType = EAssetTypeIndex::Invalid;
+			if (Context.GetSubAssetRemap(material.Label.View(), target, targetType))
 			{
-				const FString fieldPath = FString::Format("SubAssets.Remap.{}", material.Label);
-				SBlobView targetHeader;
-				switch (Context.GetUpstream(target, "Header", targetHeader))
+				// The target's type as the registry holds it, never its build: a target that fails to build, or is built in
+				// memory only, is that material's problem, which its load reports, and never the model's.
+				if (targetType != EAssetTypeIndex::Material && targetType != EAssetTypeIndex::Invalid)
 				{
-					case EInputResult::Ok:
-					{
-						SCookedDataView view;
-						FString why;
-						if (!ReadCookedDataChunk(targetHeader.Bytes, view, &why))
-						{
-							Report(Context, Build001, FString::Format("the Remap target of {} is no frt.Material: its Header does not read as one ({})",
-								material.Label, why), fieldPath.View());
-							bFailed = true;
-						}
-						else if (view.Header.TypeId != materialTypeId)
-						{
-							Report(Context, Build001, FString::Format("the Remap target of {} is no frt.Material (its cooked type is {:016x})", material.Label,
-								view.Header.TypeId), fieldPath.View());
-							bFailed = true;
-						}
-						break;
-					}
-					case EInputResult::NotReady:
-						bNeedInputs = true;
-						break;
-					case EInputResult::Missing:
-						break;   // no record has it: the usual reference problem, which a load and the cook report
-					case EInputResult::Failed:
-					default:
-						Report(Context, Build001, FString::Format("the Remap target of {} cannot be read, so its type cannot be checked", material.Label),
-							fieldPath.View());
-						bFailed = true;
-						break;
+					Report(Context, Build001, FString::Format("the Remap target of {} is no frt.Material (the registry holds it as {})", material.Label,
+						DescribeAssetType(targetType)), FString::Format("SubAssets.Remap.{}", material.Label).View());
+					bFailed = true;
 				}
+				// Invalid: no record has it - the usual reference problem, which a load and the cook report; kept as written.
 				import = SCookedImport { target.Guid, target.SubId };
 			}
 			model.MaterialImports.push_back(static_cast<uint32>(model.Imports.size()));
@@ -165,10 +158,6 @@ public:
 		if (bFailed)
 		{
 			return EBuildResult::Failed;
-		}
-		if (bNeedInputs)
-		{
-			return EBuildResult::NeedInputs;
 		}
 
 		// 3. The Header.

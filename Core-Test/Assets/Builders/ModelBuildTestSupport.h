@@ -419,9 +419,10 @@ public:
 		Out.Hash = hash::HashContent(Intermediate);
 		return assets::EInputResult::Ok;
 	}
-	bool GetSubAssetRemap (FStringView, assets::SAssetId& Out) override
+	bool GetSubAssetRemap (FStringView, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
 	{
 		Out = assets::SAssetId {};
+		OutAssetType = assets::EAssetTypeIndex::Invalid;
 		return false;
 	}
 

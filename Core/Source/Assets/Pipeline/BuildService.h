@@ -65,7 +65,8 @@ class CWorkerPool;
  * without the source (§7.4: "absent for steps fed only by upstream outputs"), so a source edit that leaves the intermediate's
  * bytes as they were rebuilds none of them (early cutoff); one that reads the source anyway records it as a File input.
  * GetSubAssetRemap answers from the record's Hard | Declared edge at FieldPath "SubAssets.Remap.<label>" (M9a decision 16)
- * and records a "Remap" input: the label, and the target's id or none.
+ * and records a "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target)
+ * or none.
  *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
