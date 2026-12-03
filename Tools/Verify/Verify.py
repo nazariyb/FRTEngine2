@@ -315,8 +315,11 @@ COOK_TEXTURES = {'Demo': 79, 'Blank': 0}
 # templates with a private DDC, 2026-12-01: Demo 4 fonts and 35 materials, Blank 4 fonts, 2 data documents and 3 materials,
 # for both targets). A package's cook must convert exactly this plus COOK_TEXTURES for a target with a renderer: its
 # textures, no image left beside them (decision 37: a count seen, not only the absence of a failure). M7's BASE (0b338aa)
-# cooked 4 and 6.
-BASE_COOKED = {('Demo', 'Win64-D3D12'): 39, ('Blank', 'Win64-D3D12'): 9, ('Demo', 'Win64-Headless'): 39, ('Blank', 'Win64-Headless'): 9}
+# cooked 4 and 6. M9a (K9's merge): Demo's cook also converts its 36 model materials (the material: sub-assets of its glTFs,
+# which the Material builder builds from each model's intermediate): 75 for both targets, from one FRT.bat package of a
+# copy of Demo at K9's merge with a private DDC (cooked 154 for Win64-D3D12: 75 and the 79 textures) and that copy's
+# Win64-Headless cook (cooked 75, 79 excluded). Blank has no model.
+BASE_COOKED = {('Demo', 'Win64-D3D12'): 75, ('Blank', 'Win64-D3D12'): 9, ('Demo', 'Win64-Headless'): 75, ('Blank', 'Win64-Headless'): 9}
 # The cook targets that convert textures (the ones whose games have a renderer: Assets/Targets.inl).
 TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 # The image files a package never holds once textures are cooked (M8 decision 29): no source image under its Content/.
