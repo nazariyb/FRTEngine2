@@ -5,8 +5,9 @@
  *
  * MakeSyntheticMesh, in every configuration (the mesh type compiles into Headless too): a mesh's streams as its Finalize
  * admits them to the GpuGeometry pool (assets::SGeometryStreams: TAssetSpans over CAssetHeap blocks, the vertex, index and
- * RT streams one block each and the section table a fourth), their elements a pure function of the seed, with copies of
- * every byte so a test knows what the GPU should receive.
+ * RT streams one block each and the section table a fourth), their elements a pure function of the seed (each RT record
+ * starting with its vertex's position, so a real device can build a BLAS over it), with copies of every byte so a test knows
+ * what the GPU should receive.
  *
  * CFakeGeometryDevice (not Headless): the GpuGeometry pool's device side without a GPU (graphics::IGeometryDeviceOps), so
  * Core-Test proves the pool (Graphics/Render/Scene/GpuGeometryPool.h) over it. The pool's tests use it with CFakeIoBackend
@@ -99,6 +100,12 @@ struct SSyntheticMesh
 	for (uint8& byte : rt)
 	{
 		byte = static_cast<uint8>(next() >> 24u);
+	}
+	// Each RT record starts with its vertex's position, as the kernel's do, so a BLAS built over the stream on a real device
+	// (GpuGeometryPoolGpuTest) reads finite positions; the rest of the record stays seeded noise.
+	for (size_t i = 0u; i < rt.size() / assets::SRtVertexBytes; ++i)
+	{
+		std::memcpy(rt.data() + i * assets::SRtVertexBytes, &vertices[i].Position, 3u * sizeof(float));
 	}
 	const uint32 triangles = IndexCount / 3u;
 	const uint32 sections = IndexCount != 0u ? std::max(SectionCount, 1u) : 0u;

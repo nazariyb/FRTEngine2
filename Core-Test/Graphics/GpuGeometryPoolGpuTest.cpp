@@ -1,0 +1,603 @@
+// The GpuGeometry pool on the hardware adapter (Graphics/Render/Scene/GpuGeometryPool.h; AssetManager-Design §8.5-§8.7; M9a
+// decisions 24-28, 30, 47; piece R9a): the pool initialized as the renderer does it (CGpuGeometryPool::Initialize(CDevice&,
+// IGpuBackend&): the nvrhi device ops, the device's "GpuGeometry" allocator), over the real CDevice, the host's
+// CDirectStorageIoBackend (attached to the device, behind the real CIoDispatcher) and the D3D12 debug layer with GPU-based
+// validation, driven frame by frame as CGpuScene::Update will drive it (the GPU tick, EnsureBlas, UpdateCompaction; the
+// frame's list run after its external waits). Invariants:
+// - Three meshes used in one tick, one of them with streams above the backend's GetMaxReadBytes() (IoStagingMB = 1 here), are
+//   written as one batch, one group per mesh, the large streams split into writes of at most that size at increasing offsets
+//   that cover [0, size) exactly; all three publish in that tick, and each stream reads back (CGpuGeometryPool::ReadBack, an
+//   nvrhi readback buffer and copyBuffer over the stream's logical bytes) equal to the mesh's CPU bytes.
+// - The pool's GpuGeometry charge (each buffer's size rounded up to GpuBufferPlacementAlignment, decision 23) equals the bytes
+//   the device's allocator placed for those buffers (decision 28: deterministic, no device query).
+// - A BLAS built over each mesh's published buffers (one geometry per section, a section's opacity its flag), compacted at
+//   its build's frame + MaxFramesInFlight + 1 and not before (decision 30); the compacted structures take fewer bytes.
+// - A mesh whose last use went (today's 600-frame rule) releases its buffers and its model's BLAS through the device's
+//   Destroy; once the release fence passed, the next mesh of its size is placed in the same ranges (each buffer at the same
+//   GPU virtual address), written through DirectStorage over the stale bytes and reads back equal (port R15: placed memory
+//   is not zeroed, so a gap in the writes would show).
+// - The D3D12 debug layer and GPU-based validation raise no CORRUPTION, ERROR or WARNING message for any of it (placement,
+//   DirectStorage's buffer writes, the external waits, the Common -> final transitions, the BLAS builds and compactions, the
+//   readbacks, the release and the reuse).
+//
+// A *GpuTest*: the hardware adapter, only with FRT_GPU_TESTS=1 (verify's "Core-Test GPU tests" step), under the GPU lock the
+// caller holds (GpuRun.py). The case runs in a child process that turns the debug layer and GPU-based validation on before it
+// makes its device (the layer is process-wide: turning it on late removes every device the process made), whatever
+// FRT_D3D_DEBUG and FRT_GBV say. Dev, non-Headless builds only (GpuTestSupport and the pool's ReadBack are dev tools; the pool
+// is not compiled in *-Headless). Every wait is bounded: the child 180 s, the pool's report wait decision 26's 30 s.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+#include "BuildConfig.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <nvrhi/nvrhi.h>
+
+#include "TestProcess.h"
+#include "Graphics/FakeGeometryDevice.h"
+
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MeshType.h"
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/Device.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
+#include "Graphics/Render/Scene/GpuGeometryPool.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/IoBackend.h"
+#include "Platform/Platform.h"
+
+using namespace frt;
+using namespace frt::assets;
+using frt::graphics::CGpuGeometryPool;
+using frt::graphics::EGeometryStream;
+using frt::graphics::SGeometryBuffers;
+using frt::test::MakeSyntheticMesh;
+using frt::test::SSyntheticMesh;
+
+namespace frt::graphics::rhi::gputest
+{
+// GpuTestSupport.cpp's placement helpers (H9; not in the S0 header): a backend on WARP or the hardware adapter, with the
+// D3D12 debug layer and GPU-based validation when asked (only in a process of its own), and its debug-layer messages.
+FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (bool bHardware, bool bDebugLayer, bool bGpuBasedValidation,
+	FString* OutError);
+FRT_CORE_API std::vector<FString> TakePlacementTestBackendMessages (IGpuBackend& Backend);
+}
+
+
+namespace
+{
+constexpr FStringLiteral ChildMode = "gpu-geometry-pool";
+// [Assets] IoStagingMB for the child's DirectStorage backend: GetMaxReadBytes() is 1 MiB, so the large mesh's vertex and RT
+// streams are split while the test stays small.
+constexpr uint32 StagingMB = 1u;
+constexpr uint32 StreamCount = 3u;
+
+bool AreGpuTestsOn ()
+{
+	const std::optional<FString> value = platform::GetEnvironmentValue("FRT_GPU_TESTS");
+	return value && *value == "1";
+}
+
+void WriteOutput (const FString& Text)
+{
+	std::fwrite(Text.GetData(), 1u, Text.Len(), stdout);
+	std::fflush(stdout);
+}
+
+// The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
+class CNoChunkSource final : public IChunkSource
+{
+public:
+	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+};
+
+// The host's DirectStorage backend as the dispatcher sees it, every buffer write the pool issues recorded (its resource,
+// offset and size), every call forwarded.
+class CRecordingIo final : public platform::IIoBackend
+{
+public:
+	struct SWrite
+	{
+		void* Resource = nullptr;
+		uint64 Offset = 0u;
+		uint32 Size = 0u;
+	};
+
+	explicit CRecordingIo (platform::IIoBackend& InInner)
+		: Inner(InInner)
+	{
+	}
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return Inner.GetName(); }
+	[[nodiscard]] uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override { return Inner.OpenFile(Path, OutError); }
+	void CloseFile (platform::HIoFile File) override { Inner.CloseFile(File); }
+	void AttachGpuDevice (void* NativeDevice) override { Inner.AttachGpuDevice(NativeDevice); }
+	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+	bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override { return Inner.GetGpuFence(Batch, Out); }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			++Batches;
+			Groups.push_back(static_cast<uint32>(GroupEnds.size()));
+			for (const platform::SIoRead& read : Reads)
+			{
+				Writes.push_back(SWrite { read.NativeResource, read.BufferOffset, read.Size });
+			}
+		}
+		return Inner.Issue(Reads, GroupEnds, Priority, Sink);
+	}
+
+	// The writes into Resource, in issue order.
+	[[nodiscard]] std::vector<SWrite> WritesInto (const void* Resource) const
+	{
+		const std::lock_guard lock(Mutex);
+		std::vector<SWrite> writes;
+		for (const SWrite& write : Writes)
+		{
+			if (write.Resource == Resource)
+			{
+				writes.push_back(write);
+			}
+		}
+		return writes;
+	}
+
+	platform::IIoBackend& Inner;
+	mutable std::mutex Mutex;
+	uint32 Batches = 0u;
+	std::vector<uint32> Groups;   // per batch, its group count
+	std::vector<SWrite> Writes;
+};
+
+/**
+ * A CDevice over the backend, driven as the renderer drives it: frames with a fence value each (BeginFrame, the frame's list
+ * on a render context whose external waits the list waits on, execute, signal, wait), the deferred releases processed with
+ * the completed value after each. Shut down before the backend goes.
+ */
+class CGeometryRig
+{
+public:
+	explicit CGeometryRig (graphics::rhi::IGpuBackend& InBackend)
+		: Backend(InBackend)
+	{
+		Device.Init(Backend.GetDevice(), Backend.GetCaps(), Backend.GetLiveObjects());
+		Device.BeginFrame(NextValue);
+	}
+
+	~CGeometryRig ()
+	{
+		Shutdown();
+	}
+
+	CGeometryRig (const CGeometryRig&) = delete;
+	CGeometryRig& operator= (const CGeometryRig&) = delete;
+
+	void Shutdown ()
+	{
+		if (bShutDown)
+		{
+			return;
+		}
+		bShutDown = true;
+		Backend.Signal(NextValue);
+		Backend.WaitForValue(NextValue);
+		Device.Shutdown();
+		Backend.GetDevice()->runGarbageCollection();
+	}
+
+	// One frame: Record's commands on the frame's list (its context's frame number the next one), the barriers flushed, the
+	// list run after the external waits Record's publications appended; the frame's fence waited for and the deferred
+	// releases processed.
+	template <typename TRecord>
+	void Frame (TRecord&& Record)
+	{
+		nvrhi::IDevice& nvrhiDevice = *Backend.GetDevice();
+		const uint64 value = NextValue;
+		{
+			nvrhi::CommandListHandle list = nvrhiDevice.createCommandList();
+			list->open();
+			list->setEnableAutomaticBarriers(false);
+			graphics::CRenderContext render;
+			render.Device = &Device;
+			render.CommandList = list.Get();
+			render.FrameNumber = ++FrameNumber;
+			render.ExternalWaits = &Waits;
+			Record(render);
+			render.FlushBarriers();
+			list->close();
+			for (const platform::SNativeFence& wait : Waits)
+			{
+				Backend.QueueWaitExternal(wait);
+			}
+			ExternalWaits += static_cast<uint32>(Waits.size());
+			Waits.clear();
+			nvrhiDevice.executeCommandList(list);
+		}
+		Backend.Signal(value);
+		Backend.WaitForValue(value);
+		Device.ProcessDeferredReleases(Backend.GetCompletedValue());
+		nvrhiDevice.runGarbageCollection();
+		Device.BeginFrame(++NextValue);
+	}
+
+	graphics::rhi::IGpuBackend& Backend;
+	graphics::rhi::CDevice Device;
+	std::vector<platform::SNativeFence> Waits;
+	uint64 FrameNumber = 0u;
+	uint64 NextValue = 1u;
+	uint32 ExternalWaits = 0u;
+	bool bShutDown = false;
+};
+
+// One mesh of the case: its owner slot, its model's slot and its CPU bytes.
+struct SCaseMesh
+{
+	HAsset Mesh;
+	HAsset Model;
+	SSyntheticMesh Data;
+};
+
+[[nodiscard]] std::vector<uint8> ExpectedBytes (const SSyntheticMesh& Mesh, EGeometryStream Stream)
+{
+	switch (Stream)
+	{
+		case EGeometryStream::Vertices: return Mesh.VertexBytes;
+		case EGeometryStream::Indices: return Mesh.IndexBytes;
+		case EGeometryStream::RtVertices: return Mesh.RtVertexBytes;
+	}
+	return {};
+}
+
+/**
+ * The case on Backend (the hardware adapter, the debug layer on). Prints one "geometry ..." line of what it saw, one
+ * "problem: ..." line per failed check, then the debug layer's messages, one "message: ..." line each. True when no check
+ * failed (the messages are the parent's to judge).
+ */
+bool RunCase (graphics::rhi::IGpuBackend& Backend)
+{
+	std::vector<FString> problems;
+	const auto check = [&problems] (bool bHolds, const FString& What)
+	{
+		if (!bHolds)
+		{
+			problems.push_back(What);
+		}
+		return bHolds;
+	};
+	FString adapter(Backend.GetAdapterName());
+	for (char& c : adapter)
+	{
+		c = c == ' ' ? '_' : c;
+	}
+	FString line = FString::Format("geometry adapter={}", adapter);
+	std::vector<FString> messages;
+	{
+		CGeometryRig rig(Backend);
+		platform::SIoBackendDesc ioDesc;
+		ioDesc.bDevHost = true;
+		ioDesc.bDisableGpuDecompression = true;
+		ioDesc.StagingMB = StagingMB;
+		FString error;
+		std::unique_ptr<platform::IIoBackend> host = platform::CreateHostIoBackend(ioDesc, &error);
+		if (host == nullptr || host->GetName() != "DirectStorage")
+		{
+			WriteOutput(FString::Format("error=no DirectStorage backend: {}\n", error));
+			return false;
+		}
+		CRecordingIo io(*host);
+		io.AttachGpuDevice(Backend.GetNativeDeviceForIo());
+		const uint32 maxRead = io.GetMaxReadBytes();
+		{
+			// Declared first, destroyed last: every block (the meshes', the pool's copies) goes back into it.
+			CAssetHeap heap;
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT GeometryPoolGpuTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, &heap);
+			CSlotTable table(256u);
+			table.StartUp();
+			{
+				CGpuGeometryPool pool;
+				pool.Initialize(rig.Device, Backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				CScopedGeometryPool installed(pool);
+				uint64 nextId = 0u;
+				uint64 nextOrder = 0u;
+				const auto newSlot = [&] (FStringView Name)
+				{
+					SSlotInit init;
+					init.Id64 = SAssetId64 { ++nextId };
+					init.DebugName = Name;
+					init.bMapId = false;
+					const HAsset slot = table.CreateSlot(init);
+					(void)table.BumpContentVersion(slot);
+					return slot;
+				};
+				const auto addMesh = [&] (FStringView Name, SSyntheticMesh&& Data)
+				{
+					SCaseMesh mesh;
+					mesh.Data = std::move(Data);
+					mesh.Mesh = newSlot(Name);
+					mesh.Model = newSlot(FString::Format("{} model", Name).View());
+					table.SetImports(mesh.Model, std::span<const HAsset>(&mesh.Mesh, 1u));
+					SGeometryStreams streams = mesh.Data.Streams;
+					streams.DebugName = Name;
+					pool.Admit(mesh.Mesh, SIssueOrder { ++nextOrder, 0u }, streams);
+					return mesh;
+				};
+				// The model's BLAS over Mesh's published version, a section's opacity alternating (opaque, not, ...).
+				const auto ensureBlas = [&pool] (const SCaseMesh& Mesh, graphics::CRenderContext& Render)
+				{
+					const SGeometryBuffers* const buffers = pool.GetBuffers(Mesh.Mesh);
+					std::vector<uint8> opaque(buffers != nullptr ? buffers->Sections.size() : 0u);
+					for (size_t s = 0u; s < opaque.size(); ++s)
+					{
+						opaque[s] = s % 2u == 0u ? 1u : 0u;
+					}
+					graphics::SBlasInputs inputs;
+					inputs.Mesh = Mesh.Mesh;
+					inputs.OpaqueSections = opaque;
+					inputs.OpacitySignature = 1u;
+					inputs.DebugName = "GpuTest Blas";
+					return pool.EnsureBlas(Mesh.Model, inputs, Render);
+				};
+				const auto tick = [&pool, &rig] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, true, 120u }, Render);
+				};
+				const auto readsBackEqual = [&pool, &check] (const SCaseMesh& Mesh, FStringView Name)
+				{
+					bool bEqual = true;
+					for (uint32 stream = 0u; stream < StreamCount; ++stream)
+					{
+						std::vector<uint8> bytes;
+						const bool bRead = pool.ReadBack(Mesh.Mesh, static_cast<EGeometryStream>(stream), bytes);
+						const std::vector<uint8> expected = ExpectedBytes(Mesh.Data, static_cast<EGeometryStream>(stream));
+						bEqual = check(bRead && bytes == expected, FString::Format("{} stream {}: read back {} ({} of {} bytes) differs from its CPU bytes",
+							Name, stream, bRead ? "done" : "failed", bytes.size(), expected.size())) && bEqual;
+					}
+					return bEqual;
+				};
+				const auto addressesOf = [&pool] (HAsset Mesh)
+				{
+					std::vector<uint64> addresses(StreamCount, 0u);
+					if (const SGeometryBuffers* const buffers = pool.GetBuffers(Mesh))
+					{
+						for (uint32 stream = 0u; stream < StreamCount; ++stream)
+						{
+							addresses[stream] = buffers->Gpu.Buffers[stream] != nullptr ? buffers->Gpu.Buffers[stream]->getGpuVirtualAddress() : 0u;
+						}
+					}
+					return addresses;
+				};
+
+				// Three meshes, the second above GetMaxReadBytes() in its vertex and RT streams; C is the one released later.
+				std::vector<SCaseMesh> meshes;
+				meshes.reserve(4u);   // the references below stay valid when D joins
+				meshes.push_back(addMesh("/GpuTest/A.mesh", MakeSyntheticMesh(600u, 1800u, 2u, 11u, true, &heap)));
+				meshes.push_back(addMesh("/GpuTest/B.mesh", MakeSyntheticMesh(40000u, 120000u, 3u, 12u, true, &heap)));
+				meshes.push_back(addMesh("/GpuTest/C.mesh", MakeSyntheticMesh(2000u, 6000u, 1u, 13u, true, &heap)));
+				const SCaseMesh& large = meshes[1];
+				check(large.Data.VertexBytes.size() > maxRead && large.Data.RtVertexBytes.size() > maxRead,
+					FString::Format("the large mesh's streams ({} and {} bytes) are not above GetMaxReadBytes() ({})", large.Data.VertexBytes.size(),
+					large.Data.RtVertexBytes.size(), maxRead));
+
+				// Frame 1: the uses, one batch, publication in the tick, the BLASes built after it.
+				for (const SCaseMesh& mesh : meshes)
+				{
+					pool.AddGpuUse(mesh.Mesh);
+				}
+				uint32 builtInFrameOne = 0u;
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					tick(Render);
+					for (const SCaseMesh& mesh : meshes)
+					{
+						builtInFrameOne += ensureBlas(mesh, Render) != nullptr ? 1u : 0u;
+					}
+				});
+				SGeometryPoolStats stats = pool.GetStats();
+				check(io.Batches == 1u && io.Groups == std::vector<uint32> { 3u }, FString::Format("{} batch(es) issued; one batch of three groups expected", io.Batches));
+				check(stats.Published == 3u && stats.BuffersCreated == 9u && stats.Failed == 0u && stats.ReportTimeouts == 0u,
+					FString::Format("published {}, buffers {}, failed {}, timeouts {}", stats.Published, stats.BuffersCreated, stats.Failed, stats.ReportTimeouts));
+				check(builtInFrameOne == 3u && stats.BlasBuilt == 3u, FString::Format("{} BLAS(es) built in frame 1", stats.BlasBuilt));
+				check(rig.ExternalWaits == 3u, FString::Format("{} external waits in frame 1; one per published mesh expected", rig.ExternalWaits));
+
+				// The split: each stream's writes at increasing offsets, none above the max, covering [0, size) exactly.
+				uint32 splitWrites = 0u;
+				for (const SCaseMesh& mesh : meshes)
+				{
+					const SGeometryBuffers* const buffers = pool.GetBuffers(mesh.Mesh);
+					if (!check(buffers != nullptr, FString::Format("mesh {} is not published", mesh.Mesh.Index)))
+					{
+						continue;
+					}
+					for (uint32 stream = 0u; stream < StreamCount; ++stream)
+					{
+						const uint64 bytes = ExpectedBytes(mesh.Data, static_cast<EGeometryStream>(stream)).size();
+						const std::vector<CRecordingIo::SWrite> writes = io.WritesInto(buffers->Gpu.NativeForIo[stream]);
+						uint64 covered = 0u;
+						bool bContiguous = true;
+						for (const CRecordingIo::SWrite& write : writes)
+						{
+							bContiguous = bContiguous && write.Offset == covered && write.Size != 0u && write.Size <= maxRead;
+							covered += write.Size;
+						}
+						check(bContiguous && covered == bytes && writes.size() == (bytes + maxRead - 1u) / maxRead,
+							FString::Format("mesh {} stream {}: {} write(s) covering {} of {} bytes", mesh.Mesh.Index, stream, writes.size(), covered, bytes));
+						splitWrites += writes.size() > 1u ? static_cast<uint32>(writes.size()) : 0u;
+					}
+				}
+				line += FString::Format(" max_read={} split_writes={}", maxRead, splitWrites);
+
+				// Decision 23: the charge is the placed bytes.
+				check(pool.GetResidentBytes() == stats.PlacedBytes && stats.Heaps == 1u,
+					FString::Format("charge {} bytes, the allocator placed {} bytes in {} heap(s)", pool.GetResidentBytes(), stats.PlacedBytes, stats.Heaps));
+				line += FString::Format(" charge={} placed={} heaps={}", pool.GetResidentBytes(), stats.PlacedBytes, stats.Heaps);
+
+				// The published bytes, read back after the frame ran.
+				bool bEqual = true;
+				for (const SCaseMesh& mesh : meshes)
+				{
+					bEqual = readsBackEqual(mesh, FString::Format("mesh {}", mesh.Mesh.Index)) && bEqual;
+				}
+				line += FString::Format(" readback={}", bEqual ? "equal" : "differ");
+				check(pool.IsIdle(), FString("the pool is not idle after frame 1"));
+
+				// Frames 2 to 4: nothing to build again; compaction at the build's frame (1) + MaxFramesInFlight + 1, not before.
+				const uint64 builtBytes = stats.BlasBytes;
+				uint32 compactedAtFrame = 0u;
+				for (uint32 frame = 2u; frame <= 1u + graphics::rhi::MaxFramesInFlight + 1u; ++frame)
+				{
+					rig.Frame([&] (graphics::CRenderContext& Render)
+					{
+						tick(Render);
+						for (const SCaseMesh& mesh : meshes)
+						{
+							(void)ensureBlas(mesh, Render);
+						}
+						pool.UpdateCompaction(Render);
+					});
+					const SGeometryPoolStats now = pool.GetStats();
+					if (compactedAtFrame == 0u && now.Compacted != 0u)
+					{
+						compactedAtFrame = frame;
+						check(now.Compacted == 3u, FString::Format("{} of 3 BLASes compacted at frame {}", now.Compacted, frame));
+					}
+					check(now.BlasBuilt == 3u, FString::Format("{} BLAS builds by frame {}; nothing changed after frame 1", now.BlasBuilt, frame));
+					check(pool.IsIdle(), FString::Format("the pool is not idle at frame {} (a pending compaction is no work)", frame));
+				}
+				stats = pool.GetStats();
+				check(compactedAtFrame == 1u + graphics::rhi::MaxFramesInFlight + 1u, FString::Format("compacted at frame {}", compactedAtFrame));
+				check(stats.BlasBytes < builtBytes, FString::Format("the compacted BLASes take {} bytes, the built ones {}", stats.BlasBytes, builtBytes));
+				line += FString::Format(" blas_built={} compacted={} compacted_at_frame={} blas_bytes={}->{}", stats.BlasBuilt, stats.Compacted, compactedAtFrame,
+					builtBytes, stats.BlasBytes);
+
+				// Frame 5: C's last use goes and its model's BLAS with it (the 600-frame rule): Destroy, behind frame 5's fence.
+				const SCaseMesh& released = meshes[2];
+				const std::vector<uint64> releasedAddresses = addressesOf(released.Mesh);
+				pool.ReleaseBlas(released.Model);
+				pool.RemoveGpuUse(released.Mesh);
+				rig.Frame([&] (graphics::CRenderContext& Render) { tick(Render); });
+				stats = pool.GetStats();
+				check(pool.GetBuffers(released.Mesh) == nullptr && stats.Released == 1u, FString::Format("{} set(s) released", stats.Released));
+
+				// Frame 6: D, of C's size, used once C's ranges returned: placed at C's addresses, written over C's bytes.
+				meshes.push_back(addMesh("/GpuTest/D.mesh", MakeSyntheticMesh(2000u, 6000u, 1u, 14u, true, &heap)));
+				const SCaseMesh& reused = meshes[3];
+				pool.AddGpuUse(reused.Mesh);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					tick(Render);
+					check(ensureBlas(reused, Render) != nullptr, FString("no BLAS over the reused ranges"));
+				});
+				const std::vector<uint64> reusedAddresses = addressesOf(reused.Mesh);
+				const bool bSame = reusedAddresses == releasedAddresses && releasedAddresses[0] != 0u;
+				check(bSame, FString("the next mesh of the released one's size was not placed at its addresses"));
+				const bool bReusedEqual = readsBackEqual(reused, "the reused mesh");
+				line += FString::Format(" reuse={} readback_reused={}", bSame ? "same" : "other", bReusedEqual ? "equal" : "differ");
+				stats = pool.GetStats();
+				check(stats.Published == 4u && stats.Failed == 0u && stats.ReportTimeouts == 0u, FString::Format("published {}", stats.Published));
+
+				// The renderer's detach: the drain, every buffer and BLAS released, their releases retired.
+				check(pool.DrainForDetach(10.0), FString("the drain left a batch in flight"));
+				pool.ReleaseAll();
+				rig.Frame([] (graphics::CRenderContext&) {});
+				pool.Shutdown();
+				check(rig.Device.GetHeapAllocatorStats().Ranges == 0u, FString("placed ranges are left after the detach"));
+			}
+			(void)table.ShutDown();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		io.AttachGpuDevice(nullptr);
+		host.reset();
+		rig.Frame([] (graphics::CRenderContext&) {});
+		messages = graphics::rhi::gputest::TakePlacementTestBackendMessages(Backend);
+		rig.Shutdown();
+	}
+	for (FString& message : graphics::rhi::gputest::TakePlacementTestBackendMessages(Backend))
+	{
+		messages.push_back(std::move(message));
+	}
+	line += FString::Format(" problems={} messages={}\n", problems.size(), messages.size());
+	for (const FString& problem : problems)
+	{
+		line += FString::Format("problem: {}\n", problem);
+	}
+	for (const FString& message : messages)
+	{
+		line += FString::Format("message: {}\n", message);
+	}
+	WriteOutput(line);
+	return problems.empty();
+}
+
+// The child: the hardware adapter, the debug layer and GPU-based validation on before any device is made.
+int RunChild (std::span<const FString> /*Arguments*/)
+{
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreatePlacementTestBackend(true, true, true, &error);
+	if (backend == nullptr)
+	{
+		WriteOutput(FString::Format("error={}\n", error));
+		return 1;
+	}
+	const bool bOk = RunCase(*backend);
+	backend.reset();
+	return bOk ? 0 : 1;
+}
+
+const bool bChildRegistered = test::RegisterChildMode(ChildMode, &RunChild);
+}
+
+
+TEST(GpuGeometryPoolGpuTest, OnTheHardwareAdapterThreeMeshesOneSplitReadBackEqualTheirBlasesCompactAndAReusedRangeReadsBackEqualWithNoDebugLayerMessage)
+{
+	if (!AreGpuTestsOn())
+	{
+		GTEST_SKIP() << "the hardware adapter's tests run with FRT_GPU_TESTS=1, under the GPU lock (M8 decision 40)";
+	}
+	const FString arguments[] = { FString(test::ChildModeSwitch) + ChildMode };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(180));
+	FString line;
+	for (const FStringView text : child.Output.View().Lines())
+	{
+		if (text.TrimEnd().StartsWith("geometry "))
+		{
+			line = FString(text.TrimEnd());
+		}
+	}
+	std::printf("[          ] %s\n", line.CStr());
+	ASSERT_FALSE(line.IsEmpty()) << "exit code " << child.ExitCode << " (-1 is the timeout)\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(line.Contains(" readback=equal ")) << line.CStr();
+	// Built in frame 1, compacted at frame 1 + MaxFramesInFlight + 1 (decision 30).
+	EXPECT_TRUE(line.Contains(FString::Format(" compacted=3 compacted_at_frame={} ", 2u + graphics::rhi::MaxFramesInFlight))) << line.CStr();
+	EXPECT_TRUE(line.Contains(" reuse=same readback_reused=equal ")) << line.CStr();
+	EXPECT_FALSE(line.Contains(" split_writes=0 ")) << "the large mesh was not split: " << line.CStr();
+	EXPECT_TRUE(line.Contains(" problems=0 ")) << child.Output.CStr();
+	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
+}
+
+#endif

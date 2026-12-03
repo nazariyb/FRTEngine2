@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -16,10 +18,13 @@
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/Device.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Log/Log.h"
 #include "Platform/IoBackend.h"
+#include "Profiler/Profiler.h"
 
 
 /**
@@ -78,6 +83,12 @@
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
  * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch and its
  * source blocks for good (LeakInFlight), so the backend never reads freed memory or reports into a freed sink.
+ *
+ * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
+ * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
+ * decision 28), with the descriptions, the creation order and the final states the GPU scene's upload had before M9a; their
+ * native resources through IGpuBackend::GetNativeBufferForIo; publication as the frame's external wait plus CBarrierBatch
+ * transitions; the BLAS build, its compacted-size query and the compaction as the GPU scene recorded them (decision 30).
  */
 namespace frt::graphics
 {
@@ -249,11 +260,557 @@ struct SBlasRecord
 	bool bCounted = false;     // counted in its mesh's BlasRefs (IsIdle): a failed build is settled too
 	bool bBuildFailureLogged = false;
 };
+
+// Every BLAS's flags (brief 4.6; the GPU scene's kBlasBuildFlags before M9a, decision 30), in its description and so in its
+// build call, which passes the description's: the fastest traversal, and compaction, which the build's compacted-size output
+// and compactAccelStruct want in the description and in the call (validation-commandlist.cpp:1404-1410). Never with
+// AllowUpdate, which nvrhi's validation layer refuses beside it (validation-device.cpp:1973-1981).
+const nvrhi::rt::AccelStructBuildFlags BlasBuildFlags =
+	nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction;
+
+#if FRT_ASSERTIONS_ENABLED
+// Whether a BLAS build's geometries equal the ones its stored description keeps in every field but the two buffers, which
+// nvrhi nulls in that copy (d3d12-raytracing.cpp:916-937). Every build takes its size check and its scratch from a prebuild of
+// the copy (2480-2498), so a field that differed would size them for another BLAS. (The GPU scene's, decision 30.)
+bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Stored, const std::vector<nvrhi::rt::GeometryDesc>& Built)
+{
+	if (Stored.size() != Built.size())
+	{
+		return false;
+	}
+	for (size_t i = 0; i < Stored.size(); ++i)
+	{
+		const nvrhi::rt::GeometryDesc& stored = Stored[i];
+		const nvrhi::rt::GeometryDesc& built = Built[i];
+		// The engine builds triangles only: the union's other members alias the same bytes.
+		if (stored.geometryType != nvrhi::rt::GeometryType::Triangles || built.geometryType != nvrhi::rt::GeometryType::Triangles
+			|| stored.flags != built.flags || stored.useTransform != built.useTransform
+			|| std::memcmp(&stored.transform, &built.transform, sizeof(stored.transform)) != 0)
+		{
+			return false;
+		}
+		const nvrhi::rt::GeometryTriangles& a = stored.geometryData.triangles;
+		const nvrhi::rt::GeometryTriangles& b = built.geometryData.triangles;
+		if (a.indexFormat != b.indexFormat || a.vertexFormat != b.vertexFormat || a.indexOffset != b.indexOffset
+			|| a.vertexOffset != b.vertexOffset || a.indexCount != b.indexCount || a.vertexCount != b.vertexCount
+			|| a.vertexStride != b.vertexStride || a.opacityMicromap != b.opacityMicromap || a.ommIndexBuffer != b.ommIndexBuffer
+			|| a.ommIndexBufferOffset != b.ommIndexBufferOffset || a.ommIndexFormat != b.ommIndexFormat || a.pOmmUsageCounts != b.pOmmUsageCounts
+			|| a.numOmmUsageCounts != b.numOmmUsageCounts)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
+/**
+ * The nvrhi device side (decision 24): a mesh's three buffers through CDevice, placed in the heaps of the allocator the device
+ * gave the pool (decision 28), their native resources through the backend, and its BLASes as the GPU scene built them before
+ * M9a (decision 30). The allocator is the device's: a range a released buffer leaves returns to it with the release fence,
+ * even after these ops are gone. Main thread, inside the GPU tick (and, for ReadBack, between frames).
+ *
+ * Buffers: today's descriptions and order (GpuScene.cpp's EnsureModel of before M9a), so the raw SRVs take their bindless
+ * slots in today's order - the RT vertices (raw SRV, a BLAS build input), the raster vertices (a vertex buffer, no view),
+ * the indices (raw SRV, an index buffer, a BLAS build input) - each at exactly its stream's size (CDevice aligns the
+ * allocation to 16 bytes, as for every buffer) and in Common, DirectStorage's destination state; publication moves them to
+ * today's final states, ShaderResource, VertexBuffer and ShaderResource | IndexBuffer, the D3D12 states of before bit for bit.
+ * BLASes: committed (acceleration structures are M13's to place), each with its own compacted-size query and readback, which
+ * go with it; a compaction is a new structure, the source released (DeferRelease) together with its query.
+ */
+class CNvrhiGeometryDeviceOps final : public IGeometryDeviceOps
+{
+public:
+	CNvrhiGeometryDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend, rhi::CGpuHeapAllocator& InAllocator) noexcept
+		: Device(InDevice)
+		, Backend(InBackend)
+		, Allocator(InAllocator)
+	{}
+
+	// A set still held here when the ops go is one a GPU batch still wrote when the pool went (a detach whose drain gave up:
+	// LeakInFlight kept the batch and its source bytes). It goes through Destroy as every other buffer does, before the device
+	// shuts down (the pool's Shutdown precedes the device's): its views and placed ranges retire with the device's fence, at
+	// the latest in the device's Shutdown, after the queue flush. Dropped here, its ranges would never return to the device's
+	// allocator, which reports and asserts a range still placed as it goes. So do the structures.
+	~CNvrhiGeometryDeviceOps () override
+	{
+		if (Device.GetNvrhi() == nullptr)
+		{
+			return;   // the device already shut down (no engine path): nothing can retire anything any more
+		}
+		for (const std::unique_ptr<SBufferSet>& set : Sets)
+		{
+			if (set->bLive)
+			{
+				DestroySet(*set);
+			}
+		}
+		for (const std::unique_ptr<SBlasSlot>& slot : Blases)
+		{
+			if (slot->AccelStruct != nullptr)
+			{
+				ReleaseSlot(*slot);
+			}
+		}
+	}
+
+	CNvrhiGeometryDeviceOps (const CNvrhiGeometryDeviceOps&) = delete;
+	CNvrhiGeometryDeviceOps& operator= (const CNvrhiGeometryDeviceOps&) = delete;
+
+	SGeometryGpu Create (const SGeometryCreateDesc& Desc) override
+	{
+		const uint32 index = TakeIndex(Sets, FreeSets);
+		SBufferSet& set = *Sets[index];
+		const rhi::SGpuPlacement placement { &Allocator };
+		const rhi::SBufferViews rawSrv { .Srv = rhi::EBufferViewKind::Raw };
+		try
+		{
+			// Today's order: the RT vertices, the raster vertices, the indices. Placed memory is not zeroed: the pool's writes
+			// cover each buffer's [0, size) before it publishes (decision 28).
+			if (Desc.RtVertexBytes != 0u)
+			{
+				set.Buffers[Slot(EGeometryStream::RtVertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.RtVertexBytes)
+					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setDebugName(Name(Desc.DebugName, "RtVertices")), rawSrv, placement);
+			}
+			if (Desc.VertexBytes != 0u)
+			{
+				set.Buffers[Slot(EGeometryStream::Vertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.VertexBytes)
+					.setIsVertexBuffer(true).setDebugName(Name(Desc.DebugName, "RasterVertices")), {}, placement);
+			}
+			if (Desc.IndexBytes != 0u)
+			{
+				set.Buffers[Slot(EGeometryStream::Indices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.IndexBytes)
+					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName(Name(Desc.DebugName, "Indices")),
+					rawSrv, placement);
+			}
+		}
+		catch (const std::exception& Error)
+		{
+			// nvrhi or the device has logged why; the mesh fails alone (the pool's line names it and its model).
+			log::Error(log::Assets, "error: the GPU buffers of {} could not be created: {}", Desc.DebugName, Error.what());
+			DestroySet(set);
+			FreeSets.push_back(index);
+			return {};
+		}
+		set.bLive = true;
+		SGeometryGpu gpu;
+		gpu.Index = index;
+		gpu.IndexSrv = set.Buffers[Slot(EGeometryStream::Indices)].Srv;
+		gpu.RtVertexSrv = set.Buffers[Slot(EGeometryStream::RtVertices)].Srv;
+		for (uint32 stream = 0u; stream < StreamCount; ++stream)
+		{
+			rhi::SGpuBuffer& buffer = set.Buffers[stream];
+			if (buffer.IsValid())
+			{
+				gpu.NativeForIo[stream] = Backend.GetNativeBufferForIo(*buffer.Buffer);
+				gpu.Buffers[stream] = buffer.Buffer.Get();
+			}
+		}
+		return gpu;
+	}
+
+	void Publish (const SGeometryGpu& Geometry, const platform::SNativeFence& Fence, CRenderContext& Render) override
+	{
+		SBufferSet* const set = Find(Geometry);
+		frt_assert(set != nullptr);
+		if (set == nullptr)
+		{
+			return;
+		}
+		// The frame's list waits on the batch's fence before it runs (the renderer drains ExternalWaits right before it executes
+		// the list), and the transitions are recorded in the same breath, in today's order: Common -> today's final states,
+		// replayed by CBarrierBatch (the one state tracker) when the pool flushes them at its tick's end.
+		frt_assert(Render.ExternalWaits != nullptr);
+		if (Render.ExternalWaits != nullptr && Fence.Fence != nullptr)
+		{
+			Render.ExternalWaits->push_back(Fence);
+		}
+		set->Fence = Fence;
+		constexpr EGeometryStream order[] = { EGeometryStream::RtVertices, EGeometryStream::Vertices, EGeometryStream::Indices };
+		for (const EGeometryStream stream : order)
+		{
+			rhi::SGpuBuffer& buffer = set->Buffers[Slot(stream)];
+			if (buffer.IsValid())
+			{
+				Render.Barriers.Transition(buffer, FinalState(stream));
+			}
+		}
+	}
+
+	void Release (const SGeometryGpu& Geometry) override
+	{
+		SBufferSet* const set = Find(Geometry);
+		frt_assert(set != nullptr);
+		if (set == nullptr)
+		{
+			return;
+		}
+		DestroySet(*set);
+		FreeSets.push_back(Geometry.Index);
+	}
+
+	SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
+	{
+		SBufferSet* const set = Find(Desc.Geometry);
+		frt_assert(set != nullptr);
+		if (set == nullptr || Render.CommandList == nullptr || !set->Buffers[Slot(EGeometryStream::Indices)].IsValid()
+			|| !set->Buffers[Slot(EGeometryStream::RtVertices)].IsValid())
+		{
+			return {};
+		}
+		rhi::SGpuBuffer& indices = set->Buffers[Slot(EGeometryStream::Indices)];
+		rhi::SGpuBuffer& rtVertices = set->Buffers[Slot(EGeometryStream::RtVertices)];
+		FRT_GPU_SCOPE(Render.CommandList, "Scene_BuildBlas");
+
+		// The description and the build from the same values (brief 4.6): one geometry per section, in section order, since
+		// DXR's GeometryIndex is the section index the shaders look up. This vector, buffers included, is the description's,
+		// so that nvrhi sizes the data buffer from a prebuild of the real addresses (as W0c check 2's BLAS was sized,
+		// CompactionCheck.cpp:407), and the build call's. The copy nvrhi keeps has its buffers nulled (d3d12-raytracing.cpp:
+		// 916-937) and never goes back into a call.
+		nvrhi::rt::AccelStructDesc desc;
+		desc.bottomLevelGeometries.reserve(Desc.Sections.size());
+		for (size_t s = 0u; s < Desc.Sections.size(); ++s)
+		{
+			const SMeshSection& section = Desc.Sections[s];
+			nvrhi::rt::GeometryTriangles triangles;
+			triangles.setIndexBuffer(indices.Buffer.Get())
+				.setIndexFormat(nvrhi::Format::R32_UINT)
+				.setIndexOffset(static_cast<uint64>(section.IndexOffset) * sizeof(uint32))
+				.setIndexCount(section.IndexCount)
+				.setVertexBuffer(rtVertices.Buffer.Get())
+				.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+				.setVertexOffset(static_cast<uint64>(section.VertexOffset) * assets::SRtVertexBytes)
+				.setVertexCount(section.VertexCount)
+				.setVertexStride(assets::SRtVertexBytes);
+			nvrhi::rt::GeometryDesc geometry;
+			// Opaque geometry never invokes any-hit; only alpha-tested/blended sections pay for it.
+			const bool bOpaque = s >= Desc.OpaqueSections.size() || Desc.OpaqueSections[s] != 0u;
+			geometry.setTriangles(triangles).setFlags(bOpaque ? nvrhi::rt::GeometryFlags::Opaque : nvrhi::rt::GeometryFlags::None);
+			desc.bottomLevelGeometries.push_back(geometry);
+		}
+		desc.setBuildFlags(BlasBuildFlags).setDebugName("Blas");
+
+		// A new object per build: nvrhi's validation layer refuses to build an AllowCompaction BLAS again
+		// (validation-commandlist.cpp:1787-1794). The pool releases the one it replaces.
+		nvrhi::rt::AccelStructHandle blas = CreateAccelStruct(desc);
+		if (blas == nullptr)
+		{
+			return {};
+		}
+		// Guards against a later edit or an nvrhi update, as both hold by construction here (brief 4.6): the stored
+		// description's flags are the constant, and its geometries, from which every build takes its size check and scratch,
+		// are the call's in every field but the buffers.
+		frt_assert(blas->getDesc().buildFlags == BlasBuildFlags);
+		frt_assert(SameGeometriesButBuffers(blas->getDesc().bottomLevelGeometries, desc.bottomLevelGeometries));
+		const uint32 index = TakeIndex(Blases, FreeBlases);
+		SBlasSlot& slot = *Blases[index];
+		slot.AccelStruct = blas;
+		try
+		{
+			// Its compacted size, written by the build and copied into a readback mapped once at its creation.
+			slot.CompactedSizeQuery = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCanHaveUAVs(true).setDebugName("BlasCompactedSize"));
+			slot.CompactedSizeReadback = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCpuAccess(nvrhi::CpuAccessMode::Read)
+				.setInitialState(nvrhi::ResourceStates::CopyDest).setDebugName("BlasCompactedSizeReadback"));
+		}
+		catch (const std::exception& Error)
+		{
+			log::Error(log::Assets, "error: the compacted-size query of a BLAS of {} could not be created: {}", Desc.DebugName, Error.what());
+			ReleaseSlot(slot);
+			FreeBlases.push_back(index);
+			return {};
+		}
+
+		// The build's bracket (brief 2.6, 4.6), in this batch. Before the build, in one flush: the BLAS from its home to
+		// AccelStructWrite (a UAV barrier), then the query to UnorderedAccess, the BLAS first as in W0c check 2
+		// (CompactionCheck.cpp:445-449).
+		rhi::CBarrierBatch barriers;
+		barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructWrite);
+		barriers.Transition(slot.CompactedSizeQuery, nvrhi::ResourceStates::UnorderedAccess);
+		barriers.Flush(Render.CommandList);
+		// With automatic barriers off nvrhi requires no state for the build and commits nothing, the flush having left nothing
+		// pending: the inputs are in the read states their publication left, the query in UnorderedAccess. The build call
+		// itself writes the compacted size (W0c's FRT: compaction patch), and nvrhi's scratch is the frame list's own, a region
+		// per build of a chunk no submission still uses (d3d12-upload.cpp:135-159).
+		nvrhi::rt::AccelStructCompactedSizeOutput compactedSize;
+		compactedSize.setBuffer(slot.CompactedSizeQuery.Buffer.Get()).setOffset(0u);
+		Render.CommandList->buildBottomLevelAccelStruct(blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(),
+			blas->getDesc().buildFlags, &compactedSize);
+		// After it, in one flush, before the copy and the TLAS build read them: the BLAS home (a UAV barrier), the query to
+		// CopySource.
+		barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
+		barriers.Transition(slot.CompactedSizeQuery, nvrhi::ResourceStates::CopySource);
+		barriers.Flush(Render.CommandList);
+		// Into the readback buffer, mapped once at its creation: no barrier with automatic barriers off, and the list keeps it
+		// among its staging buffers, so nothing waits for it (d3d12-buffer.cpp:639-663).
+		Render.CommandList->copyBuffer(slot.CompactedSizeReadback.Buffer, 0u, slot.CompactedSizeQuery.Buffer, 0u, sizeof(uint64));
+		return SBlasGpu { index, Device.GetNvrhi()->getAccelStructMemoryRequirements(blas).size, blas.Get() };
+	}
+
+	uint64 RequestCompaction (const SBlasGpu& Blas) override
+	{
+		// The pool asks once the frame that recorded the build is done (request frame + MaxFramesInFlight + 1): the copy has
+		// landed in the mapped readback.
+		const SBlasSlot* const slot = Find(Blas);
+		frt_assert(slot != nullptr);
+		if (slot == nullptr || slot->CompactedSizeReadback.Mapped == nullptr)
+		{
+			return 0u;
+		}
+		uint64 compactedSize = 0u;
+		std::memcpy(&compactedSize, slot->CompactedSizeReadback.Mapped, sizeof(uint64));
+		return compactedSize;
+	}
+
+	SBlasGpu Compact (const SBlasGpu& Blas, uint64 CompactedBytes, CRenderContext& Render) override
+	{
+		SBlasSlot* const source = Find(Blas);
+		frt_assert(source != nullptr);
+		if (source == nullptr || Render.CommandList == nullptr || CompactedBytes == 0u)
+		{
+			return {};
+		}
+		FRT_GPU_SCOPE(Render.CommandList, "Scene_CompactBlas");
+		// A structure of exactly the compacted size (d3d12-raytracing.cpp:885-886), with the source's flags.
+		nvrhi::rt::AccelStructDesc desc;
+		desc.setCompactedSize(CompactedBytes).setBuildFlags(source->AccelStruct->getDesc().buildFlags).setDebugName("BlasCompacted");
+		nvrhi::rt::AccelStructHandle compacted = CreateAccelStruct(desc);
+		if (compacted == nullptr)
+		{
+			return {};   // the source stays
+		}
+		frt_assert(compacted->getDesc().buildFlags == BlasBuildFlags);
+		// Its bracket, each end a flush of its own (UAV barriers). The source gets no request: it was built in an earlier
+		// submission, which has completed, as the readback of its size has. compactAccelStruct commits nothing with automatic
+		// barriers off; the validation layer marks the destination built, which the TLAS build checks.
+		rhi::CBarrierBatch barriers;
+		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructWrite);
+		barriers.Flush(Render.CommandList);
+		Render.CommandList->compactAccelStruct(compacted, source->AccelStruct);
+		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
+		barriers.Flush(Render.CommandList);
+		const uint32 index = TakeIndex(Blases, FreeBlases);   // never the source's: it is live (the slots do not move)
+		Blases[index]->AccelStruct = compacted;
+		// The source, its query and its readback go with this frame's fence (the pool keeps only the copy).
+		ReleaseSlot(*source);
+		FreeBlases.push_back(Blas.Index);
+		return SBlasGpu { index, Device.GetNvrhi()->getAccelStructMemoryRequirements(compacted).size, compacted.Get() };
+	}
+
+	void ReleaseBlas (const SBlasGpu& Blas) override
+	{
+		SBlasSlot* const slot = Find(Blas);
+		frt_assert(slot != nullptr);
+		if (slot == nullptr)
+		{
+			return;
+		}
+		ReleaseSlot(*slot);
+		FreeBlases.push_back(Blas.Index);
+	}
+
+	[[nodiscard]] rhi::CGpuHeapAllocator& GetAllocator () const noexcept { return Allocator; }
+
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * Decision 47's readback: Geometry's Stream as the GPU holds it, its first Bytes bytes (the stream's logical bytes). Between
+	 * frames, after the frame whose list the publication's transitions were flushed into has run (the buffer's tracked state is
+	 * then the GPU's): an nvrhi readback buffer, the buffer's round trip to CopySource and back through CBarrierBatch on a
+	 * command list of its own, which waits on the publication's batch fence before it runs (QueueWaitExternal, as the frame's
+	 * list did), one copyBuffer, then the readback mapped (mapBuffer waits for the copy's submission). False when the set or
+	 * the stream is unknown, or a step fails.
+	 */
+	bool ReadBack (const SGeometryGpu& Geometry, EGeometryStream Stream, uint64 Bytes, std::vector<uint8>& Out)
+	{
+		Out.clear();
+		SBufferSet* const set = Find(Geometry);
+		if (set == nullptr)
+		{
+			return false;
+		}
+		rhi::SGpuBuffer& buffer = set->Buffers[Slot(Stream)];
+		if (Bytes == 0u)
+		{
+			return true;   // an empty stream: no buffer, nothing to read
+		}
+		if (!buffer.IsValid() || Bytes > buffer.Size)
+		{
+			return false;
+		}
+		nvrhi::IDevice* const device = Device.GetNvrhi();
+		nvrhi::BufferDesc desc;
+		desc.setByteSize(Bytes).setCpuAccess(nvrhi::CpuAccessMode::Read).setInitialState(nvrhi::ResourceStates::CopyDest)
+			.setDebugName("FRT geometry readback");
+		nvrhi::BufferHandle readback = device->createBuffer(desc);
+		nvrhi::CommandListHandle list = readback ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
+			: nvrhi::CommandListHandle();
+		if (!readback || !list)
+		{
+			// nvrhi has logged why, as "[nvrhi] error: ...".
+			return false;
+		}
+		// Neither may outlive nvrhi's device: the backend's guard sees both, as it sees every nvrhi object.
+		Backend.GetLiveObjects().Add(readback.Get(), "buffer", "FRT geometry readback");
+		Backend.GetLiveObjects().Add(list.Get(), "command list", "FRT geometry readback");
+		list->open();
+		list->setEnableAutomaticBarriers(false);
+		rhi::CBarrierBatch barriers;
+		const nvrhi::ResourceStates state = buffer.State;
+		barriers.Transition(buffer, nvrhi::ResourceStates::CopySource);
+		barriers.Flush(list.Get());
+		list->copyBuffer(readback, 0u, buffer.Buffer, 0u, Bytes);
+		barriers.Transition(buffer, state);
+		barriers.Flush(list.Get());
+		list->close();
+		if (set->Fence.Fence != nullptr)
+		{
+			Backend.QueueWaitExternal(set->Fence);
+		}
+		device->executeCommandList(list);
+		const auto* const mapped = static_cast<const uint8*>(device->mapBuffer(readback, nvrhi::CpuAccessMode::Read));
+		const bool bRead = mapped != nullptr;
+		if (bRead)
+		{
+			Out.assign(mapped, mapped + Bytes);
+			device->unmapBuffer(readback);
+		}
+		// Through the fence-keyed queue, as everything the engine drops.
+		Device.DeferRelease(readback.Get());
+		Device.DeferRelease(list.Get());
+		return bRead;
+	}
+#endif
+
+private:
+	struct SBufferSet
+	{
+		rhi::SGpuBuffer Buffers[StreamCount];   // by EGeometryStream; invalid for an empty stream
+		platform::SNativeFence Fence;          // its publication's batch fence (ReadBack waits on it)
+		bool bLive = false;
+	};
+
+	struct SBlasSlot
+	{
+		nvrhi::rt::AccelStructHandle AccelStruct;
+		rhi::SGpuBuffer CompactedSizeQuery;      // none on a compacted copy
+		rhi::SGpuBuffer CompactedSizeReadback;
+	};
+
+	[[nodiscard]] static constexpr uint32 Slot (EGeometryStream Stream) noexcept { return static_cast<uint32>(Stream); }
+
+	// Today's final states (GpuScene.cpp's uploads before M9a): NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE,
+	// VERTEX_AND_CONSTANT_BUFFER, and both read states with INDEX_BUFFER.
+	[[nodiscard]] static nvrhi::ResourceStates FinalState (EGeometryStream Stream) noexcept
+	{
+		switch (Stream)
+		{
+			case EGeometryStream::Vertices: return nvrhi::ResourceStates::VertexBuffer;
+			case EGeometryStream::Indices: return nvrhi::ResourceStates::ShaderResource | nvrhi::ResourceStates::IndexBuffer;
+			case EGeometryStream::RtVertices: return nvrhi::ResourceStates::ShaderResource;
+		}
+		return nvrhi::ResourceStates::ShaderResource;
+	}
+
+	// "<mesh> <Kind>" (the debug layer's, PIX's and the live-object guard's name), or today's Kind alone for an unnamed mesh.
+	[[nodiscard]] static std::string Name (FStringView Mesh, const char* Kind)
+	{
+		return Mesh.IsEmpty() ? std::string(Kind) : std::string(FString::Format("{} {}", Mesh, Kind).CStr());
+	}
+
+	template <typename T>
+	[[nodiscard]] static uint32 TakeIndex (std::vector<std::unique_ptr<T>>& Items, std::vector<uint32>& Free)
+	{
+		if (!Free.empty())
+		{
+			const uint32 index = Free.back();
+			Free.pop_back();
+			return index;
+		}
+		Items.push_back(std::make_unique<T>());
+		return static_cast<uint32>(Items.size() - 1u);
+	}
+
+	// The set Geometry names, live and holding exactly Geometry's buffers; null otherwise.
+	[[nodiscard]] SBufferSet* Find (const SGeometryGpu& Geometry) const noexcept
+	{
+		if (Geometry.Index >= Sets.size() || !Sets[Geometry.Index]->bLive)
+		{
+			return nullptr;
+		}
+		SBufferSet& set = *Sets[Geometry.Index];
+		for (uint32 stream = 0u; stream < StreamCount; ++stream)
+		{
+			if (set.Buffers[stream].Buffer.Get() != Geometry.Buffers[stream])
+			{
+				return nullptr;
+			}
+		}
+		return &set;
+	}
+
+	// The slot Blas names, holding exactly Blas's structure; null otherwise.
+	[[nodiscard]] SBlasSlot* Find (const SBlasGpu& Blas) const noexcept
+	{
+		return Blas.Index < Blases.size() && Blases[Blas.Index]->AccelStruct != nullptr && Blases[Blas.Index]->AccelStruct.Get() == Blas.AccelStruct
+			? Blases[Blas.Index].get() : nullptr;
+	}
+
+	// Through CDevice::Destroy: each buffer's view and placed range retire with this frame's fence.
+	void DestroySet (SBufferSet& Set)
+	{
+		for (rhi::SGpuBuffer& buffer : Set.Buffers)
+		{
+			if (buffer.IsValid())
+			{
+				Device.Destroy(buffer);
+			}
+		}
+		Set.Fence = {};
+		Set.bLive = false;
+	}
+
+	// Through the fence-keyed queue (N8): the structure, its query and its readback.
+	void ReleaseSlot (SBlasSlot& Slot)
+	{
+		Device.DeferRelease(Slot.AccelStruct.Get());
+		Slot.AccelStruct = nullptr;
+		if (Slot.CompactedSizeQuery.IsValid())
+		{
+			Device.Destroy(Slot.CompactedSizeQuery);
+		}
+		if (Slot.CompactedSizeReadback.IsValid())
+		{
+			Device.Destroy(Slot.CompactedSizeReadback);
+		}
+	}
+
+	// nvrhi's structure, on the backend's guard (its data buffer's destructor uses device state: no structure may outlive
+	// nvrhi's device); null when nvrhi refused the description (its validation layer has logged why, as "[nvrhi] error: ...",
+	// validation-device.cpp:1958-1990), which fails that build alone.
+	[[nodiscard]] nvrhi::rt::AccelStructHandle CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc)
+	{
+		nvrhi::rt::AccelStructHandle accelStruct = Device.GetNvrhi()->createAccelStruct(Desc);
+		if (accelStruct != nullptr)
+		{
+			Backend.GetLiveObjects().Add(accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
+		}
+		return accelStruct;
+	}
+
+	rhi::CDevice& Device;
+	rhi::IGpuBackend& Backend;
+	rhi::CGpuHeapAllocator& Allocator;
+	std::vector<std::unique_ptr<SBufferSet>> Sets;
+	std::vector<uint32> FreeSets;
+	std::vector<std::unique_ptr<SBlasSlot>> Blases;
+	std::vector<uint32> FreeBlases;
+};
 }
 
 
 struct CGpuGeometryPool::SImpl
 {
+	// Declared first, destroyed last: a set a leaked batch still writes goes through Destroy after the pool's state.
+	std::unique_ptr<CNvrhiGeometryDeviceOps> NvrhiOps;   // Initialize(CDevice&, IGpuBackend&)'s; null over another device side
 	IGeometryDeviceOps* Ops = nullptr;
 	assets::CIoDispatcher* Dispatcher = nullptr;
 	assets::SGpuResidencyDesc Desc;
@@ -957,15 +1514,17 @@ CGpuGeometryPool::~CGpuGeometryPool ()
 	Impl->LeakInFlight();
 }
 
-// The nvrhi device ops arrive with R9a's nvrhi half (after D9 and H9 merged): until then the pool keeps no device side here,
-// so it holds, writes and publishes nothing (nothing installs or registers it before R9b).
-void CGpuGeometryPool::Initialize (rhi::CDevice& /*Device*/, rhi::IGpuBackend& /*Backend*/)
+void CGpuGeometryPool::Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend)
 {
-	Impl->Ops = nullptr;
+	// The pool's placement allocator is the device's (decision 28), which outlives these ops: it goes at the device's shutdown,
+	// after the last deferred releases, so every range ReleaseAll retires returns to it first.
+	Impl->NvrhiOps = std::make_unique<CNvrhiGeometryDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuGeometry"));
+	Impl->Ops = Impl->NvrhiOps.get();
 }
 
 void CGpuGeometryPool::Initialize (IGeometryDeviceOps& DeviceOps)
 {
+	Impl->NvrhiOps.reset();
 	Impl->Ops = &DeviceOps;
 }
 
@@ -991,6 +1550,7 @@ void CGpuGeometryPool::Shutdown ()
 	impl.LeakInFlight();
 	impl.Dispatcher = nullptr;
 	impl.Ops = nullptr;
+	impl.NvrhiOps.reset();
 }
 
 FStringLiteral CGpuGeometryPool::GetName () const
@@ -1225,6 +1785,16 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	for (const std::unique_ptr<SBlasRecord>& record : impl.Blases)
 	{
 		stats.BlasBytes += record->Entry.Gpu.IsValid() ? record->Entry.Gpu.Bytes : 0u;
+	}
+	// The placement figures are the device's allocator's (a range counts until its release fence passed); a fake device side
+	// places nothing.
+	stats.Heaps = 0u;
+	stats.PlacedBytes = 0u;
+	if (impl.NvrhiOps != nullptr)
+	{
+		const rhi::SGpuHeapAllocatorStats placed = impl.NvrhiOps->GetAllocator().GetStats();
+		stats.Heaps = placed.Heaps;
+		stats.PlacedBytes = placed.UsedBytes;
 	}
 	return stats;
 }
@@ -1498,12 +2068,18 @@ void CGpuGeometryPool::ReleaseAll ()
 }
 
 #if FRT_WITH_DEV_TOOLS
-// Decision 47's readback (the stream's logical bytes) is the nvrhi device ops', which arrive with R9a's nvrhi half: a fake
-// device side reads back nothing.
-bool CGpuGeometryPool::ReadBack (assets::HAsset /*Mesh*/, EGeometryStream /*Stream*/, std::vector<uint8>& Out)
+// Decision 47's readback of the published version's stream, its logical bytes only, through an nvrhi readback buffer
+// (CNvrhiGeometryDeviceOps::ReadBack: between frames); a fake device side reads back nothing.
+bool CGpuGeometryPool::ReadBack (assets::HAsset Mesh, EGeometryStream Stream, std::vector<uint8>& Out)
 {
 	Out.clear();
-	return false;
+	SImpl& impl = *Impl;
+	const SMeshEntry* const entry = impl.FindEntry(Mesh);
+	if (entry == nullptr || entry->Current == nullptr || !entry->Current->IsVisible() || impl.NvrhiOps == nullptr)
+	{
+		return false;
+	}
+	return impl.NvrhiOps->ReadBack(entry->Current->Gpu, Stream, entry->Current->GetStreamBytes(Stream), Out);
 }
 
 void CGpuGeometryPool::SetReportTimeoutForTest (double Seconds)
