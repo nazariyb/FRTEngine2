@@ -1356,7 +1356,6 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	record.Entry.RequestFrame = Render.FrameNumber;
 	record.Entry.bCompacted = false;
 	record.Entry.bCompactionQueried = true;   // the build writes its compacted size
-	impl.AttachBlasRef(record);
 	++impl.Stats.BlasBuilt;
 	impl.Stats.BlasBuiltCooked += version.bTransient ? 0u : 1u;
 	return &record.Entry;
