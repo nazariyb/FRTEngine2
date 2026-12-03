@@ -25,6 +25,13 @@
 // makes its device (the layer is process-wide: turning it on late removes every device the process made), whatever
 // FRT_D3D_DEBUG and FRT_GBV say. Dev, non-Headless builds only (GpuTestSupport and the pool's ReadBack are dev tools; the pool
 // is not compiled in *-Headless). Every wait is bounded: the child 180 s, the pool's report wait decision 26's 30 s.
+//
+// GpuGeometryPoolWarpTest, beside it (WARP, the software adapter: the normal suite, no GPU lock, in process): the nvrhi device
+// side's failure path, which the fake device cannot reach. Invariant: a mesh whose buffers the device cannot create (a placed
+// creation made to throw after its bind, through Device.cpp's dev seam) fails alone in exactly one error line, the pool's
+// LOAD001 line, which names the mesh and the model that uses it and carries the device's reason (the conventions: a mesh
+// failure logs once with its referrer chain); its placed range comes back at once, and the mesh used after it in the same tick
+// is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -44,7 +51,9 @@
 
 #include "TestProcess.h"
 #include "Graphics/FakeGeometryDevice.h"
+#include "Log/LogCapture.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/SlotTable.h"
@@ -54,6 +63,7 @@
 #include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuHeapAllocator.h"
+#include "Graphics/Render/RHI/GpuTestSupport.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Jobs/WorkerPool.h"
@@ -75,6 +85,13 @@ namespace frt::graphics::rhi::gputest
 FRT_CORE_API std::unique_ptr<IGpuBackend> CreatePlacementTestBackend (bool bHardware, bool bDebugLayer, bool bGpuBasedValidation,
 	FString* OutError);
 FRT_CORE_API std::vector<FString> TakePlacementTestBackendMessages (IGpuBackend& Backend);
+}
+
+namespace frt::graphics::rhi
+{
+// Device.cpp's dev test seam (Device.h is S0b's): the next Binds binds of placed resources fail as a bind nvrhi refused (the
+// placement probe's too when bProbe), and the next AfterBind creations of a placed resource throw right after their bind.
+FRT_CORE_API void SetPlacementFaultsForTest (uint32 Binds, bool bProbe, uint32 AfterBind);
 }
 
 
@@ -598,6 +615,131 @@ TEST(GpuGeometryPoolGpuTest, OnTheHardwareAdapterThreeMeshesOneSplitReadBackEqua
 	EXPECT_FALSE(line.Contains(" split_writes=0 ")) << "the large mesh was not split: " << line.CStr();
 	EXPECT_TRUE(line.Contains(" problems=0 ")) << child.Output.CStr();
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
+}
+
+TEST(GpuGeometryPoolWarpTest, BuffersTheDeviceCannotCreateFailTheirMeshInOneLineThatSaysWhyAndTheNextMeshPublishes)
+{
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		CGeometryRig rig(*backend);
+		platform::SIoBackendDesc ioDesc;
+		ioDesc.bDevHost = true;
+		ioDesc.bDisableGpuDecompression = true;
+		std::unique_ptr<platform::IIoBackend> host = platform::CreateHostIoBackend(ioDesc, &error);
+		ASSERT_TRUE(host != nullptr && host->GetName() == "DirectStorage") << "no DirectStorage backend: " << error.CStr();
+		CRecordingIo io(*host);
+		io.AttachGpuDevice(backend->GetNativeDeviceForIo());
+		{
+			// Declared first, destroyed last: every block (the meshes', the pool's copies) goes back into it.
+			CAssetHeap heap;
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT GeometryPoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, &heap);
+			CSlotTable table(64u);
+			table.StartUp();
+			{
+				CGpuGeometryPool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				CScopedGeometryPool installed(pool);
+				uint64 nextId = 0u;
+				uint64 nextOrder = 0u;
+				const auto newSlot = [&] (FStringView Name)
+				{
+					SSlotInit init;
+					init.Id64 = SAssetId64 { ++nextId };
+					init.DebugName = Name;
+					init.bMapId = false;
+					const HAsset slot = table.CreateSlot(init);
+					(void)table.BumpContentVersion(slot);
+					return slot;
+				};
+				const auto addMesh = [&] (FStringView Name, SSyntheticMesh&& Data)
+				{
+					SCaseMesh mesh;
+					mesh.Data = std::move(Data);
+					mesh.Mesh = newSlot(Name);
+					mesh.Model = newSlot(FString::Format("{} model", Name).View());
+					table.SetImports(mesh.Model, std::span<const HAsset>(&mesh.Mesh, 1u));
+					SGeometryStreams streams = mesh.Data.Streams;
+					streams.DebugName = Name;
+					pool.Admit(mesh.Mesh, SIssueOrder { ++nextOrder, 0u }, streams);
+					return mesh;
+				};
+				const SCaseMesh failing = addMesh("/WarpTest/A.mesh", MakeSyntheticMesh(300u, 900u, 1u, 21u, true, &heap));
+				const SCaseMesh next = addMesh("/WarpTest/B.mesh", MakeSyntheticMesh(500u, 1500u, 2u, 22u, true, &heap));
+
+				// One tick: A's first placed creation throws after its bind, B (used after it) is created and written.
+				test::CLogCapture capture;
+				pool.AddGpuUse(failing.Mesh);
+				pool.AddGpuUse(next.Mesh);
+				graphics::rhi::SetPlacementFaultsForTest(0u, false, 1u);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, true, 120u }, Render);
+				});
+				graphics::rhi::SetPlacementFaultsForTest(0u, false, 0u);
+
+				std::vector<FString> errors;
+				for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+				{
+					if (entry.Level == log::ELevel::Error)
+					{
+						errors.push_back(entry.Line);
+					}
+				}
+				FString all;
+				for (const FString& line : errors)
+				{
+					all += line.View();
+				}
+				EXPECT_EQ(errors.size(), 1u) << "one failed mesh, one line:\n" << all.CStr();
+				const FString line = !errors.empty() ? errors.back() : FString();
+				const FString expected = FString::Format("[assets] {} /WarpTest/A.mesh (the mesh of /WarpTest/A.mesh model): ", FormatDiagnosticCode(Load001));
+				EXPECT_TRUE(line.View().StartsWith(expected.View())) << "the mesh and its referrer chain: " << line.CStr();
+				EXPECT_TRUE(line.Contains("its GPU buffers could not be created: a creation made to fail after its bind")) << "the device's reason: "
+					<< line.CStr();
+
+				const SGeometryPoolStats stats = pool.GetStats();
+				EXPECT_TRUE(pool.GetSlotState(failing.Mesh).bFailed);
+				EXPECT_EQ(pool.GetBuffers(failing.Mesh), nullptr);
+				EXPECT_TRUE(pool.GetSlotState(next.Mesh).bPublished);
+				EXPECT_EQ(stats.Failed, 1u);
+				EXPECT_EQ(stats.Published, 1u);
+				EXPECT_EQ(stats.BuffersCreated, 3u) << "only B's buffers count";
+				EXPECT_EQ(io.Batches, 1u);
+				EXPECT_EQ(io.Groups, std::vector<uint32> { 1u }) << "B's group alone";
+				// A's range came back as its creation threw: the allocator holds B's ranges alone, which are B's charge.
+				EXPECT_EQ(stats.PlacedBytes, pool.GetResidentBytes());
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 3u);
+
+				// B's bytes, read back after the frame ran.
+				for (uint32 stream = 0u; stream < StreamCount; ++stream)
+				{
+					std::vector<uint8> bytes;
+					EXPECT_TRUE(pool.ReadBack(next.Mesh, static_cast<EGeometryStream>(stream), bytes)) << "stream " << stream;
+					EXPECT_TRUE(bytes == ExpectedBytes(next.Data, static_cast<EGeometryStream>(stream))) << "stream " << stream << " reads back "
+						<< bytes.size() << " byte(s)";
+				}
+
+				// The renderer's detach: the drain, every buffer released, their releases retired.
+				EXPECT_TRUE(pool.DrainForDetach(10.0));
+				pool.ReleaseAll();
+				rig.Frame([] (graphics::CRenderContext&) {});
+				pool.Shutdown();
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 0u) << "placed ranges are left after the detach";
+			}
+			(void)table.ShutDown();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		io.AttachGpuDevice(nullptr);
+		host.reset();
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Shutdown();
+	}
 }
 
 #endif

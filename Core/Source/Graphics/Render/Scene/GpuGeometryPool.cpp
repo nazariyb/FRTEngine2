@@ -64,7 +64,8 @@
  *     are released. The barriers Publish records are flushed at the tick's end.
  *
  * A failed or refused group, or buffers that cannot be created, fail that mesh alone: one LOAD001 line (LOAD003 in Release)
- * naming the mesh and the model that uses it (its referrer chain), its buffers released; its uses draw nothing until a
+ * naming the mesh and the model that uses it (its referrer chain) and saying why (for buffers the device could not create, the
+ * device's own reason: the nvrhi ops log nothing of their own), its buffers released; its uses draw nothing until a
  * replacement publishes. A failed replacement leaves the published version as it was ("the mesh loaded before stays").
  *
  * The BLAS code (decision 30) is the GPU scene's of before M9a, moved here: EnsureBlas builds a model's BLAS from its mesh's
@@ -359,6 +360,7 @@ public:
 
 	SGeometryGpu Create (const SGeometryCreateDesc& Desc) override
 	{
+		Failure.Clear();
 		const uint32 index = TakeIndex(Sets, FreeSets);
 		SBufferSet& set = *Sets[index];
 		const rhi::SGpuPlacement placement { &Allocator };
@@ -386,8 +388,8 @@ public:
 		}
 		catch (const std::exception& Error)
 		{
-			// nvrhi or the device has logged why; the mesh fails alone (the pool's line names it and its model).
-			log::Error(log::Assets, "error: the GPU buffers of {} could not be created: {}", Desc.DebugName, Error.what());
+			// The mesh fails alone, in one line: the pool's, which names it and its model and carries why (TakeFailure).
+			Failure = FString(Error.what());
 			DestroySet(set);
 			FreeSets.push_back(index);
 			return {};
@@ -451,6 +453,7 @@ public:
 
 	SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
 	{
+		Failure.Clear();
 		SBufferSet* const set = Find(Desc.Geometry);
 		frt_assert(set != nullptr);
 		if (set == nullptr || Render.CommandList == nullptr || !set->Buffers[Slot(EGeometryStream::Indices)].IsValid()
@@ -514,7 +517,8 @@ public:
 		}
 		catch (const std::exception& Error)
 		{
-			log::Error(log::Assets, "error: the compacted-size query of a BLAS of {} could not be created: {}", Desc.DebugName, Error.what());
+			// The build fails alone, in one line: the pool's, which names the model and the mesh and carries why (TakeFailure).
+			Failure = FString::Format("its compacted-size query could not be created: {}", Error.what());
 			ReleaseSlot(slot);
 			FreeBlases.push_back(index);
 			return {};
@@ -609,6 +613,11 @@ public:
 	}
 
 	[[nodiscard]] rhi::CGpuHeapAllocator& GetAllocator () const noexcept { return Allocator; }
+
+	// Why the last Create or BuildBlas failed (a CDevice or nvrhi exception's text), once; empty when nothing said why. These
+	// ops log nothing of their own: a mesh or BLAS failure is one line (the conventions' "logs once with its referrer chain"),
+	// the pool's, which names the mesh and its model and carries this.
+	[[nodiscard]] FString TakeFailure () { return std::exchange(Failure, FString()); }
 
 #if FRT_WITH_DEV_TOOLS
 	/**
@@ -803,6 +812,7 @@ private:
 	std::vector<uint32> FreeSets;
 	std::vector<std::unique_ptr<SBlasSlot>> Blases;
 	std::vector<uint32> FreeBlases;
+	FString Failure;   // TakeFailure's
 };
 }
 
@@ -836,6 +846,13 @@ struct CGpuGeometryPool::SImpl
 	assets::SGeometryPoolStats Stats;
 	std::unordered_set<uint64> UsedKeys;
 	std::unordered_set<uint64> PublishedKeys;
+
+	// Why the device side's last Create or BuildBlas failed, for the one line that failure logs (the nvrhi ops say; another
+	// device side says nothing).
+	[[nodiscard]] FString TakeDeviceFailure ()
+	{
+		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
+	}
 
 	// ---- Entries and versions ----
 
@@ -1299,7 +1316,9 @@ struct CGpuGeometryPool::SImpl
 				}
 				if (!bCreated)
 				{
-					FailVersion(version, nullptr, nullptr, "its GPU buffers could not be created");
+					const FString why = TakeDeviceFailure();
+					FailVersion(version, nullptr, nullptr, why.IsEmpty() ? FString("its GPU buffers could not be created")
+						: FString::Format("its GPU buffers could not be created: {}", why));
 					continue;
 				}
 				Stats.BuffersCreated += buffers;
@@ -1914,10 +1933,13 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	impl.AttachBlasRef(record);
 	if (!built.IsValid())
 	{
+		const FString why = impl.TakeDeviceFailure();
 		if (!record.bBuildFailureLogged)
 		{
 			record.bBuildFailureLogged = true;
-			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built: its model is not ray traced", desc.DebugName, version.Name);
+			const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
+			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not ray traced", desc.DebugName, version.Name,
+				detail);
 		}
 		return nullptr;
 	}
