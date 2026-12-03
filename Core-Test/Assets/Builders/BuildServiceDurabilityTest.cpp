@@ -685,9 +685,9 @@ protected:
 	}
 
 	/**
-	 * Each consumer's source written again with its own bytes - a new write time, the content as it was - and the registry
-	 * told, so its step cannot take the main thread's fast path (the test importer hashes nothing, and its BuildState entry's
-	 * source stamp is no longer the registry's) and runs on a worker, where it reads the upstream. Since M9a's Upstream rule
+	 * Each consumer's source written again with its own bytes - a write time two seconds on, the content as it was - and the
+	 * registry told, so its step cannot take the main thread's fast path (the test importer hashes nothing, and its BuildState
+	 * entry's source stamp is no longer the registry's) and runs on a worker, where it reads the upstream. Since M9a's Upstream rule
 	 * (decision 12) a consumer whose own entry is current is a main-thread state hit that reads no upstream at all - rightly:
 	 * its output is whole - so the cases of a consumer reading the damaged upstream give it a reason to go to a worker, as a
 	 * VCS sync that rewrites unchanged files does.
@@ -708,6 +708,14 @@ protected:
 			ASSERT_FALSE(bytes.empty());
 			FString error;
 			ASSERT_TRUE(platform::WriteFileBytes(file, bytes, true, &error)) << error.CStr();
+			// The write time moved on explicitly: an in-place rewrite keeps the size and the identity, and NTFS stamps it from
+			// the coarse system clock (1 to 15.6 ms ticks), so a fast run could otherwise rewrite within the tick of the
+			// stamp BuildState recorded, leaving the consumer current on the main thread.
+			std::error_code ec;
+			const std::filesystem::file_time_type written = std::filesystem::last_write_time(file, ec);
+			ASSERT_FALSE(ec) << ec.message();
+			std::filesystem::last_write_time(file, written + std::chrono::seconds(2), ec);
+			ASSERT_FALSE(ec) << ec.message();
 		}
 		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
 		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
