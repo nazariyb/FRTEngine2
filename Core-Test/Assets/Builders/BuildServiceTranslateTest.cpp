@@ -21,7 +21,9 @@
 //   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
-// - `--determinism-check` over the three steps reports no BUILD002;
+// - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
+//   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
+//   the Translate step, one mismatch counted;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
 //   holds - no second translation - in this service and the next;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
@@ -1096,6 +1098,9 @@ TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllH
 	EXPECT_EQ(stateless.GetCounters().DdcHits, 3u * Count);
 }
 
+// Each step's check reads the stored intermediate (its Translate step, built once) and needs the Translate step's own check,
+// which builds it twice and compares: once for the three, requested one after the other (§7.7: Assimp's determinism is
+// proven by --determinism-check).
 TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOverItsStepsReportsNoBuild002)
 {
 	StartRegistry();
@@ -1105,10 +1110,46 @@ TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOverItsStepsReportsNoBuild0
 		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
 	}
 	const SBuildServiceCounters counters = service.GetCounters();
-	EXPECT_EQ(counters.DeterminismChecks, 3u);
+	EXPECT_EQ(counters.DeterminismChecks, 4u) << "the three steps and their Translate step";
 	EXPECT_EQ(counters.DeterminismMismatches, 0u) << "no BUILD002";
-	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the checks read one intermediate";
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "the intermediate the checks read, and the Translate step's check: twice, once for the three";
+	EXPECT_EQ(counters.Translated, 3u);
 	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 6u) << "each step built twice";
+}
+
+// A Translate whose runs differ (Assimp's, were it not deterministic): its check is BUILD002, counted once, and fails the
+// check of each step that needs it, naming the Translate step - the gate --determinism-check is. The steps were built first,
+// so their checks read the stored intermediate through a state hit and only the Translate step's check translates. (Seen
+// failing against bb896389's BuildService.cpp, whose checks read the intermediate and never built it twice: three Ready
+// checks and no mismatch; and, with the check's result not kept for the service, translating twice per step.)
+TEST_F(BuildServiceTranslateTest, TheDeterminismCheckOfATranslateWhoseRunsDifferFailsEachStepWithBuild002)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	BuildCold();
+	const FString translateStep = SBuildStepId { SGuid::Parse(ShipGuid).value_or(SGuid {}).ToString(), FString(TranslateBuilderName), FString(),
+		FString() }.ToString();
+	test::CLogCapture capture;
+	CBuildService& service = MakeService(false);
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+		const FString why = Failure(service, id);
+		EXPECT_TRUE(why.Contains(FString::Format("its Translate step {} failed its determinism check", translateStep).View())) << why.CStr();
+		EXPECT_TRUE(why.Contains("BUILD002: two builds differ (value 'Intermediate')")) << why.CStr();
+	}
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.DeterminismChecks, 4u) << "the Translate step's and the three that failed on it";
+	EXPECT_EQ(counters.DeterminismMismatches, 1u) << "the Translate step's BUILD002, once";
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "its check's two runs, once for the three";
+	EXPECT_EQ(counters.Translated, 2u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "each step's check failed on the Translate step's before its builder ran";
+	size_t build002 = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		build002 += entry.Level == log::ELevel::Error && entry.Line.Contains("BUILD002") && entry.Line.Contains(translateStep.View()) ? 1u : 0u;
+	}
+	EXPECT_EQ(build002, 3u) << "each failed check's line names the Translate step and its BUILD002";
 }
 
 // -Ddc:Verify rebuilds the Translate step's state hit as it does a requested step's, though nothing requested it: its

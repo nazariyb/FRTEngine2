@@ -107,8 +107,10 @@ class CWorkerPool;
  * Determinism (decision 48): -Ddc:Verify=<percent> (SBuildServiceDesc::VerifyPercent) rebuilds that share of DDC hits,
  * chosen by Key, and compares each value byte for byte (a current BuildState entry it selects counts as a hit: it skips
  * Ensure's main-thread publication and is verified on a worker); `assets build --determinism-check`
- * (EBuildCheck::Determinism) builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line
- * naming the step, counted, and for a check the step's result.
+ * (EBuildCheck::Determinism) builds a step twice with the DDC bypassed; a step fed by its record's Translate step (M9a
+ * decision 12) needs that step's own check too, whose importer translates twice, once per record and service, and whose
+ * BUILD002 fails the checks of every step that needs it. A difference is BUILD002: logged as an error line naming the step,
+ * counted, and for a check the step's result.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
  * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too), waits until no worker holds a
@@ -176,10 +178,11 @@ struct SBuildServiceCounters
 	uint64 StateAppends = 0u;           // BuildState.log records written
 	uint64 JournalAppends = 0u;         // BuildJournal.log lines written
 	uint64 Publications = 0u;           // CDdcChunkSource::Publish and PublishTransient calls
-	// M9a (decision 12): importer Translate runs (a -Ddc:Verify rebuild of one included), not in Builds. A Translate step the
-	// main thread finds current runs none and counts in StateHits - as every upstream step does that a step published from the
-	// main thread rests on, once per Pump; one its own step finds current on a worker runs none and, like any step built only
-	// as another's upstream, counts in no step counter (Steps, Builds and the worker's hits count requested steps).
+	// M9a (decision 12): importer Translate runs (a -Ddc:Verify rebuild of one and a determinism check's two included), not in
+	// Builds. A Translate step the main thread finds current runs none and counts in StateHits - as every upstream step does
+	// that a step published from the main thread rests on, once per Pump; one its own step finds current on a worker runs none
+	// and, like any step built only as another's upstream, counts in no step counter (Steps, Builds and the worker's hits
+	// count requested steps). A Translate step's determinism check counts in DeterminismChecks (and DeterminismMismatches).
 	uint64 Translated = 0u;
 };
 

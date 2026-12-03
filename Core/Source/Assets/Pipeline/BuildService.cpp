@@ -59,7 +59,8 @@ FString ToHex64 (uint64 Value)
 
 // The scheduler's step keys: "A:<id64>" builds and stores an asset's step (an upstream need names the same key), "D:<id64>"
 // is its determinism check, "T:<id64>:<revision>" a transient build, "I:<id64>" the Translate step of the record Id64 names
-// (M9a decision 12; needed by the record's steps through GetIntermediate, never requested on its own).
+// (M9a decision 12; needed by the record's steps through GetIntermediate, never requested on its own), and "D:I:<id64>"
+// that Translate step's determinism check (needed by the determinism checks of the record's steps).
 FString MakeStoreKey (SAssetId64 Id)
 {
 	return FString::Format("A:{}", ToHex64(Id.Value));
@@ -73,6 +74,11 @@ FString MakeTranslateKey (SAssetId64 RecordId)
 FString MakeCheckKey (SAssetId64 Id)
 {
 	return FString::Format("D:{}", ToHex64(Id.Value));
+}
+
+FString MakeTranslateCheckKey (SAssetId64 RecordId)
+{
+	return FString::Format("D:I:{}", ToHex64(RecordId.Value));
 }
 
 FString MakeTransientKey (SAssetId64 Id, uint64 Revision)
@@ -111,6 +117,13 @@ std::optional<SAssetId64> ParseTranslateKey (FStringView Key)
 {
 	FStringView rest = Key;
 	return rest.RemoveFromStart("I:") ? ParseId64(rest) : std::nullopt;
+}
+
+// The record id of a "D:I:<id64>" key; nullopt for any other key.
+std::optional<SAssetId64> ParseTranslateCheckKey (FStringView Key)
+{
+	FStringView rest = Key;
+	return rest.RemoveFromStart("D:I:") ? ParseId64(rest) : std::nullopt;
 }
 
 /**
@@ -780,6 +793,7 @@ struct SUpstreamCommit
 	bool bCrashRefused = false;
 	bool bVerified = false;             // -Ddc:Verify rebuilt its hit ...
 	bool bVerifyMismatch = false;       // ... and the values differed (BUILD002, the last of Entry's diagnostics)
+	bool bDeterminismMismatch = false;  // a determinism check's two builds differed ("D:I:")
 	// The scheduler cancelled it (its run may have gone on to its end: Translate polls no cancel): its result is discarded,
 	// as a cancelled request's is (CommitStore), and only the Translate runs it made are counted.
 	bool bCancelled = false;
@@ -1427,14 +1441,25 @@ public:
 		// before anything else: the scheduler builds it first - one step for every step of the record - and this step's
 		// builder never runs only to ask GetIntermediate and restart. Once it is there, a state hit is judged with its summary
 		// in hand (a recorded Upstream input of it is current), so a step whose own inputs did not change runs no builder.
+		// A determinism check needs the Translate step's own check too (§7.7: Assimp's determinism is proven by
+		// --determinism-check): one per record, whose BUILD002 fails every check that needs it.
 		std::vector<SDeclaredValue> declared;
 		if (IsFedByTranslate(Plan))
 		{
 			const std::vector<uint8>* const summary = Step.FindInput(Plan.TranslateKey);
+			std::vector<FString> needed;
 			if (summary == nullptr)
 			{
+				needed.push_back(Plan.TranslateKey);
+			}
+			if (FString check = MakeTranslateCheckKey(Plan.RecordId); Plan.Kind == EStepKind::Check && Step.FindInput(check) == nullptr)
+			{
+				needed.push_back(std::move(check));
+			}
+			if (!needed.empty())
+			{
 				Out.bRestarted = true;
-				return SBuildStepResult::Need({ Plan.TranslateKey });
+				return SBuildStepResult::Need(std::move(needed));
 			}
 			if (std::optional<SBuildStepResult> failed = ReadDeclared(*summary, declared))
 			{
@@ -2132,7 +2157,11 @@ struct CBuildService::SImpl
 	// a record's steps requested on its own resolves the Translate step anew, and its verification (Assimp, for a model) is
 	// paid once, not once per step.
 	std::set<SAssetId64> VerifiedTranslates;
-	CUpstreamCommits UpstreamCommits;           // ended runs of steps resolved only as upstreams, taken by CommitUpstreamRuns
+	// The records whose Translate step's determinism check ("D:I:") ended in this service, and whether it passed: a record's
+	// Translate step is checked once per service, as EnsureCheck checks an asset once, however many of its steps are checked
+	// one after the other (each needs the check anew once the last one let it go).
+	std::map<SAssetId64, bool> CheckedTranslates;
+	CUpstreamCommits UpstreamCommits;          // ended runs of steps resolved only as upstreams, taken by CommitUpstreamRuns
 	// The latest failure of a step resolved only as an upstream, by scheduler key, until it succeeds: a Translate step's
 	// names it in its dependents' failures (BUILD001).
 	std::map<FString, FString> UpstreamFailures;
@@ -2922,6 +2951,38 @@ struct CBuildService::SImpl
 			run->Plan.bCommitAsUpstream = true;
 			(void)FindRecordedSettings(run->Plan);
 		}
+		else if (const std::optional<SAssetId64> checked = ParseTranslateCheckKey(Key); checked && !bQuiesced)
+		{
+			// The determinism check of a record's Translate step, which the checks of its steps need: built twice and compared,
+			// nothing stored (RunCheck), counted by its upstream commit. It takes nothing its state arms: a check reads no
+			// BuildState or DDC entry that a repair or a Retry is about. Once per service (CheckedTranslates): a later need
+			// gets the result it ended with, its failure's text kept for the checks that fail on it, and nothing is built.
+			if (const auto before = CheckedTranslates.find(*checked); before != CheckedTranslates.end())
+			{
+				const auto failure = UpstreamFailures.find(FString(Key));
+				FString why = failure != UpstreamFailures.end() ? failure->second : FString("its determinism check failed");
+				SBuildStep step;
+				step.Key = Key;
+				step.Run = [bPassed = before->second, why = std::move(why)] (CBuildStepContext& /*Context*/) -> SBuildStepResult
+				{
+					return bPassed ? SBuildStepResult::Success() : SBuildStepResult::Failure(why);
+				};
+				return step;
+			}
+			SPlanResult plan = MakeTranslatePlan(*checked);
+			if (!plan.Run)
+			{
+				return std::nullopt;
+			}
+			run = std::move(plan.Run);
+			SStepPlan& p = run->Plan;
+			p.Kind = EStepKind::Check;
+			p.bCrashed = false;
+			p.bRetry = false;
+			p.bBypass = false;
+			p.bDeleteRecord = false;
+			p.bCommitAsUpstream = true;
+		}
 		else
 		{
 			return std::nullopt;
@@ -2957,6 +3018,7 @@ struct CBuildService::SImpl
 				commit.bCrashRefused = out.bCrashRefused;
 				commit.bVerified = out.bVerified;
 				commit.bVerifyMismatch = out.bVerifyMismatch;
+				commit.bDeterminismMismatch = out.bDeterminismMismatch;
 				commit.bCancelled = CBuildStepContext::IsCancelled();
 				commit.Diagnostics = result.Diagnostics;
 				plan.UpstreamCommits->Add(std::move(commit));
@@ -2973,10 +3035,11 @@ struct CBuildService::SImpl
 	 * Nothing is published (a dependent reads it through the scheduler) and no step counter moves but Translated (a
 	 * Translate step's runs, a cancelled one's too), JournalAppends, StateAppends and -Ddc:Verify's VerifyChecks and
 	 * VerifyMismatches (a mismatch logged as CommitStore logs one); a failure is kept, by key, for its dependents' message
-	 * (UpstreamFailures). A request that joined such a run (an Ensure of a `base:`) appends nothing more for it
-	 * (SStepRun::bEntryCommitted). A cancelled run commits nothing else: its result is discarded, as a cancelled request's
-	 * is, and the next run of the step records what it finds. Owner thread: before every commit round's commits and every
-	 * Ensure.
+	 * (UpstreamFailures). A Translate step's determinism check ("D:I:") records nothing: it counts DeterminismChecks and
+	 * DeterminismMismatches, as EnsureCheck does, and its result is kept for the service (CheckedTranslates). A request that
+	 * joined such a run (an Ensure of a `base:`) appends nothing more for it (SStepRun::bEntryCommitted). A cancelled run
+	 * commits nothing else: its result is discarded, as a cancelled request's is, and the next run of the step records what
+	 * it finds. Owner thread: before every commit round's commits and every Ensure.
 	 */
 	void CommitUpstreamRuns ()
 	{
@@ -2998,6 +3061,23 @@ struct CBuildService::SImpl
 			if (commit.bVerified && plan.Translator != nullptr)
 			{
 				VerifiedTranslates.insert(plan.RecordId);
+			}
+			if (plan.Kind == EStepKind::Check)
+			{
+				// A Translate step's determinism check ("D:I:"): counted as a requested check is (EnsureCheck), nothing recorded.
+				// Its failure - BUILD002, or its builds' - is kept for the checks that needed it, which fail on it and say why.
+				++Counters.DeterminismChecks;
+				Counters.DeterminismMismatches += commit.bDeterminismMismatch ? 1u : 0u;
+				CheckedTranslates[plan.RecordId] = commit.bSucceeded;
+				if (commit.bSucceeded)
+				{
+					UpstreamFailures.erase(plan.SchedulerKey);
+				}
+				else
+				{
+					UpstreamFailures[plan.SchedulerKey] = JoinLines(commit.Entry.Diagnostics, commit.Diagnostics);
+				}
+				continue;
 			}
 			if (commit.bVerifyMismatch)
 			{
@@ -3835,9 +3915,24 @@ struct CBuildService::SImpl
 			}
 			if (done.bFailed)
 			{
-				for (const FString& line : (out != nullptr ? out->Entry.Diagnostics : Outcome.Diagnostics))
+				// The run's own lines, else the scheduler's (an input that failed: the step's last run only needed it).
+				for (const FString& line : (out != nullptr && !out->Entry.Diagnostics.empty() ? out->Entry.Diagnostics : Outcome.Diagnostics))
 				{
 					done.Failure.AppendFormat("{}{}", done.Failure.IsEmpty() ? "" : "\n", line);
+				}
+				// A check of a step fed by its record's Translate step that failed on that step - its value, or its own check -
+				// names it and says why (M9a decision 12).
+				if (const SStepPlan* const plan = runIt != Runs.end() ? &runIt->second->Plan : nullptr; plan != nullptr && IsFedByTranslate(*plan))
+				{
+					for (const auto& [needed, what] : { std::pair { plan->TranslateKey, FStringView("failed") },
+						std::pair { MakeTranslateCheckKey(plan->RecordId), FStringView("failed its determinism check") } })
+					{
+						const auto failure = UpstreamFailures.find(needed);
+						if (failure != UpstreamFailures.end() && done.Failure.Contains(FString::Format("its input '{}' failed", needed).View()))
+						{
+							done.Failure = FString::Format("its Translate step {} {}: {}\n{}", plan->TranslateStepText, what, failure->second, done.Failure);
+						}
+					}
 				}
 				if (done.Failure.IsEmpty())
 				{
