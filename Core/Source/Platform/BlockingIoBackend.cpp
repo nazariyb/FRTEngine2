@@ -28,8 +28,8 @@ FStringView FindRefusal (const SIoRead& Read) noexcept
 {
 	if (Read.NativeResource != nullptr)
 	{
-		return "a GPU destination (the blocking backend reads into CPU memory only: tools and the cooker never write "
-			"GPU memory)";
+		return "a GPU destination, texture or buffer alike (the blocking backend reads into CPU memory only: tools and the "
+			"cooker never write GPU memory)";
 	}
 	if (Read.SourceMemory != nullptr)
 	{

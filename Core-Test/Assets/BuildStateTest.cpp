@@ -10,7 +10,8 @@
 // 0 too), through appends, the index load, Compact and ReadEntries, which gives each entry its KeyBlob on
 // request, as ForEachStep does from one read of the file; a version-2 log (an M6 or M7 host's) is read by ReadKeys and ReadEntries with stamp 0 and
 // rewritten in version 3 by its owner, its latest records kept; a step record a later revision
-// lengthened is read, one without the stamp is not. The
+// lengthened is read, one without the stamp is not. M9a (decision 12): a step record's optional value names and File-input
+// stamps round-trip, and a record without them ends at its stamp, as an M8 host's does, which reads with both empty. The
 // journal: a step that began and never ended - its process died - is reported crashed, stays so across
 // restarts, and is cleared by its end or Retry; its B line carries the StaticKey (decision 54), which a
 // read-only run reads without rewriting the journal, leaving out on request the steps a live owner began
@@ -727,6 +728,101 @@ TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
 		EXPECT_FALSE(log.Find(MakeStep(3u)).has_value()) << "a version-3 step record without its stamp is not read";
 		ExpectSameEntry(log.Find(MakeStep(2u)).value_or(SBuildStateEntry()), high, false);
 	}
+}
+
+// M9a (decision 12): a step record's optional lists after its AnalyzeStamp - its values' names (a Translate step's) and the
+// stats its File inputs were hashed at - round-trip through appends, the index load, Compact and ReadEntries; a record
+// whose lists are both empty ends at its stamp as an M8 host wrote it (so an M8 host's records and this revision's for
+// every other step are the same bytes), and an M8 host's record reads with both lists empty. (Seen failing with the
+// fields' encoding removed: the lists read back empty.)
+TEST_F(BuildStateTest, ValueNamesAndFileStampsRoundTripAndARecordWithoutThemEndsAtItsStamp)
+{
+	FString error;
+	SBuildStateEntry plain = MakeEntry(MakeStep(1u), 1u, 1u);
+	SBuildStateEntry translate = MakeEntry(MakeStep(2u, "Translate:Model.Gltf"), 2u, 1u);
+	translate.ValueNames = { FString("Header"), FString("Дані 数据") };
+	SBuildFileStamp stamp;
+	stamp.Name = "/Project/Моделі/Корабель.bin";
+	stamp.Size = 123456789012ull;
+	stamp.LastWriteTime = -9876543210ll;   // a negative file time round-trips too
+	for (uint32 i = 0u; i < sizeof(stamp.Identity.Bytes); ++i)
+	{
+		stamp.Identity.Bytes[i] = static_cast<uint8>(0xA0u + i);
+	}
+	translate.FileStamps = { stamp, SBuildFileStamp { FString("/Project/b.bin"), 0u, 0, {} } };
+	const auto expectBoth = [&] (const SBuildStateEntry& Plain, const SBuildStateEntry& Translate)
+	{
+		ExpectSameEntry(Plain, plain, false);
+		EXPECT_TRUE(Plain.ValueNames.empty());
+		EXPECT_TRUE(Plain.FileStamps.empty());
+		ExpectSameEntry(Translate, translate, false);
+		EXPECT_EQ(Translate.ValueNames, translate.ValueNames);
+		EXPECT_TRUE(Translate.FileStamps == translate.FileStamps);
+	};
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		ASSERT_TRUE(log.Append(plain, &error)) << error.CStr();
+		ASSERT_TRUE(log.Append(translate, &error)) << error.CStr();
+		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+	}
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		ASSERT_TRUE(log.LoadIndex(&error)) << error.CStr();
+		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
+		expectBoth(log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry()));
+	}
+	std::vector<SBuildStateEntry> read;
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error)) << error.CStr();
+	ASSERT_EQ(read.size(), 2u);
+	expectBoth(read[0], read[1]);
+
+	// The plain step's record ends with its stamp's 8 bytes; the Translate step's goes on with its lists. Cut back to its
+	// stamp, as an M8 host writes the record, it reads with both lists empty and every other field as it was.
+	const std::vector<uint8> bytes = ReadBytes(LogPath);
+	std::vector<std::pair<size_t, std::vector<uint8>>> steps;
+	for (size_t offset = 8u; offset < bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(bytes, offset);
+		ASSERT_TRUE(frame.has_value()) << "at " << offset;
+		if (frame->Kind == 1u)
+		{
+			steps.emplace_back(offset, std::vector<uint8>(frame->Payload.begin(), frame->Payload.end()));
+		}
+		offset += frame->Size;
+	}
+	ASSERT_EQ(steps.size(), 2u);
+	const auto endsWithStamp = [] (std::span<const uint8> Payload, uint64 Stamp)
+	{
+		uint64 last = 0u;
+		for (uint32 i = 0u; i < 8u; ++i)
+		{
+			last |= static_cast<uint64>(Payload[Payload.size() - 8u + i]) << (8u * i);
+		}
+		return last == Stamp;
+	};
+	EXPECT_TRUE(endsWithStamp(steps[0].second, plain.AnalyzeStamp)) << "no list written for a step without them";
+	EXPECT_FALSE(endsWithStamp(steps[1].second, translate.AnalyzeStamp));
+	std::vector<uint8> stampOnly;
+	for (size_t size = 8u; size <= steps[1].second.size(); ++size)
+	{
+		if (endsWithStamp(std::span<const uint8>(steps[1].second).first(size), translate.AnalyzeStamp))
+		{
+			stampOnly.assign(steps[1].second.begin(), steps[1].second.begin() + static_cast<ptrdiff_t>(size));
+			break;
+		}
+	}
+	ASSERT_FALSE(stampOnly.empty());
+	std::vector<uint8> out(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(steps[1].first));
+	record_frames::AppendFrame(out, 1u, stampOnly);
+	ASSERT_TRUE(platform::WriteFileBytes(LogPath, out));
+	CBuildStateLog log;
+	ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+	const SBuildStateEntry cut = log.Find(MakeStep(2u, "Translate:Model.Gltf")).value_or(SBuildStateEntry());
+	ExpectSameEntry(cut, translate, false);
+	EXPECT_TRUE(cut.ValueNames.empty() && cut.FileStamps.empty()) << "an M8 host's record: no lists";
 }
 
 // ReadEntries, for a read-only or guest run (M6): every step's latest record with its locations and source stamp, in

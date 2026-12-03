@@ -114,7 +114,64 @@ std::vector<uint8> EncodeStepPayload (const SBuildStateEntry& Entry, const hash:
 	AppendLittleEndian(payload, static_cast<uint64>(Entry.Source.LastWriteTime), 8u);
 	AppendRaw(payload, Entry.Source.Identity.Bytes);
 	AppendLittleEndian(payload, Entry.AnalyzeStamp, 8u);
+	// M9a (decision 12): optional, and absent when both are empty, so every other record ends at AnalyzeStamp as before.
+	if (!Entry.ValueNames.empty() || !Entry.FileStamps.empty())
+	{
+		AppendVarint(payload, Entry.ValueNames.size());
+		for (const FString& name : Entry.ValueNames)
+		{
+			AppendText(payload, name);
+		}
+		AppendVarint(payload, Entry.FileStamps.size());
+		for (const SBuildFileStamp& stamp : Entry.FileStamps)
+		{
+			AppendText(payload, stamp.Name);
+			AppendVarint(payload, stamp.Size);
+			AppendLittleEndian(payload, static_cast<uint64>(stamp.LastWriteTime), 8u);
+			AppendRaw(payload, stamp.Identity.Bytes);
+		}
+	}
 	return payload;
+}
+
+// M9a's optional lists after AnalyzeStamp (BuildState.h), into Entry; false, both left empty, when they do not parse.
+bool ReadValueNamesAndFileStamps (CByteReader& Reader, SBuildStateEntry& Entry)
+{
+	uint64 nameCount = 0u;
+	if (!Reader.ReadVarint(nameCount) || nameCount > Reader.GetRemaining())
+	{
+		return false;
+	}
+	std::vector<FString> names(static_cast<size_t>(nameCount));
+	for (FString& name : names)
+	{
+		if (!Reader.ReadText(name))
+		{
+			return false;
+		}
+	}
+	// Each stamp takes at least 34 bytes (an empty name, a one-byte size, the time, the identity).
+	uint64 stampCount = 0u;
+	if (!Reader.ReadVarint(stampCount) || stampCount > Reader.GetRemaining() / 34u)
+	{
+		return false;
+	}
+	std::vector<SBuildFileStamp> stamps(static_cast<size_t>(stampCount));
+	for (SBuildFileStamp& stamp : stamps)
+	{
+		uint64 lastWriteTime = 0u;
+		std::span<const uint8> identity;
+		if (!Reader.ReadText(stamp.Name) || !Reader.ReadVarint(stamp.Size) || !Reader.ReadLittleEndian(lastWriteTime, 8u)
+			|| !Reader.ReadSpan(sizeof(stamp.Identity.Bytes), identity))
+		{
+			return false;
+		}
+		stamp.LastWriteTime = static_cast<int64>(lastWriteTime);
+		std::memcpy(stamp.Identity.Bytes, identity.data(), sizeof(stamp.Identity.Bytes));
+	}
+	Entry.ValueNames = std::move(names);
+	Entry.FileStamps = std::move(stamps);
+	return true;
 }
 
 /**
@@ -240,6 +297,12 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	if (!reader.ReadLittleEndian(entry.AnalyzeStamp, 8u))
 	{
 		return std::nullopt;
+	}
+	// M9a's optional lists (absent: both empty). Lists that do not parse read as absent: they only let the main thread judge
+	// more, and a step judged on a worker records them again.
+	if (!reader.IsAtEnd())
+	{
+		(void)ReadValueNamesAndFileStamps(reader, entry);
 	}
 	// Whatever follows is a later revision's field (BuildState.h): skipped, the record's checksum covered it.
 	return entry;

@@ -18,6 +18,9 @@
 // - an entry records the stamp of the settings it was keyed with, not the record's when the registry has not analyzed the
 //   meta yet: after such a build and a revert of the meta, the step goes to a worker and serves the reverted settings'
 //   output, never the edit's from the main thread;
+// - a model-like step - an importer with frt.GltfSettings, Model.Gltf's settings type, all relevant since M9a (decision 11) -
+//   takes the same fast path: warm, a main-thread state hit with no source read; a meta edit of ScaleFactor or Tangents
+//   gives the record another stamp and a worker rebuild with the new value, and the next start hits on the main thread;
 // - an importer whose settings are not all Analyze-relevant (a test's own settings type: no Core importer's settings are
 //   since M9a made Model.Gltf's all relevant) keeps the worker path.
 #include <gtest/gtest.h>
@@ -847,6 +850,70 @@ TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWi
 	EXPECT_EQ(service.GetCounters().Builds, 0u) << "Srgb's output is in the DDC";
 	EXPECT_EQ(HeaderOf(rock), srgbHeader);
 	EXPECT_EQ(EntryOf(service, rock).value_or(SBuildStateEntry()).AnalyzeStamp, recordStamp);
+}
+
+// M9a decision 11: frt.GltfSettings - Model.Gltf's settings type - is all Analyze-relevant, so a model-like step takes the
+// main thread's fast path through P8's AnalyzeStamp rule as a texture's does (P9: the rule admits Model.Gltf's steps, its
+// Translate steps among them, BuildServiceTranslateTest): a warm one is a state hit with no source read; a meta edit of
+// ScaleFactor and then one of Tangents each give the record another stamp and make it a worker rebuild with the new value,
+// which records that stamp, so the next start hits on the main thread again. (A settings type with a field that is not
+// relevant, as frt.GltfSettings was until M9a's S0b, keeps the worker path: the case after this one.)
+TEST_F(BuildServiceSettingsTest, AModelStepWithGltfSettingsTakesTheFastPathAndAStampEditMakesItAWorkerRebuild)
+{
+	constexpr FStringLiteral shipPath = "/Project/Моделі/Ship.ml.bin";
+	WriteMeta("Моделі/Ship.ml.bin", "c3d4e5f6a7b849c0d1e2f3a4b5c6d7e8");   // its id stays the meta's through the edits below
+	StartRegistry();
+	const SAssetId64 ship = IdOf(shipPath);
+	ASSERT_TRUE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant);
+	ASSERT_EQ(FindImporter("Test.ModelLikeImporter")->GetSettings(), FindImporter("Model.Gltf")->GetSettings()) << "frt.GltfSettings";
+	{
+		CBuildService& cold = MakeService();
+		ASSERT_EQ(cold.EnsureNow(ship), EEnsureResult::Ready) << Failure(cold, ship).CStr();
+		EXPECT_EQ(cold.GetCounters().Builds, 1u);
+		EXPECT_TRUE(Contains(HeaderOf(ship), "texture-like Hierarchy=Flatten Tangents=Generate ScaleFactor=1\n")) << "every setting keyed";
+		EXPECT_EQ(EntryOf(cold, ship).value_or(SBuildStateEntry()).AnalyzeStamp, StampOf(shipPath));
+		EndServices();
+	}
+	{
+		CBuildService& warm = MakeService();
+		EXPECT_EQ(warm.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Ready) << "the main thread's fast path";
+		EXPECT_EQ(warm.GetCounters().StateHits, 1u);
+		EXPECT_EQ(warm.GetCounters().Steps, 0u);
+		EXPECT_EQ(GSourceReads.load(), 0u);
+		EndServices();
+	}
+
+	struct SEdit
+	{
+		const char* Settings;
+		const char* Expected;
+	};
+	for (const SEdit edit : { SEdit { "ScaleFactor: 0.5", "ScaleFactor=0.5" }, SEdit { "Tangents: Import", "Tangents=Import" } })
+	{
+		SCOPED_TRACE(edit.Settings);
+		const uint64 before = StampOf(shipPath);
+		WriteMeta("Моделі/Ship.ml.bin", "c3d4e5f6a7b849c0d1e2f3a4b5c6d7e8", FString::Format("Settings:\n  {}\n", edit.Settings).View());
+		const FString paths[] = { FString("/Project/Моделі") };
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+		ASSERT_TRUE(Settle());
+		const uint64 after = StampOf(shipPath);
+		EXPECT_NE(after, before) << "every Model.Gltf setting is Analyze-relevant: the stamp moved";
+		{
+			CBuildService& service = MakeService();
+			EXPECT_EQ(service.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+			ASSERT_EQ(service.EnsureNow(ship), EEnsureResult::Ready) << Failure(service, ship).CStr();
+			EXPECT_EQ(service.GetCounters().Builds, 1u);
+			EXPECT_TRUE(Contains(HeaderOf(ship), edit.Expected)) << "built with the new value";
+			EXPECT_EQ(EntryOf(service, ship).value_or(SBuildStateEntry()).AnalyzeStamp, after) << "the worker recorded the stamp it built for";
+			EndServices();
+		}
+		CBuildService& next = MakeService();
+		EXPECT_EQ(next.Ensure(ship, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(next, ship).CStr();
+		EXPECT_EQ(next.GetCounters().StateHits, 1u);
+		EXPECT_EQ(next.GetCounters().Steps, 0u);
+		EXPECT_TRUE(Contains(HeaderOf(ship), edit.Expected));
+		EndServices();
+	}
 }
 
 TEST_F(BuildServiceSettingsTest, AnImporterWhoseSettingsAreNotAllAnalyzeRelevantKeepsTheWorkerPath)
