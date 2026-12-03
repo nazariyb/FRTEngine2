@@ -137,7 +137,7 @@ FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 // intermediate's codec, the URI decoding, and the output-affecting third-party code - cgltf and the whole vendored Assimp
 // tree, its contrib headers included (rapidjson parses every number Assimp reads from the JSON), so an unannounced edit of
 // either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h).
-FRT_BUILDER("Translate:Model.Gltf", "a4bc54e17f8f4a92a951c563c53f12a3", "111a4208d0330ec8",
+FRT_BUILDER("Translate:Model.Gltf", "bada505cee864597be0da38cea67dbb8", "719ef6bc6409f685",
 	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"

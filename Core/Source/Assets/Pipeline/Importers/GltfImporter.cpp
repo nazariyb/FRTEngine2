@@ -579,10 +579,9 @@ public:
 
 	/**
 	 * The builds of a glTF record (M9a decisions 9, 10, 17): Model for the record, Mesh for its `mesh:#flat`, Material for
-	 * `material:#default` and for every glTF `material:` entry; none for `image:` entries (M9c) and glTF-native `mesh:` ones
-	 * (`Hierarchy: Preserve`). Analysis is the record as the registry holds it (labels, ids, types, flags), which does not say
-	 * which glTF materials Assimp imports, so a `material:` entry Assimp does not import is named too: its build finds no
-	 * description of its label in the intermediate and fails (the Material builder's BUILD001).
+	 * `material:#default` and for every glTF `material:` entry Assimp imports; none for `image:` entries (M9c), glTF-native
+	 * `mesh:` ones (`Hierarchy: Preserve`) and a glTF material Assimp does not import, which Analyze flags NoBuild. Analysis is
+	 * the record as the registry holds it (labels, ids, types, flags): the flag is how the record says which.
 	 */
 	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
@@ -593,7 +592,7 @@ public:
 			{
 				Out.push_back(SBuildRequest { MeshBuilderName, sub.SubId });
 			}
-			else if (sub.Label.View().StartsWith("material:"))
+			else if (sub.Label.View().StartsWith("material:") && !HasAnyFlags(sub.Flags, ERecordFlags::NoBuild))
 			{
 				Out.push_back(SBuildRequest { MaterialBuilderName, sub.SubId });
 			}

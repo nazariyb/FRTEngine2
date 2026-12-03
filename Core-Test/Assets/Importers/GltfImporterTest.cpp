@@ -9,8 +9,10 @@
 // gets no sub-entry; every frt.GltfSettings field is Analyze-relevant, so a rule or meta edit of Hierarchy, Tangents
 // or ScaleFactor gives the record another AnalyzeStamp under the importer's new AnalyzeVersion.
 // M9a (decisions 9, 10, 17; piece K9b): the importer names its builds - Model for the record, Mesh for mesh:#flat, Material
-// for material:#default and every glTF material entry, none for image: and glTF-native mesh: entries - over the record as the
-// registry holds it (labels, ids, types, flags: no tags), so the builds of Analyze's result and of the record's are one.
+// for material:#default and every glTF material entry Assimp imports, none for image: and glTF-native mesh: entries - over
+// the record as the registry holds it (labels, ids, types, flags: no tags), so the builds of Analyze's result and of the
+// record's are one. A glTF material Assimp's retrieval order does not reach keeps its entry, flagged NoBuild (decision 10:
+// Assimp does not import it), and has no build.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -606,11 +608,38 @@ TEST(GltfImporterTest, TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImage
 TEST(GltfImporterTest, AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild)
 {
 	// "a", "a", "a#2": the third's label is the second's, so Analyze declares no entry for it, and no build is named for it.
+	// One mesh draws all three, so Assimp would import each (none is flagged NoBuild).
 	const CImporterTree tree("Builds");
-	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
+	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("meshes":[{"primitives":[{"attributes":{},"material":0},{"attributes":{},"material":1},{"attributes":{},"material":2}]}],)"
+		R"("materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
 	const SAnalyzeResult result = tree.Analyze("Модель/collide.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed);
 	using SBuild = std::pair<FString, FString>;
 	EXPECT_EQ(DescribeBuilds(result), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
 		{ "Material", "material:a" }, { "Material", "material:a#2" } }));
+}
+
+TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAndHasNoBuild)
+{
+	// Materials A, B, C; node 0 draws C and node 1 draws A, nothing draws B: Assimp retrieves [C, A] (decision 10's replay,
+	// GltfAssimpMaterialOrder) and never imports B, so B keeps its entry, flagged NoBuild, and no build is named for it - also
+	// over the record as the registry holds it, which keeps the flag.
+	const CImporterTree tree("Builds");
+	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
+		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
+	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	for (const FStringView label : { FStringView("material:A"), FStringView("material:B"), FStringView("material:C"), FStringView(DefaultMaterialLabel) })
+	{
+		const SSubEntryDecl* sub = FindSubEntry(result, label);
+		ASSERT_NE(sub, nullptr) << FString(label).CStr();
+		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::NoBuild), label == FStringView("material:B")) << FString(label).CStr();
+	}
+	using SBuild = std::pair<FString, FString>;
+	const std::vector<SBuild> expected { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:A" }, { "Material", "material:C" } };
+	EXPECT_EQ(DescribeBuilds(result), expected) << "no build for material:B";
+	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
 }

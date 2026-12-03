@@ -12,8 +12,8 @@
 // - decision 10's checks: the material count, a material whose label collides (S0 request 7) and a material name that is
 //   not its glTF material's each fail on a synthetic glTF (and pass on the real order);
 // - the intermediate's materials follow Assimp's retrieval order, not the document's, on a glTF whose references run out of
-//   document order; a glTF material Assimp does not import is named a build by GetBuilds (the record does not say which are
-//   imported) and that build fails with the Material builder's BUILD001 (its label has no description);
+//   document order; a glTF material Assimp does not import is exactly one Analyze flags NoBuild, and GetBuilds names no build
+//   for it (decision 10);
 // - `Tangents: Import` keeps a file's tangents (so does Generate: Assimp computes only missing ones) and leaves a mesh
 //   without them the kernel's default frame, which Generate computes; `ScaleFactor: 0.01` scales positions and the bounds
 //   by it, areas by 1e-4, and leaves normals bit for bit;
@@ -54,6 +54,7 @@
 #include "Assets/Pipeline/Importers/AssimpRecordingIo.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Importers/GltfTranslate.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Assets/Types/MeshContentsLine.h"
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
@@ -408,11 +409,22 @@ TEST_F(GltfTranslateTest, TheIntermediatesMaterialsFollowAssimpsOrderNotTheDocum
 	ASSERT_NE(SectionOf(intermediate, "material:C"), nullptr);
 	ASSERT_NE(SectionOf(intermediate, "material:A"), nullptr);
 
-	// B keeps its Analyze entry. GetBuilds cannot tell it from an imported one (the record holds labels, not Assimp's
-	// order), so it names its build, and that build fails: the intermediate describes no material of its label.
+	// B keeps its Analyze entry, flagged NoBuild (Analyze's replay of Assimp's order, decision 10): exactly the glTF
+	// materials the intermediate does not describe are flagged, and GetBuilds names no build for B (decisions 10, 49: a
+	// reference to it is COOK001, never a failing build).
+	for (const FStringView label : { FStringView("material:A"), FStringView("material:B"), FStringView("material:C") })
+	{
+		SAssetData data;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("{}#{}", model, label).View());
+		ASSERT_TRUE(record.has_value() && Registry->Live().GetRecord(*record, data)) << FString(label).CStr();
+		const bool bDescribed = std::any_of(intermediate.Materials.begin(), intermediate.Materials.end(),
+			[&] (const SModelMaterial& Material) { return Material.Label.View() == label; });
+		EXPECT_EQ(HasAnyFlags(data.Flags, ERecordFlags::NoBuild), !bDescribed) << FString(label).CStr();
+	}
 	FString failure;
 	EXPECT_EQ(Build(service, IdOf("/Project/Порядок/Model.gltf#material:B"), &failure), EEnsureResult::Failed);
-	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("names no build for it")) << failure.CStr();
+	EXPECT_FALSE(failure.View().Contains("BUILD001")) << failure.CStr();
 	EXPECT_EQ(Build(service, IdOf("/Project/Порядок/Model.gltf#material:C"), &failure), EEnsureResult::Ready) << failure.CStr();
 	EXPECT_EQ(service.GetCounters().Translated, 1u) << "one Translate for the record's steps";
 }
