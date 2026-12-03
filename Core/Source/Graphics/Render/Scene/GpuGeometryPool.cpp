@@ -2091,7 +2091,13 @@ void CGpuGeometryPool::ReleaseAll ()
 
 #if FRT_WITH_DEV_TOOLS
 // Decision 47's readback of the published version's stream, its logical bytes only, through an nvrhi readback buffer
-// (CNvrhiGeometryDeviceOps::ReadBack: between frames); a fake device side reads back nothing.
+// (CNvrhiGeometryDeviceOps::ReadBack); a fake device side reads back nothing. Between frames only, once the frame whose list
+// carried the publication's Common -> final transitions has run: the readback's own list starts from the buffer's tracked
+// state, which is ahead of the GPU's from the publishing tick until that list runs (called in between, its barrier names the
+// wrong before-state, a debug-layer error, and so does the frame list's transition after it). Nothing the pool or the device
+// sees tells that point from the inside of a frame (CDevice's submission fence value stays the publishing frame's from its
+// BeginFrame until the next one, before and after its list runs), so the caller keeps the rule, as the texture pool's
+// ReadBackTight's caller does.
 bool CGpuGeometryPool::ReadBack (assets::HAsset Mesh, EGeometryStream Stream, std::vector<uint8>& Out)
 {
 	Out.clear();
