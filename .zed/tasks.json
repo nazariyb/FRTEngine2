@@ -1,0 +1,53 @@
+// Zed tasks for the engine: command palette, "task: spawn".
+[
+  {
+    "label": "FRT: generate",
+    "command": "./FRT.bat",
+    "args": ["generate"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "FRT: build Debug",
+    "command": "./FRT.bat",
+    "args": ["build", "--config=Debug-Default"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "hide": "on_success"
+  },
+  {
+    "label": "FRT: build Development",
+    "command": "./FRT.bat",
+    "args": ["build", "--config=Development-Default"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "save": "all",
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "hide": "on_success"
+  },
+  {
+    "label": "FRT: run Editor (Debug)",
+    "command": "./Binaries/Win64/Editor-Debug-Default.exe",
+    "cwd": "$ZED_WORKTREE_ROOT/Editor",
+    "allow_concurrent_runs": false,
+    "reveal": "no_focus"
+  },
+  {
+    "label": "FRT: run Editor (Development)",
+    "command": "./Binaries/Win64/Editor-Development-Default.exe",
+    "cwd": "$ZED_WORKTREE_ROOT/Editor",
+    "allow_concurrent_runs": false,
+    "reveal": "no_focus"
+  },
+  {
+    "label": "FRT: run Core-Test (Debug)",
+    "command": "./Binaries/Win64/Core-Test-Debug-Default.exe",
+    "cwd": "$ZED_WORKTREE_ROOT/Core-Test",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  }
+]

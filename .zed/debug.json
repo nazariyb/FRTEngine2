@@ -1,0 +1,42 @@
+// Debugging the engine from Zed with Hart's adapter: "debugger: start" (F4), pick an entry.
+// Each names a target and a configuration; the adapter takes the program, its working directory
+// and the visualizers from FRTEngine2.ProjectModel.json, which "FRT.bat generate" writes.
+// Needs the Hart Debug extension and HartDbgEng.exe (Hart repository, Zed/README.md).
+[
+  {
+    "label": "Editor (Debug)",
+    "adapter": "hart-dbgeng",
+    "request": "launch",
+    "projectModel": "FRTEngine2.ProjectModel.json",
+    "target": "Editor",
+    "configuration": "Debug-Default",
+    "build": "FRT: build Debug"
+  },
+  {
+    "label": "Editor (Development)",
+    "adapter": "hart-dbgeng",
+    "request": "launch",
+    "projectModel": "FRTEngine2.ProjectModel.json",
+    "target": "Editor",
+    "configuration": "Development-Default",
+    "build": "FRT: build Development"
+  },
+  {
+    "label": "Launcher (Debug)",
+    "adapter": "hart-dbgeng",
+    "request": "launch",
+    "projectModel": "FRTEngine2.ProjectModel.json",
+    "target": "Launcher",
+    "configuration": "Debug-Default",
+    "build": "FRT: build Debug"
+  },
+  {
+    "label": "Core-Test (Debug)",
+    "adapter": "hart-dbgeng",
+    "request": "launch",
+    "projectModel": "FRTEngine2.ProjectModel.json",
+    "target": "Core-Test",
+    "configuration": "Debug-Default",
+    "build": "FRT: build Debug"
+  }
+]
