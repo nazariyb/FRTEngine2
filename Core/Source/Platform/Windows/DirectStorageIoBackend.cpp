@@ -29,9 +29,9 @@
 
 /**
  * CDirectStorageIoBackend: the game and editor hosts' I/O backend on Windows (AssetManager-Design §8.6, §8.15; M6
- * decisions 10, 11, 14, 16-18; M8 decisions 3, 6, 9, 17). The one DirectStorage- and D3D12-aware file of the platform I/O
- * layer (Tools/Lint/CheckPlatform.py allows it alone): it has no header, the class lives in an anonymous namespace, and
- * HostIoBackendWindows.cpp declares its factory, so no SDK type leaves this file.
+ * decisions 10, 11, 14, 16-18; M8 decisions 3, 6, 9, 17; M9a decision 27). The one DirectStorage- and D3D12-aware file of
+ * the platform I/O layer (Tools/Lint/CheckPlatform.py allows it alone): it has no header, the class lives in an anonymous
+ * namespace, and HostIoBackendWindows.cpp declares its factory, so no SDK type leaves this file.
  *
  * The runtime (decision 18). The host's runtime directory is the executable's (HostIoBackendWindows.cpp):
  * <exe dir>/dstorage.dll is loaded by its full path (LoadLibraryExW with LOAD_WITH_ALTERED_SEARCH_PATH), and
@@ -56,13 +56,16 @@
  * status array of that size used as a ring. No custom decompression queue is used: the backend reads stored bytes and the
  * decoder decompresses (decision 14), so GDeflate is refused.
  *
- * GPU writes (M8 decisions 3, 6, 9). A batch whose every read has a NativeResource is a GPU batch: memory-source writes
- * into textures the caller created in COMMON on the device AttachGpuDevice gave (IoBackend.h, "GPU destinations"). They
- * go on memory-source queues on that device, created by the I/O thread at the first GPU batch of each priority, each at
- * DSTORAGE_MAX_QUEUE_CAPACITY with a status ring of that size, its own ID3D12Fence and its own completion event, and only
- * while no file read is in flight (below). Each write is one request: MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount
- * subresources from FirstSubresource) or, for a band, TEXTURE_REGION (the rows [RegionTop, RegionBottom) of
- * FirstSubresource, its whole width); UncompressedSize is its Size.
+ * GPU writes (M8 decisions 3, 6, 9; M9a decision 27). A batch whose every read has a NativeResource is a GPU batch:
+ * memory-source writes into textures and (from M9a) buffers the caller created in COMMON on the device AttachGpuDevice gave
+ * (IoBackend.h, "GPU destinations"); a batch, and a group, may mix the two. They go on memory-source queues on that device,
+ * created by the I/O thread at the first GPU batch of each priority, each at DSTORAGE_MAX_QUEUE_CAPACITY with a status ring
+ * of that size, its own ID3D12Fence and its own completion event, and only while no file read is in flight (below). Each
+ * write is one request: a texture write MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount subresources from FirstSubresource)
+ * or, for a band, TEXTURE_REGION (the rows [RegionTop, RegionBottom) of FirstSubresource, its whole width); a buffer write
+ * (SubresourceCount 0) DESTINATION_BUFFER (Size bytes at BufferOffset; its texture fields are not read). UncompressedSize
+ * is its Size. A buffer stream longer than one request arrives as several writes at increasing BufferOffset, which its
+ * caller split (the GpuGeometry pool): the backend never splits a GPU write.
  * A GPU batch is enqueued as its groups' requests, one status entry per group, then EnqueueSignal(fence, ++value), with an
  * EnqueueSetEvent of the queue's completion event closing the slice, a Submit, and fence->SetEventOnCompletion(value, that
  * event): DirectStorage orders neither the fence write nor a set event after the other (dstorage.h), and a status entry
@@ -77,13 +80,16 @@
  * as it does a detached device's (below); nothing is ever retried. GetGpuFence answers the batch's queue fence and value
  * from the moment its signal is enqueued, for the most recent KeptGpuFences reported GPU batches, until the GPU queues go.
  *
- * Every GPU write is checked at Issue against its resource (GetDesc, the device's GetCopyableFootprints): a 2D texture of
- * the attached device, the subresource range inside it, a band inside its subresource, Size the range's footprint total (a
- * band's: its rows at the subresource's pitch, the last unpadded). One that fails a check fails its group without
- * reaching DirectStorage, because DirectStorage 1.3.0 never isolates a bad GPU-destination request: D8's probe (a
- * TEXTURE_REGION box past its subresource, on WARP and on an RTX 4080) saw every later GPU write of the process's factory on
- * that device fail with E_INVALIDARG and land nothing - on a new queue too, and on WARP the writes submitted with it as
- * well - until every queue and the factory were released. A DirectStorage error on a GPU queue (unexpected after the
+ * Every GPU write is checked at Issue against its resource (GetDesc, the device's GetCopyableFootprints): a texture write
+ * needs a 2D texture of the attached device, the subresource range inside it, a band inside its subresource, Size the
+ * range's footprint total (a band's: its rows at the subresource's pitch, the last unpadded); a buffer write needs a buffer
+ * of the attached device, a Size above 0 and [BufferOffset, BufferOffset + Size) inside its width. One that fails a check
+ * fails its group without reaching DirectStorage - a texture write without the refusal flag (the caller's error), a buffer
+ * write refused (below; CheckBufferWrite) - because DirectStorage 1.3.0 never isolates a bad GPU-destination request: D8's
+ * probe (a TEXTURE_REGION box past its subresource, on WARP and on an RTX 4080) saw every later GPU write of the process's
+ * factory on that device fail with E_INVALIDARG and land nothing - on a new queue too, and on WARP the writes submitted
+ * with it as well - until every queue and the factory were released, and D9's mutation runs saw the same for a buffer
+ * write past its buffer's end and a texture given as a buffer. A DirectStorage error on a GPU queue (unexpected after the
  * checks) is logged with that warning.
  *
  * A GPU queue is made only while no file read is in flight. DirectStorage 1.3.0 makes a device's staging buffers with the
@@ -142,18 +148,19 @@
  * the file queues, and on a GPU queue too (D8's fix pass: a cancel that met a queued 16 MiB write logged "1 request(s)
  * failed", 0x800703E3 ERROR_OPERATION_ABORTED) - and a failed GPU request is what made DirectStorage fail every later GPU
  * write of the device in D8's probe (see "GPU writes"; the aborted one did not, on WARP, but nothing promises that), so a
- * barrier's Cancel(0, 0) during streaming must not risk every later texture upload of the process. A GPU write is at most
- * 16 MiB from memory: letting it finish costs the barrier little.
+ * barrier's Cancel(0, 0) during streaming must not risk every later texture and mesh upload of the process. A GPU write
+ * is at most 16 MiB from memory: letting it finish costs the barrier little.
  *
  * Refused (SIoGroupStatus::bRefused: the group fails at once, logged, nothing read; M8 decision 17): a GPU write in a
  * batch that also reads into CPU memory, a memory source with a CPU destination, GDeflate (M12), a raw size that differs
  * from the stored size, a missing destination, a read larger than the staging buffer (DirectStorage would fail it;
  * GetMaxReadBytes reports the smaller of the staging buffer and MaxIoRequestBytes, and the dispatcher splits every chunk
  * into reads no longer than that), a group with more reads than one slice holds, and - for a GPU write - no device
- * attached, a file source, no source memory, a buffer destination (until M9a), a backend codec, or more bytes than
- * GetMaxReadBytes() (a GPU write is never split). Failed at Issue without the flag: an unknown file handle, and a GPU write
- * that fails its check against its resource (see above). A refused or failed group of a GPU batch is reported with its
- * batch.
+ * attached, a file source, no source memory, a backend codec, or more bytes than GetMaxReadBytes() (a GPU write is never
+ * split); a texture write into a buffer; and a buffer write (M9a decision 27) of 0 bytes, into a resource that is no buffer
+ * (a texture given as one) or a buffer of another device, or past its buffer's end. Failed at Issue without the flag: an
+ * unknown file handle, and a texture write that fails its check against its texture (see above). A refused or failed group
+ * of a GPU batch is reported with its batch.
  */
 namespace frt::platform
 {
@@ -430,13 +437,15 @@ struct SRead
 	void* Memory = nullptr;
 	uint32 Size = 0u;
 	uint64 CancelTag = 0u;
-	// A GPU write (M8): its memory source and its texture destination.
+	// A GPU write (M8): its memory source and its texture destination, or (M9a) its buffer destination.
 	const void* Source = nullptr;
 	ID3D12Resource* Resource = nullptr;
 	uint32 FirstSubresource = 0u;
 	uint32 SubresourceCount = 0u;
 	bool bRegion = false;           // TEXTURE_REGION: Region of FirstSubresource; else MULTIPLE_SUBRESOURCES_RANGE
 	D3D12_BOX Region {};
+	bool bBuffer = false;           // DESTINATION_BUFFER: Size bytes at BufferOffset of Resource
+	uint64 BufferOffset = 0u;
 };
 
 struct SBatch;
@@ -596,10 +605,62 @@ bool IsSameObject (IUnknown* A, IUnknown* B) noexcept
 	return bSame;
 }
 
+// Whether Resource was made on Device (its GetDevice is the same COM object).
+bool IsOnDevice (ID3D12Resource& Resource, ID3D12Device* Device) noexcept
+{
+	ID3D12Device* owner = nullptr;
+	(void)Resource.GetDevice(IID_PPV_ARGS(&owner));
+	const bool bOwnDevice = IsSameObject(owner, Device);
+	if (owner != nullptr)
+	{
+		owner->Release();
+	}
+	return bOwnDevice;
+}
+
+/**
+ * A buffer write of a GPU batch (SubresourceCount 0; M9a decision 27), whose device, source, codec and size against one
+ * request CheckGpuWrite has checked: refused - every failure here is one - for 0 bytes (before any call on its resource), a
+ * resource that is no buffer (a texture given as one), a buffer of another device than the attached one, or [BufferOffset,
+ * BufferOffset + Size) past the buffer's width; else it fills Out's destination. None of them may reach DirectStorage. D9's
+ * mutation runs on WARP, each check taken out in turn: a write past the buffer's end and a texture given as a buffer each
+ * reached it and failed the next valid buffer write of the factory on the device (D8's poisoning, for buffers); a 0-byte
+ * write, enqueued as a request once the enqueue's zero-size skip was taken out too, ended the process (0xC0000409).
+ */
+SCheck CheckBufferWrite (const SIoRead& Read, ID3D12Device* Device, SRead& Out)
+{
+	if (Read.Size == 0u)
+	{
+		return { "a buffer write of 0 bytes (DirectStorage is never given an empty request)" };
+	}
+	auto* const resource = static_cast<ID3D12Resource*>(Read.NativeResource);
+	const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+	{
+		return { FString::Format("a buffer write into a resource that is no buffer (dimension {}: a texture given as a buffer)",
+			static_cast<uint32>(desc.Dimension)) };
+	}
+	if (!IsOnDevice(*resource, Device))
+	{
+		return { "a buffer of another device than the attached one" };
+	}
+	if (Read.BufferOffset > desc.Width || Read.Size > desc.Width - Read.BufferOffset)
+	{
+		return { FString::Format("bytes [{}, {}) of a buffer of {} bytes", Read.BufferOffset, Read.BufferOffset + Read.Size, desc.Width) };
+	}
+	Out.Source = Read.SourceMemory;
+	Out.Resource = resource;
+	Out.bBuffer = true;
+	Out.BufferOffset = Read.BufferOffset;
+	return {};
+}
+
 /**
  * A GPU write of a GPU batch (see "GPU writes" in the file comment): refused when no device was attached at Issue, for a
- * file source, no source, a buffer destination, a codec or more than MaxBytes; then checked against its resource, which
- * fills Out's destination. Only a write that passes reaches the resource's methods past GetDesc and GetDevice.
+ * file source, no source, a codec or more than MaxBytes; then a buffer write (SubresourceCount 0) is checked by
+ * CheckBufferWrite, and a texture write against its texture - a buffer given as its texture refused, every other failure
+ * unrefused - which fills Out's destination. Only a write that passes reaches the resource's methods past GetDesc and
+ * GetDevice.
  */
 SCheck CheckGpuWrite (const SIoRead& Read, void* Device, uint32 MaxBytes, SRead& Out)
 {
@@ -615,10 +676,6 @@ SCheck CheckGpuWrite (const SIoRead& Read, void* Device, uint32 MaxBytes, SRead&
 	{
 		return { "a GPU destination with no source memory" };
 	}
-	if (Read.SubresourceCount == 0u)
-	{
-		return { "a buffer destination (until M9a)" };
-	}
 	if (Read.Codec != EIoCodec::None)
 	{
 		return { "the GDeflate codec (refused until M12's paks)" };
@@ -626,24 +683,25 @@ SCheck CheckGpuWrite (const SIoRead& Read, void* Device, uint32 MaxBytes, SRead&
 	if (Read.Size > MaxBytes)
 	{
 		return { FString::Format("a GPU write of {} bytes, more than one request takes ({} bytes: the smaller of 16 MiB and "
-			"[Assets] IoStagingMB); a GPU write is never split", Read.Size, MaxBytes) };
+			"[Assets] IoStagingMB); a GPU write is never split (a buffer stream is split by its caller)", Read.Size, MaxBytes) };
+	}
+	auto* const device = static_cast<ID3D12Device*>(Device);
+	if (Read.SubresourceCount == 0u)
+	{
+		return CheckBufferWrite(Read, device, Out);
 	}
 
 	auto* const resource = static_cast<ID3D12Resource*>(Read.NativeResource);
-	auto* const device = static_cast<ID3D12Device*>(Device);
 	const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+	if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+	{
+		return { "a texture write into a buffer (a buffer write has SubresourceCount 0)" };
+	}
 	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
 	{
 		return { "a destination that is no 2D texture", false };
 	}
-	ID3D12Device* owner = nullptr;
-	(void)resource->GetDevice(IID_PPV_ARGS(&owner));
-	const bool bOwnDevice = IsSameObject(owner, device);
-	if (owner != nullptr)
-	{
-		owner->Release();
-	}
-	if (!bOwnDevice)
+	if (!IsOnDevice(*resource, device))
 	{
 		return { "a texture of another device than the attached one", false };
 	}
@@ -1830,11 +1888,18 @@ void CDirectStorageIoBackend::EnqueueSlice (uint32 QueueIndex, std::span<SGroup*
 				request.Options.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
 				if (bGpu)
 				{
-					// A memory-source write into a texture in COMMON (M8 decisions 3, 6).
+					// A memory-source write into a texture in COMMON (M8 decisions 3, 6) or a buffer in COMMON (M9a decision 27).
 					request.Options.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
 					request.Source.Memory.Source = read.Source;
 					request.Source.Memory.Size = read.Size;
-					if (read.bRegion)
+					if (read.bBuffer)
+					{
+						request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_BUFFER;
+						request.Destination.Buffer.Resource = read.Resource;
+						request.Destination.Buffer.Offset = read.BufferOffset;
+						request.Destination.Buffer.Size = read.Size;
+					}
+					else if (read.bRegion)
 					{
 						request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION;
 						request.Destination.Texture.Resource = read.Resource;
