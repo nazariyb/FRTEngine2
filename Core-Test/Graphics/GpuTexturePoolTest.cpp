@@ -37,6 +37,9 @@
 //   published or charged); a published texture's never does. A texture whose load failed before the pool saw it (a Failed
 //   slot, nothing admitted) answers the checker too in dev builds once asked for its SRV, the epoch moving when its answer
 //   changes, and no SRV in Release.
+// - M9a decisions 28, 29 (piece H9): placed memory is not zeroed, so every subresource of a texture holds its cooked bytes
+//   when the pool publishes it (a fake device that fills each new texture with stale bytes checks it at publication, every
+//   chunk kind); the budget is ComputeGpuPoolBudgets' Textures, M8's figure for every share (decision 24).
 // - Decisions 10, 13, 14: the residency epoch moves on publication, replacement and removal of a published texture, not
 //   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
 //   its SRV changes, so the rows that name it must follow); the mean colour is white until published, and a null HAsset
@@ -47,6 +50,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <set>
@@ -1704,6 +1708,125 @@ TEST(GpuTexturePoolTest, TheMeanColourIsWhiteUntilPublishedAndANullHandleAnswers
 	EXPECT_EQ(published.w, mean[3]);
 	EXPECT_NE(mean[0], 1.0f);
 	world.World.Handles = std::move(handles);
+}
+
+
+// ---------------- Placement (M9a decisions 24, 28, 29; piece H9) ----------------
+
+namespace
+{
+constexpr uint8 StaleByte = 0xCDu;
+
+/**
+ * The fake device's textures as placed ones are (placed memory is not zeroed, port R15): every subresource of a texture is
+ * filled with a stale byte when it is created, as if a released texture had left it there. At each publication it checks,
+ * subresource by subresource, that the texture holds the cooked texture's bytes - every subresource received its write in
+ * the texture's group before the pool published it - and counts the subresources checked and the ones still stale. The
+ * rest goes to the fake device it wraps (its ops, counts and textures). The textures are told apart by their size.
+ */
+class CPlacedTextureDevice final : public graphics::ITextureDeviceOps
+{
+public:
+	CPlacedTextureDevice (CFakeTextureDevice& InInner, std::vector<const SSyntheticTexture*> InExpected)
+		: Inner(InInner)
+		, Expected(std::move(InExpected))
+	{
+	}
+
+	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
+	{
+		const graphics::STextureGpu gpu = Inner.Create(Desc);
+		if (gpu.Index < Inner.Textures.size() && Inner.Textures[gpu.Index].Gpu)
+		{
+			for (std::vector<uint8>& subresource : Inner.Textures[gpu.Index].Gpu->Subresources)
+			{
+				std::fill(subresource.begin(), subresource.end(), StaleByte);
+			}
+		}
+		return gpu;
+	}
+
+	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+	{
+		if (Texture.Index < Inner.Textures.size() && Inner.Textures[Texture.Index].Gpu)
+		{
+			const test::CFakeGpuTexture& gpu = *Inner.Textures[Texture.Index].Gpu;
+			const auto expected = std::find_if(Expected.begin(), Expected.end(), [&] (const SSyntheticTexture* Candidate)
+			{
+				return Candidate->Plan.Mips[0].Width == gpu.Width && Candidate->Plan.Mips[0].Height == gpu.Height;
+			});
+			for (uint32 mip = 0u; mip < gpu.MipCount; ++mip)
+			{
+				++Checked;
+				if (expected == Expected.end() || gpu.ReadTight(mip) != (*expected)->TightMips[mip])
+				{
+					++Stale;
+				}
+			}
+		}
+		Inner.Publish(Texture, Fence, Render);
+	}
+
+	void Release (graphics::STextureGpu Texture) override
+	{
+		Inner.Release(Texture);
+	}
+
+	CFakeTextureDevice& Inner;
+	std::vector<const SSyntheticTexture*> Expected;
+	uint32 Checked = 0u;   // subresources checked at publication
+	uint32 Stale = 0u;     // ... of which did not hold the cooked bytes
+};
+}
+
+TEST(GpuTexturePoolTest, EverySubresourceOfAPlacedTextureReceivesAWriteInItsGroupBeforePublication)
+{
+	// Placed memory holds what a released resource left (port R15): the pool may publish a texture only once its group wrote
+	// every subresource. Every chunk kind: a banded mip 0 (two bands), mips of their own and the Tail; and a texture all Tail.
+	const SSyntheticTexture banded = MakeSyntheticTexture(2048u, 2050u, 0u, ETextureColorSpace::Srgb, 31u);
+	const SSyntheticTexture tail = MakeSyntheticTexture(40u, 24u, 0u, ETextureColorSpace::Normal, 32u);
+	ASSERT_EQ(banded.Plan.Mips[0].BulkCount, 2u);
+	ASSERT_EQ(tail.Plan.Chunks.size(), 1u);
+	std::optional<CPlacedTextureDevice> placed;   // outlives the world, whose detach releases through it
+	STextureWorldDesc desc = Scheduled(3u, 2.0, 0.5, 5.0);
+	desc.bDeterministic = true;
+	CTextureWorld world(desc);
+	placed.emplace(world.Device, std::vector<const SSyntheticTexture*> { &banded, &tail });
+	world.Pool.Initialize(*placed);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, banded)));
+	handles.push_back(world.Claim(world.Add(2u, tail)));
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.IsIdle() && world.World.Get().IsIdle(); }));
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 2u);
+	EXPECT_EQ(placed->Checked, banded.Plan.MipCount + tail.Plan.MipCount) << "every subresource of both textures checked";
+	EXPECT_EQ(placed->Stale, 0u) << "a subresource was published before its write landed";
+	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
+	world.World.Handles = std::move(handles);
+	world.Detach();
+}
+
+TEST(GpuTexturePoolTest, TheBudgetIsComputeGpuPoolBudgetsTextureShareWithNoFigureMoved)
+{
+	// M9a decision 24: the one split; at M8's defaults 1344 MB, and every share in [0, 1] as M8's own rounding gave it.
+	CTextureWorld world(Manual());
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), 1344ull * 1024ull * 1024ull);
+	const SGpuResidencyDesc variants[] = {
+		SGpuResidencyDesc {},
+		SGpuResidencyDesc { 96u, 4096u, 0.5f, 256u },
+		SGpuResidencyDesc { 96u, 2048u, 0.0f, 128u },
+		SGpuResidencyDesc { 96u, 2048u, 1.0f, 128u },
+		SGpuResidencyDesc { 96u, 100u, 0.7f, 128u },   // the staging takes it all
+		SGpuResidencyDesc { 96u, 3000u, 0.33f, 64u },
+	};
+	for (const SGpuResidencyDesc& gpu : variants)
+	{
+		world.Pool.Attach(world.World.Engine().GetIoDispatcher(), gpu);
+		const uint64 total = gpu.DeterministicGpuBudgetMB > gpu.IoStagingMB ? gpu.DeterministicGpuBudgetMB - gpu.IoStagingMB : 0u;
+		const uint64 m8 = static_cast<uint64>(std::llround(std::max(static_cast<double>(total) * 1024.0 * static_cast<double>(gpu.GpuTextureShare),
+			0.0))) * 1024u;
+		EXPECT_EQ(world.Pool.GetBudgetBytes(), ComputeGpuPoolBudgets(gpu).Textures) << gpu.GpuTextureShare;
+		EXPECT_EQ(world.Pool.GetBudgetBytes(), m8) << "M8's figure moved, share " << gpu.GpuTextureShare;
+	}
 }
 
 #endif
