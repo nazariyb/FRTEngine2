@@ -448,7 +448,9 @@ SMOKE_TEXTURES = ('Demo',)
 # CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's claim, detach, reload, cook and window cases by suite. The
 # RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
 # M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) and M9a's record of a material's
-# fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0.
+# fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0. M9a's model goldens joined at
+# K9's merge: the model kernel's (ModelKernelGoldenTest), the Mesh builder's chunks against it (MeshBuilderGoldenTest) and
+# the model materials built through Translate (MaterialFromModelGoldenTest).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -482,6 +484,7 @@ REGISTRY_GATE_TESTS = (
     'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
     'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
     'BuildServiceDurabilityTwoConsumersTest.*',
+    'ModelKernelGoldenTest.*', 'MeshBuilderGoldenTest.*', 'MaterialFromModelGoldenTest.*',
     *('DerivedDataCacheTest.' + name for name in (
         'AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain',
         'TwoProcessesStoringTheSameContentAddressedValueBothSucceed', 'OverwriteRewritesAValueFileOfTheExpectedSize',
