@@ -8,11 +8,10 @@
 // skips); Debug runs one pass of a fifth of the vertices (FixtureSize) and judges nothing; it never joins the nightly
 // (decision 58) and RelativePerf never judges it.
 //
-// Guards (Development): provisional, from K9b's own readings on 2026-12-03 (unpinned, no other build running, the ASUS
-// ITERHPGen crash loop active): five runs alone 672-727 ms/Mvert for Translate and 105-120 for Mesh, one whole Development
-// Core-Test run 650 and 109. Decision 59's max(2x the largest alone, 2x the median whole-suite, 1.25x the largest
-// whole-suite) gives 1455 and 241: 1500 and 250. The orchestrator re-derives them by that rule on the merged tip (three
-// whole Development Core-Test runs, ten runs of the test alone) and names them in that commit.
+// Guards (Development), by decision 59's rule, from the orchestrator's runs on the stage-1 tip f2a4da2a on 2026-12-03 (no
+// build running, the ASUS ITERHPGen crash loop active): ten runs of the test alone (CCD0, high priority) 600-714 ms/Mvert
+// for Translate and 103-128 for Mesh, three whole Development Core-Test runs 653-736 and 107-119. max(2x the largest
+// alone, 2x the median whole-suite, 1.25x the largest whole-suite) gives 1428 and 256: 1500 and 300.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -113,9 +112,9 @@ TEST(ModelBuildBenchmarkTest, TranslatesAndBuildsAMeshOfTwoHundredThousandVertic
 	const double buildMedian = buildTimes[buildTimes.size() / 2u];
 	std::printf("%s %u vertices (%.3f M) a pass; Translate %.1f .. %.1f ms, Mesh %.1f .. %.1f ms\n", Prefix, side * side, mvertices,
 		translateTimes.front(), translateTimes.back(), buildTimes.front(), buildTimes.back());
-	// Development guards, provisional (decision 59; K9b's readings, see the header).
+	// Development guards (decision 59; the readings are in the header).
 	CheckBudget(Prefix, "TranslateMsPerMVertex", translateMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 1500.0 }, "ms/Mvert", "",
 		!FRT_BUILD_DEBUG);
-	CheckBudget(Prefix, "MeshBuildMsPerMVertex", buildMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 250.0 }, "ms/Mvert", "", !FRT_BUILD_DEBUG);
+	CheckBudget(Prefix, "MeshBuildMsPerMVertex", buildMedian / mvertices, SBudget { -1.0, -1.0, -1.0, 300.0 }, "ms/Mvert", "", !FRT_BUILD_DEBUG);
 #endif
 }
