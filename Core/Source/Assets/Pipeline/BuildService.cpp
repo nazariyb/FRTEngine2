@@ -845,8 +845,10 @@ SAssetId ResolvePathText (const CRegistryView& View, FStringView Text)
  * The target of the record RecordId's `SubAssets.Remap` entry for Label (M9a decision 16), through View: the record's
  * Hard | Declared edge at FieldPath "SubAssets.Remap.<Label>" (AssetImporter.cpp's ApplySubAssetOverrides), the first one in
  * the file's edge order; the zero id when the meta remaps no such label. With it, the target's asset type as View holds it (a
- * sub-entry's: its type's default asset type), Invalid when no record has the target or nothing is remapped: the target is
- * never built for it. The one resolution GetSubAssetRemap records and both currency checks repeat.
+ * sub-entry's: its type's default asset type), found as a load and the cook resolve the target - canonically, then through the
+ * alias index (a consolidated GUID, a renamed sub-asset's former label) - so the type checked is the one they meet; Invalid
+ * when no record has the target or nothing is remapped: the target is never built for it. The one resolution
+ * GetSubAssetRemap records and both currency checks repeat.
  */
 struct SRemapTarget
 {
@@ -873,7 +875,7 @@ SRemapTarget FindRemapTarget (const CRegistryView& View, SAssetId64 RecordId, FS
 		}
 	});
 	SAssetData data;
-	if (const std::optional<SRecordId> target = remap.Target.IsValid() ? View.Find(MakeAssetId64(remap.Target)) : std::nullopt;
+	if (const std::optional<SRecordId> target = remap.Target.IsValid() ? View.Find(remap.Target) : std::nullopt;
 		target && View.GetRecord(*target, data))
 	{
 		remap.AssetType = data.AssetType;

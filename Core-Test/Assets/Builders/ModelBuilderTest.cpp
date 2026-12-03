@@ -11,8 +11,9 @@
 //   names it (SubAssets.Remap: the file has no sub-asset ...);
 // - a hand-written Remap whose target document has the model's own imported material as its `base:` builds (no cycle): the
 //   model's import is the document, the document's base the imported material;
-// - a Remap target that is no frt.Material (a texture; a glTF-native mesh: sub-asset, which has no build) is BUILD001 at
-//   SubAssets.Remap.<label>, by the asset type the registry holds for it (decision 16);
+// - a Remap target that is no frt.Material (a texture, also when named by a GUID it absorbed through its meta's Aliases; a
+//   glTF-native mesh: sub-asset, which has no build) is BUILD001 at SubAssets.Remap.<label>, by the asset type the registry
+//   holds for it (decision 16);
 // - the target is never built for that check: a target whose own build fails (a `base:` naming a vanished label), or whose
 //   `base:` names the model itself, leaves the model building with the target as written, and a saved edit of the target
 //   rebuilds no model; the type is part of the recorded Remap answer, so another type under the target's id rebuilds it;
@@ -46,6 +47,7 @@ constexpr FStringLiteral ModelGuid = "2a3b4c5d6e7f48a99b0c1d2e3f405162";
 constexpr FStringLiteral TargetGuid = "3b4c5d6e7f8049aa8c1d2e3f40516273";
 constexpr FStringLiteral OtherTargetGuid = "4c5d6e7f809145bb9d2e3f4051627384";
 constexpr FStringLiteral TextureGuid = "5d6e7f8091a246cc8e3f405162738495";
+constexpr FStringLiteral RetiredGuid = "6e7f8091a2b347dd9f405162738495a6";
 
 // Materials A and B, B drawn first: Assimp's order is [B, A], then its default.
 SGltfDesc MakeModel ()
@@ -228,6 +230,26 @@ TEST_F(ModelBuilderTest, ARemapTargetThatIsNoMaterialIsBuild001AtItsFieldPath)
 	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("is no frt.Material")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ARemapTargetNamedByAGuidATextureAbsorbedIsBuild001ByTheTexturesType)
+{
+	// The Remap names a GUID the texture's meta lists in its Aliases (a consolidation): the registry answers it through its
+	// alias index, as the cook and a load do, so the check meets the texture, not "no record has it".
+	WriteModel(RemapMeta("material:A", RetiredGuid).View());
+	CopyDemo("Models/Duck/DuckCM.png", "Текстури/Колір.png");
+	WriteMeta("Текстури/Колір.png", TextureGuid, FString::Format("Aliases: [ {} ]\n", RetiredGuid).View());
+	StartRegistry();
+	const SAssetId retired { *SGuid::Parse(RetiredGuid), 0u };
+	bool bRedirected = false;
+	ASSERT_TRUE(Registry->Live().Find(retired, &bRedirected).has_value() && bRedirected) << "the premise: the GUID answers through the alias index";
+	ASSERT_FALSE(Registry->Live().Find(MakeAssetId64(retired)).has_value()) << "the premise: no record has it canonically";
+	CBuildService& service = MakeService();
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf(ModelPath), &failure), EEnsureResult::Failed);
+	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
+	EXPECT_TRUE(failure.View().Contains("is no frt.Material (the registry holds it as frt.Texture)")) << failure.CStr();
 }
 
 TEST_F(ModelBuilderTest, ARemapToASubAssetWithNoBuildIsBuild001AtItsFieldPathByTheRegistrysType)
