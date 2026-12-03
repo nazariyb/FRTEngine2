@@ -831,7 +831,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	ExpectNamesRoundTrip<ERecordScope>(false, 4u);
 	ExpectNamesRoundTrip<EProblemSource>(false, 6u);
 	ExpectNamesRoundTrip<EScanFileState>(false, 4u);
-	ExpectNamesRoundTrip<ERecordFlags>(true, 12u);
+	ExpectNamesRoundTrip<ERecordFlags>(true, 13u);   // M9a decision 10: NoBuild
 	ExpectNamesRoundTrip<ETagFlags>(true, 5u);
 	ExpectNamesRoundTrip<EDepFlags>(true, 10u);
 
@@ -841,6 +841,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(enum_::ToString(EFileClass::Unclaimed), "Unclaimed");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::LegacyReferences), "LegacyReferences");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::TagsPending), "TagsPending");
+	EXPECT_EQ(enum_::ToString(ERecordFlags::NoBuild), "NoBuild");
 	EXPECT_EQ(enum_::ToString(ETagFlags::CookTag), "CookTag");
 	EXPECT_EQ(enum_::ToString(EDepFlags::Unresolved), "Unresolved");
 	EXPECT_EQ(enum_::ToString(ECompare::Match), "Match");

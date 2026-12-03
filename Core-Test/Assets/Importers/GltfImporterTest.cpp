@@ -502,7 +502,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("0d7d768cc9eb49ccb87d4123d1260d4f").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("7c130ccd0c494b7fa1f6b5e7dacca7ba").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();

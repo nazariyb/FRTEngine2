@@ -403,8 +403,9 @@ FString ResolveSlotTexture (IBuildContext& Context, FStringView ModelPath, const
  * under Hierarchy: Flatten, and material:#default (frt.Material), the default material Assimp appends after the
  * imported ones - declared before the glTF-native entries, so a glTF mesh named "#flat" or material named "#default"
  * gets the collision error, never the reserved label. Then glTF-native facts, never Assimp's post-processed ones
- * (no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount), material: (frt.Material) and
- * image: (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the vertex and triangle counts -
+ * (no split meshes): sub-entries mesh: (frt.Mesh, with VertexCount and TriangleCount), material: (frt.Material; flagged
+ * NoBuild when Assimp's retrieval order does not reach it, so Assimp does not import it, decision 10) and image:
+ * (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the vertex and triangle counts -
  * vertices summed over distinct POSITION accessors, triangles over primitives.
  * An external image URI whose file an importer claims is a Build | Path | Declared edge from the image's sub-entry
  * to that file's Texture record. A file with no record of its own - every buffer, and an image no available
@@ -511,10 +512,17 @@ public:
 				sub->Tags.push_back({ "TriangleCount", STagValue::FromInt64(meshCounts.Triangles) });
 			}
 		}
+		// Assimp imports the glTF materials its retrieval order reaches (decision 10's replay, GltfAssimpMaterialOrder); any
+		// other keeps its entry, flagged NoBuild: GetBuilds names no build for it, and a reference to it is COOK001.
+		const std::vector<uint32> assimpOrder = GltfAssimpMaterialOrder(data);
 		for (cgltf_size i = 0u; i < data.materials_count; ++i)
 		{
 			const FString name = DecodeJsonString(data.materials[i].name, In, FString::Format("materials.{}.name", i), Out);
-			(void)labels.Add("material", name, i, reflect::core_types::Get().Material);
+			if (SSubEntryDecl* sub = labels.Add("material", name, i, reflect::core_types::Get().Material);
+				sub != nullptr && std::find(assimpOrder.begin(), assimpOrder.end(), static_cast<uint32>(i)) == assimpOrder.end())
+			{
+				sub->Flags |= ERecordFlags::NoBuild;
+			}
 		}
 		const auto addCompanion = [&] (const FString& Target)
 		{
