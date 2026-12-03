@@ -1198,10 +1198,11 @@ protected:
 
 // M7 decision 13: a cold C -> B -> A built for C alone restarts each dependent exactly once - its first run returns
 // NeedInputs, the scheduler builds its base, the run after builds it - and builds the root once; C's output layers B and A
-// under its own keys and its mask is the union. A warm start (a new service over the same BuildState and DDC) builds no
-// output again - A's step is a DDC hit and B's and C's restarted runs find their outputs current - but B and C still restart
-// once each: an Upstream input is never current on the main thread, and on a worker only once the restarted step holds its
-// upstream's summary (BuildService.cpp IsInputCurrentOnWorker), so the brief's "warm with 0" needs a change of the service.
+// under its own keys and its mask is the union. B's and A's steps, built only as upstreams, record their BuildState entries
+// as C's does (M9a decision 12), so a warm start (a new service over the same BuildState and DDC) runs no builder at all:
+// C is a main-thread state hit, its Upstream input on B judged current from B's entry, B's on A from A's - every step of the
+// chain a main-thread state hit (StateHits 3), no step on a worker. (Before M9a an Upstream input was never current on the
+// main thread, so B and C each ran once to NeedInputs: the failure this case was seen in on the S0 tip 4548653.)
 TEST_F(MaterialBuildServiceTest, AColdBaseChainRestartsEachDependentOnceAndAWarmOneBuildsNoOutputAgain)
 {
 	WriteChain();
@@ -1229,15 +1230,67 @@ TEST_F(MaterialBuildServiceTest, AColdBaseChainRestartsEachDependentOnceAndAWarm
 
 	ResetRuns();
 	CBuildService& warm = MakeService();
-	ASSERT_EQ(Build(warm, c), EEnsureResult::Ready) << Failure(warm, c).CStr();
+	EXPECT_EQ(warm.Ensure(c, EBuildPriority::Visible), EEnsureResult::Ready) << "Ready from Ensure itself: " << Failure(warm, c).CStr();
 	EXPECT_EQ(warm.GetLocations(c), coldLocations) << "the same output, served";
-	EXPECT_EQ(RunsOf(RootGuid), 0u) << "A's step: a DDC hit";
-	EXPECT_EQ(RunsOf(BaseGuid), 1u) << "B: one run, which returned NeedInputs; its restart found its output current";
-	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "C: likewise";
+	EXPECT_EQ(RunsOf(RootGuid), 0u) << "A: its entry current";
+	EXPECT_EQ(RunsOf(BaseGuid), 0u) << "B: its entry current, its Upstream input on A's judged on the main thread";
+	EXPECT_EQ(RunsOf(MaterialGuid), 0u) << "C: likewise, on B's";
 	const SBuildServiceCounters warmCounters = warm.GetCounters();
-	EXPECT_EQ(warmCounters.Restarts, 1u) << "C's restart; B restarted once too, as A's dependent";
-	EXPECT_EQ(warmCounters.WorkerStateHits + warmCounters.DdcHits, 1u) << "C's restarted run: its BuildState entry, current";
-	EXPECT_EQ(warmCounters.StateHits, 0u) << "an Upstream input is never judged current on the main thread";
+	EXPECT_EQ(warmCounters.StateHits, 3u) << "every step of the chain a main-thread state hit";
+	EXPECT_EQ(warmCounters.Steps, 0u) << "no step on a worker";
+	EXPECT_EQ(warmCounters.Builds, 0u);
+	EXPECT_EQ(warmCounters.Restarts, 0u);
+	EXPECT_EQ(warmCounters.WorkerStateHits + warmCounters.DdcHits, 0u);
+	EXPECT_EQ(warmCounters.StateAppends, 0u) << "nothing new to record";
+	EXPECT_TRUE(warm.IsIdle());
+}
+
+// M9a decision 12: an edit of A's source with only C requested. C's and B's Upstream inputs are no longer current on the
+// main thread (A's entry no longer matches its source), so C's step runs: B and A are built as its upstreams, B and C with
+// A's new value, and every one of the three records its entry - so the next start, over that BuildState, is again a
+// main-thread state hit for the whole chain with no builder run.
+TEST_F(MaterialBuildServiceTest, AnEditOfTheRootsSourceRebuildsTheChainForItsHeadAndTheNextStartHitsOnTheMainThread)
+{
+	WriteChain();
+	StartRegistry();
+	ExpectRecord(ChainCPath, MaterialGuid);
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	{
+		CBuildService& cold = MakeService();
+		ASSERT_EQ(Build(cold, c), EEnsureResult::Ready) << Failure(cold, c).CStr();
+		Services.clear();
+	}
+	const std::optional<SBuildStateEntry> bBefore = EntryOf(BaseGuid);
+	const std::optional<SBuildStateEntry> cBefore = EntryOf(MaterialGuid);
+	ASSERT_TRUE(bBefore && cBefore);
+	ASSERT_TRUE(EntryOf(RootGuid).has_value()) << "A, built only as B's upstream, recorded its entry";
+
+	WriteMaterial(ChainA, RootGuid, "albedo: { color: [1, 0, 0, 1] }\nroughness: 0.5\n");
+	Rescan(ChainAPath);
+	ResetRuns();
+	{
+		CBuildService& edited = MakeService();
+		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+		ASSERT_EQ(Build(edited, c), EEnsureResult::Ready) << Failure(edited, c).CStr();
+		EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: its source changed";
+		EXPECT_EQ(RunsOf(BaseGuid), 2u) << "B: NeedInputs, then rebuilt over A's new output";
+		EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "C: NeedInputs, then rebuilt over B's";
+		EXPECT_EQ(edited.GetCounters().StateHits, 0u);
+		const std::vector<uint8> cHeader = HeaderOf(c);
+		EXPECT_EQ(ReadBack(cHeader, MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5))
+			<< "A's new roughness, through B";
+		EXPECT_NE(EntryOf(BaseGuid)->Key, bBefore->Key) << "B, built only as C's upstream, recorded its new entry";
+		EXPECT_NE(EntryOf(MaterialGuid)->Key, cBefore->Key);
+		Services.clear();
+	}
+
+	ResetRuns();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.Ensure(c, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(next, c).CStr();
+	EXPECT_EQ(next.GetCounters().StateHits, 3u);
+	EXPECT_EQ(next.GetCounters().Steps, 0u);
+	EXPECT_EQ(RunsOf(RootGuid) + RunsOf(BaseGuid) + RunsOf(MaterialGuid), 0u);
+	EXPECT_EQ(ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5));
 }
 
 // M7 decision 13's propagation, end to end: L7's gathered `base:` edges, the build service and the catalog. An edit of A

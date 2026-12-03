@@ -4,6 +4,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "Containers/String.h"
@@ -178,7 +180,9 @@ public:
 	// the next one instead (see CRenderer::FlushCommandQueue).
 	void SetSubmissionFenceValue (uint64 Value) { SubmissionFence = Value; }
 
-	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30).
+	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30). A placed resource (an SGpuBuffer or
+	// SGpuTexture CreateBuffer or CreateTexture placed) leaves only through Destroy, which frees its views too: one released
+	// through DeferRelease still returns its range with its fence, but says so in an [rhi] error line, as its views leak.
 	void DeferRelease (nvrhi::IResource* Object);
 	void DeferFreeDescriptor (uint32 BindlessIndex);
 	void Destroy (SGpuBuffer& Buffer);
@@ -191,9 +195,13 @@ public:
 	// requested size: the allocation is AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize),
 	// R12); a CPU-visible buffer is mapped once here. The slots' views are written through the bindless table
 	// (writeDescriptorTable).
-	// Placement (SGpuPlacement): a placed resource is made at exactly the description's size, as a committed one is
-	// (placed memory is not zeroed: its writer covers every byte), and its views are the same. Until M9a's piece H9
-	// implements placement, Placement must name no allocator (asserted).
+	// Placement (SGpuPlacement, asset-manager M9a decision 28): a placed resource is made at exactly the description's size,
+	// as a committed one is (placed memory is not zeroed: its writer covers every byte), in the state a committed one starts
+	// in (GetCreationState; only default-heap buffers are placed, asserted, so a placed buffer starts in Common), and its
+	// views are the same. Its range (Placed) returns to its allocator through Destroy, once the release fence is reached; a
+	// creation that throws after the bind returns it at once (nothing used the resource). A device that cannot place (a
+	// resource heap tier 1 device, on which nvrhi's heaps take render targets and depth textures only) refuses placement in
+	// one [rhi] line, and every resource asked to be placed on it from then on is committed (Placed invalid).
 	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {}, SGpuPlacement Placement = {});
 	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {}, SGpuPlacement Placement = {});
 	// A placement allocator of the device's own, named Name ("GpuTextures", "GpuGeometry": one per asset pool, decision 28).
@@ -227,11 +235,42 @@ public:
 		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
 
 private:
+	// An object to release once its fence is reached, and for a placed one its range and the allocator the range returns to
+	// then (decision 28: never before the release fence of its resource, so no write lands in a reused range).
 	struct SPendingRelease
 	{
 		uint64 FenceValue = 0u;
 		nvrhi::RefCountPtr<nvrhi::IResource> NvrhiObject;
+		SGpuHeapRange Range;
+		CGpuHeapAllocator* Allocator = nullptr;
 	};
+
+	// A live placed resource: its object, held, so its address names no other object while it is recorded; the allocator
+	// its range returns to (an SGpuHeapRange names a heap of its allocator, not the allocator) and the range.
+	struct SPlacedRecord
+	{
+		nvrhi::RefCountPtr<nvrhi::IResource> Object;
+		CGpuHeapAllocator* Allocator = nullptr;
+		SGpuHeapRange Range;
+	};
+
+	// The placement path of CreateBuffer and CreateTexture: Buffer or Texture (one of them), created virtual from a
+	// description named Name, is given a range of Allocator's (its get*MemoryRequirements) and bound there (bind*Memory).
+	// Returns the range; throws as a failed creation does when no range can be had, or when the bind fails on a device that
+	// places (that resource fails alone). A bind that fails before any placement bound on the device is told apart by
+	// ProbePlacement: when the probe cannot bind either, the device cannot place (resource heap tier 1, on which nvrhi's heaps
+	// take render targets and depth textures only, d3d12-device.cpp:1313-1316): one line says so, placement is refused from
+	// then on, and nullopt tells the caller to create the resource committed.
+	std::optional<SGpuHeapRange> Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name);
+	// Whether this device places at all: a small buffer created virtual and bound at offset 0 of a small heap of its own,
+	// both released at once, never used.
+	bool ProbePlacement ();
+	// A placed resource's record, once its creation can no longer throw (main thread, as creation is).
+	void RecordPlaced (nvrhi::IResource* Object, CGpuHeapAllocator& Allocator, const SGpuHeapRange& Range);
+	// The release of Object with this frame's fence, and of its range when it is placed (its record goes): Destroy's, or
+	// (bThroughDestroy false) DeferRelease's, which says that a placed resource should have gone through Destroy.
+	// Returns the range retired with it (invalid for an object that is not placed).
+	SGpuHeapRange Retire (nvrhi::IResource* Object, bool bThroughDestroy);
 
 	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
@@ -253,6 +292,11 @@ private:
 
 	// CreateHeapAllocator's, in creation order; destroyed in Shutdown after its last deferred releases.
 	std::vector<std::unique_ptr<CGpuHeapAllocator>> HeapAllocators;
+	// Each live placed resource's record, by its nvrhi object, under ReleaseMutex (DeferRelease looks every object up):
+	// written once its creation completed, taken by Destroy or DeferRelease, which retire the range with the object.
+	std::unordered_map<const nvrhi::IResource*, SPlacedRecord> PlacedResources;
+	bool bPlacementWorks = false;     // a placement (or the probe) has bound on this device
+	bool bPlacementRefused = false;   // neither its first placement nor the probe could bind: it cannot place
 
 	uint64 SubmissionFence = 1u;
 };

@@ -25,14 +25,21 @@
 //                 after the resume); every load with work in flight remembered: back to Queued under a new LoadEpoch
 //   Callbacks     pending OnComplete callbacks whose code lies in the image destroyed; the stage's ModuleAssets set
 //                 cleared; Debug: the Global set holds no request made from the image
-//   ReleaseImage  every slot whose code-type closure holds a type of the image: its payload unloaded with the old code,
-//                 Payload the Unbound sentinel (a loading or Failed slot's placeholder too), state Unbound, its counts,
-//                 handles and ContentVersion kept, Unbound listed; a slot no load record describes (a cooked one that
-//                 never loaded, or was freed) only gets the sentinel as its Payload
-//   Verify        Debug: no slot of the image's types is bound any more
-//   AfterUnload   the barrier is over; the gate holds until the resume
+//   ReleaseImage  every slot whose code-type closure holds a type of the image, or whose asset type is one of the image's
+//                 module asset types (M9a decision 8, CAssetTypeRegistry::IsOfImage): its payload unloaded with the old
+//                 code (SUnloadContext::bReleasingImage), Payload the Unbound sentinel (a loading or Failed slot's
+//                 placeholder too), state Unbound, its counts, handles and ContentVersion kept, Unbound listed; a slot no
+//                 load record describes (a cooked one that never loaded, or was freed) only gets the sentinel as its Payload
+//   (ReleaseModule) the core release listener's: CAssetTypeRegistry::ReleaseModule rebinds the image's asset-type indices
+//                 to the Unbound sentinel type
+//   Verify        Debug: no slot of the image's types is bound any more, and every slot of a released asset type shows
+//                 the Unbound sentinel
+//   AfterUnload   the barrier is over (every load record's Type taken again from the registry: RebindReleasedTypes); the
+//                 gate holds until the resume
 // The resume (decision 24) runs when the module release listener hears a module load, at CEngineAccess::OnModuleLoaded, or
-// - after a barrier no load follows (an exit) - at the next full Pump or wait round.
+// - after a barrier no load follows (an exit) - at the next full Pump or wait round. It takes every load record's Type again
+// first, so a released asset type that a module registered again loads through the new module's object, and one no module
+// registered again keeps its slots Unbound (its type is not bound: AreTypesBound).
 namespace frt::assets
 {
 void CStreamableReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
@@ -246,7 +253,15 @@ void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleIm
 void CStreamableManager::SImpl::OnBarrierVerify (const platform::SModuleImage& /*Image*/) const
 {
 	// Debug: the types ReleaseImage found are released now (ReleaseModule ran), so it checks what it recorded: no slot of
-	// those types is bound, and no pending callback names the image's types' slots.
+	// those types is bound, and no pending callback names the image's types' slots. And a module's asset types released
+	// (M9a decision 8): every slot of one shows the Unbound sentinel - no payload or placeholder of the module's code left
+	// (a slot made since an earlier barrier shows the Unbound sentinel type's, the sentinel too).
+	Table.ForEachLive([&] (HAsset Slot)
+	{
+		const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
+		[[maybe_unused]] const bool bReleasedType = assetType != EAssetTypeIndex::Invalid && Types.IsValid(assetType) && !Types.IsBound(assetType);
+		frt_assert(!bReleasedType || Table.GetPayload(Slot) == CSlotTable::GetUnboundSentinel());
+	});
 	if (BarrierTypes.empty())
 	{
 		return;
@@ -275,6 +290,8 @@ void CStreamableManager::SImpl::OnBarrierEnd ()
 	// The drain moved the epoch, and nothing was submitted since (the gate): an output stamped from now on is built after
 	// this release, by the code loaded then (DiscardOutput).
 	FirstBoundEpoch = Pool.GetEpoch();
+	// Every listener's ReleaseModule ran: a released asset type's records name the Unbound sentinel type, not the image.
+	RebindReleasedTypes();
 }
 
 
@@ -293,6 +310,9 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 	{
 		return;
 	}
+	// The module loaded now registered its asset types (M9a decision 8): a released index it registered again loads
+	// through its new object; one it did not stays the Unbound sentinel type's, and its slots stay Unbound below.
+	RebindReleasedTypes();
 
 	// Unbound slots: nothing holds it - freed; its types are bound again and its record unchanged - it loads again in place
 	// (a DDC hit when its schema record is unchanged, a rebuild when it changed: the build key holds the type's hashes),
@@ -397,20 +417,50 @@ bool CStreamableManager::SImpl::UsesImage (HAsset Slot, const platform::SModuleI
 			return true;
 		}
 	}
-	return test(Table.GetType(Slot)) || test(Table.GetRowType(Slot));
+	if (test(Table.GetType(Slot)) || test(Table.GetRowType(Slot)))
+	{
+		return true;
+	}
+	// A game module's own asset type (M9a decision 8): its loader - its payloads and placeholders - is the module's code
+	// whatever the slot's reflected types are (a Core type, or none).
+	const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
+	return assetType != EAssetTypeIndex::Invalid && Types.IsOfImage(assetType, Image);
 }
 
 bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
 {
 	// Not the stored closure: a reload's layout may drop a nested type (base -> layout, decision 26) that stays a released
-	// stub, while the slot's own type is back under its TypeId and loads again (its closure refreshed then).
+	// stub, while the slot's own type is back under its TypeId and loads again (its closure refreshed then). Its asset
+	// type too: a released module asset type that no module registered again loads nothing (M9a decision 8).
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	const auto bound = [&] (reflect::TypeId Type) { return Type == reflect::InvalidTypeId || registry.IsBound(Type); };
-	return bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
+	const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
+	const bool bAssetTypeBound = assetType == EAssetTypeIndex::Invalid || !Types.IsValid(assetType) || Types.IsBound(assetType);
+	return bAssetTypeBound && bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
 }
 
 bool CStreamableManager::SImpl::CanRebind (HAsset Slot, const SSlotLoad& Load) const
 {
 	return Load.Type != nullptr && !bGated && AreTypesBound(Slot) && MatchesCatalog(Slot, Load);
+}
+
+
+// ---------------- Module asset types (M9a decision 8) ----------------
+
+void CStreamableManager::SImpl::RebindReleasedTypes ()
+{
+	frt_assert(IsMainThread());
+	// Each record's loader as the registry has it now. Core's types never move, so only a module type's records change: to
+	// the Unbound sentinel type once CAssetTypeRegistry::ReleaseModule released it (no record keeps a pointer into the
+	// released image), and to the new module's object once its registration rebound the index (the resume then loads its
+	// Unbound slots again through it: re-finalized from the same bytes, or rebuilt, decision 24's path).
+	for (uint32 index = 0u; index < Loads.size(); ++index)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		if (SSlotLoad* load = LoadOf(slot))
+		{
+			load->Type = GetRuntime(Table.GetAssetType(slot));
+		}
+	}
 }
 }
