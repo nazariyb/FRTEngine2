@@ -10,9 +10,10 @@
 //   vertex, index and RT streams' bytes, the sections and the derived bounds, areas and centroids, each a BLAKE3-160); then
 //   per Assimp material "<mount path> material <N> gltf <Order[N]> default <h>", the glTF material Assimp's index N is
 //   (GltfAssimpMaterialOrder; "default" for the material Assimp appends) and the XXH3-64 of the default ImportMaterial(N)
-//   gave, as the material-use recorder formats it (texture strings relative to the model's folder; dev builds: Release has
-//   no recorder, so there a material line is compared up to its hash); or "<mount path> failed <reason>" for a file today's
-//   code cannot import (decision 62; none: all six import);
+//   gave, as the material-use recorder formats it (texture strings relative to the model's folder; the recorder is dev-only,
+//   so the test formats that text itself in every configuration - Release checks the 18 fields too - and, where the
+//   recorder is built, holds its text equal to the recorder's for every material); or "<mount path> failed <reason>" for a
+//   file today's code cannot import (decision 62; none: all six import);
 // - per distinct procedural mesh the templates build (Demo's BuildWorld, Demo's portal quad, Blank's shapes), through its
 //   generator, SRenderModel::FromMesh and ComputeMeshDerived: "transient <generator call> " and the mesh-contents line;
 // - where the GPU scene is built (dev builds with the renderer), the model and transient lines through EnsureModel's CPU part
@@ -59,11 +60,16 @@
 #include "Graphics/Mesh.h"
 #include "Graphics/MeshGeneration.h"
 #include "Graphics/Model.h"
+#include "Enum.h"
+#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
+#include "Graphics/SColor.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeJson.h"
 #include "Text/Uri.h"
@@ -311,6 +317,113 @@ std::optional<std::vector<uint32>> ReadMaterialOrder (const std::filesystem::pat
 	return GltfAssimpMaterialOrder(*data);
 }
 
+// ---- The material-use recorder's text of a default, in every configuration ----
+// graphics::FormatMaterialDefault (Graphics/Render/MaterialUseRecorder.cpp: MakeDefaultTree and DefaultFlowRules) written
+// again: the 18 authored fields as one canonical flow map, numbers by AppendCanonicalNumber, texture strings double-quoted.
+// The recorder is dev-only, and the golden's "default <h>" is checked in Release too (decision 19: packaged Release imported
+// its materials through Release-compiled code), so the hash is taken over this text; where the recorder is built,
+// LinesThroughKernel holds this text equal to the recorder's for every material, so the copy cannot drift from what the
+// golden hashed.
+
+void AddDefaultNumber (reflect::CDataTreeBuilder& Builder, float Value)
+{
+	FString text;
+	reflect::AppendCanonicalNumber(text, Value);
+	Builder.Scalar(text.View(), reflect::EScalarStyle::Plain, 0u, 0u);
+}
+
+void AddDefaultText (reflect::CDataTreeBuilder& Builder, FStringView Text)
+{
+	Builder.Scalar(Text, reflect::EScalarStyle::DoubleQuoted, 0u, 0u);
+}
+
+void AddDefaultColor (reflect::CDataTreeBuilder& Builder, const SColor& Color)
+{
+	Builder.BeginSequence(0u, 0u, reflect::ECollectionStyle::Flow);
+	AddDefaultNumber(Builder, Color.R);
+	AddDefaultNumber(Builder, Color.G);
+	AddDefaultNumber(Builder, Color.B);
+	AddDefaultNumber(Builder, Color.A);
+	Builder.End();
+}
+
+FString FormatRecordedDefault (const graphics::SMaterialFields& M)
+{
+	reflect::CDataTreeBuilder builder;
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("albedo", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("color", 0u, 0u);
+	AddDefaultColor(builder, M.DiffuseAlbedo);
+	builder.Key("texture", 0u, 0u);
+	AddDefaultText(builder, M.BaseColorTexturePath.View());
+	builder.End();
+	builder.Key("metallic", 0u, 0u);
+	AddDefaultNumber(builder, M.Metallic);
+	builder.Key("roughness", 0u, 0u);
+	AddDefaultNumber(builder, M.Roughness);
+	builder.Key("emissive", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("color", 0u, 0u);
+	AddDefaultColor(builder, M.Emissive);
+	builder.Key("intensity", 0u, 0u);
+	AddDefaultNumber(builder, M.EmissiveIntensity);
+	builder.Key("texture", 0u, 0u);
+	AddDefaultText(builder, M.EmissiveTexturePath.View());
+	builder.End();
+	builder.Key("metallicRoughnessTexture", 0u, 0u);
+	AddDefaultText(builder, M.MetallicRoughnessTexturePath.View());
+	builder.Key("normal", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("texture", 0u, 0u);
+	AddDefaultText(builder, M.NormalTexturePath.View());
+	builder.Key("scale", 0u, 0u);
+	AddDefaultNumber(builder, M.NormalScale);
+	builder.End();
+	builder.Key("occlusion", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("texture", 0u, 0u);
+	AddDefaultText(builder, M.OcclusionTexturePath.View());
+	builder.Key("strength", 0u, 0u);
+	AddDefaultNumber(builder, M.OcclusionStrength);
+	builder.End();
+	builder.Key("alpha", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("mode", 0u, 0u);
+	builder.Scalar(enum_::ToString(M.AlphaMode), reflect::EScalarStyle::Plain, 0u, 0u);
+	builder.Key("cutoff", 0u, 0u);
+	AddDefaultNumber(builder, M.AlphaCutoff);
+	builder.End();
+	builder.Key("doubleSided", 0u, 0u);
+	builder.Scalar(M.bDoubleSided ? FStringView("true") : FStringView("false"), reflect::EScalarStyle::Plain, 0u, 0u);
+	builder.Key("specular", 0u, 0u);
+	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
+	builder.Key("factor", 0u, 0u);
+	AddDefaultNumber(builder, M.SpecularFactor);
+	builder.Key("ior", 0u, 0u);
+	AddDefaultNumber(builder, M.Ior);
+	builder.Key("transmission", 0u, 0u);
+	AddDefaultNumber(builder, M.Transmission);
+	builder.End();
+	builder.End();
+
+	reflect::CDataTree tree;
+	if (!builder.Finish(tree))
+	{
+		return FString();
+	}
+	static constexpr reflect::SEmitRule FlowRules[] = { { .Path = "", .bFlow = true } };
+	reflect::SEmitPolicy policy;
+	policy.Rules = FlowRules;
+	FString text;
+	if (!reflect::EmitCanonical(tree, policy, text))
+	{
+		return FString();
+	}
+	(void)text.RemoveFromEnd("\n");
+	return text;
+}
+
 // What one model's lines are made of now: its golden lines (the model line and one line per Assimp material, or its failed
 // line), and, in dev builds with the renderer, its model line through the GPU scene's seam as well.
 struct SModelLines
@@ -321,8 +434,8 @@ struct SModelLines
 };
 
 // A model's golden lines through the kernel: LoadFromFile (Assimp, then ConvertModel, and each material's default from
-// ConvertMaterial and the runtime's texture probe), then ComputeMeshDerived. A material line's default hash is the
-// recorder's (dev builds); without the recorder it ends at its glTF index ("<mount path> material <N> gltf <g>").
+// ConvertMaterial and the runtime's texture probe), then ComputeMeshDerived. A material line's default hash is over the
+// recorder's text (FormatRecordedDefault; the recorder's own where it is built, which must be the same text).
 SModelLines LinesThroughKernel (const SModelFile& Model)
 {
 	SModelLines out;
@@ -352,11 +465,13 @@ SModelLines LinesThroughKernel (const SModelFile& Model)
 	for (uint32 n = 0u; n < model.Materials.Count(); ++n)
 	{
 		const FString gltf = n < order->size() ? FString::Format("{}", (*order)[n]) : FString(n == order->size() ? "default" : "none");
-		FString line = FString::Format("{} material {} gltf {}", Model.MountPath, n, gltf);
+		const FString text = FormatRecordedDefault(graphics::ToMaterialFields(*model.Materials[n]));
+		EXPECT_FALSE(text.IsEmpty()) << Model.MountPath.CStr() << " material " << n << ": the default's text was refused";
 #if FRT_WITH_DEV_TOOLS
-		line.Append(FString::Format(" default {:016x}", hash::Xxh3_64(graphics::FormatMaterialDefault(*model.Materials[n]).View())).View());
+		EXPECT_EQ(text, graphics::FormatMaterialDefault(*model.Materials[n])) << Model.MountPath.CStr() << " material " << n
+			<< ": the test's copy of the recorder's text (FormatRecordedDefault) differs from the recorder's own";
 #endif
-		out.Lines.push_back(std::move(line));
+		out.Lines.push_back(FString::Format("{} material {} gltf {} default {:016x}", Model.MountPath, n, gltf, hash::Xxh3_64(text.View())));
 	}
 	return out;
 }
@@ -374,21 +489,6 @@ std::pair<FString, FString> TransientLinesThroughKernel (const STransientCall& C
 	return lines;
 }
 
-// What a line made here is compared with: the golden line, or, for a material line where there is no recorder to hash its
-// default (Release), the golden line up to its default hash.
-FStringView ComparablePart (const SGoldenLine& Golden)
-{
-#if FRT_WITH_DEV_TOOLS
-	return Golden.Text.View();
-#else
-	if (Golden.Kind != ELineKind::Material)
-	{
-		return Golden.Text.View();
-	}
-	const uint32 defaultWord = Golden.Text.View().FindLast(" default ");
-	return defaultWord == FStringView::NotFound ? Golden.Text.View() : Golden.Text.View().Left(defaultWord);
-#endif
-}
 bool IsHash (FStringView Token)
 {
 	return hash::SContentHash::Parse(Token).has_value();
@@ -625,7 +725,7 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	uint32 compared = 0u;
 	for (size_t i = 0u; i < lines.size(); ++i)
 	{
-		EXPECT_EQ(lines[i].View(), ComparablePart(golden[i])) << "MeshKernel-Demo.txt line " << golden[i].Number << " ("
+		EXPECT_EQ(lines[i].View(), golden[i].Text.View()) << "MeshKernel-Demo.txt line " << golden[i].Number << " ("
 			<< golden[i].Key.CStr() << ") differs from the kernel's";
 		++compared;
 	}
@@ -649,14 +749,9 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	}
 	EXPECT_EQ(next, gpuSceneLines.size());
 #endif
-#if FRT_WITH_DEV_TOOLS
-	constexpr const char* scope = "";
-#else
-	constexpr const char* scope = " (material lines up to their default hash: no recorder in Release)";
-#endif
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	std::printf("[ golden   ] %u lines of %u models and %u transient meshes reproduced%s; %.2f s\n", compared, static_cast<uint32>(models.size()),
-		static_cast<uint32>(transients.size()), scope, seconds);
+	std::printf("[ golden   ] %u lines of %u models and %u transient meshes reproduced in full; %.2f s\n", compared,
+		static_cast<uint32>(models.size()), static_cast<uint32>(transients.size()), seconds);
 }
 
 namespace
