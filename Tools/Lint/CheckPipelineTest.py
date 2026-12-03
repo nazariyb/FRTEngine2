@@ -7,7 +7,8 @@ the two pow calls, the two fopen calls, the twelve globals, nothing more), the T
 (TextureKernel.cpp only, ahead of piece K8) and the vendored header read whole as the lint reads it, clean in every gate.
 M9a (decision 18) adds the Assimp tree's exemption (that tree alone, never FRT code), cgltf.h's one fopen ahead of the
 Translate:Model.Gltf row, and the model pipeline's files scanned by name before any row lists them (the lint itself over
-files a test writes: a hit in an unlisted kernel file fails, the model-imports counter is exempt in MeshTypes.cpp alone).
+files a test writes: a hit in an unlisted kernel file fails, the model-imports counter is exempt in MeshTypes.cpp alone),
+and, once that row lists GltfImporter.* and GltfParse.* (piece K9b), Analyze's file probes exempt use by use there alone.
 Verify runs it beside 'lint pipeline' (the 'lint pipeline self-test' step).
 
     python -I Tools/Lint/CheckPipelineTest.py
@@ -214,6 +215,52 @@ class CgltfExemption(unittest.TestCase):
         self.assertEqual(flagged_after_exemptions(CGLTF, '\tFILE* f = fopen(other, "rb");\n', gate='raw-file'), [1])
         self.assertEqual(flagged_after_exemptions('Core/Source/Assets/Pipeline/GltfParse.cpp', '\tFILE* file = fopen(path, "rb");\n',
                                                   gate='raw-file'), [1])
+
+
+class GltfAnalyzeProbes(unittest.TestCase):
+    """The Model.Gltf importer's Analyze probes (S0 request 8, orchestrator decision O2): the Translate:Model.Gltf row lists
+    GltfImporter.* and GltfParse.*, so Analyze's file access is exempt by its uses, and only those."""
+
+    IMPORTER = 'Core/Source/Assets/Pipeline/Importers/GltfImporter.cpp'
+    PARSE_CPP = 'Core/Source/Assets/Pipeline/GltfParse.cpp'
+    PARSE_H = 'Core/Source/Assets/Pipeline/GltfParse.h'
+    TRANSLATE = 'Core/Source/Assets/Pipeline/Importers/GltfTranslate.cpp'
+
+    def test_the_files_as_they_are_pass_every_gate(self):
+        for relative in (self.IMPORTER, self.PARSE_CPP, self.PARSE_H):
+            path = Path(cp.ROOT) / relative
+            if not path.is_file():
+                self.skipTest(f'no {relative}')
+            text = path.read_text(encoding='utf-8', errors='replace')
+            for gate in cp.GATE_NAMES:
+                with self.subTest(file=relative, gate=gate):
+                    self.assertEqual(flagged_after_exemptions(relative, text, gate=gate), [])
+
+    def test_each_exempt_use_is_flagged_without_its_exemption(self):
+        # The uses as the files spell them are hits of their gates: the exemptions are what lets them pass.
+        uses = [
+            (self.IMPORTER, 'std-filesystem', 'bool FileExists (const std::filesystem::path& Path)\n'),
+            (self.IMPORTER, 'platform-file', '\tconst std::optional<platform::SFileStat> stat = platform::Stat(Path);\n'),
+            (self.IMPORTER, 'std-filesystem', '\tconst std::filesystem::path folder = In.Path.parent_path();\n'),
+            (self.PARSE_CPP, 'std-filesystem', 'std::optional<std::vector<uint8>> ReadGlbJsonChunk (const std::filesystem::path& Path, FString* E)\n'),
+            (self.PARSE_CPP, 'platform-file', '\tplatform::CBlockingFileReader reader;\n'),
+        ]
+        for relative, gate, text in uses:
+            with self.subTest(gate=gate, text=text):
+                self.assertEqual(hits(text, gate), [1])
+                self.assertEqual(flagged_after_exemptions(relative, text, gate=gate), [])
+                self.assertEqual(flagged_after_exemptions(self.TRANSLATE, text, gate=gate), [1], 'exempt in its own file only')
+
+    def test_another_probe_or_read_in_the_importer_is_flagged(self):
+        # What Translate must never do in the same file: read a buffer or a texture, or probe another name, past the context.
+        for gate, text in (('platform-file', '\tauto bytes = platform::ReadFileBytes(Path);\n'),
+                           ('platform-file', '\tif (platform::Stat(Uri)) {}\n'),
+                           ('std-filesystem', '\tconst std::filesystem::path texture = Folder / Uri;\n'),
+                           ('std-filesystem', '\tconst std::filesystem::path folder = Context.Path.parent_path();\n'),
+                           ('platform-file', '\tplatform::CBlockingFileReader bin;\n')):
+            with self.subTest(text=text):
+                self.assertEqual(flagged_after_exemptions(self.IMPORTER, text, gate=gate), [1])
+                self.assertEqual(flagged_after_exemptions(self.PARSE_CPP, text, gate=gate), [1])
 
 
 class NamedSources(unittest.TestCase):

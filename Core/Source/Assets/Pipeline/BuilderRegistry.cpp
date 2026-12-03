@@ -11,6 +11,8 @@
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
+#include "Assets/Pipeline/Builders/MeshBuilder.h"
+#include "Assets/Pipeline/Builders/ModelBuilder.h"
 #include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Log/Log.h"
@@ -111,12 +113,16 @@ CBuilderRegistry& CBuilderRegistry::Get ()
 		const bool bDataTable = registry.RegisterCore(GetDataTableBuilder());
 		const bool bMaterial = registry.RegisterCore(GetMaterialBuilder());   // M7 piece B7
 		const bool bTexture = registry.RegisterCore(GetTextureBuilder());     // M8 piece K8b
-		frt_assert(bRaw && bDataAsset && bDataTable && bMaterial && bTexture);
+		const bool bMesh = registry.RegisterCore(GetMeshBuilder());           // M9a piece K9b
+		const bool bModel = registry.RegisterCore(GetModelBuilder());         // M9a piece K9b
+		frt_assert(bRaw && bDataAsset && bDataTable && bMaterial && bTexture && bMesh && bModel);
 		(void)bRaw;
 		(void)bDataAsset;
 		(void)bDataTable;
 		(void)bMaterial;
 		(void)bTexture;
+		(void)bMesh;
+		(void)bModel;
 #endif
 		return true;
 	} ();

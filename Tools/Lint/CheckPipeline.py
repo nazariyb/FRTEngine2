@@ -51,6 +51,12 @@ from (Graphics/Model.cpp, Graphics/Render/Scene/GpuScene.cpp) call one, and a pi
 TRANSCENDENTALS. Their one exemption is the model-imports counter (ModelImports in MeshTypes.cpp, behind
 GetModelImportsCount), a diagnostic as ImagesDecoded is.
 
+The Translate:Model.Gltf row lists GltfImporter.* and GltfParse.* (M9a decision 48), which hold the importer's Analyze
+beside Translate. Analyze's own file probes - FileExists's stat and its path parameter, ResolveUri's folder, GltfParse's
+GLB chunk read - are exempted use by use (S0 request 8, orchestrator decision O2): the registry runs them when it records
+the file, Translate never calls them (it reads through the build context), and a probe added to Translate is flagged as
+any other.
+
 What the gates cannot see: a mutable global reached through a function of a file outside the list, a hash
 table iterated through a reference or a function's result, a file opened by a library the builder calls, a
 transcendental called through a pointer or a macro. The list grows as builders do; a builder's own sources stay
@@ -114,6 +120,8 @@ STB_IMAGE = 'ThirdParty/Stb/stb_image.h'
 TEXTURE_KERNEL = 'Core/Source/Assets/Pipeline/Builders/TextureKernel.cpp'
 MESH_TYPES = 'Core/Source/Assets/Types/MeshTypes.cpp'
 CGLTF = 'ThirdParty/cgltf/cgltf.h'
+GLTF_IMPORTER = 'Core/Source/Assets/Pipeline/Importers/GltfImporter.cpp'
+GLTF_PARSE = 'Core/Source/Assets/Pipeline/GltfParse.'
 ALLOWED = [
     # The DXC bridge is the shader step's file access: its include handler plays the build context's
     # ReadFile, and every file it opens is recorded (SShaderBinary::Dependencies), which the shader cache
@@ -235,6 +243,28 @@ ALLOWED = [
     # which defines it under this name; MeshTypes.cpp is scanned by name (NAMED_SOURCES).
     (MESH_TYPES, 'mutable-global', r'\bModelImports\b',
      'a diagnostic counter of Assimp imports (GetModelImportsCount); no import or build reads it', None),
+    # The Model.Gltf importer's file, which the Translate:Model.Gltf row lists (M9a decision 48; S0 request 8, orchestrator
+    # decision O2), holds Analyze beside Translate. Analyze's file probes are the registry's reads of the analyzed file, run
+    # on the registry's workers when it records the file, never by a build step: Translate reads the source, every buffer
+    # and every texture probe through the build context (ReadSource, the recording I/O's ReadInputFile, ResolvePath) and
+    # never calls these functions. Each is exempt by its one use, so a probe added to Translate is flagged as any other.
+    (GLTF_IMPORTER, 'std-filesystem', r'\bbool\s+FileExists\s*\(\s*const\s+std::filesystem::path\s*&\s*Path\s*\)',
+     "Analyze's FileExists, its parameter's type: which form of an image or buffer URI names a file beside the model, for "
+     "the record's edges and companions; Translate never calls it (its texture probes are ResolvePath's)", None),
+    (GLTF_IMPORTER, 'platform-file', r'\bplatform::Stat\(\s*Path\s*\)',
+     "Analyze's FileExists, its one stat: which form of a URI names a file beside the model, for the record's edges; "
+     "Translate never calls it (its texture probes are ResolvePath's, its buffer reads the recording I/O's)", None),
+    (GLTF_IMPORTER, 'std-filesystem', r'\bconst\s+std::filesystem::path\s+folder\s*=\s*In\.Path\.parent_path\(\)',
+     "Analyze's ResolveUri: the analyzed file's folder, where FileExists looks for a URI's file; Translate resolves URIs "
+     'against the mount path (ResolveRelativeReference) and never calls it', None),
+    # GltfParse's GLB read (the same row lists the file): Analyze's read of a .glb's JSON chunk alone, so that a large GLB's
+    # BIN chunk is never read for it. Translate takes the JSON chunk from the source the build context read (ParseGlbHeader
+    # over ReadSource's bytes) and never calls ReadGlbJsonChunk.
+    (GLTF_PARSE, 'std-filesystem', r'\bReadGlbJsonChunk\s*\(\s*const\s+std::filesystem::path\s*&\s*Path\b',
+     "ReadGlbJsonChunk's parameter type: Analyze's read of a .glb's JSON chunk alone; Translate parses the chunk from the "
+     'source the build context read and never calls it', None),
+    (GLTF_PARSE, 'platform-file', r'\bplatform::CBlockingFileReader\s+reader\b',
+     "ReadGlbJsonChunk's reader: Analyze's read of a .glb's headers and JSON chunk alone; Translate never calls it", None),
 ]
 
 # The whole trees the lint does not read (M9a decision 18): (path prefix, reason). A listed file under one is counted and

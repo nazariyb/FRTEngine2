@@ -128,3 +128,51 @@ FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 	"Core/Source/Assets/Types/TextureTypes.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"ThirdParty/Stb/stb_image.h")
+
+// The Model.Gltf importer's Translate step (M9a piece K9b, decisions 10-15, 18, 48): Assimp once per source change through
+// the one import function and the one recording I/O system, then the model kernel, into the intermediate the Mesh, Model and
+// Material builders read (DDC bucket Intermediate; the build service keys it by this row, ImporterTable's TranslateBuilder
+// column). The sources are the importer (Translate and its helpers; Analyze shares the file), the import and its I/O, the
+// label and material-order functions, the JSON parse, the kernel, the intermediate's codec, the URI decoding, and the
+// output-affecting third-party code - cgltf and the whole vendored Assimp tree, so an unannounced edit of either moves this
+// GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h).
+FRT_BUILDER("Translate:Model.Gltf", "1599615534e04743820f33fe4c7f5db7", "4d147b3b7c1eb348",
+	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
+	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfLabels.*;"
+	"Core/Source/Assets/Pipeline/GltfParse.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Text/Uri.*;"
+	"ThirdParty/cgltf/**;"
+	"ThirdParty/assimp/VERSION.txt;"
+	"ThirdParty/assimp/code/**;"
+	"ThirdParty/assimp/include/**")
+
+// A model's mesh:#flat (M9a piece K9b, decisions 9, 18, 20, 48): the intermediate's streams and the derived RT records,
+// bounds and section fields, as the cooked mesh (a Header with its bulk table, then Vertices, Indices and, with an RHI,
+// RtVertices). The sources are the builder, the derived data (the one function the runtime's transient meshes use too), the
+// cooked mesh format, the intermediate's codec and the cooked container layouts (CookedLayout's writer and
+// CookedContainer's little-endian codec and type ids, which the format writes through). An edit of a runtime reader
+// (MeshTypes.*) moves this row and the Model row only.
+FRT_BUILDER("Mesh", "f2e300b6a33b4cdc965b0a7994efc6bd", "e5b4b3b90bc60e34",
+	"Core/Source/Assets/Pipeline/Builders/MeshBuilder.*;"
+	"Core/Source/Assets/Types/MeshDerived.*;"
+	"Core/Source/Assets/Types/MeshTypes.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*")
+
+// A Model.Gltf record's model (M9a piece K9b, decisions 10, 16, 21, 48): the import table - the mesh, then each material in
+// Assimp's order or its SubAssets.Remap target (checked to be a frt.Material through its Header) - and the payload indexing
+// it, a Header only. The sources are the builder, the cooked model format, the intermediate's codec, the cooked container
+// layouts (CookedContainer's reader too: a Remap target's Header) and the asset ids (MakeSubId of each label, written into
+// the import table).
+FRT_BUILDER("Model", "3180ce87c8aa44d3845a6afa63b629d3", "6622fb23823a8813",
+	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
+	"Core/Source/Assets/Types/MeshTypes.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Assets/AssetId.cpp")
