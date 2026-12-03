@@ -10,10 +10,11 @@
 // - `base:` (decision 13): the base's output (GetUpstream(base, "Header")) layers under the document, pruned to the leaves
 //   its mask decides, and the output mask is the union; a null group in the document drops the base's values for that
 //   group (C++ defaults, decided through a chain too); the base's surviving texture imports merge into the output's table,
-//   its self-import naming the base; a base not built yet gives NeedInputs once and nothing else; BUILD001 for a base that
-//   names nothing (its id and path hint said), one whose output is no frt.Material or not this build's, a model's
-//   `material:` sub-asset (not even asked for), and one whose output the build service cannot hand over (one error, worded
-//   as the consequence of the service's); DATA009 for a `base:` that is no asset reference; TYPE001 for a record or
+//   its self-import naming the base; a base not built yet gives NeedInputs once and nothing else; a model's `material:`
+//   sub-asset named by its label is asked for by its own id and layers as any base (M9a decisions 16, 17); BUILD001 for a
+//   base that names nothing (its id and path hint said), one whose output is no frt.Material or not this build's, a
+//   sub-asset of another kind or one named by its native id (neither asked for), and one whose output the build service
+//   cannot hand over (one error, worded as the consequence of the service's); DATA009 for a `base:` that is no asset reference; TYPE001 for a record or
 //   document of another type;
 // - the builder is facet None (one output for every target), buckets its values under "Material", carries its
 //   BuilderVersions.inl row's GUID and is a Core builder of the registry in dev builds; its key golden: the KeyBlob part the
@@ -33,8 +34,10 @@
 // - a cycle of bases fails with the scheduler's cycle error naming the chain, and nothing waits; a base naming nothing is
 //   BUILD001 naming its id and hint, recorded with the absent asset as an input, and builds once that asset is added; a base
 //   naming a texture builds the texture (M8 piece K8b) and is BUILD001 as the builder refuses its output, a cooked texture
-//   header with bulk chunks, as no material's (M8 decision 47); a base naming a glTF model's `material:` sub-asset is
-//   BUILD001 with the M9a message, asking for nothing;
+//   header with bulk chunks, as no material's (M8 decision 47); a base naming a model's `material:` sub-asset builds
+//   from the model's intermediate (a test importer's Translate step through P9's seam, until K9b's Model.Gltf one): the
+//   sub-asset's step translates the model once and C layers its material, an edit of the model's source rebuilds both,
+//   and the start after is a main-thread state hit for C, the sub-asset and the Translate step;
 // - a Material.Legacy `.frtmat.yml` record is a frt.Material asset that is never built (decision 15, piece C7d): its
 //   importer names no build, so HasBuild is false, Ensure fails naming the importer and the builder never runs, nothing is
 //   recorded for it, and its migrated `.frt` twin builds;
@@ -47,6 +50,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -67,6 +71,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/BuildState.h"
 #include "Assets/BuildSystem.h"
@@ -80,6 +85,9 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
+#include "Assets/Pipeline/Builders/ModelIntermediate.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -631,22 +639,42 @@ TEST(MaterialBuilderTest, ABaseWhoseOutputIsNoMaterialOrNotThisBuildsFailsWithBu
 	}
 }
 
-TEST(MaterialBuilderTest, ABaseNamingAModelsMaterialSubAssetFailsWithTheM9aMessageWithoutAskingForIt)
+// M9a decisions 16, 17 (piece B9): a base naming a model's `material:` sub-asset by its label is asked for by the
+// sub-asset's own id, its Header layered under the document as any base's (here a document's Header stands in for the
+// sub-asset's, which MaterialFromModelTest builds from an intermediate and MaterialBuildServiceTest through the build
+// service). A sub-asset of another kind, or one named by its native id (whose kind the builder cannot tell), is BUILD001
+// at `base`, asking for nothing.
+TEST(MaterialBuilderTest, ABaseNamingAModelsMaterialSubAssetReadsItsHeaderAndAnotherKindOrANativeIdFailsWithoutAskingForIt)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	const std::pair<FStringView, FStringView> cases[] = {
-		{ "material:Body", "material sub-assets of models are built from M9a" },
-		{ "$00000000000000ff", "material sub-assets of models are built from M9a" },
+	{
+		CFakeBuildContext context = MakeContext(Document(FString::Format("base: {{ $asset: {}, sub: material:Body }}\nmetallic: 1\n", BaseGuid).View()));
+		const SAssetId sub { MakeGuid(BaseGuid), MakeSubId("material:Body") };
+		context.Upstreams.push_back(CFakeBuildContext::SUpstream { sub, FString("Header"), BuildBase("roughness: 0.25\n") });
+		const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
+		ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
+		ASSERT_EQ(context.UpstreamsAsked.size(), 1u);
+		EXPECT_EQ(context.UpstreamsAsked[0].first, sub) << "by the sub-asset's own id";
+		EXPECT_EQ(context.UpstreamsAsked[0].second, FStringView("Header"));
+		const SReadBack read = ReadBack(*header, MakeGuid(MaterialGuid));
+		EXPECT_EQ(read.Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
+		EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(0.25)) << "the base's";
+		EXPECT_EQ(read.Tree.Find("metallic").AsDouble(), std::optional<double>(1.0)) << "the document's own";
+	}
+	const std::pair<FStringView, FStringView> refused[] = {
+		{ "$00000000000000ff", "by its native id, which does not say it is a material" },
 		{ "mesh:Body", "not a material" },
 	};
-	for (const auto& [sub, message] : cases)
+	for (const auto& [sub, message] : refused)
 	{
 		CFakeBuildContext context = MakeContext(Document(FString::Format("base: {{ $asset: {}, sub: {} }}\n", BaseGuid, sub).View()));
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		EXPECT_TRUE(HasMessage(context, Build001, message)) << context.Describe().CStr();
-		EXPECT_TRUE(context.UpstreamsAsked.empty()) << "nothing builds it until M9a";
+		ASSERT_FALSE(context.Diagnostics.empty());
+		EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
+		EXPECT_TRUE(context.UpstreamsAsked.empty()) << "refused before anything is asked for";
 	}
 }
 
@@ -1005,6 +1033,88 @@ std::optional<std::vector<uint8>> ReadHeaderChunk (const CDdcChunkSource& Chunks
 	return location.Codec == EChunkCodec::None ? std::optional<std::vector<uint8>>(std::move(stored)) : std::nullopt;
 }
 
+// A model's materials through the real build service before K9b's Model.Gltf Translate and GetBuilds exist: ".tmatmodel"
+// files are frt.Raw records with one sub-asset, material:Body (an frt.Material), which GetBuilds names the Material builder
+// for, as Model.Gltf's does a glTF's `material:` entries (M9a decision 17). The importer's Translate step (through P9's test
+// seam, CScopedTranslateRowForTest) writes a model intermediate (WriteModelIntermediate: one triangle and the material
+// material:Body, whose roughness is the source's text, every other factor the intermediate's default).
+constexpr FStringLiteral ModelMaterialsImporterName = "Test.ModelMaterials";
+constexpr FStringLiteral ModelMaterialsTranslateName = "Translate:Test.ModelMaterials";
+constexpr FStringLiteral ModelMaterialsExtensions[] = { ".tmatmodel" };
+constexpr FStringLiteral ModelBodyLabel = "material:Body";
+
+class CModelMaterialsImporter final : public IAssetImporter
+{
+public:
+	CModelMaterialsImporter ()
+	{
+		Desc.Name = ModelMaterialsImporterName;
+		Desc.Extensions = ModelMaterialsExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("5e3f7a9b1c2d4e6f8a0b1c2d3e4f5a6b").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	{
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(In.Path);
+		if (!bytes)
+		{
+			return false;
+		}
+		Out.ContentHash = hash::HashContent(*bytes);
+		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+		sub.Label = ModelBodyLabel;
+		sub.SubId = MakeSubId(ModelBodyLabel);
+		sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Material);
+		return true;
+	}
+
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			if (sub.Label.View().StartsWith("material:"))
+			{
+				Out.push_back(SBuildRequest { MaterialBuilderName, sub.SubId });
+			}
+		}
+	}
+
+	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		const std::span<const uint8> source = Context.ReadSource();
+		SModelMaterial material;
+		material.Label = ModelBodyLabel;
+		material.GltfIndex = 0u;
+		const char* const first = reinterpret_cast<const char*>(source.data());
+		if (std::from_chars(first, first + source.size(), material.Roughness).ec != std::errc {})
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.ModelMaterials: the source is no roughness";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
+		const std::vector<graphics::SVertex> vertices(3u);
+		const uint32 indices[] = { 0u, 1u, 2u };
+		const SModelSection sections[] = { { 0u, 3u, 0u, 3u, 0u } };
+		FString error;
+		const bool bWritten = WriteModelIntermediate(SModelSettingsEcho {}, vertices, indices, sections, std::span<const SModelMaterial>(&material, 1u),
+			Out.Add(ModelIntermediateValue), &error);
+		EXPECT_TRUE(bWritten) << error.CStr();
+		return bWritten ? EBuildResult::Ok : EBuildResult::Failed;
+	}
+
+private:
+	SImporterDesc Desc {};
+};
+
+const CModelMaterialsImporter GModelMaterialsImporter;
+
 class MaterialBuildServiceTest : public ::testing::Test
 {
 protected:
@@ -1036,8 +1146,37 @@ protected:
 			Registry.reset();
 		}
 		Pool.reset();
+#if FRT_WITH_DEV_TOOLS
+		TranslateSeam.reset();
+#endif
+		if (bModelMaterialsImporter)
+		{
+			(void)UnregisterGameImporter(GModelMaterialsImporter);
+		}
 		Ddc.Close();
 		Tree.reset();
+	}
+
+	// ".tmatmodel" records and their Translate step (CModelMaterialsImporter), until TearDown. Before StartRegistry.
+	void UseModelMaterialsImporter ()
+	{
+		static const reflect::SRegisterContext context = []
+		{
+			reflect::SRegisterContext out;
+			out.ModuleName = "Core-Test.ModelMaterials";
+			for (uint8& byte : out.CodeStamp.Bytes)
+			{
+				byte = 0x5Eu;
+			}
+			return out;
+		}();
+		bModelMaterialsImporter = true;   // TearDown unregisters it (an unregistered one is refused harmlessly)
+		ASSERT_TRUE(RegisterGameImporter(GModelMaterialsImporter, context));
+#if FRT_WITH_DEV_TOOLS
+		SBuilderKeyVersion version;
+		version.Version = SGuid::Parse("6f4a8b0c2d3e4f5a9b1c2d3e4f5a6b7c").value_or(SGuid {});
+		TranslateSeam.emplace(ModelMaterialsImporterName, ModelMaterialsTranslateName, version);
+#endif
 	}
 
 	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
@@ -1193,6 +1332,10 @@ protected:
 	std::unique_ptr<CRegistryCatalog> Catalog;
 	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
 	std::vector<std::unique_ptr<CBuildService>> Services;
+#if FRT_WITH_DEV_TOOLS
+	std::optional<CScopedTranslateRowForTest> TranslateSeam;   // UseModelMaterialsImporter's (dev only, as the seam is)
+#endif
+	bool bModelMaterialsImporter = false;
 };
 }
 
@@ -1496,23 +1639,71 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingATextureBuildsTheTextureAndTheBuilde
 	EXPECT_EQ(RunsOf(PictureGuid), 1u) << "and is current";
 }
 
-// A base naming a glTF model's `material:` sub-asset (the Model.Gltf importer records one per glTF material): BUILD001
-// "material sub-assets of models are built from M9a", in the builder's one run, which asks for no upstream.
-TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetFailsWithBuild001AndTheM9aMessage)
+// M9a decisions 12, 16, 17 (pieces P9, B9): a base naming a model's `material:` sub-asset builds from the model's
+// intermediate. C's first run asks for the sub-asset's Header and returns NeedInputs; the scheduler builds the sub-asset's
+// step, whose Material builder needs the record's Translate step (it translates once) and builds the material from its
+// description; C's run after layers it under C's own leaves. C's mask is every leaf (the sub-asset decides them all). An
+// edit of the model's source translates again and rebuilds the sub-asset and C with the new value; the start after, over
+// that BuildState, is a main-thread state hit for C, the sub-asset and the Translate step, translating nothing.
+TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetBuildsFromTheModelsIntermediate)
 {
-	WriteAsset("Моделі/Body.gltf", ModelGuid, TextBytes(R"({"asset":{"version":"2.0"},"materials":[{"name":"Body"}]})"));
-	WriteMaterial("Матеріали/C.frt", MaterialGuid, FString::Format("base: {{ $asset: {}, sub: material:Body }}\n", ModelGuid).View());
+	constexpr FStringLiteral modelFile = "Моделі/Тіло.tmatmodel";
+	constexpr FStringLiteral modelPath = "/Project/Моделі/Тіло.tmatmodel";
+	WriteAsset(modelFile, ModelGuid, TextBytes("0.25"));
+	WriteMaterial("Матеріали/C.frt", MaterialGuid, FString::Format("base: {{ $asset: {}, sub: {} }}\nmetallic: 1\n", ModelGuid, ModelBodyLabel).View());
+	UseModelMaterialsImporter();
 	StartRegistry();
-	const SAssetId64 sub = MakeAssetId64(SAssetId { MakeGuid(ModelGuid), MakeSubId("material:Body") });
+	ExpectRecord(modelPath, ModelGuid, false);
+	const SAssetId64 sub = MakeAssetId64(SAssetId { MakeGuid(ModelGuid), MakeSubId(ModelBodyLabel) });
 	EXPECT_TRUE(Registry->Live().Find(sub).has_value()) << "the model's material sub-entry is recorded";
-	CBuildService& service = MakeService();
 	const SAssetId64 c = IdOfGuid(MaterialGuid);
-	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
-	const FString why = Failure(service, c);
-	EXPECT_TRUE(why.Contains("BUILD001 error base: base: names the sub-asset")) << why.CStr();
-	EXPECT_TRUE(why.Contains("material sub-assets of models are built from M9a")) << why.CStr();
-	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "no restart: nothing was asked for";
-	EXPECT_EQ(service.GetCounters().Restarts, 0u);
+	const auto expectValues = [&] (CBuildService& Service, double Roughness)
+	{
+		const SReadBack read = ReadBack(HeaderOf(c), MakeGuid(MaterialGuid));
+		EXPECT_EQ(read.Mask, graphics::MaterialAllLeavesMask) << "the sub-asset decides every leaf";
+		EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(Roughness)) << "the model's, through its intermediate";
+		EXPECT_EQ(read.Tree.Find("metallic").AsDouble(), std::optional<double>(1.0)) << "C's own";
+		// The sub-asset, built only as C's upstream, publishes nothing until requested (current: nothing builds again).
+		const uint64 builds = Service.GetCounters().Builds;
+		EXPECT_EQ(Build(Service, sub), EEnsureResult::Ready) << Failure(Service, sub).CStr();
+		EXPECT_EQ(Service.GetCounters().Builds, builds);
+		const SReadBack model = ReadBack(HeaderOf(sub), MakeGuid(ModelGuid));
+		EXPECT_EQ(model.Tree.Find("roughness").AsDouble(), std::optional<double>(Roughness));
+		EXPECT_EQ(model.Tree.Find("metallic").AsDouble(), std::optional<double>(0.0)) << "the intermediate's default";
+		EXPECT_TRUE(Service.GetProblems().empty());
+	};
+	{
+		CBuildService& cold = MakeService();
+		EXPECT_TRUE(cold.HasBuild(sub)) << "the importer names the Material builder for it";
+		ASSERT_EQ(Build(cold, c), EEnsureResult::Ready) << Failure(cold, c).CStr();
+		EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs once (the sub-asset not built yet), then built";
+		EXPECT_EQ(cold.GetCounters().Translated, 1u) << "the model translated once, for its sub-asset";
+		expectValues(cold, 0.25);
+		Services.clear();
+	}
+
+	WriteContent(modelFile, TextBytes("0.5"));
+	Rescan(modelPath);
+	ResetRuns();
+	{
+		CBuildService& edited = MakeService();
+		EXPECT_EQ(edited.Ensure(c, EBuildPriority::Visible), EEnsureResult::Building) << "not current on the main thread";
+		ASSERT_EQ(Build(edited, c), EEnsureResult::Ready) << Failure(edited, c).CStr();
+		EXPECT_EQ(edited.GetCounters().Translated, 1u) << "its source changed";
+		EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs, then rebuilt over the sub-asset's new output";
+		expectValues(edited, 0.5);
+		Services.clear();
+	}
+
+	ResetRuns();
+	CBuildService& warm = MakeService();
+	EXPECT_EQ(warm.Ensure(c, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(warm, c).CStr();
+	const SBuildServiceCounters counters = warm.GetCounters();
+	EXPECT_EQ(counters.StateHits, 3u) << "C, the sub-asset and the Translate step, each judged on the main thread";
+	EXPECT_EQ(counters.Steps, 0u);
+	EXPECT_EQ(counters.Translated, 0u);
+	EXPECT_EQ(RunsOf(MaterialGuid) + RunsOf(ModelGuid), 0u) << "no builder run and no source read";
+	expectValues(warm, 0.5);
 }
 
 // M7 decision 15 (piece C7d): a Material.Legacy `.frtmat.yml` (BASE's Sponza_mat3, its textures present) is still
