@@ -370,17 +370,17 @@ public:
 			if (Desc.RtVertexBytes != 0u)
 			{
 				set.Buffers[Slot(EGeometryStream::RtVertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.RtVertexBytes)
-					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setDebugName(Name(Desc.DebugName, "RtVertices")), rawSrv, placement);
+					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setDebugName(Name(Desc.DebugName, "RtVertices").CStr()), rawSrv, placement);
 			}
 			if (Desc.VertexBytes != 0u)
 			{
 				set.Buffers[Slot(EGeometryStream::Vertices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.VertexBytes)
-					.setIsVertexBuffer(true).setDebugName(Name(Desc.DebugName, "RasterVertices")), {}, placement);
+					.setIsVertexBuffer(true).setDebugName(Name(Desc.DebugName, "RasterVertices").CStr()), {}, placement);
 			}
 			if (Desc.IndexBytes != 0u)
 			{
 				set.Buffers[Slot(EGeometryStream::Indices)] = Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Desc.IndexBytes)
-					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName(Name(Desc.DebugName, "Indices")),
+					.setCanHaveRawViews(true).setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName(Name(Desc.DebugName, "Indices").CStr()),
 					rawSrv, placement);
 			}
 		}
@@ -711,9 +711,9 @@ private:
 	}
 
 	// "<mesh> <Kind>" (the debug layer's, PIX's and the live-object guard's name), or today's Kind alone for an unnamed mesh.
-	[[nodiscard]] static std::string Name (FStringView Mesh, const char* Kind)
+	[[nodiscard]] static FString Name (FStringView Mesh, const char* Kind)
 	{
-		return Mesh.IsEmpty() ? std::string(Kind) : std::string(FString::Format("{} {}", Mesh, Kind).CStr());
+		return Mesh.IsEmpty() ? FString(Kind) : FString::Format("{} {}", Mesh, Kind);
 	}
 
 	template <typename T>
