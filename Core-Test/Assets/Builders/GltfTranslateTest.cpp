@@ -22,7 +22,11 @@
 // - Duck, Cube and a synthetic glTF translated by 24 calls on 8 threads at once give intermediates byte-identical to one
 //   serial call each, each call one counted import (decision 18: one Assimp::Importer per call, no logger);
 // - every Demo glTF translates (decision 62: Fox and Lantern included), so none fails Demo's cook;
-// - an embedded image in a slot gives it no texture, probes nothing and warns once (decision 14).
+// - an embedded image in a slot gives it no texture, probes nothing and warns once (decision 14);
+// - Translate resolves every buffer and image URI to the mount path Analyze resolves it to (Translate's own copy of the
+//   relative-path rule, a source of its row, equals ImporterUtils.h's ResolveRelativeReference, which Analyze uses): a
+//   separator either way, empty and "." segments, "..", a climb above the mount, an absolute path, a drive, a scheme, an
+//   escape only the decoded form resolves - and probes nothing for a URI Analyze refuses.
 // Dev builds only (the build service and the builders are dev tools); every wait bounded.
 #include <gtest/gtest.h>
 
@@ -39,6 +43,7 @@
 #include <vector>
 
 #include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/Importers/ImporterTestUtils.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
@@ -770,6 +775,122 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageGivesItsSlotNoTextureAndOneWarning)
 	for (const auto& [kind, name] : context.Inputs)
 	{
 		EXPECT_NE(kind, FString("Path")) << "an embedded image is probed nowhere: " << name.CStr();
+	}
+#endif
+}
+
+TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeResolvesItTo)
+{
+	// Translate's output depends on the relative-path rule - the file each buffer is read from, the mount path each slot's
+	// texture is probed at and stored as - so Translate keeps its own copy of it in a source of its row (GltfImporter.cpp's
+	// ResolveTranslateUri), while Analyze resolves the same URIs through ImporterUtils.h's ResolveRelativeReference. One image
+	// URI per case the rule decides, each the base colour of a material of its own drawn by a mesh of its own (so Assimp
+	// imports them in this order), and a buffer URI that climbs and comes back: the two must agree on every one.
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Translate step is a dev tool";
+#else
+	struct SCase
+	{
+		const char* Uri;              // as the JSON writes it (a backslash escaped)
+		const char* AsWrittenProbe;   // the as-written form's mount path, probed first, when only the decoded one resolves
+	};
+	const SCase cases[] = {
+		{ "a.png", nullptr },
+		{ "Під тека/b.png", nullptr },
+		{ "./c.png", nullptr },
+		{ "sub/../d.png", nullptr },
+		{ "sub\\\\e.png", nullptr },     // JSON "sub\\e.png": a backslash separates
+		{ "sub//f.png", nullptr },
+		{ "sub/./g.png", nullptr },
+		{ "../h.png", nullptr },
+		{ "..\\\\i.png", nullptr },
+		{ "../../j.png", nullptr },      // above /Project: refused
+		{ "/Project/k.png", nullptr },   // absolute: refused
+		{ "\\\\l.png", nullptr },        // absolute: refused
+		{ "C:/m.png", nullptr },         // a drive: refused
+		{ "file:n.png", nullptr },       // a scheme: refused
+		{ "%2E%2E/o.png", "/Project/Шлях 路径/%2E%2E/o.png" },
+	};
+	constexpr size_t caseCount = std::size(cases);
+	SGltfDesc desc;
+	desc.BufferUri = "sub/../buffer.bin";
+	for (size_t i = 0u; i < caseCount; ++i)
+	{
+		SGltfMaterialDesc& material = desc.Materials.emplace_back();
+		material.Name = FString::Format("M{}", i);
+		material.BaseColorUri = cases[i].Uri;
+		desc.Meshes.push_back({ MakeQuad(2.0f * static_cast<float>(i), 1.0f, static_cast<int32>(i)) });
+	}
+	std::vector<uint8> buffer;
+	const FString json = WriteGltfJson(desc, buffer);
+	constexpr FStringLiteral relative = "Шлях 路径/Модель.gltf";
+	const test::importers::CImporterTree tree("TranslatePaths");
+	tree.Write(relative, json.View());
+	tree.WriteBinary("Шлях 路径/buffer.bin", buffer);
+
+	// Analyze: each image's edge target, or a warning at its field and no edge.
+	const SAnalyzeResult analysis = tree.Analyze(relative);
+	ASSERT_EQ(analysis.Status, EImportStatus::Analyzed) << test::importers::DescribeDiagnostics(analysis).CStr();
+	std::vector<std::optional<FString>> linked(caseCount);
+	size_t refused = 0u;
+	for (size_t i = 0u; i < caseCount; ++i)
+	{
+		const FString fieldPath = FString::Format("images.{}.uri", i);
+		for (const SEdgeDecl& edge : analysis.Edges)
+		{
+			if (edge.FieldPath == fieldPath)
+			{
+				linked[i] = edge.TargetPath;
+			}
+		}
+		const bool bWarned = std::any_of(analysis.Diagnostics.begin(), analysis.Diagnostics.end(),
+			[&] (const SDiagnostic& Diagnostic) { return Diagnostic.FieldPath == fieldPath; });
+		EXPECT_NE(linked[i].has_value(), bWarned) << cases[i].Uri;
+		refused += linked[i].has_value() ? 0u : 1u;
+	}
+	EXPECT_EQ(refused, 5u) << "the climb above the mount, the two absolute paths, the drive and the scheme";
+	EXPECT_EQ(linked[3].value_or(FString()), FString("/Project/Шлях 路径/d.png"));
+	EXPECT_EQ(linked[4].value_or(FString()), FString("/Project/Шлях 路径/sub/e.png"));
+	EXPECT_EQ(linked[8].value_or(FString()), FString("/Project/i.png"));
+	EXPECT_EQ(linked[14].value_or(FString()), FString("/Project/o.png"));
+	ASSERT_EQ(analysis.Companions, std::vector<FString> { FString("/Project/Шлях 路径/buffer.bin") });
+
+	// Translate over the same bytes: the buffer only at Analyze's companion, a texture record at each mount path Analyze linked.
+	const std::vector<uint8> source = ToBytes(json.View());
+	const FString modelPath = test::importers::CImporterTree::MountPath(relative);
+	CDirectContext context(source, modelPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	context.Files[analysis.Companions[0]] = buffer;
+	std::vector<FString> expectedProbes;
+	for (size_t i = 0u; i < caseCount; ++i)
+	{
+		if (linked[i])
+		{
+			context.Records.push_back(*linked[i]);
+			if (cases[i].AsWrittenProbe != nullptr)
+			{
+				expectedProbes.emplace_back(cases[i].AsWrittenProbe);
+			}
+			expectedProbes.push_back(*linked[i]);
+		}
+	}
+	SBuildOutputs outputs;
+	ASSERT_EQ(FindAssetImporter("Model.Gltf")->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	ASSERT_EQ(outputs.Values.size(), 1u);
+	std::vector<FString> files;
+	std::vector<FString> probes;
+	for (const auto& [kind, name] : context.Inputs)
+	{
+		(kind == FString("File") ? files : probes).push_back(name);
+	}
+	EXPECT_EQ(files, analysis.Companions) << "the buffer is read where Analyze names it, and nothing else";
+	EXPECT_EQ(probes, expectedProbes) << "each slot probed at Analyze's mount path, and nothing for a URI Analyze refuses";
+	const SIntermediate read = ReadIntermediate(std::move(outputs.Values[0].Bytes));
+	ASSERT_EQ(read.Value.Materials.size(), caseCount + 1u);
+	for (size_t i = 0u; i < caseCount; ++i)
+	{
+		const SModelMaterial& material = read.Value.Materials[i];
+		EXPECT_EQ(material.Label, FString::Format("material:M{}", i));
+		EXPECT_EQ(material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], linked[i].value_or(FString())) << cases[i].Uri;
 	}
 #endif
 }

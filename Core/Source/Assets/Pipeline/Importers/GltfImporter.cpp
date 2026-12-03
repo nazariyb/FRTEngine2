@@ -171,6 +171,92 @@ FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView
 	return FStringView();
 }
 
+/**
+ * The model's folder ("/Project/A/b.gltf" -> "/Project/A"; "" when ModelMountPath has none): RegistryTypes.h's
+ * GetMountPathParent, spelled here for Translate (see ResolveTranslateUri).
+ */
+FStringView GetTranslateFolder (FStringView ModelMountPath) noexcept
+{
+	if (ModelMountPath.Len() < 2u)
+	{
+		return FStringView();
+	}
+	const SStringSplit split = ModelMountPath.RightChop(1u).SplitLast('/');
+	return split.bFound ? ModelMountPath.Left(1u + split.Left.Len()) : FStringView();
+}
+
+/**
+ * The mount path Uri - a buffer's or an image's, as the glTF at ModelMountPath writes it, its escapes already decoded or not -
+ * names relative to the model's folder: '/' and '\' separate, empty and "." segments are dropped, ".." removes the previous
+ * segment but never the mount root. Nullopt for an empty Uri, one led by '/' or '\' or holding ':' (an absolute path, a drive,
+ * a URI scheme: no mount path names it), a ".." above the mount root, or a model folder that is no well-formed mount path.
+ *
+ * Translate's own copy of ImporterUtils.h's ResolveRelativeReference (AssetImporter.cpp, over RegistryTypes.h's
+ * GetMountPathParent, IsWellFormedMountPath and ResolveMountPath), for the reason FindTranslateSetting below is one: Translate's
+ * output depends on the rule - the file each buffer is read from, the mount path each slot's texture is probed at and the
+ * intermediate stores - and this file is a source of the Translate:Model.Gltf row, while those files are not (the row would
+ * otherwise move with every edit of the registry's types). GltfTranslateTest holds this copy equal to Analyze's resolution
+ * (which is ResolveRelativeReference's) on every case they differ by, so neither changes alone.
+ */
+std::optional<FString> ResolveTranslateUri (FStringView ModelMountPath, FStringView Uri)
+{
+	if (Uri.IsEmpty() || Uri[0] == '/' || Uri[0] == '\\' || Uri.Contains(':'))
+	{
+		return std::nullopt;
+	}
+	const FStringView folder = GetTranslateFolder(ModelMountPath);
+	if (folder.Len() < 2u || folder[0] != '/')
+	{
+		return std::nullopt;
+	}
+	for (FStringView rest = folder.RightChop(1u);;)
+	{
+		const SStringSplit split = rest.SplitFirst('/');
+		if (split.Left.IsEmpty() || split.Left == "." || split.Left == "..")
+		{
+			return std::nullopt;
+		}
+		if (!split.bFound)
+		{
+			break;
+		}
+		rest = split.Right;
+	}
+
+	FString path;
+	path.Reserve(folder.Len() + 1u + Uri.Len());
+	path += folder;
+	const uint32 rootLength = 1u + folder.RightChop(1u).SplitFirst('/').Left.Len();   // "/<MountName>": ".." never removes it
+	const auto isSeparator = [] (char Ch) { return Ch == '/' || Ch == '\\'; };
+	uint32 position = 0u;
+	while (position < Uri.Len())
+	{
+		const uint32 start = position;
+		while (position < Uri.Len() && !isSeparator(Uri[position]))
+		{
+			++position;
+		}
+		const FStringView segment = Uri.Mid(start, position - start);
+		++position;   // past the separator (or the end)
+		if (segment.IsEmpty() || segment == ".")
+		{
+			continue;
+		}
+		if (segment == "..")
+		{
+			if (path.Len() == rootLength)
+			{
+				return std::nullopt;
+			}
+			path.LeftInline(GetTranslateFolder(path.View()).Len());
+			continue;
+		}
+		path += '/';
+		path += segment;
+	}
+	return path;
+}
+
 // A Translate problem about the model (Subject: the build service's, the asset), at FieldPath when one is at fault.
 void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath = {})
 {
@@ -232,7 +318,7 @@ bool ReadTranslateSettings (IBuildContext& Context, const SResolvedSettings& Set
 
 /**
  * The glTF's files through the build context (decision 18): the root is the source (ReadSource); every other name Assimp
- * opens is the root's folder followed by a URI, which resolves against the model's mount path (ResolveRelativeReference:
+ * opens is the root's folder followed by a URI, which resolves against the model's mount path (ResolveTranslateUri:
  * ".." collapsed, never above the mount) and is read as a recorded Build:File input (ReadInputFile) - an absent file a
  * recorded absent input. A name that is no path relative to the model's folder names no file of a mount: nothing is read
  * or recorded for it.
@@ -243,7 +329,7 @@ public:
 	explicit CTranslateFileSource (IBuildContext& InContext)
 		: Context(InContext)
 		, ModelPath(InContext.GetAsset().MountPath)
-		, FolderLength(GetMountPathParent(InContext.GetAsset().MountPath).Len() + 1u)
+		, FolderLength(GetTranslateFolder(InContext.GetAsset().MountPath).Len() + 1u)
 	{}
 
 	std::optional<std::span<const uint8>> ReadRoot () override
@@ -257,7 +343,7 @@ public:
 		{
 			return std::nullopt;
 		}
-		const std::optional<FString> path = ResolveRelativeReference(ModelPath.View(), Name.RightChop(FolderLength));
+		const std::optional<FString> path = ResolveTranslateUri(ModelPath.View(), Name.RightChop(FolderLength));
 		std::vector<uint8> bytes;
 		if (!path || Context.ReadInputFile(path->View(), bytes) != EInputResult::Ok)
 		{
@@ -302,7 +388,7 @@ FString ResolveSlotTexture (IBuildContext& Context, FStringView ModelPath, const
 		{
 			continue;
 		}
-		if (std::optional<FString> path = ResolveRelativeReference(ModelPath, form->View()); path && Context.ResolvePath(path->View(), FStringView()).IsValid())
+		if (std::optional<FString> path = ResolveTranslateUri(ModelPath, form->View()); path && Context.ResolvePath(path->View(), FStringView()).IsValid())
 		{
 			return std::move(*path);
 		}
