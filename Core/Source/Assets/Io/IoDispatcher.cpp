@@ -57,15 +57,19 @@
  * Refusals (M8 decision 17). A group whose status says bRefused - the backend will never accept one of its reads - finishes
  * failed with SIoGroupResult::bRefused and an error naming the refusal, so the load fails at once instead of rebuilding.
  *
- * GPU writes (M8 decisions 3, 9, 17; IssueGpuWrites). The GpuTextures pool's memory-source writes go to the backend as one
- * batch per call, with no chunk resolution, no file and no split: a write longer than the backend's GetMaxReadBytes() is
- * logged here, naming [Assets] IoStagingMB and its size, and the backend refuses it (bRefused). The caller's sink is
- * wrapped (SGpuBatch): the wrapper forwards each status to it on the I/O thread first, then counts the groups out of
- * GpuGroupsInFlight under PostMutex and wakes the owner, as the CPU sink does - so once the owner sees a GPU batch's last
- * group counted out, the caller's sink has every status of it, and IsIdle, GetStats, DrainForBarrier (CancelAll, then a wait
- * for every GPU group too), CancelSlot, CancelAll (the backend's cancel tags) and the destructor reach GPU batches. A
- * wrapper lives until its last group was counted out and the owner's next DrainCompletions, IssueGpuWrites or drain prunes
- * it. GetGpuFence answers the backend's fence for the latest KeptGpuBatches GPU batches this dispatcher issued.
+ * GPU writes (M8 decisions 3, 9, 17; M9a decision 27; IssueGpuWrites). The asset pools' memory-source writes - the
+ * GpuTextures pool's texture writes and, from M9a, the GpuGeometry pool's buffer writes, mixed freely in a batch and in a
+ * group - go to the backend as one batch per call, with no chunk resolution, no file and no split: a write longer than the
+ * backend's GetMaxReadBytes() is logged here, naming [Assets] IoStagingMB and its size, and the backend refuses it
+ * (bRefused); a buffer stream longer than that comes as several writes at increasing BufferOffset, which its pool split.
+ * A buffer group is counted, cancelled and drained exactly as a texture group (a write's kind only names it in that line). The
+ * caller's sink is wrapped (SGpuBatch): the wrapper forwards each status to it on the I/O thread first, then counts the
+ * groups out of GpuGroupsInFlight under PostMutex and wakes the owner, as the CPU sink does - so once the owner sees a GPU
+ * batch's last group counted out, the caller's sink has every status of it, and IsIdle, GetStats, DrainForBarrier
+ * (CancelAll, then a wait for every GPU group too), CancelSlot, CancelAll (the backend's cancel tags) and the destructor
+ * reach GPU batches. A wrapper lives until its last group was counted out and the owner's next DrainCompletions,
+ * IssueGpuWrites or drain prunes it. GetGpuFence answers the backend's fence for the latest KeptGpuBatches GPU batches this
+ * dispatcher issued.
  */
 namespace frt::assets
 {
@@ -1526,9 +1530,9 @@ platform::HIoBatch CIoDispatcher::IssueGpuWrites (std::span<const platform::SIoR
 		}
 		if (Writes[index].Size > maxBytes)
 		{
-			log::Warning(LogCategory, "io: GPU write {} of group {} is {} bytes, more than the {} backend takes in one request ({} bytes; "
-				"DirectStorage's is the smaller of 16 MiB and [Assets] IoStagingMB): refused, never split", index, group, Writes[index].Size,
-				Impl->Backend->GetName(), maxBytes);
+			log::Warning(LogCategory, "io: GPU {} write {} of group {} is {} bytes, more than the {} backend takes in one request ({} bytes; "
+				"DirectStorage's is the smaller of 16 MiB and [Assets] IoStagingMB): refused, never split", Writes[index].SubresourceCount == 0u
+				? "buffer" : "texture", index, group, Writes[index].Size, Impl->Backend->GetName(), maxBytes);
 		}
 	}
 	auto owned = std::make_unique<SImpl::SGpuBatch>();

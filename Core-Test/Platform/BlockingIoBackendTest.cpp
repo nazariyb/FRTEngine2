@@ -4,7 +4,8 @@
 // source, GDeflate, a codec-less raw size, an unknown handle and a short read each fail their own group alone and leave
 // its destinations as they were, and the reads the backend will never do - a GPU destination (tools and the cooker never
 // write GPU memory), a memory source, GDeflate, a codec-less raw size, a missing destination - say so with bRefused (M8
-// decision 17), which an unknown handle and a short read do not; a batch of GPU writes is refused group by group; and
+// decision 17), which an unknown handle and a short read do not; a batch of GPU writes, texture and (M9a) buffer writes
+// alike, is refused group by group; and
 // handles never mix up files - 16 threads opening, reading and closing 200 files at once each read only their own file
 // through their own handle until they close it; and an open another handle refuses for now (a holder that shares no
 // reading, a pending delete) is tried again for IoOpenRetryBudgetMs, where a missing file and a directory fail at once
@@ -28,6 +29,7 @@
 
 #include "Assets/BenchmarkBudget.h"
 #include "Containers/String.h"
+#include "Log/LogCapture.h"
 #include "Platform/BlockingIoBackend.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -398,37 +400,49 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 
 #if !defined(FRT_HEADLESS)
 // M8 decision 17: tools and the cooker never write GPU memory, so a batch of GPU writes (memory sources, texture
-// destinations) is refused group by group, with bRefused, before Issue returns - with or without a device - and nothing is
-// written into the source. Headless-guarded, as every GPU-destination test is.
+// destinations and, from M9a, buffer destinations: decision 27) is refused group by group, with bRefused, before Issue
+// returns - with or without a device - and nothing is written into the source; the refusal line names textures and
+// buffers alike. Headless-guarded, as every GPU-destination test is.
 TEST_F(BlockingIoBackendTest, GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice)
 {
 	CBlockingIoBackend backend;
 	std::vector<uint8> source(64u, 0x77u);
-	int texture = 0;   // never dereferenced
+	int resource = 0;   // never dereferenced
 	SIoRead write;
 	write.SourceMemory = source.data();
 	write.Size = 64u;
 	write.RawSize = 64u;
-	write.NativeResource = &texture;
+	write.NativeResource = &resource;
 	write.SubresourceCount = 1u;
-	const SIoRead writes[] = { write, write, write };
-	const uint32 groupEnds[] = { 1u, 3u };
+	SIoRead bufferWrite = write;
+	bufferWrite.SubresourceCount = 0u;
+	bufferWrite.BufferOffset = 128u;
+	const SIoRead writes[] = { write, write, write, bufferWrite, bufferWrite, write };
+	const uint32 groupEnds[] = { 1u, 3u, 4u, 6u };
 	int device = 0;
+	test::CLogCapture capture;
 	for (void* attached : { static_cast<void*>(nullptr), static_cast<void*>(&device) })
 	{
 		backend.AttachGpuDevice(attached);
 		CRecordingSink sink;
 		const HIoBatch batch = backend.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
-		ASSERT_EQ(sink.Reports.size(), 2u) << "every group before Issue returns";
+		ASSERT_EQ(sink.Reports.size(), 4u) << "every group before Issue returns";
 		for (const CRecordingSink::SReport& report : sink.Reports)
 		{
-			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << report.Status.Group;
-			EXPECT_EQ(report.Status.FirstFailure, report.Status.Group == 0u ? 0u : 1u);
+			const uint32 group = report.Status.Group;
+			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << group;
+			EXPECT_EQ(report.Status.FirstFailure, group == 0u ? 0u : groupEnds[group - 1u]) << "group " << group;
 		}
 		platform::SNativeFence fence;
 		EXPECT_FALSE(backend.GetGpuFence(batch, fence));
 	}
 	EXPECT_EQ(source, std::vector<uint8>(64u, 0x77u));
+	uint32 named = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		named += entry.Line.Contains("refused a GPU destination, texture or buffer alike") ? 1u : 0u;
+	}
+	EXPECT_EQ(named, 8u) << "one line per refused group, naming textures and buffers alike";
 }
 #endif
 

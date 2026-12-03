@@ -337,7 +337,7 @@ TEST(MaterialLibraryTest, AMissingModelMaterialLogsOneInfoLineAndNoCode)
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
 		EXPECT_EQ(entry.Level, log::ELevel::Info) << entry.Line.CStr();
-		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << "no code: not a failure until M9a";
+		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << "no code: a model material without its file is no failure (M7 decision 8)";
 	}
 	EXPECT_FALSE(std::filesystem::exists(path));
 }

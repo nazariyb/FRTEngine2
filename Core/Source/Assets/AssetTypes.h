@@ -8,11 +8,13 @@
 #include "CoreTypes.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
+#include "Platform/ModuleImage.h"
 #include "Reflect/TypeDesc.h"
 
 
 namespace frt::reflect
 {
+struct SRegisterContext;
 struct STagKeyInfo;
 struct STypeInfo;
 }
@@ -29,9 +31,11 @@ struct STypeInfo;
  * (snapshots and journals store names and resolve them at load).
  *
  * CAssetTypeRegistry holds §6.2's SAssetTypeInfo in fixed storage (names copied), registered on the main thread at
- * start-up (RegisterCoreAssetTypes through reflect::RegisterCoreTypes; a game's own asset types after Core's) and
- * read-only and lock-free afterwards. There is no stored short name: the short name of a dotted name is the segment after
- * its last dot (§5.8).
+ * start-up (RegisterCoreAssetTypes through reflect::RegisterCoreTypes) and read-only and lock-free afterwards, but for a
+ * game module's own asset types (M9a decision 8): module-owned registrations (RegisterModuleType, through the registrar
+ * MakeModuleAssetTypeRegistrar builds), made while the module loads - before the asset stage, or after a module barrier
+ * while the stage is gated - and released at its barrier (ReleaseModule), each keeping its index across reloads by name.
+ * There is no stored short name: the short name of a dotted name is the segment after its last dot (§5.8).
  *
  * The functions after the class are the registry's one way to read a reflected type as a record type: its name, its tag
  * keys (reflect::STagKeyInfo, derived by FinalizeRegistrations: searchable fields and computed tags in column order) and
@@ -43,6 +47,8 @@ namespace frt::assets
 // The runtime loader of an asset type (§8.5; Runtime/AssetType.h): frt.Raw's, frt.DataAsset's and frt.DataTable's from
 // M6 (Assets/Types/), null for every other asset type until its milestone.
 class IAssetType;
+// The registrar member SGameTypeRegistrar::AssetTypes (Engine/GameTypes.h): MakeModuleAssetTypeRegistrar's result.
+struct SAssetTypeRegistrar;
 
 enum class EAssetRole : uint8 { Secondary, Primary };      // Primary: Alias:Name lookup, bundles, cook roots (§10)
 enum class EReloadPolicy : uint8 { SwapPayload, RefinalizeDependents };
@@ -101,11 +107,50 @@ public:
 	 */
 	EAssetTypeIndex Register (const SAssetTypeInfo& Info);
 
+	/**
+	 * A game module's asset type (M9a decision 8), owned by the module Module names (its image, for ReleaseModule, its
+	 * build, to tell its loads apart, and its name, for messages): main thread, while the module registers its types -
+	 * before the asset stage, or after its barrier, the stage gated - so no worker reads the table meanwhile. Info's
+	 * strings are copied (a name equal to the one stored is not copied again). Info.Runtime->GetPool() is called once.
+	 *
+	 * Its index is kept across module reloads by name: when Info's name or one of its former names meets (under the
+	 * portable fold) a released module type - its name, another case of it, or one of its former names - that index is
+	 * rebound to Info: its loader, role, version and strings, the registration's names replacing the stored ones as a
+	 * cold start would give them. So a reload of the same name rebinds, and so does a type renamed with its old name among
+	 * its FormerNames (the rename mechanism, as reflected types' FormerTypeNames keep their TypeId), renamed back to a
+	 * former name, or renamed in another case; a type renamed with no such link is a new index, the old one staying
+	 * released. A type its own module (by name or image) registered in another load (another image, or another build at
+	 * the same image) that no release reached since rebinds the same way (a reload on a host without the release
+	 * listener: the old object went with its image); the same object of the same load again returns its index. Refused
+	 * (Invalid, one warning naming the module, the type and why, the reason in GetLastErrorText) when the name is not a
+	 * type name; Info.Runtime is null (a game type loads through its own decoder, in every configuration); GetPool()
+	 * answers a pool (decision 7: a game type's slots are CpuData, GPU pools are not module ABI); the same load (image and
+	 * build) registered another object under the name (the first stands); the name or a former name is a Core type's
+	 * (named), another module's bound type's, or one the same load registered; the names meet two types (one
+	 * registration takes one index); or the table is full.
+	 */
+	EAssetTypeIndex RegisterModuleType (const SAssetTypeInfo& Info, const reflect::SRegisterContext& Module);
+	/**
+	 * The module-release barrier's step (§6.7 step 7, the core release listener's ReleaseModule phase; after the
+	 * streamable manager's ReleaseImage unloaded the payloads of these types with Image's code mapped): every module type
+	 * of Image (IsOfImage) is released - its Runtime the engine-owned Unbound sentinel type, whose placeholder is the slot
+	 * table's Unbound sentinel and which decodes nothing - keeping its index, names and former names until a module
+	 * registers it again (by a name it answers to: RegisterModuleType). An empty image releases nothing (a barrier that
+	 * unloads no code). Main thread.
+	 */
+	void ReleaseModule (const platform::SModuleImage& Image);
+
 	[[nodiscard]] uint32 GetCount () const noexcept;
 	// The entry of Index; frt.Unknown's for an index this registry did not assign (Invalid included). Core's types must be
 	// registered (Unknown is index 0).
 	[[nodiscard]] const SAssetTypeEntry& Get (EAssetTypeIndex Index) const noexcept;
 	[[nodiscard]] bool IsValid (EAssetTypeIndex Index) const noexcept;
+	// Index names a type with a loader of its own now: a Core type, or a module type its module has not released (or has
+	// registered again since). False for a released module type and an index this registry did not assign.
+	[[nodiscard]] bool IsBound (EAssetTypeIndex Index) const noexcept;
+	// Index is a bound module type of Image's module: registered from Image, or its Runtime lies in Image (false for an
+	// empty image) - ReleaseModule's rule, which the streamable manager's ReleaseImage step applies to slots first.
+	[[nodiscard]] bool IsOfImage (EAssetTypeIndex Index, const platform::SModuleImage& Image) const noexcept;
 
 	/**
 	 * For people (queries, rules, verbs): the dotted name under the portable fold, then a former name likewise, then a
@@ -140,6 +185,16 @@ private:
  * reflect::RegisterCoreTypes with CAssetTypeRegistry::Get().
  */
 FRT_CORE_API void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry);
+
+/**
+ * The accepting registrar member SGameTypeRegistrar::AssetTypes (Engine/GameTypes.h) for the module Context names (M9a
+ * decision 8): Add(Type) registers Type->GetInfo() into CAssetTypeRegistry::Get() with RegisterModuleType, the module
+ * Context's, and returns whether it was accepted; a null Type, or one whose GetInfo().Runtime is not the object offered,
+ * is refused with one warning. Context is kept by address until the module's registration returns. The body ABI v10's
+ * MakeAssetTypeRegistrar (Engine/GameModule.cpp) calls; until then it is called by tests only.
+ */
+[[nodiscard]] FRT_CORE_API SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContext& Context);
+SAssetTypeRegistrar MakeModuleAssetTypeRegistrar (const reflect::SRegisterContext&& Context) = delete;
 
 
 // ---------------- Reflected types as record types (§5.2) ----------------
