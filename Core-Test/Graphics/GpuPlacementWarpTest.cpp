@@ -956,13 +956,6 @@ void WriteOutput (const FString& Text)
 }
 
 /**
- * The reuse case on Backend: a placed texture and a placed buffer, each written through DirectStorage (the buffer through
- * the upload path where this tree's DirectStorage backend refuses buffer destinations), published (the frame's wait on the
- * batch's fence and the transition from Common) and released; after the release fence, another of each placed in the same
- * range, written, published and read back through a copy. Prints one "reuse ..." line of what it saw, then the debug
- * layer's messages, one "message: ..." line each.
- */
-/**
  * The aliasing control (decision 28's aliasing question), on the reuse case's device once the case is done: two buffers and
  * two textures, each pair bound to one range at once (one range of Rig's allocator, both objects bound at its offset), each
  * pair written one after the other through the upload path in one command list with no aliasing barrier between them, which
@@ -1056,6 +1049,14 @@ std::vector<FString> RunAliasingControl (CPlacementRig& Rig)
 	return rhi::gputest::TakePlacementTestBackendMessages(backend);
 }
 
+/**
+ * The reuse case on Backend: a placed texture and a placed buffer, each written through DirectStorage (the buffer through
+ * the upload path only on a tree whose DirectStorage backend refuses buffer destinations), published (the frame's wait on
+ * the batch's fence and the transition from Common) and released; after the release fence, another of each placed in the
+ * same range, written, published and read back through a copy; then the aliasing control on the same device. Prints one
+ * "reuse ..." line of what it saw, then the case's debug-layer messages, one "message: ..." line each, then the control's,
+ * one "aliasing control message: ..." line each.
+ */
 bool RunReuseCase (rhi::IGpuBackend& Backend)
 {
 	bool bOk = true;
@@ -1219,6 +1220,8 @@ void ExpectPlacementReuseWithoutDebugLayerMessages (FStringView Adapter)
 			"the case writes its buffers through it: " << line.CStr();
 	}
 	EXPECT_TRUE(line.Contains(" aliasing_control_messages=")) << line.CStr();
+	// The control's count says something only when its pairs were bound and written.
+	EXPECT_FALSE(child.Output.Contains("error=the aliasing control")) << child.Output.CStr();
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
 }
 }
