@@ -14,6 +14,8 @@
 // - a Remap target that is no frt.Material (a texture, also when named by a GUID it absorbed through its meta's Aliases; a
 //   glTF-native mesh: sub-asset, which has no build) is BUILD001 at SubAssets.Remap.<label>, by the asset type the registry
 //   holds for it (decision 16);
+// - a Remap to a material of the model's own file that Assimp does not import (NoBuild, decision 10) builds the model, which
+//   imports it, and is COOK001 at SubAssets.Remap.<label> in the cook, which has nothing of it; unreferenced, it cooks green;
 // - the target is never built for that check: a target whose own build fails (a `base:` naming a vanished label), or whose
 //   `base:` names the model itself, leaves the model building with the target as written, and a saved edit of the target
 //   rebuilds no model; the type is part of the recorded Remap answer, so another type under the target's id rebuilds it;
@@ -21,6 +23,7 @@
 // Dev builds only (the builder is dev-only); every wait bounded.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 #include <vector>
@@ -29,6 +32,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/Cook/Cooker.h"
 #include "Assets/Pipeline/Builders/ModelBuilder.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Registry/RegistryView.h"
@@ -69,6 +73,16 @@ SCookedImport Self (FStringView Label)
 SCookedImport Asset (FStringView Guid)
 {
 	return SCookedImport { *SGuid::Parse(Guid), 0u };
+}
+
+FString DescribeProblems (std::span<const SDiagnostic> Problems)
+{
+	FString text;
+	for (const SDiagnostic& problem : Problems)
+	{
+		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+	}
+	return text;
 }
 
 SCookedModel ReadModel (const std::vector<std::vector<uint8>>& Values)
@@ -263,6 +277,58 @@ TEST_F(ModelBuilderTest, ARemapToASubAssetWithNoBuildIsBuild001AtItsFieldPathByT
 	EXPECT_TRUE(failure.View().Contains("BUILD001")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("SubAssets.Remap.material:A")) << failure.CStr();
 	EXPECT_TRUE(failure.View().Contains("is no frt.Material (the registry holds it as frt.Mesh)")) << failure.CStr();
+}
+
+TEST_F(ModelBuilderTest, ARemapToItsOwnMaterialAssimpDoesNotImportBuildsTheModelAndIsCook001)
+{
+	// Material C, which no mesh draws: Assimp does not import it, so Analyze flags it NoBuild and nothing builds it (decision
+	// 10). Unreferenced, it leaves the cook green. A Remap of material:A to it (`$asset: <the model's own GUID>`) is an
+	// frt.Material by the registry's type, so the model builds and imports it; but the cook has nothing of C, and that
+	// same-file edge is COOK001 naming why, never a package whose model imports an id its cooked registry lacks.
+	SGltfDesc desc = MakeModel();
+	desc.Materials.emplace_back().Name = "C";
+	WriteGltf("Модель/Model.gltf", desc);
+	WriteMeta("Модель/Model.gltf", ModelGuid);
+	StartRegistry();
+	SAssetData c;
+	const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("{}#material:C", ModelPath).View());
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, c) && HasAnyFlags(c.Flags, ERecordFlags::NoBuild))
+		<< "the premise: C is flagged NoBuild";
+	const auto cook = [&] (FStringView Name)
+	{
+		SCookDesc cookDesc;
+		cookDesc.Registry = Registry.get();
+		cookDesc.Service = &MakeService();
+		cookDesc.OutputDir = GetCookedDir(Tree->Tree.Root / Name.ToPath(), ETarget::Win64_D3D12);
+		cookDesc.Options.bKeepGoing = true;
+		return RunCook(cookDesc);
+	};
+	{
+		const SCookResult unreferenced = cook("Кук без Remap");
+		EXPECT_TRUE(unreferenced.bSucceeded) << DescribeProblems(unreferenced.Problems).CStr();
+		EndServices();
+	}
+
+	WriteMeta("Модель/Model.gltf", ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"material:C\" }}\n", ModelGuid).View());
+	Rescan({ "/Project/Модель" });
+	{
+		CBuildService& service = MakeService();
+		const SCookedModel cooked = BuildModel(service);
+		const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"),
+			SCookedImport { *SGuid::Parse(ModelGuid), MakeSubId("material:C") }, Self(DefaultMaterialLabel) };
+		EXPECT_EQ(cooked.Imports, expected) << "the model builds: C is an frt.Material";
+		EndServices();
+	}
+	const SCookResult remapped = cook("Кук з Remap");
+	EXPECT_FALSE(remapped.bSucceeded);
+	const auto cook001 = std::find_if(remapped.Problems.begin(), remapped.Problems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Code == Cook001; });
+	ASSERT_NE(cook001, remapped.Problems.end()) << DescribeProblems(remapped.Problems).CStr();
+	EXPECT_EQ(cook001->Subject, FString::Format("{}#material:A", ModelPath));
+	EXPECT_EQ(cook001->FieldPath, "SubAssets.Remap.material:A");
+	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#material:C: material:C is used by no mesh Assimp imports", ModelPath).View()))
+		<< cook001->Message.CStr();
 }
 
 TEST_F(ModelBuilderTest, ARemapTargetWhoseOwnBuildFailsIsKeptAsWrittenAndTheModelBuilds)

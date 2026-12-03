@@ -632,7 +632,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 4. The closure (§11.2): every edge the cook follows must reach a cooked, target-excluded or raw-copied asset. An edge to a
 	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 (M8
-	// decision 29: a glTF's image: until M9a); a row edge needs its table. A Header's imports that no edge of its asset
+	// decision 29: a glTF's image: until M9a; M9a decision 10: a glTF material Assimp does not import, from its own file
+	// too); a row edge needs its table. A Header's imports that no edge of its asset
 	// reaches (a material's through its base:) are step 8's.
 	for (SCookAsset& asset : assets)
 	{
@@ -659,6 +660,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 			if (!view.GetRecord(Edge.To, to))
 			{
 				cook001(Edge.TargetPath, "resolves to nothing");
+				return;
+			}
+			// A glTF material Assimp does not import (NoBuild, M9a decision 10) has no build, so the cook has nothing of it: a
+			// reference to it is COOK001 from any file, its own included - the own-file rule below assumes a sibling is cooked
+			// with its file, and a SubAssets.Remap naming a sibling material (`$asset: <the model's GUID>`) is such an edge.
+			if (Edge.To.IsSubEntry() && HasAnyFlags(to.Flags, ERecordFlags::NoBuild))
+			{
+				cook001(to.MountPath, FString::Format("{} is used by no mesh Assimp imports", to.Name));
 				return;
 			}
 			const bool bRow = HasAnyFlags(Edge.Flags, EDepFlags::Row);
