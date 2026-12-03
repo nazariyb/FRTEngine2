@@ -653,7 +653,8 @@ protected:
 	std::optional<jobs::ECommitOrder> ServiceCommitOrder; // ... and commit order (unset: the pool's)
 };
 
-// (e)'s fixture: the counting asset is the upstream another step reads (as a material's base: is).
+// (e)'s fixture: the counting asset is the upstream another step reads (as a material's base: is). Its consumers' sources are
+// touched before the restart (TouchTheConsumers), so their steps run on a worker and read the upstream (M9a decision 12).
 class BuildServiceDurabilityUpstreamTest : public BuildServiceDurabilityTest
 {
 protected:
@@ -674,12 +675,42 @@ protected:
 		ASSERT_EQ(locations.size(), 1u);
 		UpstreamLocation = locations[0];
 		ASSERT_TRUE(UpstreamLocation.File.View().StartsWith("Values/")) << UpstreamLocation.File.CStr();
+		ASSERT_NO_FATAL_FAILURE(TouchTheConsumers());
 		MakeService();
 		test::GCountingTestBuilder.ResetBuildCount();
 		test::GUpstreamTestBuilder.ResetBuildCount();
 		Ddc.ResetCounters();
 		ASSERT_TRUE(Damage(Ddc.GetRoot() / UpstreamLocation.File.ToPath(), EDamage::ZeroFilled));
 		ASSERT_TRUE(Damage(TheFileIn("Records/Test.Counting"), EDamage::ZeroFilled));
+	}
+
+	/**
+	 * Each consumer's source written again with its own bytes - a new write time, the content as it was - and the registry
+	 * told, so its step cannot take the main thread's fast path (the test importer hashes nothing, and its BuildState entry's
+	 * source stamp is no longer the registry's) and runs on a worker, where it reads the upstream. Since M9a's Upstream rule
+	 * (decision 12) a consumer whose own entry is current is a main-thread state hit that reads no upstream at all - rightly:
+	 * its output is whole - so the cases of a consumer reading the damaged upstream give it a reason to go to a worker, as a
+	 * VCS sync that rewrites unchanged files does.
+	 */
+	void TouchTheConsumers ()
+	{
+		std::vector<FString> paths { FString(DownstreamPath) };
+		if (bWithSecondConsumer)
+		{
+			paths.emplace_back(SecondPath);
+		}
+		for (const FString& path : paths)
+		{
+			FStringView relative = path.View();
+			ASSERT_TRUE(relative.RemoveFromStart("/Project/"));
+			const std::filesystem::path file = Tree->Tree.ProjectContent() / relative.ToPath();
+			const std::vector<uint8> bytes = ReadBytes(file);
+			ASSERT_FALSE(bytes.empty());
+			FString error;
+			ASSERT_TRUE(platform::WriteFileBytes(file, bytes, true, &error)) << error.CStr();
+		}
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
 	}
 
 	// The upstream's value file was written again: it reads back against its raw hash, with the counting builder's bytes.
