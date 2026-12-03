@@ -1,0 +1,4 @@
+# Which configuration's compile_commands.json clangd reads. Hart's Premake exporter writes one per
+# configuration when the solution is generated: Intermediate/<Platform>/<Configuration>.
+CompileFlags:
+  CompilationDatabase: Intermediate/Win64/Debug-Default

@@ -1,3 +1,11 @@
+-- Hart's project-model exporter. A copy: its source is the Hart repository, so never edit it here.
+-- Loaded first, so that it sees every script loaded after it. A Visual Studio action then also
+-- writes <Workspace>.ProjectModel.json beside the solution and one compile_commands.json per
+-- configuration (Intermediate/<Platform>/<Configuration>), for clangd and other tools.
+local hartExport = dofile("Premake/ProjectModelExport.lua")
+hartExport.compileCommandsDir = "Intermediate/{platform}/{configuration}"
+hartExport.regenerate = { argv = { "cmd", "/c", "FRT.bat", "generate" }, cwd = "." }
+
 ROOT_DIR = path.getabsolute(_SCRIPT_DIR or ".")
 
 dofile("Premake/extensions.lua")

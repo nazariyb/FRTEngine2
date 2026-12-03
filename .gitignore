@@ -36,6 +36,8 @@
 **/*.vcxproj.filters
 **/*.vcxproj.user
 **/*.DotSettings.user
+# Hart's project model, written with the solution (Premake/ProjectModelExport.lua)
+*.ProjectModel.json
 
 # The engine checkout's untracked files: remembered generation options, the editor's own files
 # (Local/Editor: layout, input overrides, project manager), what runs without a project write.
