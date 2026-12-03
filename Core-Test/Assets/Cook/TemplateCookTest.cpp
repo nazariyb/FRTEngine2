@@ -10,7 +10,9 @@
 // decision 29) so are the textures - Demo's every image (as many cooked as the registry holds textures, none excluded),
 // each listed in CookedSources.txt so the packager drops it; Blank
 // has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
-// imports one), and the cooked registry names no raw mount path.
+// imports one), and the cooked registry names no raw mount path. From M9a's piece K9b the Demo cook translates every glTF
+// (Assimp, once each, on the build workers) and cooks each model's `material:` sub-assets (36), each listed in
+// CookedSources.txt through its file's main asset - not yet, since a model stays raw until piece I9.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -265,10 +267,25 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	const std::vector<FString> cookedMaterials = materials(first);
 	EXPECT_FALSE(cookedMaterials.empty()) << FString(Template).CStr() << "'s materials are cooked";
 	EXPECT_EQ(cookedMaterials, materials(second));
+	// M9a (piece K9b): a model's `material:` sub-assets are cooked too (Model.Gltf names a Material build for each, and a
+	// cooked kind's sub-asset with a build is a cook member, M8's generic sub-asset cook): Demo's 36, each glTF's Assimp
+	// materials with the appended default; Blank has no model. As a texture's variant is, a sub-asset is listed in
+	// CookedSources.txt by its file part, and a file only for its main asset: the .gltf is listed exactly when the cook
+	// converts the model itself (until piece I9 a model is copied raw, so the file stays out of the list and in the package).
+	uint32 modelMaterials = 0u;
 	for (const FString& material : cookedMaterials)
 	{
-		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), material), first.CookedSources.end()) << material.CStr();
+		const bool bSubAsset = material.View().Contains('#');
+		const FStringView file = bSubAsset ? material.View().Left(material.View().Find('#')) : material.View();
+		const bool bFileCooked = std::any_of(first.Report.Assets.begin(), first.Report.Assets.end(), [&] (const SCookReportAsset& Asset)
+		{
+			return Asset.Path.View() == file;
+		});
+		const bool bListed = std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)) != first.CookedSources.end();
+		EXPECT_EQ(bListed, !bSubAsset || bFileCooked) << material.CStr();
+		modelMaterials += bSubAsset ? 1u : 0u;
 	}
+	EXPECT_EQ(modelMaterials, bTextured ? 36u : 0u) << FString(Template).CStr() << "'s models' imported materials";
 	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
 	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
 	const auto textures = [] (const SCookResult& Result)
