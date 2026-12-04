@@ -1,0 +1,831 @@
+// Models in the cook (Assets/Cook/Cooker.h, AssetTool's cook, dump and size verbs; AssetManager-Design §5.10, §11.1, §11.3,
+// §11.5, §11.7; M9a decisions 9, 10, 14, 16, 20, 21, 38; piece I9), over scratch projects with non-ASCII paths, a DDC of their
+// own (never the machine's), the Demo template's Duck copied (its .gltf, .bin and image: about 120 KB) and synthetic glTFs
+// the tests write (ModelBuildTestSupport.h). Dev builds only: the cooker drives the build service, Translate and the
+// builders. Invariants:
+// - a model, its mesh `mesh:#flat` and its materials are cooked (frt.Model and frt.Mesh moved from the raw-copied kinds to
+//   the cooked ones): one chunk file each, the Header at 0 and each bulk chunk at a 4 KiB boundary; the mesh's Header reads
+//   through ReadCookedMesh with its three streams' raw sizes as decision 20 lays them out (72, 4 and 28 bytes a record), and
+//   Duck's streams are the bytes MeshKernel-Demo.txt recorded from the runtime's code (vb, ib, rt, sec, stats); the model's
+//   Header imports its mesh, then its materials in Assimp's order, each this asset (zero GUID); nothing of it is a raw record;
+//   CookedSources.txt lists the .gltf, its .bin companion and its image, so a package ships no model source;
+// - a cook from an empty DDC translates and imports each cooked glTF record exactly once (Builds.Translated and Imports, the
+//   cook summary's `translated` and `imports`), and a warm cook builds, translates and imports nothing;
+// - every model step is deterministic (EBuildCheck::Determinism: `assets build --determinism-check` at unit level), and two
+//   cooks from empty DDCs of their own are byte-identical (`cook --verify` at unit level);
+// - a data asset that references a model and its mesh cooks with no raw reference and no raw record (M8 gave each a raw
+//   record);
+// - a SubAssets.Remap material's model imports the `.frt` document's cooked asset (which is cooked, and a hard dependency of
+//   the model's record) while the remapped `material:` sub-asset is cooked too; a Remap target the cook leaves out is one
+//   COOK001, on the remapped sub-asset that declares the edge, never a second on the model, whose dependencies are every
+//   edge of its file;
+// - a Win64-Headless cook after a Win64-D3D12 one into the same DDC cooks the meshes without their RtVertices stream (two
+//   bulk chunks, RT layout None, the Vertices and Indices bytes unchanged) from the same intermediate (no Translate), and the
+//   model's material imports of its texture, target-excluded there, pass;
+// - a reference to a glTF's `image:#0` entry, to a glTF-native `mesh:#0` entry and to a glTF material Assimp does not import
+//   is COOK001 each, naming why (decisions 14, 9 and 10);
+// - a model whose Translate fails (its .bin is missing) fails the cook with BUILD001 naming the buffer, and nothing moves
+//   into place;
+// - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
+//   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, bounds, the section table, its streams) with each
+//   chunk's raw BLAKE3-160 equal to the golden's vb, ib and rt, and Duck's model's imports in order, each named by the
+//   registry; `size --ddc` lists frt.Mesh, frt.Model and the Translate step's Intermediate; `cook --verify` checks every
+//   chunk of every cooked asset, the mesh's three streams among them, against its DDC value (the counts exact).
+// Each in-process case scans a project of a few small files and cooks it once to three times; the AssetTool case runs seven
+// AssetTool launches, each scanning /Engine and its cooks building the engine's fonts into empty DDCs, over the ~2 s rule
+// for that reason alone (seconds in the piece's report).
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <vector>
+
+#include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
+#include "Assets/ByteStream.h"
+#include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Cook/CookReport.h"
+#include "Assets/Cook/Cooker.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Types/CookedLayout.h"
+#include "Assets/Types/MeshTypes.h"
+#include "BuildConfig.h"
+#include "EnginePaths.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+#include "Reflect/ReflectMacros.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::models;
+
+
+namespace cookmodeltest
+{
+// Core's asset types as reference targets (declared, never described: Core registers them), as CookMaterialTest names
+// frt.InputActionMap.
+struct SModelTarget {};
+struct SMeshTarget {};
+struct STextureTarget {};
+struct SMaterialTarget {};
+
+// A data asset that references a model and pieces of one.
+struct SModelParts
+{
+	assets::TSoftAssetRef<SModelTarget> Model;
+	assets::TSoftAssetRef<SMeshTarget> Mesh;
+	assets::TSoftAssetRef<STextureTarget> Image;
+	assets::TSoftAssetRef<SMaterialTarget> Material;
+};
+}
+
+FRT_DECLARE_TYPE(cookmodeltest::SModelTarget, "frt.Model");
+FRT_DECLARE_TYPE(cookmodeltest::SMeshTarget, "frt.Mesh");
+FRT_DECLARE_TYPE(cookmodeltest::STextureTarget, "frt.Texture");
+FRT_DECLARE_TYPE(cookmodeltest::SMaterialTarget, "frt.Material");
+FRT_DECLARE_TYPE(cookmodeltest::SModelParts, "CookModelTest.Parts");
+
+FRT_REFLECT_STRUCT(cookmodeltest::SModelParts, meta::DataAsset)
+	FRT_FIELD(Model)
+	FRT_FIELD(Mesh)
+	FRT_FIELD(Image)
+	FRT_FIELD(Material)
+FRT_REFLECT_END()
+
+
+namespace
+{
+// Duck as the Demo template has it (its GUIDs from its metas), under a non-ASCII folder of the scratch project.
+constexpr FStringLiteral DuckFolder = "Моделі/Качка 鸭";
+constexpr FStringLiteral DuckPath = "/Project/Моделі/Качка 鸭/Duck.gltf";
+constexpr FStringLiteral DuckBinPath = "/Project/Моделі/Качка 鸭/Duck0.bin";
+constexpr FStringLiteral DuckImagePath = "/Project/Моделі/Качка 鸭/DuckCM.png";
+constexpr FStringLiteral DuckGoldenPath = "/Project/Models/Duck/Duck.gltf";   // its MeshKernel-Demo.txt line
+
+// A synthetic model: materials A and B, B drawn first (Assimp's order [B, A], then its default), A with a base colour texture
+// (an image beside it, a texture record of its own), C drawn by nothing (Assimp does not import it: NoBuild).
+constexpr FStringLiteral ModelRelative = "Моделі/Скеля 岩石.gltf";
+constexpr FStringLiteral ModelPath = "/Project/Моделі/Скеля 岩石.gltf";
+constexpr FStringLiteral ModelBinPath = "/Project/Моделі/buffer.bin";
+constexpr FStringLiteral TileRelative = "Моделі/Плитка.tga";
+constexpr FStringLiteral TilePath = "/Project/Моделі/Плитка.tga";
+constexpr FStringLiteral ModelGuid = "7a1b2c3d4e5f40618293a4b5c6d7e8f9";
+constexpr FStringLiteral TileGuid = "8b2c3d4e5f6a41729384b5c6d7e8f90a";
+constexpr FStringLiteral DocumentGuid = "9c3d4e5f6a7b42839495c6d7e8f90a1b";
+constexpr FStringLiteral NeverDocumentGuid = "1e5f6a7b8c9d44a5a617e8f90a1b2c3d";
+constexpr FStringLiteral PartsGuid = "0d4e5f6a7b8c43949506d7e8f90a1b2c";
+constexpr FStringLiteral PartsPath = "/Project/Дані/Частини.frt";
+// A material document under `Cook: Never` (NeverRules), and the rules.
+constexpr FStringLiteral NeverDocumentRelative = "Ніколи/Камінь.frt";
+constexpr FStringLiteral NeverDocumentPath = "/Project/Ніколи/Камінь.frt";
+constexpr FStringLiteral DocumentRelative = "Матеріали/Камінь.frt";
+constexpr FStringLiteral DocumentPath = "/Project/Матеріали/Камінь.frt";
+constexpr FStringLiteral NeverRules = "FormatVersion: 1\nRules:\n  - { Match: \"/Project/Ніколи/**\", Cook: Never }\n";
+
+constexpr uint32 ChunkAlignment = 4096u;
+
+SGltfDesc MakeModelDesc ()
+{
+	SGltfDesc desc;
+	desc.Materials.resize(3u);
+	desc.Materials[0].Name = "A";
+	desc.Materials[0].BaseColorUri = "Плитка.tga";
+	desc.Materials[1].Name = "B";
+	desc.Materials[2].Name = "C";
+	desc.Meshes.push_back({ MakeQuad(0.0f, 1.0f, 1) });
+	desc.Meshes.push_back({ MakeQuad(2.0f, 1.0f, 0), MakeQuad(4.0f, 2.0f, 0) });
+	return desc;
+}
+
+// A 2x2 uncompressed 32-bit TGA (BGRA, top-left origin), which the Texture builder decodes.
+std::vector<uint8> MakeTga ()
+{
+	return { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, 32, 0x28, 0x10, 0x20, 0x30, 0xFF, 0x40, 0x50, 0x60, 0xFF, 0x70, 0x80, 0x90, 0xFF,
+		0xA0, 0xB0, 0xC0, 0xFF };
+}
+
+FString SubPath (FStringView File, FStringView Label)
+{
+	return FString::Format("{}#{}", File, Label);
+}
+
+SAssetId64 IdOfGuid (FStringView Guid, FStringView Label = {})
+{
+	return MakeAssetId64(SAssetId { SGuid::Parse(Guid).value_or(SGuid {}), Label.IsEmpty() ? 0u : MakeSubId(Label) });
+}
+
+SCookedImport Self (FStringView Label)
+{
+	return SCookedImport { SGuid {}, MakeSubId(Label) };
+}
+
+FString DescribeProblems (std::span<const SDiagnostic> Problems)
+{
+	FString text;
+	for (const SDiagnostic& problem : Problems)
+	{
+		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+	}
+	return text;
+}
+
+const SCookReportAsset* FindAsset (const SCookResult& Result, FStringView Path)
+{
+	const auto it = std::find_if(Result.Report.Assets.begin(), Result.Report.Assets.end(), [&] (const SCookReportAsset& Asset) { return Asset.Path == Path; });
+	return it != Result.Report.Assets.end() ? &*it : nullptr;
+}
+
+std::vector<const SDiagnostic*> FindProblems (const SCookResult& Result, uint32 Code)
+{
+	std::vector<const SDiagnostic*> found;
+	for (const SDiagnostic& problem : Result.Problems)
+	{
+		if (problem.Code == Code)
+		{
+			found.push_back(&problem);
+		}
+	}
+	return found;
+}
+
+std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
+{
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
+	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+// Every file below Root as '/'-separated relative paths, sorted by bytes.
+std::vector<FString> ListFiles (const std::filesystem::path& Root)
+{
+	std::vector<FString> files;
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(Root, ec), end; !ec && it != end; it.increment(ec))
+	{
+		if (it->is_regular_file(ec))
+		{
+			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+		}
+	}
+	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	return files;
+}
+
+// The two directories hold the same files with the same bytes; the first difference named.
+::testing::AssertionResult SameFiles (const std::filesystem::path& A, const std::filesystem::path& B)
+{
+	const std::vector<FString> files = ListFiles(A);
+	if (files != ListFiles(B) || files.empty())
+	{
+		return ::testing::AssertionFailure() << "the file lists differ or are empty: " << files.size() << " and " << ListFiles(B).size() << " files";
+	}
+	for (const FString& file : files)
+	{
+		if (ReadBytes(A / file.ToPath()) != ReadBytes(B / file.ToPath()))
+		{
+			return ::testing::AssertionFailure() << file.CStr() << " differs";
+		}
+	}
+	return ::testing::AssertionSuccess() << files.size() << " files";
+}
+
+/**
+ * A cooked asset's chunks as the package ships them: each read from its chunk file at the offset CHUNKS gives, decoded to its
+ * raw bytes and checked against its raw hash; the Header at offset 0 and every bulk chunk at a 4 KiB boundary (§11.3). Empty,
+ * with a failure recorded, when anything does not hold.
+ */
+std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registry, const std::filesystem::path& Content, SAssetId64 Id)
+{
+	std::vector<std::vector<uint8>> chunks;
+	const std::optional<uint32> record = Registry.FindRecord(Id);
+	if (!record)
+	{
+		ADD_FAILURE() << "no record " << FString::Format("{:016x}", Id.Value).CStr();
+		return {};
+	}
+	const std::vector<uint8> file = ReadBytes(Content / GetLooseChunkPath(Id).ToPath());
+	const auto [first, count] = Registry.GetChunkRange(*record);
+	for (uint32 c = first; c < first + count; ++c)
+	{
+		const SCookedChunk& chunk = Registry.GetChunks()[c];
+		const bool bPlaced = c == first ? chunk.Offset == 0u : chunk.Offset % ChunkAlignment == 0u;
+		if (!bPlaced || chunk.Offset + chunk.StoredSize > file.size())
+		{
+			ADD_FAILURE() << "chunk " << chunk.Id.Index << " at " << chunk.Offset << " is misplaced in its file of " << file.size() << " bytes";
+			return {};
+		}
+		const std::span<const uint8> stored(file.data() + chunk.Offset, chunk.StoredSize);
+		std::optional<std::vector<uint8>> raw = chunk.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, chunk.RawSize)
+			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
+		if (!raw || raw->size() != chunk.RawSize || hash::HashContent(*raw) != chunk.RawHash)
+		{
+			ADD_FAILURE() << "chunk " << chunk.Id.Index << " does not decode to its raw size and hash";
+			return {};
+		}
+		chunks.push_back(std::move(*raw));
+	}
+	return chunks;
+}
+
+// The golden's Duck line: its counts and mesh contents ("vb <h> ib <h> rt <h> sec <h> stats <h>").
+std::optional<SKernelGoldenLine> FindDuckGolden ()
+{
+	for (SKernelGoldenLine& line : ReadKernelGoldenModels())
+	{
+		if (!line.bMaterial && line.Model == DuckGoldenPath)
+		{
+			return std::move(line);
+		}
+	}
+	return std::nullopt;
+}
+
+// The hash a mesh-contents line gives Word ("vb", "ib", "rt", "sec", "stats").
+FString ContentsHash (FStringView Contents, FStringView Word)
+{
+	for (FStringView rest = Contents; !rest.IsEmpty();)
+	{
+		const FStringView word = rest.ConsumeToken(' ');
+		const FStringView hash = rest.ConsumeToken(' ');
+		if (word == Word)
+		{
+			return FString(hash);
+		}
+	}
+	return FString();
+}
+
+class CookModelTest : public CModelProjectTest
+{
+protected:
+	void CopyDuck ()
+	{
+		for (const FStringView file : { FStringView("Duck.gltf"), FStringView("Duck.gltf.meta"), FStringView("Duck0.bin"), FStringView("DuckCM.png"),
+			FStringView("DuckCM.png.meta") })
+		{
+			CopyDemo(FString::Format("Models/Duck/{}", file).View(), FString::Format("{}/{}", DuckFolder, file).View());
+		}
+	}
+
+	// The synthetic model (MakeModelDesc) with its texture, its meta naming Guid and MetaRest.
+	void WriteModel (FStringView MetaRest = {}) const
+	{
+		WriteGltf(ModelRelative, MakeModelDesc());
+		WriteMeta(ModelRelative, ModelGuid, MetaRest);
+		const std::vector<uint8> tga = MakeTga();
+		WriteBytes(TileRelative, tga);
+		WriteMeta(TileRelative, TileGuid);
+	}
+
+	void WriteMaterialDocument (FStringView Relative, FStringView Guid) const
+	{
+		WriteContent(Relative, "$type: frt.Material\n$version: 4\nroughness: 0.25\n");
+		WriteMeta(Relative, Guid);
+	}
+
+	SCookResult Cook (CBuildService& Service, FStringView Name, bool bKeepGoing = false)
+	{
+		SCookDesc desc;
+		desc.Registry = Registry.get();
+		desc.Service = &Service;
+		desc.OutputDir = OutputOf(Name, Service.GetTarget());
+		desc.Options.bKeepGoing = bKeepGoing;
+		return RunCook(desc);
+	}
+
+	[[nodiscard]] std::filesystem::path OutputOf (FStringView Name, ETarget Target) const
+	{
+		return GetCookedDir(Tree->Tree.Root / Name.ToPath(), Target);
+	}
+
+	// The cook's registry mounted for Target (types remapped onto this process's).
+	::testing::AssertionResult Mount (CCookedRegistry& Out, FStringView Name, ETarget Target) const
+	{
+		SDiagnostic error;
+		if (!Out.Mount(OutputOf(Name, Target) / "Content", Target, &error))
+		{
+			return ::testing::AssertionFailure() << error.Message.CStr();
+		}
+		return ::testing::AssertionSuccess();
+	}
+};
+}
+
+
+// Duck cooked: the model, its mesh and its two materials (its glTF one and Assimp's default) are cooked chunks; the mesh's
+// streams are the golden's bytes; the model imports its mesh and materials; no raw record; CookedSources.txt lists the
+// .gltf, its .bin and its image; the empty-DDC cook translated and imported Duck once, a warm one nothing; every model step
+// builds twice to the same bytes.
+TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensBytesAndItsSourcesAreListed)
+{
+	const std::optional<SKernelGoldenLine> golden = FindDuckGolden();
+	ASSERT_TRUE(golden.has_value()) << "MeshKernel-Demo.txt names Duck";
+	CopyDuck();
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SCookResult result = Cook(service, "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Builds.Translated, 1u) << "an empty DDC: Duck translated once";
+	EXPECT_EQ(result.Imports, 1u) << "and imported by Assimp once";
+
+	const FString mesh = SubPath(DuckPath, FlatMeshLabel);
+	const FString material = SubPath(DuckPath, "material:blinn3-fx");
+	const FString defaultMaterial = SubPath(DuckPath, DefaultMaterialLabel);
+	const auto expectAsset = [&] (FStringView MountPath, FStringView AssetType, uint32 ChunkCount)
+	{
+		const SCookReportAsset* asset = FindAsset(result, MountPath);
+		ASSERT_NE(asset, nullptr) << FString(MountPath).CStr() << " is cooked";
+		EXPECT_EQ(asset->AssetType, AssetType) << FString(MountPath).CStr();
+		EXPECT_EQ(asset->Chunks, ChunkCount) << FString(MountPath).CStr();
+	};
+	expectAsset(DuckPath, "frt.Model", 1u);
+	expectAsset(mesh.View(), "frt.Mesh", 4u);
+	expectAsset(material.View(), "frt.Material", 1u);
+	expectAsset(defaultMaterial.View(), "frt.Material", 1u);
+	EXPECT_NE(FindAsset(result, DuckImagePath), nullptr) << "its image's texture";
+	EXPECT_TRUE(result.Report.Raw.empty()) << "nothing copied raw: " << result.Report.Raw.front().Path.CStr();
+	EXPECT_EQ(result.RawRecords, 0u);
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath) }))
+		<< "the .gltf, its .bin companion and its image: the packager drops all three";
+	const std::optional<FString> sources = platform::ReadFileText(OutputOf("Кук", ETarget::Win64_D3D12) / "Metadata" / CookedSourcesFileName.ToPath(),
+		ETextFileEncoding::Raw);
+	EXPECT_EQ(sources, std::optional<FString>(FString::Format("{}\n{}\n{}\n", DuckPath, DuckBinPath, DuckImagePath)));
+
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
+	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View() })
+	{
+		const std::optional<SAssetId64> id = registry.ResolvePath(path);
+		ASSERT_TRUE(id.has_value()) << FString(path).CStr() << " resolves in the cook";
+		EXPECT_EQ(*id, IdOf(path));
+		const std::optional<uint32> record = registry.FindRecord(*id);
+		ASSERT_TRUE(record.has_value());
+		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u) << "no raw record: " << FString(path).CStr();
+		EXPECT_FALSE(registry.FindRawMountPath(*id).has_value());
+	}
+
+	// The mesh: Header, Vertices, Indices, RtVertices, each of decision 20's size, and the golden's bytes.
+	const std::vector<std::vector<uint8>> meshChunks = ReadCookedChunks(registry, content, IdOf(mesh.View()));
+	ASSERT_EQ(meshChunks.size(), 4u);
+	SCookedMeshView view;
+	FString error;
+	ASSERT_TRUE(ReadCookedMesh(meshChunks[0], view, error)) << error.CStr();
+	EXPECT_EQ(view.VertexCount, 2399u);
+	EXPECT_EQ(view.IndexCount, 12636u);
+	EXPECT_EQ(view.SectionCount, 1u);
+	EXPECT_EQ(view.RtLayout, ERtVertexLayout::Rt28);
+	EXPECT_TRUE(view.HasRtStream());
+	EXPECT_EQ(meshChunks[1].size(), size_t(view.VertexCount) * SVertexBytes);
+	EXPECT_EQ(meshChunks[2].size(), size_t(view.IndexCount) * 4u);
+	EXPECT_EQ(meshChunks[3].size(), size_t(view.VertexCount) * SRtVertexBytes);
+	FString counts;
+	EXPECT_EQ(MeshContentsOf(meshChunks, &counts), golden->Contents) << "the cooked streams are the runtime's bytes (MeshKernel-Demo.txt)";
+	EXPECT_TRUE(golden->Counts.View().StartsWith(counts.View())) << golden->Counts.CStr() << " / " << counts.CStr();
+
+	// The model: a Header importing its mesh, then its materials in Assimp's order, each this asset.
+	const std::vector<std::vector<uint8>> modelChunks = ReadCookedChunks(registry, content, IdOf(DuckPath));
+	ASSERT_EQ(modelChunks.size(), 1u);
+	SCookedModel model;
+	ASSERT_TRUE(ReadCookedModel(modelChunks[0], model, error)) << error.CStr();
+	EXPECT_EQ(model.Imports, (std::vector<SCookedImport> { Self(FlatMeshLabel), Self("material:blinn3-fx"), Self(DefaultMaterialLabel) }));
+	EXPECT_EQ(model.MaterialImports, (std::vector<uint32> { 1u, 2u }));
+	// Each material a Header of its own (a container of frt.Material).
+	for (const FStringView path : { material.View(), defaultMaterial.View() })
+	{
+		const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, content, IdOf(path));
+		ASSERT_EQ(chunks.size(), 1u) << FString(path).CStr();
+		SCookedContainerView container;
+		ASSERT_TRUE(ReadCookedContainer(chunks[0], container, error)) << error.CStr();
+		EXPECT_EQ(container.TypeId, cooked_registry::HashTypeName("frt.Material")) << FString(path).CStr();
+	}
+
+	// Warm: nothing builds, translates or imports.
+	EndServices();
+	const SCookResult warm = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(warm.bSucceeded) << DescribeProblems(warm.Problems).CStr();
+	EXPECT_EQ(warm.Builds.Builds, 0u);
+	EXPECT_EQ(warm.Builds.Translated, 0u);
+	EXPECT_EQ(warm.Imports, 0u);
+
+	// `assets build --determinism-check` over the model's steps: each built twice without the DDC, the same bytes.
+	EndServices();
+	CBuildService& checker = MakeService();
+	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View() })
+	{
+		FString failure;
+		EXPECT_EQ(Build(checker, IdOf(path), &failure, EBuildCheck::Determinism), EEnsureResult::Ready) << FString(path).CStr() << ": " << failure.CStr();
+	}
+	const SBuildServiceCounters counters = checker.GetCounters();
+	EXPECT_GE(counters.DeterminismChecks, 4u);
+	EXPECT_EQ(counters.DeterminismMismatches, 0u);
+	EXPECT_GE(counters.Translated, 2u) << "the Translate step checked too: Assimp ran twice";
+}
+
+// Two cooks of a model with a texture, each from an empty DDC of its own with no BuildState, write the same bytes: the
+// registry, every chunk file (the mesh's streams among them) and the metadata (`cook --verify` at unit level).
+TEST_F(CookModelTest, TwoCooksOfAModelFromEmptyDdcsAreByteIdentical)
+{
+	WriteModel();
+	StartRegistry();
+	CDerivedDataCache other;
+	ASSERT_TRUE(other.Open(Tree->Tree.Root / FStringView("Кеш Б").ToPath()));
+	const SCookResult a = Cook(MakeService(ETarget::Win64_D3D12, 0.0f, false), "Кук А");
+	const SCookResult b = Cook(MakeService(ETarget::Win64_D3D12, 0.0f, false, &other), "Кук Б");
+	ASSERT_TRUE(a.bSucceeded) << DescribeProblems(a.Problems).CStr();
+	ASSERT_TRUE(b.bSucceeded) << DescribeProblems(b.Problems).CStr();
+	EXPECT_EQ(a.Builds.Translated, 1u);
+	EXPECT_EQ(b.Builds.Translated, 1u);
+	EXPECT_NE(FindAsset(a, SubPath(ModelPath, FlatMeshLabel).View()), nullptr);
+	EXPECT_EQ(a.CookId, b.CookId);
+	EXPECT_TRUE(SameFiles(OutputOf("Кук А", ETarget::Win64_D3D12), OutputOf("Кук Б", ETarget::Win64_D3D12)));
+	EndServices();
+	other.Close();
+}
+
+// A data asset that references a model and its mesh: both cooked, so neither is a raw reference or a raw record (M8 listed
+// both raw and gave each a raw record), and the references resolve to the cooked records.
+TEST_F(CookModelTest, ADataAssetThatReferencesAModelAndItsMeshGetsNoRawReferenceOrRawRecord)
+{
+	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
+	ASSERT_TRUE(types.IsRegistered());
+	WriteModel();
+	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\nMesh: {{ $asset: {}, sub: \"{}\", "
+		"path: {} }}\n", ModelGuid, ModelPath, ModelGuid, FlatMeshLabel, ModelPath).View());
+	WriteMeta("Дані/Частини.frt", PartsGuid);
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_NE(FindAsset(result, PartsPath), nullptr);
+	EXPECT_NE(FindAsset(result, ModelPath), nullptr);
+	EXPECT_NE(FindAsset(result, SubPath(ModelPath, FlatMeshLabel).View()), nullptr);
+	EXPECT_TRUE(result.Report.Raw.empty()) << "a model is no raw reference any more: " << result.Report.Raw.front().Path.CStr();
+	EXPECT_EQ(result.RawRecords, 0u) << "nor a raw record";
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		EXPECT_EQ(registry.GetRecordFlags(record) & cooked_registry::RecordFlagRaw, 0u) << FString(registry.GetDebugNameOf(record)).CStr();
+	}
+	EXPECT_EQ(registry.ResolvePath(ModelPath), IdOfGuid(ModelGuid));
+	EXPECT_EQ(registry.ResolvePath(SubPath(ModelPath, FlatMeshLabel).View()), IdOfGuid(ModelGuid, FlatMeshLabel));
+	EXPECT_EQ(registry.ResolvePath(ModelBinPath), std::nullopt) << "a companion is no record";
+}
+
+// SubAssets.Remap (decision 16): the model's import of the remapped material is the document's id, and the document is a
+// cooked asset of the package and a hard dependency of the model's record; the remapped `material:A` is cooked too
+// (decision 38). With the document under `Cook: Never`, the cook fails with exactly one COOK001: on material:A, whose Remap
+// edge it is, at SubAssets.Remap.material:A - not a second time on the model, whose dependencies are every edge of its file.
+TEST_F(CookModelTest, ARemappedMaterialsModelImportsTheDocumentsCookedAssetAndAnUncookedTargetIsOneCook001)
+{
+	Tree->WriteProjectRules(NeverRules);
+	WriteModel(FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {} }}\n", DocumentGuid).View());
+	WriteMaterialDocument(DocumentRelative, DocumentGuid);
+	WriteMaterialDocument(NeverDocumentRelative, NeverDocumentGuid);
+	StartRegistry();
+	{
+		const SCookResult result = Cook(MakeService(), "Кук");
+		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+		EXPECT_NE(FindAsset(result, DocumentPath), nullptr) << "the Remap target is cooked";
+		EXPECT_NE(FindAsset(result, SubPath(ModelPath, "material:A").View()), nullptr) << "and so is the remapped sub-asset (decision 38)";
+		CCookedRegistry registry;
+		ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+		const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
+		const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, content, IdOfGuid(ModelGuid));
+		ASSERT_EQ(chunks.size(), 1u);
+		SCookedModel model;
+		FString error;
+		ASSERT_TRUE(ReadCookedModel(chunks[0], model, error)) << error.CStr();
+		const std::vector<SCookedImport> expected { Self(FlatMeshLabel), Self("material:B"), SCookedImport { *SGuid::Parse(DocumentGuid), 0u },
+			Self(DefaultMaterialLabel) };
+		EXPECT_EQ(model.Imports, expected) << "the mesh, B, the document for A, the default";
+		EXPECT_TRUE(registry.FindRecord(IdOfGuid(DocumentGuid)).has_value()) << "the import names a record of the package";
+		bool bHard = false;
+		registry.ForEachHardDependency(IdOfGuid(ModelGuid), [&] (SAssetId64 Target, bool) { bHard = bHard || Target == IdOfGuid(DocumentGuid); });
+		EXPECT_TRUE(bHard) << "the model's record holds the document among its hard dependencies";
+		EndServices();
+	}
+
+	// The Remap re-pointed at a document the cook leaves out (`Cook: Never`).
+	WriteMeta(ModelRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {} }}\n", NeverDocumentGuid).View());
+	Rescan({ "/Project/Моделі" });
+	const SCookResult result = Cook(MakeService(), "Кук без документа", true);
+	EXPECT_FALSE(result.bSucceeded);
+	const std::vector<const SDiagnostic*> cook001 = FindProblems(result, Cook001);
+	ASSERT_EQ(cook001.size(), 1u) << "one COOK001 for one edge:" << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(cook001[0]->Subject, SubPath(ModelPath, "material:A"));
+	EXPECT_EQ(cook001[0]->FieldPath, "SubAssets.Remap.material:A");
+	EXPECT_TRUE(cook001[0]->Message.Contains(FString::Format("{}: Cook: Never", NeverDocumentPath).View())) << cook001[0]->Message.CStr();
+}
+
+// A Win64-Headless cook after a Win64-D3D12 one into the same DDC: the mesh is cooked without RtVertices (two bulk chunks, RT
+// layout None, no RT flag), its Vertices and Indices the D3D12 cook's bytes; the intermediate is reused (no Translate, no
+// import); the model's Header is the same; the texture is target-excluded and the model material's import of it passes.
+TEST_F(CookModelTest, AWin64HeadlessCookAfterAWin64D3D12OneCooksTheMeshWithoutRtVertices)
+{
+	WriteModel();
+	StartRegistry();
+	const FString mesh = SubPath(ModelPath, FlatMeshLabel);
+	std::vector<std::vector<uint8>> d3d12Mesh;
+	std::vector<std::vector<uint8>> d3d12Model;
+	{
+		const SCookResult result = Cook(MakeService(ETarget::Win64_D3D12), "Кук");
+		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+		CCookedRegistry registry;
+		ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+		const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
+		d3d12Mesh = ReadCookedChunks(registry, content, IdOf(mesh.View()));
+		d3d12Model = ReadCookedChunks(registry, content, IdOf(ModelPath));
+		ASSERT_EQ(d3d12Mesh.size(), 4u) << "Header, Vertices, Indices, RtVertices";
+		EndServices();
+	}
+	const SCookResult result = Cook(MakeService(ETarget::Win64_Headless), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Builds.Translated, 0u) << "the intermediate has no target facet: the D3D12 cook's serves";
+	EXPECT_EQ(result.Imports, 0u);
+	const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [] (const SCookReportExcluded& Entry)
+	{
+		return Entry.Path == TilePath;
+	});
+	EXPECT_NE(excluded, result.Report.Excluded.end()) << "the texture is target-excluded, and the materials' imports of it pass";
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_Headless));
+	const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_Headless) / "Content";
+	const std::vector<std::vector<uint8>> headless = ReadCookedChunks(registry, content, IdOf(mesh.View()));
+	ASSERT_EQ(headless.size(), 3u) << "Header, Vertices, Indices: no RtVertices without an RHI";
+	SCookedMeshView view;
+	FString error;
+	ASSERT_TRUE(ReadCookedMesh(headless[0], view, error)) << error.CStr();
+	EXPECT_EQ(view.RtLayout, ERtVertexLayout::None);
+	EXPECT_FALSE(view.HasRtStream());
+	EXPECT_EQ(view.GetBulkCount(), 2u);
+	EXPECT_EQ(headless[1], d3d12Mesh[1]) << "the same vertices";
+	EXPECT_EQ(headless[2], d3d12Mesh[2]) << "the same indices";
+	EXPECT_EQ(ReadCookedChunks(registry, content, IdOf(ModelPath)), d3d12Model) << "the model's Header has no target facet";
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
+		<< "the model and its companion, and the image a headless package ships in no form";
+}
+
+// Decisions 14, 9 and 10: a reference to a glTF's `image:#0` entry (no build in M9a: its image file has a texture record of
+// its own), to its glTF-native `mesh:#0` entry (built only under Hierarchy: Preserve) and to a glTF material Assimp does not
+// import (used by no mesh Assimp imports) is COOK001 each, naming why, at its field; none of them is a member of the cook set.
+TEST_F(CookModelTest, AReferenceToAnImageAGltfNativeMeshOrAnUnimportedMaterialIsCook001NamingWhy)
+{
+	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
+	ASSERT_TRUE(types.IsRegistered());
+	WriteModel();
+	WriteContent("Дані/Частини.frt", FString::Format("$type: CookModelTest.Parts\nModel: {{ $asset: {}, path: {} }}\n"
+		"Mesh: {{ $asset: {}, sub: \"mesh:#0\", path: {} }}\nImage: {{ $asset: {}, sub: \"image:#0\", path: {} }}\n"
+		"Material: {{ $asset: {}, sub: \"material:C\", path: {} }}\n", ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid, ModelPath, ModelGuid,
+		ModelPath).View());
+	WriteMeta("Дані/Частини.frt", PartsGuid);
+	StartRegistry();
+	const CRegistryView& view = Registry->Live();
+	for (const FStringView label : { FStringView("mesh:#0"), FStringView("image:#0"), FStringView("material:C") })
+	{
+		ASSERT_TRUE(view.FindByPath(SubPath(ModelPath, label).View()).has_value()) << "the premise: the sub-entry " << FString(label).CStr();
+	}
+	const SCookResult result = Cook(MakeService(), "Кук", true);
+	EXPECT_FALSE(result.bSucceeded);
+	const std::vector<const SDiagnostic*> cook001 = FindProblems(result, Cook001);
+	ASSERT_EQ(cook001.size(), 3u) << DescribeProblems(result.Problems).CStr();
+	const auto expect = [&] (FStringView Field, FStringView Text)
+	{
+		const auto it = std::find_if(cook001.begin(), cook001.end(), [&] (const SDiagnostic* Problem) { return Problem->FieldPath == Field; });
+		ASSERT_NE(it, cook001.end()) << FString(Field).CStr();
+		EXPECT_EQ((*it)->Subject, PartsPath);
+		EXPECT_TRUE((*it)->Message.Contains(Text)) << (*it)->Message.CStr();
+	};
+	expect("Image", FString::Format("{}: no build in M9a: reference the image file", SubPath(ModelPath, "image:#0")).View());
+	expect("Mesh", FString::Format("{}: mesh:#0 is built only under Hierarchy: Preserve", SubPath(ModelPath, "mesh:#0")).View());
+	expect("Material", FString::Format("{}: material:C is used by no mesh Assimp imports", SubPath(ModelPath, "material:C")).View());
+	for (const FStringView label : { FStringView("mesh:#0"), FStringView("image:#0"), FStringView("material:C") })
+	{
+		EXPECT_EQ(FindAsset(result, SubPath(ModelPath, label).View()), nullptr) << "no member of the cook set: " << FString(label).CStr();
+	}
+	EXPECT_NE(FindAsset(result, ModelPath), nullptr) << "the model itself is a member, its reference satisfied";
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+}
+
+// A model whose Translate fails - its buffer is missing - fails the cook with BUILD001 and the step's text naming the buffer;
+// nothing moves into place.
+TEST_F(CookModelTest, AModelWhoseTranslateFailsFailsTheCookWithBuild001)
+{
+	std::vector<uint8> buffer;
+	WriteContent(ModelRelative, WriteGltfJson(MakeModelDesc(), buffer).View());
+	WriteMeta(ModelRelative, ModelGuid);
+	WriteBytes(TileRelative, MakeTga());
+	WriteMeta(TileRelative, TileGuid);
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук");
+	EXPECT_FALSE(result.bSucceeded);
+	ASSERT_EQ(result.Problems.size(), 1u) << "the first failure alone, without --keep-going:" << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Code, Build001) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Subject, ModelPath) << "the model, first in path order";
+	EXPECT_TRUE(result.Problems[0].Message.Contains("its build failed: ")) << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("buffer.bin")) << "the Translate step's text names the missing buffer: "
+		<< result.Problems[0].Message.CStr();
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
+}
+
+
+namespace
+{
+// FRT_USER_DATA_DIR and FRT_DDC_DIR pointed into Dir for the AssetTool runs, and on any exit put back as they were, with Dir
+// removed (as CookVerbTest's environment does).
+class CScopedCookModelEnvironment
+{
+public:
+	explicit CScopedCookModelEnvironment (std::filesystem::path InDir)
+		: Dir(std::move(InDir))
+		, PreviousUserData(platform::GetEnvironmentPath("FRT_USER_DATA_DIR"))
+		, PreviousDdc(platform::GetEnvironmentPath("FRT_DDC_DIR"))
+	{}
+
+	~CScopedCookModelEnvironment ()
+	{
+		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", PreviousUserData);
+		platform::SetEnvironmentPath("FRT_DDC_DIR", PreviousDdc);
+		(void)platform::RemoveTree(Dir);
+	}
+
+	CScopedCookModelEnvironment (const CScopedCookModelEnvironment&) = delete;
+	CScopedCookModelEnvironment& operator= (const CScopedCookModelEnvironment&) = delete;
+
+	[[nodiscard]] bool Set (const std::filesystem::path& UserData, const std::filesystem::path& Ddc) const
+	{
+		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData) && platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
+	}
+
+private:
+	std::filesystem::path Dir;
+	std::filesystem::path PreviousUserData;
+	std::filesystem::path PreviousDdc;
+};
+}
+
+
+// The verbs over a project with Duck: the cook summary's translated and imports, dump asset of the mesh and of the model,
+// size --ddc's Mesh, Model and Intermediate rows, and cook --verify's chunk check over every chunk (the counts exact). The
+// target is this configuration's own (an AssetTool of the same suffix cooks for it by default): for Win64-Headless the mesh
+// has no RT stream and the image is excluded.
+TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
+{
+#if FRT_BUILD_RELEASE
+	GTEST_SKIP() << "Release builds no AssetTool";
+#else
+	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
+	constexpr FStringLiteral prefix = "Core-Test";
+	const FString suffix(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
+	const std::filesystem::path exe = platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
+	ASSERT_TRUE(std::filesystem::exists(exe)) << FString::FromPath(exe).CStr();
+	const std::optional<SKernelGoldenLine> golden = FindDuckGolden();
+	ASSERT_TRUE(golden.has_value());
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Модель AssetTool 模型 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	const CScopedCookModelEnvironment environment(dir);
+	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
+	const std::filesystem::path projectFile = project / "CookModel.frtproject";
+	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookModel\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	test::meta::WriteCurrentMigrations(project);
+	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\n"));
+	for (const FStringView file : { FStringView("Duck.gltf"), FStringView("Duck.gltf.meta"), FStringView("Duck0.bin"), FStringView("DuckCM.png"),
+		FStringView("DuckCM.png.meta") })
+	{
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck"
+			/ file.ToPath());
+		ASSERT_TRUE(bytes.has_value()) << FString(file).CStr();
+		ASSERT_TRUE(platform::WriteFileBytes(project / "Content" / DuckFolder.ToPath() / file.ToPath(), *bytes));
+	}
+	ASSERT_TRUE(environment.Set(dir / "UserData", dir / FStringView("Кеш DDC").ToPath()));
+	const ETarget target = GetCurrentTarget();
+	const bool bRhi = FStringView(GetTargetDesc(target).Rhi) != "None";
+	const FString projectOption = "-Project=" + FString::FromPath(projectFile);
+	const auto run = [&] (std::vector<FString> Arguments)
+	{
+		Arguments.push_back(projectOption);
+		test::SProcessResult result = test::RunProcess(exe, Arguments, project, std::chrono::seconds(180));
+		result.Output = result.Output.Replace("\r\n", "\n");
+		return result;
+	};
+
+	// cook from the empty DDC: Duck translated and imported once; then warm: nothing.
+	const test::SProcessResult cook = run({ "cook" });
+	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
+	EXPECT_TRUE(cook.Output.Contains("; translated 1, imports 1; 0 raw reference(s), 0 raw record(s), ")) << cook.Output.CStr();
+	const test::SProcessResult warm = run({ "cook", "--json" });
+	ASSERT_EQ(warm.ExitCode, 0) << warm.Output.CStr() << warm.Errors.CStr();
+	EXPECT_TRUE(warm.Output.Contains("\"built\":0,")) << warm.Output.CStr();
+	EXPECT_TRUE(warm.Output.Contains("\"translated\":0,\"imports\":0,")) << warm.Output.CStr();
+
+	// dump asset of the mesh: its counts, layouts, bounds, section table and streams, each chunk's raw hash the golden's.
+	const FString meshPath = SubPath(DuckPath, FlatMeshLabel);
+	const test::SProcessResult mesh = run({ "dump", "asset", meshPath });
+	EXPECT_EQ(mesh.ExitCode, 0) << mesh.Output.CStr() << mesh.Errors.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout Rt28, flags 00000001\n")
+		: FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout None, flags 00000000\n"))) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh bounds: min ")) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh section 0: indices 0 +12636, vertices 0 +2399, material 0, area ")) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Vertices: chunk 1, 172728 raw bytes (2399 x 72)\n")) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Indices: chunk 2, 50544 raw bytes (12636 x 4)\n")) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh stream RtVertices: chunk 3, 67172 raw bytes (2399 x 28)\n")
+		: FStringView("\n    mesh stream RtVertices: none (no RT stream: its target has no RHI)\n"))) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(FString::Format(" 172728 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "vb")).View()))
+		<< "the Vertices chunk is the golden's vb: " << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains(FString::Format(" 50544 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "ib")).View()))
+		<< "the Indices chunk is the golden's ib: " << mesh.Output.CStr();
+	EXPECT_EQ(mesh.Output.Contains(FString::Format(" 67172 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "rt")).View()), bRhi)
+		<< "the RtVertices chunk is the golden's rt: " << mesh.Output.CStr();
+
+	// dump asset of the model: its imports in order, each named by the registry.
+	const test::SProcessResult model = run({ "dump", "asset", FString(DuckPath) });
+	EXPECT_EQ(model.ExitCode, 0) << model.Output.CStr() << model.Errors.CStr();
+	EXPECT_TRUE(model.Output.Contains("\n    model: mesh import 0, 2 material(s), 0 node(s)\n")) << model.Output.CStr();
+	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model mesh: import 0 = {}\n", meshPath).View())) << model.Output.CStr();
+	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model material 0: import 1 = {}\n", SubPath(DuckPath, "material:blinn3-fx")).View()))
+		<< model.Output.CStr();
+	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model material 1: import 2 = {}\n", SubPath(DuckPath, DefaultMaterialLabel)).View()))
+		<< model.Output.CStr();
+
+	// size --ddc: the mesh's values (Header and its streams), the model's Header, and the Translate step's intermediate in
+	// the Intermediate bucket, each once.
+	const test::SProcessResult ddc = run({ "size", "--ddc", "--json" });
+	EXPECT_EQ(ddc.ExitCode, 0) << ddc.Output.CStr() << ddc.Errors.CStr();
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,")) << ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"frt.Model\",\"values\":1,")) << ddc.Output.CStr();
+	EXPECT_TRUE(ddc.Output.Contains(bRhi ? FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":4,")
+		: FStringView("{\"kind\":\"ddcType\",\"assetType\":\"frt.Mesh\",\"values\":3,"))) << ddc.Output.CStr();
+
+	// cook --verify: byte-identical cooks, and every chunk of every cooked asset of the first - the mesh's streams among them -
+	// is its DDC value's bytes; the counts are the cook report's exactly.
+	const std::optional<FString> reportText = platform::ReadFileText(GetCookedDir(project, target) / "Metadata" / CookReportFileName.ToPath(),
+		ETextFileEncoding::Raw);
+	ASSERT_TRUE(reportText.has_value());
+	SCookReport report;
+	ASSERT_TRUE(ReadCookReport(reportText->View(), report));
+	uint64 chunks = 0u;
+	for (const SCookReportAsset& asset : report.Assets)
+	{
+		chunks += asset.Chunks;
+		if (asset.Path == meshPath)
+		{
+			EXPECT_EQ(asset.Chunks, bRhi ? 4u : 3u) << "the mesh's chunks are among those checked";
+		}
+	}
+	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
+	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
+	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
+	EXPECT_TRUE(verify.Output.Contains(FString::Format("\"assetsChecked\":{},\"chunksChecked\":{},", report.Assets.size(), chunks).View()))
+		<< verify.Output.CStr();
+#endif
+}

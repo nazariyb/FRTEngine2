@@ -48,8 +48,8 @@
  *              entry, ~0 with no chunk); DebugName u32[N] (a NAMES offset, ~0 none); AssetType u16[N] (a TYPES index);
  *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none); Flags u16[N] (1 Override, 2 Primary, 4 Raw);
  *              Chunk u16[N]; ChunkCount u16[N]. A raw record (Flags 4) is an asset of a kind the packager still copies
- *              raw (Model, Mesh, InputActionMap, InputAction until their milestones; Texture until M8) that a cooked asset's
- *              Header imports: no chunk (FirstChunk ~0, ChunkCount 0), its asset and reflected types, its mount path
+ *              raw (InputActionMap and InputAction until M10; Texture until M8, Model and Mesh until M9a) that a cooked
+ *              asset's Header imports: no chunk (FirstChunk ~0, ChunkCount 0), its asset and reflected types, its mount path
  *              in NAMES whatever Flags bit 0 says ("file#label" for a sub-asset), and its own PATHS entry - the only
  *              path a package keeps of a file it ships raw (FindRawMountPath).
  *   Removes    Count 0 in M6: u64 tombstones of lower paks' ids (a Base cook removes nothing).
@@ -250,7 +250,8 @@ public:
 	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
 	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or
 	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which is unchanged (game ABI). Since M8
-	 * (decision 11) no runtime code reads it: it stays for `dump cooked-registry` and the kinds still raw until M9a and M10.
+	 * (decision 11) no runtime code reads it: it stays for `dump cooked-registry` and the input kinds still raw until M10 (M9a
+	 * cooks models and meshes; it goes with the last raw kind in M12).
 	 * Any thread.
 	 */
 	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;

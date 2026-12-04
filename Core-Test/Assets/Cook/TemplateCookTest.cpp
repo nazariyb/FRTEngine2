@@ -12,7 +12,10 @@
 // has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
 // imports one), and the cooked registry names no raw mount path. From M9a's piece K9b the Demo cook translates every glTF
 // (Assimp, once each, on the build workers) and cooks each model's `material:` sub-assets (36), each listed in
-// CookedSources.txt through its file's main asset - not yet, since a model stays raw until piece I9.
+// CookedSources.txt through its file's main asset; from piece I9 (decision 38) it cooks the six models and their
+// `mesh:#flat` meshes too - so no model or mesh has a raw record either - and lists each .gltf with its .bin companion, so
+// the packager drops both; the first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the
+// second neither.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -106,7 +109,7 @@ SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedData
 	if (OutTextures != nullptr)
 	{
 		// The textures the registry holds that the cook converts (M8 decision 29): every frt.Texture file and its sub-assets of
-		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds until M9a.
+		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds in M9a (decision 14).
 		*OutTextures = 0u;
 		const std::shared_ptr<const CRegistryView> view = registry.Acquire();
 		view->ForEachRecord([&] (SRecordId Record)
@@ -271,7 +274,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	// cooked kind's sub-asset with a build is a cook member, M8's generic sub-asset cook): Demo's 36, each glTF's Assimp
 	// materials with the appended default; Blank has no model. As a texture's variant is, a sub-asset is listed in
 	// CookedSources.txt by its file part, and a file only for its main asset: the .gltf is listed exactly when the cook
-	// converts the model itself (until piece I9 a model is copied raw, so the file stays out of the list and in the package).
+	// converts the model itself (from piece I9 it does, so every model material's file is listed).
 	uint32 modelMaterials = 0u;
 	for (const FString& material : cookedMaterials)
 	{
@@ -286,6 +289,54 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		modelMaterials += bSubAsset ? 1u : 0u;
 	}
 	EXPECT_EQ(modelMaterials, bTextured ? 36u : 0u) << FString(Template).CStr() << "'s models' imported materials";
+	// M9a (piece I9, decision 38): the models are cooked, each with its one built mesh `mesh:#flat`, in both cooks alike, and
+	// CookedSources.txt lists each model's .gltf and its .bin companion (each Demo glTF has one buffer, beside it), so the
+	// packager ships no model source; the first cook, over the empty DDC, translated and imported each glTF exactly once, the
+	// second neither.
+	const auto ofType = [] (const SCookResult& Result, FStringView AssetType)
+	{
+		std::vector<FString> paths;
+		for (const SCookReportAsset& asset : Result.Report.Assets)
+		{
+			if (asset.AssetType == AssetType)
+			{
+				paths.push_back(asset.Path);
+			}
+		}
+		return paths;
+	};
+	const std::vector<FString> models = ofType(first, "frt.Model");
+	const std::vector<FString> meshes = ofType(first, "frt.Mesh");
+	EXPECT_EQ(models, ofType(second, "frt.Model"));
+	EXPECT_EQ(meshes, ofType(second, "frt.Mesh"));
+	EXPECT_EQ(models.size(), bTextured ? 6u : 0u) << FString(Template).CStr() << "'s models";
+	EXPECT_EQ(meshes.size(), models.size()) << "one built mesh per model";
+	const auto listed = [&] (FStringView Path)
+	{
+		return std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(Path)) != first.CookedSources.end();
+	};
+	uint32 buffers = 0u;
+	for (const FString& source : first.CookedSources)
+	{
+		if (!source.View().EndsWith(".bin"))
+		{
+			continue;
+		}
+		++buffers;
+		const FStringView folder = source.View().Left(source.View().FindLast('/') + 1u);
+		EXPECT_TRUE(std::any_of(models.begin(), models.end(), [&] (const FString& Model) { return Model.View().StartsWith(folder); }))
+			<< source.CStr() << " is a cooked model's companion";
+	}
+	EXPECT_EQ(buffers, models.size()) << FString(Template).CStr() << ": each model's .bin is listed";
+	for (const FString& model : models)
+	{
+		EXPECT_TRUE(listed(model.View())) << model.CStr();
+		EXPECT_NE(std::find(meshes.begin(), meshes.end(), FString::Format("{}#mesh:#flat", model)), meshes.end()) << model.CStr();
+	}
+	EXPECT_EQ(first.Builds.Translated, models.size()) << "each glTF translated once";
+	EXPECT_EQ(first.Imports, models.size()) << "and imported by Assimp once";
+	EXPECT_EQ(second.Builds.Translated, 0u);
+	EXPECT_EQ(second.Imports, 0u);
 	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
 	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
 	const auto textures = [] (const SCookResult& Result)
@@ -316,7 +367,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
 	}
-	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture is cooked, and nothing cooked imports a raw-copied kind";
+	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture, model and mesh is cooked, and nothing cooked imports a "
+		"raw-copied kind";
 	EXPECT_EQ(second.RawRecords, 0u);
 	CCookedRegistry registry;
 	SDiagnostic mountError;

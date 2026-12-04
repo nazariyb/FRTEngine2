@@ -24,10 +24,12 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Types/CookedLayout.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Hash/Compression.h"
 #include "Log/Log.h"
@@ -48,8 +50,9 @@ std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget T
 
 namespace
 {
-// What the cook makes of a kind (M6 decision 32, M7 decision 35, M8 decision 29): converted, copied raw by the packager, or
-// neither. A sub-asset's kind is its own (a texture's `variant:` is an frt.Texture).
+// What the cook makes of a kind (M6 decision 32, M7 decision 35, M8 decision 29, M9a decision 38): converted, copied raw by the
+// packager, or neither. A sub-asset's kind is its own (a texture's `variant:` is an frt.Texture, a model's `mesh:#flat` an
+// frt.Mesh and its `material:` entries frt.Material).
 enum class ECookKind : uint8
 {
 	Cooked,
@@ -66,11 +69,11 @@ enum class ECookKind : uint8
 		case EAssetTypeIndex::DataTable:
 		case EAssetTypeIndex::Material:   // M7
 		case EAssetTypeIndex::Texture:    // M8
-			return ECookKind::Cooked;
 		case EAssetTypeIndex::Model:      // M9a
 		case EAssetTypeIndex::Mesh:       // M9a
-		case EAssetTypeIndex::InputActionMap:
-		case EAssetTypeIndex::InputAction:
+			return ECookKind::Cooked;
+		case EAssetTypeIndex::InputActionMap:   // M10
+		case EAssetTypeIndex::InputAction:      // M10
 			return ECookKind::Raw;
 		default:
 			return ECookKind::None;
@@ -129,6 +132,32 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 [[nodiscard]] FStringView GetAssetTypeName (EAssetTypeIndex AssetType) noexcept
 {
 	return CAssetTypeRegistry::Get().Get(AssetType).Name;
+}
+
+/**
+ * Why the cook has nothing of Sub, a sub-asset of a cooked kind that is no member of the cook set because nothing builds it
+ * (M8 decision 29), as COOK001 says it; Owner is its file's record. A glTF material Assimp does not import (flagged NoBuild
+ * by Analyze, M9a decision 10) is said from any file, its own included (step 4). A model's `image:` entry has no build in M9a:
+ * its image file has a texture record of its own, which a reference names instead (decision 14; embedded images are M9c's).
+ * A model's glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve`: under Flatten the model's one built
+ * mesh is `mesh:#flat` (decision 9). Any other such sub-asset gets the generic reason.
+ */
+[[nodiscard]] FString DescribeUnbuiltSubAsset (const SAssetData& Owner, const SAssetData& Sub)
+{
+	const FStringView label = Sub.Name;
+	if (HasAnyFlags(Sub.Flags, ERecordFlags::NoBuild))
+	{
+		return FString::Format("{} is used by no mesh Assimp imports", label);
+	}
+	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("image:"))
+	{
+		return "no build in M9a: reference the image file";
+	}
+	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("mesh:") && label != FStringView(FlatMeshLabel))
+	{
+		return FString::Format("{} is built only under Hierarchy: Preserve", label);
+	}
+	return "a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it";
 }
 
 [[nodiscard]] bool LessBytes (FStringView A, FStringView B) noexcept
@@ -382,7 +411,7 @@ std::optional<SBuildExclusion> FindBuildExclusion (const SRecordBuilds& Builds, 
 	out.StateAppends = After.StateAppends - Before.StateAppends;
 	out.JournalAppends = After.JournalAppends - Before.JournalAppends;
 	out.Publications = After.Publications - Before.Publications;
-	out.Translated = After.Translated - Before.Translated;   // M9a decision 12: the cook summary's translated (decision 44)
+	out.Translated = After.Translated - Before.Translated;   // M9a decision 12: the cook summary's translated (decision 38)
 	return out;
 }
 
@@ -455,6 +484,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	const ETarget target = service.GetTarget();
 	const FStringView targetName = GetTargetDesc(target).Name;
 	const SBuildServiceCounters before = service.GetCounters();
+	const uint64 importsBefore = GetModelImportsCount();
 	const std::shared_ptr<const CRegistryView> viewHold = Desc.Registry->Acquire();
 	const CRegistryView& view = *viewHold;
 	const SRegistryTables& tables = GetTables(view);
@@ -464,6 +494,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	const auto finish = [&] () -> SCookResult&&
 	{
 		result.Builds = Subtract(service.GetCounters(), before);
+		result.Imports = GetModelImportsCount() - importsBefore;
 		result.bSucceeded = !problems.Any();
 		return std::move(result);
 	};
@@ -489,8 +520,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 	}
 
 	// 1. The cook set: every included record of a kind the cook converts, less the excluded ones (decision 32), and every
-	// sub-asset of such a kind that its importer names a build for (M8 decision 29: a texture's `variant:` sub-assets; M9a's
-	// mesh and material sub-assets later), whatever its file's kind; a sub-asset follows its file's cook rule and flags.
+	// sub-asset of such a kind that its importer names a build for (M8 decision 29: a texture's `variant:` sub-assets; M9a
+	// decision 38: a model's `mesh:#flat` and the `material:` entries Assimp imports), whatever its file's kind; a sub-asset
+	// follows its file's cook rule and flags.
 	std::vector<SRecordId> records;
 	view.ForEachRecord([&records] (SRecordId Record) { records.push_back(Record); });
 	std::vector<SCookAsset> assets;
@@ -498,7 +530,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// The files whose main asset is target-excluded: the target needs none of them in any form, so CookedSources.txt lists
 	// them with the converted ones and the packager copies none of them raw (a Win64-Headless package ships no image,
 	// decision 34). A target-excluded sub-asset alone lists no file: its file's main asset decides (step 10).
-	std::vector<FString> targetExcludedFiles;
+	std::vector<SRecordId> targetExcludedFiles;
 	for (const SRecordId record : records)
 	{
 		SAssetData file;
@@ -532,7 +564,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			const SBuildRequest* const request = builds ? FindBuild(builds->Builds, data.Id.SubId) : nullptr;
 			if (bSub && request == nullptr)
 			{
-				continue;   // a sub-asset nothing builds (a glTF's image: until M9a): a reference to it is COOK001 (step 4)
+				continue;   // a sub-asset nothing builds (a glTF's image: and mesh:<name> entries): a reference to it is COOK001 (step 4)
 			}
 			const auto exclude = [&] (FString Reason, bool bTarget)
 			{
@@ -540,7 +572,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 				excluded.emplace(data.Id64.Value, bTarget ? "target:" + Reason : std::move(Reason));
 				if (bTarget && !data.Record.IsSubEntry())
 				{
-					targetExcludedFiles.push_back(file.MountPath);
+					targetExcludedFiles.push_back(record);
 				}
 			};
 			if (HasAnyFlags(data.Flags, ERecordFlags::EditorOnly) || HasAnyFlags(file.Flags, ERecordFlags::EditorOnly))
@@ -632,10 +664,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 	});
 
 	// 4. The closure (§11.2): every edge the cook follows must reach a cooked, target-excluded or raw-copied asset. An edge to a
-	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 (M8
-	// decision 29: a glTF's image: until M9a; M9a decision 10: a glTF material Assimp does not import, from its own file
-	// too); a row edge needs its table. A Header's imports that no edge of its asset
-	// reaches (a material's through its base:) are step 8's.
+	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 with
+	// why (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14: a glTF's image: and glTF-native mesh: entries; M9a
+	// decision 10: a glTF material Assimp does not import, from its own file too); a row edge needs its table. A Header's
+	// imports that no edge of its asset reaches (a material's through its base:) are step 8's.
+	// An asset record's dependencies are every edge of its file (RegistryView.h). One that a sub-entry declares which is a cook
+	// member itself - a model's `material:` sub-asset, whose SubAssets.Remap edge it is (M9a decision 16) - is that sub-asset's
+	// to judge: the file's main asset still counts it among its hard dependencies (its Header imports the Remap target), but
+	// reports nothing of it, so each edge is said once, on the sub-asset that declares it.
 	for (SCookAsset& asset : assets)
 	{
 		const FString& from = asset.Data.MountPath;
@@ -646,11 +682,20 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				return;
 			}
+			bool bJudgedBySub = false;
+			if (!asset.Record.IsSubEntry() && Edge.FromSub != 0u && Edge.From.IsSubEntry())
+			{
+				SAssetData declaring;
+				bJudgedBySub = view.GetRecord(Edge.From, declaring) && byId.contains(declaring.Id64.Value);
+			}
 			const FStringView field = Edge.FieldPath;
 			const auto cook001 = [&] (FStringView Target, FStringView Reason)
 			{
-				problems.Add(MakeProblem(Cook001, from, FString::Format("{} → {}{}{} → {}: {}", asset.Instigator, from, field.IsEmpty() ? "" : ".", field,
-					Target, Reason), field));
+				if (!bJudgedBySub)
+				{
+					problems.Add(MakeProblem(Cook001, from, FString::Format("{} → {}{}{} → {}: {}", asset.Instigator, from, field.IsEmpty() ? "" : ".",
+						field, Target, Reason), field));
+				}
 			};
 			if (HasAnyFlags(Edge.Flags, EDepFlags::Unresolved) || !Edge.To.IsValid())
 			{
@@ -666,17 +711,17 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A glTF material Assimp does not import (NoBuild, M9a decision 10) has no build, so the cook has nothing of it: a
 			// reference to it is COOK001 from any file, its own included - the own-file rule below assumes a sibling is cooked
 			// with its file, and a SubAssets.Remap naming a sibling material (`$asset: <the model's GUID>`) is such an edge.
-			if (Edge.To.IsSubEntry() && HasAnyFlags(to.Flags, ERecordFlags::NoBuild))
-			{
-				cook001(to.MountPath, FString::Format("{} is used by no mesh Assimp imports", to.Name));
-				return;
-			}
 			const bool bRow = HasAnyFlags(Edge.Flags, EDepFlags::Row);
 			const SRecordId owner = Edge.To.IsSubEntry() ? view.GetOwner(Edge.To) : Edge.To;
 			SAssetData ownerData;
 			if (!view.GetRecord(owner, ownerData))
 			{
 				cook001(to.MountPath, "resolves to nothing");
+				return;
+			}
+			if (Edge.To.IsSubEntry() && HasAnyFlags(to.Flags, ERecordFlags::NoBuild))
+			{
+				cook001(to.MountPath, DescribeUnbuiltSubAsset(ownerData, to));
 				return;
 			}
 			if (owner == fromFile)
@@ -689,7 +734,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 			switch (GetCookKind(dependency.AssetType))
 			{
 				case ECookKind::Raw:
-					result.Report.Raw.push_back(SCookReportRaw { to.MountPath, FString(GetAssetTypeName(dependency.AssetType)), from, FString(field) });
+					if (!bJudgedBySub)
+					{
+						result.Report.Raw.push_back(SCookReportRaw { to.MountPath, FString(GetAssetTypeName(dependency.AssetType)), from, FString(field) });
+					}
 					return;
 				case ECookKind::None:
 					cook001(to.MountPath, FString::Format("{} has no cooked form", GetAssetTypeName(dependency.AssetType)));
@@ -711,9 +759,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				return;   // target-excluded: satisfied (§11.1)
 			}
-			cook001(to.MountPath, it != excluded.end() ? it->second.View()
-				: bSubAsset ? FStringView("a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it")
-				: FStringView("is not cooked"));
+			cook001(to.MountPath, it != excluded.end() ? it->second : bSubAsset ? DescribeUnbuiltSubAsset(ownerData, to) : FString("is not cooked"));
 		});
 		std::sort(asset.HardDependencies.begin(), asset.HardDependencies.end(), [] (const auto& A, const auto& B)
 		{
@@ -1005,10 +1051,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 					continue;   // target-excluded: satisfied (§11.1)
 				}
 				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} (its Header imports it through no reference "
-					"of its own, as a material imports what its base: gives it)", asset.Instigator, asset.Data.MountPath, data.MountPath,
-					it != excluded.end() ? it->second.View()
-					: data.Record.IsSubEntry() && !bRow ? FStringView("a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it")
-					: FStringView("is not cooked"))));
+					"of its own, as a material imports what its base: gives it and a model's material the textures of its glTF slots)",
+					asset.Instigator, asset.Data.MountPath, data.MountPath, it != excluded.end() ? it->second
+					: data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(ownerData, data) : FString("is not cooked"))));
 				continue;
 			}
 			if (GetCookKind(data.AssetType) != ECookKind::Raw)
@@ -1245,7 +1290,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 				SAssetData sub;
 				if (!view.GetRecord(Sub, sub) || !byId.contains(sub.Id64.Value))
 				{
-					return;   // not cooked (a table's row, a glTF's image: until M9a)
+					return;   // not cooked (a table's row, a glTF's image: or mesh:<name> entry)
 				}
 				const SAssetId retired { entry.Retired.Guid, sub.Id.SubId };
 				const uint64 subAlias = MakeAssetId64(retired).Value;
@@ -1306,6 +1351,23 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 10. The report and the converted sources.
 	result.Report.CookId = result.CookId.IsValid() ? result.CookId.ToString() : FString();
+	// A listed file goes with its companions (M9a decision 38): the files its importer reads besides it, which its record names
+	// (a glTF's .bin buffers, and an image no importer claims, .ktx2, .webp or .dds), so a package ships no model source. Each
+	// one that is a live companion file now, by the store's spelling of it: one the source names that is not there lists
+	// nothing (its build failed the cook already, or nothing reads it), so the packager never meets a line naming no file.
+	const auto listFile = [&] (SRecordId Record, FStringView MountPath)
+	{
+		result.CookedSources.emplace_back(MountPath);
+		view.ForEachCompanion(Record, [&] (FStringView Companion)
+		{
+			SFileData companion;
+			const std::optional<uint32> row = view.FindFile(Companion);
+			if (row && view.GetFile(*row, companion) && companion.Class == EFileClass::Companion)
+			{
+				result.CookedSources.emplace_back(companion.MountPath);
+			}
+		});
+	};
 	for (const SCookAsset& asset : assets)
 	{
 		const SAssetData& data = asset.Data;
@@ -1331,12 +1393,19 @@ SCookResult RunCook (const SCookDesc& Desc)
 		// sub-asset cooked from it. A cooked sub-asset's file is listed through its main asset (cooked, or target-excluded).
 		if (!data.Record.IsSubEntry())
 		{
-			result.CookedSources.push_back(data.MountPath);
+			listFile(asset.Record, data.MountPath);
 		}
 	}
 	// The files whose main asset is target-excluded (step 1): the target needs them in no form, so the packager copies none
 	// of them raw.
-	result.CookedSources.insert(result.CookedSources.end(), targetExcludedFiles.begin(), targetExcludedFiles.end());
+	for (const SRecordId record : targetExcludedFiles)
+	{
+		SAssetData file;
+		if (view.GetRecord(record, file))
+		{
+			listFile(record, file.MountPath);
+		}
+	}
 	SortCookReport(result.Report);
 	std::sort(result.CookedSources.begin(), result.CookedSources.end(), [] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); });
 	result.CookedSources.erase(std::unique(result.CookedSources.begin(), result.CookedSources.end()), result.CookedSources.end());
