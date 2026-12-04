@@ -41,9 +41,9 @@
 //   its Translate step from the command line.
 // Every cook's waits are bounded (SCookOptions::BuildWaitSeconds, 60 s; decision 57); the AssetTool runs are child processes
 // with a 180 s timeout. Each in-process case scans a project of a few small files and cooks it once to three times:
-// 0.05-0.14 s in Development, 0.06-0.30 s in Debug. The AssetTool case runs nine AssetTool launches, each scanning /Engine,
-// its cooks building the engine's fonts and Duck into empty DDCs: 0.9 s in Development, 3.3 s in Debug (the Debug AssetTool,
-// Assimp included), over the ~2 s rule there for that reason alone.
+// 0.04-0.13 s in Development, 0.06-0.64 s in Debug. The AssetTool case runs nine AssetTool launches, each scanning /Engine,
+// its cooks building the engine's fonts and Duck into empty DDCs: 1.0 s in Development, 3.9 s in Debug (the Debug AssetTool,
+// Assimp included), over the ~2 s rule there for that reason alone. (Seconds of 2026-12-04, other worktrees building.)
 #include <gtest/gtest.h>
 
 #include <algorithm>
