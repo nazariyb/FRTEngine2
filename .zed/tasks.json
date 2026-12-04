@@ -42,6 +42,16 @@
     "reveal": "no_focus"
   },
   {
+    // RenderDoc's window opens and starts the editor, hooked: F12 in the editor captures a frame,
+    // and the capture shows up in RenderDoc. An editor opened from the project manager is followed.
+    "label": "FRT: run Editor under RenderDoc",
+    "command": "py",
+    "args": ["Tools/Hart/HartProject.py", "run", "--target", "Editor", "--under", "renderdoc"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "no_focus"
+  },
+  {
     "label": "FRT: run Core-Test",
     "command": "py",
     "args": ["Tools/Hart/HartProject.py", "run", "--target", "Core-Test"],

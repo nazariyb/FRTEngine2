@@ -5,7 +5,7 @@
     HartProject.py select [<configuration>]    choose the configuration everything follows
     HartProject.py build [--target <name>]     build the selected configuration
     HartProject.py clean                       clean it
-    HartProject.py run [--target <name>] [-- <arguments>]
+    HartProject.py run [--target <name>] [--under renderdoc] [-- <arguments>]
 
 The workspace is the one whose <Name>.ProjectModel.json is in the current folder or a folder
 above it; --model names another. The selection is kept beside the model, in <Name>.Selection.json:
@@ -17,6 +17,10 @@ one user's choice, not to be committed. Three things follow it:
 
 With nothing selected, the model's first configuration and the workspace's start target are used.
 
+`run --under renderdoc` starts the program from RenderDoc's window, hooked for frame captures
+(F12 in the program; the captures show up in RenderDoc). RenderDoc is found where its installer
+puts it, or through the environment variable HART_RENDERDOC (the path of qrenderdoc.exe).
+
 This is one file with no dependencies beyond Python 3.8, so that a project can carry a copy
 (Docs/DECISIONS.md, D16). Exit codes: 0 done, 1 the command that was run failed (its own exit
 code where there is one), 2 the request could not be understood or carried out.
@@ -24,11 +28,13 @@ code where there is one), 2 the request could not be understood or carried out.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MODEL_SUFFIX = ".ProjectModel.json"
 SELECTION_SUFFIX = ".Selection.json"
 
@@ -326,6 +332,72 @@ def command_build(workspace, arguments):
     return run_command(filled(build[kind], configuration, target), workspace.path(build.get("cwd", ".")))
 
 
+def find_renderdoc():
+    """qrenderdoc.exe: where HART_RENDERDOC says, where the installer registered it, in Program Files, on PATH."""
+    looked = []
+    named = os.environ.get("HART_RENDERDOC")
+    if named:
+        if Path(named).is_file():
+            return Path(named)
+        raise Problem(f"HART_RENDERDOC names {named}, which does not exist. It is the path of qrenderdoc.exe.")
+    if os.name == "nt":
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\qrenderdoc.exe") as key:
+                registered = Path(winreg.QueryValueEx(key, None)[0])
+            if registered.is_file():
+                return registered
+            looked.append(str(registered))
+        except OSError:
+            pass
+        for variable in ("ProgramFiles", "ProgramW6432"):
+            candidate = Path(os.environ.get(variable, r"C:\Program Files")) / "RenderDoc" / "qrenderdoc.exe"
+            if candidate.is_file():
+                return candidate
+            if str(candidate) not in looked:
+                looked.append(str(candidate))
+    on_path = shutil.which("qrenderdoc")
+    if on_path:
+        return Path(on_path)
+    raise Problem("RenderDoc was not found (looked in " + ", ".join(looked + ["PATH"]) + "). Install it from renderdoc.org, "
+                  "or set the environment variable HART_RENDERDOC to the path of qrenderdoc.exe.")
+
+
+def run_under_renderdoc(name, program, program_arguments, cwd, environment):
+    """RenderDoc's window opens and starts the program at once: it takes a capture-settings file
+    that says what to launch, and "autoStart" makes it do so without a click."""
+    renderdoc = find_renderdoc()
+    settings = {
+        "rdocCaptureSettings": 1,
+        "settings": {
+            "autoStart": True,
+            "executable": str(program),
+            "workingDir": str(cwd),
+            "commandLine": subprocess.list2cmdline(program_arguments),
+            "environment": [],
+            "inject": False,
+            "numQueuedFrames": 0,
+            "queuedFrameCap": 0,
+            # RenderDoc's own defaults, but for one: a program that starts another copy of itself
+            # (an editor opening a project) is followed into it.
+            "options": {"allowFullscreen": True, "allowVSync": True, "apiValidation": False, "captureAllCmdLists": False,
+                        "captureCallstacks": False, "captureCallstacksOnlyDraws": False, "debugOutputMute": True,
+                        "delayForDebugger": 0, "hookIntoChildren": True, "refAllResources": False, "verifyBufferAccess": False},
+        },
+    }
+    folder = Path(tempfile.gettempdir()) / "Hart" / "RenderDoc"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / (name + ".cap")
+    write_atomically(file, json.dumps(settings, indent=2) + "\n")
+    print("> " + subprocess.list2cmdline([str(renderdoc), str(file)]), flush=True)
+    # On its own: the window outlives this command and the terminal it ran in.
+    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+    subprocess.Popen([str(renderdoc), str(file)], cwd=str(cwd), env=environment, creationflags=flags, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    print(f"RenderDoc is starting {program.name}. F12 or PrtScr in the program captures a frame; the captures show up in RenderDoc's window.")
+    return 0
+
+
 def command_run(workspace, arguments):
     configuration, selected_target, _ = workspace.selection()
     name = arguments.target or selected_target
@@ -341,7 +413,12 @@ def command_run(workspace, arguments):
         raise Problem(f"{program} does not exist. Build first: HartProject.py build.")
     environment = {**os.environ, **run.get("env", {})} if run.get("env") else None
     extra = arguments.arguments[1:] if arguments.arguments[:1] == ["--"] else arguments.arguments
-    return run_command([str(program), *run.get("args", []), *extra], workspace.path(run.get("cwd", ".")), environment)
+    program_arguments = [*run.get("args", []), *extra]
+    cwd = workspace.path(run.get("cwd", "."))
+    if arguments.under == "renderdoc":
+        return run_under_renderdoc(f"{workspace.model.get('workspace', {}).get('name', 'Workspace')}-{name}-{configuration['name']}",
+                                   program, program_arguments, cwd, environment)
+    return run_command([str(program), *program_arguments], cwd, environment)
 
 
 def main(argv=None):
@@ -361,6 +438,7 @@ def main(argv=None):
     commands.add_parser("clean", help="clean the selected configuration")
     run = commands.add_parser("run", help="run a target of the selected configuration")
     run.add_argument("--target", help="default: the selected target, or the workspace's start target")
+    run.add_argument("--under", choices=["renderdoc"], help="start it from a graphics debugger, ready to capture frames")
     run.add_argument("arguments", nargs=argparse.REMAINDER, help="after --: more arguments for the program")
     arguments = parser.parse_args(argv)
     if not arguments.command:
