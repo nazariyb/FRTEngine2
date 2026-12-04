@@ -2140,6 +2140,8 @@ struct CBuildService::SImpl
 		SBuildStepId Step;
 		uint64 RegistryRevision = 0u;          // the registry's revision Ready or Failed was decided at
 		uint64 BuilderRevision = 0u;           // the builder registry's
+		uint64 RequestRegistryRevision = 0u;   // the registry's revision its step was planned and requested at (MarkCommitted)
+		uint64 RequestBuilderRevision = 0u;    // the builder registry's
 		// Decision 55: the module builder its latest plan keyed with (empty for a Core builder's), its version and its
 		// module's CodeStamp then; NoteModuleRebuilds compares them with the builder registered now.
 		FString ModuleBuilder;
@@ -3315,6 +3317,22 @@ struct CBuildService::SImpl
 		State.BuilderRevision = CBuilderRegistry::Get().GetRevision();
 	}
 
+	/**
+	 * A requested step's commit decides as of the revisions its plan was made at, not the ones now: what the step read is
+	 * what the registry said then (§7.9 "Cancellation": a file saved again mid-build is a newer request, and the newer one
+	 * wins). A registry commit while it ran - the source or a companion saved again, an upstream's file changed - or a
+	 * builder registered since leaves the decision older than now, so the next Ensure plans again and judges the entry the
+	 * step recorded against the registry now: a step that read the earlier bytes builds again, one the commit did not touch
+	 * is found current on the main thread. Without a commit in between, nothing changes: the next Ensure answers at once.
+	 */
+	static void MarkCommitted (SAssetState& State, EAssetStatus Status)
+	{
+		State.Status = Status;
+		State.Request = 0u;
+		State.RegistryRevision = State.RequestRegistryRevision;
+		State.BuilderRevision = State.RequestBuilderRevision;
+	}
+
 	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
 	static void NoteBuilder (SAssetState& State, const SKeyParts& Parts)
 	{
@@ -3519,7 +3537,7 @@ struct CBuildService::SImpl
 					CommitTransientBlocks(Id, out, nullptr);
 				}
 				state.Failure.Clear();
-				MarkDecided(state, EAssetStatus::Ready);
+				MarkCommitted(state, EAssetStatus::Ready);
 				return;
 			}
 			Counters.DdcHits += out.bDdcHit ? 1u : 0u;
@@ -3550,7 +3568,7 @@ struct CBuildService::SImpl
 				Publish(Id, out.Entry.Locations);
 			}
 			state.Failure.Clear();
-			MarkDecided(state, EAssetStatus::Ready);
+			MarkCommitted(state, EAssetStatus::Ready);
 			return;
 		}
 
@@ -3659,16 +3677,16 @@ struct CBuildService::SImpl
 			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
 		if (bKeepUnsaved && !out.bCrashRefused)
 		{
-			MarkDecided(state, EAssetStatus::Ready);   // the unsaved transient still serves
+			MarkCommitted(state, EAssetStatus::Ready);   // the unsaved transient still serves
 		}
 		else if (lastGood != nullptr)
 		{
 			Publish(Id, *lastGood);
-			MarkDecided(state, EAssetStatus::Ready);
+			MarkCommitted(state, EAssetStatus::Ready);
 		}
 		else
 		{
-			MarkDecided(state, EAssetStatus::Failed);
+			MarkCommitted(state, EAssetStatus::Failed);
 		}
 	}
 
@@ -3991,6 +4009,8 @@ struct CBuildService::SImpl
 		state.Status = EAssetStatus::Building;
 		state.RequestPriority = Priority;
 		state.RepairsAtRequest = UpstreamRepairs;
+		state.RequestRegistryRevision = Desc.Registry->GetRevision();   // what the plan read: its commit decides as of these
+		state.RequestBuilderRevision = CBuilderRegistry::Get().GetRevision();
 		const FString key = p.SchedulerKey;
 		state.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome) { CommitStore(Id, key, Outcome); });
 		return EEnsureResult::Building;

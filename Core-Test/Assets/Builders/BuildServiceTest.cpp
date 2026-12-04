@@ -653,6 +653,58 @@ TEST_F(BuildServiceTest, ASourceEditRebuildsExactlyThatAsset)
 	EXPECT_TRUE(changed.empty()) << "a source edit reaches the manager through the catalog, not DrainChanged (BuildProvider.h)";
 }
 
+// §7.9 "Cancellation": a file saved again while its build runs is a newer request, and the newer one wins. The step that
+// read the earlier bytes commits after the registry committed the later ones; its output serves until then, but the next
+// Ensure plans again (the commit decided as of the revision its plan was made at) and builds the bytes the registry holds,
+// instead of answering Ready over the earlier bytes until some later commit happens to move the registry again. Without a
+// commit in between, an Ensure after the build answers at once (no plan, no state hit).
+TEST_F(BuildServiceTest, ASourceSavedAgainWhileItsBuildRunsIsBuiltAgainAtTheNextEnsureNotServedFromTheEarlierBytes)
+{
+	WriteContent("Data/A.counting", "first");
+	WriteContent("Data/B.counting", "untouched");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	struct SReleaseOnExit
+	{
+		~SReleaseOnExit () { GReleaseHeld.store(true, std::memory_order_release); }
+	} releaseOnExit;
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(b), EEnsureResult::Ready);
+	service.SetReadSourceHookForTest(&HoldUntilReleased);
+	ASSERT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(WaitUntilHeld()) << "the step read the first bytes and waits inside its builder";
+
+	// Saved again and committed while the step runs; then the step ends and commits what it built from the first bytes.
+	WriteContent("Data/A.counting", "second, saved mid-build");
+	Rescan("/Project/Data/A.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise: "
+		"the step published what it read";
+
+	service.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: the registry moved while "
+		"its step ran";
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:second, saved mid-build")));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_EQ(service.GetCounters().StateHits, 0u);
+
+	// B's decision predates the save too: planned again, its entry is found current on the main thread, nothing built.
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	// With no commit since, the next Ensure answers from the decision: no plan, no state hit, no build.
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+}
+
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
 {
 	WriteContent("Data/B.counting", "base");
