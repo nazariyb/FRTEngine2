@@ -35,7 +35,11 @@
 //   from the model's material (create the empty document: the next run owns it by its `.frt` spelling and writes the
 //   override), while one whose default equals it, a texture and its derived flag included, is no refusal;
 // - through the dispatcher the ledger records model-materials, the Model builder's import table then names both documents'
-//   GUIDs (the Remap applied) and `validate` reports no MIG002; Git's provider and none write the same three files.
+//   GUIDs (the Remap applied) and `validate` reports no MIG002; Git's provider and none write the same three files;
+// - the step's builds read no BuildState: a root whose BuildState names values the step's DDC lacks (its owner built into
+//   another DDC) is planned as it is without that BuildState, which stays as it was; a transient build that failed on a
+//   DDC value a crash damaged is built again once the build service repaired it; every "does not build" refusal carries
+//   the build's failure (here Assimp's, for a model whose buffer is gone).
 // Every case skips in Release: the migration, the recordings' reader and the build service are dev tools.
 #include <gtest/gtest.h>
 
@@ -419,21 +423,22 @@ void CopyDuck (const CModelProject& Project)
 	Project.Write(DuckMeta, DuckMetaBefore);
 }
 
-std::filesystem::path DuckRecordings (const CModelProject& Project)
+// Demo's recorded Duck call sites (both, or only the lines naming Only).
+std::filesystem::path DuckRecordings (const CModelProject& Project, FStringView Only = {})
 {
 	const FString source = ReadText(paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / "MaterialUses-Demo.txt");
 	FString text("# FRT material uses v1\n");
 	uint32 count = 0u;
 	for (const FStringView line : source.View().Lines())
 	{
-		if (line.Contains(" model:/Project/Models/Duck/"))
+		if (line.Contains(" model:/Project/Models/Duck/") && (Only.IsEmpty() || line.Contains(Only)))
 		{
 			text += line;
 			text += '\n';
 			++count;
 		}
 	}
-	EXPECT_EQ(count, 2u);
+	EXPECT_EQ(count, Only.IsEmpty() ? 2u : 1u);
 	const auto file = Project.Tree.Tree.Root / FStringView("Записи качки.txt").ToPath();
 	test::rules::WriteFile(file, text);
 	return file;
@@ -446,11 +451,12 @@ struct SBuiltMaterial
 	graphics::SMaterialData Data;
 };
 
-// Builds fixture assets through the registry with publication to the test DDC and no BuildState on disk.
+// Builds fixture assets through the registry with publication to the test DDC (the one FRT_DDC_DIR names now) and no
+// BuildState on disk; or, given an owner root, as that root's owner builds them: its BuildState.log appended.
 class CTestBuilds
 {
 public:
-	explicit CTestBuilds (const CMigrateRig& Rig)
+	explicit CTestBuilds (const CMigrateRig& Rig, const std::filesystem::path& OwnerRoot = {})
 		: Pool(MakePoolDesc())
 	{
 		FString error;
@@ -466,10 +472,22 @@ public:
 		desc.Pool = &Pool;
 		desc.ChunkSource = Chunks.get();
 		desc.Heap = &Heap;
-		desc.bWriter = false;
+		desc.StateRoot = OwnerRoot;
+		desc.bWriter = !OwnerRoot.empty();
 		Service = CreateBuildService(desc, &error);
 		EXPECT_NE(Service, nullptr) << error.CStr();
 	}
+
+	~CTestBuilds ()
+	{
+		if (Service != nullptr)
+		{
+			Service->Quiesce();   // an owner's logs compacted and closed, as at its exit
+		}
+	}
+
+	CTestBuilds (const CTestBuilds&) = delete;
+	CTestBuilds& operator= (const CTestBuilds&) = delete;
 
 	[[nodiscard]] std::optional<SBuiltMaterial> BuildMaterial (const SGuid& Model, FStringView Label)
 	{
@@ -740,7 +758,8 @@ bool RunNamedStep (CMigrateRig& Rig, std::span<const std::filesystem::path> Uses
 // Demo in place and read-only, as C9 runs it first: a dry run over the frozen recordings. Reading Demo in place scans its
 // 56 MB of images and the step translates Sponza, Duck and Skull through its build service, so this case runs for several
 // seconds (longer in Debug); it writes nothing in the template (a reader registry and a dry run) and builds into a DDC
-// of its own.
+// of its own. It reads no Templates/Demo/Local/Assets/BuildState.log either, so a BuildState some other run left there
+// with its own DDC (a gate's) gives the same answer.
 TEST(MigrateModels, DemosDryRunInPlaceOwnsThirtyDocumentsComparesEveryCallSiteEqualAndWritesNothing)
 {
 	const CScopedDdc ddc("Demo");
@@ -890,6 +909,142 @@ TEST(MigrateModels, ADuckCopyIsMigratedItsDefaultTakesTheRecordedOverrideAndASec
 		EXPECT_TRUE(again.Output.Has("0 document(s) and 0 model meta(s) written, 2 migrated already")) << again.Output.Joined().CStr();
 	}
 	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
+}
+
+// The step judges from the sources and this process's DDC alone, never from the root's BuildState: here the copy's owner
+// built Duck's Translate step and both materials into a DDC that is gone by the dry run (as a gate's private DDC, another
+// FRT_DDC_DIR or a collected store leave it), so BuildState.log names an intermediate and two Headers no file of the step's
+// DDC holds. The dry run plans both documents as it does without that BuildState, translating Duck again, and leaves
+// BuildState.log as it was. Before the fix the step read that BuildState: Duck_mat1 was refused because its base "does not
+// build" with no reason (its stale entry published a Header no file holds) and Duck_mat0 because its transient build failed
+// on its base's stale step with nothing said, as Demo's dry run was in a worktree whose Templates/Demo/Local held a gate's
+// BuildState.
+TEST(MigrateModels, ARootWhoseBuildStateNamesValuesItsDdcLacksIsPlannedAsWithoutIt)
+{
+	const CScopedDdc ddc("Чужий стан");
+	CModelProject project("Чужий стан збірки");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	const std::filesystem::path state = GetBuildStatePath(project.Root());
+	{
+		const CScopedDdc ownerDdc("Власника");
+		CMigrateRig owner(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(owner.bOpened);
+		CTestBuilds builds(owner, project.Root());
+		ASSERT_TRUE(builds.BuildMaterial(*SGuid::Parse(DuckModelGuid), "material:blinn3-fx").has_value());
+		ASSERT_TRUE(builds.BuildMaterial(*SGuid::Parse(DuckModelGuid), "material:#default").has_value());
+	}
+	const FString stateBefore = ReadText(state);
+	ASSERT_TRUE(stateBefore.Contains("material:blinn3-fx") && stateBefore.Contains("material:#default"))
+		<< "the owner's BuildState names both materials";
+
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr() << rig.Output.Joined().CStr();
+	EXPECT_TRUE(result.Refused.empty()) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 3u) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("would write  /Project/Models/Duck/Duck_mat0.frt (base: /Project/Models/Duck/Duck.gltf#material:blinn3-fx; compared "
+		"equal over 1 call site(s))")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("would write  /Project/Models/Duck/Duck_mat1.frt (base: /Project/Models/Duck/Duck.gltf#material:#default; "
+		"albedo.texture: /Project/Models/Duck/DuckCM.png, the recorded override; compared equal over 1 call site(s))")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("built through the step's build service: 1 Translate run(s)")) << "Duck translated again for this DDC: "
+		<< rig.Output.Joined().CStr();
+	EXPECT_EQ(ReadText(state), stateBefore) << "the dry run neither reads nor writes BuildState.log";
+}
+
+// Every "does not build" refusal carries the build's failure: here Duck's buffer is gone, so its Translate step fails
+// (Assimp cannot read Duck0.bin) and so does every material of the model. Duck_mat1, whose override needs its base built
+// as a stored step, and Duck_mat0, whose planned bytes go through a transient build whose base fails, are each refused with
+// that failure in the message. Before the fix Duck_mat0's refusal said only "the transient build's [assets] warning says
+// why", and no warning said it.
+TEST(MigrateModels, ADocumentWhoseBuildFailsIsRefusedWithTheBuildsFailure)
+{
+	const CScopedDdc ddc("Збій");
+	CModelProject project("Збій збірки");
+	CopyDuck(project);
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(project.Abs("Models/Duck/Duck0.bin"), ec)) << ec.message();
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 0u);
+	EXPECT_EQ(result.Refused, (std::vector<FString> { MountPath(DuckMat1), MountPath(DuckMat0) })) << Describe(result).CStr();
+	const FString subject1 = MountPath(DuckMat1);
+	const FString subject0 = MountPath(DuckMat0);
+	EXPECT_TRUE(HasProblem(result, subject1, { "Duck.gltf#material:#default does not build (", "Translate", "Duck0.bin" })) << Describe(result).CStr();
+	EXPECT_TRUE(HasProblem(result, subject0, { "its planned document does not build (", "Translate", "Duck0.bin" })) << Describe(result).CStr();
+	for (const SDiagnostic& problem : result.Problems)
+	{
+		EXPECT_FALSE(problem.Message.Contains("warning says why")) << problem.Message.CStr();
+		EXPECT_FALSE(problem.Message.Contains("does not build ()")) << problem.Message.CStr();
+	}
+}
+
+// A DDC value that does not read back (a crash left it zero-filled at its size, M8 decision 2) is rebuilt for the step's own
+// transient builds: Duck_mat0's base is gone from the DDC (its record deleted) while Duck's intermediate is there but
+// zero-filled, so the base builds again and its first build reads the damaged intermediate; the build service arms that
+// intermediate's repair, which it gives only the next build of the edit, so the step builds the document again, Duck
+// translating once more, and the document is planned as with a whole DDC. Before the fix the transient build that failed
+// on it was never run again and Duck_mat0 was refused.
+TEST(MigrateModels, ATransientBuildThatFailedOnADamagedDdcValueIsBuiltAgainAfterItsRepair)
+{
+	const CScopedDdc ddc("Пошкоджений");
+	CModelProject project("Пошкоджений кеш");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project, DuckMat0Guid) };
+	const auto run = [&] (CMigrateRig& Rig)
+	{
+		const SMigrateResult result = Rig.Run(uses);
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr() << Rig.Output.Joined().CStr();
+		EXPECT_EQ(result.Changed, 2u) << Rig.Output.Joined().CStr();
+		EXPECT_TRUE(Rig.Output.Has("would write  /Project/Models/Duck/Duck_mat0.frt (base: /Project/Models/Duck/Duck.gltf#material:blinn3-fx; "
+			"compared equal over 1 call site(s))")) << Rig.Output.Joined().CStr();
+	};
+	{
+		CMigrateRig warm(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(warm.bOpened);
+		run(warm);
+	}
+	// Every value file zero-filled at its size, and every record but the intermediates' deleted.
+	uint32 zeroed = 0u;
+	uint32 deleted = 0u;
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(ddc.Dir / "Values", ec))
+	{
+		if (entry.is_regular_file(ec))
+		{
+			const std::vector<uint8> zeros(static_cast<size_t>(entry.file_size(ec)), uint8(0u));
+			ASSERT_TRUE(platform::WriteFileBytes(entry.path(), zeros)) << entry.path();
+			++zeroed;
+		}
+	}
+	for (const std::filesystem::directory_entry& bucket : std::filesystem::directory_iterator(ddc.Dir / "Records", ec))
+	{
+		if (bucket.path().filename() == "Intermediate")
+		{
+			continue;
+		}
+		for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(bucket.path(), ec))
+		{
+			if (entry.is_regular_file(ec))
+			{
+				++deleted;
+			}
+		}
+		std::filesystem::remove_all(bucket.path(), ec);
+	}
+	ASSERT_GT(zeroed, 0u) << "Duck's intermediate is stored as a value file";
+	ASSERT_GT(deleted, 0u) << "the material's record went";
+	ASSERT_TRUE(std::filesystem::exists(ddc.Dir / "Records" / "Intermediate"));
+
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	run(rig);
+	EXPECT_TRUE(rig.Output.Has("built through the step's build service: 1 Translate run(s)")) << "the damaged intermediate rebuilt: "
+		<< rig.Output.Joined().CStr();
 }
 
 // The primitive retrieval order governs labels and Remap order because indices in recordings belong to Assimp. Only a
