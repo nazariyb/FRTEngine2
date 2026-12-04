@@ -10,12 +10,18 @@
 // - an owner's Finalize resolves {zero GUID, SubId(label)} to its own sub-entry's id and FindSlot to that slot, never to
 //   another asset's sub-entry of the same label, loaded beside it; a renamed label (the sub-entry keeps its old SubId, an
 //   alias {own GUID, SubId(new label)} names it) resolves through the alias index to the canonical id;
-// - a label the owner lacks resolves to nothing even while another asset's sub-entry of that label is loaded: the test
-//   model takes no slot for it (bDepsSettled false) and still finalizes (R9b's model type fails on a mesh import that names
-//   no slot and keeps a null handle for a material one);
-// - SubId 0 still resolves to the owner itself.
+// - a label the owner lacks resolves to nothing even while another asset's sub-entry of that label is loaded, and even when
+//   an alias carries {owner's GUID, that SubId} to the other asset's sub-entry (an id ledger or a meta moving a sub-id to
+//   another file): a zero GUID never names another asset; the test model takes no slot for it (bDepsSettled false) and
+//   still finalizes (R9b's model type fails on a mesh import that names no slot and keeps a null handle for a material one);
+// - SubId 0 resolves to the owner itself, and from a sub-entry to its asset (§4.5: the owner's GUID substituted, the SubId
+//   kept), as a sibling's SubId resolves to the sibling;
+// - the owners' sub-entries are their hard dependencies (a glTF's own edges, the G1 amendment; HARDDEPS; the fake's), and
+//   FindSlot answers only a slot the load pinned (AssetType.h; M9a decision 2: the payload's imports are private refs its
+//   slot holds): an import whose slot is resident but which the closure does not list finds nothing.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -51,7 +57,9 @@ namespace
 {
 // Two models, each with its own "mesh:#flat" and one material: A's "material:Body" was renamed from "material:Old", so its
 // sub-entry keeps the old label's SubId and an alias {A, SubId("material:Body")} names it; B's is "material:Gone", a label A
-// imports but does not have. Owners load as the test Model (EAssetTypeIndex::Raw), sub-entries as the test Blob (Texture).
+// imports but does not have, and an alias {A, SubId("material:Gone")} names B's (a sub-id moved to another file). Each owner's
+// sub-entries are its hard dependencies. Owners load as the test Model (EAssetTypeIndex::Raw), sub-entries as the test Blob
+// (Texture).
 struct SScenario
 {
 	SGuid A = MakeProvisionalGuid("/Project/Моделі/A.gltf");
@@ -65,6 +73,11 @@ struct SScenario
 	[[nodiscard]] std::vector<SAssetId> Records () const
 	{
 		return { { A, 0u }, { A, Mesh }, { A, Old }, { B, 0u }, { B, Mesh }, { B, Gone } };
+	}
+	// The owner's hard dependencies: its own sub-entries.
+	[[nodiscard]] std::vector<SAssetId64> SubsOf (const SGuid& Owner) const
+	{
+		return Owner == A ? std::vector<SAssetId64> { Id(A, Mesh), Id(A, Old) } : std::vector<SAssetId64> { Id(B, Mesh), Id(B, Gone) };
 	}
 	[[nodiscard]] static FString TextOf (const SAssetId& Id, const SScenario& S)
 	{
@@ -85,9 +98,10 @@ const test::STestModel& ModelOf (HAsset Slot)
 /**
  * The scenario over World's manager (whose catalog describes SScenario's records): each record's chunks published, every
  * sub-entry loaded and held, then B, then A. Checks what FindAssetId answers, the slots' ids and what each owner's
- * Finalize resolved its "import-own" lines to.
+ * Finalize, and A's mesh's, resolved "this asset" to. bCrossAlias: the catalog has the alias {A, Gone} -> {B, Gone} (the
+ * cooked and the fake one; the dev catalog's aliases are its records' own, which never name another asset's sub-entry).
  */
-void RunScenario (CStreamableTestWorld& World, const ICatalog& Catalog, const SScenario& S)
+void RunScenario (CStreamableTestWorld& World, const ICatalog& Catalog, const SScenario& S, bool bCrossAlias)
 {
 	for (const SAssetId& id : S.Records())
 	{
@@ -102,7 +116,20 @@ void RunScenario (CStreamableTestWorld& World, const ICatalog& Catalog, const SS
 	EXPECT_FALSE(Catalog.FindAssetId(S.Id(S.A, S.Body)).has_value()) << "an alias is not followed";
 	EXPECT_EQ(Catalog.ResolveAlias(S.Id(S.A, S.Body)), S.Id(S.A, S.Old)) << "the renamed label's alias";
 	EXPECT_FALSE(Catalog.FindAssetId(S.Id(S.A, S.Gone)).has_value()) << "A has no such sub-entry";
+	if (bCrossAlias)
+	{
+		EXPECT_EQ(Catalog.ResolveAlias(S.Id(S.A, S.Gone)), S.Id(S.B, S.Gone)) << "the premise: an alias carries A's label to B's sub-entry";
+	}
 	EXPECT_FALSE(Catalog.FindAssetId(SAssetId64 { 0x5E1Fu }).has_value());
+	for (const SGuid& owner : { S.A, S.B })
+	{
+		std::vector<SAssetId64> closure;
+		Catalog.ForEachHardDependency(S.Id(owner), [&] (SAssetId64 Target, bool /*bRow*/) { closure.push_back(Target); });
+		std::sort(closure.begin(), closure.end(), [] (SAssetId64 X, SAssetId64 Y) { return X.Value < Y.Value; });
+		std::vector<SAssetId64> expected = S.SubsOf(owner);
+		std::sort(expected.begin(), expected.end(), [] (SAssetId64 X, SAssetId64 Y) { return X.Value < Y.Value; });
+		EXPECT_EQ(closure, expected) << "the premise: an owner's closure is its own sub-entries";
+	}
 
 	SAssetId64 selfZero;
 	World.Types.Model.FinalizeHook = [&] (const SFinalizeContext& Context)
@@ -110,6 +137,17 @@ void RunScenario (CStreamableTestWorld& World, const ICatalog& Catalog, const SS
 		if (Context.Id == S.Id(S.A))
 		{
 			selfZero = Context.ResolveId(SAssetId { SGuid {}, 0u });
+		}
+	};
+	// A's mesh, a sub-entry, resolving "this asset" (§4.5: its asset's GUID with the import's SubId): SubId 0 its asset, its
+	// own SubId itself, a sibling's the sibling.
+	std::vector<SAssetId64> fromMesh;
+	World.Types.Blob.FinalizeHook = [&] (const SFinalizeContext& Context)
+	{
+		if (Context.Id == S.Id(S.A, S.Mesh))
+		{
+			fromMesh = { Context.ResolveId(SAssetId { SGuid {}, 0u }), Context.ResolveId(SAssetId { SGuid {}, S.Mesh }),
+				Context.ResolveId(SAssetId { SGuid {}, S.Body }), Context.ResolveId(SAssetId { SGuid {}, S.Gone }) };
 		}
 	};
 
@@ -144,16 +182,24 @@ void RunScenario (CStreamableTestWorld& World, const ICatalog& Catalog, const SS
 
 	const test::STestModel& modelA = ModelOf(aSlot);
 	EXPECT_EQ(modelA.OwnIds, (std::vector<SAssetId64> { S.Id(S.A, S.Mesh), S.Id(S.A, S.Old), SAssetId64 {} }))
-		<< "its own mesh; its renamed material through the alias index; a label it lacks resolves to nothing although B's is loaded";
+		<< "its own mesh; its renamed material through the alias index; a label it lacks resolves to nothing although B's is loaded "
+		   "and an alias names it";
 	EXPECT_EQ(modelA.Deps, (std::vector<HAsset> { aMesh, aBody, HAsset {} })) << "never B's slot of the same label";
 	EXPECT_FALSE(modelA.bDepsSettled);
 	EXPECT_EQ(selfZero, a) << "SubId 0 is the owner itself, as before";
+	EXPECT_EQ(fromMesh, (std::vector<SAssetId64> { a, S.Id(S.A, S.Mesh), S.Id(S.A, S.Old), SAssetId64 {} }))
+		<< "from A's mesh: A, the mesh itself, its sibling through the alias index, and never B's";
+	for (const HAsset dep : { aMesh, aBody })
+	{
+		EXPECT_GE(World.CountOf(dep, ESlotCount::Private), 1u) << "A holds what it found (§8.7)";
+	}
 
 	const test::STestModel& modelB = ModelOf(bSlot);
 	EXPECT_EQ(modelB.OwnIds, (std::vector<SAssetId64> { S.Id(S.B, S.Mesh), S.Id(S.B, S.Gone) }));
 	EXPECT_EQ(modelB.Deps, (std::vector<HAsset> { bMesh, bGone }));
 	EXPECT_TRUE(modelB.bDepsSettled);
 	World.Types.Model.FinalizeHook = nullptr;
+	World.Types.Blob.FinalizeHook = nullptr;
 }
 }
 
@@ -182,6 +228,13 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverTheD
 			SRecordUpsert record = registry_test::MakeRecord(Path, types.Model, "Model.Gltf");
 			record.Guid = Guid;
 			record.AssetType = EAssetTypeIndex::Raw;   // the test Model
+			for (const SSubEntryDecl& sub : Subs)
+			{
+				// The record's hard edge to each of its own sub-entries, by "<file>#<label>", as a glTF's Analyze declares it.
+				SEdgeDecl& edge = record.Edges.emplace_back();
+				edge.TargetPath = FString::Format("{}#{}", Path, sub.Label);
+				edge.Flags = EDepFlags::Hard | EDepFlags::Declared;
+			}
 			record.SubEntries = std::move(Subs);        // their type's asset type, Texture: the test Blob
 			record.Aliases = std::move(Aliases);
 			delta.RecordUpserts.push_back(std::move(record));
@@ -205,7 +258,7 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverTheD
 		desc.Catalog = &catalog;
 		desc.Name = "SelfImportDev";
 		CStreamableTestWorld world(desc);
-		RunScenario(world, catalog, s);
+		RunScenario(world, catalog, s, false);
 		world.ShutDown();
 		EXPECT_EQ(world.LeakedSlots, 0u);
 	}
@@ -239,8 +292,18 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverACoo
 		const FString header = SScenario::TextOf(id, s);
 		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, header.Len(), header.Len(),
 			hash::HashContent(header.View().AsBytes()) });
+		if (id.SubId == 0u)
+		{
+			for (const SAssetId64 sub : s.SubsOf(id.Guid))
+			{
+				record.HardDependencies.emplace_back(sub, false);
+			}
+			std::sort(record.HardDependencies.begin(), record.HardDependencies.end(),
+				[] (const auto& X, const auto& Y) { return X.first.Value < Y.first.Value; });
+		}
 	}
 	cooked.Aliases.emplace_back(s.Id(s.A, s.Body), s.Id(s.A, s.Old));
+	cooked.Aliases.emplace_back(s.Id(s.A, s.Gone), s.Id(s.B, s.Gone));
 	std::vector<uint8> bytes;
 	FString error;
 	ASSERT_TRUE(WriteCookedRegistry(cooked, bytes, nullptr, &error)) << error.CStr();
@@ -256,7 +319,7 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverACoo
 	desc.Catalog = &catalog;
 	desc.Name = "SelfImportCooked";
 	CStreamableTestWorld world(desc);
-	RunScenario(world, catalog, s);
+	RunScenario(world, catalog, s, true);
 	world.ShutDown();
 	EXPECT_EQ(world.LeakedSlots, 0u);
 }
@@ -272,8 +335,16 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverTheF
 	{
 		world.Catalog.Add(id, id.SubId == 0u ? test::STestAssetTypes::ModelIndex : test::STestAssetTypes::BlobIndex);
 	}
+	for (const SGuid& owner : { s.A, s.B })
+	{
+		for (const SAssetId64 sub : s.SubsOf(owner))
+		{
+			world.Catalog.AddHardDependency(s.Id(owner), sub);
+		}
+	}
 	world.Catalog.AddAlias(s.Id(s.A, s.Body), s.Id(s.A, s.Old));
-	RunScenario(world, world.Catalog, s);
+	world.Catalog.AddAlias(s.Id(s.A, s.Gone), s.Id(s.B, s.Gone));
+	RunScenario(world, world.Catalog, s, true);
 
 	// An owner whose record names no persistent id: its slot has none, and its own-label import finds nothing.
 	const SGuid anonymous = MakeDerivedGuid(SGuid {}, "self-import-test", "anonymous");
@@ -290,4 +361,48 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverTheF
 	EXPECT_FALSE(world.Table.GetAssetId(slot).IsValid());
 	EXPECT_EQ(ModelOf(slot).OwnIds, std::vector<SAssetId64> { SAssetId64 {} });
 	EXPECT_EQ(ModelOf(slot).Deps, std::vector<HAsset> { HAsset {} });
+}
+
+// FindSlot answers only a slot the load pinned (AssetType.h's contract; M9a decision 2: a payload's imports are private refs
+// its slot holds): a model whose text names X ("hard <X>") while its record lists no hard dependency finds no slot for X
+// although X is Ready and held by the test - whether it found one must not depend on what else loaded first - and a model
+// whose record lists X finds X's slot and holds it.
+TEST(StreamableSelfImport, AFinalizeFindsOnlyTheSlotsItsLoadPinned)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .Name = "FinalizePins" });
+	const SGuid xGuid = MakeDerivedGuid(SGuid {}, "self-import-test", "x");
+	const SAssetId64 x = MakeAssetId64(SAssetId { xGuid, 0u });
+	const SAssetId64 loose = MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "self-import-test", "loose"), 0u });
+	const SAssetId64 pinned = MakeAssetId64(SAssetId { MakeDerivedGuid(SGuid {}, "self-import-test", "pinned"), 0u });
+	const FString text = FString::Format("model\nhard {}", xGuid.ToString());
+	world.AddAsset(x, test::STestAssetTypes::BlobIndex, { "x" });
+	world.AddAsset(loose, test::STestAssetTypes::ModelIndex, { text });
+	world.AddAsset(pinned, test::STestAssetTypes::ModelIndex, { text });
+	world.Catalog.AddHardDependency(pinned, x);
+
+	CStreamableHandle xHandle = world.Get().Request(std::span<const SAssetId64>(&x, 1u), ELoadPriority::High);
+	ASSERT_TRUE(xHandle.WaitUntilComplete(10.0));
+	const HAsset xSlot = xHandle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(xSlot), EAssetState::Ready);
+
+	CStreamableHandle looseHandle = world.Get().Request(std::span<const SAssetId64>(&loose, 1u), ELoadPriority::High);
+	ASSERT_TRUE(looseHandle.WaitUntilComplete(10.0));
+	const HAsset looseSlot = looseHandle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(looseSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(looseSlot).Deps, std::vector<HAsset> { HAsset {} }) << "X is resident, but the load did not pin it";
+	EXPECT_FALSE(ModelOf(looseSlot).bDepsSettled);
+
+	CStreamableHandle pinnedHandle = world.Get().Request(std::span<const SAssetId64>(&pinned, 1u), ELoadPriority::High);
+	ASSERT_TRUE(pinnedHandle.WaitUntilComplete(10.0));
+	const HAsset pinnedSlot = pinnedHandle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(pinnedSlot), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(pinnedSlot).Deps, std::vector<HAsset> { xSlot });
+	EXPECT_TRUE(ModelOf(pinnedSlot).bDepsSettled);
+	EXPECT_EQ(world.CountOf(xSlot, ESlotCount::Private), 1u) << "the pinned model's private ref, and the loose one's none";
+
+	looseHandle.Release();
+	pinnedHandle.Release();
+	xHandle.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.LeakedSlots, 0u);
 }
