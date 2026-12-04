@@ -1381,18 +1381,34 @@ SCookResult RunCook (const SCookDesc& Desc)
 	result.Report.CookId = result.CookId.IsValid() ? result.CookId.ToString() : FString();
 	// A listed file goes with its companions (M9a decision 38): the files its importer reads besides it, which its record names
 	// (a glTF's .bin buffers, and an image no importer claims, .ktx2, .webp or .dds), so a package ships no model source. Each
-	// one that is a live companion file now, by the store's spelling of it: one the source names that is not there lists
-	// nothing (its build failed the cook already, or nothing reads it), so the packager never meets a line naming no file.
+	// one that is a file now: a live companion file by the store's spelling of it, and one a rule keeps out of the registry
+	// (Scan.Exclude on a buffer: an Excluded FILES row, or none), which the importer's Translate step still reads from its
+	// mount, by its record's spelling when it is on its mount. One the source names that is not there lists nothing (its
+	// build failed the cook already, or nothing reads it), so the packager never meets a line naming no file; one that is a
+	// record of its own (a Scan.Raw rule's) ships by that record's rule.
 	const auto listFile = [&] (SRecordId Record, FStringView MountPath)
 	{
 		result.CookedSources.emplace_back(MountPath);
 		view.ForEachCompanion(Record, [&] (FStringView Companion)
 		{
 			SFileData companion;
-			const std::optional<uint32> row = view.FindFile(Companion);
-			if (row && view.GetFile(*row, companion) && companion.Class == EFileClass::Companion)
+			if (const std::optional<uint32> row = view.FindFile(Companion); row && view.GetFile(*row, companion))
 			{
-				result.CookedSources.emplace_back(companion.MountPath);
+				if (companion.Class == EFileClass::Companion)
+				{
+					result.CookedSources.emplace_back(companion.MountPath);
+					return;
+				}
+				if (companion.Class != EFileClass::Excluded)
+				{
+					return;   // a record of its own
+				}
+			}
+			const std::optional<std::filesystem::path> file = Desc.Registry->GetMounts().FromMountPath(Companion);
+			const std::optional<platform::SFileStat> stat = file ? platform::Stat(*file) : std::nullopt;
+			if (stat && !stat->bDirectory)
+			{
+				result.CookedSources.emplace_back(Companion);
 			}
 		});
 	};

@@ -699,6 +699,23 @@ TEST_F(CookModelTest, AModelWhoseOwnMeshATypesRuleExcludesIsCook001)
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
 }
 
+// A companion a rule keeps out of the registry (Scan.Exclude on the model's buffer) is still read by its Translate step, so
+// CookedSources.txt lists it with its model, and the packager ships no model source.
+TEST_F(CookModelTest, ABufferAScanRuleExcludesIsListedWithItsModel)
+{
+	Tree->WriteProjectRules(FString::Format("FormatVersion: 1\nScan:\n  Exclude: [ \"{}\" ]\n", ModelBinPath).View());
+	WriteModel();
+	StartRegistry();
+	SFileData file;
+	const std::optional<uint32> row = Registry->Live().FindFile(ModelBinPath);
+	ASSERT_FALSE(row && Registry->Live().GetFile(*row, file) && file.Class == EFileClass::Companion) << "the premise: the scan keeps it out";
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Builds.Translated, 1u) << "Translate read the buffer from its mount";
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(ModelBinPath), FString(TilePath), FString(ModelPath) }))
+		<< "the model, its excluded buffer and its texture's image";
+}
+
 // SubAssets.Remap naming a sibling that is no material - the model's own `image:#0` or glTF-native `mesh:#0` - is the Model
 // builder's BUILD001 at SubAssets.Remap.<label> (decision 16; S1's F2: the target's type from the registry), so the cook
 // fails on the model's build and publishes nothing; the closure, which passes over edges inside their own file, adds no
