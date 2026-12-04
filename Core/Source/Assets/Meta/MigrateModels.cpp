@@ -1053,6 +1053,15 @@ public:
 					ToDisplayText(model.MountPath), document.Index, model.Refusal));
 				continue;
 			}
+			// The document's GUID goes into the model's Remap, so it must be the one its meta holds: without a paired meta the
+			// registry's GUID is provisional, and the meta's creation or repair would replace it, leaving the Remap naming nothing.
+			if (const std::optional<SStoredFile> stored = FindStoredFile(View(), document.MountPath); !stored.has_value() || stored->MetaState != EMetaState::Paired)
+			{
+				Refuse(document, FString::Format("{} has no meta, or one that does not read, so its GUID is provisional and the model's SubAssets.Remap "
+					"would name a GUID the meta's repair replaces: run FRT.bat assets migrate metas{} (or repair its meta), then run migrate {} again",
+					ToDisplayText(document.MountPath), EngineSwitch(), Step));
+				continue;
+			}
 			if (document.Index >= model.Labels.size() || model.Labels[document.Index].IsEmpty())
 			{
 				Refuse(document, FString::Format("{} was used as {}'s material {}, which has no label: {} (GltfLabels give an undeclared, "

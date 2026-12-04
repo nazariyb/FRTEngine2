@@ -1358,6 +1358,29 @@ TEST(MigrateModels, AModelWithoutAMetaRefusesItsDocuments)
 	EXPECT_FALSE(std::filesystem::exists(project.Abs("Models/Модель/Модель.gltf.meta")));
 }
 
+// An owned document whose meta does not read has a provisional GUID: writing it into the model's Remap would leave the
+// entry naming nothing once the meta is repaired, so the document is refused, naming the repair, and nothing is planned
+// for it. Before the fix the dry run planned the document and the Remap entry with the provisional GUID.
+TEST(MigrateModels, AnOwnedDocumentWhoseMetaDoesNotReadIsRefusedForItsProvisionalGuid)
+{
+	const CScopedDdc ddc("Тимчасовий");
+	CModelProject project("Тимчасовий ідентифікатор");
+	WriteModel(project, ModelFolder, "Модель", ModelGuid, MakeUnnamedModel(1u));
+	project.Write(MaterialPath(0u), EmptyMaterial);
+	project.Write(FString::Format("{}.meta", MaterialPath(0u)), "FormatVersion: 1\nGuid: [ broken\n");
+	const std::filesystem::path uses[] = { WriteUses(project, "Тимчасовий.txt", {
+		MakeUse({}, MountPath(MaterialPath(0u, ".frtmat.yml")), ModelPath, 0u, {}),
+	}) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 0u) << rig.Output.Joined().CStr();
+	const FString doc = MountPath(MaterialPath(0u));
+	EXPECT_EQ(result.Refused, (std::vector<FString> { doc })) << Describe(result).CStr();
+	EXPECT_TRUE(HasProblem(result, doc, { "provisional", "FRT.bat assets migrate metas" })) << Describe(result).CStr();
+}
+
 // A missing document needs to be created only when the old default would be lost. Once it exists, the same GUID-less
 // recording claims its .frt spelling and the migration preserves the old texture there.
 TEST(MigrateModels, ALostCallSiteWhoseDefaultDiffersIsRefusedAndTheEmptyDocumentItNamesIsOwnedByTheNextRun)
