@@ -218,9 +218,13 @@ struct SFileFacts
 
 // How the engine resolves. Target: the target a host builds and loads for ("Win64-D3D12", "Win64-Headless"),
 // whose `Targets:` blocks apply (its platform's blocks too); empty: none apply, only the plain fields.
+// SemanticsImporters (tests only): the importer rows GetSemanticsHash covers in place of ImporterTable's (GetImporters),
+// so a test can make the hash, and the RulesBasis, a build with other rows gave its snapshots; empty: the table's. Read
+// by the constructor alone, so the rows need not outlive it.
 struct SRulesOptions
 {
 	FString Target;
+	std::span<const SImporterDesc> SemanticsImporters;
 };
 
 // A rule file a file's chain consulted, deepest first: what explain lists.
@@ -298,15 +302,18 @@ public:
 	/**
 	 * What a file's class, importer, settings, cook rule and chunk depend on besides the rule texts, which RulesHash
 	 * alone covers: XXH3 of RulesEngineVersion (bumped when this engine's own semantics change - precedence, the
-	 * meaning of a Cook: value, IsBuiltinExcludedName's list), every ImporterTable row (name, extensions, availability, main
-	 * type, settings table with each field's name, kind, default, enum values, its enum entries' former names (M6
-	 * decision 8: they decide what a rule's or a meta's text resolves to) and Analyze relevance), the targets and their
-	 * platforms, and Options.Target. Never 0; fixed for the engine's lifetime.
+	 * meaning of a Cook: value, IsBuiltinExcludedName's list), every ImporterTable row (name, AnalyzeVersion, extensions,
+	 * availability, main type, settings table with each field's name, kind, default, enum values, its enum entries' former
+	 * names (M6 decision 8: they decide what a rule's or a meta's text resolves to) and Analyze relevance), the targets and
+	 * their platforms, and Options.Target. Never 0; fixed for the engine's lifetime.
 	 *
 	 * It goes into each snapshot file through GetRulesBasis (the snapshot header's RulesBasis, Snapshot.h): a later
 	 * build that adds an extension claim, makes an importer available or changes a settings default must not leave
-	 * unchanged files with their old class and settings. Re-analysis still follows each record's AnalyzeStamp, so
-	 * this costs glob matching, not I/O. The registry should resolve with an empty Target, so the CookRule and Chunk
+	 * unchanged files with their old class and settings, and one whose importer has a new AnalyzeVersion must not leave
+	 * that importer's records with what its old Analyze declared (§5.3: "any record after an importer upgrade"; the
+	 * registry's warm scan compares an unchanged file's AnalyzeStamp only when its rule chain is re-evaluated). Re-analysis
+	 * still follows each record's AnalyzeStamp - an upgrade re-analyzes that importer's records alone - so for every other
+	 * record this costs glob matching, not I/O. The registry should resolve with an empty Target, so the CookRule and Chunk
 	 * it stores do not depend on which host wrote the snapshot (the editor and a headless host share one);
 	 * per-target values are a cook-time query on an engine made with that target.
 	 */
