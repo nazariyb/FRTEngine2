@@ -144,6 +144,10 @@ struct SCookOptions
 	uint64 (*PathHashForTest) (FStringView MountPath) = nullptr;
 	// The cook's directory moves (null: platform::MoveFileNoReplace): a test seam that makes one fail.
 	bool (*MoveForTest) (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError) = nullptr;
+	// How long the cook waits for its builds (step 6) and for a rebuild after a DDC miss, each wait on its own; negative: as
+	// long as they take (the tools). A test bounds its cooks (M9a decision 57): a step still building when the wait ends is
+	// BUILD001 ("it did not finish"), a rebuild that did not finish fails as a failed one does.
+	double BuildWaitSeconds = -1.0;
 };
 
 struct SCookDesc

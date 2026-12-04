@@ -333,6 +333,8 @@ protected:
 		WriteMeta(Relative, Guid);
 	}
 
+	// A cook of the project into <root>/<Name>/Local/Cooked/<Target>, its waits bounded (decision 57: 60 s for the builds,
+	// 60 s for a rebuild after a DDC miss, as CModelProjectTest's EnsureNow).
 	SCookResult Cook (CBuildService& Service, FStringView Name, bool bKeepGoing = false)
 	{
 		SCookDesc desc;
@@ -340,6 +342,7 @@ protected:
 		desc.Service = &Service;
 		desc.OutputDir = OutputOf(Name, Service.GetTarget());
 		desc.Options.bKeepGoing = bKeepGoing;
+		desc.Options.BuildWaitSeconds = 60.0;
 		return RunCook(desc);
 	}
 
@@ -697,6 +700,26 @@ TEST_F(CookModelTest, AModelWhoseOwnMeshATypesRuleExcludesIsCook001)
 		"not hold", ModelPath, MakeSubId(FlatMeshLabel)).View())) << cook001[0]->Message.CStr();
 	EXPECT_TRUE(FindProblems(result, Build001).empty()) << "the model builds: only the cook knows its mesh is not there" << DescribeProblems(result.Problems).CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+}
+
+// The cook's wait for its builds is bounded when its options say so (decision 57, the bound every cook of these tests has): a
+// cook from an empty DDC given no time at all ends with its model's steps still building, each BUILD001 "it did not finish",
+// and moves nothing into place.
+TEST_F(CookModelTest, ACookWhoseBuildsOutlastItsWaitFailsWithBuild001)
+{
+	WriteModel();
+	StartRegistry();
+	SCookDesc desc;
+	desc.Registry = Registry.get();
+	desc.Service = &MakeService();
+	desc.OutputDir = OutputOf("Кук", ETarget::Win64_D3D12);
+	desc.Options.BuildWaitSeconds = 0.0;
+	const SCookResult result = RunCook(desc);
+	EXPECT_FALSE(result.bSucceeded);
+	ASSERT_EQ(result.Problems.size(), 1u) << "the first failure alone:" << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Code, Build001);
+	EXPECT_TRUE(result.Problems[0].Message.Contains("its build failed: it did not finish")) << result.Problems[0].Message.CStr();
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
 }
 
 // A companion a rule keeps out of the registry (Scan.Exclude on the model's buffer) is still read by its Translate step, so

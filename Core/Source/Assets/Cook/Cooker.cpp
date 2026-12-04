@@ -844,7 +844,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 		}
 		return bDone;
-	});
+	}, options.BuildWaitSeconds);
 	// Each failed step is BUILD001 with the step's failure text: a builder's (its own diagnostics, codes included) or the
 	// scheduler's, which ran no builder ("cycle: A:<id> -> ...", "needs 'A:<id>', and there is no build step for it").
 	for (SCookAsset& asset : assets)
@@ -936,7 +936,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A DDC miss (decision 36): the service deletes the record and rebuilds; the copy is tried once more.
 			++result.Retried;
 			(void)service.ReportReadFailure(asset.Data.Id64);
-			const EEnsureResult rebuilt = service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook);
+			const EEnsureResult rebuilt = service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook, EBuildCheck::None, options.BuildWaitSeconds);
 			FString why;
 			const bool bFailedNow = service.GetFailure(asset.Data.Id64, why);   // also when Ready: decision 54's kept output
 			if (rebuilt != EEnsureResult::Ready || bFailedNow)
