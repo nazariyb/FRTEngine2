@@ -31,8 +31,9 @@
 //   published and no resource leaked. A shadow's texture never becomes the owner's before its swap: one freed unswapped
 //   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own;
 //   a replacement admitted in a Wait-scope Pump is not written by GPU ticks before the full Pump that swaps it, so one
-//   freed unswapped after them never shows; after a barrier cancel re-queued the owner's texture, a newer reload still
-//   wins over an older one.
+//   freed unswapped after them never shows; in deterministic mode such a replacement holds every later texture until its
+//   swap (a request wait finalizes there too, up to the newest waited request), so no claim order breaks; after a barrier
+//   cancel re-queued the owner's texture, a newer reload still wins over an older one.
 // - M9a amendment G4's reload cutoff asks the pool (IsCopyCurrent): after a replacement's write failed (from its batch's
 //   report on, before a tick took it in), or a replacement that superseded the swapped-in payload's pending write was
 //   cancelled, the texture shown is not the payload's, so a rebuild of the payload's same bytes is not cut off - it is
@@ -1657,6 +1658,67 @@ TEST(GpuTexturePoolTest, AReplacementIsWrittenOnlyAfterItsSwapSoAShadowFreedUnsw
 	world.World.Handles = std::move(handles);
 	world.Installed.reset();
 	world.Installed.emplace(world.Pool);
+}
+
+// Deterministic mode (M8 decision 31: no claim-order break; §16.2: residency order is request order) with a latency of one
+// frame: a full Pump starts a reload's shadow and leaves it unfinalized; a request wait for a later first load then
+// finalizes both in key order (§8.4: a wait finalizes every load keyed up to the newest waited request), the shadow's
+// replacement admitted ahead of the first load and held for its swap, which only the next full Pump's step 7 makes. The GPU
+// tick in between must not issue the later texture past the held replacement: both go in the tick after the swap, in claim
+// order.
+TEST(GpuTexturePoolTest, InDeterministicModeAReplacementHeldForItsSwapHoldsLaterTexturesSoNoClaimOrderBreaks)
+{
+	STextureWorldDesc desc = Scheduled(1u);
+	desc.World.bProvider = true;
+	desc.bDeterministic = true;
+	CTextureWorld world(desc);
+	world.World.Engine().SetDeterministic(true, 1u);
+	const SSyntheticTexture first = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 96u);
+	const SSyntheticTexture later = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 97u);
+	const SSyntheticTexture second = MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 98u);
+	const SAssetId64 idA = world.Add(1u, first);
+	const SAssetId64 idB = world.Add(2u, later);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(idA));
+	ASSERT_TRUE(world.FramesUntil([&] { return handles[0].IsComplete() && world.Pool.IsIdle() && world.World.Get().IsIdle(); }));
+	const HAsset slotA = handles[0].GetSlot();
+	ASSERT_EQ(ShownWidth(world, slotA), 64u);
+	const uint32 version = assets::detail::GetContentVersion(slotA);
+
+	// A's reload: the full Pump starts its shadow, which a latency of one frame leaves unfinalized.
+	ChangeTexture(world, idA, second);
+	world.World.Pump();
+	ASSERT_EQ(assets::detail::GetContentVersion(slotA), version);
+	// B's first load, waited for: the wait finalizes A's shadow (keyed first), then B; neither swap nor tick happens here.
+	handles.push_back(world.Claim(idB));
+	ASSERT_TRUE(handles[1].WaitUntilComplete(WaitSeconds));
+	const HAsset slotB = handles[1].GetSlot();
+	ASSERT_EQ(assets::detail::GetContentVersion(slotA), version) << "the shadow waits for the next full Pump's swap";
+	ASSERT_TRUE(world.Pool.GetSlotState(slotA).bQueued) << "A's replacement admitted, held for its swap";
+	ASSERT_TRUE(world.Pool.GetSlotState(slotB).bQueued);
+
+	// The GPU tick before that Pump: B waits behind the held replacement.
+	const size_t before = world.Device.Ops.size();
+	world.Tick();
+	EXPECT_EQ(CreatesSince(world.Device, before), 0u) << "nothing issued past the replacement held for its swap";
+	EXPECT_EQ(world.Pool.GetSrv(slotB), InvalidSrv) << "B is not published ahead of A's replacement";
+
+	// The next frame: step 7 swaps A, and its tick issues A's replacement and B together, in claim order.
+	world.Frame();
+	EXPECT_EQ(assets::detail::GetContentVersion(slotA), version + 1u) << "swapped";
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Pool.IsIdle() && world.World.Get().IsIdle(); }));
+	EXPECT_EQ(ShownWidth(world, slotA), 128u);
+	const std::vector<uint32> published = PublishedSrvs(world.Device);
+	ASSERT_GE(published.size(), 3u);
+	EXPECT_EQ(std::vector<uint32>(published.end() - 2, published.end()), (std::vector<uint32> { world.Pool.GetSrv(slotA), world.Pool.GetSrv(slotB) }))
+		<< "A's replacement, then B: the claim order";
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.ClaimOrderBreaks, 0u) << "required 0 in deterministic mode";
+	EXPECT_EQ(stats.IssueOrderBreaks, 0u);
+	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(stats.Replaced, 1u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
 }
 
 // The cutoff judges a reload in a full Pump's step 3, and the pool takes a batch's reports in at its step 8 (TickCpu) or

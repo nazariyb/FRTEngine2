@@ -52,7 +52,10 @@
  *     fence);
  *  4. issue: the queue walked in order under the upload budget (decision 7: tight bytes charged, the first texture of a tick
  *     always goes, the walk stops at the first that does not fit), a reload's replacement whose payload has not taken its
- *     owner's slot yet passed over with its place kept (AwaitsSwap); each texture's resource is created in COMMON at its
+ *     owner's slot yet (AwaitsSwap: a shadow finalized in a wait - a request wait finalizes, deterministic mode too, every
+ *     load keyed up to the newest waited request, §8.4 - swaps only in the next full Pump's step 7) passed over with its
+ *     place kept in interactive mode, and stopping the walk in deterministic mode, so no later texture is issued ahead of
+ *     it (decision 31's claim order); each texture's resource is created in COMMON at its
  *     issue (decision 6), placed in a heap of the pool's allocator (M9a decisions 28, 29: CDevice::CreateHeapAllocator
  *     ("GpuTextures"), so its memory is not zeroed), and its chunks become one group of memory-source writes (a Mip chunk
  *     one subresource, a band its rows of one, the Tail its subresource range), which cover every subresource, so nothing
@@ -872,7 +875,8 @@ struct CGpuTexturePool::SImpl
 	}
 
 	// Issues the queue's head under the upload budget as one batch (decision 7); the batch, or null when nothing went.
-	SBatch* Issue ()
+	// bDeterministic: the residency context's (TickGpu), which makes a replacement held for its swap hold the walk.
+	SBatch* Issue (bool bDeterministic)
 	{
 		if (Dispatcher == nullptr || Queue.empty())
 		{
@@ -888,7 +892,16 @@ struct CGpuTexturePool::SImpl
 			SJob* const job = *it;
 			if (AwaitsSwap(*job))
 			{
-				++it;   // its place kept for a later tick
+				// In deterministic mode it holds every later texture until the next full Pump's step 7 swaps (or frees) it, so the
+				// claim order holds (M8 decision 31: ClaimOrderBreaks 0; §16.2: residency order is request order). A request wait
+				// there finalizes every load keyed up to the newest waited request (§8.4), so a later first load can be admitted
+				// behind a shadow that waits for its swap: issuing it first would publish it ahead of the replacement. In
+				// interactive mode the walk passes over it, its place kept for a later tick.
+				if (bDeterministic)
+				{
+					break;
+				}
+				++it;
 				continue;
 			}
 			const uint64 charge = job->Desc.TightBytes;
@@ -1258,7 +1271,7 @@ void CGpuTexturePool::TickGpu (const assets::SResidencyContext& Context, CRender
 	impl.ReleasePending();
 	if (!impl.bRefusingAdmit)
 	{
-		if (SBatch* const batch = impl.Issue(); batch != nullptr && Context.bDeterministic)
+		if (SBatch* const batch = impl.Issue(Context.bDeterministic); batch != nullptr && Context.bDeterministic)
 		{
 			impl.WaitForReport(*batch);
 			impl.PublishReported(Render);
