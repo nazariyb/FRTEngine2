@@ -12,9 +12,11 @@
  * the nightly's determinism check (§11.4 "Cooks are reproducible"); it also reads every chunk of the first cook back from
  * its chunk file, decoded, and checks it against the raw hash and size of the DDC value the build service located for it
  * (M8 decision 2's package-side check: the cooked bytes are the builder's, a texture's mip chains and a mesh's streams
- * included); its directory goes when everything matches and stays to look at when anything does not. From M7 the cook converts materials too, from
- * M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them, and lists their images as converted
- * so no package of it ships them), and from M9a models with their meshes and materials, each its own cooked record.
+ * included), and prints each cook's translated and imports counts (M9a decision 38: from an empty DDC, each cooked glTF
+ * record's once); its directory goes when everything matches and stays to look at when anything does not. From M7 the
+ * cook converts materials too, from M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them,
+ * and lists their images as converted so no package of it ships them), and from M9a models with their meshes and
+ * materials, each its own cooked record.
  * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook writes a raw
  * record for each imported file of a kind still copied raw (InputActionMap and InputAction until M10). It prints each
  * failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001), the build service's translated
@@ -447,8 +449,9 @@ int32 RunCook (CCommandletContext& Context)
 				Context.PrintError(FString::Format("cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
 			}
 			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}), and the first "
-				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes, in {:.2f} s", targetName, filesA.size(), first.Report.CookId, check.Chunks,
-				check.Assets, seconds()));
+				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes; translated {} and {}, imports {} and {}, in {:.2f} s", targetName,
+				filesA.size(), first.Report.CookId, check.Chunks, check.Assets, first.Builds.Translated, second.Builds.Translated, first.Imports,
+				second.Imports, seconds()));
 		}
 		else
 		{
@@ -456,9 +459,14 @@ int32 RunCook (CCommandletContext& Context)
 				"values; both are kept in {}", targetName, differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
 			bFailed = true;
 		}
+		// Each cook's Translate runs and Assimp imports (M9a decision 38): from an empty DDC, each cooked glTF record's once.
+		const CJsonObject cooks[] = {
+			CJsonObject().AddUInt("translated", first.Builds.Translated).AddUInt("imports", first.Imports),
+			CJsonObject().AddUInt("translated", second.Builds.Translated).AddUInt("imports", second.Imports) };
 		Context.PrintJson(CJsonObject().AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
 			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
-			.AddUInt("chunksChecked", check.Chunks).AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
+			.AddUInt("chunksChecked", check.Chunks).AddObjectArray("cooks", cooks)
+			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
 }

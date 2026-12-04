@@ -919,5 +919,8 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
 	EXPECT_TRUE(verify.Output.Contains(FString::Format("\"assetsChecked\":{},\"chunksChecked\":{},", report.Assets.size(), chunks).View()))
 		<< verify.Output.CStr();
+	// Each of its two cooks from an empty DDC translated and imported Duck exactly once (decision 38; what V9's nightly
+	// checks per cook).
+	EXPECT_TRUE(verify.Output.Contains("\"cooks\":[{\"translated\":1,\"imports\":1},{\"translated\":1,\"imports\":1}],")) << verify.Output.CStr();
 #endif
 }
