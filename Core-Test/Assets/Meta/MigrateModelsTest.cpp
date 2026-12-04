@@ -338,22 +338,26 @@ std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem
 }
 
 // The paths whose bytes or time differ between two snapshots (added and removed ones too), for failure messages.
-std::string DescribeChanges (const std::map<std::filesystem::path, SFileState>& Before, const std::map<std::filesystem::path, SFileState>& After)
+FString DescribeChanges (const std::map<std::filesystem::path, SFileState>& Before, const std::map<std::filesystem::path, SFileState>& After)
 {
-	std::string text;
+	FString text;
 	for (const auto& [path, state] : After)
 	{
 		const auto found = Before.find(path);
 		if (found == Before.end() || !(found->second == state))
 		{
-			text += (found == Before.end() ? "added " : found->second.Bytes != state.Bytes ? "changed " : "touched ") + FString::FromPath(path).ToStdString() + "\n";
+			text += found == Before.end() ? "added " : found->second.Bytes != state.Bytes ? "changed " : "touched ";
+			text += FString::FromPath(path);
+			text += '\n';
 		}
 	}
 	for (const auto& [path, state] : Before)
 	{
 		if (!After.contains(path))
 		{
-			text += "removed " + FString::FromPath(path).ToStdString() + "\n";
+			text += "removed ";
+			text += FString::FromPath(path);
+			text += '\n';
 		}
 	}
 	return text;
@@ -809,7 +813,7 @@ TEST(MigrateModels, ADuckCopyIsMigratedItsDefaultTakesTheRecordedOverrideAndASec
 		EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
 		EXPECT_TRUE(again.Output.Has("0 document(s) and 0 model meta(s) written, 2 migrated already"));
 	}
-	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
 // The primitive retrieval order governs labels and Remap order because indices in recordings belong to Assimp. Only a
@@ -956,7 +960,7 @@ TEST(MigrateModels, AForcedMismatchAbortsBeforeAnyWriteAndThePrintedKeyLetsTheNe
 		EXPECT_TRUE(result.Error.Contains("nothing in /Project was written")) << Describe(result).CStr();
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
-		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 		EXPECT_EQ(rig.Output.Count("): metallic was "), 1u);
 		const FStringView difference = "migrate model-materials: /Project/Models/Duck/Duck_mat0.frt "
 			"(/Project/Models/Duck/Duck.gltf material:blinn3-fx, call site model:/Project/Models/Duck/Duck.gltf#0, "
@@ -1005,7 +1009,7 @@ TEST(MigrateModels, ADryRunWritesNothingAppendsNoBuildStateAndPrintsThePlanAndTh
 	EXPECT_TRUE(rig.Output.Has("2 document(s) and 1 model meta(s) to write"));
 	EXPECT_TRUE(rig.Output.Has(", 0 BuildState append(s)"));
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
-	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
 
@@ -1025,7 +1029,7 @@ TEST(MigrateModels, ARootThatHasNotMigratedItsLegacyMaterialsIsRefusedWritingNot
 	EXPECT_TRUE(result.Error.Contains("does not record material-refs and documents.material")) << Describe(result).CStr();
 	EXPECT_EQ(result.Changed, 0u);
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
-	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
 // Without a recording the first run cannot tell who called the documents, so it names the engines and switches that
@@ -1053,7 +1057,7 @@ TEST(MigrateModels, ModelMaterialDocumentsWithoutRecordingsAreRefusedNamingTheEn
 			EXPECT_TRUE(result.Error.Contains(remedy)) << Describe(result).CStr();
 		}
 		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
-		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 	}
 
 	project.WriteLedger({ "documents.material", "material-refs", "metas", "texture-colorspaces", "model-materials" });
@@ -1065,7 +1069,7 @@ TEST(MigrateModels, ModelMaterialDocumentsWithoutRecordingsAreRefusedNamingTheEn
 	EXPECT_EQ(result.Changed, 0u);
 	EXPECT_TRUE(result.Refused.empty());
 	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
-	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
 // The canonical writer would drop comments, so the step prints the planned document for a hand merge and commits only
@@ -1154,7 +1158,7 @@ TEST(MigrateModels, ALostCallSiteWhoseDefaultDiffersIsRefusedAndTheEmptyDocument
 		EXPECT_FALSE(result.bComplete);
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
-		{ const auto now = SnapshotFiles(project.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+		{ const auto now = SnapshotFiles(project.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 		const FString doc = MountPath(MaterialPath(0u));
 		EXPECT_EQ(result.Refused, (std::vector<FString> { doc }));
 		EXPECT_TRUE(HasProblem(result, doc, { FString::Format("create {}", doc), "$type: frt.Material", "new-meta" }))
@@ -1186,7 +1190,7 @@ TEST(MigrateModels, ALostCallSiteWhoseDefaultDiffersIsRefusedAndTheEmptyDocument
 	EXPECT_EQ(equalResult.Changed, 0u);
 	EXPECT_TRUE(equalResult.Refused.empty());
 	EXPECT_TRUE(equalRig.Vcs.GetWriteCalls().empty());
-	{ const auto now = SnapshotFiles(equal.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	{ const auto now = SnapshotFiles(equal.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
 // The dispatcher records a completed migration. A fresh registry then feeds the Remap to the Model builder so the
