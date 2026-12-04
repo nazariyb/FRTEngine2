@@ -521,16 +521,12 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		inputs.DebugName = table->GetDebugName(Instance.ModelHandle);
 	}
 #endif
-	const uint32 builtBefore = Geometry.GetStats().BlasBuilt;
+	// A build changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
 	if (const SBlasEntry* const blas = Geometry.EnsureBlas(Instance.ModelHandle, inputs, Context))
 	{
 		entry.Blas = blas->Gpu.AccelStruct;
 		entry.BlasBytes = blas->Gpu.Bytes;
 		entry.bBlasCompacted = blas->bCompacted;
-	}
-	if (Geometry.GetStats().BlasBuilt != builtBefore)
-	{
-		bOutChanged = true;
 	}
 	return entry;
 }
@@ -1017,9 +1013,15 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Geometry.UpdateCompaction(Context);
 	// Models: each drawn model's published buffers and BLAS (decisions 30, 33). A model whose mesh has no published buffers
 	// (empty, failed, not yet published) or no BLAS is no instance this frame: no draw, no TLAS instance (decision 25).
+	// A BLAS built this Update changes the scene (its count read once here: GetStats walks every mesh and BLAS).
+	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		EnsureModel(Context, instance, bChanged);
+	}
+	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
+	{
+		bChanged = true;
 	}
 	std::erase_if(FrameInstances, [this] (const SSceneInstance& Instance)
 	{

@@ -186,10 +186,12 @@ public:
 			result.bChanged = true;
 		}
 		Scene.Geometry.UpdateCompaction(Render);
+		const uint32 blasBuiltBefore = Scene.Geometry.GetStats().BlasBuilt;
 		for (const graphics::SSceneInstance& instance : Scene.FrameInstances)
 		{
 			(void)Scene.EnsureModel(Render, instance, result.bChanged);
 		}
+		result.bChanged = result.bChanged || Scene.Geometry.GetStats().BlasBuilt != blasBuiltBefore;
 		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
 		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
 		std::erase_if(Scene.FrameInstances, [&Scene] (const graphics::SSceneInstance& Instance)
