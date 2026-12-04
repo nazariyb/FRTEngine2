@@ -6,25 +6,34 @@
 //   decision 39's (Sponza_mat1 -> #3, Sponza_mat12 -> #2, Sponza_mat25 -> #default, Duck's blinn3-fx, Skull's defaultMat);
 //   Duck_mat1 and scene_mat1 (the models' #default) take their recorded override as albedo.texture; nothing is written and
 //   nothing appended to BuildState. Once C9 has migrated Demo the same run finds every document migrated already: 0 files.
-// - a copy of Duck/ with its two recorded call sites: each document gains `base:` naming its label (Duck_mat0 ->
+// - a copy of Duck/ before the migration (its documents and meta written from their pre-migration bytes, since C9 migrates
+//   the template's) with its two recorded call sites: each document gains `base:` naming its label (Duck_mat0 ->
 //   blinn3-fx, Duck_mat1 -> #default) and keeps every authored key; Duck_mat1, whose base has no base colour texture and
 //   which sets none, takes its recorded override as albedo.texture; Duck.gltf.meta keeps its GUID and gains the two Remap
 //   entries in Assimp index order (the meta writer); the documents and the meta go through one CheckOut; a second run in a
-//   new registry writes nothing and changes no byte or time, Local/ included, with no comparison;
+//   new registry, the named step through the dispatcher once the ledger records it, writes nothing and changes no byte or
+//   time, Local/ included, with no comparison;
 // - a synthetic glTF whose primitives use its three materials out of document order: labels follow Assimp's retrieval
 //   order (its _mat1 is the material retrieved second, not glTF #1), #default last, and the Remap entries follow it; the
 //   recorded override is written only where neither the document nor its base has a base colour texture; every recorded
-//   call site's planned document, built through the transient build, equals the old read;
+//   call site's planned document, built through the transient build, equals the old read; an override whose texture has a
+//   variant of the albedo slot's space is written as that variant, as the pre-M9a runtime claimed it (validate clean);
 // - ownership comes from the recordings: one model call site migrates, a document a model and standalone code both use
 //   is refused (its bytes kept), a standalone-only one and a `_mat<N>` beside the model no use names are left;
-// - a forced mismatch (the recorded-default seam) aborts before any write, Local/ included, printing decision 39's line and
-//   its remedy; writing the printed `metallic: 0.25` into the document lets the next run migrate it, keeping that key;
+// - a forced mismatch (the recorded-default seam) aborts before any write, Local/ included, the dispatcher answering
+//   incomplete (AssetTool exits 1) and recording nothing, printing decision 39's line and its remedy; writing the printed
+//   `metallic: 0.25` into the document lets the next run migrate it, keeping that key, and record the step;
+// - a document whose base: is in place while its Remap entry is not (a plan merged by hand) is built as it is and
+//   compared before the entry is written; a base: naming the material by its native id is written again by label;
 // - a dry run writes nothing, appends nothing to BuildState, and prints the plan and the comparison;
 // - refusals, each naming its remedy: a root that does not record material-refs and documents.material; `_mat<N>`
 //   documents and no --material-uses (the M7/M8 engine's recorder, or Demo's frozen golden), while a root that recorded the
-//   step leaves them as standalone; a document with comments (its planned bytes printed, the others migrated); a model
-//   without a meta; a `-` call site whose default differs from the model's material (create the empty document: the next
-//   run owns it by its `.frt` spelling and writes the override), while one whose default equals it is no refusal;
+//   step leaves them as standalone, and without recordings a `.glb` model's documents and a document without its Remap
+//   entry count as unmigrated; a document with comments (its planned bytes printed once they compare equal, the others
+//   migrated; the merged plan then writes only its Remap entry); a model without a meta, its documents and its `-` call
+//   sites alike; an owned document whose meta does not read (a provisional GUID); a `-` call site whose default differs
+//   from the model's material (create the empty document: the next run owns it by its `.frt` spelling and writes the
+//   override), while one whose default equals it, a texture and its derived flag included, is no refusal;
 // - through the dispatcher the ledger records model-materials, the Model builder's import table then names both documents'
 //   GUIDs (the Remap applied) and `validate` reports no MIG002; Git's provider and none write the same three files.
 // Every case skips in Release: the migration, the recordings' reader and the build service are dev tools.
@@ -695,6 +704,36 @@ public:
 	CScopedMigrationSteps (const CScopedMigrationSteps&) = delete;
 	CScopedMigrationSteps& operator= (const CScopedMigrationSteps&) = delete;
 };
+
+// The model-materials step available, as C9's availability commit makes it (the engine's table names its milestone until then).
+constexpr SMigrationStep ModelMaterialsTable[] = { { "model-materials", "M9a", true, {}, &MigrateModelMaterials } };
+
+/**
+ * `FRT.bat assets migrate model-materials` in process: the step planned by name (a named step runs even when the ledger
+ * records it, unlike --all) and run through the dispatcher, which records it once complete. The dispatcher's answer is the
+ * commandlet's exit status: true is 0, false is 1 (MetaCommandlets.cpp, `bComplete ? ExitSuccess : ExitProblems`). Out is
+ * the step's result as the dispatcher reports it.
+ */
+bool RunNamedStep (CMigrateRig& Rig, std::span<const std::filesystem::path> Uses, SMigrateResult& Out)
+{
+	const CScopedMigrationSteps steps(ModelMaterialsTable);
+	const SMigratePlan plan = PlanMigrations("model-materials", Rig.Root);
+	EXPECT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty())
+		<< plan.Error.CStr() << plan.InternalError.CStr() << plan.UsageError.CStr();
+	if (plan.Steps.size() != 1u)
+	{
+		ADD_FAILURE() << "the named step is planned once, recorded or not: " << plan.Steps.size() << " step(s)";
+		return false;
+	}
+	uint32 reported = 0u;
+	const bool bComplete = RunMigrations(plan.Steps, Rig.Context(Uses), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
+	{
+		Out = Result;
+		++reported;
+	});
+	EXPECT_EQ(reported, 1u);
+	return bComplete;
+}
 }
 
 
@@ -836,15 +875,19 @@ TEST(MigrateModels, ADuckCopyIsMigratedItsDefaultTakesTheRecordedOverrideAndASec
 			"albedo.texture: /Project/Models/Duck/DuckCM.png, the recorded override; compared equal over 1 call site(s))"));
 	}
 
+	// The second run is `migrate model-materials` once the ledger records the step: the named step still runs (through the
+	// dispatcher, as AssetTool runs it) and writes nothing, the ledger and Local/ included.
+	project.WriteLedger({ "documents.material", "material-refs", "metas", "texture-colorspaces", "model-materials" });
 	const auto before = SnapshotFiles(project.Root());
 	{
 		CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
 		ASSERT_TRUE(again.bOpened);
-		const SMigrateResult result = again.Run(uses);
+		SMigrateResult result;
+		EXPECT_TRUE(RunNamedStep(again, uses, result)) << Describe(result).CStr();
 		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
-		EXPECT_TRUE(again.Output.Has("0 document(s) and 0 model meta(s) written, 2 migrated already"));
+		EXPECT_TRUE(again.Output.Has("0 document(s) and 0 model meta(s) written, 2 migrated already")) << again.Output.Joined().CStr();
 	}
 	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
@@ -1033,7 +1076,9 @@ TEST(MigrateModels, AForcedMismatchAbortsBeforeAnyWriteAndThePrintedKeyLetsTheNe
 		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
 		ASSERT_TRUE(rig.bOpened);
 		const auto before = SnapshotFiles(project.Root());
-		const SMigrateResult result = rig.Run(uses);
+		SMigrateResult result;
+		EXPECT_FALSE(RunNamedStep(rig, uses, result)) << "AssetTool exits 1: " << Describe(result).CStr();
+		EXPECT_FALSE(result.bRecorded);
 		EXPECT_FALSE(result.bComplete);
 		EXPECT_TRUE(result.Error.Contains("nothing in /Project was written")) << Describe(result).CStr();
 		EXPECT_EQ(result.Changed, 0u);
@@ -1052,12 +1097,17 @@ TEST(MigrateModels, AForcedMismatchAbortsBeforeAnyWriteAndThePrintedKeyLetsTheNe
 	project.Write(DuckMat0, FString::Format("{}metallic: 0.25\n", old));
 	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
 	ASSERT_TRUE(again.bOpened);
-	const SMigrateResult result = again.Run(uses);
+	SMigrateResult result;
+	EXPECT_TRUE(RunNamedStep(again, uses, result)) << Describe(result).CStr();
 	ASSERT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_TRUE(result.bRecorded);
 	EXPECT_EQ(result.Changed, 3u);
 	reflect::CDataTree doc;
 	ASSERT_TRUE(reflect::ParseYaml(project.Read(DuckMat0), doc));
 	EXPECT_EQ(doc.GetRoot().Find("metallic").AsDouble(), 0.25);
+	SMigrationsFile ledger;
+	ASSERT_TRUE(ReadMigrations(project.Root(), ledger));
+	EXPECT_NE(std::find(ledger.Applied.begin(), ledger.Applied.end(), FString("model-materials")), ledger.Applied.end());
 }
 
 // A reader previews both comparisons and the model's Remap without changing project files or leaving BuildState behind.
