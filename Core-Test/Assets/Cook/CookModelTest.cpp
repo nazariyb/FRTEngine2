@@ -26,16 +26,24 @@
 //   is COOK001 each, naming why (decisions 14, 9 and 10);
 // - a model whose Translate fails (its .bin is missing) fails the cook with BUILD001 naming the buffer, and nothing moves
 //   into place;
+// - a model's imports inside its own file are judged too: under Types.Exclude [frt.Mesh] the registry holds no mesh:#flat,
+//   which the Model builder still imports, and the cook fails with COOK001 on the model instead of shipping it without its
+//   mesh; a SubAssets.Remap naming the model's own image:#0 or mesh:#0 is the Model builder's BUILD001 (decision 16), no
+//   COOK001;
+// - a buffer a Scan.Exclude rule keeps out of the registry, which Translate still reads, is listed in CookedSources.txt;
 // - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
-//   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, bounds, the section table, its streams) with each
-//   chunk's raw BLAKE3-160 equal to the golden's vb, ib and rt, and Duck's model's imports in order, each named by the
-//   registry; `size` totals frt.Model and frt.Mesh, and `size --ddc` lists frt.Mesh, frt.Model and the Translate step's
-//   Intermediate; `cook --verify` checks every chunk of every cooked asset, the mesh's three streams among them, against its
-//   DDC value (the counts exact).
-// Each in-process case scans a project of a few small files and cooks it once to three times: 0.05-0.14 s in Development,
-// 0.06-0.30 s in Debug. The AssetTool case runs seven AssetTool launches, each scanning /Engine, its cooks building the
-// engine's fonts and Duck into empty DDCs: 0.9 s in Development, 3.3 s in Debug (the Debug AssetTool, Assimp included), over
-// the ~2 s rule there for that reason alone.
+//   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, its bounds and section row whole, its streams) with
+//   each chunk's raw BLAKE3-160 equal to the golden's vb, ib and rt, and Duck's model's imports as one block in order, each
+//   named by the registry; `size` totals frt.Model and frt.Mesh, and `size --ddc` lists frt.Mesh, frt.Model and the
+//   Translate step's Intermediate, which stays there after the model's file is deleted; `cook --verify` checks every chunk
+//   of every cooked asset, the mesh's three streams among them, against its DDC value (the counts exact) and prints each of
+//   its two cooks' translated and imports (1 and 1 each); `build --determinism-check type:Mesh` checks the mesh's step and
+//   its Translate step from the command line.
+// Every cook's waits are bounded (SCookOptions::BuildWaitSeconds, 60 s; decision 57); the AssetTool runs are child processes
+// with a 180 s timeout. Each in-process case scans a project of a few small files and cooks it once to three times:
+// 0.05-0.14 s in Development, 0.06-0.30 s in Debug. The AssetTool case runs nine AssetTool launches, each scanning /Engine,
+// its cooks building the engine's fonts and Duck into empty DDCs: 0.9 s in Development, 3.3 s in Debug (the Debug AssetTool,
+// Assimp included), over the ~2 s rule there for that reason alone.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -925,6 +933,13 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	// Each of its two cooks from an empty DDC translated and imported Duck exactly once (decision 38; what V9's nightly
 	// checks per cook).
 	EXPECT_TRUE(verify.Output.Contains("\"cooks\":[{\"translated\":1,\"imports\":1},{\"translated\":1,\"imports\":1}],")) << verify.Output.CStr();
+
+	// build --determinism-check from the command line reaches the model's sub-assets through a query (the default, every
+	// asset record, holds no sub-asset): type:Mesh names Duck's mesh:#flat, built twice with its Translate step (2 checks), and
+	// its glTF-native mesh, which nothing builds (skipped).
+	const test::SProcessResult determinism = run({ "build", "--determinism-check", "--json", "type:Mesh" });
+	EXPECT_EQ(determinism.ExitCode, 0) << determinism.Output.CStr() << determinism.Errors.CStr();
+	EXPECT_TRUE(determinism.Output.Contains("\"failed\":0,\"skipped\":1,\"checked\":2,\"differed\":0,")) << determinism.Output.CStr();
 
 	// size --ddc after the model's file is gone: its Translate step's value, which BuildState still points at, stays under
 	// Intermediate (known by the step's builder, though the registry has no record of the model any more), and the model's
