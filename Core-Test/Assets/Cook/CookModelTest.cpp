@@ -11,6 +11,9 @@
 //   CookedSources.txt lists the .gltf, its .bin companion and its image, so a package ships no model source;
 // - a cook from an empty DDC translates and imports each cooked glTF record exactly once (Builds.Translated and Imports, the
 //   cook summary's `translated` and `imports`), and a warm cook builds, translates and imports nothing;
+// - two byte-identical .gltf files in two folders, each beside a buffer of its own, are each translated from their own
+//   buffer: a Translate key holds the folder its source's relative URIs resolve in (S1 amendment acbf613a), so the second
+//   model's mesh never takes the first's intermediate from the DDC;
 // - every model step is deterministic (EBuildCheck::Determinism: `assets build --determinism-check` at unit level), and two
 //   cooks from empty DDCs of their own are byte-identical (`cook --verify` at unit level);
 // - a data asset that references a model and its mesh cooks with no raw reference and no raw record (M8 gave each a raw
@@ -708,6 +711,42 @@ TEST_F(CookModelTest, AModelWhoseOwnMeshATypesRuleExcludesIsCook001)
 		"not hold", ModelPath, MakeSubId(FlatMeshLabel)).View())) << cook001[0]->Message.CStr();
 	EXPECT_TRUE(FindProblems(result, Build001).empty()) << "the model builds: only the cook knows its mesh is not there" << DescribeProblems(result.Problems).CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+}
+
+// Two byte-identical .gltf files in two folders, each beside a buffer of its own (the same length and positions, other
+// texture coordinates): each model's mesh is built from its own buffer, though the first's Translate step filled the DDC
+// before the second's ran - the DDC judges a recorded File input by its mount path, which names the first model's buffer,
+// so the Translate key holds the folder the source's relative URIs resolve in.
+TEST_F(CookModelTest, TwoByteIdenticalModelsInTwoFoldersAreEachTranslatedFromTheirOwnBuffer)
+{
+	SGltfDesc first;
+	first.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
+	SGltfDesc second = first;
+	second.Meshes[0][0].Uvs = { 0.5f, 0.5f, 1.0f, 0.5f, 1.0f, 0.0f, 0.5f, 0.0f };
+	std::vector<uint8> firstBuffer;
+	std::vector<uint8> secondBuffer;
+	const FString json = WriteGltfJson(first, firstBuffer);
+	ASSERT_EQ(WriteGltfJson(second, secondBuffer), json) << "the premise: the two .gltf files are byte-identical";
+	ASSERT_NE(firstBuffer, secondBuffer);
+	WriteContent("Перша/Модель.gltf", json.View());
+	WriteBytes("Перша/buffer.bin", firstBuffer);
+	WriteMeta("Перша/Модель.gltf", ModelGuid);
+	WriteContent("Друга/Модель.gltf", json.View());
+	WriteBytes("Друга/buffer.bin", secondBuffer);
+	WriteMeta("Друга/Модель.gltf", DocumentGuid);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 firstMesh = IdOf(SubPath("/Project/Перша/Модель.gltf", FlatMeshLabel).View());
+	const SAssetId64 secondMesh = IdOf(SubPath("/Project/Друга/Модель.gltf", FlatMeshLabel).View());
+	FString failure;
+	ASSERT_EQ(Build(service, firstMesh, &failure), EEnsureResult::Ready) << failure.CStr();
+	ASSERT_EQ(Build(service, secondMesh, &failure), EEnsureResult::Ready) << failure.CStr();
+	const std::vector<std::vector<uint8>> firstValues = ValuesOf(service, firstMesh);
+	const std::vector<std::vector<uint8>> secondValues = ValuesOf(service, secondMesh);
+	ASSERT_EQ(firstValues.size(), 4u);
+	ASSERT_EQ(secondValues.size(), 4u);
+	EXPECT_NE(firstValues[1], secondValues[1]) << "the second model's vertices are its own buffer's, not the first's";
+	EXPECT_EQ(service.GetCounters().Translated, 2u) << "each model translated, each from its own buffer";
 }
 
 // The cook's wait for its builds is bounded when its options say so (decision 57, the bound every cook of these tests has): a
