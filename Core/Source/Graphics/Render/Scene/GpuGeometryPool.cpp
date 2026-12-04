@@ -1080,6 +1080,35 @@ struct CGpuGeometryPool::SImpl
 
 	// ---- Reports and publication ----
 
+	// Whether Version's write is issued and its batch already reported it failed (not a barrier's cancel): the next
+	// DrainReports (TickCpu, in a full Pump's step 8, or TickGpu) fails it, so its copy is as good as lost already
+	// (IsCopyCurrent).
+	[[nodiscard]] bool HasUntakenFailure (const SVersion* Version) const
+	{
+		if (Version == nullptr || Version->State != EVersionState::Writing)
+		{
+			return false;
+		}
+		for (const std::unique_ptr<SBatch>& owned : Batches)
+		{
+			const SBatch& batch = *owned;
+			if (batch.bProcessed)
+			{
+				continue;
+			}
+			for (size_t group = 0u; group < batch.Versions.size(); ++group)
+			{
+				if (batch.Versions[group] == Version)
+				{
+					const std::lock_guard lock(Shared->Mutex);
+					const platform::SIoGroupStatus& status = batch.Statuses[group];
+					return batch.Reported[group] != 0u && status.bFailed && !WasCancelled(status);
+				}
+			}
+		}
+		return false;
+	}
+
 	// Takes in every batch whose every group was reported since the last call (in any order).
 	void DrainReports ()
 	{
@@ -1767,10 +1796,20 @@ void CGpuGeometryPool::CancelReplacement (assets::HAsset Owner)
 bool CGpuGeometryPool::IsCopyCurrent (assets::HAsset Owner) const
 {
 	// A replacement on its way is the owner's newest payload's (a shadow freed unswapped cancels its own); without one, the
-	// owner's version is current (drawn, or written at its next use) unless its copy was lost. An owner the pool holds
-	// nothing for has no copy to retry.
-	const SMeshEntry* const entry = Impl->FindEntry(Owner);
-	return entry == nullptr || entry->Replacement != nullptr || !entry->bCopyLost;
+	// owner's version is current (drawn, or written at its next use) unless its copy was lost. A write whose failure its
+	// batch reported and the pool has not taken in yet (that happens in the next TickCpu or TickGpu) is lost already. An
+	// owner the pool holds nothing for has no copy to retry.
+	const SImpl& impl = *Impl;
+	const SMeshEntry* const entry = impl.FindEntry(Owner);
+	if (entry == nullptr)
+	{
+		return true;
+	}
+	if (entry->Replacement != nullptr)
+	{
+		return !impl.HasUntakenFailure(entry->Replacement);
+	}
+	return !entry->bCopyLost && !impl.HasUntakenFailure(entry->Current);
 }
 
 assets::SGeometryPoolSlotState CGpuGeometryPool::GetSlotState (assets::HAsset Owner) const

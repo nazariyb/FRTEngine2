@@ -51,7 +51,8 @@
  *  3. the resources removed since the last tick are released (ITextureDeviceOps::Release: Destroy, deferred to the frame's
  *     fence);
  *  4. issue: the queue walked in order under the upload budget (decision 7: tight bytes charged, the first texture of a tick
- *     always goes, the walk stops at the first that does not fit); each texture's resource is created in COMMON at its
+ *     always goes, the walk stops at the first that does not fit), a reload's replacement whose payload has not taken its
+ *     owner's slot yet passed over with its place kept (AwaitsSwap); each texture's resource is created in COMMON at its
  *     issue (decision 6), placed in a heap of the pool's allocator (M9a decisions 28, 29: CDevice::CreateHeapAllocator
  *     ("GpuTextures"), so its memory is not zeroed), and its chunks become one group of memory-source writes (a Mip chunk
  *     one subresource, a band its rows of one, the Tail its subresource range), which cover every subresource, so nothing
@@ -367,6 +368,8 @@ struct SJob
 	bool bDropped = false;                       // its owner let it go while its write was in flight
 	bool bIssued = false;                        // issued once: issuing it again after a barrier cancel is no new issue
 	bool bSupersedes = false;                    // a replacement admitted while another was pending, which it dropped
+	bool bAwaitsSwap = false;                    // a replacement: not issued while its owner's ContentVersion is AdmittedContentVersion
+	uint32 AdmittedContentVersion = 0u;
 };
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
@@ -425,6 +428,25 @@ struct SEntry
 	// write failed, or a replacement that superseded its pending write was cancelled. Cleared when a replacement publishes.
 	bool bCopyLost = false;
 };
+
+// Decision 19, kept as the geometry pool keeps decision 33: a reload's replacement is issued only once its payload took the
+// owner's slot. A shadow finalized in a Wait-scope Pump admits its texture at once, while the swap comes in the next full
+// Pump's step 7 (ContentVersion + 1); a GPU tick in between would write and publish the shadow's texture for a payload the
+// slot does not hold, and should the shadow then be freed unswapped, its CancelReplacement would find no replacement to
+// drop (it is the owner's texture already): the owner would show a texture its payload never described, and the reload
+// cutoff (M9a amendment G4), seeing the published texture as the owner's, would keep it so. So until the owner's
+// ContentVersion moves past the one it was admitted under, it keeps its place in the queue unissued, and the texture
+// published before stays. Only a shadow admits a replacement (the owner's own load admits once, after any Remove).
+[[nodiscard]] bool AwaitsSwap (SJob& Job)
+{
+	if (!Job.bAwaitsSwap)
+	{
+		return false;
+	}
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	Job.bAwaitsSwap = table != nullptr && table->IsLive(Job.Owner) && table->GetContentVersion(Job.Owner) == Job.AdmittedContentVersion;
+	return Job.bAwaitsSwap;
+}
 }
 
 
@@ -628,6 +650,34 @@ struct CGpuTexturePool::SImpl
 			++Epoch;
 		}
 #endif
+	}
+
+	// Whether Job's write is issued and its batch already reported it failed (not a barrier's cancel): the next DrainReports
+	// (TickCpu, in a full Pump's step 8, or TickGpu) fails it, so its copy is as good as lost already (IsCopyCurrent).
+	[[nodiscard]] bool HasUntakenFailure (const SJob* Job) const
+	{
+		if (Job == nullptr || Job->State != EJobState::Writing)
+		{
+			return false;
+		}
+		for (const std::unique_ptr<SBatch>& owned : Batches)
+		{
+			const SBatch& batch = *owned;
+			if (batch.bProcessed || batch.Sequence != Job->IssueSequence)
+			{
+				continue;
+			}
+			for (size_t group = 0u; group < batch.Jobs.size(); ++group)
+			{
+				if (batch.Jobs[group] == Job)
+				{
+					const std::lock_guard lock(Shared->Mutex);
+					const platform::SIoGroupStatus& status = batch.Statuses[group];
+					return batch.Reported[group] != 0u && status.bFailed && !WasCancelled(status);
+				}
+			}
+		}
+		return false;
 	}
 
 	// Takes in every batch whose every group was reported since the last call (in any order: a later batch's blocks are
@@ -836,6 +886,11 @@ struct CGpuTexturePool::SImpl
 		for (auto it = Queue.begin(); it != Queue.end();)
 		{
 			SJob* const job = *it;
+			if (AwaitsSwap(*job))
+			{
+				++it;   // its place kept for a later tick
+				continue;
+			}
 			const uint64 charge = job->Desc.TightBytes;
 			// Today's rule: at least one texture a tick, then stop at the first that does not fit (never skip ahead).
 			if (uploaded > 0u && uploaded + charge > budget)
@@ -1291,6 +1346,9 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 			job->bSupersedes = true;
 		}
 		entry.Replacement = job;
+		// Issued once its payload took the owner's slot (AwaitsSwap), so a shadow freed unswapped always finds it to cancel.
+		job->bAwaitsSwap = table != nullptr && table->IsLive(Owner);
+		job->AdmittedContentVersion = job->bAwaitsSwap ? table->GetContentVersion(Owner) : 0u;
 	}
 	entry.Charge += Desc.FootprintBytes;
 	impl.ResidentBytes += Desc.FootprintBytes;
@@ -1329,10 +1387,21 @@ void CGpuTexturePool::CancelReplacement (assets::HAsset Owner)
 
 bool CGpuTexturePool::IsCopyCurrent (assets::HAsset Owner) const
 {
-	// A replacement on its way is the owner's newest payload's (a shadow freed unswapped cancels its own); without one, the
-	// owner's texture is current unless its copy was lost. An owner the pool holds nothing for has no copy to retry.
-	const SEntry* const entry = Impl->FindEntry(Owner);
-	return entry == nullptr || entry->Replacement != nullptr || !entry->bCopyLost;
+	// A replacement on its way is the owner's newest payload's (it is issued only after its swap, and a shadow freed unswapped
+	// cancels its own); without one, the owner's texture is current unless its copy was lost. A write whose failure its batch
+	// reported and the pool has not taken in yet (that happens in the next TickCpu or TickGpu) is lost already. An owner the
+	// pool holds nothing for has no copy to retry.
+	const SImpl& impl = *Impl;
+	const SEntry* const entry = impl.FindEntry(Owner);
+	if (entry == nullptr)
+	{
+		return true;
+	}
+	if (entry->Replacement != nullptr)
+	{
+		return !impl.HasUntakenFailure(entry->Replacement);
+	}
+	return !entry->bCopyLost && !impl.HasUntakenFailure(entry->Current);
 }
 
 assets::STexturePoolSlotState CGpuTexturePool::GetSlotState (assets::HAsset Owner) const

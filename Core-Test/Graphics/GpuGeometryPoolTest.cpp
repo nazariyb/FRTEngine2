@@ -32,7 +32,9 @@
 //   payload swap (a Wait-scope Pump's shadow) is written only after the swap, so it publishes under the slot's new
 //   ContentVersion, and a shadow discarded unswapped is dropped unpublished. IsCopyCurrent (M9a amendment G4's reload
 //   cutoff) is false from a failed first or replacement write, and from the cancel of a replacement that superseded the
-//   swapped-in payload's pending version, until another replacement is admitted; true otherwise.
+//   swapped-in payload's pending version, until another replacement is admitted; true otherwise. A failed write counts
+//   from its batch's report on, before a tick takes the report in (the cutoff judges in a full Pump's step 3, the pool
+//   takes reports in at its step 8 or the GPU tick).
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
@@ -1736,6 +1738,45 @@ TEST(GpuGeometryPoolTest, IsCopyCurrentIsFalseFromAFailedWriteOrACancelledSupers
 	world.Pool.Remove(meshB);
 	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshB));
 	world.Tick();
+	ExpectClean(world);
+}
+
+// The cutoff judges a reload in a full Pump's step 3; the pool takes a batch's reports in at its step 8 (TickCpu) or the GPU
+// tick. A replacement's write whose batch reported its failure in between is lost already: IsCopyCurrent answers false from
+// that report on, so a rebuild of the same bytes judged then retries the upload instead of being cut off.
+TEST(GpuGeometryPoolTest, IsCopyCurrentIsFalseOnceAWritesBatchReportedItsFailureBeforeATickTookTheReportIn)
+{
+	CGeometryWorld world(ReportsLaterThanTheSeam());
+	if (!world.HasSeam())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	const SSyntheticMesh first = world.Mesh(20u, 60u, 1u, 40u);
+	const SSyntheticMesh second = world.Mesh(30u, 90u, 2u, 41u);
+	const HAsset mesh = world.AddMesh("A", first);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();   // batch 0: the first version published
+	ExpectSetHolds(world.PublishedSet(mesh), first);
+	test::CLogCapture capture;
+
+	world.Replace(mesh, second);   // swapped in; its write goes in the next tick
+	world.Gate.HoldNext(1u);
+	world.TickPastTheSeam();   // batch 1: in flight past its tick
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(mesh)) << "on its way";
+	ASSERT_TRUE(world.Gate.Release(1u, true));   // its batch reports the write refused; no tick has taken that in
+	EXPECT_EQ(world.Pool.GetStats().Failed, 0u) << "not taken in yet";
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(mesh)) << "a failure its batch reported is a lost copy already";
+	world.TickCpu();   // the next full Pump's step 8
+	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
+	EXPECT_EQ(CountLines(capture, FailureCode()), 1u);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(mesh)) << "and stays so once taken in";
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), first);
+	world.Replace(mesh, second);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(mesh)) << "the retry on its way";
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(mesh));
 	ExpectClean(world);
 }
 
