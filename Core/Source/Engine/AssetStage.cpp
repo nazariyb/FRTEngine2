@@ -39,6 +39,8 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/TextureType.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Config/Config.h"
@@ -103,6 +105,8 @@ struct CAssetStage::SImpl
 	assets::CMaterialBridge* PreviousMaterialBridge = nullptr;
 	// M8 decision 31: the GpuTextures pool's exit line, printed once (dev).
 	bool bTexturesLinePrinted = false;
+	// M9a decision 44: the geometry exit line, printed once (every configuration).
+	bool bGeometryLinePrinted = false;
 	// [Ddc] Verify (the build service's share of DDC hits it rebuilds): above 0, the exit's "ddc verify" line (decision 31).
 	float DdcVerifyPercent = 0.0f;
 	uint64 StartBuilds = 0u;
@@ -241,6 +245,27 @@ void LogTexturesLine (CAssetStage::SImpl& Stage)
 		static_cast<double>(stats.PeakStagingBytes) / MiB);
 }
 #endif
+
+// M9a decision 44's exit line, once per stage, in every configuration (so a packaged run proves `imports 0`): the installed
+// GpuGeometry pool's figures (IGeometryPool::GetStats, so the stage needs no pool header), zeros where none is installed
+// (headless hosts), and the process's Assimp imports (decision 18). Printed where the textures line is, while the renderer
+// still has its pool installed.
+void LogGeometryLine (CAssetStage::SImpl& Stage)
+{
+	if (Stage.bGeometryLinePrinted)
+	{
+		return;
+	}
+	Stage.bGeometryLinePrinted = true;
+	const assets::IGeometryPool* const pool = assets::GetInstalledGeometryPool();
+	const assets::SGeometryPoolStats stats = pool != nullptr ? pool->GetStats() : assets::SGeometryPoolStats {};
+	constexpr double MiB = 1024.0 * 1024.0;
+	log::Info(log::Assets, "geometry: used {} (cooked {}, transient {}), published {}, replaced {}, released {}, uploaded {:.1f} MiB, wait {:.1f} ms "
+		"total, {:.1f} ms max, blas built {} (cooked {}), compacted {}, blas {:.1f} MiB, imports {}, heaps {} ({:.1f} MiB placed)", stats.Used,
+		stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, static_cast<double>(stats.UploadedBytes) / MiB,
+		stats.WaitMsTotal, stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
+		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
+}
 
 // The leak report's lines ("[assets] leaked ..."), each logged once as a warning of its own; a line Reported holds already
 // (the same slot leaked by as many refs at the exit barrier) is not logged again.
@@ -774,6 +799,7 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	// M8 decision 31: the GpuTextures pool's figures, while the renderer still has it installed (its detach comes after).
 	LogTexturesLine(s);
 #endif
+	LogGeometryLine(s);
 	// Decision 6: the build service first (its running steps may run game builder code; it commits them and closes its
 	// logs), then the registry (the deferred computed tags, the commits, the exit snapshot while the game's types are bound),
 	// then the barrier. After both, neither writes a file.
@@ -840,6 +866,9 @@ void CAssetStage::ShutDown ()
 #if FRT_WITH_DEV_TOOLS
 	// M8 decision 31's textures line when no exit printed it and a pool is still installed (a host that skipped the exit).
 	LogTexturesLine(s);
+#endif
+	LogGeometryLine(s);
+#if FRT_WITH_DEV_TOOLS
 	// Decision 6's quiesce when no UnloadGameModuleForExit ran it (both are idempotent): the pool's drain below destroys
 	// the completions of what the build service and the registry still have in flight, and a registry that still counts
 	// a scan in flight would wait for it for good in its ShutDown.
@@ -925,10 +954,11 @@ void CAssetStage::ShutDown ()
 			log::Info(log::Assets, "ddc verify: {} checked, {} differed (BUILD002)", counters.VerifyChecks, counters.VerifyMismatches);
 		}
 		// M8 decision 31: the state hits of the main thread's fast path told from the worker path's, and the images the
-		// texture kernel decoded in this process (the builder's decodes: a warm run decodes none).
-		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits ({} main thread), {} state appends, {} images decoded", counters.Builds,
-			counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits, counters.StateAppends,
-			assets::GetImagesDecodedCount());
+		// texture kernel decoded in this process (the builder's decodes: a warm run decodes none). M9a decision 44: the
+		// Translate runs (P9's counter: a warm run translates nothing) and the process's Assimp imports (decision 18).
+		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits ({} main thread), {} state appends, {} images decoded, {} translated, {} "
+			"imports", counters.Builds, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits, counters.StateAppends,
+			assets::GetImagesDecodedCount(), counters.Translated, assets::GetModelImportsCount());
 	}
 	s.BuildService.reset();
 #endif

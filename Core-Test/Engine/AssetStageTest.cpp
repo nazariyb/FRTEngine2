@@ -99,6 +99,8 @@
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
@@ -1556,6 +1558,72 @@ TEST_F(AssetStageTest, TheExitBarrierClearsTheGlobalSetSoASlotOnlyItHoldsIsNoLea
 	EXPECT_TRUE(World->Stage->GetGlobalAssets().IsEmpty());
 	EXPECT_EQ(SStageWorld::Table().GetCount(slot, ESlotCount::Public), 0u);
 	World->Stage->ShutDown();
+}
+
+// M9a decision 44's geometry line: the exit prints it once, in every configuration, with the installed GpuGeometry pool's
+// figures (zeros with none installed, a headless host's case) and the process's Assimp imports; ShutDown after the exit
+// does not print it again. Seen to fail with the line reading no pool's figures.
+TEST_F(AssetStageTest, TheExitPrintsTheGeometryLineOnceWithTheInstalledPoolsFiguresAndTheImports)
+{
+	class CFiguresPool final : public assets::IGeometryPool
+	{
+	public:
+		FStringLiteral GetName () const override { return "GpuGeometry"; }
+		uint64 GetBudgetBytes () const override { return ~0ull; }
+		uint64 GetResidentBytes () const override { return 0u; }
+		void TickCpu (const assets::SResidencyContext&) override {}
+		uint64 Trim (uint64, assets::ETrimReason) override { return 0u; }
+		bool IsIdle () const override { return true; }
+		void Admit (HAsset, assets::SIssueOrder, const assets::SGeometryStreams&) override {}
+		void Remove (HAsset) override {}
+		void CancelReplacement (HAsset) override {}
+		assets::SGeometryPoolSlotState GetSlotState (HAsset) const override { return {}; }
+		assets::SGeometryPoolStats GetStats () const override
+		{
+			assets::SGeometryPoolStats stats;
+			stats.Used = 10u;
+			stats.UsedCooked = 3u;
+			stats.UsedTransient = 7u;
+			stats.Published = 17u;
+			stats.Released = 2u;
+			stats.UploadedBytes = 3u * 1024u * 1024u;
+			stats.BlasBuilt = 10u;
+			stats.BlasBuiltCooked = 3u;
+			stats.Compacted = 10u;
+			stats.Heaps = 1u;
+			stats.PlacedBytes = 4u * 1024u * 1024u;
+			return stats;
+		}
+	};
+
+	Start();
+	CFiguresPool pool;
+	{
+		assets::CScopedGeometryPool installed(pool);
+		test::CLogCapture capture;
+		World->Stage->UnloadGameModuleForExit(World->Module);
+		const FString line = FString::Format("geometry: used 10 (cooked 3, transient 7), published 17, replaced 0, released 2, uploaded 3.0 MiB, "
+			"wait 0.0 ms total, 0.0 ms max, blas built 10 (cooked 3), compacted 10, blas 0.0 MiB, imports {}, heaps 1 (4.0 MiB placed)",
+			assets::GetModelImportsCount());
+		EXPECT_EQ(CountLines(capture, line.View()), 1u) << DescribeLines(capture).CStr();
+	}
+	test::CLogCapture again;
+	World->Stage->ShutDown();
+	EXPECT_EQ(CountLines(again, "geometry: used"), 0u) << "once per stage: " << DescribeLines(again).CStr();
+}
+
+// With no pool installed (a headless host, a run before the renderer installs one) the line still comes, all zeros but the
+// process's imports, from ShutDown when no exit printed it.
+TEST_F(AssetStageTest, AStageWithNoGeometryPoolPrintsTheGeometryLineAtShutDownWithZerosAndTheImports)
+{
+	Start();
+	ASSERT_EQ(assets::GetInstalledGeometryPool(), nullptr);
+	test::CLogCapture capture;
+	World->Stage->ShutDown();
+	const FString line = FString::Format("geometry: used 0 (cooked 0, transient 0), published 0, replaced 0, released 0, uploaded 0.0 MiB, "
+		"wait 0.0 ms total, 0.0 ms max, blas built 0 (cooked 0), compacted 0, blas 0.0 MiB, imports {}, heaps 0 (0.0 MiB placed)",
+		assets::GetModelImportsCount());
+	EXPECT_EQ(CountLines(capture, line.View()), 1u) << DescribeLines(capture).CStr();
 }
 
 // The same slot held by the Global set and by a host's TAssetPtr: the barrier clears the set and reports the host's ref,
