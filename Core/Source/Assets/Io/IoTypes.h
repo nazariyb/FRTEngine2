@@ -240,6 +240,9 @@ public:
 	// The chunk's stored bytes (what a destination needs); 0 when it does not resolve.
 	[[nodiscard]] uint64 GetChunkSize (const SIoChunkId& Id) const;
 	[[nodiscard]] uint32 GetChunkCount (SAssetId64 Asset) const;
+	// Where the chunk is now (its raw hash and size included); false when it does not resolve. The streamable manager's
+	// reload cutoff compares a published value with the one a slot's payload was decoded from (M9a amendment G4).
+	[[nodiscard]] bool ResolveChunk (const SIoChunkId& Id, SIoChunkLocation& Out) const;
 
 	// Cancels the reads of one slot's load (the backend's Cancel(~0ull, (LoadEpoch << 32) | Slot.Index)); its groups
 	// report failed and cancelled. Other slots of the same batches are unaffected.

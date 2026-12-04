@@ -1,18 +1,24 @@
 // A glTF's declared companion (its buffer: Analyze's Companions, AssetManager-Design §7.6) rewritten reloads its loaded
-// model (§9.1's feed, decision 37; M9a decisions 12 and 33; the G3 amendment). Over a scratch project with the real
-// registry, build service (Translate, the Mesh, Model and Material builders), DDC chunk source, I/O dispatcher and
-// CRegistryCatalog, and a manager whose types at frt.Model's, frt.Mesh's and frt.Material's indices are test blobs (the
-// real loaders are R9b's), two models are held - each pinning its closure, its mesh:#flat and the materials it imports.
-// Invariants:
+// model (§9.1's feed, decision 37; M9a decisions 12 and 33; the G3 amendment), and a reload reaches only the slots whose
+// built bytes changed (§9.1: "output-hash chaining stops at every mesh and material whose intermediate bytes did not
+// change"; §7.4's early cutoff; the G4 amendment). Over a scratch project with the real registry, build service
+// (Translate, the Mesh, Model and Material builders), DDC chunk source, I/O dispatcher and CRegistryCatalog, and a manager
+// whose types at frt.Model's, frt.Mesh's and frt.Material's indices are test blobs (the real loaders are R9b's), two models
+// are held - each pinning its closure, its mesh:#flat and the materials it imports. Invariants:
 // - the buffer rewritten with one vertex moved and the registry rescanned (one commit of its file row; the .gltf is not
 //   analyzed again) runs Translate once more and reloads the mesh once in its slot - a shadow load, then the swap:
-//   ContentVersion + 1, its payload the new build's bytes - while each other slot of that model's closure reloads at most
-//   once (a payload swap; whether one of equal bytes is skipped is G4's), no LOAD001 is logged and nothing of the other
-//   model reloads;
+//   ContentVersion + 1, its payload the new build's bytes - while every other slot of that model's closure, whose bytes
+//   are the same, is neither read, decoded nor swapped (the same payload and ContentVersion, no Reloaded change); no LOAD001
+//   is logged and nothing of the other model reloads;
 // - the buffer rewritten with bytes Assimp cannot read fails the Translate: every slot of the closure keeps its payload
 //   and ContentVersion, lists no Reloaded change and logs LOAD001 once, on its own line (§9.1: "a failed shadow keeps the
 //   old payload, logs LOAD001 once" - once per failed reload of a slot, not once per shared build failure); the buffer
-//   restored, the closure reloads again and the mesh's payload is the first one's bytes once more.
+//   restored, the rebuild makes the bytes every slot already holds, so nothing reloads, and the closure is current again
+//   (released, every slot is Cached, not freed as stale);
+// - a material factor edited in the .gltf's JSON runs Translate once more and reloads that material alone - the mesh, the
+//   model and the other materials keep their payloads, nothing of them read or decoded; the buffer then rewritten reloads
+//   the mesh alone, and a second factor edit reloads that material and leaves the mesh, measured against the bytes it
+//   swapped in, alone again.
 // Dev builds only (the build service is a dev tool); every wait bounded (60 s).
 #include <gtest/gtest.h>
 
@@ -277,10 +283,44 @@ protected:
 		Rescan({ "/Project/Модель" });
 	}
 
+	// The model's .gltf written again from Desc - its JSON alone, the buffer untouched - its write time Seconds on from the
+	// first one's, and the registry rescanned.
+	void RewriteJson (const SGltfDesc& Desc, int Seconds)
+	{
+		const std::filesystem::path file = ContentPath("Модель/Model.gltf");
+		std::error_code ec;
+		if (!FirstJsonWrite)
+		{
+			FirstJsonWrite = std::filesystem::last_write_time(file, ec);
+		}
+		std::vector<uint8> buffer;
+		const FString json = WriteGltfJson(Desc, buffer);
+		WriteContent("Модель/Model.gltf", json.View());
+		std::filesystem::last_write_time(file, *FirstJsonWrite + std::chrono::seconds(Seconds), ec);
+		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+		Rescan({ "/Project/Модель" });
+	}
+
+	// The slot of the model's sub-entry Label.
+	[[nodiscard]] HAsset SubSlot (FStringView Label) const
+	{
+		return Table.Find(IdOf(FString::Format("{}#{}", ModelPath, Label)));
+	}
+
 	[[nodiscard]] uint32 ReloadsOf (HAsset Slot) const
 	{
 		const auto it = Reloads.find(Slot.Index);
 		return it != Reloads.end() ? it->second : 0u;
+	}
+
+	std::vector<const void*> PayloadsOf (std::span<const HAsset> Slots) const
+	{
+		std::vector<const void*> payloads;
+		for (const HAsset slot : Slots)
+		{
+			payloads.push_back(assets::detail::GetPayload(slot));
+		}
+		return payloads;
 	}
 
 	std::vector<uint32> VersionsOf (std::span<const HAsset> Slots) const
@@ -312,22 +352,27 @@ protected:
 	uint32 Failures = 0u;
 	uint64 FrameNumber = 0u;
 	std::optional<std::filesystem::file_time_type> FirstWrite;
+	std::optional<std::filesystem::file_time_type> FirstJsonWrite;
 };
 }
 
 
-// The buffer rewritten with its first vertex moved: Translate once, the mesh reloaded once with the new bytes, nothing of the
-// other model, no re-analysis, no LOAD001.
+// The buffer rewritten with its first vertex moved: Translate once, the mesh reloaded once with the new bytes, the rest of
+// the closure (equal bytes) neither read nor swapped, nothing of the other model, no re-analysis, no LOAD001.
 TEST_F(CompanionReload, ARewrittenBufferTranslatesOnceAndReloadsTheHeldModelsMeshInItsSlot)
 {
 	ASSERT_TRUE(Start());
 	const std::vector<uint32> versions = VersionsOf(ModelSlots);
+	const std::vector<const void*> payloads = PayloadsOf(ModelSlots);
 	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
 	const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
 	const FString meshBefore = TextOf(MeshSlot);
 	const uint64 translated = Service->GetCounters().Translated;
 	const uint64 analyzed = Registry->GetCounters().Analyzed;
 	const uint32 meshFinalizes = Types.Mesh.Finalizes;
+	const uint32 meshDecodes = Types.Mesh.Decodes;
+	const uint32 modelDecodes = Types.Model.Decodes;
+	const uint32 materialDecodes = Types.Material.Decodes;
 	Reloads.clear();
 	test::CLogCapture capture;
 
@@ -348,12 +393,20 @@ TEST_F(CompanionReload, ARewrittenBufferTranslatesOnceAndReloadsTheHeldModelsMes
 	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u) << "one swap";
 	EXPECT_EQ(ReloadsOf(MeshSlot), 1u) << "one Reloaded change";
 	EXPECT_EQ(Types.Mesh.Finalizes, meshFinalizes + 1u) << "one shadow load of the mesh";
+	EXPECT_EQ(Types.Mesh.Decodes, meshDecodes + 1u);
 	EXPECT_NE(TextOf(MeshSlot), meshBefore) << "the new build's bytes";
+	EXPECT_EQ(Types.Model.Decodes, modelDecodes) << "the model's bytes are the same: nothing read or decoded (G4)";
+	EXPECT_EQ(Types.Material.Decodes, materialDecodes) << "nor the materials'";
 	for (size_t i = 0u; i < ModelSlots.size(); ++i)
 	{
 		EXPECT_EQ(assets::detail::GetState(ModelSlots[i]), EAssetState::Ready);
-		EXPECT_LE(ReloadsOf(ModelSlots[i]), 1u) << i;
-		EXPECT_EQ(assets::detail::GetContentVersion(ModelSlots[i]), versions[i] + ReloadsOf(ModelSlots[i])) << i;
+		if (ModelSlots[i] == MeshSlot)
+		{
+			continue;
+		}
+		EXPECT_EQ(ReloadsOf(ModelSlots[i]), 0u) << i;
+		EXPECT_EQ(assets::detail::GetContentVersion(ModelSlots[i]), versions[i]) << i;
+		EXPECT_EQ(assets::detail::GetPayload(ModelSlots[i]), payloads[i]) << i << ": the same payload";
 	}
 	EXPECT_EQ(VersionsOf(OtherSlots), otherVersions) << "the other model's closure did not reload";
 	for (const HAsset slot : OtherSlots)
@@ -365,7 +418,7 @@ TEST_F(CompanionReload, ARewrittenBufferTranslatesOnceAndReloadsTheHeldModelsMes
 }
 
 // A malformed buffer fails the Translate: every slot of the closure keeps its payload and logs LOAD001 once, on its own line;
-// restored, the closure reloads and the mesh holds the first bytes again.
+// restored, the rebuild makes the bytes each slot holds: nothing reloads, and the closure is current again.
 TEST_F(CompanionReload, AMalformedBufferKeepsEachPayloadOfTheClosureAndLogsLoad001OncePerSlotUntilRestored)
 {
 	ASSERT_TRUE(Start());
@@ -410,14 +463,133 @@ TEST_F(CompanionReload, AMalformedBufferKeepsEachPayloadOfTheClosureAndLogsLoad0
 
 	{
 		test::CLogCapture capture;
+		const auto ensured = [&] { return Service->GetCounters().Steps + Service->GetCounters().StateHits; };
+		const uint64 ensuredBefore = ensured();
+		const uint64 groups = Dispatcher->GetStats().GroupsIssued;
+		const std::vector<const void*> payloads = PayloadsOf(ModelSlots);
+		const uint32 meshDecodes = Types.Mesh.Decodes;
 		RewriteBuffer(original, 10);
-		ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; })) << "restored, it reloads";
+		ASSERT_TRUE(FramesUntil([&] { return ensured() >= ensuredBefore + ModelSlots.size(); }))
+			<< "restored, every slot's reload ensured its values again (found current: the first build's)";
 		ASSERT_TRUE(PumpUntilIdle());
-		EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
-		EXPECT_EQ(ReloadsOf(MeshSlot), 1u);
-		EXPECT_EQ(TextOf(MeshSlot), meshBefore) << "the first bytes again";
+		EXPECT_EQ(Dispatcher->GetStats().GroupsIssued, groups) << "nothing read";
+		EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion) << "the mesh already holds these bytes (G4)";
+		EXPECT_EQ(Types.Mesh.Decodes, meshDecodes) << "nothing read or decoded";
+		EXPECT_EQ(TextOf(MeshSlot), meshBefore) << "the first bytes, kept";
+		EXPECT_EQ(VersionsOf(ModelSlots), versions);
+		EXPECT_EQ(PayloadsOf(ModelSlots), payloads);
+		for (const HAsset slot : ModelSlots)
+		{
+			EXPECT_EQ(ReloadsOf(slot), 0u);
+		}
 		EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
 		EXPECT_EQ(VersionsOf(OtherSlots), otherVersions);
 	}
+
+	// Current again: the model released, its closure goes to the soft cache (a slot still marked changed would be freed).
+	Held[0].Release();
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		Frame();
+	}
+	for (size_t i = 0u; i < ModelSlots.size(); ++i)
+	{
+		EXPECT_EQ(assets::detail::GetState(ModelSlots[i]), EAssetState::Cached) << i;
+	}
+}
+
+// Equal, changed, equal on the real pipeline: a factor of material Body edited in the JSON reloads Body alone - one
+// Translate, the mesh, the model, Trim and the default material neither read, decoded nor swapped; the buffer then
+// rewritten reloads the mesh alone; a second factor edit reloads Body and leaves the mesh, measured against the bytes its
+// reload swapped in, alone.
+TEST_F(CompanionReload, AMaterialFactorEditReloadsThatMaterialAloneAndTheMeshOnlyWhenItsBytesChange)
+{
+	ASSERT_TRUE(Start());
+	const HAsset body = SubSlot("material:Body");
+	const HAsset trim = SubSlot("material:Trim");
+	const HAsset fallback = SubSlot(DefaultMaterialLabel);
+	const HAsset model = Table.Find(Model);
+	for (const HAsset slot : { body, trim, fallback, model, MeshSlot })
+	{
+		ASSERT_EQ(std::count(ModelSlots.begin(), ModelSlots.end(), slot), 1) << "the premise: each is in the model's closure";
+	}
+	const std::vector<uint32> otherVersions = VersionsOf(OtherSlots);
+	const HAsset still[] = { model, trim, fallback };
+	const std::vector<uint32> stillVersions = VersionsOf(still);
+	const std::vector<const void*> stillPayloads = PayloadsOf(still);
+	const uint32 meshVersion = assets::detail::GetContentVersion(MeshSlot);
+	const void* const meshPayload = assets::detail::GetPayload(MeshSlot);
+	const uint32 bodyVersion = assets::detail::GetContentVersion(body);
+	const FString bodyBefore = TextOf(body);
+	const uint64 translated = Service->GetCounters().Translated;
+	const uint32 meshDecodes = Types.Mesh.Decodes;
+	const uint32 modelDecodes = Types.Model.Decodes;
+	const uint32 materialDecodes = Types.Material.Decodes;
+	Reloads.clear();
+	test::CLogCapture capture;
+
+	// 1. Body's metallic factor edited: its bytes change, nothing else's.
+	SGltfDesc desc = MakeModel("buffer.bin");
+	desc.Materials[0].Metallic = 0.25f;
+	RewriteJson(desc, 5);
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(body) > bodyVersion; })) << "Body reloaded";
+	ASSERT_TRUE(PumpUntilIdle());
+	EXPECT_EQ(Service->GetCounters().Translated, translated + 1u) << "Translate once more";
+	EXPECT_EQ(assets::detail::GetContentVersion(body), bodyVersion + 1u);
+	EXPECT_EQ(ReloadsOf(body), 1u);
+	const FString bodyEdited = TextOf(body);
+	EXPECT_NE(bodyEdited, bodyBefore) << "the new factor";
+	EXPECT_EQ(Types.Material.Decodes, materialDecodes + 1u) << "Body's bytes alone were read and decoded";
+	EXPECT_EQ(Types.Mesh.Decodes, meshDecodes) << "the mesh's bytes did not change: not read (early cutoff)";
+	EXPECT_EQ(Types.Model.Decodes, modelDecodes);
+	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion);
+	EXPECT_EQ(assets::detail::GetPayload(MeshSlot), meshPayload);
+	EXPECT_EQ(ReloadsOf(MeshSlot), 0u);
+	EXPECT_EQ(VersionsOf(still), stillVersions);
+	EXPECT_EQ(PayloadsOf(still), stillPayloads);
+
+	// 2. The buffer rewritten: the mesh's bytes change, nothing else's.
+	std::vector<uint8> buffer = platform::ReadFileBytes(ContentPath("Модель/buffer.bin")).value_or(std::vector<uint8>());
+	ASSERT_GE(buffer.size(), 4u);
+	float x = 0.0f;
+	std::memcpy(&x, buffer.data(), 4u);
+	x += 0.5f;
+	std::memcpy(buffer.data(), &x, 4u);
+	RewriteBuffer(buffer, 5);
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(MeshSlot) > meshVersion; })) << "the mesh reloaded";
+	ASSERT_TRUE(PumpUntilIdle());
+	EXPECT_EQ(Service->GetCounters().Translated, translated + 2u);
+	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
+	EXPECT_EQ(ReloadsOf(MeshSlot), 1u);
+	EXPECT_EQ(Types.Mesh.Decodes, meshDecodes + 1u);
+	const void* const meshSwapped = assets::detail::GetPayload(MeshSlot);
+	EXPECT_NE(meshSwapped, meshPayload);
+	EXPECT_EQ(assets::detail::GetContentVersion(body), bodyVersion + 1u) << "Body's bytes are the edited ones still";
+	EXPECT_EQ(Types.Material.Decodes, materialDecodes + 1u);
+	EXPECT_EQ(VersionsOf(still), stillVersions);
+	EXPECT_EQ(PayloadsOf(still), stillPayloads);
+
+	// 3. Body's factor edited again: Body reloads; the mesh's bytes are the ones its reload swapped in.
+	desc.Materials[0].Metallic = 0.75f;
+	RewriteJson(desc, 10);
+	ASSERT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(body) > bodyVersion + 1u; })) << "Body reloaded again";
+	ASSERT_TRUE(PumpUntilIdle());
+	EXPECT_EQ(Service->GetCounters().Translated, translated + 3u);
+	EXPECT_EQ(assets::detail::GetContentVersion(body), bodyVersion + 2u);
+	EXPECT_NE(TextOf(body), bodyEdited);
+	EXPECT_EQ(Types.Material.Decodes, materialDecodes + 2u);
+	EXPECT_EQ(Types.Mesh.Decodes, meshDecodes + 1u) << "measured against the swapped-in bytes: not read";
+	EXPECT_EQ(assets::detail::GetContentVersion(MeshSlot), meshVersion + 1u);
+	EXPECT_EQ(assets::detail::GetPayload(MeshSlot), meshSwapped);
+	EXPECT_EQ(ReloadsOf(MeshSlot), 1u);
+	EXPECT_EQ(VersionsOf(still), stillVersions);
+	EXPECT_EQ(PayloadsOf(still), stillPayloads);
+	for (const HAsset slot : still)
+	{
+		EXPECT_EQ(ReloadsOf(slot), 0u);
+	}
+	EXPECT_EQ(VersionsOf(OtherSlots), otherVersions) << "nothing of the other model";
+	EXPECT_EQ(Failures, 0u);
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
 }
 #endif
