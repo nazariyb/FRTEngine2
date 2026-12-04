@@ -295,11 +295,19 @@ TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # texture <t>), ..."): every distinct texture its drawn materials use - Demo 73 (C8's dry run: 73 used, 28 Srgb), Blank
 # none (its materials have no image), measured by R8b's in-place runs. A host without a renderer (headless) claims none.
 TEMPLATE_TEXTURES = {'Demo': 73, 'Blank': 0}
-# The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
-# CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
-# the checked Update drew (the review's F6; the rest count as Undrawn), after the world's build, each module reload and (on
-# a scratch copy) the material reload. Each template draws all of its materials, so <n> is every bridge material.
-MATERIAL_ENTRIES = {'Demo': 34, 'Blank': 3}
+# The GPU scene's material entries the editor's smoke test checks (CGpuScene::CheckMaterialEntries, M7 decision 24: "[smoke]
+# ok material entries: <n> checked after ..."): the material entries the checked Update drew (the review's F6; the rest count
+# as Undrawn), after the world's build, each module reload and (on a scratch copy) the material reload. Each template draws
+# all of its materials. M9a (decision 33, piece R9b): the entries are keyed by the material's slot and transients are checked
+# too (M7 decision 46's skip went with the bridge), so Demo's count gains the one transient material a drawn model holds - the
+# Sphere's default material (DemoGame.cpp's FromMesh without a material; the portal quad's default is never drawn) - which
+# TEXTURE_CLAIMS already counted: 35 = its 34 material assets + 1, as R9b's in-place smoke of Demo showed after the world's
+# build and both module reloads (2026-12-04, the tip's G1 and G2 merged). Blank's three shapes each name a material asset.
+MATERIAL_ENTRIES = {'Demo': 35, 'Blank': 3}
+# M9a (decisions 18, 44; piece R9b): the glTF models each template's world loads (Demo's Skull, Duck and Sponza,
+# DemoGame.cpp's FRT_ASSET constants; Blank none), which a run from a DDC without them translates and imports exactly once
+# each ("[assets] builds: ... <t> translated, <im> imports") and a warm run never.
+TEMPLATE_GLTF_MODELS = {'Demo': 3, 'Blank': 0}
 # M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
 # all `.frt` documents once its content is migrated (Demo has one more than its world loads) - which validate's step counts.
 # BASE_COOKED holds them since M8's BASE cooked them.
@@ -1752,8 +1760,15 @@ class Gate:
     # M7 decision 31's exit lines of every dev host's stage (CAssetStage::ShutDown, once its build service quiesced): what
     # its builds came to - since M8 the main thread's fast-path state hits apart, and the images the texture kernel decoded
     # in the process (decision 31) - and with -Ddc:Verify above 0 what that rebuilt and found different.
+    # M9a decision 44 adds what Translate ran and how many scenes Assimp imported.
     ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits \((\d+) main thread\), (\d+) state appends, '
-                                    r'(\d+) images decoded')
+                                    r'(\d+) images decoded, (\d+) translated, (\d+) imports')
+    # M9a decision 44's exit line of the GpuGeometry pool (CAssetStage::UnloadGameModuleForExit, every configuration with a
+    # renderer): meshes used (cooked and transient apart), published, replaced, released, uploaded MiB, the main thread's
+    # wait, BLASes built (cooked apart) and compacted, BLAS MiB, Assimp imports, heaps and placed MiB.
+    ASSETS_GEOMETRY_LINE = re.compile(r'\[assets\] geometry: used (\d+) \(cooked (\d+), transient (\d+)\), published (\d+), replaced (\d+), '
+                                      r'released (\d+), uploaded ([\d.]+) MiB, wait ([\d.]+) ms total, ([\d.]+) ms max, blas built (\d+) '
+                                      r'\(cooked (\d+)\), compacted (\d+), blas ([\d.]+) MiB, imports (\d+), heaps (\d+) \(([\d.]+) MiB placed\)')
     # M8 decision 31's exit line of a dev host's GpuTextures pool (CAssetStage::UnloadGameModuleForExit, while the renderer
     # still has it installed): distinct textures claimed and published, replacements, failures, the two order counters
     # (issue-order breaks 0 by construction; claim-order breaks 0 in deterministic runs), uploaded and peak staging MiB.
@@ -1837,6 +1852,15 @@ class Gate:
             if wrong:
                 raise StepFailed(f'{line.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
             pool = f'; textures: published {published}, uploaded {line.group(7)} MiB, claim-order breaks {claim_breaks}'
+            # M9a decision 44: the GpuGeometry pool's exit line beside it, its Assimp imports the process's (the builds line's
+            # when a build service reported one).
+            geometry = self.ASSETS_GEOMETRY_LINE.search(text)
+            if not geometry:
+                raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
+            builds = self.ASSETS_BUILDS_LINE.search(text)
+            if builds and int(geometry.group(14)) != int(builds.group(8)):
+                raise StepFailed(f'{geometry.group(0)}: imports {geometry.group(14)}, not the builds line\'s {builds.group(8)} (log: {log})')
+            pool += f'; geometry: used {geometry.group(1)}, published {geometry.group(4)}, blas built {geometry.group(10)}, imports {geometry.group(14)}'
         ended_line = self.ASSETS_EXIT_LINE.search(text)
         if not ended_line:
             raise StepFailed(f'no "[assets] exit: released" line: the asset stage did not report its exit (log: {log})')
@@ -1854,8 +1878,16 @@ class Gate:
         match = self.ASSETS_BUILDS_LINE.search(text)
         if not match:
             raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
-        run_count, ddc_hits, state_hits, main_thread, appends, decoded = (int(group) for group in match.groups())
+        run_count, ddc_hits, state_hits, main_thread, appends, decoded = (int(group) for group in match.groups()[:6])
         return run_count, ddc_hits, state_hits, appends, main_thread, decoded
+
+    def translate_counts(self, text, log):
+        """(translated, imports) of the "[assets] builds:" line (M9a decision 44): the Translate steps the build service ran
+        and the scenes Assimp imported in the process; StepFailed without the line."""
+        match = self.ASSETS_BUILDS_LINE.search(text)
+        if not match:
+            raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
+        return int(match.group(7)), int(match.group(8))
 
     def check_read_only_builds(self, text, log):
         """M7 decision 31 (V24, design 16.1 item 2): a dev host's run in place and read-only - a scripted run, or the editor
@@ -1892,19 +1924,24 @@ class Gate:
         None: unknown (an earlier run failed, or note_untracked_ddc_run), nothing checked. Returns a detail text, or raises
         StepFailed."""
         run_count, ddc_hits, state_hits, _, main_thread, decoded = self.build_counts(text, log)
+        translated, imports = self.translate_counts(text, log)
         line = self.ASSETS_BUILDS_LINE.search(text).group(0)
         least = self.template_builds(name)
         textures = TEMPLATE_TEXTURES.get(name, 0)
+        models = TEMPLATE_GLTF_MODELS.get(name, 0)
         if warmth == 'empty':
             if run_count < least or decoded < textures:
                 raise StepFailed(f'{line}: from a DDC without the values of {name}, fewer than its {least} materials, data and textures run or its '
                                  f'{textures} images decoded (log: {log})')
-            return f'from an empty DDC: {run_count} run, {decoded} images decoded'
+            if translated != models or imports != models:
+                raise StepFailed(f'{line}: from a DDC without the values of {name}, not {models} translated and {models} imports (its glTF '
+                                 f'models, TEMPLATE_GLTF_MODELS: each translated once) (log: {log})')
+            return f'from an empty DDC: {run_count} run, {decoded} images decoded, {translated} translated, {imports} imports'
         if warmth == 'warm':
-            if run_count or decoded or ddc_hits + state_hits < least:
-                raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded and at least {least} DDC and state hits '
-                                 f'(the materials, data and textures of {name}) (log: {log})')
-            return f'warm: 0 run, 0 images decoded, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
+            if run_count or decoded or translated or imports or ddc_hits + state_hits < least:
+                raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded, 0 translated, 0 imports and at least {least} DDC and '
+                                 f'state hits (the materials, data and textures of {name}) (log: {log})')
+            return f'warm: 0 run, 0 images decoded, 0 translated, 0 imports, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
         return ('the state of the DDC unknown (an earlier run of the template failed, or a scratch copy\'s, the headless host\'s or a cook\'s '
                 'run built into it first)')
 
