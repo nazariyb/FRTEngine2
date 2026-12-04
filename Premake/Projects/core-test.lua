@@ -37,9 +37,10 @@ project "Core-Test"
 	defines { "_CONSOLE" }
 
 	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool). The test game modules and
-	-- the frozen Blank template: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development; in Release
-	-- the test games build nothing and the tests that need them skip).
-	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank" }
+	-- the frozen templates: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development, the frozen Demo
+	-- in Development only, where it builds its world beside the live Demo's; in Release the test games build nothing
+	-- and the tests that need them skip).
+	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank", "FrozenTemplate-Demo" }
 
 	useCore()
 	useGoogleTest()

@@ -16,6 +16,11 @@
 // the new one publishes, then the old resource released; a malformed rewrite keeps the published texture and logs LOAD001
 // once. (The other half of decision 10's retry, an image added after a default string failed to resolve, went with module
 // ABI 10: a material names its textures by id, M9a decision 4, and the GPU scene claims an id however late it appears.)
+// Models reload the same way (M9a decisions 12, 16, 17, 33; piece R9b): a glTF's buffer rewritten runs Translate once more,
+// the mesh reloads in its slot and the GpuGeometry pool replaces it, the model's scene entry following the published
+// version; a malformed buffer keeps the published mesh and logs LOAD001 once; a glTF material factor edited in the JSON
+// reloads the remapped document whose base: is that material (a payload swap) and replaces no mesh, and a document edit is
+// a payload swap too.
 // Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
 // the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
 // Headless does not compile.
@@ -25,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -32,12 +38,14 @@
 #include <span>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
+#include "EnginePaths.h"
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/LogCapture.h"
 #include "Graphics/Render/MaterialLibrary.h"
@@ -626,4 +634,318 @@ TEST_F(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsL
 	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u);
 	EXPECT_EQ(world.Reloads, 0u);
 }
+// ---------------- Models (M9a decisions 12, 16, 17, 33; piece R9b) ----------------
+//
+// Over the Duck copied into the scratch project (its glTF, buffer, texture and metas), loaded through the stage and drawn by
+// a GPU scene whose GpuGeometry pool is on the fake device (CGpuSceneTestAccess's model Update: the geometry-use pass, the
+// GPU tick, EnsureModel), read through the fake I/O backend wrapping the blocking one so the pool's writes land in the fake
+// buffers. These need G1 and G2 (R9b's part-3 requests: a model's own mesh and materials as hard dependencies; slots made
+// from the catalog carrying their GUID): DISABLED_ until they land. With both applied they still fail where the
+// pipeline's reload falls short of decisions 12 and 33 (R9b's part-3 findings G3 and G4): a rewritten buffer (a glTF's
+// companion) starts no rebuild - no Translate, no reload, no LOAD001 within 60 s - and a material factor edit reloads the
+// remapped document as it should but also reloads and replaces the mesh, whose bytes did not change (no early cutoff).
+
+#include "Assets/Pipeline/BuildService.h"
+#include "Graphics/FakeGeometryDevice.h"
+#include "Graphics/GpuSceneTestAccess.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
+#include "Graphics/Render/Scene/GpuGeometryPool.h"
+#include "Graphics/Render/Scene/GpuScene.h"
+
+namespace
+{
+constexpr FStringLiteral GuidDuck = "38cc1301eff24814951eedafd5800f8d";
+constexpr FStringLiteral GuidDuckDocument = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f105";
+
+// The first POSITION float of Duck0.bin (Duck.gltf: accessor 2, buffer view 1 at byte 0, its offset 28788).
+constexpr size_t DuckFirstPositionByte = 28788u;
+
+/**
+ * The stage with the watcher over a scratch project holding Demo's Duck - with bRemap, its material `blinn3-fx` remapped to
+ * a document whose `base:` names that imported material and which overrides its roughness - and the GPU scene's GpuGeometry
+ * pool on the fake device registered, attached and installed as CRenderer::AttachAssets does. Start loads the Duck and draws
+ * it until it is a TLAS instance. Frame() is one engine frame: the stage's Pump, then the scene's model and material work
+ * with the GPU tick inside (CGpuSceneTestAccess), the Reloaded changes counted per slot. The destructor is the scene's and
+ * the renderer's teardown, then the stage's shutdown.
+ */
+struct SModelReloadWorld
+{
+	explicit SModelReloadWorld (FStringView Name)
+		: World(Name)
+		, Fake(MakeFakeDesc())
+		, Inner(platform::CreateBlockingIoBackend())
+	{
+		Fake.SetInner(Inner.get());
+		Render.ExternalWaits = &Waits;
+	}
+
+	~SModelReloadWorld ()
+	{
+		Model.Reset();
+		Request.Release();
+		if (World.Stage != nullptr && bAttached)
+		{
+			test::CGpuSceneTestAccess::DropModelEntries(Scene);
+			(void)Scene.GetGeometry().DrainForDetach(10.0);
+			(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, 10.0, assets::EPumpScope::Frame);
+			Engine().UnregisterPool(Scene.GetGeometry());
+			Installed.reset();
+			Scene.GetGeometry().ReleaseAll();
+			Engine().AttachGpuDevice(nullptr);
+		}
+		World.Stop();
+	}
+
+	static test::CFakeIoBackend::SDesc MakeFakeDesc ()
+	{
+		test::CFakeIoBackend::SDesc fake;
+		fake.Seed = 5u;
+		return fake;
+	}
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World.Manager()); }
+
+	::testing::AssertionResult Start (bool bRemap)
+	{
+		const std::filesystem::path from = paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck";
+		DuckDir = World.Content(FStringView("Моделі/Качка"));
+		std::error_code ec;
+		std::filesystem::create_directories(DuckDir, ec);
+		for (const FStringView file : { FStringView("Duck.gltf"), FStringView("Duck.gltf.meta"), FStringView("Duck0.bin"), FStringView("DuckCM.png"),
+			FStringView("DuckCM.png.meta") })
+		{
+			if (!std::filesystem::copy_file(from / file.ToPath(), DuckDir / file.ToPath(), std::filesystem::copy_options::overwrite_existing, ec))
+			{
+				return ::testing::AssertionFailure() << FString(file).CStr() << " did not copy";
+			}
+		}
+		if (bRemap)
+		{
+			DocumentFile = World.Content(FStringView("Моделі/Качка/Качка.frt"));
+			const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\nSubAssets:\n  Remap:\n    \"material:blinn3-fx\": {{ $asset: {} }}\n", GuidDuck,
+				GuidDuckDocument);
+			if (!platform::WriteFileBytes(DuckDir / "Duck.gltf.meta", meta.View().AsBytes())
+				|| !WriteAsset(DocumentFile, DocumentText(0.25f).View(), GuidDuckDocument))
+			{
+				return ::testing::AssertionFailure() << "the remapped meta or the document was not written";
+			}
+		}
+		CMaterialStage::SOptions options;
+		options.bWatcher = true;
+		options.Backend = &Fake;
+		if (const FString error = World.Start(options); !error.IsEmpty())
+		{
+			return ::testing::AssertionFailure() << error.CStr();
+		}
+		test::CGpuSceneTestAccess::InitGeometry(Scene, Device);
+		Engine().RegisterPool(Scene.GetGeometry());
+		Engine().AttachGpuDevice(&DeviceToken);
+		Scene.GetGeometry().Attach(Engine().GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		Installed.emplace(Scene.GetGeometry());
+		bAttached = true;
+		const assets::SAssetId64 id = IdOf(GuidDuck);
+		Request = World.Manager().Request(std::span<const assets::SAssetId64>(&id, 1u), assets::ELoadPriority::Normal);
+		if (!FramesUntil([&] { return Request.IsComplete(); }) || Request.HasFailures())
+		{
+			return ::testing::AssertionFailure() << "the Duck did not load";
+		}
+		Model = Request.Get<graphics::SRenderModel>(0u);
+		if (!FramesUntil([&] { return Last.TlasInstances == 1u; }))
+		{
+			return ::testing::AssertionFailure() << "the Duck was not drawn";
+		}
+		return ::testing::AssertionSuccess();
+	}
+
+	// The document's text: its base the Duck's imported blinn3-fx, its roughness Roughness.
+	static FString DocumentText (float Roughness)
+	{
+		return MaterialDocument(FString::Format("base: {{ $asset: {}, sub: \"material:blinn3-fx\" }}\nroughness: {}\n", GuidDuck, Roughness).View());
+	}
+
+	void Frame ()
+	{
+		World.Frame();
+		graphics::SSceneInstance instance;
+		if (Model.IsReady())
+		{
+			instance.Model = Model.Get();
+			instance.ModelHandle = Model.GetSlot();
+			instance.ObjectToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+			instance.Key = 1u;
+		}
+		Last = test::CGpuSceneTestAccess::UpdateModels(Scene, Render, std::span<const graphics::SSceneInstance>(&instance, Model.IsReady() ? 1u : 0u),
+			[this] { Engine().TickGpu(Render); });
+		if (Model.IsReady() && !Model->Materials.empty())
+		{
+			test::CGpuSceneTestAccess::UpdateMaterials(Scene, { Model->Materials[0].Handle });
+			bMaterialVersionChanged = bMaterialVersionChanged || Scene.HasMaterialVersionChanged();
+		}
+		Waits.clear();
+		for (const assets::SStreamableChange& change : World.Manager().GetChanges())
+		{
+			if (change.Change == assets::EAssetChange::Reloaded)
+			{
+				++Reloads[change.Slot.Index];
+			}
+		}
+	}
+
+	bool FramesUntil (const std::function<bool ()>& Done, double Seconds = 60.0)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(Seconds);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			Frame();
+			std::this_thread::sleep_for(1ms);
+		}
+		return true;
+	}
+
+	[[nodiscard]] uint64 Translated () const { return World.Stage->GetBuildService()->GetCounters().Translated; }
+	[[nodiscard]] assets::HAsset MeshSlot () const { return Model.IsReady() ? Model->Mesh.Handle : assets::HAsset {}; }
+	[[nodiscard]] uint32 ReloadsOf (assets::HAsset Slot) const
+	{
+		const auto it = Reloads.find(Slot.Index);
+		return it != Reloads.end() ? it->second : 0u;
+	}
+
+	CMaterialStage World;
+	test::CFakeIoBackend Fake;
+	std::unique_ptr<platform::IIoBackend> Inner;
+	test::CFakeGeometryDevice Device;
+	graphics::CGpuScene Scene;
+	std::optional<assets::CScopedGeometryPool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	assets::CStreamableHandle Request;
+	assets::TAssetPtr<graphics::SRenderModel> Model;
+	test::CGpuSceneTestAccess::SModelUpdate Last;
+	std::unordered_map<uint32, uint32> Reloads;
+	std::filesystem::path DuckDir;
+	std::filesystem::path DocumentFile;
+	int DeviceToken = 0;
+	bool bAttached = false;
+	bool bMaterialVersionChanged = false;
+};
+
+std::vector<uint8> ReadBytes (const std::filesystem::path& File)
+{
+	return platform::ReadFileBytes(File).value_or(std::vector<uint8>());
+}
+}
+
+
+// Decisions 12 and 33 through the watcher: the Duck's buffer rewritten (its first vertex moved) runs Translate once more, the
+// mesh reloads in its slot (ContentVersion + 1) and the pool publishes it as the owner's replacement, and the model's scene
+// entry refreshes from the new published version; the model stays drawn throughout.
+TEST_F(WatchedReloadTest, DISABLED_ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTheModelsEntryRefreshes)
+{
+	FRT_TEST_MEMORY_POOL();
+	SModelReloadWorld world("Перезавантаження 重载 модель");
+	ASSERT_TRUE(world.Start(false));
+	const assets::HAsset mesh = world.MeshSlot();
+	const uint32 meshVersion = assets::CSlotTable::GetCurrent()->GetContentVersion(mesh);
+	const uint64 translated = world.Translated();
+	ASSERT_EQ(test::CGpuSceneTestAccess::ModelEntry(world.Scene, world.Model.GetSlot()).MeshContentVersion, meshVersion);
+
+	std::vector<uint8> buffer = ReadBytes(world.DuckDir / "Duck0.bin");
+	ASSERT_GT(buffer.size(), DuckFirstPositionByte + 4u);
+	float x = 0.0f;
+	std::memcpy(&x, buffer.data() + DuckFirstPositionByte, 4u);
+	x *= 0.5f;
+	std::memcpy(buffer.data() + DuckFirstPositionByte, &x, 4u);
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", FStringView(reinterpret_cast<const char*>(buffer.data()), static_cast<uint32>(buffer.size()))));
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Scene.GetGeometry().GetStats().Replaced == 1u; })) << "the new mesh published as a replacement";
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(world.Translated(), translated + 1u) << "Translate once more";
+	EXPECT_EQ(world.MeshSlot(), mesh) << "the model names the same mesh slot";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion + 1u) << "the mesh reloaded once";
+	EXPECT_EQ(world.ReloadsOf(mesh), 1u);
+	EXPECT_EQ(test::CGpuSceneTestAccess::ModelEntry(world.Scene, world.Model.GetSlot()).MeshContentVersion, meshVersion + 1u)
+		<< "the model's entry follows the published version";
+	EXPECT_EQ(world.Last.TlasInstances, 1u) << "drawn throughout";
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// A malformed buffer (a few bytes) fails the Translate: LOAD001 once, and the published mesh stays - its slot's ContentVersion,
+// nothing replaced, the model still drawn.
+TEST_F(WatchedReloadTest, DISABLED_AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
+{
+	FRT_TEST_MEMORY_POOL();
+	SModelReloadWorld world("Перезавантаження 重载 зламана модель");
+	ASSERT_TRUE(world.Start(false));
+	const assets::HAsset mesh = world.MeshSlot();
+	const uint32 meshVersion = assets::CSlotTable::GetCurrent()->GetContentVersion(mesh);
+
+	test::CLogCapture capture;
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", "not a buffer"));
+	EXPECT_TRUE(world.FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; })) << "the failed reload is logged";
+	for (uint32 i = 0u; i < 30u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "once";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion) << "the published mesh stays";
+	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u);
+	EXPECT_EQ(world.Last.TlasInstances, 1u) << "still drawn";
+}
+
+// Decisions 16, 17 and 33 and §9.2's base edge: a glTF material factor edited in the .gltf's JSON runs Translate once more,
+// and the remapped document whose base: is that imported material reloads - a payload swap, ContentVersion + 1, the new
+// factor through its base, its own override kept, HasMaterialVersionChanged - while no mesh is replaced (its bytes did not
+// change: early cutoff). An edit of the document itself is a payload swap too.
+TEST_F(WatchedReloadTest, DISABLED_AGltfMaterialFactorEditReloadsTheRemappedDocumentReplacesNoMeshAndADocumentEditIsAPayloadSwap)
+{
+	FRT_TEST_MEMORY_POOL();
+	SModelReloadWorld world("Перезавантаження 重载 матеріал моделі");
+	ASSERT_TRUE(world.Start(true));
+	ASSERT_EQ(world.Model->Materials.size(), 2u);
+	const assets::HAsset document = world.Model->Materials[0].Handle;
+	ASSERT_EQ(document, CMaterialStage::SlotOf(IdOf(GuidDuckDocument))) << "the remap target is the model's first material";
+	const auto payload = [&] { return static_cast<const graphics::SMaterial*>(assets::CSlotTable::GetCurrent()->GetPayload(document)); };
+	ASSERT_FLOAT_EQ(payload()->Metallic, 0.0f) << "blinn3-fx's metallic factor, through the base";
+	ASSERT_FLOAT_EQ(payload()->Roughness, 0.25f) << "the document's own";
+	const assets::HAsset mesh = world.MeshSlot();
+	const uint32 meshVersion = assets::CSlotTable::GetCurrent()->GetContentVersion(mesh);
+	const uint32 version = assets::CSlotTable::GetCurrent()->GetContentVersion(document);
+	const uint64 translated = world.Translated();
+	world.bMaterialVersionChanged = false;
+
+	const std::vector<uint8> gltf = ReadBytes(world.DuckDir / "Duck.gltf");
+	const FString edited = FString(FStringView(reinterpret_cast<const char*>(gltf.data()), static_cast<uint32>(gltf.size())))
+		.Replace("\"metallicFactor\": 0.0", "\"metallicFactor\": 0.5");
+	ASSERT_NE(edited.View(), FStringView(reinterpret_cast<const char*>(gltf.data()), static_cast<uint32>(gltf.size())));
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck.gltf", edited.View()));
+	ASSERT_TRUE(world.FramesUntil([&] { return assets::CSlotTable::GetCurrent()->GetContentVersion(document) > version; }))
+		<< "the document reloaded through its base";
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(world.Translated(), translated + 1u) << "Translate once more";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(document), version + 1u) << "one payload swap";
+	EXPECT_EQ(world.Model->Materials[0].Handle, document) << "the same slot";
+	EXPECT_FLOAT_EQ(payload()->Metallic, 0.5f) << "the new factor through the base";
+	EXPECT_FLOAT_EQ(payload()->Roughness, 0.25f) << "the document's own override kept";
+	EXPECT_TRUE(world.bMaterialVersionChanged) << "the scene's entry saw the swap";
+	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion) << "no mesh reloaded: its bytes did not change";
+	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u) << "no mesh replaced";
+
+	// The document edited itself: a payload swap.
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DocumentFile, SModelReloadWorld::DocumentText(0.75f).View()));
+	ASSERT_TRUE(world.FramesUntil([&] { return assets::CSlotTable::GetCurrent()->GetContentVersion(document) > version + 1u; }));
+	EXPECT_FLOAT_EQ(payload()->Roughness, 0.75f);
+	EXPECT_FLOAT_EQ(payload()->Metallic, 0.5f);
+	EXPECT_EQ(world.Model->Materials[0].Handle, document);
+}
+
 #endif
