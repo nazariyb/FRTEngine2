@@ -330,7 +330,7 @@ TEST(BuilderRegistryTest, AGameBuilderAndImporterRegisterAndGoWithTheirModule)
 
 	ASSERT_TRUE(game.Load(test_game::ModuleName, test_game::GetTestBinariesDir())) << game.GetLoadError().CStr();
 	const CGameModule::SAssetRegistrations& registrations = game.GetAssetRegistrations();
-	EXPECT_EQ(registrations.Builders.Offered, 1u);
+	EXPECT_EQ(registrations.Builders.Offered, 2u) << "Test.Blob and, from module ABI 10, Test.Tally (its game asset type's builder)";
 	EXPECT_EQ(registrations.Builders.Refused, 0u);
 	EXPECT_EQ(registrations.Importers.Offered, 1u);
 	EXPECT_EQ(registrations.Importers.Refused, 0u);
