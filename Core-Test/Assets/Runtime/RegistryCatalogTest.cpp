@@ -893,3 +893,174 @@ TEST(RegistryCatalog, AFormerGuidHandedToAnotherRecordInOneCommitListsWhatResolv
 	registry.Quiesce();
 	registry.ShutDown();
 }
+
+// The G3 amendment (§7.6's declared companion, §9.1, decision 37's feed): a companion's file row rewritten, gone or there
+// again changes no record and runs no Analyze, yet what its owners' builds read changed, so DrainChanged lists every record
+// and sub-entry of each owner that names it - two owners of one companion both, the ids the loader asked about and those
+// it did not - in a commit of file rows alone and in one that also changed another record (listed by its own rule: a
+// label-only edit of an id the loader asked about lists nothing). An owner analyzed again under another companion list is
+// followed under the new one; another model's companion lists only its own owner; an image (a window the ring cannot list)
+// lists none of them unchanged, and the companions are followed after it as before.
+TEST(RegistryCatalog, AChangedCompanionListsEveryRecordOfEachOwnerThatNamesItAloneOrInAMixedCommit)
+{
+	test::rules::CRulesTree tree("Каталог супутник 伴");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+
+	const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+	const auto model = [&] (FStringView Path, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Companions)
+	{
+		SRecordUpsert record = MakeRecord(Path, types.Model, "Model.Gltf");
+		for (const FStringView label : Labels)
+		{
+			record.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {} });
+		}
+		for (const FStringView companion : Companions)
+		{
+			record.Companions.push_back(FString(companion));
+		}
+		return record;
+	};
+	const auto bin = [] (FStringView Path, uint64 Size, int64 MTime = 1000)
+	{
+		SFileUpsert file = MakeFile(Path, Size, EFileClass::Unclaimed);
+		file.MTime = MTime;
+		return file;
+	};
+	// A and B share Shared.bin (A spells it otherwise: the portable fold); B has B.bin too; C, elsewhere, has its own.
+	{
+		SRegistryDelta delta;
+		for (const FStringView path : { FStringView("/Project/M/A.gltf"), FStringView("/Project/M/B.gltf"), FStringView("/Project/N/C.gltf") })
+		{
+			delta.FileUpserts.push_back(MakeFile(path));
+		}
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 10u));
+		delta.FileUpserts.push_back(bin("/Project/M/B.bin", 10u));
+		delta.FileUpserts.push_back(bin("/Project/N/C.bin", 10u));
+		delta.RecordUpserts.push_back(model("/Project/M/A.gltf", { "mesh:#flat", "material:Body" }, { "/Project/m/shared.BIN" }));
+		delta.RecordUpserts.push_back(model("/Project/M/B.gltf", { "mesh:#flat" }, { "/Project/M/Shared.bin", "/Project/M/B.bin" }));
+		delta.RecordUpserts.push_back(model("/Project/N/C.gltf", { "mesh:#flat" }, { "/Project/N/C.bin" }));
+		AddTexture(delta, "/Project/T/Rock.png");
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const SGuid guidA = MakeProvisionalGuid("/Project/M/A.gltf");
+	const SGuid guidB = MakeProvisionalGuid("/Project/M/B.gltf");
+	const SGuid guidC = MakeProvisionalGuid("/Project/N/C.gltf");
+	const SAssetId64 a = Id64Of(guidA);
+	const SAssetId64 aMesh = Id64Of(guidA, MakeSubId("mesh:#flat"));
+	const SAssetId64 aBody = Id64Of(guidA, MakeSubId("material:Body"));
+	const SAssetId64 b = Id64Of(guidB);
+	const SAssetId64 bMesh = Id64Of(guidB, MakeSubId("mesh:#flat"));
+	const SAssetId64 c = Id64Of(guidC);
+	const SAssetId64 cMesh = Id64Of(guidC, MakeSubId("mesh:#flat"));
+	const SAssetId64 rock = Id64Of(MakeProvisionalGuid("/Project/T/Rock.png"));
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	const auto commit = [&] (SRegistryDelta&& Delta)
+	{
+		SAssetRegistryTestAccess::Commit(registry, std::move(Delta));
+		const std::vector<SAssetId64> changed = drain();
+		for (const SAssetId64 id : changed)
+		{
+			EXPECT_EQ(std::count(changed.begin(), changed.end(), id), 1) << "each once";
+		}
+		return Sorted(changed);
+	};
+	(void)drain();
+	// The loader asks about A, A's mesh and material, B's mesh (never B itself), C and its mesh, and Rock.
+	for (const SAssetId64 id : { a, aMesh, aBody, bMesh, c, cMesh, rock })
+	{
+		ASSERT_TRUE(catalog.Find(id).has_value());
+	}
+	const std::vector<SAssetId64> ownersOfShared = Sorted({ a, aMesh, aBody, b, bMesh });
+	const uint64 analyzed = registry.GetCounters().Analyzed;
+
+	// Shared.bin rewritten (another size): both owners, every record and sub-entry - the ids asked about because what they
+	// load from changed, B because nobody asked about it - and nothing of C or Rock.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 11u));
+		EXPECT_EQ(commit(std::move(delta)), ownersOfShared) << "a commit of a companion's file row alone";
+	}
+
+	// Rewritten again (the same size, another write time) in a commit that also edits Rock's labels: the record list does not
+	// hide the companion, and the label-only edit lists nothing.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 11u, 2000));
+		AddTexture(delta, "/Project/T/Rock.png");
+		delta.RecordUpserts.back().AuthoredLabels = { FString("Каміння") };
+		EXPECT_EQ(commit(std::move(delta)), ownersOfShared) << "a commit that changed another record too";
+	}
+
+	// B.bin gone, then there again: B alone each time.
+	{
+		SRegistryDelta delta;
+		delta.FileRemoves.push_back("/Project/M/B.bin");
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ b, bMesh })) << "gone";
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/B.bin", 10u));
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ b, bMesh })) << "there again";
+	}
+
+	// The same rows again: nothing.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 11u, 2000));
+		delta.FileUpserts.push_back(bin("/Project/M/B.bin", 10u));
+		EXPECT_EQ(commit(std::move(delta)), std::vector<SAssetId64> {});
+	}
+
+	// C's own companion: C alone.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/N/C.bin", 12u));
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ c, cMesh }));
+	}
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "no owner was analyzed again";
+
+	// B analyzed again naming B.bin alone (its companion list changed: B's mesh loads from something else), then Shared.bin
+	// rewritten: A alone.
+	{
+		SRegistryDelta delta;
+		delta.RecordUpserts.push_back(model("/Project/M/B.gltf", { "mesh:#flat" }, { "/Project/M/B.bin" }));
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ b, bMesh }));
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 13u));
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ a, aMesh, aBody })) << "B no longer names it";
+	}
+
+	// An image: nothing asked about changed, so none of it is listed; Shared.bin rewritten after it lists A as before.
+	{
+		CRegistryStore& store = SAssetRegistryTestAccess::GetStore(registry);
+		store.AdoptImage(store.Live().ExportImage({}), store.GetRevision() + 1u);
+		const std::vector<SAssetId64> afterImage = drain();
+		for (const SAssetId64 id : { a, aMesh, aBody, bMesh, c, cMesh, rock })
+		{
+			EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), id), 0) << "asked about, unchanged";
+		}
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(bin("/Project/M/Shared.bin", 14u));
+		EXPECT_EQ(commit(std::move(delta)), Sorted({ a, aMesh, aBody }));
+	}
+
+	registry.Quiesce();
+	registry.ShutDown();
+}

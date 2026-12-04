@@ -101,13 +101,15 @@ void ClearCodeStampOverridesForTest ()
 
 
 // One change-ring entry: SRecordChange without its FString (the path is a PATHS id, which never changes and
-// is never reused), so 64k entries take 2 MB; ForEachChangeSince spells the path out.
+// is never reused), so 64k entries take 2 MB; ForEachChangeSince spells the path out. bCompanionFile: a companion's FILES
+// row (no record, no GUID) whose presence or stat changed, which only ForEachCompanionChangeSince lists.
 struct CRegistryStore::SRingEntry
 {
 	uint64 Revision = 0u;
 	SGuid Guid;
 	uint32 Path = InvalidRow;
 	ERecordChange Kind = ERecordChange::Modified;
+	bool bCompanionFile = false;
 };
 
 namespace
@@ -1241,6 +1243,9 @@ private:
 				files.LeafName.Set(row, T.Names.Intern(GetMountPathLeaf(path), Epoch), Epoch);
 			}
 		}
+		// What a companion's owners' builds read (§7.6's declared companion): a new row, or another stat or hash.
+		const bool bStatChanged = bCreated || files.Size[row] != Upsert.Size || files.MTime[row] != Upsert.MTime
+			|| !(files.Identity[row] == Upsert.Identity) || (Upsert.ContentHash.has_value() && !(files.ContentHash[row] == *Upsert.ContentHash));
 		files.Size.SetIfChanged(row, Upsert.Size, Epoch);
 		files.MTime.SetIfChanged(row, Upsert.MTime, Epoch);
 		files.Identity.SetIfChanged(row, Upsert.Identity, Epoch);
@@ -1259,6 +1264,21 @@ private:
 		}
 		files.BaseClass.SetIfChanged(row, Upsert.Class, Epoch);
 		files.Class.SetIfChanged(row, EffectiveClass(Upsert.MountPath, Upsert.Class), Epoch);
+		if (bStatChanged && files.Class[row] == EFileClass::Companion)
+		{
+			NoteCompanionFile(row);   // rewritten, or there again
+		}
+	}
+
+	// A companion's FILES row whose presence or stat this commit changed: its path goes into the change ring apart from the
+	// records (ForEachCompanionChangeSince). No record changed - its owners were not analyzed again - but what their builds
+	// read did, so the dev catalog lists their loaded records (decision 37's feed, §7.6).
+	void NoteCompanionFile (uint32 Row)
+	{
+		if (!bBulk)
+		{
+			CompanionFileChanges.push_back(T.Files.Path[Row]);
+		}
 	}
 
 	void RemoveFile (uint32 Row)
@@ -1276,6 +1296,7 @@ private:
 		if (files.Class[Row] == EFileClass::Companion)
 		{
 			TouchedRecordPaths.insert(FString(path));   // edges to the companion become Unresolved
+			NoteCompanionFile(Row);                      // gone
 		}
 		const MountId mount = files.Mount[Row];
 		T.Indices.FilesByPath.Erase(HashMountRule(path, (*T.Mounts)[mount].bCaseSensitive), Row, Epoch);
@@ -6439,6 +6460,10 @@ private:
 			{
 				break;
 			}
+			if (entry.bCompanionFile)
+			{
+				continue;   // a companion's file row: no record
+			}
 			Out.insert(HashGuid(entry.Guid));
 		}
 		return true;
@@ -7224,6 +7249,8 @@ private:
 public:
 	// SRegistryCommitStats::CompanionClassChanges (UpdateCompanionClass collects them).
 	std::vector<FString> CompanionClassChanges;
+	// The PATHS ids of the companions' FILES rows this commit added, removed or gave another stat (NoteCompanionFile).
+	std::vector<uint32> CompanionFileChanges;
 	// SRegistryCommitStats::TargetsResolved and RowReferenceRecords.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
@@ -7313,6 +7340,19 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.TargetsResolved = writer.TargetsResolved;
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
 	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
+	// The companions' FILES rows after the records, each path once (in PATHS id order: within one commit no order is a
+	// change's), so ForEachCompanionChangeSince lists them (ForEachChangeSince skips them).
+	std::vector<uint32>& companions = writer.CompanionFileChanges;
+	std::sort(companions.begin(), companions.end());
+	companions.erase(std::unique(companions.begin(), companions.end()), companions.end());
+	for (const uint32 path : companions)
+	{
+		SRingEntry entry;
+		entry.Revision = tables.Revision;
+		entry.Path = path;
+		entry.bCompanionFile = true;
+		changes.push_back(entry);
+	}
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{
@@ -7454,13 +7494,39 @@ bool CRegistryStore::ForEachChangeSince (uint64 Revision, TFunctionRef<void (con
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		const SRingEntry& entry = state.Ring[(state.RingHead + i) % count];
-		if (entry.Revision > Revision)
+		if (entry.Revision > Revision && !entry.bCompanionFile)
 		{
 			change.Revision = entry.Revision;
 			change.Kind = entry.Kind;
 			change.Id = SAssetId { entry.Guid, 0u };
 			change.MountPath = FString(LiveView.Tables.Paths.Get(entry.Path));
 			Visit(change);
+		}
+	}
+	return true;
+}
+
+bool CRegistryStore::ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const
+{
+	const SWriterState& state = *Writer;
+	if (Revision < state.DroppedUpTo)
+	{
+		return false;
+	}
+	// The ring holds revisions in order from RingHead: the entries after Revision are its newest, found from the end, so
+	// this costs the window's entries, not the ring's.
+	const uint32 count = static_cast<uint32>(state.Ring.size());
+	uint32 first = count;
+	while (first > 0u && state.Ring[(state.RingHead + first - 1u) % count].Revision > Revision)
+	{
+		--first;
+	}
+	for (uint32 i = first; i < count; ++i)
+	{
+		const SRingEntry& entry = state.Ring[(state.RingHead + i) % count];
+		if (entry.bCompanionFile)
+		{
+			Visit(LiveView.Tables.Paths.Get(entry.Path));
 		}
 	}
 	return true;

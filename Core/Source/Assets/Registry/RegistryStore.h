@@ -130,6 +130,15 @@ public:
 	// Every record change with a revision above Revision, oldest first. False when the bounded ring has
 	// dropped some of them (64k entries): refresh everything instead. Owner thread.
 	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void (const SRecordChange&)> Visit) const;
+	/**
+	 * The companions (§5.2: a FILES row a record's Companions names, with no record of its own - a glTF's buffer) whose row
+	 * a commit with a revision above Revision added, removed or gave another stat or hash, by their mount paths as spelled
+	 * on disk, oldest first, once per commit. They share the change ring with the records (ForEachChangeSince skips them)
+	 * and its bound: false when it dropped some, as ForEachChangeSince does. Such a commit changes no record - its owners
+	 * are not analyzed again - but what their builds read (§7.6's declared companion), so a reader that follows the owners'
+	 * loads (the dev catalog, decision 37's feed) maps each path to them itself. Costs the window's ring entries. Owner thread.
+	 */
+	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const;
 
 	/**
 	 * Commits an image (a snapshot's tables, RegistryTables.h) as one delta over the current state - on an

@@ -4455,6 +4455,15 @@ bool CAssetRegistry::ForEachChangeSince (uint64 Revision, TFunctionRef<void (con
 	return Impl->Store->ForEachChangeSince(Revision, Visit);
 }
 
+bool CAssetRegistry::ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const
+{
+	if (Impl->bLoading)
+	{
+		return false;
+	}
+	return Impl->Store->ForEachCompanionChangeSince(Revision, Visit);
+}
+
 EExists CAssetRegistry::Exists (const SAssetId& Id) const
 {
 	if (Impl->State != EScanState::Ready)

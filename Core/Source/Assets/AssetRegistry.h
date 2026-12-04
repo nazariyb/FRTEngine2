@@ -379,6 +379,8 @@ public:
 	[[nodiscard]] uint64 GetRevision () const noexcept;
 	// The store's change ring (false: refresh everything). Owner thread.
 	bool ForEachChangeSince (uint64 Revision, TFunctionRef<void (const SRecordChange&)> Visit) const;
+	// The ring's companion file rows (CRegistryStore::ForEachCompanionChangeSince; false: refresh everything). Owner thread.
+	bool ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const;
 	// EExists::Unknown until the initial scan is complete, then the view's answer (§5.7's tri-state).
 	[[nodiscard]] EExists Exists (const SAssetId& Id) const;
 	// Fires once per Pump (and per round of a wait) whenever the revision moved; owner thread.
