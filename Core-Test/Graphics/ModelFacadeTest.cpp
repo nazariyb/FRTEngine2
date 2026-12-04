@@ -13,9 +13,9 @@
 //   resolves through the cook's PATHS: in a loading phase the model is Ready when the phase ends - its mesh and its material
 //   the cooked ones its hard dependencies pinned - and the slot its FRT_ASSET constant gives; outside a phase it is Ready on
 //   return with one synchronous load; a missing path and one outside every mount each give one LOAD001 and a null handle.
-// The two cases that load the Duck need G1 and G2 (R9b's part-3 requests: a model's own mesh and materials as hard
-// dependencies; slots made from the catalog carrying their GUID): until they land they are DISABLED_ (each fails with the
-// model's LOAD001 "its mesh ... is no asset this load holds"), and they pass with both applied.
+// The two cases that load the Duck rest on the tip's fd2d9499 and b5666db4 (a zero-GUID import resolves to the owner's own
+// sub-asset; a model's dev closure holds its own mesh and materials): without them the model fails its Finalize with LOAD001
+// "its mesh ... is no asset this load holds".
 // Every wait is bounded. The dev pipeline builds the Duck: Release skips the stage's cases.
 #include <gtest/gtest.h>
 
@@ -121,7 +121,7 @@ bool CopyDuck (CMaterialStage& World)
 }
 
 
-TEST(ModelFacadeTest, DISABLED_InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEndsAndIsTheSlotTryGetGives)
+TEST(ModelFacadeTest, InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEndsAndIsTheSlotTryGetGives)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Модель 模型 фаза");
@@ -144,7 +144,7 @@ TEST(ModelFacadeTest, DISABLED_InALoadingPhaseLoadFromFileIsReadyWhenThePhaseEnd
 	duck.Reset();
 }
 
-TEST(ModelFacadeTest, DISABLED_OutsideAPhaseLoadFromFileIsReadyOnReturnAndCountsASyncLoadWhichIsLoad002UnderTheFailPolicy)
+TEST(ModelFacadeTest, OutsideAPhaseLoadFromFileIsReadyOnReturnAndCountsASyncLoadWhichIsLoad002UnderTheFailPolicy)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Модель 模型 синхронно");
@@ -193,7 +193,7 @@ TEST(ModelFacadeTest, AMissingANonModelAndAnOutsideMountPathEachGiveOneLoad001An
 
 
 // A detached library (no asset stage attached it, as in a host before CEngine attaches it) gives a null handle and reads
-// nothing: no G1/G2 dependence, every configuration.
+// nothing, in every configuration.
 TEST(ModelFacadeTest, ADetachedLibraryGivesANullHandleAndReadsNothing)
 {
 	FRT_TEST_MEMORY_POOL();

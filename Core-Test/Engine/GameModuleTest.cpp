@@ -1166,10 +1166,9 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 // - as the Launcher builds a world (a new world and its load set, BuildWorld inside a loading phase), it gives every entity
 // the model and the materials the live Demo's (Templates/Demo, its FRT_ASSET constants) gives: the same model id - the
 // glTF's record, Ready, or the transient id the same generator call derives - and the same material ids in order, with no
-// synchronous load and no MIG002 or LOAD00x line. So v9 code with the two edits builds today's world. Development only: the
-// live Demo module is built there (and Debug's Translate of Sponza is slow). Needs G1 and G2 (R9b's part-3 requests: a
-// model's own mesh and materials as hard dependencies; slots made from the catalog carrying their GUID): DISABLED_ until they
-// land; it passes with both applied.
+// synchronous load and no MIG002 or LOAD00x line; Skull, Duck and Sponza each a Ready model in both worlds (a null model
+// on both sides would compare equal). So v9 code with the two edits builds today's world. Development only: the live Demo
+// module is built there (and Debug's Translate of Sponza is slow). Its DDC goes on every exit, a failed assertion's included.
 #if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
 namespace
 {
@@ -1295,7 +1294,7 @@ std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStag
 }
 
 
-TEST(GameModule, DISABLED_FrozenV9DemoBuildsTheSameWorld)
+TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 {
 	FRT_TEST_MEMORY_POOL();
 	const auto start = std::chrono::steady_clock::now();
@@ -1309,6 +1308,12 @@ TEST(GameModule, DISABLED_FrozenV9DemoBuildsTheSameWorld)
 	const std::filesystem::path ddc = std::filesystem::temp_directory_path() / FString::Format("FRT Frozen Demo DDC {}", platform::GetCurrentProcessId()).ToPath();
 	std::filesystem::remove_all(ddc, ec);
 	std::filesystem::create_directories(ddc, ec);
+	// Removed on every exit (an ASSERT returns early), after the stage below has stopped and closed it.
+	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDdc(&ddc, [] (const std::filesystem::path* Dir)
+	{
+		std::error_code ignored;
+		std::filesystem::remove_all(*Dir, ignored);
+	});
 	const CScopedDemoProject project;
 	ASSERT_TRUE(project.bSet) << "the Demo's project descriptor did not load: " << project.Error.CStr();
 	std::vector<SEntityAssets> v9;
@@ -1342,7 +1347,6 @@ TEST(GameModule, DISABLED_FrozenV9DemoBuildsTheSameWorld)
 		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
 		stage.Stop();
 	}
-	std::filesystem::remove_all(ddc, ec);
 
 	EXPECT_EQ(syncLoads, 0u) << "v9's façades load with BuildWorld's phase: no synchronous load";
 	EXPECT_EQ(problems, 0u) << problemLines.CStr();
@@ -1356,7 +1360,13 @@ TEST(GameModule, DISABLED_FrozenV9DemoBuildsTheSameWorld)
 		EXPECT_EQ(match->Describe(), entity.Describe()) << "v9's entity differs from today's";
 		// A portal's entity holds no model until its first extraction builds the quad (decision 45).
 		EXPECT_TRUE(entity.bReady || entity.Model == 0u) << entity.Describe().CStr();
-		glTFs += entity.Name == "Skull" || entity.Name == "Duck" || entity.Name == "Sponza" ? 1u : 0u;
+		if (entity.Name == "Skull" || entity.Name == "Duck" || entity.Name == "Sponza")
+		{
+			// Equal descriptions would also hold for a null model on both sides: each glTF is a Ready model in both worlds.
+			EXPECT_TRUE(entity.Model != 0u && entity.bReady) << "today's " << entity.Describe().CStr();
+			EXPECT_TRUE(match->Model != 0u && match->bReady) << "v9's " << match->Describe().CStr();
+			++glTFs;
+		}
 	}
 	EXPECT_EQ(glTFs, 3u) << "the three glTF models are among them";
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

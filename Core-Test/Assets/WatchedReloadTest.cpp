@@ -639,11 +639,12 @@ TEST_F(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsL
 // Over the Duck copied into the scratch project (its glTF, buffer, texture and metas), loaded through the stage and drawn by
 // a GPU scene whose GpuGeometry pool is on the fake device (CGpuSceneTestAccess's model Update: the geometry-use pass, the
 // GPU tick, EnsureModel), read through the fake I/O backend wrapping the blocking one so the pool's writes land in the fake
-// buffers. These need G1 and G2 (R9b's part-3 requests: a model's own mesh and materials as hard dependencies; slots made
-// from the catalog carrying their GUID): DISABLED_ until they land. With both applied they still fail where the
-// pipeline's reload falls short of decisions 12 and 33 (R9b's part-3 findings G3 and G4): a rewritten buffer (a glTF's
-// companion) starts no rebuild - no Translate, no reload, no LOAD001 within 60 s - and a material factor edit reloads the
-// remapped document as it should but also reloads and replaces the mesh, whose bytes did not change (no early cutoff).
+// buffers. They load the Duck through the tip's fd2d9499 and b5666db4 (the model's own mesh and materials resolved and
+// pinned) and stay DISABLED_ where the pipeline's reload falls short of decisions 12 and 33 (R9b's part-3 findings G3 and
+// G4, outside R9b's files and routed to the orchestrator): a rewritten buffer (a glTF's companion) starts no rebuild - no
+// Translate, no reload, no LOAD001 within 60 s: the dev catalog's reload filter hashes the owner file's stat, never its
+// companions' - and a material factor edit reloads the remapped document as it should but also reloads and replaces the
+// mesh, whose bytes did not change (no early cutoff: the mesh sub-entry changes with its owner file).
 
 #include "Assets/Pipeline/BuildService.h"
 #include "Graphics/FakeGeometryDevice.h"
