@@ -354,8 +354,12 @@ assets::HAsset CMaterialLibrary::SImpl::LoadAsset (const std::filesystem::path& 
 	}
 	NoteFormerSpelling(key, mountPath->View(), *id);
 
-	// Resident already (Ready or Cached: another caller's, a handle's): that slot, with no request and no wait.
-	if (const assets::HAsset resident = assets::detail::FindResident(*id); resident.IsValid())
+	// Ready already (another caller's, a handle's): that slot, with no request and no wait - a Ready slot's private refs pin
+	// what its payload names. A Cached one takes the request path below like any other: the manager's closure walk revives
+	// it, or loads it again in its own slot when a dependency went while it was Cached (decision 2: its payload would name the
+	// dependency's old slot), inside a phase as the phase's request and outside one as the counted synchronous load.
+	if (const assets::HAsset resident = assets::detail::FindResident(*id);
+		resident.IsValid() && assets::detail::GetState(resident) == assets::EAssetState::Ready)
 	{
 		return resident;
 	}

@@ -12,7 +12,10 @@
 // - over a loose cook with the .gltf absent (every configuration, Release included: the cooked writers are Core's), the path
 //   resolves through the cook's PATHS: in a loading phase the model is Ready when the phase ends - its mesh and its material
 //   the cooked ones its hard dependencies pinned - and the slot its FRT_ASSET constant gives; outside a phase it is Ready on
-//   return with one synchronous load; a missing path and one outside every mount each give one LOAD001 and a null handle.
+//   return with one synchronous load; a missing path and one outside every mount each give one LOAD001 and a null handle;
+//   a Cached model whose mesh was evicted meanwhile (its pool's eviction walk) is not handed out as it is: outside a phase
+//   the façade's call is one more counted synchronous load that loads it again in its own slot, Ready on return with a live
+//   mesh (decision 2), never the Cached payload naming the mesh's old slot.
 // The two cases that load the Duck rest on the tip's fd2d9499 and b5666db4 (a zero-GUID import resolves to the owner's own
 // sub-asset; a model's dev closure holds its own mesh and materials): without them the model fails its Finalize with LOAD001
 // "its mesh ... is no asset this load holds".
@@ -46,7 +49,10 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Targets.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshType.h"
 #include "Assets/Types/MeshTypes.h"
+#include "Assets/Types/RecordingGeometryPool.h"
+#include "Assets/Runtime/FakeCatalog.h"
 #include "Config/Config.h"
 #include "Engine/AssetStage.h"
 #include "EnginePaths.h"
@@ -516,4 +522,57 @@ TEST(ModelFacadeTest, OverALooseCookWithTheGltfAbsentTheCookedPathLoadsInAPhaseA
 		EXPECT_EQ(CountCookedLines(capture, "LOAD002"), 1u) << "LOAD002 under SyncLoadPolicy=Fail";
 		model.Reset();
 	}
+}
+
+// Decision 2 through the façade: a Cached model whose mesh its pool evicted names the mesh's old slot, so the façade may not
+// hand it out as it was cached (IsReady would hold, its mesh handle would resolve to nothing, and a loading phase would have
+// no request to wait for); outside a phase the call is the counted synchronous load, which loads the model again in its own
+// slot over a new mesh. The cooked stage's mesh slots belong to a recording geometry pool, whose eviction walk takes them
+// alone (the model is CpuData's): TrimPool in dev builds, the same walk from that pool's budget pressure in Release.
+TEST(ModelFacadeTest, OverALooseCookACachedModelWhoseMeshWasEvictedLoadsAgainInItsSlotThroughTheFacade)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CCookedDuck cook;
+	ASSERT_TRUE(cook.bOk) << cook.Error.CStr();
+	const std::filesystem::path duck = cook.ProjectContent() / "Models" / "Duck" / "Duck.gltf";
+	test::CRecordingGeometryPool pool;
+	const assets::CScopedGeometryPool installed(pool);
+	CCookedStage stage(cook);
+	ASSERT_TRUE(stage.bStarted) << stage.Stage.GetStartUpError().CStr();
+	assets::CStreamableManager& manager = *stage.Stage.GetStreamableManager();
+	assets::CStreamableManager::CEngineAccess engine = test::CStreamableTestAccess::Engine(manager);
+	engine.RegisterPool(pool);
+	uint64 frame = 0u;
+
+	assets::HAsset modelSlot;
+	assets::HAsset oldMesh;
+	{
+		const assets::TAssetPtr<SRenderModel> model = SRenderModel::LoadFromFile(duck, stage.Library);
+		ASSERT_TRUE(IsTheCookedDuck(model));
+		modelSlot = model.GetSlot();
+		oldMesh = model->Mesh.Handle;
+	}
+	stage.Stage.Pump(++frame);
+	ASSERT_EQ(assets::detail::GetState(modelSlot), assets::EAssetState::Cached) << "nothing holds the model once its handle went";
+	ASSERT_EQ(assets::detail::GetState(oldMesh), assets::EAssetState::Cached);
+#if FRT_WITH_DEV_TOOLS
+	(void)engine.TrimPool(pool, ~0ull, assets::ETrimReason::Budget);
+#else
+	pool.Budget = 0u;
+	stage.Stage.Pump(++frame);
+	pool.Budget = ~0ull;
+#endif
+	ASSERT_FALSE(assets::detail::Resolve(oldMesh).IsValid()) << "the mesh's pool evicted it";
+	ASSERT_EQ(assets::detail::GetState(modelSlot), assets::EAssetState::Cached) << "the model is CpuData's, not that pool's";
+
+	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
+	assets::TAssetPtr<SRenderModel> again = SRenderModel::LoadFromFile(duck, stage.Library);
+	EXPECT_TRUE(IsTheCookedDuck(again)) << "Ready on return, its mesh live: not the Cached payload naming the mesh's old slot";
+	EXPECT_EQ(again.GetSlot(), modelSlot) << "loaded again in its own slot";
+	EXPECT_NE(again.IsValid() ? again->Mesh.Handle : assets::HAsset {}, oldMesh);
+	EXPECT_EQ(assets::detail::GetContentVersion(modelSlot), 2u) << "ContentVersion + 1";
+	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u) << "outside a phase the call is a counted synchronous load";
+	EXPECT_EQ(pool.Admits.size(), 2u) << "the mesh admitted again";
+	again.Reset();
+	stage.Stop();
 }
