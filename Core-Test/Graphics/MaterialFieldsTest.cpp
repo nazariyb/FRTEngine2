@@ -108,6 +108,9 @@ public:
 		default: ADD_FAILURE() << "Unexpected texture id " << Id.Value; break;
 		}
 	}
+
+	// ToMaterialFields names a texture by its mount path alone: no persistent id is asked for.
+	std::optional<assets::SAssetId> FindAssetId (assets::SAssetId64) const override { return std::nullopt; }
 };
 
 // This payload supplies the authored fields of MakeRecord.
