@@ -18,8 +18,8 @@
 // fix-it (`migrate texture-colorspaces`); a field whose texture or variant is built in its slot's space is none, and a root
 // that does not record the step reports none (MIG001 covers it). A texture of another repository root, which this root's
 // step never migrates, gets a message naming that root and the variant to list and claim instead of the step.
-// From M9a (decision 42), a root recording model-materials reports MIG002 for a leftover `_mat<N>` document beside a
-// remapped model when N has a label and neither the model's Remap nor the document's base links them.
+// From M9a (decision 42), a root recording model-materials reports MIG002 for a leftover `_mat<N>` document when a current
+// `.gltf` or `.glb` sibling has a Remap block and a label for N, unless either sibling links it through Remap or the document's base.
 // The fixtures use small file sets, with extra documents in the model-material test to cover the Assimp indices, and
 // drive the lifecycle with their own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
@@ -42,6 +42,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -858,21 +859,58 @@ constexpr FStringLiteral MaterialDocument = "$type: frt.Material\n$version: 4\n"
 // Both primitives are reached through the default scene, so Assimp imports both materials before appending its default.
 void WriteModelMaterialSource (const CProblemTree& Tree, FStringView Path)
 {
-	Tree.WriteProjectContent(Path, R"({
+	const bool bGlb = Path.EndsWith<ESearchCase::IgnoreCaseAscii>(".glb");
+	FString json(R"({
 		"asset":{"version":"2.0"},
 		"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
 		"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0},{"attributes":{"POSITION":0},"material":1}]}],
 		"materials":[{"name":"Тіло"},{}],
 		"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
 		"bufferViews":[{"buffer":0,"byteLength":36,"target":34962}],
-		"buffers":[{"uri":"Качка.bin","byteLength":36}]
-	})");
+		"buffers":[{)");
+	if (!bGlb)
+	{
+		json += R"("uri":"Качка.bin",)";
+	}
+	json += R"("byteLength":36}]
+	})";
 	const uint8 triangle[36] = {
 		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0,
 		0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0
 	};
-	ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path).parent_path() / FStringView("Качка.bin").ToPath(), triangle));
+	if (!bGlb)
+	{
+		Tree.WriteProjectContent(Path, json);
+		ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path).parent_path() / FStringView("Качка.bin").ToPath(), triangle));
+		return;
+	}
+
+	// A GLB embeds the same triangle in its BIN chunk and pads the JSON chunk to a four-byte boundary.
+	const std::span<const uint8> jsonBytes = json.View().AsBytes();
+	const uint32 jsonLength = (json.Len() + 3u) & ~3u;
+	constexpr uint32 binLength = sizeof(triangle);
+	const uint32 totalLength = GlbHeaderBytes + GlbChunkHeaderBytes + jsonLength + GlbChunkHeaderBytes + binLength;
+	std::vector<uint8> glb;
+	glb.reserve(totalLength);
+	const auto appendU32 = [&] (uint32 Value)
+	{
+		for (uint32 i = 0u; i < 4u; ++i)
+		{
+			glb.push_back(static_cast<uint8>(Value >> (8u * i)));
+		}
+	};
+	appendU32(GlbMagic);
+	appendU32(2u);
+	appendU32(totalLength);
+	appendU32(jsonLength);
+	appendU32(GlbJsonChunkType);
+	glb.insert(glb.end(), jsonBytes.begin(), jsonBytes.end());
+	glb.insert(glb.end(), jsonLength - json.Len(), ' ');
+	appendU32(binLength);
+	appendU32(GlbBinChunkType);
+	glb.insert(glb.end(), triangle, triangle + binLength);
+	ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path), glb));
 }
 
 void WriteRemappedDuck (const CProblemTree& Tree)
@@ -964,4 +1002,56 @@ TEST(ProblemList, AModelMaterialDocumentBesideAModelWithNoRemapBlockIsNoMig002)
 	rig.Settle();
 	const std::vector<SProblemEntry> entries = rig.List();
 	EXPECT_EQ(Find(entries, Mig002, P("Models/Куб_mat0.frt")), nullptr) << Describe(entries).CStr();
+}
+
+// A remapped .glb beside a `_mat<N>` document can produce MIG002 even when the .gltf beside it has no Remap block.
+// Previously the .gltf hit ended the lookup and the document got no warning.
+TEST(ProblemList, AGlbSiblingWithARemapBlockReportsMig002WhenTheGltfSiblingHasNoRemapBlock)
+{
+	CProblemTree tree("Дві моделі качки");
+	WriteModelMaterialSource(tree, "Models/Качка.gltf");
+	tree.WriteMeta("Models/Качка.gltf", MetaText(GuidA));
+	WriteModelMaterialSource(tree, "Models/Качка.glb");
+	tree.WriteMeta("Models/Качка.glb", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+		"{{ $asset: {}, path: /Project/Models/Качка_mat0.frt }}\n", MetaText(GuidB), GuidD));
+	tree.WriteProjectContent("Models/Качка_mat0.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка_mat0.frt", MetaText(GuidD));
+	tree.WriteProjectContent("Models/Качка_mat1.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка_mat1.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const SProblemEntry* leftover = Find(entries, Mig002, P("Models/Качка_mat1.frt"));
+	ASSERT_NE(leftover, nullptr) << Describe(entries).CStr();
+	EXPECT_EQ(leftover->Problem.Severity, ESeverity::Warning);
+	EXPECT_TRUE(leftover->Problem.Message.Contains("'/Project/Models/Качка.glb' (material:#1)")) << Describe(entries).CStr();
+}
+
+// A model's former path cannot make it a sibling of a `_mat<N>` document left behind when the model moved.
+// Previously FindByPath followed the former path and validation reported MIG002 for the document.
+TEST(ProblemList, AModelMaterialDocumentAtAModelsFormerPathIsNoMig002)
+{
+	CProblemTree tree("Переміщена качка");
+	WriteModelMaterialSource(tree, "Models/New/Качка.gltf");
+	tree.WriteMeta("Models/New/Качка.gltf", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+		"{{ $asset: {}, path: /Project/Models/New/Качка_mat0.frt }}\nFormerPaths:\n  - /Project/Models/Old/Качка.gltf\n", MetaText(GuidA), GuidB));
+	tree.WriteProjectContent("Models/New/Качка_mat0.frt", MaterialDocument);
+	tree.WriteMeta("Models/New/Качка_mat0.frt", MetaText(GuidB));
+	tree.WriteProjectContent("Models/Old/Качка_mat1.frt", MaterialDocument);
+	tree.WriteMeta("Models/Old/Качка_mat1.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const auto view = rig.Registry->Acquire();
+	const std::optional<SRecordId> moved = view->FindByPath(P("Models/New/Качка.gltf"));
+	ASSERT_TRUE(moved.has_value());
+	ASSERT_EQ(view->FindByPath(P("Models/Old/Качка.gltf")), moved);
+	ASSERT_TRUE(view->FindByPath(P("Models/Old/Качка_mat1.frt")).has_value());
+	const std::vector<SProblemEntry> entries = rig.List();
+	EXPECT_EQ(Find(entries, Mig002, P("Models/Old/Качка_mat1.frt")), nullptr) << Describe(entries).CStr();
 }

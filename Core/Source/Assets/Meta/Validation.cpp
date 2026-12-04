@@ -1,6 +1,7 @@
 #include "Assets/Meta/Validation.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <map>
@@ -919,20 +920,45 @@ private:
 		}
 
 		const FString stem = FString::Format("{}/{}", GetMountPathParent(File.MountPath), name.Left(marker));
-		std::optional<SRecordId> record = View.FindByPath(FString::Format("{}.gltf", stem));
-		if (!record.has_value())
+		constexpr std::array<FStringView, 2u> extensions = { ".gltf", ".glb" };
+		std::array<SAssetData, extensions.size()> models;
+		uint32 siblingCount = 0u;
+		for (const FStringView extension : extensions)
 		{
-			record = View.FindByPath(FString::Format("{}.glb", stem));
+			const FString path = FString::Format("{}{}", stem, extension);
+			const std::optional<SRecordId> record = View.FindByPath(path);
+			if (!record.has_value())
+			{
+				continue;
+			}
+			const SRecordId owner = View.GetOwner(*record);
+			SAssetData model;
+			// A former path may resolve to a model elsewhere, so verify that its source is beside the document.
+			if (!View.GetImporterName(owner).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf") || !View.GetRecord(owner, model)
+				|| !model.MountPath.View().Equals<ESearchCase::IgnoreCase>(path))
+			{
+				continue;
+			}
+			models[siblingCount++] = std::move(model);
 		}
-		SAssetData model;
-		if (!record.has_value() || !View.GetImporterName(*record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf")
-			|| !View.GetRecord(*record, model))
+
+		const std::span<const SAssetData> siblings(models.data(), siblingCount);
+		const SAssetData* reportModel = nullptr;
+		FStringView label;
+		for (const SAssetData& model : siblings)
 		{
-			return;
+			const SModelMaterials& materials = GetModelMaterials(model);
+			if (materials.RemappedDocuments.contains(material.Id.Guid))
+			{
+				return;
+			}
+			if (reportModel == nullptr && index < materials.Labels.size() && !materials.Labels[index].IsEmpty())
+			{
+				reportModel = &model;
+				label = materials.Labels[index].View();
+			}
 		}
-		const SModelMaterials& materials = GetModelMaterials(model);
-		if (index >= materials.Labels.size() || materials.Labels[index].IsEmpty()
-			|| materials.RemappedDocuments.contains(material.Id.Guid))
+		if (reportModel == nullptr)
 		{
 			return;
 		}
@@ -947,7 +973,8 @@ private:
 		}
 		SArchiveRef base;
 		const reflect::HDataNode field = tree.GetRoot().FindChild("base");
-		if (field.IsValid() && reflect::ReadAssetRefNode(field, base) && base.Id.Guid == model.Id.Guid && base.Id.SubId != 0u)
+		if (field.IsValid() && reflect::ReadAssetRefNode(field, base) && base.Id.SubId != 0u
+			&& std::ranges::any_of(siblings, [&] (const SAssetData& Model) { return Model.Id.Guid == base.Id.Guid; }))
 		{
 			return;
 		}
@@ -956,7 +983,7 @@ private:
 		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is named as material {} of '{}' ({}), and neither the model's "
 			"SubAssets.Remap nor the document's base: links them, while {} records {}: run FRT.bat assets migrate {} --material-uses=<file>{} "
 			"to make it that material's override, or rename it if it is standalone", ToDisplayText(File.MountPath), index,
-			ToDisplayText(model.MountPath), materials.Labels[index], MigrationsFile, ModelMaterialsStep, ModelMaterialsStep, engine));
+			ToDisplayText(reportModel->MountPath), label, MigrationsFile, ModelMaterialsStep, ModelMaterialsStep, engine));
 	}
 
 	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----

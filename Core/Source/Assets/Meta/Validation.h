@@ -57,11 +57,10 @@
  *	           document, so not with bQuick but for Paths. A default-string use is no document's: the GPU scene logs the
  *	           same code once per texture and slot space at run time when a claim's texture is published in another space.
  *	  MIG002   since M9a (decision 42), the `_mat<N>` pattern: in a repository root whose Schemas/Migrations.yml records
- *	           model-materials, a `<stem>_mat<N>.frt` material document beside a Model.Gltf asset gets a warning when N
- *	           names a declared material (including Assimp's appended default), the model has a SubAssets.Remap map
- *	           omitting the document, and the document's base names no sub-asset of that model. Without a Remap block
- *	           the document is treated as standalone. A root without the step gets no warning from this pattern
- *	           (MIG001 covers a root behind). The message says to run FRT.bat assets migrate model-materials
+ *	           model-materials, a `<stem>_mat<N>.frt` material document gets a warning when a current Model.Gltf sibling
+ *	           (`.gltf` or `.glb`) has a SubAssets.Remap map and a label for N (including Assimp's appended default), and
+ *	           neither sibling's Remap names the document nor does its base name a sub-asset of either sibling. A root without
+ *	           the step gets no warning (MIG001 covers a root behind). The message says to run FRT.bat assets migrate model-materials
  *	           --material-uses=<file> (with --engine on /Engine) to make it an override, or rename it if it is
  *	           standalone. It reads the files, so it is skipped with bQuick except for Paths.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
