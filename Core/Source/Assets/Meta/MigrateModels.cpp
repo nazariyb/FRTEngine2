@@ -704,15 +704,18 @@ public:
 			FStringView stem;
 			uint32 index = 0u;
 			(void)ParseModelMaterialLeaf(GetMountPathLeaf(document.MountPath), stem, index);
+			// The pre-M9a runtime named `<stem>_mat<N>` after the model file's stem, whether `<stem>.gltf` or `<stem>.glb`: a document
+			// beside both is beside each.
 			const FString prefix = FString::Format("{}/{}.", GetMountPathParent(document.MountPath), stem);
+			uint32 added = ~0u;
 			for (uint32 model = 0u; model < Models.size(); ++model)
 			{
 				const FStringView path = Models[model].MountPath.View();
-				if (path.Len() == prefix.Len() + 4u && path.StartsWith<ESearchCase::IgnoreCase>(prefix.View())
-					&& (path.EndsWith<ESearchCase::IgnoreCaseAscii>(".gltf") || path.EndsWith<ESearchCase::IgnoreCaseAscii>(".glb") ))
+				const FStringView extension = path.StartsWith<ESearchCase::IgnoreCase>(prefix.View()) ? path.RightChop(prefix.Len()) : FStringView();
+				if (extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("gltf")) || extension.Equals<ESearchCase::IgnoreCaseAscii>(FStringView("glb")))
 				{
-					Models[model].Beside.push_back(AddDocument(document));
-					break;
+					added = added == ~0u ? AddDocument(document) : added;
+					Models[model].Beside.push_back(added);
 				}
 			}
 		}
@@ -736,23 +739,37 @@ public:
 		return static_cast<uint32>(Documents.size() - 1u);
 	}
 
-	// Whether the document's `base:` names a sub-asset of the model with GUID Model (a migrated override): read from disk.
-	[[nodiscard]] bool HasModelBase (const SDocumentEntry& Document, const SGuid& Model) const
+	/**
+	 * Whether the document is the migrated override of the model at Models index Model, as a run of this step leaves it: both
+	 * links in place, its `base:` naming one of the model's materials by label and the model meta's Remap entry for that
+	 * label naming the document. Either alone is half a migration (an interrupted or hand-made edit): until both are there
+	 * the model's material N is not the document, and only recordings can say what it must hold. Read from disk.
+	 */
+	[[nodiscard]] bool IsMigratedOverride (const SDocumentEntry& Document, uint32 Model)
 	{
+		const SModelEntry& model = LoadModel(Model);
 		SDocumentRead read;
-		if (!ReadDocumentForWrite(*Context.Mounts, Document.MountPath, read))
+		if (!model.Refusal.IsEmpty() || !ReadDocumentForWrite(*Context.Mounts, Document.MountPath, read))
 		{
 			return false;
 		}
 		SArchiveRef base;
 		const HDataNode node = read.Tree.GetRoot().FindChild(BaseKey);
-		return node.IsValid() && reflect::ReadAssetRefNode(node, base) && base.Id.Guid == Model && base.Id.SubId != 0u;
+		if (!node.IsValid() || !reflect::ReadAssetRefNode(node, base) || base.Id.Guid != model.Guid || base.Sub.IsEmpty())
+		{
+			return false;
+		}
+		return std::any_of(model.Remap.begin(), model.Remap.end(), [&] (const std::pair<FString, SGuid>& Entry)
+		{
+			return Entry.first == base.Sub && Entry.second == Document.Guid;
+		});
 	}
 
 	/**
-	 * Decision 39's refusal without recordings: a `_mat<N>` document beside a model, not migrated yet, says nothing of who
-	 * used it, and no v10 runtime asks for it any more. Once the root records the step, such a document is standalone by
-	 * evidence (the run that recorded it saw no model use of it), so a later run without recordings leaves it.
+	 * Decision 39's refusal without recordings: a `_mat<N>` document beside a model, not migrated yet (IsMigratedOverride
+	 * of no model beside it), says nothing of who used it, and no v10 runtime asks for it any more. Once the root records
+	 * the step, such a document is standalone by evidence (the run that recorded it saw no model use of it, decision 42),
+	 * so a later run without recordings leaves it.
 	 */
 	bool CheckRecordings ()
 	{
@@ -761,11 +778,22 @@ public:
 			return true;
 		}
 		std::vector<FString> waiting;
-		for (const SModelEntry& model : Models)
+		std::set<uint32> seen;
+		for (const SModelEntry& besideModel : Models)
 		{
-			for (const uint32 document : model.Beside)
+			for (const uint32 document : besideModel.Beside)
 			{
-				if (!HasModelBase(Documents[document], model.Guid))
+				if (!seen.insert(document).second)
+				{
+					continue;
+				}
+				bool bMigrated = false;
+				for (uint32 model = 0u; model < Models.size() && !bMigrated; ++model)
+				{
+					const std::vector<uint32>& beside = Models[model].Beside;
+					bMigrated = std::find(beside.begin(), beside.end(), document) != beside.end() && IsMigratedOverride(Documents[document], model);
+				}
+				if (!bMigrated)
 				{
 					waiting.push_back(Documents[document].MountPath);
 				}
@@ -1780,11 +1808,12 @@ public:
 			Print(FString::Format("  left  {} (standalone uses only)", ToDisplayText(Documents[index].MountPath)));
 			PrintJson(json::CJsonObject().AddString("kind", "standalone").AddString("step", Step).AddString("path", Documents[index].MountPath));
 		}
+		std::set<uint32> printed;
 		for (const SModelEntry& model : Models)
 		{
 			for (const uint32 index : model.Beside)
 			{
-				if (Documents[index].Uses.empty() && !Documents[index].bRefused)
+				if (Documents[index].Uses.empty() && !Documents[index].bRefused && printed.insert(index).second)
 				{
 					Print(FString::Format("  left  {} (beside {}: no recorded use names it)", ToDisplayText(Documents[index].MountPath),
 						ToDisplayText(model.MountPath)));

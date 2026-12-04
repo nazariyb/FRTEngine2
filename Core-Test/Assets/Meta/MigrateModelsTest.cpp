@@ -61,6 +61,7 @@
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Runtime/AssetHeap.h"
@@ -613,6 +614,26 @@ void WriteModel (const CModelProject& Project, FStringView Folder, FStringView S
 		FStringView(reinterpret_cast<const char*>(buffer.data()), static_cast<uint32>(buffer.size())));
 }
 
+// A binary glTF holding Json as its only chunk (padded with spaces to four bytes, as the format asks): enough for a
+// Model.Gltf record and its labels.
+std::vector<uint8> MakeGlb (FStringView Json)
+{
+	const uint32 jsonBytes = (Json.Len() + 3u) & ~3u;
+	std::vector<uint8> glb;
+	const auto u32 = [&] (uint32 Value)
+	{
+		glb.insert(glb.end(), { uint8(Value), uint8(Value >> 8u), uint8(Value >> 16u), uint8(Value >> 24u) });
+	};
+	u32(GlbMagic);
+	u32(2u);
+	u32(GlbHeaderBytes + GlbChunkHeaderBytes + jsonBytes);
+	u32(jsonBytes);
+	u32(GlbJsonChunkType);
+	glb.insert(glb.end(), Json.AsBytes().begin(), Json.AsBytes().end());
+	glb.resize(GlbHeaderBytes + GlbChunkHeaderBytes + jsonBytes, uint8(' '));
+	return glb;
+}
+
 test::models::SGltfDesc MakeUnnamedModel (uint32 MaterialCount)
 {
 	test::models::SGltfDesc desc;
@@ -1127,6 +1148,53 @@ TEST(MigrateModels, ModelMaterialDocumentsWithoutRecordingsAreRefusedNamingTheEn
 	EXPECT_TRUE(result.Refused.empty());
 	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
 	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
+}
+
+// Without recordings, a `_mat<N>` document counts as migrated only with both links in place: a document beside a `.glb`
+// model is as much the model's as one beside a `.gltf`, and a document whose base: names its model's material while the
+// model meta has no Remap entry for it is half migrated; both are refused, naming the recordings. Once the Remap entries
+// name them the run is complete and writes nothing. Before the fix the `.glb` sibling went unseen and a base: alone counted
+// as migrated, so both runs were complete.
+TEST(MigrateModels, WithoutRecordingsAGlbsDocumentAndADocumentWithoutItsRemapEntryAreRefused)
+{
+	const CScopedDdc ddc("Половина");
+	CModelProject project("Половина міграції");
+	const std::vector<uint8> glb = MakeGlb(R"({"asset":{"version":"2.0"},"materials":[{"name":"Камінь"}]})");
+	project.WriteAsset("Models/Скеля/Скеля.glb", FStringView(reinterpret_cast<const char*>(glb.data()), static_cast<uint32>(glb.size())), ModelGuid);
+	project.WriteAsset("Models/Скеля/Скеля_mat0.frt", EmptyMaterial, MaterialGuids[0]);
+	CopyDuck(project);
+	const auto withBase = [] (FStringView Document, FStringView Label)
+	{
+		return FString(Document).Replace("$version: 4\n", FString::Format("$version: 4\nbase: {{ $asset: {}, sub: \"{}\", path: /Project/{} }}\n",
+			DuckModelGuid, Label, DuckModel).View());
+	};
+	project.Write(DuckMat0, withBase(DuckMat0Before, "material:blinn3-fx"));
+	project.Write(DuckMat1, withBase(DuckMat1Before, "material:#default"));
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run();
+		EXPECT_FALSE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u);
+		std::vector<FString> refused = result.Refused;
+		std::sort(refused.begin(), refused.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		EXPECT_EQ(refused, (std::vector<FString> { MountPath(DuckMat0), MountPath(DuckMat1), "/Project/Models/Скеля/Скеля_mat0.frt" }))
+			<< Describe(result).CStr();
+		EXPECT_TRUE(result.Error.Contains("--material-uses=<file>")) << Describe(result).CStr();
+	}
+
+	project.Write(DuckMeta, FString::Format("{}SubAssets:\n  Remap:\n    \"material:blinn3-fx\": {{ $asset: {}, path: /Project/{} }}\n"
+		"    \"material:#default\": {{ $asset: {}, path: /Project/{} }}\n", DuckMetaBefore, DuckMat0Guid, DuckMat0, DuckMat1Guid, DuckMat1));
+	project.Write("Models/Скеля/Скеля_mat0.frt", FString::Format("{}base: {{ $asset: {}, sub: \"material:Камінь\", path: /Project/Models/Скеля/Скеля.glb }}\n",
+		EmptyMaterial, ModelGuid));
+	project.Write("Models/Скеля/Скеля.glb.meta", FString::Format("FormatVersion: 1\nGuid: {}\nSubAssets:\n  Remap:\n    \"material:Камінь\": "
+		"{{ $asset: {}, path: /Project/Models/Скеля/Скеля_mat0.frt }}\n", ModelGuid, MaterialGuids[0]));
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult result = again.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 0u);
+	EXPECT_TRUE(result.Refused.empty()) << Describe(result).CStr();
 }
 
 // The canonical writer would drop comments, so the step prints the planned document for a hand merge (after it compared
