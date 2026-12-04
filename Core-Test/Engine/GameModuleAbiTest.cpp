@@ -860,6 +860,74 @@ TEST(GameModuleAbiTest, AMemberCoreLeavesNullRefusesThroughAddWithoutACall)
 	EXPECT_FALSE(registrar.Validators.Add(*reinterpret_cast<const assets::IDataValidator*>(&type)));
 }
 
+// M9a decision 7 pins IAssetType's vtable, its slot order included, which the signature pins above cannot see (swapping
+// Decode and Finalize in the header keeps every signature): a copy of v10's declarations, frozen here, is called through a
+// real IAssetType, and each call must land in the virtual of its name. An already-built v10 module's types were compiled
+// against this order; Core calling them through another would land each call in another function. Seen failing with
+// Decode and Finalize swapped in the frozen copy (the Decode call reached Finalize).
+namespace
+{
+namespace frozen_v10
+{
+// IAssetType as module ABI 10 froze it (Assets/Runtime/AssetType.h, M9a): the destructor first, then the seven in order.
+class IAssetType
+{
+public:
+	virtual ~IAssetType () = default;
+	virtual const assets::SAssetTypeInfo& GetInfo () const = 0;
+	virtual assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const = 0;
+	virtual assets::EFinalizeResult Finalize (assets::SFinalizeContext& Ctx, assets::SDecodeOutput&& In, void*& InOutPayload) const = 0;
+	virtual void Unload (void* Payload, assets::SUnloadContext& Ctx) const = 0;
+	virtual const void* GetPlaceholder (assets::EPlaceholder Kind, TypeId Type, TypeId RowType) const = 0;
+	virtual assets::IResidencyPool* GetPool () const = 0;
+	virtual uint64 GetReloadCost (const void* Payload) const = 0;
+};
+}
+
+// Records which of its virtuals a call reached.
+class CSlotProbe final : public assets::IAssetType
+{
+public:
+	const assets::SAssetTypeInfo& GetInfo () const override { Called = "GetInfo"; return Info; }
+	assets::EDecodeResult Decode (const assets::SDecodeInput&, assets::SDecodeOutput&) const override { Called = "Decode"; return {}; }
+	assets::EFinalizeResult Finalize (assets::SFinalizeContext&, assets::SDecodeOutput&&, void*&) const override { Called = "Finalize"; return {}; }
+	void Unload (void*, assets::SUnloadContext&) const override { Called = "Unload"; }
+	const void* GetPlaceholder (assets::EPlaceholder, TypeId, TypeId) const override { Called = "GetPlaceholder"; return nullptr; }
+	assets::IResidencyPool* GetPool () const override { Called = "GetPool"; return nullptr; }
+	uint64 GetReloadCost (const void*) const override { Called = "GetReloadCost"; return 0u; }
+
+	assets::SAssetTypeInfo Info;
+	mutable const char* Called = "";
+};
+}
+
+TEST(GameModuleAbiTest, IAssetTypesVtableKeepsTheSlotOrderVersion10Froze)
+{
+	CSlotProbe probe;
+	// What a module's code compiled against v10's header does with Core's pointer: calls by slot.
+	const frozen_v10::IAssetType& frozen = *reinterpret_cast<const frozen_v10::IAssetType*>(static_cast<const assets::IAssetType*>(&probe));
+	const auto reached = [&probe] { return FString(probe.Called); };
+	(void)frozen.GetInfo();
+	EXPECT_EQ(reached(), "GetInfo");
+	assets::SDecodeInput in;
+	assets::SDecodeOutput out;
+	(void)frozen.Decode(in, out);
+	EXPECT_EQ(reached(), "Decode");
+	assets::SFinalizeContext context;
+	void* payload = nullptr;
+	(void)frozen.Finalize(context, assets::SDecodeOutput {}, payload);
+	EXPECT_EQ(reached(), "Finalize");
+	assets::SUnloadContext unload;
+	frozen.Unload(nullptr, unload);
+	EXPECT_EQ(reached(), "Unload");
+	(void)frozen.GetPlaceholder(assets::EPlaceholder::Loading, InvalidTypeId, InvalidTypeId);
+	EXPECT_EQ(reached(), "GetPlaceholder");
+	(void)frozen.GetPool();
+	EXPECT_EQ(reached(), "GetPool");
+	(void)frozen.GetReloadCost(nullptr);
+	EXPECT_EQ(reached(), "GetReloadCost");
+}
+
 TEST(GameModuleAbiTest, CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt)
 {
 	// GetError returns the member itself, so its address gives the offset game code compiled HasError and GetError with.
