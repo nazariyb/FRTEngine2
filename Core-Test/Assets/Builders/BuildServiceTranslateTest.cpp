@@ -11,7 +11,9 @@
 //   TranslateBuilder }, its value's name, its inputs and the companion's stamp) although nothing requested it, and its
 //   steps key its value by output hash (§7.4 "Declared"), not the source, and run their builders once;
 // - a warm start translates nothing, runs no builder and reads no source: every step - the three and the Translate step -
-//   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended;
+//   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended; over a DDC that lost its records,
+//   decision 36's rebuild after the main asset's failed read, which finds the intermediate gone as well, keeps its repair
+//   for the run after the intermediate's: the main asset is rebuilt and its Header reads back;
 // - a read-only service (as the in-place hosts open it) translates and builds from an empty DDC with no state append, the
 //   owner's BuildState.log unchanged in bytes and write time;
 // - a settings edit translates again and rebuilds the three steps; a `SubAssets.Remap` edit rebuilds only the step that
@@ -1432,4 +1434,27 @@ TEST_F(BuildServiceTranslateTest, ATranslateNameWithNeitherARowNorASeamHasNoKeyV
 	Seam.reset();
 	EXPECT_FALSE(FindTranslateKeyVersion(TranslateBuilderName, version)) << "the seam withdrawn";
 #endif
+}
+
+// The DDC lost every record behind a current BuildState (a collected store), so the main asset is Ready from BuildState
+// and its Header does not read; its rebuild after the failed read (ReportReadFailure, decision 36) first finds the Translate
+// step's intermediate gone too and fails on it. The service repairs the intermediate and runs the request once more, and
+// that run still rebuilds: the Header reads back. Seen failing against 8d60f183's BuildService.cpp (M9a T9-fix2): the
+// failed rebuild ended the asset's repair, so the run after the intermediate's repair took the asset's stale entry as a
+// worker's state hit and published again the location the read had failed on: Ready, with no Header.
+TEST_F(BuildServiceTranslateTest, ARebuildAfterAFailedReadThatFindsItsIntermediateGoneStillRebuildsOnceThatIsRepaired)
+{
+	StartRegistry();
+	BuildCold();
+	std::error_code ec;
+	std::filesystem::remove_all(Ddc.GetRoot() / "Records", ec);
+	ASSERT_FALSE(ec) << ec.message();
+	CBuildService& service = MakeService(false);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "BuildState's entry is current";
+	ASSERT_TRUE(HeaderOf(Ship).empty()) << "its record is gone";
+	(void)service.ReportReadFailure(Ship);
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << "rebuilt: " << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
+	EXPECT_EQ(GMainBuilds.load(), 1u) << "the main asset rebuilt once";
 }

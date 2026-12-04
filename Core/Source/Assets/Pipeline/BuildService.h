@@ -52,7 +52,8 @@ class CWorkerPool;
  * A GetUpstream that answers NotReady makes the builder return NeedInputs; the scheduler builds the upstream's step (key
  * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle. An upstream whose stored output a
  * step cannot read (its record gone or damaged behind a current BuildState entry, M8 decision 2) gets decision 36's
- * rebuild, as a failed read does, and the request whose step failed on it runs once more.
+ * rebuild, as a failed read does, and the request whose step failed on it runs once more - still with its own repair when
+ * that step was decision 36's rebuild (it built nothing).
  *
  * Translate steps (M9a decision 12; §7.1, §7.2, §7.6). A record whose importer's Core row (or, in tests, the seam
  * SetTranslateRowForTest) names a TranslateBuilder has one more step: the importer's Translate, scheduler key

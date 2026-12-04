@@ -3461,6 +3461,16 @@ struct CBuildService::SImpl
 		}
 	}
 
+	// Decision 36's rebuild (a run planned with the repair) ends its asset's repair: it built, or failed for good.
+	static void EndRepair (SAssetState& State, const SStepRun& Run)
+	{
+		if (Run.Plan.bBypass)
+		{
+			State.bBypass = false;
+			State.bDeleteRecord = false;
+		}
+	}
+
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
 	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
 	{
@@ -3482,13 +3492,9 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		// Only decision 36's rebuild ends a repair. A step planned without it - one this request joined, or one that ran
-		// while ApplyUpstreamRepairs armed it - handed on what the repair distrusts, so the next plan still rebuilds.
-		if (run->Plan.bBypass)
-		{
-			state.bBypass = false;
-			state.bDeleteRecord = false;
-		}
+		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
+		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
+		// so the next plan still rebuilds.
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
@@ -3499,6 +3505,7 @@ struct CBuildService::SImpl
 
 		if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded)
 		{
+			EndRepair(state, *run);
 			if (out.bTransient)
 			{
 				if (bKeepUnsaved)
@@ -3556,6 +3563,9 @@ struct CBuildService::SImpl
 		const bool bUpstreamRepaired = state.RepairsAtRequest != UpstreamRepairs || !out.DamagedUpstreams.empty();
 		if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
 		{
+			// A repair this run was planned with stays armed: it built nothing (it failed on an upstream it found damaged, or
+			// on one a repair was armed for meanwhile), so the run again must still rebuild, not take as current the entry
+			// whose stored output a read failed on.
 			state.Status = EAssetStatus::Unknown;
 			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
 			if (again == EEnsureResult::Building)
@@ -3564,6 +3574,7 @@ struct CBuildService::SImpl
 			}
 			return;
 		}
+		EndRepair(state, *run);
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)
