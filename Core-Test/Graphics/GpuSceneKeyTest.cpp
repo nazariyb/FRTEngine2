@@ -15,7 +15,8 @@
 //   each; drawn again while their entries live, nothing uploads; once the entries were dropped (the 600-update rule) a
 //   rebuild that draws them again uploads exactly one more per cooked mesh, and a transient model drawn beside them never
 //   counts there.
-// Every wait is bounded. Not in Headless, whose Core has no GPU scene; the seam exists in dev builds only.
+// How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
+// build's 3. Every wait is bounded. Not in Headless, whose Core has no GPU scene; the seam exists in dev builds only.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"

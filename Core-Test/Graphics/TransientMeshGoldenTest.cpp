@@ -8,9 +8,8 @@
 // of those calls before the kernel existed; the calls are exactly the golden's transient lines. FromMesh's model names the
 // mesh it registered, with one material (its own default), and is Ready on return. The golden test
 // (ModelKernelGoldenTest) proves the generator and the kernel; this test proves that the registration - FromMesh's cooked
-// layout, frt.Mesh's Decode and Finalize - keeps every byte. How it was seen to fail: FromMesh's RT stream written from a
-// copy one record short (the rt hash and the stream size differ), and the generator list with a call dropped (the call set
-// differs from the golden's).
+// layout, frt.Mesh's Decode and Finalize - keeps every byte. How it was seen to fail: FromMesh's RT stream with one byte
+// flipped before its copy (the line's rt hash differs).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"

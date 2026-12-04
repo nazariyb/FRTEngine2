@@ -3,7 +3,8 @@
 // semantics rather than what might be nicer - a migration has to be behaviour-preserving
 // before it can be an improvement. Since module ABI 10 (M9a decisions 25, 36; piece R9b) a model is an asset: extraction
 // emits only Ready models (a Loading one is no instance), and a Ready model of an empty mesh, though extracted, is no TLAS
-// instance of the GPU scene (not in Headless, which has none).
+// instance of the GPU scene (not in Headless, which has none). The Loading case was seen to fail with extraction testing
+// IsValid instead of IsReady (SceneExtraction.cpp).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
