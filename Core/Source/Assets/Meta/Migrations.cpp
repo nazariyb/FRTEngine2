@@ -7,6 +7,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateMaterials.h"
+#include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
@@ -25,7 +26,8 @@ namespace
 using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
 
 /**
- * The material migrations and the texture one are dev only (MigrateMaterials.h, MigrateTextures.h; M7's conventions:
+ * The material migrations, the texture one and the model one are dev only (MigrateMaterials.h, MigrateTextures.h,
+ * MigrateModels.h; M7's conventions:
  * FRT_WITH_DEV_TOOLS), while this table is compiled into every build for the hosts' gate (FindMigrationGap reads names and
  * availability alone). A build without dev tools keeps their entries with no function, so it links without them; it has
  * no AssetTool to run them, and a plan there would call the missing function an engine bug (PlanMigrations'
@@ -35,10 +37,12 @@ using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
 constexpr FMigrateRun MaterialRefsRun = &MigrateMaterialRefs;
 constexpr FMigrateRun DocumentsMaterialRun = &MigrateDocumentsMaterial;
 constexpr FMigrateRun TextureColorSpacesRun = &MigrateTextureColorSpaces;
+constexpr FMigrateRun ModelMaterialsRun = &MigrateModelMaterials;
 #else
 constexpr FMigrateRun MaterialRefsRun = nullptr;
 constexpr FMigrateRun DocumentsMaterialRun = nullptr;
 constexpr FMigrateRun TextureColorSpacesRun = nullptr;
+constexpr FMigrateRun ModelMaterialsRun = nullptr;
 #endif
 
 /**
@@ -56,7 +60,8 @@ constexpr SMigrationPart DocumentsParts[] =
  * §14.8's order, which `migrate --all` runs (Migrations.h). Each content migration runs from a build with its step's
  * availability changed but not committed, the content commit lands first, then the one-line commit that makes the step
  * available (M7 decision 19): texture-colorspaces (M8) became available after C8's content commit. model-materials (M9a)
- * is named so that `migrate <step>` says which milestone brings it: its own flips bAvailable and supplies Run.
+ * has its function (T9) and stays unavailable, so `migrate model-materials` still names its milestone, until C9's
+ * availability commit, which follows the content commit its run wrote, flips bAvailable.
  */
 constexpr SMigrationStep Steps[] =
 {
@@ -64,7 +69,7 @@ constexpr SMigrationStep Steps[] =
 	{ "material-refs", "M7", true, {}, MaterialRefsRun },
 	{ "documents", "M7", true, DocumentsParts },
 	{ "texture-colorspaces", "M8", true, {}, TextureColorSpacesRun },
-	{ "model-materials", "M9a", false },
+	{ "model-materials", "M9a", false, {}, ModelMaterialsRun },
 };
 
 // SetMigrationStepsForTest's table; empty: Steps.
