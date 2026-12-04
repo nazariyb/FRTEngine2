@@ -762,16 +762,7 @@ void CAssetStage::Pump (uint64 Frame)
 	}
 	// M9a decision 44: an armed module-reload line, once the rebuilt world rendered its fourth frame (the frame before this
 	// Pump), or after the reload's first frame without a renderer.
-	if (s.PendingReload)
-	{
-		const uint64 rendered = s.PendingReloadUpdates ? s.PendingReloadUpdates() - s.PendingReloadBase : 1u;
-		if (rendered >= (s.PendingReloadUpdates ? 4u : 1u))
-		{
-			LogModuleReload(*s.PendingReload, static_cast<uint32>(rendered));
-			s.PendingReload.reset();
-			s.PendingReloadUpdates.Reset();
-		}
-	}
+	FlushModuleReloadLine(false);
 	// The registry's commits and the build service's tick are the full Pump's step 2 (the catalog's Tick): nothing else
 	// pumps the registry.
 	CStreamableManager::CEngineAccess(*s.Manager).Pump(assets::SPumpParams { Frame, s.FinalizeBudgetMs });
@@ -833,6 +824,9 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 		return;
 	}
 	s.bExitUnloaded = true;
+	// Decision 44's line still armed at the exit (the run ended before the Pump after the rebuilt world's fourth frame, or
+	// earlier): printed now, while the renderer the line counts frames by is still there, its frames telling which.
+	FlushModuleReloadLine(true);
 #if FRT_WITH_DEV_TOOLS
 	// M8 decision 31: the GpuTextures pool's figures, while the renderer still has it installed (its detach comes after).
 	LogTexturesLine(s);
@@ -1220,6 +1214,22 @@ void CAssetStage::LogModuleReload (const SAssetStageFigures& Before, uint32 Fram
 		"meshes {}, slots revived {}, frames {}", Before.Resident, after.Resident, delta(after.Builds, Before.Builds),
 		delta(after.Reads, Before.Reads), delta(after.Imports, Before.Imports), delta(after.CookedMeshUploads, Before.CookedMeshUploads),
 		delta(after.CookedBlasBuilds, Before.CookedBlasBuilds), delta(after.TransientMeshes, Before.TransientMeshes), revived, Frames);
+}
+
+void CAssetStage::FlushModuleReloadLine (bool bAtExit)
+{
+	SImpl& s = *Impl;
+	if (!s.PendingReload)
+	{
+		return;
+	}
+	const uint64 rendered = s.PendingReloadUpdates ? s.PendingReloadUpdates() - s.PendingReloadBase : 1u;
+	if (bAtExit || rendered >= (s.PendingReloadUpdates ? 4u : 1u))
+	{
+		LogModuleReload(*s.PendingReload, static_cast<uint32>(rendered));
+		s.PendingReload.reset();
+		s.PendingReloadUpdates.Reset();
+	}
 }
 
 void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates)

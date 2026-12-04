@@ -290,7 +290,9 @@ public:
 	 * Decision 44's timing for both hosts: arms that line with Before, and the first Pump that finds RenderedUpdates() at
 	 * least 4 above what it answers now (the rebuilt world's fourth rendered frame done: the renderer's CGpuScene Update
 	 * count) prints it with those frames; without RenderedUpdates (a host without a renderer) the next Pump prints it with
-	 * frames 1. A new arm replaces one still waiting; ShutDown drops one that never came.
+	 * frames 1. A new arm replaces one still waiting. UnloadGameModuleForExit prints one still armed with the frames rendered
+	 * so far (a run that ends right after the fourth frame, before the next Pump, keeps its line; one that ends earlier shows
+	 * fewer frames), while the renderer is still there; ShutDown drops one only when no exit ran.
 	 */
 	void ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates);
 	/**
@@ -309,6 +311,9 @@ public:
 	struct SImpl;
 
 private:
+	// The armed module-reload line when it is due (ArmModuleReloadLine's rule), or with whatever was rendered, bAtExit.
+	void FlushModuleReloadLine (bool bAtExit);
+
 	std::unique_ptr<SImpl> Impl;
 };
 }

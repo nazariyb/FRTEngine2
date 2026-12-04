@@ -2290,6 +2290,50 @@ TEST_F(AssetStageTest, BaseToBaseReFinalizesFromTheDdcWithNoBuild)
 	EXPECT_EQ(DamageOf(held.Rifle), 10);
 }
 
+// M9a decision 44's timing: the armed line waits for the rebuilt world's fourth rendered frame (the renderer's Update count)
+// and the Pump after it prints it; a run that ends before that Pump - right after the fourth frame, or earlier - still
+// prints it at UnloadGameModuleForExit, with the frames rendered so far. Seen failing without the exit's flush: the second
+// line never came.
+TEST_F(AssetStageTest, TheArmedModuleReloadLinePrintsAfterTheFourthRenderedFrameOrAtTheExit)
+{
+	Start();
+	uint64 updates = 10u;
+	const SAssetStageFigures before = World->Stage->GetFigures();
+	test::CLogCapture capture;
+	const auto reloadLines = [&capture]
+	{
+		std::vector<FString> lines;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Line.StartsWith("[module] reload: resident"))
+			{
+				lines.push_back(entry.Line);
+			}
+		}
+		return lines;
+	};
+	World->Stage->ArmModuleReloadLine(before, [&updates] { return updates; });
+	for (uint32 frame = 1u; frame <= 3u; ++frame)
+	{
+		++updates;
+		World->Frame();
+	}
+	EXPECT_TRUE(reloadLines().empty()) << "three rendered frames: the line waits for the fourth";
+	++updates;
+	World->Frame();
+	ASSERT_EQ(reloadLines().size(), 1u) << "the Pump after the fourth rendered frame prints it";
+	EXPECT_TRUE(reloadLines()[0].EndsWith(", frames 4\n")) << reloadLines()[0].CStr();
+
+	// Armed again; the fourth frame renders and the run exits before any Pump.
+	World->Stage->ArmModuleReloadLine(before, [&updates] { return updates; });
+	updates += 4u;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	ASSERT_EQ(reloadLines().size(), 2u) << "the exit prints the line still armed";
+	EXPECT_TRUE(reloadLines()[1].EndsWith(", frames 4\n")) << reloadLines()[1].CStr();
+	World->Stage->ShutDown();
+	EXPECT_EQ(reloadLines().size(), 2u) << "printed once";
+}
+
 // base -> default: Weapon's Damage default goes 10 -> 11, so the held Rifle rebuilds and its payload says 11, and the
 // registry's Damage>=11 query finds both weapons.
 TEST_F(AssetStageTest, BaseToDefaultChangesThePayloadValueAndTheDamageQuery)
