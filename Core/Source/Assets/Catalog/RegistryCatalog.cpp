@@ -780,6 +780,8 @@ double CRegistryCatalog::GetNextDeadline () const
 void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 {
 	SImpl& impl = *Impl;
+	// The owners whose companion lists this drain read, the full check's included (WatchClosure): each once, in one view.
+	std::unordered_set<uint64> watched;
 	if (std::exchange(impl.bFullCheck, false))
 	{
 		// The ring could not list the changes: every record may have changed, and a followed id may have gone.
@@ -800,6 +802,8 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 		std::sort(owners.begin(), owners.end());
 		for (const uint64 owner : owners)
 		{
+			// Noted as read, so a followed id whose InputsOf moved does not read it again below.
+			watched.insert(owner);
 			impl.ReadCompanions(owner);
 		}
 	}
@@ -807,7 +811,6 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 	changed.swap(impl.Changed);
 	impl.ChangedSet.clear();
 	std::unordered_map<uint32, uint64> owners;
-	std::unordered_set<uint64> watched;   // the owners whose companion lists this drain read (WatchClosure): each once
 	for (const uint64 id : changed)
 	{
 		// Decision 37: a followed id is listed only when what it loads from changed (a tag-only edit, a problem or a move is
