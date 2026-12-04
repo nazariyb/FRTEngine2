@@ -1129,8 +1129,9 @@ TEST(MigrateModels, ModelMaterialDocumentsWithoutRecordingsAreRefusedNamingTheEn
 	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
 }
 
-// The canonical writer would drop comments, so the step prints the planned document for a hand merge and commits only
-// the uncommented document and its Remap entry.
+// The canonical writer would drop comments, so the step prints the planned document for a hand merge (after it compared
+// equal) and commits only the uncommented document and its Remap entry. The plan merged by hand with its comment kept: the
+// next run finds the document's base:, builds and compares the document as it is, and writes only its Remap entry.
 TEST(MigrateModels, ADocumentWithCommentsIsRefusedAndItsPlannedBytesArePrintedWhileTheOthersMigrate)
 {
 	const CScopedDdc ddc("Коментар");
@@ -1139,27 +1140,127 @@ TEST(MigrateModels, ADocumentWithCommentsIsRefusedAndItsPlannedBytesArePrintedWh
 	const FString commented = project.Read(DuckMat1).Replace("$version: 4\n", "$version: 4\n# червоний\n");
 	project.Write(DuckMat1, commented);
 	const std::filesystem::path uses[] = { DuckRecordings(project) };
-	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
-	ASSERT_TRUE(rig.bOpened);
-	const SMigrateResult result = rig.Run(uses);
-	EXPECT_FALSE(result.bComplete);
-	EXPECT_EQ(result.Changed, 2u) << Describe(result).CStr();
-	EXPECT_EQ(result.Refused, (std::vector<FString> { MountPath(DuckMat1) }));
-	EXPECT_EQ(project.Read(DuckMat1), commented);
-	EXPECT_TRUE(project.Read(DuckMat0).Contains("base:"));
-	EXPECT_TRUE(rig.Output.Has("  planned  /Project/Models/Duck/Duck_mat1.frt (it holds comments"));
-	EXPECT_TRUE(std::any_of(rig.Output.Lines.begin(), rig.Output.Lines.end(), [] (const FString& Line)
+	FString planned;
 	{
-		return Line.View().StartsWith("    ") && Line.Contains("material:#default");
-	})) << rig.Output.Joined().CStr();
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_EQ(result.Changed, 2u) << Describe(result).CStr();
+		EXPECT_EQ(result.Refused, (std::vector<FString> { MountPath(DuckMat1) }));
+		EXPECT_EQ(project.Read(DuckMat1), commented);
+		EXPECT_TRUE(project.Read(DuckMat0).Contains("base:"));
+		const auto heading = std::find_if(rig.Output.Lines.begin(), rig.Output.Lines.end(), [] (const FString& Line)
+		{
+			return Line.View().StartsWith("  planned  /Project/Models/Duck/Duck_mat1.frt (it holds comments");
+		});
+		ASSERT_NE(heading, rig.Output.Lines.end()) << rig.Output.Joined().CStr();
+		for (auto line = std::next(heading); line != rig.Output.Lines.end() && line->View().StartsWith("    "); ++line)
+		{
+			planned += line->View().RightChop(4u);
+			planned += '\n';
+		}
+		EXPECT_TRUE(planned.Contains("material:#default")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(planned.Contains(FString::Format("texture: {{ $asset: {}, path: {} }}", DuckTextureGuid, DuckTexture))) << planned.CStr();
 
+		SMetaParseResult meta;
+		ParseMeta(project.Read(DuckMeta), meta);
+		ASSERT_EQ(meta.State, EMetaParseState::Ok);
+		const reflect::HDataNode remap = meta.Meta.SubAssets.GetRoot().Find("Remap");
+		ASSERT_EQ(remap.GetCount(), 1u);
+		EXPECT_EQ(remap.GetKey(0u), "material:blinn3-fx");
+		ExpectReference(remap.GetValue(0u), DuckMat0Guid, {}, MountPath(DuckMat0));
+	}
+
+	const FString merged = planned.Replace("$version: 4\n", "$version: 4\n# червоний\n");
+	ASSERT_NE(merged, planned);
+	project.Write(DuckMat1, merged);
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult result = again.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr() << again.Output.Joined().CStr();
+	EXPECT_EQ(result.Changed, 1u) << again.Output.Joined().CStr();
+	EXPECT_EQ(project.Read(DuckMat1), merged);
+	EXPECT_TRUE(again.Output.Has(", 1 transient, 0 BuildState append(s)")) << "the merged document was built: " << again.Output.Joined().CStr();
 	SMetaParseResult meta;
 	ParseMeta(project.Read(DuckMeta), meta);
 	ASSERT_EQ(meta.State, EMetaParseState::Ok);
 	const reflect::HDataNode remap = meta.Meta.SubAssets.GetRoot().Find("Remap");
-	ASSERT_EQ(remap.GetCount(), 1u);
-	EXPECT_EQ(remap.GetKey(0u), "material:blinn3-fx");
-	ExpectReference(remap.GetValue(0u), DuckMat0Guid, {}, MountPath(DuckMat0));
+	ASSERT_EQ(remap.GetCount(), 2u);
+	EXPECT_EQ(remap.GetKey(1u), "material:#default");
+	ExpectReference(remap.GetValue(1u), DuckMat1Guid, {}, MountPath(DuckMat1));
+}
+
+// A document whose base: is in place while its model's Remap entry is not (a plan merged by hand, here without the
+// recorded override) is built as it is and compared before the entry is written: the lost override is printed as a
+// difference and nothing is written; with the printed key added the next run writes the entry and keeps the bytes. Before
+// the fix such a document was taken as migrated and only its Remap entry written, uncompared.
+TEST(MigrateModels, ADocumentWhoseBaseIsInPlaceIsComparedBeforeItsRemapEntryIsWritten)
+{
+	const CScopedDdc ddc("Злиття");
+	CModelProject project("Злиття вручну");
+	CopyDuck(project);
+	const FString base = FString::Format("base: {{ $asset: {}, sub: \"material:#default\", path: {} }}\n", DuckModelGuid, MountPath(DuckModel));
+	const FString lost = FString::Format("$type: frt.Material\n$version: 4\n# червоний\n{}albedo:\n  color: [ 1, 0, 0, 1 ]\nmetallic: 1\n"
+		"roughness: 0\n", base);
+	project.Write(DuckMat1, lost);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const auto before = SnapshotFiles(project.Root());
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_TRUE(result.Error.Contains("nothing in /Project was written")) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u);
+		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now).CStr(); }
+		EXPECT_TRUE(std::any_of(rig.Output.Lines.begin(), rig.Output.Lines.end(), [] (const FString& Line)
+		{
+			return Line.View().StartsWith("migrate model-materials: /Project/Models/Duck/Duck_mat1.frt (/Project/Models/Duck/Duck.gltf material:#default, "
+				"call site model:/Project/Models/Duck/Duck.gltf#1, default ")
+				&& Line.View().EndsWith(FString::Format("): albedo.texture was {{ $asset: {}, path: {} }} and would be null", DuckTextureGuid, DuckTexture).View());
+		})) << rig.Output.Joined().CStr();
+	}
+
+	const FString kept = FString::Format("$type: frt.Material\n$version: 4\n# червоний\n{}albedo:\n  color: [ 1, 0, 0, 1 ]\n  texture: {{ $asset: {}, "
+		"path: {} }}\nmetallic: 1\nroughness: 0\n", base, DuckTextureGuid, DuckTexture);
+	project.Write(DuckMat1, kept);
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult result = again.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr() << again.Output.Joined().CStr();
+	EXPECT_EQ(result.Changed, 2u) << "Duck_mat0 and the meta: " << again.Output.Joined().CStr();
+	EXPECT_EQ(project.Read(DuckMat1), kept);
+	EXPECT_TRUE(project.Read(DuckMeta).Contains("material:#default"));
+}
+
+// A base: naming the model's material by its native id (`sub: $<hex>`) names the right sub-asset, but the Material builder
+// refuses that spelling (BUILD001), so the document is not taken as migrated: the next run writes its base: by label.
+// Before the fix the second run took it as migrated and wrote nothing.
+TEST(MigrateModels, ABaseThatNamesTheModelsMaterialByItsNativeIdIsWrittenAgainByLabel)
+{
+	const CScopedDdc ddc("Ідентифікатор");
+	CModelProject project("Рідний ідентифікатор");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run(uses);
+		ASSERT_TRUE(result.bComplete) << Describe(result).CStr();
+		ASSERT_EQ(result.Changed, 3u);
+	}
+	const FString labelled = project.Read(DuckMat0);
+	const FString native = labelled.Replace("sub: \"material:blinn3-fx\"", FString::Format("sub: ${:016x}", MakeSubId("material:blinn3-fx")).View());
+	ASSERT_NE(native, labelled);
+	project.Write(DuckMat0, native);
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult result = again.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr() << again.Output.Joined().CStr();
+	EXPECT_EQ(result.Changed, 1u) << again.Output.Joined().CStr();
+	EXPECT_EQ(project.Read(DuckMat0), labelled);
 }
 
 // A model needs its meta to hold Remap. A reader leaves the missing meta visible and the refusal names the step that pairs it.

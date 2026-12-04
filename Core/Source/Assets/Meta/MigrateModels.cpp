@@ -17,7 +17,9 @@
  *    model's Remap entry for its label; what is migrated already is skipped, the rest is planned or refused;
  * 4. the builds (a build service of the step's own): each model material a planned document's override or a `-` call
  *    site needs (EnsureNow, its Header decoded as the material type decodes one), then a transient Material build of each
- *    planned document's bytes, read back the same way; every recorded call site compared, any difference aborting the root;
+ *    planned document's bytes (or, for a document whose base: is in place and whose Remap entry is not, of its bytes as
+ *    they are), read back the same way; every recorded call site compared, any difference aborting the root; a document
+ *    with comments is never written: once it compares equal its planned bytes are printed for a merge by hand;
  * 5. one op of the root's writer (documents, then metas), the files scanned again, and only then each file's line and JSON
  *    object printed; a dry run (no writer) prints them after step 4 and writes nothing.
  */
@@ -535,8 +537,9 @@ struct SDocumentEntry
 	uint32 Index = 0u;                                 // that model's Assimp index
 	FString Label;
 	SDocumentRead Read;
-	bool bDocumentDone = false;                        // its base: names the label already
+	bool bDocumentDone = false;                        // its base: names the label already, by label
 	bool bRemapDone = false;                           // the model's Remap names it already
+	bool bHoldsComments = false;                       // its planned bytes are printed for a merge by hand, once they compare equal
 	// The plan.
 	std::optional<SArchiveRef> Override;               // albedo.texture added: the recorded override's texture, as its slot claims it
 	FString NewText;
@@ -1064,7 +1067,9 @@ public:
 						ToDisplayText(document.MountPath), ToDisplayText(model.MountPath), document.Label));
 					continue;
 				}
-				document.bDocumentDone = true;
+				// By label only: a native id (`sub: $<hex>`) names the same material, but the Material builder refuses that spelling
+				// (BUILD001, S1-31), so such a document is planned again and its base: written by label.
+				document.bDocumentDone = !reference.Sub.IsEmpty();
 			}
 			bool bConflict = false;
 			for (const auto& [label, target] : model.Remap)
@@ -1295,25 +1300,46 @@ public:
 			Refuse(Document, FString::Format("{} cannot be written canonically: {}", ToDisplayText(Document.MountPath), emitError.Message));
 			return false;
 		}
-		if (HasLegacyMaterialComments(Document.Read.Bytes))
-		{
-			// The canonical writer cannot keep a comment: the planned bytes, for a person to merge (decision 39).
-			Print(FString::Format("  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
-				"again):", ToDisplayText(Document.MountPath), Step));
-			for (const FStringView line : Document.NewText.View().Lines())
-			{
-				Print(FString::Format("    {}", line));
-			}
-			Refuse(Document, FString::Format("{} holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand",
-				ToDisplayText(Document.MountPath)));
-			return false;
-		}
 		if (const SAssetOpStep step = MakeWrite(Document.MountPath, Document.NewText, Document.Read.Hash); !FitsOpJournalFrame(step))
 		{
 			Refuse(Document, DescribeTooLarge(Document.MountPath, step) + ": settle it by hand");
 			return false;
 		}
+		// The canonical writer cannot keep a comment, so this document is never written: its planned bytes are built and
+		// compared like any, and printed for a person to merge once they compare equal (PrintCommentedPlans; decision 39).
+		Document.bHoldsComments = HasLegacyMaterialComments(Document.Read.Bytes);
 		return true;
+	}
+
+	// Each compared document that holds comments: its planned bytes printed for a merge by hand, and the document refused.
+	// After the merge, the next run finds its base: and builds and compares it as it is before writing its Remap entry.
+	void PrintCommentedPlans (std::span<const uint32> Compared)
+	{
+		for (const uint32 index : Compared)
+		{
+			SDocumentEntry& document = Documents[index];
+			if (!document.bHoldsComments || document.bRefused)
+			{
+				continue;
+			}
+			Print(FString::Format("  planned  {} (it holds comments, which the canonical writer drops: merge these bytes by hand, then run migrate {} "
+				"again):", ToDisplayText(document.MountPath), Step));
+			for (const FStringView line : document.NewText.View().Lines())
+			{
+				Print(FString::Format("    {}", line));
+			}
+			Refuse(document, FString::Format("{} holds comments, which the canonical writer cannot keep: merge the planned bytes printed above by hand",
+				ToDisplayText(document.MountPath)));
+		}
+	}
+
+	// Tree without its root's `base:`: the document's own keys, which the pre-M9a runtime read over each caller's default
+	// (old(N) has no base to follow). False when the tree cannot be copied.
+	[[nodiscard]] static bool WithoutBase (const CDataTree& Tree, CDataTree& Out)
+	{
+		CDataTreeEdit edit(Tree);
+		(void)edit.Remove(edit.GetRoot(), BaseKey);
+		return edit.Finish(Out);
 	}
 
 	/**
@@ -1463,11 +1489,20 @@ public:
 		for (const uint32 index : Planned)
 		{
 			SDocumentEntry& document = Documents[index];
+			if (!OpenBuilds())
+			{
+				return false;
+			}
 			if (document.bDocumentDone)
 			{
-				continue;   // a Remap entry alone to write: the document is its override already
+				// Its base: names its label already (a person merged the printed plan of a document with comments, or one was
+				// written without its Remap entry), so only the Remap entry is to write - and that entry makes the document
+				// the model's material N. So it is built as it is and compared like a planned document; its bytes stay.
+				Builds->Service->RunTransient(document.Id, document.Read.Tree, 1u);
+				building.push_back(index);
+				continue;
 			}
-			if (!OpenBuilds() || (!PlanDocument(document) && !Out.Error.IsEmpty()))
+			if (!PlanDocument(document) && !Out.Error.IsEmpty())
 			{
 				return false;
 			}
@@ -1501,6 +1536,13 @@ public:
 					"by hand", ToDisplayText(document.MountPath)));
 				continue;
 			}
+			CDataTree own;
+			if (!WithoutBase(document.Read.Tree, own))
+			{
+				Refuse(document, FString::Format("{}: its own keys cannot be read apart from its base:, so the two reads cannot be compared: settle it "
+					"by hand", ToDisplayText(document.MountPath)));
+				continue;
+			}
 			uint32 documentDifferences = 0u;
 			for (const SMaterialUse* use : document.Uses)
 			{
@@ -1508,7 +1550,7 @@ public:
 				const SMaterialFields recorded = GetRecordedDefault(*use, document.MountPath);
 				SMaterialFields before;
 				SDiagnostic failure;
-				if (!Comparer.ReadDocument(document.Read.Tree.GetRoot(), document.MountPath, file, recorded, before, failure))
+				if (!Comparer.ReadDocument(own.GetRoot(), document.MountPath, file, recorded, before, failure))
 				{
 					SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document.MountPath, FString::Format(
 						"{}: {} does not read the document as written ({}), so the two reads cannot be compared: settle it by hand",
@@ -1538,6 +1580,7 @@ public:
 			Out.Changed = 0u;
 			return false;
 		}
+		PrintCommentedPlans(building);
 		return true;
 	}
 
