@@ -11,7 +11,9 @@
 //   TranslateBuilder }, its value's name, its inputs and the companion's stamp) although nothing requested it, and its
 //   steps key its value by output hash (§7.4 "Declared"), not the source, and run their builders once;
 // - a warm start translates nothing, runs no builder and reads no source: every step - the three and the Translate step -
-//   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended;
+//   is a main-thread state hit (StateHits 4), with no DDC read and nothing appended; over a DDC that lost its records,
+//   decision 36's rebuild after the main asset's failed read, which finds the intermediate gone as well, keeps its repair
+//   for the run after the intermediate's: the main asset is rebuilt and its Header reads back;
 // - a read-only service (as the in-place hosts open it) translates and builds from an empty DDC with no state append, the
 //   owner's BuildState.log unchanged in bytes and write time;
 // - a settings edit translates again and rebuilds the three steps; a `SubAssets.Remap` edit rebuilds only the step that
@@ -21,11 +23,16 @@
 //   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
+// - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
+//   holds its source's folder, where what it reads and probes resolves), and two checkouts of one project key a Translate
+//   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
-//   holds - no second translation - in this service and the next;
+//   holds - no second translation - in this service and the next; a transient build of the record's main asset fails on
+//   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
+//   the transient build's warning;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
 //   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
@@ -76,6 +83,8 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -478,10 +487,7 @@ protected:
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
 #else
-		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Переклад 翻译 {}", test->line()).View());
-		Tree->WriteEngineRules("FormatVersion: 1\n");
-		Tree->WriteProjectRules("FormatVersion: 1\n");
+		MakeTree(FStringView());
 		FString error;
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
 		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Translate" });
@@ -493,12 +499,27 @@ protected:
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
 		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
 		ResetCounts();
+		WriteShipProject();
+#endif
+	}
+
+	// The scratch project's tree (Suffix: a second one's), with empty rules.
+	void MakeTree (FStringView Suffix)
+	{
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Переклад 翻译 {}{}", test->line(), Suffix).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\n");
+	}
+
+	// The ship, its companion and the remap target every case starts with.
+	void WriteShipProject () const
+	{
 		WriteContent("Моделі/Корабель.tlate", ShipSource);
 		WriteMeta("Моделі/Корабель.tlate", ShipGuid);
 		WriteContent("Моделі/Корабель дані.tdat", "ship data, version 1");
 		WriteContent("Цілі/Ціль.notl", "a remap target");
 		WriteMeta("Цілі/Ціль.notl", TargetGuid);
-#endif
 	}
 
 	void TearDown () override
@@ -524,6 +545,7 @@ protected:
 		ExtraDdc.Close();
 		Ddc.Close();
 		Tree.reset();
+		FirstTree.reset();
 		ResetCounts();
 	}
 
@@ -696,6 +718,7 @@ protected:
 	}
 
 	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::unique_ptr<test::rules::CRulesTree> FirstTree;   // a case's first checkout once Tree is its second: it holds Ddc's directory
 	CDerivedDataCache Ddc;
 	CDerivedDataCache ExtraDdc;
 	CAssetHeap Heap;
@@ -1099,6 +1122,85 @@ TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllH
 	EXPECT_EQ(stateless.GetCounters().DdcHits, 3u * Count);
 }
 
+// Byte-identical sources in three folders, each beside a companion and a texture of its own (I9's bit-exactness finding B1:
+// two copies of one .gltf beside different .bin buffers): each translates from its own folder. What a Translate step reads
+// and probes is named relative to its source, and Model.Gltf's intermediate stores the probed mount paths (decisions 13,
+// 15), so its output follows its folder, and its key holds the folder's mount path. Without it the copies share one key,
+// and the DDC's manifest, which judges each recorded input by its mount path (the first folder's companion and probe, both
+// unchanged), serves the first copy's intermediate to the others. The third copy's companion is byte-identical to the
+// first's, so only its texture tells them apart: a key from the companions' content would still serve it the first's.
+// (Seen failing against 8d60f183's BuildService.cpp, which keyed no folder: one Translate run for the three, and the second
+// and third outputs the first's.)
+TEST_F(BuildServiceTranslateTest, ByteIdenticalSourcesInThreeFoldersEachTranslateFromTheirOwnFolder)
+{
+	constexpr FStringLiteral Source = "part fleet\nbin дані.tdat\ntexture Зонд.png\n";
+	constexpr FStringLiteral Folders[] = { "Флот/Перша", "Флот/Друга", "Флот/Третя" };
+	constexpr FStringLiteral Data[] = { "the first folder's data", "the second folder's data", "the first folder's data" };
+	for (uint32 i = 0u; i < std::size(Folders); ++i)
+	{
+		const FString model = FString::Format("{}/Корабель.tlate", Folders[i]);
+		WriteContent(model.View(), Source);
+		WriteMeta(model.View(), FString::Format("6a1f0e2d3c4b4a59b8c7d6e5f4a3b2{:02x}", i).View());
+		WriteContent(FString::Format("{}/дані.tdat", Folders[i]).View(), Data[i]);
+		const FString texture = FString::Format("{}/Зонд.png", Folders[i]);
+		WriteContent(texture.View(), "not a PNG: a record all the same");
+		WriteMeta(texture.View(), FString::Format("7b2a1f0e3d4c4b6ac9d8e7f6a5b4c3{:02x}", i).View());
+	}
+	StartRegistry();
+	CBuildService& service = MakeService();
+	std::vector<SAssetId64> models;
+	for (const FStringLiteral folder : Folders)
+	{
+		models.push_back(IdOf(FString::Format("/Project/{}/Корабель.tlate", folder).View()));
+		ASSERT_EQ(service.EnsureNow(models.back(), EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, models.back()).CStr();
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "each copy translated, from its own folder";
+	EXPECT_EQ(service.GetCounters().Translated, 3u);
+	for (uint32 i = 0u; i < std::size(Folders); ++i)
+	{
+		SCOPED_TRACE(Folders[i].CStr());
+		SAssetData texture;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("/Project/{}/Зонд.png", Folders[i]).View());
+		ASSERT_TRUE(record && Registry->Live().GetRecord(*record, texture));
+		const FString header = HeaderTextOf(models[i]);
+		EXPECT_TRUE(header.Contains(FString::Format("bin дані.tdat: {}\n", hash::HashContent(ToBytes(Data[i])).ToString()).View()))
+			<< "its own companion's bytes: " << header.CStr();
+		EXPECT_TRUE(header.Contains(FString::Format("texture Зонд.png: {}\n", texture.Id.Guid.ToString()).View()))
+			<< "its own folder's texture: " << header.CStr();
+	}
+}
+
+// The folder enters the key as its mount path, never a disk path: two checkouts of one project (two worktrees over the
+// machine's one DDC) key the record's Translate step alike, so the second checkout translates nothing and builds nothing -
+// every step a DDC hit. (Seen failing against a mutation keying the source's folder on disk: the second checkout translated
+// again, under a StaticKey and a Key of its own.)
+TEST_F(BuildServiceTranslateTest, TwoCheckoutsOfOneProjectKeyItsTranslateStepAlikeAndTheSecondTranslatesNothing)
+{
+	StartRegistry();
+	BuildCold();
+	const std::optional<SBuildStateEntry> first = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(first.has_value());
+
+	// The second checkout: the same files at another disk path, over the same DDC (the first tree, which holds it, stays).
+	Registry->ShutDown();
+	Registry.reset();
+	FirstTree = std::move(Tree);
+	MakeTree(" копія");
+	WriteShipProject();
+	StartRegistry();
+	CBuildService& second = MakeService();
+	BuildAll(second);
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "the Translate step a DDC hit";
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "every step a DDC hit";
+	EXPECT_EQ(second.GetCounters().DdcHits, 3u);
+	EndServices();
+	const std::optional<SBuildStateEntry> other = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(other.has_value()) << "the second checkout's own BuildState";
+	EXPECT_EQ(other->StaticKey, first->StaticKey);
+	EXPECT_EQ(other->Key, first->Key);
+}
+
 // Each step's check reads the stored intermediate (its Translate step, built once) and needs the Translate step's own check,
 // which builds it twice and compares: once for the three, requested one after the other (§7.7: Assimp's determinism is
 // proven by --determinism-check).
@@ -1236,6 +1338,61 @@ TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001
 	EXPECT_EQ(GTranslateRuns.load(), 0u) << "the recorded failure holds: no second translation";
 }
 
+namespace
+{
+// The non-empty lines of a failure (GetFailure joins them with a newline).
+uint32 CountLines (const FString& Text)
+{
+	uint32 lines = 0u;
+	for (const FStringView line : Text.View().Lines())
+	{
+		lines += line.IsEmpty() ? 0u : 1u;
+	}
+	return lines;
+}
+}
+
+// A transient build (an unsaved edit of the record's main asset) fails on its failed Translate step without a line of its
+// own - it only restarted for that input - so it says why with the scheduler's line and that step's own failure: GetFailure
+// answers them (nothing Ensured the asset), every line is the transient build's warning, and nothing is published. Seen
+// failing against 8d60f183's BuildService.cpp (M9a T9-fix2): no warning was logged and GetFailure answered false.
+TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInputsOwnFailure)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService(false);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	test::CLogCapture capture;
+	service.RunTransient(Ship, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	const FString why = Failure(service, Ship);
+	EXPECT_TRUE(why.Contains("its input 'I:")) << why.CStr();
+	EXPECT_TRUE(why.Contains("Test.TranslatingImporter: the source asks to fail")) << why.CStr();
+	SIoChunkLocation location;
+	EXPECT_FALSE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location)) << "nothing published";
+	uint32 warnings = 0u;
+	bool bNamesTheTranslateFailure = false;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		if (entry.Level == log::ELevel::Warning && entry.Line.Contains(FString::Format("transient build of {}: ", ShipPath).View()))
+		{
+			++warnings;
+			bNamesTheTranslateFailure = bNamesTheTranslateFailure || entry.Line.Contains("the source asks to fail");
+		}
+	}
+	EXPECT_EQ(warnings, CountLines(why)) << "every line logged";
+	EXPECT_TRUE(bNamesTheTranslateFailure);
+
+	// A later build of the edit that publishes ends it.
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	service.RunTransient(Ship, edit, 2u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location)) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(Failure(service, Ship).IsEmpty()) << Failure(service, Ship).CStr();
+}
+
 TEST_F(BuildServiceTranslateTest, AStepOfARecordWithoutATranslateStepGetsMissingWithBuild001)
 {
 	StartRegistry();
@@ -1277,4 +1434,27 @@ TEST_F(BuildServiceTranslateTest, ATranslateNameWithNeitherARowNorASeamHasNoKeyV
 	Seam.reset();
 	EXPECT_FALSE(FindTranslateKeyVersion(TranslateBuilderName, version)) << "the seam withdrawn";
 #endif
+}
+
+// The DDC lost every record behind a current BuildState (a collected store), so the main asset is Ready from BuildState
+// and its Header does not read; its rebuild after the failed read (ReportReadFailure, decision 36) first finds the Translate
+// step's intermediate gone too and fails on it. The service repairs the intermediate and runs the request once more, and
+// that run still rebuilds: the Header reads back. Seen failing against 8d60f183's BuildService.cpp (M9a T9-fix2): the
+// failed rebuild ended the asset's repair, so the run after the intermediate's repair took the asset's stale entry as a
+// worker's state hit and published again the location the read had failed on: Ready, with no Header.
+TEST_F(BuildServiceTranslateTest, ARebuildAfterAFailedReadThatFindsItsIntermediateGoneStillRebuildsOnceThatIsRepaired)
+{
+	StartRegistry();
+	BuildCold();
+	std::error_code ec;
+	std::filesystem::remove_all(Ddc.GetRoot() / "Records", ec);
+	ASSERT_FALSE(ec) << ec.message();
+	CBuildService& service = MakeService(false);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "BuildState's entry is current";
+	ASSERT_TRUE(HeaderOf(Ship).empty()) << "its record is gone";
+	(void)service.ReportReadFailure(Ship);
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << "rebuilt: " << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
+	EXPECT_EQ(GMainBuilds.load(), 1u) << "the main asset rebuilt once";
 }

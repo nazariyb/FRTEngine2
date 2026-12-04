@@ -74,10 +74,13 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
  * The migration itself (MigrateTextures.h; M8 decision 27): dev only, as the material migrations are, since it reads the
  * material-use recordings (ReadMaterialUses and MakeRecordedDefault are dev tools) and the migrate table names it only
  * where FRT_WITH_DEV_TOOLS is on (Migrations.cpp). Per root:
- * 1. the root's refusals (material-refs not recorded, a REF007 left, a glTF model without recordings): nothing is written;
+ * 1. the root's refusals (material-refs not recorded or a REF007 left): nothing is written;
  * 2. the uses: each frt.Material document of the root and the texture fields of its effective tree, its `base:` chain's
- *    included (a), then each recorded use's undecided leaves with a default string, anchored (b); every texture they name
- *    that lies in the root's mounts;
+ *    included (a), then each optional recorded use's undecided leaves with a default string, anchored (b), and the
+ *    JSON texture slots of glTF materials with builds (c, M9a decision 41). cgltf reads the JSON as Analyze does, and
+ *    the registry probes each image URI as written, then with its URI escapes decoded. Like recorded defaults, model
+ *    slots claim a variant by slot space and need no edit. A model material ends a `base:` chain and decides every leaf.
+ *    Each use names a texture in the root's mounts. An unreadable model is refused, leaving the step unrecorded.
  * 3. per texture: its meta and effective spaces read, the main space and the variants decided, the meta planned; per
  *    document use whose reference does not claim the asset built in its slot's space, the field's rewrite planned;
  * 4. the plan check: each use's claim, read from the planned documents' emitted bytes and resolved over the planned metas,
@@ -94,6 +97,8 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 #include <span>
 #include <utility>
 
+#include <cgltf.h>
+
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Discovery/Mounts.h"
@@ -104,6 +109,9 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/MountPaths.h"
+#include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
@@ -119,6 +127,7 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/DocumentIO.h"
 #include "Text/JsonWriter.h"
+#include "Text/Uri.h"
 #include "Unicode/DisplayText.h"
 
 
@@ -381,15 +390,25 @@ bool SetMetaSetting (SAssetMeta& Meta, const SSettingsSchema& Schema, FStringVie
 	return false;
 }
 
-// One use: a texture at a slot's space, from a document's field or a recorded default.
+// Where a use comes from: a document's field (a), a recorded default string (b) or a glTF material's slot (c, M9a decision 41).
+// Only a field is ever rewritten; the other two claim by slot space and fall back to the main asset.
+enum class EUseKind : uint8
+{
+	Field,
+	Default,
+	Model,
+};
+
+// One use: a texture at a slot's space, from a document's field, a recorded default or a glTF slot.
 struct SUse
 {
 	uint32 Texture = 0u;                       // Textures index
 	uint32 Slot = 0u;                          // Slots index
-	uint32 Document = ~0u;                     // a field's: Documents index; ~0u for a recorded default
+	uint32 Document = ~0u;                     // a field's: Documents index; ~0u for a recorded default or glTF slot
 	uint64 SubId = 0u;                         // a field's: the reference's sub-id as read
 	FString Label;                             // how a person names it
-	[[nodiscard]] bool IsField () const noexcept { return Document != ~0u; }
+	EUseKind Kind = EUseKind::Field;
+	[[nodiscard]] bool IsField () const noexcept { return Kind == EUseKind::Field; }
 	[[nodiscard]] ETextureColorSpace Space () const noexcept { return Slots[Slot].Space; }
 };
 
@@ -403,6 +422,7 @@ struct STextureEntry
 	std::vector<uint32> Uses;                  // Uses indices
 	std::array<uint32, TextureColorSpaceCount> Fields {};     // uses per space, by documents' fields
 	std::array<uint32, TextureColorSpaceCount> Defaults {};   // ... by recorded defaults
+	std::array<uint32, TextureColorSpaceCount> Models {};     // ... by glTF slots
 	// The plan.
 	FString MetaPath;
 	hash::SContentHash MetaHash;
@@ -416,7 +436,8 @@ struct STextureEntry
 
 	[[nodiscard]] uint32 Count (ETextureColorSpace Space) const noexcept
 	{
-		return Fields[static_cast<uint32>(Space)] + Defaults[static_cast<uint32>(Space)];
+		const uint32 index = static_cast<uint32>(Space);
+		return Fields[index] + Defaults[index] + Models[index];
 	}
 };
 
@@ -558,35 +579,6 @@ public:
 				MaterialRefsStep, EngineSwitch()));
 		}
 
-		if (Context.MaterialUseFiles.empty())
-		{
-			std::vector<FString> models;
-			View().ForEachFile([&] (uint32 Row)
-			{
-				SFileData file;
-				if (View().GetFile(Row, file) && file.Record.IsValid() && IsOwnMountPath(file.MountPath)
-					&& View().GetImporterName(file.Record).Equals<ESearchCase::IgnoreCaseAscii>(FStringView("Model.Gltf")))
-				{
-					models.emplace_back(file.MountPath);
-				}
-			});
-			if (!models.empty())
-			{
-				std::sort(models.begin(), models.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
-				FString names;
-				for (const FString& model : models)
-				{
-					names += names.IsEmpty() ? "" : ", ";
-					names += ToDisplayText(model);
-				}
-				return RefuseRoot(models, 0u, [&] (FStringView Path)
-				{
-					return FString::Format("{} imports materials whose textures are used only through their callers' defaults: record its uses with "
-						"-Assets:RecordMaterialUses=<file> and pass --material-uses", ToDisplayText(Path));
-				}, FString::Format("the textures the materials of {} use are seen only through their callers' recorded defaults: record them with "
-					"-Assets:RecordMaterialUses=<file> (a scripted run of the project) and pass --material-uses=<file>", names));
-			}
-		}
 		return true;
 	}
 
@@ -696,7 +688,8 @@ public:
 			}
 			std::vector<uint32> chain;
 			FString why;
-			if (!GetBaseChain(Documents[index].MountPath, chain, why))
+			bool bModelBase = false;
+			if (!GetBaseChain(Documents[index].MountPath, chain, bModelBase, why))
 			{
 				const FString document = Documents[index].MountPath;
 				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {}, so the texture fields it "
@@ -785,11 +778,13 @@ public:
 	 * The `base:` chain of the material document at MaterialPath, as the Material builder follows it: OutChain gets the
 	 * Documents indices of the document, its base, that base's base and so on, each loaded once. False, with why in OutWhy
 	 * (OutChain then holds the documents read so far), when the chain cannot be read: a document that does not read, a base
-	 * that is no material document, a reference that does not read, a cycle, a chain deeper than MaxBaseDepth.
+	 * that is neither a material document nor a model material, an unreadable reference, a cycle, or excessive depth.
+	 * A model material terminates the chain and sets bOutModelBase without adding a document.
 	 */
-	bool GetBaseChain (FStringView MaterialPath, std::vector<uint32>& OutChain, FString& OutWhy)
+	bool GetBaseChain (FStringView MaterialPath, std::vector<uint32>& OutChain, bool& bOutModelBase, FString& OutWhy)
 	{
 		OutChain.clear();
+		bOutModelBase = false;
 		FString path(MaterialPath);
 		for (uint32 depth = 0u; depth < MaxBaseDepth; ++depth)
 		{
@@ -813,9 +808,23 @@ public:
 			SArchiveRef reference;
 			SDiagnostic error;
 			std::optional<SAssetData> data;
-			if (reflect::ReadAssetRefNode(base, reference, &error) && !reference.IsNull() && !reference.IsRow() && reference.Id.SubId == 0u)
+			if (reflect::ReadAssetRefNode(base, reference, &error) && !reference.IsNull() && !reference.IsRow())
 			{
-				data = FindAsset(reference.Id.Guid);
+				if (reference.Id.SubId == 0u)
+				{
+					data = FindAsset(reference.Id.Guid);
+				}
+				else
+				{
+					const std::optional<SRecordId> record = View().Find(reference.Id);
+					SAssetData sub;
+					if (record.has_value() && record->IsSubEntry() && View().GetRecord(*record, sub) && IsMaterial(sub)
+						&& View().GetImporterName(View().GetOwner(*record)).Equals<ESearchCase::IgnoreCaseAscii>(FStringView("Model.Gltf")))
+					{
+						bOutModelBase = true;
+						return true;
+					}
+				}
 			}
 			if (!data.has_value() || !IsMaterial(*data))
 			{
@@ -835,11 +844,12 @@ public:
 	std::optional<uint64> GetDecidedMask (FStringView MaterialPath, FString& OutWhy)
 	{
 		std::vector<uint32> chain;
-		if (!GetBaseChain(MaterialPath, chain, OutWhy))
+		bool bModelBase = false;
+		if (!GetBaseChain(MaterialPath, chain, bModelBase, OutWhy))
 		{
 			return std::nullopt;
 		}
-		uint64 mask = 0u;
+		uint64 mask = bModelBase ? graphics::MaterialAllLeavesMask : 0u;
 		for (const uint32 document : chain)
 		{
 			mask |= Documents[document].Mask;
@@ -891,12 +901,144 @@ public:
 					++Foreign;
 					continue;
 				}
-				AddUse(data, slot, ~0u, 0u, FString::Format("the default recorded for {} ({}) {}", use.MaterialPath, caller, Slots[slot].Path));
+				AddUse(data, slot, ~0u, 0u, FString::Format("the default recorded for {} ({}) {}", use.MaterialPath, caller, Slots[slot].Path), EUseKind::Default);
 			}
 		}
 	}
 
-	void AddUse (const SAssetData& Texture, uint32 Slot, uint32 Document, uint64 SubId, FString Label)
+	// The registry probes the URI as written before trying URI escape decoding (M9a decision 15).
+	[[nodiscard]] std::optional<SAssetData> FindModelTexture (FStringView Model, FStringView Uri) const
+	{
+		const std::optional<FString> path = importers::ResolveRelativeReference(Model, Uri);
+		const std::optional<SRecordId> record = path.has_value() ? View().FindByPath(*path) : std::nullopt;
+		SAssetData data;
+		if (record.has_value() && View().GetRecord(View().GetOwner(*record), data) && data.AssetType == EAssetTypeIndex::Texture)
+		{
+			return data;
+		}
+		return std::nullopt;
+	}
+
+	void CollectModelSlot (FStringView Model, FStringView Label, uint32 Slot, const cgltf_texture_view& TextureView, bool bUsesBasisu)
+	{
+		if (TextureView.texture == nullptr)
+		{
+			return;
+		}
+		const cgltf_texture& gltfTexture = *TextureView.texture;
+		// Assimp's Texture::Read (glTF2Asset.inl) uses the Basis Universal source when the document lists the extension
+		// and the texture supplies that source, so the slot must claim that same image.
+		const cgltf_image* image = bUsesBasisu && gltfTexture.has_basisu && gltfTexture.basisu_image != nullptr
+			? gltfTexture.basisu_image : gltfTexture.image;
+		if (image == nullptr || image->uri == nullptr)
+		{
+			return;
+		}
+		bool bReplaced = false;
+		const FString uri = DecodeGltfJsonString(image->uri, bReplaced);
+		if (uri.StartsWith<ESearchCase::IgnoreCaseAscii>("data:"))
+		{
+			return;
+		}
+		std::optional<SAssetData> texture = FindModelTexture(Model, uri);
+		if (!texture.has_value())
+		{
+			const std::optional<FString> decoded = frt::text::DecodeUriEscapes(uri);
+			if (decoded.has_value())
+			{
+				texture = FindModelTexture(Model, *decoded);
+			}
+		}
+		if (!texture.has_value())
+		{
+			return;
+		}
+		if (!IsOwnMountPath(texture->MountPath))
+		{
+			++Foreign;
+			return;
+		}
+		AddUse(*texture, Slot, ~0u, 0u, FString::Format("{} {} {}", Model, Label, Slots[Slot].Path), EUseKind::Model);
+	}
+
+	// (c) A model contributes the slots of the materials Assimp imports and Analyze declares (M9a decision 41).
+	// A model whose glTF cannot be read or parsed is refused so the step stays unrecorded until its uses can be read.
+	void CollectModelUses ()
+	{
+		std::vector<FString> models;
+		View().ForEachFile([&] (uint32 Row)
+		{
+			SFileData file;
+			if (View().GetFile(Row, file) && file.Record.IsValid() && IsOwnMountPath(file.MountPath)
+				&& View().GetImporterName(file.Record).Equals<ESearchCase::IgnoreCaseAscii>(FStringView("Model.Gltf")))
+			{
+				models.emplace_back(file.MountPath);
+			}
+		});
+		std::sort(models.begin(), models.end(), [] (const FString& A, const FString& B) { return LessPortableThenBytes(A, B); });
+		ModelCount = static_cast<uint32>(models.size());
+		for (const FString& model : models)
+		{
+			const auto path = Context.Mounts->FromMountPath(model);
+			TGltfDataPtr data;
+			if (path.has_value())
+			{
+				if (GetMountPathLeaf(model).EndsWith<ESearchCase::IgnoreCaseAscii>(".glb"))
+				{
+					if (const auto json = ReadGlbJsonChunk(*path); json.has_value())
+					{
+						data = ParseGltfJson(*json);
+					}
+				}
+				else if (const auto json = ReadStableBytes(*path); json.has_value())
+				{
+					data = ParseGltfJson(json->View().AsBytes());
+				}
+			}
+			if (!data)
+			{
+				RefuseWith(model, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, model, FString::Format("{}: its glTF cannot "
+					"be read or parsed (its own Analyze reports why), so its material slots are uses this step cannot see. It is left "
+					"for a person, and the step stays unrecorded until it can be read", ToDisplayText(model))));
+				continue;
+			}
+			bool bUsesBasisu = false;
+			for (cgltf_size i = 0; i < data->extensions_used_count; ++i)
+			{
+				if (FStringView(data->extensions_used[i]) == "KHR_texture_basisu")
+				{
+					bUsesBasisu = true;
+					break;
+				}
+			}
+			const std::vector<uint32> order = GltfAssimpMaterialOrder(*data);
+			for (const uint32 index : order)
+			{
+				const FString label = GltfMaterialLabel(*data, index);
+				if (label.IsEmpty())
+				{
+					continue;
+				}
+				const cgltf_material& material = data->materials[index];
+				const cgltf_texture_view& base = material.pbr_metallic_roughness.base_color_texture;
+				// The views follow MaterialTextureSlots so each use claims the same space as the built material.
+				const cgltf_texture_view* views[] =
+				{
+					base.texture == nullptr && material.has_pbr_specular_glossiness ? &material.pbr_specular_glossiness.diffuse_texture : &base,
+					&material.normal_texture,
+					&material.pbr_metallic_roughness.metallic_roughness_texture,
+					&material.emissive_texture,
+				};
+				static_assert(sizeof(views) / sizeof(views[0]) == Slots.size());
+				for (uint32 slot = 0u; slot < Slots.size(); ++slot)
+				{
+					CollectModelSlot(model, label, slot, *views[slot], bUsesBasisu);
+				}
+			}
+		}
+	}
+
+	void AddUse (const SAssetData& Texture, uint32 Slot, uint32 Document, uint64 SubId, FString Label, EUseKind Kind = EUseKind::Field)
 	{
 		uint32 texture = 0u;
 		while (texture < Textures.size() && Textures[texture].Guid != Texture.Id.Guid)
@@ -918,7 +1060,9 @@ public:
 		use.Label = std::move(Label);
 		STextureEntry& entry = Textures[texture];
 		entry.Uses.push_back(static_cast<uint32>(Uses.size() - 1u));
-		(use.IsField() ? entry.Fields : entry.Defaults)[static_cast<uint32>(use.Space())] += 1u;
+		use.Kind = Kind;
+		auto& counts = use.IsField() ? entry.Fields : (Kind == EUseKind::Default ? entry.Defaults : entry.Models);
+		++counts[static_cast<uint32>(use.Space())];
 	}
 
 	// ---- 3. The decision, per texture ----
@@ -1192,7 +1336,7 @@ public:
 				}
 				else if (std::find(after->Variants.begin(), after->Variants.end(), use.Space()) == after->Variants.end())
 				{
-					claim = 0u;   // no variant of its space: a default-string claim falls back to the main asset (M8 decision 10)
+					claim = 0u;   // Default strings and glTF slots fall back to the main asset when their variant is absent.
 				}
 				std::optional<ETextureColorSpace> built = claim == 0u ? std::optional<ETextureColorSpace>(after->Main) : FindTextureVariantOfSubId(claim);
 				if (built.has_value() && claim != 0u && std::find(after->Variants.begin(), after->Variants.end(), *built) == after->Variants.end())
@@ -1295,7 +1439,8 @@ public:
 				if (texture.Count(space) > 0u)
 				{
 					uses += uses.IsEmpty() ? "" : "; ";
-					uses += FString::Format("{} by {} field(s) and {} default(s)", SpaceName(space), texture.Fields[index], texture.Defaults[index]);
+					uses += FString::Format("{} by {} field(s), {} default(s) and {} glTF slot(s)", SpaceName(space), texture.Fields[index],
+						texture.Defaults[index], texture.Models[index]);
 				}
 			}
 			Print(FString::Format("  {}  {} (ColorSpace {} -> {}{}; used as {})", verb, ToDisplayText(texture.MetaPath), SpaceName(texture.Current.Main),
@@ -1338,9 +1483,9 @@ public:
 			own += document.bOwn ? 1u : 0u;
 		}
 		Print(Context.MaterialUseFiles.empty()
-			? FString::Format("  uses from {} material document(s) (no --material-uses: no recorded default)", own)
-			: FString::Format("  uses from {} material document(s) and the {} use(s) recorded in {} file(s) (--material-uses)", own, Recorded.size(),
-				Context.MaterialUseFiles.size()));
+			? FString::Format("  uses from {} material document(s) and the material slots of {} glTF model(s) (no --material-uses: no recorded default)", own, ModelCount)
+			: FString::Format("  uses from {} material document(s) and the material slots of {} glTF model(s) and the {} use(s) recorded in {} file(s) (--material-uses)",
+				own, ModelCount, Recorded.size(), Context.MaterialUseFiles.size()));
 	}
 
 	void Print (FStringView Line) const
@@ -1411,6 +1556,7 @@ public:
 	std::vector<SDocumentEntry> Documents;
 	std::vector<STextureEntry> Textures;
 	std::vector<SUse> Uses;
+	uint32 ModelCount = 0u;   // the root's Model.Gltf records checked for slot uses (c)
 	uint32 Foreign = 0u;   // uses of textures of other roots
 };
 }
@@ -1426,6 +1572,7 @@ SMigrateResult MigrateTextureColorSpaces (const SMigrateContext& Context)
 	migration.ReadDocuments();
 	migration.CollectFieldUses();
 	migration.CollectDefaultUses();
+	migration.CollectModelUses();
 	migration.PrintScope();
 	migration.Decide();
 	if (!migration.PlanDocuments() || !migration.Check() || !migration.Write())

@@ -378,7 +378,9 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	});
 	EXPECT_TRUE(bTextureResolved);
 	EXPECT_FALSE(bBufferEdge);
-	EXPECT_EQ(countUnresolved(Model), std::pair(1u, 0u));
+	// The image's edge and the three to what the model imports (M9a decision 21: its mesh:#flat, its material, the default),
+	// which resolve to its own sub-entries.
+	EXPECT_EQ(countUnresolved(Model), std::pair(4u, 0u));
 	EXPECT_EQ(countUnresolved(Material), std::pair(1u, 0u));
 	// The material's one edge is its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
 	bool bMaterialTexture = false;
@@ -432,7 +434,7 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	{
 		EXPECT_NE(sub.Type, reflect::core_types::Get().Texture);
 	}
-	ASSERT_EQ(result.Edges.size(), 1u);
+	ASSERT_EQ(result.Edges.size(), 4u) << "the image's edge, then the three to what the model imports (M9a decision 21), none a texture";
 	EXPECT_EQ(result.Edges[0].TargetPath, Texture);
 	EXPECT_EQ(result.Edges[0].FromSub, 0u);
 	ASSERT_EQ(result.Diagnostics.size(), 1u);

@@ -25,7 +25,7 @@
 /**
  * The importers' Analyze step (design §5.5, §7.2, §7.11): per file, the facts the registry records without
  * building anything - the record's type, typed tags, sub-entries (glTF meshes, materials, images; table rows),
- * declared edges (glTF URIs, legacy texture paths, input actions, $asset references), companions (glTF buffers and unclaimed images: no edge, no record of their own)
+ * declared edges (glTF URIs, legacy texture paths, input actions, $asset references, a glTF model's own mesh and materials), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
  * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
  * CsvTableImporter.h).
@@ -208,7 +208,8 @@ FRT_CORE_API bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSett
  * Removes the sub-entries whose type Keep rejects - the rules engine's Types filter after Analyze (§3.5.2: "an
  * excluded sub-asset type is not registered"; Keep = CRulesEngine::IsTypeIncluded with the file's folder scope) -
  * so the result stays consistent: an edge a removed sub-entry declared moves to the record (FromSub 0; the file
- * still reads that reference, so the dependency stays), and the diagnostics about a removed sub-entry (Subject
+ * still reads that reference, so the dependency stays), an edge of the record naming a removed sub-entry by its path
+ * (an importer's AddOwnSubAssetEdge) goes, and the diagnostics about a removed sub-entry (Subject
  * FileMountPath#label) go with it. A sub-entry removed by hand would leave edges from a SubId the record does not
  * declare, which the store drops with a contract violation. The caller does this before AppendRecordUpsert.
  */
@@ -221,7 +222,9 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped. A table
  *   row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
  * - Remap (label: external `$asset` reference): the sub-entry gains a Hard | Declared edge to that asset, FieldPath
- *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is);
+ *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is), and the
+ *   record's own edge to that sub-entry (an importer's AddOwnSubAssetEdge: a model's import of its material) goes, so
+ *   the file's hard dependencies name the target in its place (M9a decisions 16, 21);
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
  *   enter the AnalyzeStamp (Rules.h).
  * A label the file has no sub-entry for, and a malformed entry, is a warning (code 0) naming the meta (MetaFile, as
