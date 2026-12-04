@@ -15,11 +15,13 @@
  *    owned by one model call site, standalone, or mixed; the `_mat<N>` documents beside the root's models that no use names;
  * 3. per owned document: its model's labels (GltfLabels over the glTF's JSON) and meta, its own bytes and `base:`, the
  *    model's Remap entry for its label; what is migrated already is skipped, the rest is planned or refused;
- * 4. the builds (a build service of the step's own): each model material a planned document's override or a `-` call
- *    site needs (EnsureNow, its Header decoded as the material type decodes one), then a transient Material build of each
+ * 4. the builds (a build service of the step's own, over this process's DDC and no BuildState, CStepBuilds): each model
+ *    material a planned document's override or a `-` call site needs (EnsureNow, its Header decoded as the material type
+ *    decodes one, a Header that does not read back rebuilt once as a load's miss), then a transient Material build of each
  *    planned document's bytes (or, for a document whose base: is in place and whose Remap entry is not, of its bytes as
- *    they are), read back the same way; every recorded call site compared, any difference aborting the root; a document
- *    with comments is never written: once it compares equal its planned bytes are printed for a merge by hand;
+ *    they are), read back the same way, those a repair left failed built again; a build that gives no material refuses
+ *    its document with the build's failure; every recorded call site compared, any difference aborting the root; a
+ *    document with comments is never written: once it compares equal its planned bytes are printed for a merge by hand;
  * 5. one op of the root's writer (documents, then metas), the files scanned again, and only then each file's line and JSON
  *    object printed; a dry run (no writer) prints them after step 4 and writes nothing.
  */
@@ -109,6 +111,9 @@ constexpr FStringLiteral RequiredSteps[] = { "material-refs", "documents.materia
 constexpr double BuildTimeoutSeconds = 600.0;
 // The step's build service's workers: enough for a root's materials, without a second machine-wide pool.
 constexpr uint32 MaxBuildThreads = 8u;
+// The passes that build again the transient builds a repair left failed (Compare): the build service's own bound on a
+// request's runs after repairs (BuildService.cpp, MaxUpstreamRepairRetries), one level of a base chain each.
+constexpr uint32 MaxRepairPasses = 3u;
 
 // The forced-mismatch seam (SetModelMaterialsRecordedMetallicForTest): the document whose recorded defaults read with
 // another metallic factor, and that factor.
@@ -371,6 +376,28 @@ void CopyComparedField (uint32 Field, const SMaterialFields& From, SMaterialFiel
 	return FString::Format("{}", static_cast<double>(Value));
 }
 
+// A build's failure (GetFailure: its lines joined by '\n') on one line, for a refusal's message.
+[[nodiscard]] FString OneLine (FStringView Text)
+{
+	FString out;
+	uint32 begin = 0u;
+	while (begin < Text.Len())
+	{
+		uint32 end = Text.Find('\n', begin);
+		if (end == FStringView::NotFound)
+		{
+			end = Text.Len();
+		}
+		const FStringView line = Text.Mid(begin, end - begin).TrimStartAndEnd();
+		if (!line.IsEmpty())
+		{
+			out.AppendFormat("{}{}", out.IsEmpty() ? "" : "; ", line);
+		}
+		begin = end + 1u;
+	}
+	return out;
+}
+
 // A built material's Header, decoded as the material asset type decodes one: its present mask and its data, each texture
 // reference the id its import names (a zero GUID is the material itself, Self).
 struct SBuiltMaterial
@@ -407,10 +434,18 @@ struct SBuiltMaterial
 /**
  * The step's own build service over the run's registry (decision 39: the planned documents are built through the real
  * pipeline): the machine's DDC (CDerivedDataCache::OpenDefault: FRT_DDC_DIR, else the per-user store), a chunk source to
- * read what it publishes, a small worker pool, and the root's BuildState read but never appended (bWriter false: every
- * entry it adds stays in memory, so neither a dry run nor a run that writes, nor one a difference aborts, changes Local/;
- * the next start finds the builds in the DDC). Made at the first build the root needs, so a run with nothing to compare
- * touches neither the DDC nor the logs.
+ * read what it publishes, a small worker pool, and no BuildState (StateRoot empty: every entry lives in memory). Made at
+ * the first build the root needs, so a run with nothing to compare touches neither the DDC nor the logs.
+ *
+ * Why no BuildState, not even read: the root's BuildState.log and BuildJournal.log belong to its owner and to the DDC that
+ * owner built with, and the build service trusts a current entry without reading the DDC (BuildService.h: the fast path
+ * publishes its locations with no I/O; the repair is a load's failed read, ReportReadFailure, or a step that finds an
+ * upstream's record gone). The DDC opened here is this process's, which another FRT_DDC_DIR, a collected store or a
+ * gate's private DDC makes another one. Read with it, an entry naming values this DDC lacks made a model's material
+ * "Ready" with a Header no file holds, and a transient build failed on its base's stale step with nothing to say why;
+ * and a crash the journal records would refuse a step here. So the step judges from the sources and this DDC alone: a
+ * warm DDC still answers every step (a DDC hit costs its inputs' hashes on a worker, not a build), a cold or collected
+ * one builds, and Local/ is neither read nor written (the read-only rule; decision 39's 0 state appends).
  */
 class CStepBuilds
 {
@@ -433,7 +468,7 @@ public:
 		desc.Pool = Pool.get();
 		desc.ChunkSource = Chunks.get();
 		desc.Heap = &Heap;
-		desc.StateRoot = Context.Root;
+		desc.StateRoot.clear();   // no BuildState (see the class comment)
 		desc.bWriter = false;
 		Service = CreateBuildService(desc, &Error);
 		return Service != nullptr;
@@ -447,13 +482,21 @@ public:
 	}
 
 	// Id's Header as published: a transient build's block, or a stored value read from its DDC file (zstd inflated, its raw
-	// hash checked); nullopt when nothing is published or it does not read.
-	[[nodiscard]] std::optional<std::vector<uint8>> ReadHeader (SAssetId64 Id) const
+	// hash checked); nullopt when nothing is published or it does not read, with OutWhy saying which.
+	[[nodiscard]] std::optional<std::vector<uint8>> ReadHeader (SAssetId64 Id, FString* OutWhy = nullptr) const
 	{
+		const auto fail = [OutWhy] (FString Why)
+		{
+			if (OutWhy != nullptr)
+			{
+				*OutWhy = std::move(Why);
+			}
+			return std::nullopt;
+		};
 		SIoChunkLocation location;
 		if (!Chunks->Resolve(SIoChunkId::Make(Id, 0u, EIoChunkKind::Header), location))
 		{
-			return std::nullopt;
+			return fail("nothing is published for it");
 		}
 		if (location.IsMemory())
 		{
@@ -463,12 +506,16 @@ public:
 		FString path;
 		if (!Chunks->OpenFile(location.FileIndex, path))
 		{
-			return std::nullopt;
+			return fail("the DDC file it is published in has no path");
 		}
 		const std::optional<std::vector<uint8>> file = platform::ReadFileBytesUncached(path.ToPath());
-		if (!file.has_value() || location.Offset + location.StoredSize > file->size())
+		if (!file.has_value())
 		{
-			return std::nullopt;
+			return fail(FString::Format("its DDC file {} cannot be read", path));
+		}
+		if (location.Offset + location.StoredSize > file->size())
+		{
+			return fail(FString::Format("its DDC file {} is shorter than its published location", path));
 		}
 		std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
 			file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
@@ -477,13 +524,13 @@ public:
 			std::optional<std::vector<uint8>> raw = compression::DecompressZstd(stored, location.RawSize);
 			if (!raw.has_value())
 			{
-				return std::nullopt;
+				return fail(FString::Format("its bytes in DDC file {} do not decompress", path));
 			}
 			stored = std::move(*raw);
 		}
 		if (stored.size() != location.RawSize || hash::HashContent(stored) != location.RawHash)
 		{
-			return std::nullopt;
+			return fail(FString::Format("its bytes in DDC file {} do not match their hash", path));
 		}
 		return stored;
 	}
@@ -493,6 +540,14 @@ public:
 	std::unique_ptr<jobs::CWorkerPool> Pool;
 	std::unique_ptr<CDdcChunkSource> Chunks;
 	std::unique_ptr<CBuildService> Service;
+};
+
+// A model's imported material as the step built it (GetImported): built and decoded, or why not.
+struct SImportedMaterial
+{
+	SAssetId64 Id;
+	std::optional<SBuiltMaterial> Built;
+	FString Failure;                                   // empty when Built holds it
 };
 
 // One Model.Gltf record of the root, read once when an owned document needs it.
@@ -515,7 +570,7 @@ struct SModelEntry
 	// The plan: the documents whose Remap entries this run writes, in Assimp index order.
 	std::vector<uint32> NewEntries;
 	FString NewMetaText;
-	std::map<uint32, std::pair<SAssetId64, std::optional<SBuiltMaterial>>> Imported;   // Assimp index -> its built material
+	std::map<uint32, SImportedMaterial> Imported;       // Assimp index -> its built material
 };
 
 // One recorded use that names no document now (GUID `-`, or a GUID no record holds, with no document at its path).
@@ -1168,31 +1223,105 @@ public:
 		return true;
 	}
 
-	// The model's imported material at Assimp index Index, built (once) and decoded; nullopt, with Why, when it does not build.
+	// The model's imported material at Assimp index Index, built (once) and decoded; nullopt, with Why, when it does not build:
+	// "<model>#<label> does not build (<why>)", the why never empty.
 	const std::optional<SBuiltMaterial>& GetImported (uint32 Model, uint32 Index, FString& Why)
 	{
 		SModelEntry& model = Models[Model];
 		auto [found, bAdded] = model.Imported.try_emplace(Index);
+		SImportedMaterial& imported = found->second;
 		if (bAdded)
 		{
-			found->second.first = MakeAssetId64(SAssetId { model.Guid, MakeSubId(model.Labels[Index]) });
-			const EEnsureResult result = Builds->Service->EnsureNow(found->second.first, EBuildPriority::Escalated, EBuildCheck::None, BuildTimeoutSeconds);
-			if (result == EEnsureResult::Ready)
+			imported.Id = MakeAssetId64(SAssetId { model.Guid, MakeSubId(model.Labels[Index]) });
+			imported.Failure = BuildStored(imported.Id, model.Guid, imported.Built);
+		}
+		if (!imported.Built.has_value())
+		{
+			Why = FString::Format("{}#{} does not build ({})", ToDisplayText(model.MountPath), model.Labels[Index], imported.Failure);
+		}
+		return imported.Built;
+	}
+
+	/**
+	 * Id built as a stored step (EnsureNow) and its Header read back and decoded into OutBuilt. Empty when it was; otherwise why
+	 * not, on one line: the build's failure (GetFailure), a build that did not finish, or a Header that does not read or
+	 * decode. A published Header that does not read back is decision 36's miss, as a load reports it: ReportReadFailure has
+	 * the build service rebuild it (its repair trusts neither the entry nor the DDC files it named), and it is read once more.
+	 */
+	FString BuildStored (SAssetId64 Id, const SGuid& Self, std::optional<SBuiltMaterial>& OutBuilt)
+	{
+		FString unreadable;
+		for (uint32 attempt = 0u; attempt < 2u; ++attempt)
+		{
+			if (attempt > 0u)
 			{
-				if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(found->second.first); header.has_value())
-				{
-					found->second.second = DecodeBuiltMaterial(*header, model.Guid);
-				}
+				(void)Builds->Service->ReportReadFailure(Id);   // the rebuild, waited for below
+			}
+			const EEnsureResult result = Builds->Service->EnsureNow(Id, EBuildPriority::Escalated, EBuildCheck::None, BuildTimeoutSeconds);
+			if (result == EEnsureResult::Building)
+			{
+				return FString::Format("its build did not finish within {} s", BuildTimeoutSeconds);
+			}
+			// A failed build answers Failed, or Ready while it keeps an earlier output in service (decision 54): that output is
+			// not what the sources build now, so either way the failure is the answer.
+			FString failure;
+			if (Builds->Service->GetFailure(Id, failure) || result == EEnsureResult::Failed)
+			{
+				return OneLine(failure).IsEmpty() ? FString("its build failed, and the build service names no reason") : OneLine(failure);
+			}
+			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(Id, &unreadable); header.has_value())
+			{
+				OutBuilt = DecodeBuiltMaterial(*header, Self);
+				return OutBuilt.has_value() ? FString() : FString("its built Header does not decode as a material");
 			}
 		}
-		if (!found->second.second.has_value())
+		return FString::Format("its built Header is not readable from the DDC, rebuilt or not: {}", unreadable);
+	}
+
+	// The tree a document's transient build builds: its planned bytes, or for one whose base: is in place, its bytes as they are.
+	[[nodiscard]] static const CDataTree& GetBuiltTree (const SDocumentEntry& Document)
+	{
+		return Document.bDocumentDone ? Document.Read.Tree : Document.NewTree;
+	}
+
+	// The transient builds requested so far, waited for; false, with Out.Error, when they did not finish in time.
+	bool PumpBuilds ()
+	{
+		if (Builds->Service->PumpUntil([this] { return Builds->Service->IsIdle(); }, BuildTimeoutSeconds))
 		{
-			FString failure;
-			(void)Builds->Service->GetFailure(found->second.first, failure);
-			Why = FString::Format("{}#{} does not build{}", ToDisplayText(model.MountPath), model.Labels[Index], failure.IsEmpty() ? FString()
-				: FString::Format(" ({})", failure));
+			return true;
 		}
-		return found->second.second;
+		Out.Error = FString::Format("migrate {}: the planned documents' builds did not finish within {} s; nothing in {} was written", Step,
+			BuildTimeoutSeconds, Context.RootMountPath);
+		return false;
+	}
+
+	/**
+	 * Why a document's transient build gave no material, on one line (Unreadable: what ReadHeader said, or that its Header
+	 * does not decode). A Header that is there but does not decode is the reason itself. Otherwise its base first - the model
+	 * material it names, built as the step builds one: when that does not build, its failure is the cause, which a transient
+	 * build that failed on it may not carry (the scheduler fails it for "its input failed", and a base step the scheduler
+	 * failed in turn records no failure of its own) - then the transient build's own failure, where the build service answers
+	 * GetFailure for one; else its base builds, so its own bytes failed, which the transient build's [assets] warning says.
+	 */
+	FString DescribeTransientFailure (const SDocumentEntry& Document, FStringView Unreadable)
+	{
+		if (Builds->ReadHeader(Document.Id).has_value())
+		{
+			return FString(Unreadable);
+		}
+		FString why;
+		if (!GetImported(Document.Model, Document.Index, why).has_value())
+		{
+			return why;
+		}
+		FString failure;
+		if (Builds->Service->GetFailure(Document.Id, failure) && !OneLine(failure).IsEmpty())
+		{
+			return OneLine(failure);
+		}
+		return FString::Format("{}; its base {}#{} builds, so its own bytes failed: the transient build's [assets] warning says why", Unreadable,
+			ToDisplayText(Models[Document.Model].MountPath), Models[Document.Model].Labels[Document.Index]);
 	}
 
 	// The file a use's default strings are relative to: its requested path's (decision 10 of M7: the default's relative
@@ -1535,6 +1664,7 @@ public:
 			return false;
 		}
 		std::vector<uint32> building;
+		uint64 repairs = 0u;   // the build service's repairs (Misses) before this pass's transient builds
 		for (const uint32 index : Planned)
 		{
 			SDocumentEntry& document = Documents[index];
@@ -1542,12 +1672,16 @@ public:
 			{
 				return false;
 			}
+			if (building.empty())
+			{
+				repairs = Builds->Service->GetCounters().Misses;
+			}
 			if (document.bDocumentDone)
 			{
 				// Its base: names its label already (a person merged the printed plan of a document with comments, or one was
 				// written without its Remap entry), so only the Remap entry is to write - and that entry makes the document
 				// the model's material N. So it is built as it is and compared like a planned document; its bytes stay.
-				Builds->Service->RunTransient(document.Id, document.Read.Tree, 1u);
+				Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u);
 				building.push_back(index);
 				continue;
 			}
@@ -1557,16 +1691,38 @@ public:
 			}
 			if (!document.bRefused)
 			{
-				Builds->Service->RunTransient(document.Id, document.NewTree, 1u);
+				Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u);
 				building.push_back(index);
 			}
 		}
-		if (!building.empty())
+		if (!building.empty() && !PumpBuilds())
 		{
-			if (!Builds->Service->PumpUntil([this] { return Builds->Service->IsIdle(); }, BuildTimeoutSeconds))
+			return false;
+		}
+		// A transient build that failed on an upstream output its DDC could not read (a value a crash left zero-filled, a record
+		// gone behind its manifest: M8 decision 2) armed that upstream's repair, which the build service gives the next build of
+		// the edit (CommitTransient: the failed one does not run again) - here, the step's own. So, as the service runs a
+		// requested step once more after a repair (CommitStore), the documents that published nothing build again while a pass
+		// armed one, as many passes as the service allows a request (a base chain repairs one level per pass).
+		for (uint32 pass = 1u; pass <= MaxRepairPasses && !building.empty() && Builds->Service->GetCounters().Misses != repairs; ++pass)
+		{
+			repairs = Builds->Service->GetCounters().Misses;
+			bool bAgain = false;
+			for (const uint32 index : building)
 			{
-				Out.Error = FString::Format("migrate {}: the planned documents' builds did not finish within {} s; nothing in {} was written", Step,
-					BuildTimeoutSeconds, Context.RootMountPath);
+				SDocumentEntry& document = Documents[index];
+				if (!Builds->ReadHeader(document.Id).has_value())
+				{
+					Builds->Service->RunTransient(document.Id, GetBuiltTree(document), 1u + pass);
+					bAgain = true;
+				}
+			}
+			if (!bAgain)
+			{
+				break;
+			}
+			if (!PumpBuilds())
+			{
 				return false;
 			}
 		}
@@ -1575,14 +1731,19 @@ public:
 		for (const uint32 index : building)
 		{
 			SDocumentEntry& document = Documents[index];
-			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(document.Id); header.has_value())
+			FString unreadable;
+			if (const std::optional<std::vector<uint8>> header = Builds->ReadHeader(document.Id, &unreadable); header.has_value())
 			{
 				document.Built = DecodeBuiltMaterial(*header, document.Guid);
+				if (!document.Built.has_value())
+				{
+					unreadable = "its built Header does not decode as a material";
+				}
 			}
 			if (!document.Built.has_value())
 			{
-				Refuse(document, FString::Format("{}: its planned document does not build (the transient build's [assets] warning says why): settle it "
-					"by hand", ToDisplayText(document.MountPath)));
+				Refuse(document, FString::Format("{}: its planned document does not build ({}): settle it by hand", ToDisplayText(document.MountPath),
+					DescribeTransientFailure(document, unreadable)));
 				continue;
 			}
 			CDataTree own;
