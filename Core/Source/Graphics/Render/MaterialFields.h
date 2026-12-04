@@ -14,13 +14,18 @@
  * outlives SMaterial's v9 layout: the v10 bump (R9b) changes ToMaterialFields, the one conversion from a payload, and no
  * migration file.
  *
- * Core-internal, not module ABI: no game-facing header includes this file. Compiled into every configuration (until R9b
- * deletes the bridge, its SMaterial apply runs through it in Release too).
+ * Core-internal, not module ABI: no game-facing header includes this file. Compiled into every configuration (the material
+ * asset type finalizes its payload through the record's apply, MaterialApply.h, in Release too).
  */
+namespace frt::assets
+{
+class ICatalog;
+}
+
 namespace frt::graphics
 {
-// The raster state as the legacy reader keeps it: enums of its own, so that they outlive SMaterial's ECullMode and
-// ECompareFunc (removed with the v10 bump). Their enumerators and values are those (asserted while both exist).
+// The raster state as the legacy reader keeps it: enums of its own, which outlived SMaterial's ECullMode and ECompareFunc
+// (removed with the v10 bump), with their enumerators and values.
 enum class ELegacyCullMode : uint8
 {
 	None = 0,
@@ -104,31 +109,19 @@ struct FRT_CORE_API SMaterialFields
 	bool bDepthWrite = true;
 	bool bAlphaBlend = false;
 
-	/**
-	 * v9 only: the record as the SMaterial a caller passes the façade - every member above in SMaterial's member of the same
-	 * name, every other member SMaterial{}'s. For the façade's v9 readers of a recorded default (MountPathsTest,
-	 * MaterialFieldEqualTest), which the v10 bump ports; R9b deletes it with SMaterial's texture strings. Migrations never
-	 * use it.
-	 */
-	operator SMaterial () const;
 };
 
 /**
- * The one conversion from a payload (decision 61): Material's fields above, every other member left out. Over v9's
- * texture strings, copied as they are; R9b re-points it to v10's texture ids (each id's record's mount path) and changes
- * nothing else that a migration calls. What the re-point keeps and what it cannot: a null id gives an empty string, so a
- * default with no texture (SMaterial{}'s, and every standalone default the frozen MaterialUses goldens hold) formats to
- * v9's text and hash after it too (MaterialUseRecorderTest and MaterialFieldsTest pin SMaterial{}'s); a texture id's mount
- * path is not the string a v9 caller passed (relative to the material's folder, as a model's texture override was:
- * `DuckCM.png`), so a default with a texture records another text and hash than v9 did. After R9b no template records
- * one (models no longer call the façade, decision 40), and a v9 recording of one stays the migration input it was.
+ * The one conversion from a payload (decision 61): Material's fields above, every other member left out (the legacy shader
+ * and raster fields keep the record's defaults: v10's SMaterial has none). Each texture field is the mount path of the
+ * record its id names, through Catalog's GetDebugName (a sub-asset as "<path>#<label>"; a cooked catalog without names
+ * answers the id in hex); a null id is an empty string, and so is every id without a catalog. What this keeps and what it
+ * cannot (S0's decision 42): a default with no texture (SMaterial{}'s, and every standalone default the frozen MaterialUses
+ * goldens hold) formats to v9's text and hash (MaterialUseRecorderTest and MaterialFieldsTest pin SMaterial{}'s); a texture
+ * id's mount path is not the string a v9 caller passed (relative to the material's folder, as a model's texture override
+ * was: `DuckCM.png`), so a default with a texture records another text and hash than v9 did. No template records one
+ * (models no longer call the façade, decision 40), and a v9 recording of one stays the migration input it was. Such a
+ * record holds resolved mount paths: it never goes through CMaterialMigrationCompare::CompareTextures (S0's request 9).
  */
-[[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (const SMaterial& Material);
-
-/**
- * v9 only, for the bridge's SMaterial apply (MaterialApply.h): swaps every member of Fields with Material's member of the
- * same name, so the wrapper moves the live object's fields through the rule and back without a copy. Deleted with the
- * bridge in R9b.
- */
-FRT_CORE_API void SwapMaterialFields (SMaterialFields& Fields, SMaterial& Material) noexcept;
+[[nodiscard]] FRT_CORE_API SMaterialFields ToMaterialFields (const SMaterial& Material, const assets::ICatalog* Catalog);
 }

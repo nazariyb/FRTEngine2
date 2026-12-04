@@ -2,7 +2,7 @@
 // driven without a manager over a slot table whose FindSlot the test answers, and in a streamable manager with the real
 // frt.Mesh loader beside it (FakeCatalog.h's world, the two loaders added to its local registry). Invariants:
 // - a cooked model (WriteCookedModel's Header: the mesh's import, then one per Assimp material) decodes on a worker and
-//   finalizes into a graphics::v10::SRenderModel whose Mesh handle and Materials handles, in Assimp index order, are the
+//   finalizes into a graphics::SRenderModel whose Mesh handle and Materials handles, in Assimp index order, are the
 //   slots FindSlot gives for its imports as authored: a zero GUID is the model itself (its slot's GUID with the import's
 //   sub-id), any other id is resolved through ResolveId; a Failed material's slot is taken (its handle serves that
 //   material's Failed placeholder), a material import naming no slot is a null handle, and a mesh import naming no slot
@@ -44,7 +44,8 @@
 #include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/ModelType.h"
 #include "BuildConfig.h"
-#include "Graphics/AssetPayloadsV10.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -180,9 +181,9 @@ private:
 	}
 };
 
-[[nodiscard]] const graphics::v10::SRenderModel& ModelOf (const SDriveResult& Result)
+[[nodiscard]] const graphics::SRenderModel& ModelOf (const SDriveResult& Result)
 {
-	return *static_cast<const graphics::v10::SRenderModel*>(Result.Payload);
+	return *static_cast<const graphics::SRenderModel*>(Result.Payload);
 }
 
 void PokeLe (std::vector<uint8>& Bytes, uint64 At, uint64 Value, uint32 Width)
@@ -205,7 +206,7 @@ TEST(ModelTypeTest, ACookedModelsHandlesNameTheSlotsItsImportsResolveToInAssimpO
 {
 	FRT_TEST_MEMORY_POOL();
 	CModelLoad load;
-	const graphics::v10::SMesh meshPayload {};
+	const graphics::SMesh meshPayload {};
 	const HAsset mesh = load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &meshPayload);
 	const HAsset own = load.AddSlot(IdOfLabel(ModelGuid, "material:Сталь"), EAssetState::Ready);
 	const int failedPlaceholder = 0;   // the Failed material's placeholder payload (opaque to the model)
@@ -222,7 +223,7 @@ TEST(ModelTypeTest, ACookedModelsHandlesNameTheSlotsItsImportsResolveToInAssimpO
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
 	EXPECT_NE(load.Driver.DecodeThread, std::this_thread::get_id()) << "decoded on a worker";
 
-	const graphics::v10::SRenderModel& payload = ModelOf(result);
+	const graphics::SRenderModel& payload = ModelOf(result);
 	EXPECT_EQ(payload.Mesh.Handle, mesh) << "the zero GUID names the model's own mesh:#flat";
 	ASSERT_EQ(payload.Materials.size(), 3u);
 	EXPECT_EQ(payload.Materials[0].Handle, own) << "a material of its own file, by its label's sub-id";
@@ -307,9 +308,9 @@ TEST(ModelTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecod
 
 TEST(ModelTypeTest, ThePlaceholdersAreAModelWithNoMeshAndNoMaterialAndItsSlotsAreCpuData)
 {
-	const auto* const loading = static_cast<const graphics::v10::SRenderModel*>(
+	const auto* const loading = static_cast<const graphics::SRenderModel*>(
 		GetModelAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId));
-	const auto* const failed = static_cast<const graphics::v10::SRenderModel*>(
+	const auto* const failed = static_cast<const graphics::SRenderModel*>(
 		GetModelAssetType().GetPlaceholder(EPlaceholder::Failed, reflect::InvalidTypeId, reflect::InvalidTypeId));
 	ASSERT_NE(loading, nullptr);
 	EXPECT_EQ(loading, failed) << "Loading and Failed alike (decision 36)";
@@ -367,8 +368,7 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	CRecordingGeometryPool pool;
 	CScopedGeometryPool installed(pool);
 	test::CStreamableTestWorld world;
-	// frt.Mesh's and frt.Model's loaders beside the world's test types (the process registry does not hold them before
-	// R9b's ABI commit).
+	// frt.Mesh's and frt.Model's loaders beside the world's test types (the world's registry is its own, not the process's).
 	const EAssetTypeIndex meshType = world.Types.Registry.Register(GetMeshAssetType().GetInfo());
 	const EAssetTypeIndex modelType = world.Types.Registry.Register(GetModelAssetType().GetInfo());
 	ASSERT_NE(meshType, EAssetTypeIndex::Invalid);
@@ -404,10 +404,10 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 		oldMesh = world.Table.Find(meshId);
 		ASSERT_EQ(world.StateOf(modelSlot), EAssetState::Ready);
 		ASSERT_EQ(world.StateOf(oldMesh), EAssetState::Ready);
-		const auto& payload = *static_cast<const graphics::v10::SRenderModel*>(assets::detail::GetPayload(modelSlot));
+		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(modelSlot));
 		EXPECT_EQ(payload.Mesh.Handle, oldMesh);
 		{
-			const TAssetPtr<graphics::v10::SMesh> mesh = payload.Mesh.Resolve();
+			const TAssetPtr<graphics::SMesh> mesh = payload.Mesh.Resolve();
 			ASSERT_TRUE(mesh.IsReady());
 			EXPECT_EQ(mesh.Get(), assets::detail::GetPayload(oldMesh)) << "the handle resolves to the mesh's payload";
 			EXPECT_EQ(mesh.Get()->Vertices.size(), 4u);
@@ -442,7 +442,7 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	ASSERT_TRUE(newMesh.IsValid());
 	EXPECT_NE(newMesh, oldMesh);
 	EXPECT_EQ(world.StateOf(modelSlot), EAssetState::Ready);
-	const auto& reloaded = *static_cast<const graphics::v10::SRenderModel*>(assets::detail::GetPayload(modelSlot));
+	const auto& reloaded = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(modelSlot));
 	EXPECT_EQ(reloaded.Mesh.Handle, newMesh) << "its new Finalize names the mesh's new slot";
 	EXPECT_EQ(assets::detail::GetContentVersion(modelSlot), 2u) << "ContentVersion + 1";
 	ASSERT_EQ(pool.Admits.size(), 2u);
@@ -485,7 +485,7 @@ TEST_F(ModelTypeBuilderTest, WhatTheModelBuilderMakesOfDuckDecodesIntoItsMeshAnd
 	const SDriveResult result = load.Load(values, load.AddModelSlot(ModelGuid));
 	ASSERT_EQ(result.Decode, EDecodeResult::Ok) << result.ErrorText.CStr();
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
-	const graphics::v10::SRenderModel& payload = ModelOf(result);
+	const graphics::SRenderModel& payload = ModelOf(result);
 	EXPECT_EQ(payload.Mesh.Handle, mesh);
 	ASSERT_EQ(payload.Materials.size(), 2u) << "Duck's one glTF material and Assimp's appended default";
 	EXPECT_EQ(payload.Materials[0].Handle, blinn);

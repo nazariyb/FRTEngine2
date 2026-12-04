@@ -5,16 +5,17 @@
 // above it, not by a removal, nor by its .meta beside it.
 // Materials reload through the asset pipeline (AssetManager-Design §9.1, §9.2; M7 decisions 4, 13, 23; piece
 // R7a), the watcher feeding the registry, never the material library: a material document rewritten in a
-// project and the watcher flushed re-applies once into the same live object (the same address, Version + 1,
-// the new value); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the file
-// falls back to the caller's default; rewriting a base reloads a loaded material whose `base:` names it,
-// once, with the new inherited value, and an unrelated loaded material does not reload.
+// project and the watcher flushed reloads once - a payload swap into the same slot (ContentVersion + 1, the new
+// value; M9a decision 33); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the
+// file falls back to SMaterial{}'s value (M9a decision 5: the caller's default is no longer applied); rewriting a
+// base reloads a loaded material whose `base:` names it, once, with the new inherited value, and an unrelated
+// loaded material does not reload.
 // Textures reload the same way (M8 decision 19): an image rewritten in a project, claimed as the GPU scene claims it, and
 // the watcher flushed reloads its slot once (one Reloaded change, ContentVersion + 1) and the GpuTextures pool (on the
 // fake device, its writes landed by a fake I/O backend wrapping the blocking one) replaces the texture - the old SRV until
 // the new one publishes, then the old resource released; a malformed rewrite keeps the published texture and logs LOAD001
-// once. (The other half of decision 10's retry, an image added after a default string failed to resolve and claimed on the
-// next pass, is MaterialBridgeTest's: it needs the GPU scene's test access, which lives there.)
+// once. (The other half of decision 10's retry, an image added after a default string failed to resolve, went with module
+// ABI 10: a material names its textures by id, M9a decision 4, and the GPU scene claims an id however late it appears.)
 // Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
 // the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
 // Headless does not compile.
@@ -244,7 +245,8 @@ constexpr FStringLiteral GuidBrick = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f101";
 constexpr FStringLiteral GuidStone = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f102";
 constexpr FStringLiteral GuidBase = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f103";
 
-// What the reload tests load their materials over: values every document overrides, and one no document decides.
+// What the reload tests load their materials over: values every document overrides, and one no document decides - which
+// since M9a decision 5 holds SMaterial{}'s value, the default only reported (MIG002).
 graphics::SMaterial MakeDefault ()
 {
 	graphics::SMaterial material;
@@ -309,11 +311,11 @@ struct SReloadWorld
 		return ::testing::AssertionSuccess();
 	}
 
-	// Frames until Material's Version passes Version (true), or Seconds pass (false); then frames until idle and a few more,
-	// so a second re-apply would show.
-	bool WaitForReapply (const memory::TRefShared<graphics::SMaterial>& Material, uint32 Version, double Seconds = 20.0)
+	// Frames until Material's ContentVersion passes Version (true), or Seconds pass (false); then frames until idle and a
+	// few more, so a second reload would show.
+	bool WaitForReapply (const assets::TAssetPtr<graphics::SMaterial>& Material, uint32 Version, double Seconds = 20.0)
 	{
-		const bool bReapplied = World.FramesUntil([&] { return Material->Version > Version; }, Seconds);
+		const bool bReapplied = World.FramesUntil([&] { return Material.GetContentVersion() > Version; }, Seconds);
 		(void)World.WaitIdle();
 		for (uint32 i = 0u; i < 10u; ++i)
 		{
@@ -322,33 +324,42 @@ struct SReloadWorld
 		return bReapplied;
 	}
 
+	~SReloadWorld ()
+	{
+		// Held through the stage's exit, they would be its leaks.
+		Brick.Reset();
+		Stone.Reset();
+		World.Stop();
+	}
+
 	CMaterialStage World;
 	std::filesystem::path BrickFile;
 	std::filesystem::path StoneFile;
-	memory::TRefShared<graphics::SMaterial> Brick;
-	memory::TRefShared<graphics::SMaterial> Stone;
+	assets::TAssetPtr<graphics::SMaterial> Brick;
+	assets::TAssetPtr<graphics::SMaterial> Stone;
 };
 }
 
 
-TEST_F(WatchedReloadTest, ARewrittenMaterialDocumentReAppliesOnceIntoTheSameLiveObject)
+TEST_F(WatchedReloadTest, ARewrittenMaterialDocumentReloadsOnceIntoTheSameSlot)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 документ");
 	ASSERT_TRUE(world.Start("roughness: 0.1\n", "roughness: 0.2\n"));
+	ASSERT_TRUE(world.Brick.IsReady());
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
-	const graphics::SMaterial* const address = world.Brick.GetRawIgnoringLifetime();
-	const uint32 version = world.Brick->Version;
-	const uint32 stoneVersion = world.Stone->Version;
+	const assets::HAsset slot = world.Brick.GetSlot();
+	const uint32 version = world.Brick.GetContentVersion();
+	const uint32 stoneVersion = world.Stone.GetContentVersion();
 
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: 0.6\n").View()));
 	ASSERT_TRUE(world.WaitForReapply(world.Brick, version)) << "the pipeline reloaded it";
-	EXPECT_EQ(world.Brick.GetRawIgnoringLifetime(), address) << "the same live object";
-	EXPECT_EQ(world.World.Bridge().FindLive(IdOf(GuidBrick)).GetRawIgnoringLifetime(), address);
-	EXPECT_EQ(world.Brick->Version, version + 1u) << "one re-apply";
+	EXPECT_EQ(world.Brick.GetSlot(), slot) << "the same slot";
+	EXPECT_EQ(CMaterialStage::SlotOf(IdOf(GuidBrick)), slot) << "the id's resident slot";
+	EXPECT_EQ(world.Brick.GetContentVersion(), version + 1u) << "one reload";
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.6f) << "the new value";
-	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.3f) << "the caller's default where the document is silent";
-	EXPECT_EQ(world.Stone->Version, stoneVersion) << "another material does not reload";
+	EXPECT_FLOAT_EQ(world.Brick->Metallic, graphics::SMaterial {}.Metallic) << "SMaterial{}'s value where the document is silent";
+	EXPECT_EQ(world.Stone.GetContentVersion(), stoneVersion) << "another material does not reload";
 }
 
 TEST_F(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
@@ -356,29 +367,32 @@ TEST_F(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 зламаний");
 	ASSERT_TRUE(world.Start("roughness: 0.1\n", "roughness: 0.2\n"));
-	const uint32 version = world.Brick->Version;
+	ASSERT_TRUE(world.Brick.IsReady());
+	const uint32 version = world.Brick.GetContentVersion();
 
 	test::CLogCapture capture;
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: [ 1, 2 ]\n").View()));
 	EXPECT_TRUE(world.World.FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; })) << "the failed reload is logged";
 	EXPECT_FALSE(world.WaitForReapply(world.Brick, version, 1.0)) << "nothing re-applied";
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "once";
-	EXPECT_EQ(world.Brick->Version, version);
+	EXPECT_EQ(world.Brick.GetContentVersion(), version);
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f) << "the last good values stay";
 }
 
-TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheCallersDefault)
+TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheMaterialDefault)
 {
 	FRT_TEST_MEMORY_POOL();
 	SReloadWorld world("Перезавантаження 重载 ключ");
 	ASSERT_TRUE(world.Start("roughness: 0.1\nmetallic: 0.8\n", "roughness: 0.2\n"));
+	ASSERT_TRUE(world.Brick.IsReady());
 	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.8f);
-	const uint32 version = world.Brick->Version;
+	const uint32 version = world.Brick.GetContentVersion();
 
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: 0.1\n").View()));
 	ASSERT_TRUE(world.WaitForReapply(world.Brick, version));
-	EXPECT_EQ(world.Brick->Version, version + 1u);
-	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.3f) << "the deleted key: the caller's default, not its last file value";
+	EXPECT_EQ(world.Brick.GetContentVersion(), version + 1u);
+	EXPECT_FLOAT_EQ(world.Brick->Metallic, graphics::SMaterial {}.Metallic)
+		<< "the deleted key: SMaterial{}'s value (not the caller's default, decision 5), not its last file value";
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
 }
 
@@ -390,19 +404,20 @@ TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrel
 	ASSERT_TRUE(WriteAsset(baseFile, MaterialDocument("roughness: 0.4\nmetallic: 0.6\n").View(), GuidBase));
 	const FString dependent = FString::Format("base: {{ $asset: {} }}\nspecular: {{ ior: 1.33 }}\n", FStringView(GuidBase));
 	ASSERT_TRUE(world.Start(dependent.View(), "roughness: 0.2\n"));
+	ASSERT_TRUE(world.Brick.IsReady());
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.4f) << "inherited from its base";
 	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
-	const graphics::SMaterial* const address = world.Brick.GetRawIgnoringLifetime();
-	const uint32 version = world.Brick->Version;
-	const uint32 stoneVersion = world.Stone->Version;
+	const assets::HAsset slot = world.Brick.GetSlot();
+	const uint32 version = world.Brick.GetContentVersion();
+	const uint32 stoneVersion = world.Stone.GetContentVersion();
 
 	ASSERT_TRUE(RewriteAndFlush(world.World, baseFile, MaterialDocument("roughness: 0.7\nmetallic: 0.6\n").View()));
 	ASSERT_TRUE(world.WaitForReapply(world.Brick, version)) << "the base's change reached its loaded dependent";
-	EXPECT_EQ(world.Brick.GetRawIgnoringLifetime(), address);
-	EXPECT_EQ(world.Brick->Version, version + 1u) << "once";
+	EXPECT_EQ(world.Brick.GetSlot(), slot);
+	EXPECT_EQ(world.Brick.GetContentVersion(), version + 1u) << "once";
 	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.7f) << "the new inherited value";
 	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
-	EXPECT_EQ(world.Stone->Version, stoneVersion) << "an unrelated loaded material does not reload";
+	EXPECT_EQ(world.Stone.GetContentVersion(), stoneVersion) << "an unrelated loaded material does not reload";
 }
 #endif
 

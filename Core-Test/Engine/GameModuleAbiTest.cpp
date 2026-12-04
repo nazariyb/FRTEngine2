@@ -3,13 +3,16 @@
 // registrar, the reference value types and the opaque upgrade handles; since version 9 (M6 decision 2) SGameContext's new
 // members, the registrar's five members, SEnumEntry::FormerNames, SAssetRefConst, the runtime handles, and the pipeline
 // interfaces' virtual signatures with every type they pass; within 9, from M7 (M7 decision 1), SMaterial and the material
-// façade's LoadOrCreateMaterial - has its size and member offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are
-// references offsetof cannot name, fails its test instead) until the version is bumped with it - or, for a change within
-// one ABI version (an S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is
-// updated in the same commit, so a module built against the old layout is refused: by the ABI check, or by
-// registration's LayoutVersion check. The frozen v8 templates (Core-Test/FrozenTemplates/v8, built by
-// FrozenTemplate-<Name>) prove the other half: game code written for version 8 still compiles against these headers
-// without an edit.
+// façade's LoadOrCreateMaterial; since version 10 (M9a decisions 1-8) the payloads SRenderModel, SMesh, SMeshSection and
+// SMaterial's v10 layout, Comp_RenderModel, TAssetSpan, MakeMesh, FromMesh and the façades' TAssetPtr signatures,
+// IAssetType's vtable and every layout it passes, and IBuildContext's two appended members - has its size and member
+// offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are references offsetof
+// cannot name, fails its test instead) until the version is bumped with it - or, for a change within one ABI version (an
+// S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is updated in the same
+// commit, so a module built against the old layout is refused: by the ABI check, or by registration's LayoutVersion
+// check. The frozen v9 templates (Core-Test/FrozenTemplates/v9, built by FrozenTemplate-<Name>) prove the other half: game
+// code written for version 9 still compiles against these headers with the edits README.md's 'ABI version 10' note lists
+// (each marked "// MIGRATION v10:").
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -46,6 +49,11 @@
 #include "Functional/UniqueFunction.h"
 #include "Engine/GameModule.h"
 #include "Engine/GameTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetSpan.h"
+#include "Assets/Types/MeshTypes.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/MaterialTestAccess.h"
@@ -66,7 +74,7 @@ struct SAbiTarget {};
 
 // ---- The version ----
 
-static_assert(FRT_GAME_API_VERSION == 9u, "a layout change below goes with a version bump: update this file with it");
+static_assert(FRT_GAME_API_VERSION == 10u, "a layout change below goes with a version bump: update this file with it");
 static_assert(((FRT_GAME_MODULE_ABI) >> 16u) == FRT_GAME_API_VERSION);
 static_assert(ReflectLayoutVersion == 2u);   // 2: SFieldDesc gained KeyField (88 bytes)
 
@@ -392,6 +400,11 @@ static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetTarget), const 
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::Report), void (assets::IBuildContext::*) (const SDiagnostic&)>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::IsCancelled), bool (assets::IBuildContext::*) () const>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetAsset), const assets::SBuildAssetInfo& (assets::IBuildContext::*) () const>);
+// v10 (M9a): the two members M9a appended (decisions 12, 16; S1's F2 gave GetSubAssetRemap the target's asset type).
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetIntermediate),
+	assets::EInputResult (assets::IBuildContext::*) (FStringView, assets::SBlobView&)>);
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRemap),
+	bool (assets::IBuildContext::*) (FStringView, assets::SAssetId&, assets::EAssetTypeIndex&)>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::GetInfo), assets::SDataValidatorInfo (assets::IDataValidator::*) () const noexcept>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::Validate),
 	void (assets::IDataValidator::*) (const assets::SDataValidatorLookup&, assets::SDataValidateContext&) const>);
@@ -548,88 +561,175 @@ static_assert(sizeof(assets::SDataValidateContext) == 16u && offsetof(assets::SD
 static_assert(std::is_same_v<decltype(assets::SDataValidateContext::ReportFn),
 	void (*) (void*, ESeverity, assets::SAssetId64, FStringView, FStringView)>);
 
-// ---- The material façade and SMaterial (v9 within M7, M7 decision 1: a façade over frt.Material until v11) ----
+// ---- The material façade and SMaterial (v10, M9a decisions 4, 5: a façade over frt.Material until v11) ----
 
 // SGameContext::Materials reaches game code by reference, and every member of CMaterialLibrary is out of line with its state
 // behind one pointer, so neither its size nor its members are pinned. What game code compiles against is pinned instead:
-// LoadOrCreateMaterial's signature, the TRefShared<SMaterial> it returns (one pointer), and SMaterial's layout, which game
-// code builds (the default it passes), copies and reads - the deprecated raster members (CullMode .. bAlphaBlend) included,
-// until the bump to 10 (M9a) removes them. The engine-only members are on CEngineAccess, which only CEngine and Core-Test's
-// fixture construct.
+// LoadOrCreateMaterial's signature, the TAssetPtr<SMaterial> it returns (one HAsset), and SMaterial's v10 layout, which game
+// code builds (the default it passes) and reads. ForEachMaterial is gone (decision 5). The engine-only members are on
+// CEngineAccess, which only CEngine, Core-Test's fixture and the model façade construct.
 static_assert(std::is_same_v<decltype(&graphics::CMaterialLibrary::LoadOrCreateMaterial),
-	memory::TRefShared<graphics::SMaterial> (graphics::CMaterialLibrary::*) (const std::filesystem::path&, const graphics::SMaterial&)>);
-static_assert(sizeof(memory::TRefShared<graphics::SMaterial>) == 8u);
+	assets::TAssetPtr<graphics::SMaterial> (graphics::CMaterialLibrary::*) (const std::filesystem::path&, const graphics::SMaterial&)>);
+static_assert(sizeof(assets::TAssetPtr<graphics::SMaterial>) == 8u);
 static_assert(!std::is_constructible_v<graphics::CMaterialLibrary::CEngineAccess, graphics::CMaterialLibrary&>,
 	"no engine-only member is public on a game-facing class");
 static_assert(std::is_same_v<decltype(test::CMaterialTestAccess::Engine(std::declval<graphics::CMaterialLibrary&>())),
 	graphics::CMaterialLibrary::CEngineAccess>);
 
-// SMaterial's members, written over the configuration's own sizes of the types it holds (as the container-holding pins
-// above): 336 bytes outside Debug, 344 in Debug (a path is 8 bytes larger there).
+// SMaterial v10 (decision 4): its texture paths are TSoftAssetRef<STexture> ids (8 bytes each); SourcePath, LastWriteTime,
+// Version, RuntimeIndex, the shader names, the raster members and their enums are gone. 152 bytes in every configuration.
 constexpr uint32 StringBytes = sizeof(FString);                                    // 24
-constexpr uint32 FileTimeBytes = sizeof(std::filesystem::file_time_type);          // 8
-static_assert(StringBytes % 8u == 0u && FileTimeBytes == 8u && alignof(std::filesystem::file_time_type) == 8u);
+static_assert(StringBytes == 24u);
 static_assert(sizeof(SColor) == 16u && alignof(SColor) == 4u);
 static_assert(sizeof(SFlags<graphics::EMaterialFlags>) == 4u && sizeof(graphics::EMaterialFlags) == 4u
 	&& static_cast<uint32>(graphics::EMaterialFlags::UseBaseColorTexture) == 1u);
 static_assert(sizeof(graphics::EAlphaMode) == 1u && static_cast<uint32>(graphics::EAlphaMode::Opaque) == 0u
 	&& static_cast<uint32>(graphics::EAlphaMode::Mask) == 1u && static_cast<uint32>(graphics::EAlphaMode::Blend) == 2u);
-static_assert(sizeof(graphics::ECullMode) == 1u && static_cast<uint32>(graphics::ECullMode::None) == 0u
-	&& static_cast<uint32>(graphics::ECullMode::Front) == 1u && static_cast<uint32>(graphics::ECullMode::Back) == 2u);
-static_assert(sizeof(graphics::ECompareFunc) == 1u && static_cast<uint32>(graphics::ECompareFunc::Never) == 0u
-	&& static_cast<uint32>(graphics::ECompareFunc::Less) == 1u && static_cast<uint32>(graphics::ECompareFunc::Equal) == 2u
-	&& static_cast<uint32>(graphics::ECompareFunc::LessEqual) == 3u && static_cast<uint32>(graphics::ECompareFunc::Greater) == 4u
-	&& static_cast<uint32>(graphics::ECompareFunc::NotEqual) == 5u && static_cast<uint32>(graphics::ECompareFunc::GreaterEqual) == 6u
-	&& static_cast<uint32>(graphics::ECompareFunc::Always) == 7u);
-static_assert(graphics::SMaterial::InvalidTextureIndex == 0xFFFFFFFFu);
 static_assert(std::is_same_v<decltype(graphics::SMaterial::Name), FString>
-	&& std::is_same_v<decltype(graphics::SMaterial::SourcePath), std::filesystem::path>
-	&& std::is_same_v<decltype(graphics::SMaterial::LastWriteTime), std::filesystem::file_time_type>
 	&& std::is_same_v<decltype(graphics::SMaterial::DiffuseAlbedo), SColor>
-	&& std::is_same_v<decltype(graphics::SMaterial::BaseColorTexturePath), FString>
+	&& std::is_same_v<decltype(graphics::SMaterial::BaseColorTexture), assets::TSoftAssetRef<graphics::STexture>>
+	&& std::is_same_v<decltype(graphics::SMaterial::MetallicRoughnessTexture), assets::TSoftAssetRef<graphics::STexture>>
+	&& std::is_same_v<decltype(graphics::SMaterial::NormalTexture), assets::TSoftAssetRef<graphics::STexture>>
+	&& std::is_same_v<decltype(graphics::SMaterial::OcclusionTexture), assets::TSoftAssetRef<graphics::STexture>>
+	&& std::is_same_v<decltype(graphics::SMaterial::EmissiveTexture), assets::TSoftAssetRef<graphics::STexture>>
 	&& std::is_same_v<decltype(graphics::SMaterial::Flags), SFlags<graphics::EMaterialFlags>>);
-static_assert(std::is_same_v<decltype(&graphics::SMaterial::ResolveTexturePath),
-	std::filesystem::path (graphics::SMaterial::*) (FStringView) const>);
-static_assert(std::is_same_v<decltype(&graphics::SMaterial::IsEmissive), bool (graphics::SMaterial::*) () const>);
-
+static_assert(std::is_same_v<decltype(&graphics::SMaterial::IsEmissive), bool (graphics::SMaterial::*) () const noexcept>);
 static_assert(alignof(graphics::SMaterial) == 8u);
 static_assert(offsetof(graphics::SMaterial, Name) == 0u);
-static_assert(offsetof(graphics::SMaterial, VertexShaderName) == StringBytes);
-static_assert(offsetof(graphics::SMaterial, PixelShaderName) == 2u * StringBytes);
-static_assert(offsetof(graphics::SMaterial, SourcePath) == 3u * StringBytes);                           // 72
-static_assert(offsetof(graphics::SMaterial, LastWriteTime) == 3u * StringBytes + PathBytes);            // 104 (Debug: 112)
-// Every later member sits at a fixed distance from DiffuseAlbedo (112; Debug: 120).
-constexpr uint32 MaterialAlbedoOffset = 3u * StringBytes + PathBytes + FileTimeBytes;
-static_assert(offsetof(graphics::SMaterial, DiffuseAlbedo) == MaterialAlbedoOffset);
-static_assert(offsetof(graphics::SMaterial, BaseColorTexturePath) == MaterialAlbedoOffset + 16u);        // 128
-static_assert(offsetof(graphics::SMaterial, Metallic) == MaterialAlbedoOffset + 16u + StringBytes);      // 152
-static_assert(offsetof(graphics::SMaterial, Roughness) == MaterialAlbedoOffset + 20u + StringBytes);     // 156
-static_assert(offsetof(graphics::SMaterial, MetallicRoughnessTexturePath) == MaterialAlbedoOffset + 24u + StringBytes);   // 160
-static_assert(offsetof(graphics::SMaterial, NormalTexturePath) == MaterialAlbedoOffset + 24u + 2u * StringBytes);        // 184
-static_assert(offsetof(graphics::SMaterial, NormalScale) == MaterialAlbedoOffset + 24u + 3u * StringBytes);              // 208
-static_assert(offsetof(graphics::SMaterial, OcclusionTexturePath) == MaterialAlbedoOffset + 32u + 3u * StringBytes);     // 216
-static_assert(offsetof(graphics::SMaterial, OcclusionStrength) == MaterialAlbedoOffset + 32u + 4u * StringBytes);        // 240
-static_assert(offsetof(graphics::SMaterial, Emissive) == MaterialAlbedoOffset + 36u + 4u * StringBytes);                 // 244
-static_assert(offsetof(graphics::SMaterial, EmissiveIntensity) == MaterialAlbedoOffset + 52u + 4u * StringBytes);        // 260
-static_assert(offsetof(graphics::SMaterial, EmissiveTexturePath) == MaterialAlbedoOffset + 56u + 4u * StringBytes);      // 264
-static_assert(offsetof(graphics::SMaterial, AlphaMode) == MaterialAlbedoOffset + 56u + 5u * StringBytes);                // 288
-static_assert(offsetof(graphics::SMaterial, AlphaCutoff) == MaterialAlbedoOffset + 60u + 5u * StringBytes);              // 292
-static_assert(offsetof(graphics::SMaterial, bDoubleSided) == MaterialAlbedoOffset + 64u + 5u * StringBytes);             // 296
-static_assert(offsetof(graphics::SMaterial, SpecularFactor) == MaterialAlbedoOffset + 68u + 5u * StringBytes);           // 300
-static_assert(offsetof(graphics::SMaterial, Ior) == MaterialAlbedoOffset + 72u + 5u * StringBytes);                      // 304
-static_assert(offsetof(graphics::SMaterial, Transmission) == MaterialAlbedoOffset + 76u + 5u * StringBytes);             // 308
-static_assert(offsetof(graphics::SMaterial, RuntimeIndex) == MaterialAlbedoOffset + 80u + 5u * StringBytes);             // 312
-static_assert(offsetof(graphics::SMaterial, Flags) == MaterialAlbedoOffset + 84u + 5u * StringBytes);                    // 316
-static_assert(offsetof(graphics::SMaterial, Version) == MaterialAlbedoOffset + 88u + 5u * StringBytes);                  // 320
-static_assert(offsetof(graphics::SMaterial, CullMode) == MaterialAlbedoOffset + 92u + 5u * StringBytes);                 // 324
-static_assert(offsetof(graphics::SMaterial, DepthFunc) == MaterialAlbedoOffset + 93u + 5u * StringBytes);                // 325
-static_assert(offsetof(graphics::SMaterial, bDepthEnable) == MaterialAlbedoOffset + 94u + 5u * StringBytes);             // 326
-static_assert(offsetof(graphics::SMaterial, bDepthWrite) == MaterialAlbedoOffset + 95u + 5u * StringBytes);              // 327
-static_assert(offsetof(graphics::SMaterial, bAlphaBlend) == MaterialAlbedoOffset + 96u + 5u * StringBytes);              // 328
-static_assert(sizeof(graphics::SMaterial) == MaterialAlbedoOffset + 104u + 5u * StringBytes);                            // 336 (Debug: 344)
-#if _ITERATOR_DEBUG_LEVEL == 0
-static_assert(sizeof(graphics::SMaterial) == 336u);
-#endif
+static_assert(offsetof(graphics::SMaterial, DiffuseAlbedo) == 24u);
+static_assert(offsetof(graphics::SMaterial, BaseColorTexture) == 40u);
+static_assert(offsetof(graphics::SMaterial, Metallic) == 48u);
+static_assert(offsetof(graphics::SMaterial, Roughness) == 52u);
+static_assert(offsetof(graphics::SMaterial, MetallicRoughnessTexture) == 56u);
+static_assert(offsetof(graphics::SMaterial, NormalTexture) == 64u);
+static_assert(offsetof(graphics::SMaterial, NormalScale) == 72u);
+static_assert(offsetof(graphics::SMaterial, OcclusionTexture) == 80u);
+static_assert(offsetof(graphics::SMaterial, OcclusionStrength) == 88u);
+static_assert(offsetof(graphics::SMaterial, Emissive) == 92u);
+static_assert(offsetof(graphics::SMaterial, EmissiveIntensity) == 108u);
+static_assert(offsetof(graphics::SMaterial, EmissiveTexture) == 112u);
+static_assert(offsetof(graphics::SMaterial, AlphaMode) == 120u);
+static_assert(offsetof(graphics::SMaterial, AlphaCutoff) == 124u);
+static_assert(offsetof(graphics::SMaterial, bDoubleSided) == 128u);
+static_assert(offsetof(graphics::SMaterial, SpecularFactor) == 132u);
+static_assert(offsetof(graphics::SMaterial, Ior) == 136u);
+static_assert(offsetof(graphics::SMaterial, Transmission) == 140u);
+static_assert(offsetof(graphics::SMaterial, Flags) == 144u);
+static_assert(sizeof(graphics::SMaterial) == 152u);
+
+// ---- Models, meshes and their handles (v10, M9a decisions 2, 3, 5, 34) ----
+
+// TAssetSpan (decision 3): { SAssetHeapBlock Block; const T* Data; uint64 Count; }, inline only.
+static_assert(sizeof(assets::SAssetHeapBlock) == 8u);
+static_assert(sizeof(assets::TAssetSpan<uint32>) == 24u && alignof(assets::TAssetSpan<uint32>) == 8u);
+static_assert(offsetof(assets::TAssetSpan<uint32>, Block) == 0u && offsetof(assets::TAssetSpan<uint32>, Data) == 8u
+	&& offsetof(assets::TAssetSpan<uint32>, Count) == 16u);
+// SMeshSection (decision 3), 64 bytes.
+static_assert(sizeof(graphics::SMeshSection) == 64u && alignof(graphics::SMeshSection) == 4u);
+static_assert(offsetof(graphics::SMeshSection, IndexOffset) == 0u && offsetof(graphics::SMeshSection, IndexCount) == 4u
+	&& offsetof(graphics::SMeshSection, VertexOffset) == 8u && offsetof(graphics::SMeshSection, VertexCount) == 12u
+	&& offsetof(graphics::SMeshSection, MaterialIndex) == 16u && offsetof(graphics::SMeshSection, Reserved) == 20u
+	&& offsetof(graphics::SMeshSection, Area) == 24u && offsetof(graphics::SMeshSection, Centroid) == 28u
+	&& offsetof(graphics::SMeshSection, BoundsMin) == 40u && offsetof(graphics::SMeshSection, BoundsMax) == 52u);
+// SMesh (decision 3): the streams, the sections, the bounds and Flags (bit 0 HasRtStream, bit 1 reserved), 128 bytes.
+static_assert(sizeof(graphics::SVertex) == 72u);
+static_assert(sizeof(graphics::SMesh) == 128u && alignof(graphics::SMesh) == 8u);
+static_assert(std::is_same_v<decltype(graphics::SMesh::Vertices), assets::TAssetSpan<graphics::SVertex>>
+	&& std::is_same_v<decltype(graphics::SMesh::Indices), assets::TAssetSpan<uint32>>
+	&& std::is_same_v<decltype(graphics::SMesh::RtVertices), assets::TAssetSpan<uint8>>
+	&& std::is_same_v<decltype(graphics::SMesh::Sections), assets::TAssetSpan<graphics::SMeshSection>>);
+static_assert(offsetof(graphics::SMesh, Vertices) == 0u && offsetof(graphics::SMesh, Indices) == 24u
+	&& offsetof(graphics::SMesh, RtVertices) == 48u && offsetof(graphics::SMesh, Sections) == 72u
+	&& offsetof(graphics::SMesh, BoundsMin) == 96u && offsetof(graphics::SMesh, BoundsMax) == 108u
+	&& offsetof(graphics::SMesh, Flags) == 120u && offsetof(graphics::SMesh, Reserved) == 124u);
+static_assert(assets::MeshFlagHasRtStream == 1u && assets::MeshFlagCpuRtResident == 2u);
+// SRenderModel (decision 2): weak handles to its mesh and materials, 32 bytes.
+static_assert(sizeof(graphics::SRenderModel) == 32u && alignof(graphics::SRenderModel) == 8u);
+static_assert(std::is_same_v<decltype(graphics::SRenderModel::Mesh), assets::TAssetHandle<graphics::SMesh>>
+	&& std::is_same_v<decltype(graphics::SRenderModel::Materials), assets::TAssetSpan<assets::TAssetHandle<graphics::SMaterial>>>);
+static_assert(offsetof(graphics::SRenderModel, Mesh) == 0u && offsetof(graphics::SRenderModel, Materials) == 8u);
+static_assert(sizeof(assets::TAssetHandle<graphics::SMesh>) == 8u);
+// Comp_RenderModel (decision 2): the strong handle (an HAsset, 4-byte aligned) and bVisible, 12 bytes.
+static_assert(std::is_same_v<decltype(graphics::Comp_RenderModel::Model), assets::TAssetPtr<graphics::SRenderModel>>);
+static_assert(sizeof(graphics::Comp_RenderModel) == 12u && alignof(graphics::Comp_RenderModel) == 4u
+	&& offsetof(graphics::Comp_RenderModel, Model) == 0u && offsetof(graphics::Comp_RenderModel, bVisible) == 8u);
+// What makes them (decisions 3, 5, 34): MakeMesh, FromMesh and the model façade until v11.
+static_assert(std::is_same_v<decltype(&graphics::MakeMesh),
+	graphics::SMesh (*) (std::span<const graphics::SVertex>, std::span<const uint32>)>);
+static_assert(std::is_same_v<decltype(&graphics::SRenderModel::FromMesh),
+	assets::TAssetPtr<graphics::SRenderModel> (*) (graphics::SMesh&&, assets::TAssetPtr<graphics::SMaterial>)>);
+static_assert(std::is_same_v<decltype(&graphics::SRenderModel::LoadFromFile),
+	assets::TAssetPtr<graphics::SRenderModel> (*) (const std::filesystem::path&, graphics::CMaterialLibrary&)>);
+
+// ---- IAssetType and what it passes (v10, M9a decision 7: frozen at 10; the contexts grow only by appending) ----
+
+// Declaration order is vtable order (~IAssetType, GetInfo, Decode, Finalize, Unload, GetPlaceholder, GetPool,
+// GetReloadCost); these pin each virtual's signature.
+static_assert(std::has_virtual_destructor_v<assets::IAssetType>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::GetInfo), const assets::SAssetTypeInfo& (assets::IAssetType::*) () const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::Decode),
+	assets::EDecodeResult (assets::IAssetType::*) (const assets::SDecodeInput&, assets::SDecodeOutput&) const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::Finalize),
+	assets::EFinalizeResult (assets::IAssetType::*) (assets::SFinalizeContext&, assets::SDecodeOutput&&, void*&) const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::Unload), void (assets::IAssetType::*) (void*, assets::SUnloadContext&) const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::GetPlaceholder),
+	const void* (assets::IAssetType::*) (assets::EPlaceholder, TypeId, TypeId) const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::GetPool), assets::IResidencyPool* (assets::IAssetType::*) () const>);
+static_assert(std::is_same_v<decltype(&assets::IAssetType::GetReloadCost), uint64 (assets::IAssetType::*) (const void*) const>);
+// The enums: sizes and every enumerator's value.
+static_assert(sizeof(assets::EPlaceholder) == 1u && static_cast<uint32>(assets::EPlaceholder::Loading) == 0u
+	&& static_cast<uint32>(assets::EPlaceholder::Failed) == 1u);
+static_assert(sizeof(assets::EDecodeResult) == 1u && static_cast<uint32>(assets::EDecodeResult::Ok) == 0u
+	&& static_cast<uint32>(assets::EDecodeResult::Failed) == 1u);
+static_assert(sizeof(assets::EFinalizeResult) == 1u && static_cast<uint32>(assets::EFinalizeResult::Done) == 0u
+	&& static_cast<uint32>(assets::EFinalizeResult::Continue) == 1u && static_cast<uint32>(assets::EFinalizeResult::Failed) == 2u);
+static_assert(sizeof(assets::ETrimReason) == 1u && static_cast<uint32>(assets::ETrimReason::Budget) == 0u
+	&& static_cast<uint32>(assets::ETrimReason::HighWater) == 1u && static_cast<uint32>(assets::ETrimReason::Opportunistic) == 2u
+	&& static_cast<uint32>(assets::ETrimReason::Shutdown) == 3u);
+static_assert(sizeof(assets::EAssetRole) == 1u && static_cast<uint32>(assets::EAssetRole::Secondary) == 0u
+	&& static_cast<uint32>(assets::EAssetRole::Primary) == 1u);
+static_assert(sizeof(assets::EReloadPolicy) == 1u && static_cast<uint32>(assets::EReloadPolicy::SwapPayload) == 0u
+	&& static_cast<uint32>(assets::EReloadPolicy::RefinalizeDependents) == 1u);
+static_assert(sizeof(assets::EAssetHeapClass) == 1u && static_cast<uint32>(assets::EAssetHeapClass::Payload) == 0u
+	&& static_cast<uint32>(assets::EAssetHeapClass::Io) == 1u && static_cast<uint32>(assets::EAssetHeapClass::Decode) == 2u
+	&& static_cast<uint32>(assets::EAssetHeapClass::Scratch) == 3u && static_cast<uint32>(assets::EAssetHeapClass::DevMetadata) == 4u
+	&& static_cast<uint32>(assets::EAssetHeapClass::Test) == 5u);
+// The structs, member by member.
+static_assert(sizeof(assets::SIssueOrder) == 16u && offsetof(assets::SIssueOrder, Request) == 0u && offsetof(assets::SIssueOrder, Local) == 8u);
+static_assert(sizeof(assets::SAssetHeapTag) == 8u && offsetof(assets::SAssetHeapTag, Class) == 0u
+	&& offsetof(assets::SAssetHeapTag, AssetType) == 2u && offsetof(assets::SAssetHeapTag, LoadSet) == 4u);
+static_assert(std::is_same_v<decltype(&assets::CAssetHeap::Allocate),
+	assets::SAssetHeapBlock (assets::CAssetHeap::*) (uint64, uint32, const assets::SAssetHeapTag&)>);
+static_assert(sizeof(assets::SDecodeInput) == 56u && offsetof(assets::SDecodeInput, Slot) == 0u && offsetof(assets::SDecodeInput, Id) == 8u
+	&& offsetof(assets::SDecodeInput, AssetType) == 16u && offsetof(assets::SDecodeInput, Type) == 18u
+	&& offsetof(assets::SDecodeInput, RowType) == 20u && offsetof(assets::SDecodeInput, Chunks) == 24u
+	&& offsetof(assets::SDecodeInput, Heap) == 40u && offsetof(assets::SDecodeInput, Tag) == 48u);
+static_assert(sizeof(assets::SDecodeOutput) == VectorBytes + 80u && offsetof(assets::SDecodeOutput, Blocks) == 0u
+	&& offsetof(assets::SDecodeOutput, WorkerPayload) == VectorBytes && offsetof(assets::SDecodeOutput, Values) == VectorBytes + 8u
+	&& offsetof(assets::SDecodeOutput, ResidentBytes) == VectorBytes + 40u && offsetof(assets::SDecodeOutput, ErrorCode) == VectorBytes + 48u
+	&& offsetof(assets::SDecodeOutput, ErrorText) == VectorBytes + 56u);
+static_assert(sizeof(assets::SFinalizeContext) == 120u && offsetof(assets::SFinalizeContext, Slot) == 0u
+	&& offsetof(assets::SFinalizeContext, Owner) == 8u && offsetof(assets::SFinalizeContext, IssueOrder) == 16u
+	&& offsetof(assets::SFinalizeContext, Id) == 32u && offsetof(assets::SFinalizeContext, AssetType) == 40u
+	&& offsetof(assets::SFinalizeContext, Type) == 42u && offsetof(assets::SFinalizeContext, RowType) == 44u
+	&& offsetof(assets::SFinalizeContext, Step) == 48u && offsetof(assets::SFinalizeContext, bDeterministic) == 52u
+	&& offsetof(assets::SFinalizeContext, DeadlineSeconds) == 56u && offsetof(assets::SFinalizeContext, Manager) == 64u
+	&& offsetof(assets::SFinalizeContext, ResolveIdFn) == 72u && offsetof(assets::SFinalizeContext, FindSlotFn) == 80u
+	&& offsetof(assets::SFinalizeContext, ErrorCode) == 88u && offsetof(assets::SFinalizeContext, ErrorText) == 96u);
+static_assert(std::is_same_v<decltype(assets::SFinalizeContext::ResolveIdFn), assets::SAssetId64 (*) (void*, const assets::SAssetId&)>
+	&& std::is_same_v<decltype(assets::SFinalizeContext::FindSlotFn), assets::HAsset (*) (void*, assets::SAssetId64)>);
+static_assert(sizeof(assets::SUnloadContext) == 40u && offsetof(assets::SUnloadContext, Slot) == 0u && offsetof(assets::SUnloadContext, Id) == 8u
+	&& offsetof(assets::SUnloadContext, AssetType) == 16u && offsetof(assets::SUnloadContext, Type) == 18u
+	&& offsetof(assets::SUnloadContext, bReleasingImage) == 20u && offsetof(assets::SUnloadContext, bShutdown) == 21u
+	&& offsetof(assets::SUnloadContext, Owner) == 24u && offsetof(assets::SUnloadContext, bSwapped) == 32u);
+static_assert(sizeof(assets::SResidencyContext) == 16u && offsetof(assets::SResidencyContext, Frame) == 0u
+	&& offsetof(assets::SResidencyContext, bDeterministic) == 8u && offsetof(assets::SResidencyContext, SoftCacheMinFrames) == 12u);
+static_assert(sizeof(assets::SAssetTypeInfo) == 128u && offsetof(assets::SAssetTypeInfo, Name) == 0u
+	&& offsetof(assets::SAssetTypeInfo, FormerNames) == 16u && offsetof(assets::SAssetTypeInfo, Parent) == 32u
+	&& offsetof(assets::SAssetTypeInfo, Role) == 48u && offsetof(assets::SAssetTypeInfo, PrimaryAlias) == 56u
+	&& offsetof(assets::SAssetTypeInfo, TypeVersion) == 72u && offsetof(assets::SAssetTypeInfo, Runtime) == 80u
+	&& offsetof(assets::SAssetTypeInfo, Reload) == 88u && offsetof(assets::SAssetTypeInfo, DocumentType) == 96u
+	&& offsetof(assets::SAssetTypeInfo, DocumentBuilder) == 112u);
 
 // ---- Reference value types (§8.3: final from M5; M6 adds member functions only) ----
 
@@ -681,75 +781,73 @@ TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV9Order)
 
 namespace
 {
-// An IAssetType a game would hand the AssetTypes member: Core never calls it in v9 (every function fails the test).
-class CRefusedAssetType final : public assets::IAssetType
+// A game's asset type as v10 accepts it (decisions 7, 8): its own name, a decoder, no pool (its slots are CpuData).
+class CGameAssetType final : public assets::IAssetType
 {
 public:
-	const assets::SAssetTypeInfo& GetInfo () const override
+	explicit CGameAssetType (FStringView Name)
 	{
-		ADD_FAILURE() << "a refused asset type was called";
-		static const assets::SAssetTypeInfo info {};
-		return info;
+		Info.Name = Name;
+		Info.Runtime = this;
 	}
+	const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
 	assets::EDecodeResult Decode (const assets::SDecodeInput& /*In*/, assets::SDecodeOutput& /*Out*/) const override
 	{
-		ADD_FAILURE() << "a refused asset type was called";
 		return assets::EDecodeResult::Failed;
 	}
 	assets::EFinalizeResult Finalize (assets::SFinalizeContext& /*Ctx*/, assets::SDecodeOutput&& /*In*/,
 		void*& /*InOutPayload*/) const override
 	{
-		ADD_FAILURE() << "a refused asset type was called";
 		return assets::EFinalizeResult::Failed;
 	}
-	void Unload (void* /*Payload*/, assets::SUnloadContext& /*Ctx*/) const override
-	{
-		ADD_FAILURE() << "a refused asset type was called";
-	}
+	void Unload (void* /*Payload*/, assets::SUnloadContext& /*Ctx*/) const override {}
 	const void* GetPlaceholder (assets::EPlaceholder /*Kind*/, TypeId /*Type*/, TypeId /*RowType*/) const override
 	{
-		ADD_FAILURE() << "a refused asset type was called";
-		return nullptr;
+		static const int placeholder = 0;
+		return &placeholder;
 	}
-	assets::IResidencyPool* GetPool () const override
-	{
-		ADD_FAILURE() << "a refused asset type was called";
-		return nullptr;
-	}
+	assets::IResidencyPool* GetPool () const override { return nullptr; }
+
+private:
+	assets::SAssetTypeInfo Info;
 };
 }
 
-// M6 decision 2: in v9 the registrar's AssetTypes member, which every configuration fills, refuses every registration
-// with one warning naming the module and M9a, without calling into the object; a refusal is a false from Add, never an
-// abort. The game implements no IAssetType, so Core-Test calls the member as CGameModule hands it over.
-TEST(GameModuleAbiTest, TheAssetTypesMemberRefusesEveryRegistrationNamingM9a)
+namespace
 {
-	const SRegisterContext context { platform::SModuleImage {}, platform::SCodeStamp {}, "Core-TestGame" };
+// The bytes standing for the module image the registration below belongs to (released at the test's end).
+uint8 GAbiTestModuleImage[16] = {};
+}
+
+// M9a decision 8: from v10 the registrar's AssetTypes member, which every configuration fills, accepts a game asset type
+// (MakeModuleAssetTypeRegistrar: a registration its module owns) - and still refuses one that takes a Core type's name,
+// with one warning, never an abort. Core-Test calls the member as CGameModule hands it over; the module's release leaves
+// the entry released.
+TEST(GameModuleAbiTest, TheAssetTypesMemberAcceptsAGameAssetTypeAndRefusesOneNamedAsACoreType)
+{
+	const SRegisterContext context { platform::SModuleImage { GAbiTestModuleImage, GAbiTestModuleImage + sizeof(GAbiTestModuleImage) },
+		platform::SCodeStamp {}, "Core-TestGame" };
 	SGameTypeRegistrar registrar;
 	registrar.AssetTypes = assets::MakeAssetTypeRegistrar(context);
 	ASSERT_NE(registrar.AssetTypes.Register, nullptr) << "AssetTypes is filled in every configuration";
-	const CRefusedAssetType first;
-	const CRefusedAssetType second;
+	const CGameAssetType accepted("Test.AbiGameAssetType");
+	const CGameAssetType clashing("frt.Mesh");
 	test::CLogCapture log;
-	EXPECT_FALSE(registrar.AssetTypes.Add(first));
-	EXPECT_FALSE(registrar.AssetTypes.Add(second));
-	ASSERT_EQ(log.GetEntries().size(), 2u) << "one line per refused registration";
-	for (const test::CLogCapture::SEntry& entry : log.GetEntries())
-	{
-		EXPECT_EQ(entry.Category, FString("assets"));
-		EXPECT_EQ(entry.Level, log::ELevel::Warning);
-		EXPECT_TRUE(entry.Text.Contains("Core-TestGame")) << entry.Line.CStr();
-		EXPECT_TRUE(entry.Text.Contains("M9a")) << entry.Line.CStr();
-		EXPECT_TRUE(entry.Text.Contains("module ABI 10")) << entry.Line.CStr();
-	}
+	EXPECT_TRUE(registrar.AssetTypes.Add(accepted)) << "a game asset type is accepted from v10";
+	EXPECT_TRUE(assets::CAssetTypeRegistry::Get().Find("Test.AbiGameAssetType").has_value());
+	EXPECT_FALSE(registrar.AssetTypes.Add(clashing)) << "a Core type's name is refused";
+	ASSERT_EQ(log.GetEntries().size(), 1u) << "one line for the refused registration";
+	EXPECT_EQ(log.GetEntries()[0].Level, log::ELevel::Warning);
+	EXPECT_TRUE(log.GetEntries()[0].Text.Contains("frt.Mesh")) << log.GetEntries()[0].Line.CStr();
+	assets::CAssetTypeRegistry::Get().ReleaseModule(context.Image);
 }
 
 // A member Core leaves null - the dev members in Release, every member of a registrar no host filled - refuses through
-// its inline Add without a call, which is how v8 code built against v9 headers never notices the members exist.
+// its inline Add without a call, which is how code built against an older registrar never notices the members exist.
 TEST(GameModuleAbiTest, AMemberCoreLeavesNullRefusesThroughAddWithoutACall)
 {
 	const SGameTypeRegistrar registrar;
-	const CRefusedAssetType type;
+	const CGameAssetType type("Test.NeverRegistered");
 	EXPECT_FALSE(registrar.AssetTypes.Add(type));
 	// Add only takes the object's address on to Register: an object of another interface never needs to exist.
 	EXPECT_FALSE(registrar.Importers.Add(*reinterpret_cast<const assets::IAssetImporter*>(&type)));

@@ -18,12 +18,10 @@
 //   and loaded by frt.DataAsset's type) lists its fields with their values, a loading slot's view is its type's
 //   placeholder and says so, a table's view is its selected row (clamped to its rows), and a test blob has none; in
 //   Release there is no payload view;
-// - a material slot's view (M7 decision 27; a material built by the real Material builder and loaded by frt.Material's type
-//   into a scoped bridge) is the bridge's entry: the decoded SMaterialData's fields (the texture named as the catalog names
-//   it), the present mask as the decided leaves' key paths, the live object's Version and address, and where the other
-//   fields come from; a default registered after the first Finalize re-applies, and the view follows the new Version
-//   though the slot's payload and ContentVersion stay; a material still building says that handles get the placeholder
-//   and shows the facade's live object without fields (nothing decoded yet), and gets its fields once it loads;
+// - a material slot's view (M7 decision 27; M9a decisions 4, 33: a material built by the real Material builder and loaded
+//   by frt.Material's type) is its payload as the authored descriptor: every field (the texture named as the catalog names
+//   it), its name and the slot's ContentVersion; a material still building says that handles get the placeholder, and gets
+//   its own fields once it loads;
 // - a texture slot's view (M8; piece V8; a synthetic cooked texture loaded by frt.Texture's type into the GpuTextures pool
 //   over CFakeTextureDevice and the fake backend's GPU writes, in ManualStep) is its payload - size, mips, colour space,
 //   format, mean colour, tight and footprint bytes - and the installed pool's state for it (ITexturePool::GetSlotState): the
@@ -566,14 +564,15 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
 }
 
-TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsBridgeEntryWithItsDecidedFieldNamesAndTheLiveVersion)
+// M9a decisions 4, 33: a material slot's view is its payload (the SMaterial the material type finalized), shown as the
+// authored descriptor - every field, each texture its id as the catalog names it - with its name and the slot's
+// ContentVersion; a slot still loading shows its placeholder (the note says so), and once it loads, its fields.
+TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVersion)
 {
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the Material builder is dev-only (Release builds no material) and Release has no payload view";
 #else
 	FRT_TEST_MEMORY_POOL();
-	// Declared before the world: the world's shutdown unloads the material slots through the bridge this installs.
-	const CScopedMaterialBridge bridge;
 	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsMaterial" });
 	const EAssetTypeIndex materialType = world.Types.Registry.Register(GetMaterialAssetType().GetInfo());
 	ASSERT_TRUE(world.Types.Registry.IsValid(materialType));
@@ -607,19 +606,18 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsBridgeEntryWithItsDecidedFieldN
 	const HAsset waitingSlot = world.Table.Find(waiting);
 	ASSERT_EQ(world.StateOf(rockSlot), EAssetState::Ready);
 
-	// The view is the bridge's entry for the slot: the live object (the slot's payload), the decided leaves, the data.
-	const memory::TRefShared<graphics::SMaterial> live = bridge->FindLive(rock);
-	ASSERT_TRUE(live);
-	ASSERT_EQ(world.Table.GetPayload(rockSlot), static_cast<const void*>(live.GetRawIgnoringLifetime())) << "the slot's payload is the live object";
-	const uintptr_t address = reinterpret_cast<uintptr_t>(live.GetRawIgnoringLifetime());
-	const uint32 firstVersion = live->Version;
+	// The view is the slot's payload: its name, the slot's ContentVersion, every field (the decided ones and SMaterial{}'s).
+	const auto* const rockPayload = static_cast<const graphics::SMaterial*>(world.Table.GetPayload(rockSlot));
+	ASSERT_NE(rockPayload, nullptr);
+	EXPECT_EQ(rockPayload->Roughness, 0.25f);
+	EXPECT_EQ(rockPayload->BaseColorTexture.Id, texture) << "a decided texture is its id";
 	ui::CLoadedAssetsModel model;
 	std::vector<ui::SLoadedAssetField> fields;
 	model.Select(rockSlot);
 	model.Refresh(world.Get());
 	EXPECT_EQ(model.DescribeSlot(rockSlot).AssetType, "frt.Material");
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides albedo.texture, roughness, alpha.mode; "
-		"the other fields are SMaterial's (no caller registered a default)", firstVersion, address));
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}", rockPayload->Name,
+		world.Table.GetContentVersion(rockSlot)));
 	ASSERT_TRUE(model.DescribePayload(fields));
 	const FString text = Fields(fields);
 	std::printf("[loaded assets] material fields: %s\n", text.CStr());
@@ -627,45 +625,25 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsBridgeEntryWithItsDecidedFieldN
 	EXPECT_TRUE(text.Contains("metallic=0;")) << text.CStr();
 	EXPECT_TRUE(text.Contains("alpha={ mode: mask, cutoff: 0.5 };")) << text.CStr();
 	EXPECT_TRUE(text.Contains("/Project/Panel/Камінь.png")) << "the texture as the catalog names it: " << text.CStr();
-	EXPECT_EQ(live->Roughness, 0.25f);
 
-	// A default registered after the first Finalize re-applies at once (decision 4): the live Version rises while the slot's
-	// payload and ContentVersion stay, and the view follows it.
-	graphics::SMaterial standalone;
-	standalone.Metallic = 0.5f;
-	const uint32 contentVersion = world.Table.GetContentVersion(rockSlot);
-	(void)bridge->RegisterDefault(rock, standalone, "Rock.frt");
-	ASSERT_EQ(live->Version, firstVersion + 1u);
-	ASSERT_EQ(live->Metallic, 0.5f) << "an undecided field takes the default";
-	ASSERT_EQ(world.Table.GetContentVersion(rockSlot), contentVersion);
-	model.Refresh(world.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides albedo.texture, roughness, alpha.mode; "
-		"the other fields are the first caller's default", firstVersion + 1u, address));
-	ASSERT_TRUE(model.DescribePayload(fields));
-	EXPECT_TRUE(Fields(fields).Contains("metallic=0;")) << "the fields are the decoded data, not the live object: " << Fields(fields).CStr();
-
-	// A material still building: handles get the placeholder, and the facade's live object holds its default, nothing decoded.
-	(void)bridge->RegisterDefault(waiting, standalone, "Waiting.frt");
-	const memory::TRefShared<graphics::SMaterial> waitingLive = bridge->FindLive(waiting);
-	ASSERT_TRUE(waitingLive);
-	const uintptr_t waitingAddress = reinterpret_cast<uintptr_t>(waitingLive.GetRawIgnoringLifetime());
+	// A material still building: its slot serves the placeholder, which the note says, with the placeholder's fields.
 	model.Select(waitingSlot);
 	model.Refresh(world.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("handles get the placeholder ({}); frt.Material: live version {} at 0x{:x}; nothing decoded "
-		"yet, every field is the first caller's default", ui::GetAssetStateName(world.StateOf(waitingSlot)), waitingLive->Version, waitingAddress));
-	EXPECT_FALSE(model.DescribePayload(fields));
-	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+	EXPECT_TRUE(FString(model.GetPayloadNote()).StartsWith(FString::Format("handles get the placeholder ({}); frt.Material: payload ",
+		ui::GetAssetStateName(world.StateOf(waitingSlot))).View())) << FString(model.GetPayloadNote()).CStr();
 
 	// Once it loads, its fields show.
 	world.Provider.Finish(waiting);
 	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[1].IsComplete(); }, 10.0));
 	ASSERT_EQ(world.StateOf(waitingSlot), EAssetState::Ready);
 	model.Refresh(world.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides metallic; the other fields are the first "
-		"caller's default", waitingLive->Version, waitingAddress));
+	const auto* const waitingPayload = static_cast<const graphics::SMaterial*>(world.Table.GetPayload(waitingSlot));
+	ASSERT_NE(waitingPayload, nullptr);
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}", waitingPayload->Name,
+		world.Table.GetContentVersion(waitingSlot)));
 	ASSERT_TRUE(model.DescribePayload(fields));
 	EXPECT_TRUE(Fields(fields).Contains("metallic=1;")) << Fields(fields).CStr();
-	EXPECT_EQ(waitingLive->Metallic, 1.0f);
+	EXPECT_EQ(waitingPayload->Metallic, 1.0f);
 
 #if !defined(FRT_HEADLESS)
 	// The window draws a material's view (its fields read-only through DrawReflectedObject), frame after frame.
@@ -677,7 +655,7 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsBridgeEntryWithItsDecidedFieldN
 	{
 		EXPECT_GT(frames.DrawFrame(panel, &world.Get(), bOpen), 0) << frame;
 	}
-	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Material: live version ")) << FString(panel.GetModel().GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Material: payload ")) << FString(panel.GetModel().GetPayloadNote()).CStr();
 	EXPECT_NE(panel.GetModel().GetPayloadAccess(), nullptr);
 #endif
 #endif

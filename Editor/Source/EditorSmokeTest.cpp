@@ -257,6 +257,44 @@ ui::SLoadedAssetRow DescribeAsset (CEngine& Engine, assets::SAssetId64 Id)
 	return {};
 }
 
+// A material document of the project the manager has loaded (M9a decision 4: found among its frt.Material slots, as the
+// Loaded assets window lists them): its id and its file.
+struct SLoadedMaterial
+{
+	assets::SAssetId64 Id;
+	std::filesystem::path File;
+};
+
+// Every Ready frt.Material slot whose record is a file inside the project's Content/, sorted by file path (so every run picks
+// the same ones): the materials the smoke edits.
+std::vector<SLoadedMaterial> FindLoadedProjectMaterials (CEngine& Engine)
+{
+	const std::filesystem::path content = paths::GetProjectContentDir();
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	std::vector<SLoadedMaterial> found;
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		if (!model.GetRowSlot(i).IsValid())
+		{
+			continue;
+		}
+		const ui::SLoadedAssetRow row = model.DescribeRow(i);
+		if (row.AssetType != FStringView("frt.Material") || row.State != assets::EAssetState::Ready || !row.Name.StartsWith('/'))
+		{
+			continue;
+		}
+		const std::optional<std::filesystem::path> file = paths::FromMountPath(row.Name.View());
+		std::error_code ec;
+		if (file.has_value() && IsInside(*file, content) && std::filesystem::is_regular_file(*file, ec))
+		{
+			found.push_back(SLoadedMaterial { row.Id, *file });
+		}
+	}
+	std::sort(found.begin(), found.end(), [] (const SLoadedMaterial& A, const SLoadedMaterial& B) { return A.File < B.File; });
+	return found;
+}
+
 /**
  * V22's snapshot: every live slot's id, debug name, state and public, private and pin counts, one line each, sorted by id,
  * as the Loaded assets window reads them; and the load sets that hold slots ("set <name>: <n> slot(s)").
@@ -781,60 +819,50 @@ uint32 CompareTextureRefsWithClaims (CEngine& Engine, FString& Mismatch)
 }
 
 /**
- * Decision 10's rule for texture slot TextureSlot (assets::MaterialTextureSlots' order) of Material: the id the GPU scene claims
- * for it (CGpuScene::ResolveClaim, to which CheckTextureClaims holds every drawn entry). A bridge material whose present mask
- * decides the slot's leaf claims its bridge entry's canonical id for that leaf; any other slot its caller-default string,
- * resolved by mount path in the slot's space, that space's variant first (decision 26). Null: no claim. The budget step works
- * out from it which textures only one entity's materials claim, before anything is released.
+ * The material payload Id names now and its slot's ContentVersion (M9a decisions 4, 33: the payload is the material and a
+ * reload swaps it, the ContentVersion one up), or null while it is not resident.
  */
-assets::SAssetId64 ExpectedTextureClaim (CEngine& Engine, const graphics::SMaterial& Material, uint32 TextureSlot)
+const graphics::SMaterial* FindMaterialPayload (assets::SAssetId64 Id, uint32* OutVersion = nullptr)
 {
-	const assets::SMaterialTextureSlot& slot = assets::MaterialTextureSlots[TextureSlot];
-	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge())
+	const assets::HAsset slot = assets::detail::FindResident(Id);
+	if (!slot.IsValid())
 	{
-		if (const assets::SMaterialBridgeEntry* entry = bridge->FindByLive(&Material);
-			entry != nullptr && (entry->PresentMask & graphics::GetMaterialLeafBit(slot.Leaf)) != 0u)
-		{
-			for (uint32 i = 0u; i < graphics::MaterialTextureCount; ++i)
-			{
-				if (graphics::MaterialTextureLeaves[i] == slot.Leaf)
-				{
-					return i < entry->TextureIds.size() ? entry->TextureIds[i] : assets::SAssetId64 {};
-				}
-			}
-			return {};
-		}
+		return nullptr;
 	}
-	const FString* const defaults[] = { &Material.BaseColorTexturePath, &Material.NormalTexturePath, &Material.MetallicRoughnessTexturePath,
-		&Material.EmissiveTexturePath };
-	static_assert(std::size(defaults) == std::size(assets::MaterialTextureSlots), "one caller-default string per texture slot");
-	const FString& text = *defaults[TextureSlot];
-	const std::optional<FString> mountPath = text.IsEmpty() ? std::nullopt : paths::ToMountPath(Material.ResolveTexturePath(text.View()));
-	if (!mountPath.has_value())
+	if (OutVersion != nullptr)
 	{
-		return {};
+		*OutVersion = assets::detail::GetContentVersion(slot);
 	}
-	const assets::CAssetManager& manager = Engine.GetAssets();
-	for (const FString& candidate : { FString::Format("{}#{}", *mountPath, assets::TextureVariantLabel(slot.Space)), *mountPath })
+	return static_cast<const graphics::SMaterial*>(assets::detail::GetPayload(slot));
+}
+
+/**
+ * Decision 10's rule for texture slot TextureSlot (assets::MaterialTextureSlots' order) of Material: the id the GPU scene claims
+ * for it (CGpuScene::ResolveClaim, to which CheckTextureClaims holds every drawn entry) - from M9a the id the payload holds
+ * (decision 32). Null: no claim. The budget step works out from it which textures only one entity's materials claim, before
+ * anything is released.
+ */
+assets::SAssetId64 ExpectedTextureClaim (const graphics::SMaterial& Material, uint32 TextureSlot)
+{
+	switch (TextureSlot)
 	{
-		if (const std::optional<assets::SAssetId64> id = manager.Resolve(candidate.View()); id.has_value() && id->IsValid())
-		{
-			return *id;
-		}
+		case 0u: return Material.BaseColorTexture.Id;
+		case 1u: return Material.NormalTexture.Id;
+		case 2u: return Material.MetallicRoughnessTexture.Id;
+		default: return Material.EmissiveTexture.Id;
 	}
-	return {};
 }
 
 // The ids every material of Model claims (ExpectedTextureClaim; the GPU scene ensures each of a drawn model's materials), into Out.
-void AddExpectedClaims (CEngine& Engine, const graphics::SRenderModel& Model, std::unordered_set<uint64>& Out)
+void AddExpectedClaims (const graphics::SRenderModel& Model, std::unordered_set<uint64>& Out)
 {
-	for (uint32 m = 0u; m < Model.Materials.Count(); ++m)
+	for (const assets::TAssetHandle<graphics::SMaterial>& handle : Model.Materials)
 	{
-		if (const graphics::SMaterial* material = Model.Materials[m].GetRawIgnoringLifetime())
+		if (const assets::TAssetPtr<graphics::SMaterial> material = handle.Resolve())
 		{
 			for (uint32 slot = 0u; slot < std::size(assets::MaterialTextureSlots); ++slot)
 			{
-				if (const assets::SAssetId64 id = ExpectedTextureClaim(Engine, *material, slot); id.IsValid())
+				if (const assets::SAssetId64 id = ExpectedTextureClaim(*material, slot); id.IsValid())
 				{
 					Out.insert(id.Value);
 				}
@@ -848,16 +876,16 @@ void AddExpectedClaims (CEngine& Engine, const graphics::SRenderModel& Model, st
  * render model, then the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into
  * OutOthers. A material another drawn model also uses counts among the others' (its entry stays drawn).
  */
-void CollectExpectedClaims (CEngine& Engine, CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
+void CollectExpectedClaims (CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
 	std::unordered_set<uint64>& OutOthers)
 {
 	const TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
 	for (uint32 i = 0u; i < entities.Count(); ++i)
 	{
 		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
-		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model && entity->RenderModel->bVisible)
+		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model.IsReady() && entity->RenderModel->bVisible)
 		{
-			AddExpectedClaims(Engine, *entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
+			AddExpectedClaims(*entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
 		}
 	}
 	TArray<graphics::SMeshInstance> instances;
@@ -866,7 +894,7 @@ void CollectExpectedClaims (CEngine& Engine, CWorldScene& World, int64 Index, st
 	{
 		if (instances[i].Model != nullptr)
 		{
-			AddExpectedClaims(Engine, *instances[i].Model, OutOthers);
+			AddExpectedClaims(*instances[i].Model, OutOthers);
 		}
 	}
 	for (const uint64 id : OutOthers)
@@ -1249,9 +1277,7 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		// 2. The leak edits begin from here.
 		FString path;
 		const std::optional<std::filesystem::path> file = FindAssetFile(Engine, DemoLeakMaterial, path);
-		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
-			: nullptr;
+		const graphics::SMaterial* material = FindMaterialPayload(assets::GetIdOf(DemoLeakMaterial));
 		state.LeakText = file.has_value() ? ReadFileText(*file) : FString();
 		const bool bHoldsA = state.LeakText.Contains(DemoLeakTextureRefs[0]) && !state.LeakText.Contains(DemoLeakTextureRefs[1]);
 		const bool bBAway = !assets::detail::FindResident(assets::GetIdOf(DemoLeakTextures[1])).IsValid();
@@ -1271,9 +1297,8 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 	}
 	case EEdit::LeakEdit:
 	{
-		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
-			: nullptr;
+		uint32 materialVersion = 0u;
+		const graphics::SMaterial* material = FindMaterialPayload(assets::GetIdOf(DemoLeakMaterial), &materialVersion);
 		const std::optional<std::vector<uint8>> current = platform::ReadFileBytesUncached(state.LeakFile);
 		if (material == nullptr || !current.has_value())
 		{
@@ -1283,7 +1308,7 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		// Odd edits name B, even ones A again: the last (LeakEdits, even) leaves the file as it was.
 		const uint32 to = (state.LeakEdit + 1u) % 2u;
 		const FString text = state.LeakText.Replace(DemoLeakTextureRefs[0], DemoLeakTextureRefs[to]);
-		state.LeakVersion = material->Version;
+		state.LeakVersion = materialVersion;
 		const FString why = WriteThroughAssetWriter(Engine, state.LeakFile, *current, text.View().AsBytes(), "smoke-edit-material-texture");
 		if (!why.IsEmpty())
 		{
@@ -1299,12 +1324,11 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 	}
 	case EEdit::LeakSettle:
 	{
-		// Reloaded (the live material's Version rose), claimed again by a later Update, and the manager idle: the texture the
-		// edit names resident and held.
-		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
-			: nullptr;
-		if (!state.bLeakReloaded && material != nullptr && material->Version > state.LeakVersion)
+		// Reloaded (the material slot's ContentVersion rose: its payload swapped), claimed again by a later Update, and the
+		// manager idle: the texture the edit names resident and held.
+		uint32 materialVersion = 0u;
+		const graphics::SMaterial* material = FindMaterialPayload(assets::GetIdOf(DemoLeakMaterial), &materialVersion);
+		if (!state.bLeakReloaded && material != nullptr && materialVersion > state.LeakVersion)
 		{
 			state.bLeakReloaded = true;
 			state.LeakUpdates = scene.GetUpdateCount();
@@ -1411,7 +1435,7 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		// texture the pool holds now (none is cached since the leak step's eviction), or the expectation itself is wrong.
 		state.BudgetOnly.clear();
 		state.BudgetDrawn.clear();
-		CollectExpectedClaims(Engine, Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
+		CollectExpectedClaims(Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
 		uint32 heldBefore = 0u;
 		FString unexpected;
 		for (const STextureSlot& slot : ListTextureSlots(Engine))
@@ -1662,48 +1686,31 @@ void CEditorSmokeTest::BeginFileEdits (CEngine& Engine)
 		return;
 	}
 
-	// The project's material with the first path, so that every run edits the same one.
-	const std::filesystem::path content = paths::GetProjectContentDir();
-	Engine.GetMaterials().ForEachMaterial([&] (const memory::TRefShared<graphics::SMaterial>& Material)
+	// The project's loaded material with the first path, so that every run edits the same one: found among the manager's
+	// frt.Material slots (M9a decision 4: the payload is the material; a reload swaps it, so the smoke keeps its id).
+	const std::vector<SLoadedMaterial> materials = FindLoadedProjectMaterials(Engine);
+	if (!materials.empty())
 	{
-		std::error_code ec;
-		if (!Material->SourcePath.empty() && IsInside(Material->SourcePath, content) && std::filesystem::is_regular_file(Material->SourcePath, ec)
-			&& (EditedMaterial == nullptr || Material->SourcePath < EditedMaterial->SourcePath))
-		{
-			EditedMaterial = Material.GetRawIgnoringLifetime();
-		}
-	});
-	Check(EditedMaterial != nullptr, "the project has a material loaded from its Content/");
-	// It loaded as an frt.Material asset (M7): the material bridge holds its live object, and must hold that very address
-	// after the reload (decision 4).
-	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge(); bridge != nullptr && EditedMaterial != nullptr)
-	{
-		bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Entry)
-		{
-			if (Entry.Shared.GetRawIgnoringLifetime() == EditedMaterial)
-			{
-				EditedMaterialId = Id;
-			}
-		});
+		EditedMaterialId = materials.front().Id;
+		EditedMaterialFile = materials.front().File;
 	}
-	Check(EditedMaterialId.IsValid(), FString::Format("the material bridge holds {} (an frt.Material asset)", EditedMaterial != nullptr
-		? FString::FromPath(EditedMaterial->SourcePath.filename()) : FString("no material")));
+	Check(EditedMaterialId.IsValid(), "the project has a material loaded from its Content/ (an frt.Material asset)");
 	// The copies alone: the engine checkout's files (its Editor/Config, say) stay unwatched.
 	WatchFiles(Engine, true, { paths::GetProjectDir(), paths::GetShaderRootDir() });
 }
 
 void CEditorSmokeTest::EditMaterial (CEngine& Engine)
 {
-	if (!bCanEditFiles || EditedMaterial == nullptr)
+	const graphics::SMaterial* const material = FindMaterialPayload(EditedMaterialId, &MaterialVersion);
+	if (!bCanEditFiles || material == nullptr)
 	{
 		return;
 	}
 	// The file's roughness line rewritten through the scratch copy's asset writer (WriteMaterialRoughness): the reload
-	// then runs through the asset pipeline (the registry's delta, a shadow load, Finalize into the same live object), in
-	// some later frame: UpdateMaterialReload polls for it (M7 decision 23).
-	const std::filesystem::path file = EditedMaterial->SourcePath;
-	const float roughness = EditedMaterial->Roughness < 0.5f ? 0.75f : 0.25f;
-	MaterialVersion = EditedMaterial->Version;
+	// then runs through the asset pipeline (the registry's delta, a shadow load, a payload swap, M9a decision 33), in some
+	// later frame: UpdateMaterialReload polls for it (M7 decision 23).
+	const std::filesystem::path file = EditedMaterialFile;
+	const float roughness = material->Roughness < 0.5f ? 0.75f : 0.25f;
 	EditedRoughness = roughness;
 	const FString why = WriteMaterialRoughness(Engine, file, roughness);
 	Check(why.IsEmpty(), FString::Format("{} rewritten with roughness {}{}{}", FString::FromPath(file.filename()), roughness,
@@ -1720,25 +1727,24 @@ void CEditorSmokeTest::UpdateMaterialReload (CEngine& Engine)
 	{
 		return;
 	}
-	const FString file = FString::FromPath(EditedMaterial->SourcePath.filename());
+	const FString file = FString::FromPath(EditedMaterialFile.filename());
 	const uint64 frames = Engine.GetFrameIndex() - MaterialEditFrame;
-	if (EditedMaterial->Version <= MaterialVersion)
+	uint32 version = 0u;
+	const graphics::SMaterial* const material = FindMaterialPayload(EditedMaterialId, &version);
+	if (material == nullptr || version <= MaterialVersion)
 	{
 		if (platform::ReadTimestamp() >= MaterialDeadline)
 		{
-			Check(false, FString::Format("{} reloaded within {} s: its version is still {} (it was {} before the edit) after {} frames", file,
-				DataEditTimeoutSeconds, EditedMaterial->Version, MaterialVersion, frames));
+			Check(false, FString::Format("{} reloaded within {} s: its content version is still {} (it was {} before the edit) after {} frames",
+				file, DataEditTimeoutSeconds, version, MaterialVersion, frames));
 			bAwaitingMaterialReload = false;
 		}
 		return;
 	}
-	// Its Version rose: Finalize wrote the new values into the same live object, which the bridge still holds.
+	// Its slot's ContentVersion rose: the reload swapped in a payload with the new values (M9a decision 33).
 	bAwaitingMaterialReload = false;
-	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-	const bool bSameAddress = bridge != nullptr && bridge->FindLive(EditedMaterialId).GetRawIgnoringLifetime() == EditedMaterial;
-	Check(EditedMaterial->Roughness == EditedRoughness && bSameAddress, FString::Format("{} reloaded: version {} -> {}, roughness {}, after {} "
-		"frames{}", file, MaterialVersion, EditedMaterial->Version, EditedMaterial->Roughness, frames, bSameAddress ? ""
-		: " (the material bridge holds another object for it)"));
+	Check(material->Roughness == EditedRoughness, FString::Format("{} reloaded: version {} -> {}, roughness {}, after {} frames", file,
+		MaterialVersion, version, material->Roughness, frames));
 	ArmMaterialEntriesCheck(Engine, "the material reload");
 }
 
@@ -1814,13 +1820,10 @@ void CEditorSmokeTest::CheckFloorMaterial (CEditor& Editor, CEngine& Engine)
 	}
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(inspector.GetTarget().Type);
 	const uint32 typeFields = info != nullptr ? static_cast<uint32>(info->Fields.size()) : 0u;
-	// Its albedo colour as the inspector reads it, against the live material the façade hands out (the bridge's object for
-	// that GUID, which the GPU scene draws).
+	// Its albedo colour as the inspector reads it, against the material payload its slot serves (which the GPU scene draws).
 	const std::optional<SColor> color = access != nullptr ? ReadColor(access->Read("albedo.color")) : std::nullopt;
-	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-	const memory::TRefShared<graphics::SMaterial> live = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(BlankFloorMaterial))
-		: memory::TRefShared<graphics::SMaterial> {};
-	const bool bSameColor = color.has_value() && live && color->R == live->DiffuseAlbedo.R && color->G == live->DiffuseAlbedo.G
+	const graphics::SMaterial* const live = FindMaterialPayload(assets::GetIdOf(BlankFloorMaterial));
+	const bool bSameColor = color.has_value() && live != nullptr && color->R == live->DiffuseAlbedo.R && color->G == live->DiffuseAlbedo.G
 		&& color->B == live->DiffuseAlbedo.B && color->A == live->DiffuseAlbedo.A;
 	const bool bWriter = Engine.GetAssetRegistry()->IsWriter();
 	Check(inspector.bOpen && document != nullptr && inspector.GetTarget().Id == FloorMaterial && access->IsReadOnly() == !bWriter
@@ -1838,7 +1841,7 @@ void CEditorSmokeTest::CheckFloorMaterial (CEditor& Editor, CEngine& Engine)
 
 void CEditorSmokeTest::BeginMaterialInspectorEdit ()
 {
-	if (!bCanEditFiles || EditedMaterial == nullptr)
+	if (!bCanEditFiles || !EditedMaterialId.IsValid())
 	{
 		return;   // the file edits' step said why
 	}
@@ -1873,31 +1876,19 @@ void CEditorSmokeTest::UpdateMaterialInspectorEdit (CEditor& Editor, CEngine& En
 			return;
 		}
 		// The project's loaded material with the second path (the reload step rewrites the first): a material document the
-		// library handed out, so its live object is the façade's, which the inspector's transient build must reach.
-		const std::filesystem::path content = paths::GetProjectContentDir();
-		InspectedMaterial = nullptr;
-		Engine.GetMaterials().ForEachMaterial([&] (const memory::TRefShared<graphics::SMaterial>& Material)
-		{
-			std::error_code ec;
-			const graphics::SMaterial* material = Material.GetRawIgnoringLifetime();
-			if (material != EditedMaterial && !material->SourcePath.empty() && IsInside(material->SourcePath, content)
-				&& std::filesystem::is_regular_file(material->SourcePath, ec)
-				&& (InspectedMaterial == nullptr || material->SourcePath < InspectedMaterial->SourcePath))
-			{
-				InspectedMaterial = material;
-			}
-		});
+		// manager loaded, whose payload the inspector's transient build must swap (M9a decision 33).
+		const std::vector<SLoadedMaterial> materials = FindLoadedProjectMaterials(Engine);
 		assets::SAssetId64 id;
-		if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge(); bridge != nullptr && InspectedMaterial != nullptr)
+		for (const SLoadedMaterial& material : materials)
 		{
-			bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Entry)
+			if (material.Id != EditedMaterialId)
 			{
-				if (Entry.Shared.GetRawIgnoringLifetime() == InspectedMaterial)
-				{
-					id = Id;
-				}
-			});
+				id = material.Id;
+				InspectedMaterialFile = material.File;
+				break;
+			}
 		}
+		InspectedMaterialId = id;
 		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 		const std::optional<assets::SRecordId> record = registry != nullptr && id.IsValid() ? registry->Live().Find(id) : std::nullopt;
 		assets::SAssetData data;
@@ -1905,13 +1896,12 @@ void CEditorSmokeTest::UpdateMaterialInspectorEdit (CEditor& Editor, CEngine& En
 			? MakeInspectorTarget(registry->Live(), *record) : std::nullopt;
 		if (!target.has_value())
 		{
-			fail(FString::Format("material inspector: the project has a second loaded material the inspector can show ({})", InspectedMaterial == nullptr
-				? FString("none loaded") : FString::FromPath(InspectedMaterial->SourcePath.filename())));
+			fail(FString::Format("material inspector: the project has a second loaded material the inspector can show ({})", !id.IsValid()
+				? FString("none loaded") : FString::FromPath(InspectedMaterialFile.filename())));
 			return;
 		}
 		InspectedMaterialAsset = data.Id;
 		InspectedMaterialPath = data.MountPath;
-		InspectedMaterialFile = InspectedMaterial->SourcePath;
 		InspectedMaterialText = ReadFileText(InspectedMaterialFile);
 		Editor.GetInspector().Open(*target);
 		next(EStep::AwaitDocument);
@@ -1924,8 +1914,9 @@ void CEditorSmokeTest::UpdateMaterialInspectorEdit (CEditor& Editor, CEngine& En
 	assets::CDataDocument* document = access != nullptr && inspector.GetTarget().Id == InspectedMaterialAsset ? access->GetDocument() : nullptr;
 	assets::CDocumentSet& documents = Editor.GetDocuments();
 	const FStringView name = MountPathName(InspectedMaterialPath);
-	const float live = InspectedMaterial->Roughness;
-	const uint32 version = InspectedMaterial->Version;
+	uint32 version = 0u;
+	const graphics::SMaterial* const inspected = FindMaterialPayload(InspectedMaterialId, &version);
+	const float live = inspected != nullptr ? inspected->Roughness : -1.0f;
 	const uint64 frames = Engine.GetFrameIndex() - InspectorEditFrame;
 	switch (InspectorEditStep)
 	{

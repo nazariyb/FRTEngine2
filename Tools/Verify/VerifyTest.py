@@ -356,12 +356,12 @@ class GateListWhenATestFailed(unittest.TestCase):
 
     def test_a_failing_suite_also_names_the_gate_tests_it_lost(self):
         result, listings = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n',
-                                          listing_of(drop={'MaterialBridgeTest.*'}))
+                                          listing_of(drop={'MaterialTypeTest.*'}))
         self.assertIsInstance(result, verify.StepFailed)
         self.assertEqual(len(listings), 1)
         self.assertTrue(str(result).startswith('10 passed, 1 failed: '), str(result))
         self.assertIn('A.B', str(result))
-        self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialBridgeTest.*"), str(result))
+        self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialTypeTest.*"), str(result))
 
     def test_a_timed_out_suite_is_listed_too(self):
         result, listings = self.core_test(None, '', listing_of(drop={'CoreSchemaLockTest.*'}))

@@ -1,12 +1,13 @@
-// Model import through Assimp: the model and its side files are opened by their UTF-16 names
-// (AssimpRecordingIo's I/O system, the one Assimp I/O system since M9a decision 18), and the materials it imports keep
-// texture paths with '/', relative to the model.
-// Since M7 (decision 8, piece R7a) nothing at run time writes a material file: through a detached material
-// library (no stage) the imported values, names and texture strings reach the returned materials, and the
-// model's directory - its listing and every file's bytes - is unchanged by the load.
+// Model import through Assimp (ImportGltfScene over AssimpRecordingIo's I/O system, the one Assimp I/O system since M9a
+// decision 18; since module ABI 10 Translate's import, the runtime importing no model): the model and its side files are
+// opened by their UTF-16 names - a non-ASCII model and buffer, a percent-encoded buffer URI, files another program holds
+// open for writing - and the materials v9's runtime imported from it (LegacyModelImportForTest.h's ImportLegacyMaterial,
+// what the frozen goldens recorded) keep texture paths with '/', relative to the model, a percent-encoded URI naming the
+// file it encodes; the import writes nothing: the model's directory - its listing and every file's bytes - is unchanged.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Assets/Builders/LegacyModelImportForTest.h"
 
 #include <array>
 #include <filesystem>
@@ -16,20 +17,20 @@
 #include <vector>
 
 #include "Containers/String.h"
-#include "Graphics/Model.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Platform/Platform.h"
 
 #include <Windows.h>
 
 using namespace frt;
+using namespace frt::assets;
 using namespace frt::graphics;
+using namespace frt::test::models;
 
 
 namespace
 {
 // One triangle drawn twice: material 0 names a texture of its own (a non-ASCII URI, as authored),
-// material 1 has none and takes the override. The vertices are in a side file, which Assimp opens
+// material 1 has no texture. The vertices are in a side file, which Assimp opens
 // through the same IO handler as the model.
 constexpr FStringLiteral TriangleGltf = R"json({
 	"asset": { "version": "2.0" },
@@ -171,22 +172,21 @@ TEST_F(ModelImportTest, NonAsciiModelLoadsWithItsImportedMaterialsAndWritesNoMat
 	ASSERT_TRUE(WriteTriangleBuffer(Dir / "triangle.bin"));
 	const std::map<FString, std::vector<uint8>> before = SnapshotFiles(Dir);
 
-	CMaterialLibrary library;
-	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, Dir / "textures" / "override.png", library);
+	CGltfScene scene;
+	FString error;
+	ASSERT_TRUE(ImportModelScene(modelPath, scene, error)) << error.CStr();
 
-	EXPECT_EQ(model.SourcePath, modelPath);
-	EXPECT_FALSE(model.Sections.IsEmpty());
-	// Assimp appends a default material of its own (for meshes without one).
-	ASSERT_GE(model.Materials.Count(), 2u);
-	EXPECT_EQ(model.Materials[0]->Name, "Цегла");
-	EXPECT_EQ(model.Materials[0]->BaseColorTexturePath, "textures/Текстура.png");
-	// The override is made relative to the model's directory, which std::filesystem spells with '\'.
-	EXPECT_EQ(model.Materials[1]->BaseColorTexturePath, "textures/override.png");
-
-	// The materials carry the imported values, and no file is written for them (M7 decision 8: a model without its _mat<N>
-	// files renders its imported values; from M9a they are its `material:` sub-assets, built from the model's intermediate).
-	EXPECT_TRUE(model.Materials[0]->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
-	EXPECT_EQ(model.Materials[0]->SourcePath, Dir / u8"Трикутник_mat0.frtmat.yml");
+	SModelStreams streams;
+	ASSERT_TRUE(ConvertModel(*scene.Get(), SModelConvertOptions {}, streams, error)) << error.CStr();
+	EXPECT_FALSE(streams.Sections.empty());
+	// Assimp appends a default material for meshes without one.
+	ASSERT_GE(scene.Get()->mNumMaterials, 2u);
+	const SMaterialFields brick = ImportLegacyMaterial(*scene.Get(), 0u, modelPath);
+	const SMaterialFields plain = ImportLegacyMaterial(*scene.Get(), 1u, modelPath);
+	EXPECT_EQ(brick.Name, "Цегла");
+	EXPECT_EQ(brick.BaseColorTexturePath, "textures/Текстура.png");
+	EXPECT_TRUE(brick.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_TRUE(plain.BaseColorTexturePath.IsEmpty());
 	EXPECT_FALSE(std::filesystem::exists(Dir / u8"Трикутник_mat0.frtmat.yml"));
 	EXPECT_FALSE(std::filesystem::exists(Dir / u8"Трикутник_mat1.frtmat.yml"));
 	EXPECT_EQ(SnapshotFiles(Dir), before) << "the load writes nothing: the listing and the bytes are unchanged";
@@ -206,16 +206,19 @@ TEST_F(ModelImportTest, PercentEncodedTextureUrisNameTheFilesTheyEncodeAndNoMate
 	}
 	const std::map<FString, std::vector<uint8>> before = SnapshotFiles(Dir);
 
-	CMaterialLibrary library;
-	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, {}, library);
+	CGltfScene scene;
+	FString error;
+	ASSERT_TRUE(ImportModelScene(modelPath, scene, error)) << error.CStr();
 
-	ASSERT_GE(model.Materials.Count(), 2u);
-	EXPECT_EQ(model.Materials[0]->BaseColorTexturePath, "textures/Brick Wall.png");
-	EXPECT_EQ(model.Materials[1]->BaseColorTexturePath, "textures/Текстура.png");
+	ASSERT_GE(scene.Get()->mNumMaterials, 2u);
+	const SMaterialFields first = ImportLegacyMaterial(*scene.Get(), 0u, modelPath);
+	const SMaterialFields second = ImportLegacyMaterial(*scene.Get(), 1u, modelPath);
+	EXPECT_EQ(first.BaseColorTexturePath, "textures/Brick Wall.png");
+	EXPECT_EQ(second.BaseColorTexturePath, "textures/Текстура.png");
 	// Decoded only to find a file: a name that is one as written stays, and so does one that names
 	// no file either way.
-	EXPECT_EQ(model.Materials[1]->NormalTexturePath, "textures/Raw%41.png");
-	EXPECT_EQ(model.Materials[0]->NormalTexturePath, "textures/Missing%20File.png");
+	EXPECT_EQ(second.NormalTexturePath, "textures/Raw%41.png");
+	EXPECT_EQ(first.NormalTexturePath, "textures/Missing%20File.png");
 
 	EXPECT_FALSE(std::filesystem::exists(Dir / "Wall_mat1.frtmat.yml"));
 	EXPECT_EQ(SnapshotFiles(Dir), before) << "the load writes nothing: the listing and the bytes are unchanged";
@@ -231,11 +234,14 @@ TEST_F(ModelImportTest, PercentEncodedBufferUriOpens)
 	ASSERT_TRUE(platform::WriteFileText(modelPath, gltf));
 	ASSERT_TRUE(WriteTriangleBuffer(Dir / u8"вершини 1.bin"));
 
-	CMaterialLibrary library;
-	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, {}, library);
+	CGltfScene scene;
+	FString error;
+	ASSERT_TRUE(ImportModelScene(modelPath, scene, error)) << error.CStr();
 
-	EXPECT_FALSE(model.Sections.IsEmpty());
-	EXPECT_FALSE(model.Vertices.IsEmpty());
+	SModelStreams streams;
+	ASSERT_TRUE(ConvertModel(*scene.Get(), SModelConvertOptions {}, streams, error)) << error.CStr();
+	EXPECT_FALSE(streams.Sections.empty());
+	EXPECT_FALSE(streams.Vertices.empty());
 }
 
 TEST_F(ModelImportTest, ModelOpensWhileAnotherProgramWritesIt)
@@ -248,9 +254,12 @@ TEST_F(ModelImportTest, ModelOpensWhileAnotherProgramWritesIt)
 	const CWriterHandle bufferWriter(Dir / "triangle.bin");
 	ASSERT_TRUE(modelWriter.IsOpen() && bufferWriter.IsOpen());
 
-	CMaterialLibrary library;
-	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, {}, library);
+	CGltfScene scene;
+	FString error;
+	ASSERT_TRUE(ImportModelScene(modelPath, scene, error)) << error.CStr();
 
-	EXPECT_FALSE(model.Sections.IsEmpty());
-	EXPECT_FALSE(model.Vertices.IsEmpty());
+	SModelStreams streams;
+	ASSERT_TRUE(ConvertModel(*scene.Get(), SModelConvertOptions {}, streams, error)) << error.CStr();
+	EXPECT_FALSE(streams.Sections.empty());
+	EXPECT_FALSE(streams.Vertices.empty());
 }

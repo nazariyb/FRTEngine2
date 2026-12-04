@@ -96,9 +96,9 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 			continue;
 		}
 		auto entity = world.SpawnEntity(name);
-		entity->RenderModel->Model = memory::NewShared<SRenderModel>(SRenderModel::FromMesh(
+		entity->RenderModel->Model = SRenderModel::FromMesh(
 			GenerateMesh(*shape),
-			materials.LoadOrCreateMaterial(content / "Materials" / GetMaterialFile(shape->Material), {})));
+			materials.LoadOrCreateMaterial(content / "Materials" / GetMaterialFile(shape->Material), {}));
 		entity->bRayTraced = shape->bRayTraced;
 		entity->Transform.SetTranslation(shape->Translation);
 	}

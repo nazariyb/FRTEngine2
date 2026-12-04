@@ -21,6 +21,7 @@
 #include "Engine/LaunchConfig.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/RenderView.h"
+#include "Graphics/Render/Scene/GpuScene.h"
 #include "Input/InputSystem.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -606,10 +607,13 @@ void CEditor::ReloadGame ()
 		}
 	}
 
-	// Unload, load and the new world's BuildWorld (FRT.bat verify reports it); then what the reload loaded, built and read
-	// (decision 27's line).
+	// Unload, load and the new world's BuildWorld (FRT.bat verify reports it); then what the reload loaded, built, read,
+	// uploaded and revived (M6 decision 27's line, M9a decision 44's counters), which the stage prints at the end of the
+	// rebuilt world's fourth rendered frame: its first scene Update is frame 1, and a BLAS compaction requested there runs at
+	// frame 4.
 	log::Info("module", "reload: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
-	stage.LogModuleReload(figures);
+	graphics::CRenderer* const renderer = Engine.GetRenderer();
+	stage.ArmModuleReloadLine(figures, [renderer] { return renderer->GetScene().GetUpdateCount(); });
 	if (GameProblem.IsEmpty())
 	{
 		++GameReloads;

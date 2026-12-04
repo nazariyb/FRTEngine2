@@ -5,7 +5,7 @@
 // registry filter as a new figure (judged by RelativePerf from the next milestone).
 //
 // R9b's cooked cases load synthetic meshes through frt.Mesh over loose chunks written by the test and read through
-// CLooseChunkSource. The loader is registered in a local registry until R9b's ABI commit registers it process-wide.
+// CLooseChunkSource. The loader is registered in the test's own registry, beside the process's.
 // - SixtyFourCookedMeshesFinalizeThroughThePool: 64 meshes of 256 vertices and 768 indices (with the RT stream), one untimed
 //   warm-up pass, then the median of 5 passes, each a new manager, dispatcher and pool; a pass loads the 64 meshes, adds a
 //   GPU use of each and runs frames - the full Pump, then the GPU tick - until all 64 published (decision 26: the tick waits
@@ -68,7 +68,8 @@
 #include "Assets/Types/MeshType.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
-#include "Graphics/AssetPayloadsV10.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
@@ -635,7 +636,7 @@ TEST(MeshStreamingBenchmarkTest, OneLargeCookedMeshFinalizesWithoutACopy)
 		ASSERT_TRUE(run.LoadAll(cook.Ids)) << "pass " << pass;
 		ASSERT_FALSE(run.Handle.HasFailures()) << "pass " << pass;
 		ASSERT_EQ(run.Timed.Finalizes, 1u);
-		const auto* const mesh = static_cast<const graphics::v10::SMesh*>(assets::detail::GetPayload(run.Handle.GetSlot()));
+		const auto* const mesh = static_cast<const graphics::SMesh*>(assets::detail::GetPayload(run.Handle.GetSlot()));
 		ASSERT_NE(mesh, nullptr);
 		EXPECT_EQ(mesh->Vertices.size(), Vertices);
 		EXPECT_EQ(mesh->Indices.size(), Indices);

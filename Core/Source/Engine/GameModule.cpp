@@ -8,6 +8,7 @@
 #include "BuildConfig.h"
 #include "EnginePaths.h"
 #include "GameInstance.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetType.h"
@@ -46,23 +47,12 @@ extern "C" void FrtRegisterGameTypesNotLinked (::frt::SGameTypeRegistrar* /*Regi
 
 namespace frt::assets
 {
-namespace
-{
-// Game asset types open with module ABI 10 (M9a): IAssetType's GPU half changes in M8 and its mesh payloads in M9a, so its
-// vtable and structs are not v9 ABI, and the object is never called - not even for its name.
-bool RefuseGameAssetType (void* Context, const IAssetType* /*Type*/)
-{
-	const reflect::SRegisterContext& context = *static_cast<const reflect::SRegisterContext*>(Context);
-	log::Warning(log::Assets, "{}: game asset type refused: game asset types open with module ABI 10 (M9a); in ABI 9 a "
-		"game registers importers and builders whose records are Core asset types",
-		context.ModuleName.IsEmpty() ? FStringView("the game module") : context.ModuleName);
-	return false;
-}
-}
-
+// Game asset types open with module ABI 10 (M9a decisions 7, 8): module-owned registrations (Assets/AssetTypes.h), each
+// kept by name across reloads and released with its module; one whose GetPool() answers non-null, one without a decoder
+// and one that takes a Core type's name are refused with one warning.
 SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context)
 {
-	return SAssetTypeRegistrar { const_cast<reflect::SRegisterContext*>(&Context), &RefuseGameAssetType };
+	return MakeModuleAssetTypeRegistrar(Context);
 }
 }
 
@@ -378,6 +368,15 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	if (abi() != FRT_GAME_MODULE_ABI)
 	{
 		const unsigned int built = abi();
+		// A module of an older game API version needs its README migration note first (M9a decision 1: version 10 is the
+		// first bump whose game code needs source edits); any other difference (headless, precision, a newer version) a
+		// rebuild settles.
+		const unsigned int builtVersion = built >> 16u;
+		if (builtVersion != 0u && builtVersion < FRT_GAME_API_VERSION)
+		{
+			return refuse(FString::Printf("'%s' was built for game API version %u, this engine is %u: apply README.md's 'ABI version %u' edits, "
+				"then rebuild it", FString::FromPath(source).CStr(), builtVersion, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION));
+		}
 		return refuse(FString::Printf("'%s' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it",
 			FString::FromPath(source).CStr(), built, FRT_GAME_MODULE_ABI));
 	}

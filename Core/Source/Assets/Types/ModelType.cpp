@@ -9,7 +9,8 @@
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/MeshTypes.h"
 #include "BuildConfig.h"
-#include "Graphics/AssetPayloadsV10.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 #include "Memory/Memory.h"
 
 
@@ -27,7 +28,7 @@
 // another slot loads again in its own). A slot is taken in whatever state it is in: a Failed material's handle serves that
 // material's Failed placeholder. A material import that names no slot keeps a null handle (the GPU scene draws the
 // default material for it, as for an out-of-range MaterialIndex); a mesh import that names no slot fails the model, which
-// would draw nothing. The payload, graphics::v10::SRenderModel (graphics::SRenderModel from the bump), lives in TLSF, its
+// would draw nothing. The payload, graphics::SRenderModel (Graphics/Model.h), lives in TLSF, its
 // Materials a TAssetSpan over Decode's block. Unload frees it; a model holds no GPU data (its slots are CpuData, its
 // mesh's pool is the mesh's). A model that cannot load is LOAD001 in dev builds and LOAD003 in a package (§13.4), and its
 // slot serves the Failed placeholder, a model with no mesh and no material, as Loading does (decision 36).
@@ -207,8 +208,8 @@ public:
 			}
 		}
 
-		graphics::v10::SRenderModel* const payload = memory::NewUnmanaged<graphics::v10::SRenderModel>();
-		payload->Mesh = TAssetHandle<graphics::v10::SMesh> { mesh };
+		graphics::SRenderModel* const payload = memory::NewUnmanaged<graphics::SRenderModel>();
+		payload->Mesh = TAssetHandle<graphics::SMesh> { mesh };
 		payload->Materials = MakeAssetSpan<SMaterialHandle>(In.Blocks[HandlesBlock], 0u, materialCount);
 		In.Blocks.clear();   // the Header goes; the handles' block is the payload's
 		InOutPayload = payload;
@@ -221,7 +222,7 @@ public:
 		{
 			return;
 		}
-		auto* const model = static_cast<graphics::v10::SRenderModel*>(Payload);
+		auto* const model = static_cast<graphics::SRenderModel*>(Payload);
 		model->~SRenderModel();
 		memory::DestroyUnmanaged(model);
 	}
@@ -229,7 +230,7 @@ public:
 	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
 	{
 		// Loading and Failed alike, a model with no mesh and no material (decision 36): it draws nothing.
-		static const graphics::v10::SRenderModel placeholder {};
+		static const graphics::SRenderModel placeholder {};
 		return &placeholder;
 	}
 
@@ -238,7 +239,7 @@ public:
 
 	uint64 GetReloadCost (const void* Payload) const override
 	{
-		return Payload != nullptr ? uint64 { static_cast<const graphics::v10::SRenderModel*>(Payload)->Materials.size() } * sizeof(SMaterialHandle) : 0u;
+		return Payload != nullptr ? uint64 { static_cast<const graphics::SRenderModel*>(Payload)->Materials.size() } * sizeof(SMaterialHandle) : 0u;
 	}
 
 private:

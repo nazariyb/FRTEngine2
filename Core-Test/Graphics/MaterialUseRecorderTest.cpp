@@ -1,19 +1,19 @@
 // The material-use recorder (Graphics/Render/MaterialUseRecorder.h; AssetManager-Design §14 intro, §14.1, §14.3; M7
-// decisions 9, 48; piece G7). Invariants:
-// - caller scopes nest and the innermost wins; a call under none is standalone (every configuration: from R7 the
-//   façade's missing-material rule reads them in Release too);
-// - a model call and a standalone call are recorded as such, a model by its mount path and Assimp index, the material by
-//   the mount path it was asked for (an absolute generic path outside every mount, quoted where it holds a space), and the
-//   file is the header and the distinct uses sorted by their bytes, equal to a literal;
+// decisions 9, 48; M9a decision 40; pieces G7, R9b). Invariants:
+// - since module ABI 10 every recorded call is standalone (SMaterialCallerScope went with the `_mat<N>` request path, M9a
+//   decision 5), the material by the mount path it was asked for (an absolute generic path outside every mount, quoted
+//   where it holds a space), and the file is the header and the distinct uses sorted by their bytes, equal to a literal;
+//   format v1's model lines are still read and written back (both committed goldens hold them);
 // - a use repeated is recorded once; the same path with another default is another use;
-// - the default is the canonical flow map of the 18 authored fields only, and its hash is XXH3-64 of that text;
+// - the default is the canonical flow map of the 18 authored fields only, and its hash is XXH3-64 of that text; a v10
+//   default (an SMaterial) formats through ToMaterialFields to the v9 text and hash (SMaterial{}'s is a386840526b34507);
 // - the one reader takes back what the writer wrote: every recorded use of both committed goldens is written back byte
 //   for byte, and MakeRecordedDefault gives the 18 fields its recorded text says, bit for bit; paths that need quotes read
 //   back as written; a malformed recording is refused naming the line at fault;
-// - the legacy library records every call of an attached library with a RecordFile, cache hits included, and writes the
-//   file only when it detaches (or is destroyed), and nothing once detached; the GUID is the one the requested path
+// - the material façade records every call of an attached library with a RecordFile, a repeated call included, and writes
+//   the file only when it detaches (or is destroyed), and nothing once detached; the GUID is the one the requested path
 //   resolves to through the attached asset manager, a former spelling's and a file name holding '#' too, `-` for none.
-// The recorder and its reader are dev tools: in Release only the caller scope's case runs.
+// The recorder and its reader are dev tools: Release skips every case.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -30,6 +30,7 @@
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/MaterialLibraryAttach.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
@@ -58,26 +59,6 @@ using namespace frt;
 using namespace frt::graphics;
 
 
-TEST(MaterialCallerScope, ScopesNestTheInnermostWinsAndEachClosedScopeGivesBackTheOuterOne)
-{
-	FRT_TEST_MEMORY_POOL();
-	EXPECT_EQ(SMaterialCallerScope::GetCurrent(), nullptr) << "no scope: a standalone call";
-	{
-		const SMaterialCallerScope outer(FStringView("C:/Моделі/Outer.gltf").ToPath(), 3u);
-		ASSERT_EQ(SMaterialCallerScope::GetCurrent(), &outer);
-		{
-			const SMaterialCallerScope inner(FStringView("C:/Моделі/Inner.gltf").ToPath(), 7u);
-			ASSERT_EQ(SMaterialCallerScope::GetCurrent(), &inner);
-			EXPECT_EQ(inner.GetModelPath(), FStringView("C:/Моделі/Inner.gltf").ToPath());
-			EXPECT_EQ(inner.GetAssimpIndex(), 7u);
-		}
-		EXPECT_EQ(SMaterialCallerScope::GetCurrent(), &outer);
-		EXPECT_EQ(outer.GetAssimpIndex(), 3u);
-	}
-	EXPECT_EQ(SMaterialCallerScope::GetCurrent(), nullptr);
-}
-
-
 #if FRT_WITH_DEV_TOOLS
 namespace
 {
@@ -88,11 +69,11 @@ constexpr FStringLiteral EmptyDefaultText = "{ albedo: { color: [ 1, 1, 1, 1 ], 
 	"doubleSided: false, specular: { factor: 1, ior: 1.5, transmission: 0 } }";
 constexpr uint64 EmptyDefaultHash = 0xa386840526b34507ull;
 
-// An imported default with every authored field changed, as a glTF import makes one (texture strings relative to the
-// material, one with a space), and runtime-only members the recording leaves out.
-SMaterial MakeImportedDefault ()
+// An imported default with every authored field changed, as a glTF import made one (texture strings relative to the
+// material, one with a space), and members the recording leaves out: the record a v9 caller passed (SMaterialFields).
+SMaterialFields MakeImportedDefault ()
 {
-	SMaterial m;
+	SMaterialFields m;
 	m.Name = "Цегла";
 	m.VertexShaderName = "VertexShader";
 	m.PixelShaderName = "PixelShader";
@@ -120,6 +101,34 @@ SMaterial MakeImportedDefault ()
 constexpr FStringLiteral ImportedDefaultText = "{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: Текстури/Hero Base.png }, "
 	"metallic: 1, roughness: 0.3, emissive: { color: [ 1, 0.5, 0, 1 ], intensity: 2.5, texture: e.png }, "
 	"metallicRoughnessTexture: mr.png, normal: { texture: n.png, scale: 0.8 }, occlusion: { texture: ao.png, strength: 0.6 }, "
+	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
+
+// The imported default's factors as a v10 caller passes them: an SMaterial, which holds no texture string (its textures are
+// ids, here none), and its recorded text.
+SMaterial MakeImportedMaterial ()
+{
+	const SMaterialFields fields = MakeImportedDefault();
+	SMaterial m;
+	m.Name = fields.Name;
+	m.DiffuseAlbedo = fields.DiffuseAlbedo;
+	m.Metallic = fields.Metallic;
+	m.Roughness = fields.Roughness;
+	m.NormalScale = fields.NormalScale;
+	m.OcclusionStrength = fields.OcclusionStrength;
+	m.Emissive = fields.Emissive;
+	m.EmissiveIntensity = fields.EmissiveIntensity;
+	m.AlphaMode = fields.AlphaMode;
+	m.AlphaCutoff = fields.AlphaCutoff;
+	m.bDoubleSided = fields.bDoubleSided;
+	m.SpecularFactor = fields.SpecularFactor;
+	m.Ior = fields.Ior;
+	m.Transmission = fields.Transmission;
+	return m;
+}
+
+constexpr FStringLiteral ImportedMaterialText = "{ albedo: { color: [ 0.5, 0.25, 0.1, 0.75 ], texture: \"\" }, "
+	"metallic: 1, roughness: 0.3, emissive: { color: [ 1, 0.5, 0, 1 ], intensity: 2.5, texture: \"\" }, "
+	"metallicRoughnessTexture: \"\", normal: { texture: \"\", scale: 0.8 }, occlusion: { texture: \"\", strength: 0.6 }, "
 	"alpha: { mode: mask, cutoff: 0.33 }, doubleSided: true, specular: { factor: 0.9, ior: 1.45, transmission: 0.1 } }";
 
 // Installs a mount table for the test's life and puts back the one it found.
@@ -220,7 +229,7 @@ void ExpectSameBits (const SColor& A, const SColor& B, FStringView What)
 }
 
 
-TEST(MaterialUseRecorder, AModelCallAndAStandaloneCallAreRecordedAsSuchAndTheFileIsTheirSortedLines)
+TEST(MaterialUseRecorder, EveryCallIsRecordedStandaloneAndTheFileIsTheSortedLines)
 {
 	FRT_TEST_MEMORY_POOL();
 	const test::rules::CRulesTree tree("Записи 记录");
@@ -229,19 +238,15 @@ TEST(MaterialUseRecorder, AModelCallAndAStandaloneCallAreRecordedAsSuchAndTheFil
 	const std::filesystem::path outside = tree.Tree.Root / FStringView("Поза/Loose.frtmat.yml").ToPath();
 
 	CMaterialUseRecorder recorder;
-	{
-		const SMaterialCallerScope caller(content / FStringView("Моделі/Hero Model.gltf").ToPath(), 2u);
-		recorder.Record(HeroGuid, content / FStringView("Моделі/Hero Model_mat2.frtmat.yml").ToPath(), SMaterialCallerScope::GetCurrent(),
-			MakeImportedDefault());
-	}
-	recorder.Record(BrickGuid, content / FStringView("Цегла.frtmat.yml").ToPath(), SMaterialCallerScope::GetCurrent(), {});
-	recorder.Record({}, outside, nullptr, {});
+	recorder.Record(HeroGuid, content / FStringView("Моделі/Hero Model_mat2.frtmat.yml").ToPath(), MakeImportedDefault());
+	recorder.Record(BrickGuid, content / FStringView("Цегла.frtmat.yml").ToPath(), {});
+	recorder.Record({}, outside, {});
 
 	const uint64 importedHash = hash::Xxh3_64(ImportedDefaultText);
 	const FString expected = FString::Format(
 		"# FRT material uses v1\n"
 		"- \"{}\" standalone {:016x} {}\n"
-		"1c2d3e4f5a6b4c7d8e9f0a1b2c3d4e5f \"/Project/Моделі/Hero Model_mat2.frtmat.yml\" model:\"/Project/Моделі/Hero Model.gltf\"#2 {:016x} {}\n"
+		"1c2d3e4f5a6b4c7d8e9f0a1b2c3d4e5f \"/Project/Моделі/Hero Model_mat2.frtmat.yml\" standalone {:016x} {}\n"
 		"9fc0d4010bbf28b4594072e72b8655ab /Project/Цегла.frtmat.yml standalone {:016x} {}\n",
 		FString::FromPath(outside.lexically_normal(), EPathStyle::Generic), EmptyDefaultHash, EmptyDefaultText,
 		importedHash, ImportedDefaultText, EmptyDefaultHash, EmptyDefaultText);
@@ -250,14 +255,13 @@ TEST(MaterialUseRecorder, AModelCallAndAStandaloneCallAreRecordedAsSuchAndTheFil
 
 	const std::vector<SMaterialUse> uses = recorder.GetUses();
 	EXPECT_FALSE(uses[0].Guid.IsValid()) << "the path resolved to nothing: -";
-	EXPECT_TRUE(uses[0].IsStandalone());
 	EXPECT_EQ(uses[1].Guid, HeroGuid);
-	EXPECT_FALSE(uses[1].IsStandalone());
-	EXPECT_EQ(uses[1].ModelPath, "/Project/Моделі/Hero Model.gltf");
-	EXPECT_EQ(uses[1].AssimpIndex, 2u);
 	EXPECT_EQ(uses[2].Guid, BrickGuid);
-	EXPECT_TRUE(uses[2].IsStandalone());
 	EXPECT_EQ(uses[2].MaterialPath, "/Project/Цегла.frtmat.yml");
+	for (const SMaterialUse& use : uses)
+	{
+		EXPECT_TRUE(use.IsStandalone()) << use.MaterialPath.CStr();
+	}
 }
 
 TEST(MaterialUseRecorder, AUseRecordedAgainIsKeptOnceAndAnotherDefaultForThePathIsAnotherUse)
@@ -270,79 +274,57 @@ TEST(MaterialUseRecorder, AUseRecordedAgainIsKeptOnceAndAnotherDefaultForThePath
 	CMaterialUseRecorder recorder;
 	for (uint32 i = 0u; i < 3u; ++i)
 	{
-		recorder.Record(BrickGuid, brick, nullptr, {});
+		recorder.Record(BrickGuid, brick, {});
 	}
 	EXPECT_EQ(recorder.GetUseCount(), 1u);
-	recorder.Record(BrickGuid, brick, nullptr, MakeImportedDefault());
-	EXPECT_EQ(recorder.GetUseCount(), 2u) << "another default";
-	{
-		const SMaterialCallerScope caller(tree.Tree.ProjectContent() / "Model.gltf", 0u);
-		recorder.Record(BrickGuid, brick, SMaterialCallerScope::GetCurrent(), {});
-		recorder.Record(BrickGuid, brick, SMaterialCallerScope::GetCurrent(), {});
-	}
-	EXPECT_EQ(recorder.GetUseCount(), 3u) << "another caller, once";
+	recorder.Record(BrickGuid, brick, MakeImportedDefault());
+	recorder.Record(BrickGuid, brick, MakeImportedDefault());
+	EXPECT_EQ(recorder.GetUseCount(), 2u) << "another default, once";
 }
 
 TEST(MaterialUseRecorder, TheDefaultIsTheCanonicalFlowMapOfTheAuthoredFieldsAndItsHashXxh3OfThatText)
 {
 	FRT_TEST_MEMORY_POOL();
-	EXPECT_EQ(FormatMaterialDefault(SMaterial {}), EmptyDefaultText);
+	EXPECT_EQ(FormatMaterialDefault(SMaterialFields {}), EmptyDefaultText);
 	EXPECT_EQ(hash::Xxh3_64(EmptyDefaultText), EmptyDefaultHash);
 	EXPECT_EQ(FormatMaterialDefault(MakeImportedDefault()), ImportedDefaultText);
 
-	// What is not authored is not recorded: the name, the shader names, the raster state, the derived and runtime state.
-	SMaterial runtime;
+	// What is not authored is not recorded: the name, the shader names, the raster state, the derived state.
+	SMaterialFields runtime;
 	runtime.Name = "Інше";
 	runtime.VertexShaderName = "VS";
 	runtime.PixelShaderName = "PS";
-	runtime.SourcePath = FStringView("C:/Цегла.frtmat.yml").ToPath();
-	runtime.CullMode = ECullMode::Front;
-	runtime.DepthFunc = ECompareFunc::Always;
+	runtime.CullMode = ELegacyCullMode::Front;
+	runtime.DepthFunc = ELegacyCompareFunc::Always;
 	runtime.bDepthEnable = false;
 	runtime.bDepthWrite = false;
 	runtime.bAlphaBlend = true;
-	runtime.RuntimeIndex = 9u;
-	runtime.Version = 42u;
 	runtime.Flags << (EMaterialFlags::UseBaseColorTexture + true);
 	EXPECT_EQ(FormatMaterialDefault(runtime), EmptyDefaultText);
 
 	CMaterialUseRecorder recorder;
-	recorder.Record(BrickGuid, FStringView("C:/Цегла.frtmat.yml").ToPath(), nullptr, MakeImportedDefault());
+	recorder.Record(BrickGuid, FStringView("C:/Цегла.frtmat.yml").ToPath(), MakeImportedDefault());
 	ASSERT_EQ(recorder.GetUseCount(), 1u);
 	EXPECT_EQ(recorder.GetUses()[0].Default, ImportedDefaultText);
 	EXPECT_EQ(recorder.GetUses()[0].DefaultHash, hash::Xxh3_64(ImportedDefaultText));
 
 	// A texture string that is not UTF-8 has no text a line could hold: that use is left out (and logged), not written broken.
-	SMaterial broken;
+	SMaterialFields broken;
 	broken.BaseColorTexturePath = "\xFF\xFE.png";
 	EXPECT_TRUE(FormatMaterialDefault(broken).IsEmpty());
-	recorder.Record(BrickGuid, FStringView("C:/Зламаний.frtmat.yml").ToPath(), nullptr, broken);
+	recorder.Record(BrickGuid, FStringView("C:/Зламаний.frtmat.yml").ToPath(), broken);
 	EXPECT_EQ(recorder.GetUseCount(), 1u);
 }
 
-TEST(MaterialUseRecorder, NestedScopesRecordTheInnermostModel)
+// M9a decision 40: a v10 caller's default is an SMaterial, recorded through ToMaterialFields - its factors bit for bit, its
+// texture fields the catalog's names of its ids (none here: empty strings) - so SMaterial{} records v9's text and hash.
+TEST(MaterialUseRecorder, AV10DefaultFormatsThroughToMaterialFieldsToTheV9TextAndHash)
 {
 	FRT_TEST_MEMORY_POOL();
-	const test::rules::CRulesTree tree("Вкладені 嵌套");
-	const CScopedMountTable mounts(tree.Resolve());
-	const std::filesystem::path content = tree.Tree.ProjectContent();
-
-	CMaterialUseRecorder recorder;
-	{
-		const SMaterialCallerScope outer(content / "Outer.gltf", 1u);
-		{
-			const SMaterialCallerScope inner(content / "Inner.gltf", 4u);
-			recorder.Record(BrickGuid, content / "A.frtmat.yml", SMaterialCallerScope::GetCurrent(), {});
-		}
-		recorder.Record(BrickGuid, content / "B.frtmat.yml", SMaterialCallerScope::GetCurrent(), {});
-	}
-	const std::vector<SMaterialUse> uses = recorder.GetUses();
-	ASSERT_EQ(uses.size(), 2u);
-	EXPECT_EQ(uses[0].MaterialPath, "/Project/A.frtmat.yml");
-	EXPECT_EQ(uses[0].ModelPath, "/Project/Inner.gltf");
-	EXPECT_EQ(uses[0].AssimpIndex, 4u);
-	EXPECT_EQ(uses[1].ModelPath, "/Project/Outer.gltf");
-	EXPECT_EQ(uses[1].AssimpIndex, 1u);
+	EXPECT_EQ(FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)), EmptyDefaultText);
+	EXPECT_EQ(hash::Xxh3_64(FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)).View()), EmptyDefaultHash)
+		<< "SMaterial{}'s hash is v9's a386840526b34507";
+	EXPECT_EQ(FormatMaterialDefault(ToMaterialFields(MakeImportedMaterial(), nullptr)), ImportedMaterialText);
 }
 
 TEST(MaterialUseRecorder, EveryUseOfBothGoldensWritesBackByteForByteAndGivesTheEighteenFieldsItsTextSays)
@@ -525,17 +507,13 @@ TEST(MaterialUseRecorder, AnAttachedLibraryRecordsEveryCallAndWritesTheFileOnlyW
 	CMaterialLibrary library;
 	// Attached without a file: nothing is recorded until an attach names one.
 	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach {});
-	(void)library.LoadOrCreateMaterial(hero, MakeImportedDefault());
+	(void)library.LoadOrCreateMaterial(hero, MakeImportedMaterial());
 	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .RecordFile = file });
 
-	const memory::TRefShared<SMaterial> first = library.LoadOrCreateMaterial(brick, {});
-	const memory::TRefShared<SMaterial> again = library.LoadOrCreateMaterial(brick, {});
-	EXPECT_EQ(&*first, &*again) << "a cache hit, and recorded all the same";
-	EXPECT_EQ(first->Roughness, SMaterial {}.Roughness) << "attached for the recording alone, with no stage: the caller's default";
-	{
-		const SMaterialCallerScope caller(content / FStringView("Моделі/Hero.gltf").ToPath(), 0u);
-		(void)library.LoadOrCreateMaterial(hero, MakeImportedDefault());
-	}
+	const assets::TAssetPtr<SMaterial> first = library.LoadOrCreateMaterial(brick, {});
+	(void)library.LoadOrCreateMaterial(brick, {});
+	EXPECT_FALSE(first.IsValid()) << "attached for the recording alone, with no stage: no handle";
+	(void)library.LoadOrCreateMaterial(hero, MakeImportedMaterial());
 	// Attached again with the same file: the recording goes on.
 	test::CMaterialTestAccess::Engine(library).Attach(SMaterialLibraryAttach { .RecordFile = file });
 	(void)library.LoadOrCreateMaterial(hero, {});
@@ -546,12 +524,16 @@ TEST(MaterialUseRecorder, AnAttachedLibraryRecordsEveryCallAndWritesTheFileOnlyW
 	const FString recorded = ReadText(file);
 	const std::vector<SMaterialUse> uses = ReadUses(recorded.View());
 	ASSERT_EQ(uses.size(), 3u) << recorded.CStr();
+	// Hero's two uses, in their hashes' order: SMaterial{}'s and the v10 imported default's, through ToMaterialFields.
 	EXPECT_EQ(uses[0].MaterialPath, "/Project/Моделі/Hero_mat0.frtmat.yml");
-	EXPECT_EQ(uses[0].ModelPath, "/Project/Моделі/Hero.gltf");
-	EXPECT_EQ(uses[0].Default, ImportedDefaultText);
 	EXPECT_EQ(uses[1].MaterialPath, "/Project/Моделі/Hero_mat0.frtmat.yml");
-	EXPECT_TRUE(uses[1].IsStandalone());
+	EXPECT_TRUE((uses[0].Default == EmptyDefaultText && uses[1].Default == ImportedMaterialText)
+		|| (uses[1].Default == EmptyDefaultText && uses[0].Default == ImportedMaterialText)) << recorded.CStr();
 	EXPECT_EQ(uses[2].MaterialPath, "/Project/Цегла.frtmat.yml");
+	for (const SMaterialUse& use : uses)
+	{
+		EXPECT_TRUE(use.IsStandalone()) << use.MaterialPath.CStr();
+	}
 	for (const SMaterialUse& use : uses)
 	{
 		EXPECT_FALSE(use.Guid.IsValid()) << "no asset manager attached: -";

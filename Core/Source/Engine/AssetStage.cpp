@@ -34,6 +34,7 @@
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/DataAssetType.h"
@@ -99,10 +100,6 @@ struct CAssetStage::SImpl
 	std::unique_ptr<assets::CLoadSet> ModuleSet;
 	std::unique_ptr<CStreamableManager> Manager;
 	std::unique_ptr<assets::CAssetManager> Assets;
-	// M7 decision 4: the stage's material bridge, installed from StartUp to ShutDown, and the bridge it found installed
-	// (a test's scoped one, else null), which ShutDown puts back.
-	std::unique_ptr<assets::CMaterialBridge> MaterialBridge;
-	assets::CMaterialBridge* PreviousMaterialBridge = nullptr;
 	// M8 decision 31: the GpuTextures pool's exit line, printed once (dev).
 	bool bTexturesLinePrinted = false;
 	// M9a decision 44: the geometry exit line, printed once (every configuration).
@@ -113,6 +110,10 @@ struct CAssetStage::SImpl
 	uint64 StartReads = 0u;
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
 	std::unordered_set<FString> ReportedLeaks;
+	// M9a decision 44: an armed module-reload line (ArmModuleReloadLine), printed by the Pump that finds its frames rendered.
+	std::optional<SAssetStageFigures> PendingReload;
+	TUniqueFunction<uint64 ()> PendingReloadUpdates;
+	uint64 PendingReloadBase = 0u;
 
 	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged;
 	// the full Pumps since it was armed (the first is never the line's: M8's textures are claimed by the renderer's first
@@ -265,6 +266,13 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 		stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, static_cast<double>(stats.UploadedBytes) / MiB,
 		stats.WaitMsTotal, stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
 		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
+}
+
+// M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool (the resident figure the
+// manager's admission reads stays the CpuData pool's slots').
+double ChargedMiB (CStreamableManager& Manager)
+{
+	return static_cast<double>(assets::GetCpuDataPool(Manager).GetChargedBytes()) / (1024.0 * 1024.0);
 }
 
 // The leak report's lines ("[assets] leaked ..."), each logged once as a warning of its own; a line Reported holds already
@@ -729,12 +737,6 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	{
 		pool.WatchHighWater(s.Desc.MemoryPool, assets::CpuDataHighWaterBytes);
 	}
-	// The material bridge (M7 decision 4): one live SMaterial per material GUID for the stage's life, installed for the
-	// material asset type and the façade. A texture the asset decides is its canonical id, which the GPU scene claims (M8
-	// decisions 10, 11): no file is resolved for it in any mode.
-	s.MaterialBridge = std::make_unique<assets::CMaterialBridge>();
-	s.PreviousMaterialBridge = assets::GetInstalledMaterialBridge();
-	assets::SetMaterialBridge(s.MaterialBridge.get());
 #if FRT_WITH_DEV_TOOLS
 	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
 #endif
@@ -758,6 +760,18 @@ void CAssetStage::Pump (uint64 Frame)
 	{
 		s.NotePublished();
 	}
+	// M9a decision 44: an armed module-reload line, once the rebuilt world rendered its fourth frame (the frame before this
+	// Pump), or after the reload's first frame without a renderer.
+	if (s.PendingReload)
+	{
+		const uint64 rendered = s.PendingReloadUpdates ? s.PendingReloadUpdates() - s.PendingReloadBase : 1u;
+		if (rendered >= (s.PendingReloadUpdates ? 4u : 1u))
+		{
+			LogModuleReload(*s.PendingReload, static_cast<uint32>(rendered));
+			s.PendingReload.reset();
+			s.PendingReloadUpdates.Reset();
+		}
+	}
 	// The registry's commits and the build service's tick are the full Pump's step 2 (the catalog's Tick): nothing else
 	// pumps the registry.
 	CStreamableManager::CEngineAccess(*s.Manager).Pump(assets::SPumpParams { Frame, s.FinalizeBudgetMs });
@@ -772,16 +786,40 @@ void CAssetStage::Pump (uint64 Frame)
 		uint32 raw = 0u;
 		uint32 material = 0u;
 		uint32 texture = 0u;
+		uint32 model = 0u;
+		uint32 mesh = 0u;
+		uint32 unknown = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
 			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
 			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
 			texture += kind == assets::EAssetTypeIndex::Texture ? 1u : 0u;
+			model += kind == assets::EAssetTypeIndex::Model ? 1u : 0u;
+			mesh += kind == assets::EAssetTypeIndex::Mesh ? 1u : 0u;
+			unknown += kind == assets::EAssetTypeIndex::Invalid ? 1u : 0u;
 		}
+		// M9a decision 44: transient models and meshes count too (FromMesh's, the portal quad's), resident now; a transient's
+		// published change names a derived id no catalog holds (counted above as unknown, left out of the total instead).
+		const assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
+		uint32 transients = 0u;
+		table.ForEachLive([&] (assets::HAsset Slot)
+		{
+			const assets::EAssetState state = table.GetState(Slot);
+			const assets::EAssetTypeIndex type = table.GetAssetType(Slot);
+			if ((state != assets::EAssetState::Ready && state != assets::EAssetState::Cached) || table.Find(table.GetId64(Slot)) == Slot
+				|| (type != assets::EAssetTypeIndex::Model && type != assets::EAssetTypeIndex::Mesh))
+			{
+				return;
+			}
+			model += type == assets::EAssetTypeIndex::Model ? 1u : 0u;
+			mesh += type == assets::EAssetTypeIndex::Mesh ? 1u : 0u;
+			++transients;
+		});
 		const assets::SStreamingStats stats = s.Manager->GetStats();
-		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}), failed {}, sync loads {}", Frame,
-			s.Published.size(), data, raw, material, texture, stats.FailedTotal, stats.SyncLoadsInGameplay);
+		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}, model {}, mesh {}), failed {}, sync loads {}",
+			Frame, s.Published.size() - unknown + transients, data, raw, material, texture, model, mesh, stats.FailedTotal,
+			stats.SyncLoadsInGameplay);
 		s.bIdleLineLogged = true;
 		s.Published = {};
 	}
@@ -825,8 +863,8 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
 	// The stage's sets go first, as in ShutDown: what they hold is no leak, so the leak report names only what something
 	// else still holds - a host's leak, or a static of the module, which its unload releases. The Module set dies with its
-	// module (the barrier's Callbacks phase clears it too); the Global set holds what the engine keeps for its life - from
-	// M7 the material façade's materials (decision 6), whose live objects the material bridge keeps valid.
+	// module (the barrier's Callbacks phase clears it too); the Global set holds what the engine keeps for its life (the
+	// fonts, the defaults).
 	s.ModuleSet->Clear();
 	s.GlobalSet->Clear();
 	FString report;
@@ -848,7 +886,7 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	{
 		return table.GetState(Slot) == assets::EAssetState::Unbound;
 	});
-	log::Info(log::Assets, "exit: released {} game payloads, {} leaked", released, leaked);
+	log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", released, leaked, ChargedMiB(*s.Manager));
 	s.bExitLinePrinted = true;
 #endif
 }
@@ -862,6 +900,8 @@ void CAssetStage::ShutDown ()
 	}
 	s.bShutDown = true;
 	s.bRunning = false;
+	s.PendingReload.reset();
+	s.PendingReloadUpdates.Reset();
 
 #if FRT_WITH_DEV_TOOLS
 	// M8 decision 31's textures line when no exit printed it and a pool is still installed (a host that skipped the exit).
@@ -898,6 +938,7 @@ void CAssetStage::ShutDown ()
 		s.Dispatcher->DrainForBarrier();
 		s.Desc.Pool->CancelAllAndDrain();
 		uint32 gamePayloads = 0u;
+		const double chargedMiB = ChargedMiB(*s.Manager);
 		if (!s.bExitLinePrinted)
 		{
 			table.ForEachLive([&] (assets::HAsset Slot)
@@ -911,17 +952,9 @@ void CAssetStage::ShutDown ()
 		}
 		(void)engine.UnloadAll();
 		(void)s.Dispatcher->DrainCompletions([] (assets::SIoGroupResult&) {});
-		// Every slot unloaded: the material bridge goes (M7 decision 4), the bridge found at StartUp installed again. Only
-		// its references go: a live material a model or the façade still holds stays valid.
-		if (s.MaterialBridge != nullptr)
-		{
-			frt_assert(assets::GetInstalledMaterialBridge() == s.MaterialBridge.get());
-			assets::SetMaterialBridge(s.PreviousMaterialBridge);
-			s.MaterialBridge.reset();
-		}
 		if (!s.bExitLinePrinted)
 		{
-			log::Info(log::Assets, "exit: released {} game payloads, {} leaked", gamePayloads, leaked);
+			log::Info(log::Assets, "exit: released {} game payloads, {} leaked, cpu data charged {:.1f} MiB", gamePayloads, leaked, chargedMiB);
 			s.bExitLinePrinted = true;
 		}
 		// The data types' pool is the manager's; their placeholders go once no slot can show them.
@@ -1057,10 +1090,6 @@ assets::CLoadSet& CAssetStage::GetModuleAssets () const
 	return *Impl->ModuleSet;
 }
 
-assets::CMaterialBridge* CAssetStage::GetMaterialBridge () const noexcept
-{
-	return Impl->MaterialBridge.get();
-}
 
 assets::CLoadSet& CAssetStage::GetGlobalAssets () const
 {
@@ -1111,12 +1140,24 @@ SAssetStageFigures CAssetStage::GetFigures () const
 	table.ForEachLive([&] (assets::HAsset Slot)
 	{
 		const assets::EAssetState state = table.GetState(Slot);
-		figures.Resident += state == assets::EAssetState::Ready || state == assets::EAssetState::Cached ? 1u : 0u;
+		if (state == assets::EAssetState::Ready || state == assets::EAssetState::Cached)
+		{
+			++figures.Resident;
+			figures.ResidentSlots.push_back(Slot);
+		}
 	});
 #if FRT_WITH_DEV_TOOLS
 	figures.Builds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds - s.StartBuilds : 0u;
 #endif
 	figures.Reads = s.Dispatcher->GetStats().GroupsIssued - s.StartReads;
+	figures.Imports = assets::GetModelImportsCount();
+	if (const assets::IGeometryPool* const pool = assets::GetInstalledGeometryPool())
+	{
+		const assets::SGeometryPoolStats stats = pool->GetStats();
+		figures.CookedMeshUploads = stats.UploadsCooked;
+		figures.CookedBlasBuilds = stats.BlasBuiltCooked;
+		figures.TransientMeshes = stats.UsedTransient;
+	}
 	return figures;
 }
 
@@ -1166,11 +1207,45 @@ void CAssetStage::NoteWorldBuilt ()
 	Impl->bIdleLineArmed = true;
 }
 
-void CAssetStage::LogModuleReload (const SAssetStageFigures& Before) const
+void CAssetStage::LogModuleReload (const SAssetStageFigures& Before, uint32 Frames) const
 {
 	const SAssetStageFigures after = GetFigures();
-	log::Info("module", "reload: resident {} -> {}, builds {}, reads {}", Before.Resident, after.Resident,
-		after.Builds - std::min(after.Builds, Before.Builds), after.Reads - std::min(after.Reads, Before.Reads));
+	const auto delta = [] (auto After, auto Earlier) { return After - std::min(After, Earlier); };
+	uint32 revived = 0u;
+	for (const assets::HAsset slot : Before.ResidentSlots)
+	{
+		revived += std::find(after.ResidentSlots.begin(), after.ResidentSlots.end(), slot) != after.ResidentSlots.end() ? 1u : 0u;
+	}
+	log::Info("module", "reload: resident {} -> {}, builds {}, reads {}, imports {}, cooked mesh uploads {}, cooked blas builds {}, transient "
+		"meshes {}, slots revived {}, frames {}", Before.Resident, after.Resident, delta(after.Builds, Before.Builds),
+		delta(after.Reads, Before.Reads), delta(after.Imports, Before.Imports), delta(after.CookedMeshUploads, Before.CookedMeshUploads),
+		delta(after.CookedBlasBuilds, Before.CookedBlasBuilds), delta(after.TransientMeshes, Before.TransientMeshes), revived, Frames);
+}
+
+void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates)
+{
+	SImpl& s = *Impl;
+	s.PendingReload = Before;
+	s.PendingReloadBase = RenderedUpdates ? RenderedUpdates() : 0u;
+	s.PendingReloadUpdates = std::move(RenderedUpdates);
+}
+
+assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
+	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports)
+{
+	// The asset type by name in the manager's own registry (the process's in a stage; a test world's may hold the Core types at
+	// other indices), and the slot's reflected type the one of that name (frt.Mesh, frt.Model, frt.Material): what a typed
+	// handle of the payload checks it against (TAssetPtr::FromSlot).
+	const assets::CAssetTypeRegistry* const types = Manager.GetDesc().AssetTypes;
+	const assets::CAssetTypeRegistry& registry = types != nullptr ? *types : assets::CAssetTypeRegistry::Get();
+	const std::optional<assets::EAssetTypeIndex> index = registry.FindExact(AssetType);
+	if (!index.has_value())
+	{
+		return {};
+	}
+	const reflect::TypeId type = assets::detail::FindRefTypeId(AssetType);
+	return CStreamableManager::CEngineAccess(Manager).RegisterTransient(Identity, *index, type, Chunks, Imports,
+		assets::ETransientPublish::Now);
 }
 
 void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)

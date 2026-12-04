@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Graphics/ModelTestWorld.h"
 
 #include "ECS/CoreComponents.h"
 #include "ECS/Sys_Transform.h"
@@ -377,15 +378,13 @@ TEST(ExtractPortals, DestroyedPortalDropsOut)
 
 namespace
 {
-/** A model with InSectionCount sections, enough for the hit-group prefix sums. */
-memory::TRefShared<graphics::SRenderModel> MakeModel (uint32 InSectionCount)
+/**
+ * A Ready model whose mesh has InSectionCount sections, enough for the hit-group prefix sums (M9a: a transient model,
+ * SRenderModel::FromMesh, registered through the test's CModelTestWorld, which every mesh test makes first).
+ */
+assets::TAssetPtr<graphics::SRenderModel> MakeModel (uint32 InSectionCount)
 {
-	auto model = memory::NewShared<graphics::SRenderModel>();
-	for (uint32 i = 0u; i < InSectionCount; ++i)
-	{
-		model->Sections.Add(graphics::SRenderSection{});
-	}
-	return model;
+	return graphics::SRenderModel::FromMesh(test::CModelTestWorld::MakeSectionedMesh(InSectionCount));
 }
 
 EntityId SpawnMesh (CWorld& InWorld, const Vector3r& InTranslation, uint32 InSectionCount = 1u)
@@ -399,6 +398,7 @@ EntityId SpawnMesh (CWorld& InWorld, const Vector3r& InTranslation, uint32 InSec
 TEST(ExtractMeshInstances, EmptyWorldAppendsNothing)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 
 	TArray<graphics::SMeshInstance> instances;
@@ -410,6 +410,7 @@ TEST(ExtractMeshInstances, EmptyWorldAppendsNothing)
 TEST(ExtractMeshInstances, CarriesEntityModelAndTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -436,6 +437,7 @@ TEST(ExtractMeshInstances, CarriesEntityModelAndTransform)
 TEST(ExtractMeshInstances, MatchesTheSTransformRaytracingTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -478,6 +480,7 @@ TEST(ExtractMeshInstances, MatchesTheSTransformRaytracingTransform)
 TEST(ExtractMeshInstances, HiddenAndModellessEntitiesAreSkipped)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -501,6 +504,7 @@ TEST(ExtractMeshInstances, HiddenAndModellessEntitiesAreSkipped)
 TEST(ExtractMeshInstances, OriginIsSubtractedBeforeNarrowing)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -522,6 +526,7 @@ TEST(ExtractMeshInstances, OriginIsSubtractedBeforeNarrowing)
 TEST(ExtractMeshInstances, OrderIsStableWhileTheSetIsUnchanged)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -558,6 +563,7 @@ TEST(ExtractMeshInstances, OrderIsStableWhileTheSetIsUnchanged)
 TEST(ExtractMeshInstances, StructuralVersionIsTheRefitVersusRebuildSignal)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -581,6 +587,7 @@ TEST(ExtractMeshInstances, StructuralVersionIsTheRefitVersusRebuildSignal)
 TEST(ExtractMeshInstances, DestroyedInstanceDropsOut)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -605,6 +612,7 @@ TEST(ExtractMeshInstances, DestroyedInstanceDropsOut)
 TEST(ExtractMeshInstances, ModelReferenceSurvivesPoolGrowth)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -624,13 +632,14 @@ TEST(ExtractMeshInstances, ModelReferenceSurvivesPoolGrowth)
 	for (uint32 i = 0u; i < instances.Count(); ++i)
 	{
 		ASSERT_NE(instances[i].Model, nullptr) << "instance " << i;
-		EXPECT_EQ(instances[i].Model->Sections.Count(), 1u + (i % 3u));
+		EXPECT_EQ(test::CModelTestWorld::GetSectionCount(*instances[i].Model), 1u + (i % 3u));
 	}
 }
 
 TEST(ExtractMeshInstances, InheritsAParentTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -652,6 +661,7 @@ TEST(ExtractMeshInstances, InheritsAParentTransform)
 TEST(ExtractMeshInstances, DoesNotDirtyWhatItReads)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -708,6 +718,7 @@ TEST(ToWorldMatrix, RoundTripsSTransformsWorldMatrix)
 TEST(ToWorldMatrix, RoundTripsAnEcsInstanceTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 

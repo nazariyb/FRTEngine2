@@ -1,35 +1,31 @@
 // The model kernel's golden (Assets/Pipeline/Builders/ModelKernel.h, Assets/Types/MeshDerived.h; AssetManager-Design §7.7,
-// §14.3 "pure kernel first"; M9a decision 19; piece K9a). Invariant: Core-Test/Assets/Golden/MeshKernel-Demo.txt holds what
-// the runtime made of the Demo template's meshes before the model kernel existed, and the kernel reproduces every line, in
-// every configuration, Release included (packaged Release imports through the kernel until R9b's switch, and MSVC 14.38 has
-// miscompiled Release code before):
-// - per committed Demo glTF (every file of Demo's own mounts the Model.Gltf importer claims, in mount path order), loaded
-//   through SRenderModel::LoadFromFile (Assimp, then ConvertModel, and each material's default from ConvertMaterial) with a
-//   detached material library and no texture override, and its derived data through ComputeMeshDerived: "<mount path>
-//   vertices <n> indices <m> sections <s> materials <k> " and the mesh-contents line (Assets/Types/MeshContentsLine.h: the
-//   vertex, index and RT streams' bytes, the sections and the derived bounds, areas and centroids, each a BLAKE3-160); then
-//   per Assimp material "<mount path> material <N> gltf <Order[N]> default <h>", the glTF material Assimp's index N is
-//   (GltfAssimpMaterialOrder; "default" for the material Assimp appends) and the XXH3-64 of the default ImportMaterial(N)
-//   gave, as the material-use recorder formats it (texture strings relative to the model's folder; the recorder is dev-only,
-//   so the test formats that text itself in every configuration - Release checks the 18 fields too - and, where the
-//   recorder is built, holds its text equal to the recorder's for every material); or "<mount path> failed <reason>" for a
-//   file today's code cannot import (decision 62; none: all six import);
+// §14.3 "pure kernel first"; M9a decisions 3, 18, 19; pieces K9a, K9b, then R9b). Invariant: Core-Test/Assets/Golden/
+// MeshKernel-Demo.txt holds what the runtime made of the Demo template's meshes before the model kernel existed, and the
+// kernel reproduces every line, in every configuration, Release included (MSVC 14.38 has miscompiled Release code before):
+// - per committed Demo glTF (every file of Demo's own mounts the Model.Gltf importer claims, in mount path order), imported
+//   through the one import function and I/O system (ImportGltfScene over the test's own platform:: file source, one counted
+//   Assimp import; the runtime's SRenderModel::LoadFromFile import went with module ABI 10), then ConvertModel and
+//   ComputeMeshDerived: "<mount path> vertices <n> indices <m> sections <s> materials <k> " and the mesh-contents line
+//   (Assets/Types/MeshContentsLine.h: the vertex, index and RT streams' bytes, the sections and the derived bounds, areas and
+//   centroids, each a BLAKE3-160); then per Assimp material "<mount path> material <N> gltf <Order[N]> default <h>", the
+//   glTF material Assimp's index N is (GltfAssimpMaterialOrder; "default" for the material Assimp appends) and the XXH3-64
+//   of the default v9's ImportMaterial(N) gave - reproduced over the same scene by LegacyModelImportForTest.h's
+//   ImportLegacyMaterial - as the material-use recorder formats it (texture strings relative to the model's folder; the
+//   recorder is dev-only, so the test formats that text itself in every configuration - Release checks the 18 fields too -
+//   and, where the recorder is built, holds its text equal to the recorder's for every material); or "<mount path> failed
+//   <reason>" for a file today's code cannot import (decision 62; none: all six import);
 // - per distinct procedural mesh the templates build (Demo's BuildWorld, Demo's portal quad, Blank's shapes), through its
-//   generator, SRenderModel::FromMesh and ComputeMeshDerived: "transient <generator call> " and the mesh-contents line;
-// - where the GPU scene is built (dev builds with the renderer), the model and transient lines through EnsureModel's CPU part
-//   (ComputeModelGpuInputsForTest), so what the GPU scene uploads is the kernel's.
+//   generator (since module ABI 10 returning through MakeMesh, decision 3: one section over every vertex) and
+//   ComputeMeshDerived: "transient <generator call> " and the mesh-contents line. (The GPU scene's CPU seam the lines were
+//   also compared through, ComputeModelGpuInputsForTest, went with decision 30: the GPU scene uploads the payload's streams.)
 // The golden is a frozen record of the runtime before the kernel, written once, in Development, by this test's update mode at
-// K9a's second commit from SRenderModel::LoadFromFile and EnsureModel's CPU part as they were (Debug reproduced every line).
-// Since the next commit both are the kernel, so nothing can write the record again without checking the kernel against its own
-// output: FRT_UPDATE_GOLDENS=1 fails here and writes nothing, and the lines are still compared. The reader is strict (header,
-// the shape of every line, mount path order, the materials of each model in index order, the models exactly Demo's committed
-// glTFs, the transients exactly the templates' calls). Each LoadFromFile counts one Assimp import (NoteModelImport). The
-// models are read in place, read-only.
-// From K9b (decision 18) LoadFromFile imports through the one import function, ImportGltfScene, and the one I/O system; each
-// model line is also made by the route that outlives LoadFromFile (R9b deletes it): ImportGltfScene over the test's own
-// platform:: file source, ConvertModel and ComputeMeshDerived, one counted import, and it equals the golden's line too.
+// K9a's second commit. Since the next commit the lines are the kernel's, so nothing can write the record again without
+// checking the kernel against its own output: FRT_UPDATE_GOLDENS=1 fails here and writes nothing, and the lines are still
+// compared. The reader is strict (header, the shape of every line, mount path order, the materials of each model in index
+// order, the models exactly Demo's committed glTFs, the transients exactly the templates' calls). The models are read in
+// place, read-only.
 // TheAssimpMaterialOrderMatchesAssimp holds the golden's "gltf <Order[N]>" to Assimp itself (decision 10): on all six Demo
-// glTFs, ImportMaterial(N)'s base colour, metallic and roughness factors and its base-colour, normal and metallic-roughness
+// glTFs, the legacy default's base colour, metallic and roughness factors and its base-colour, normal and metallic-roughness
 // texture URIs are glTF material Order[N]'s (GltfAssimpMaterialOrder over cgltf's parse), read from the JSON by Core's own
 // JSON reader (Core-Test does not see cgltf's header); Sponza's 25 materials differ in those facts and its order is not the
 // document's, so a wrong order fails.
@@ -48,6 +44,7 @@
 #include <vector>
 
 #include "TestCommon.h"
+#include "Assets/Builders/LegacyModelImportForTest.h"
 
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Pipeline/GltfParse.h"
@@ -65,13 +62,8 @@
 #include "Graphics/GeometryScript.h"
 #include "Graphics/Mesh.h"
 #include "Graphics/MeshGeneration.h"
-#include "Graphics/Model.h"
 #include "Enum.h"
-#include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialFields.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
-#include "Graphics/SColor.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -80,12 +72,9 @@
 #include "Reflect/DataTreeJson.h"
 #include "Text/Uri.h"
 
-#if !defined(FRT_HEADLESS)
-#include "Graphics/Render/Scene/GpuScene.h"
-#endif
-
 using namespace frt;
 using namespace frt::assets;
+using namespace frt::test::models;
 
 
 namespace
@@ -249,63 +238,20 @@ std::span<const uint8> AsBytes (const void* Data, size_t Size)
 	return std::span<const uint8>(static_cast<const uint8*>(Data), Size);
 }
 
-// Model's sections as the kernel's section records (the derived fields still zero).
-std::vector<graphics::SMeshSection> ToMeshSections (const graphics::SRenderModel& Model)
+FString ContentsThroughKernel (std::span<const graphics::SVertex> Vertices, std::span<const uint32> Indices,
+	std::vector<graphics::SMeshSection>& Sections)
 {
-	std::vector<graphics::SMeshSection> sections(Model.Sections.Count());
-	for (uint32 s = 0u; s < Model.Sections.Count(); ++s)
-	{
-		const graphics::SRenderSection& from = Model.Sections[s];
-		graphics::SMeshSection& to = sections[s];
-		to.IndexOffset = from.IndexOffset;
-		to.IndexCount = from.IndexCount;
-		to.VertexOffset = from.VertexOffset;
-		to.VertexCount = from.VertexCount;
-		to.MaterialIndex = from.MaterialIndex;
-	}
-	return sections;
-}
-
-FString FormatContents (const graphics::SRenderModel& Model, std::span<const uint8> RtVertices, std::span<const graphics::SMeshSection> Sections,
-	const DirectX::XMFLOAT3& BoundsMin, const DirectX::XMFLOAT3& BoundsMax)
-{
+	SMeshDerived derived;
+	ComputeMeshDerived(Vertices, Indices, Sections, derived);
 	SMeshContents contents;
-	contents.Vertices = AsBytes(Model.Vertices.GetData(), static_cast<size_t>(Model.Vertices.Count()) * SVertexBytes);
-	contents.Indices = AsBytes(Model.Indices.GetData(), static_cast<size_t>(Model.Indices.Count()) * sizeof(uint32));
-	contents.RtVertices = RtVertices;
+	contents.Vertices = AsBytes(Vertices.data(), Vertices.size() * SVertexBytes);
+	contents.Indices = AsBytes(Indices.data(), Indices.size_bytes());
+	contents.RtVertices = derived.RtVertices;
 	contents.Sections = Sections;
-	contents.BoundsMin = BoundsMin;
-	contents.BoundsMax = BoundsMax;
+	contents.BoundsMin = derived.BoundsMin;
+	contents.BoundsMax = derived.BoundsMax;
 	return FormatMeshContentsLine(contents);
 }
-
-// A model's (or a transient mesh's) mesh-contents line, its derived data through the kernel (ComputeMeshDerived).
-FString ContentsThroughKernel (const graphics::SRenderModel& Model)
-{
-	std::vector<graphics::SMeshSection> sections = ToMeshSections(Model);
-	SMeshDerived derived;
-	ComputeMeshDerived(std::span<const graphics::SVertex>(Model.Vertices.GetData(), Model.Vertices.Count()),
-		std::span<const uint32>(Model.Indices.GetData(), Model.Indices.Count()), sections, derived);
-	return FormatContents(Model, derived.RtVertices, sections, derived.BoundsMin, derived.BoundsMax);
-}
-
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-// The same line through EnsureModel's CPU part (ComputeModelGpuInputsForTest), which the GPU scene uploads from.
-FString ContentsThroughGpuScene (const graphics::SRenderModel& Model)
-{
-	graphics::SModelGpuInputs inputs;
-	graphics::ComputeModelGpuInputsForTest(Model, inputs);
-	std::vector<graphics::SMeshSection> sections = ToMeshSections(Model);
-	for (uint32 s = 0u; s < Model.Sections.Count(); ++s)
-	{
-		sections[s].Area = inputs.SectionArea[s];
-		sections[s].Centroid = inputs.SectionCentroid[s];
-		sections[s].BoundsMin = inputs.SectionBoundsMin[s];
-		sections[s].BoundsMax = inputs.SectionBoundsMax[s];
-	}
-	return FormatContents(Model, inputs.RtVertices, sections, inputs.BoundsMin, inputs.BoundsMax);
-}
-#endif
 
 // Assimp's material order of a glTF, through cgltf (GltfAssimpMaterialOrder); nullopt with Error when it does not parse.
 std::optional<std::vector<uint32>> ReadMaterialOrder (const std::filesystem::path& File, FString& Error)
@@ -430,68 +376,47 @@ FString FormatRecordedDefault (const graphics::SMaterialFields& M)
 	return text;
 }
 
-/**
- * A glTF's files read by path through platform:: (the test's file source for the one recording I/O system, as LoadFromFile's
- * until R9b): the root by its path, every other name Assimp opens as a file path.
- */
-class CGoldenFileSource final : public IGltfFileSource
+struct SModelLines
 {
-public:
-	explicit CGoldenFileSource (const std::filesystem::path& InFile)
-		: File(InFile)
-	{}
-
-	std::optional<std::span<const uint8>> ReadRoot () override
-	{
-		if (!Root)
-		{
-			Root = platform::ReadFileBytes(File);
-		}
-		return Root ? std::optional<std::span<const uint8>>(*Root) : std::nullopt;
-	}
-
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
-	{
-		return platform::ReadFileBytes(Name.ToPath());
-	}
-
-private:
-	std::filesystem::path File;
-	std::optional<std::vector<uint8>> Root;
+	std::vector<FString> Lines;
+	uint64 Imports = 0u;
 };
 
-// A model's line through the route that outlives LoadFromFile: ImportGltfScene over the test's file source (the settings'
-// defaults), ConvertModel and ComputeMeshDerived; OutImports: the imports it counted.
-FString ModelLineThroughImport (const SModelFile& Model, uint64& OutImports)
+SModelLines LinesThroughKernel (const SModelFile& Model)
 {
+	SModelLines out;
 	const uint64 importsBefore = GetModelImportsCount();
 	const FString name = FString::FromPath(Model.File);
-	CGoldenFileSource files(Model.File);
+	CModelFileSource files(Model.File);
 	CAssimpRecordingIo io(files, name.View());
 	CGltfScene scene;
 	FString error;
 	const bool bImported = ImportGltfScene(io.GetIoSystem(), name.View(), SModelSettingsEcho {}, scene, error);
-	OutImports = GetModelImportsCount() - importsBefore;
+	out.Imports = GetModelImportsCount() - importsBefore;
 	if (!bImported)
 	{
-		return FString::Format("{} failed {}", Model.MountPath, error);
+		out.Lines.push_back(FString::Format("{} failed {}", Model.MountPath, error));
+		return out;
 	}
 	// Decision 10's checks hold on the file (Translate's), so Assimp's material count is the retrieval order's plus its default.
 	const std::optional<std::span<const uint8>> root = files.ReadRoot();
 	const TGltfDataPtr document = root ? ParseGltfJson(*root, &error) : TGltfDataPtr();
 	if (!document)
 	{
-		return FString::Format("{} failed {}", Model.MountPath, error);
+		out.Lines.push_back(FString::Format("{} failed {}", Model.MountPath, error));
+		return out;
 	}
 	const std::vector<uint32> order = GltfAssimpMaterialOrder(*document);
 	if (!CheckGltfMaterialOrder(*scene.Get(), *document, order, error))
 	{
-		return FString::Format("{} failed {}", Model.MountPath, error);
+		out.Lines.push_back(FString::Format("{} failed {}", Model.MountPath, error));
+		return out;
 	}
 	SModelStreams streams;
 	if (!ConvertModel(*scene.Get(), SModelConvertOptions {}, streams, error))
 	{
-		return FString::Format("{} failed {}", Model.MountPath, error);
+		out.Lines.push_back(FString::Format("{} failed {}", Model.MountPath, error));
+		return out;
 	}
 	std::vector<graphics::SMeshSection> sections(streams.Sections.size());
 	for (size_t s = 0u; s < streams.Sections.size(); ++s)
@@ -499,64 +424,17 @@ FString ModelLineThroughImport (const SModelFile& Model, uint64& OutImports)
 		const SModelSection& from = streams.Sections[s];
 		sections[s] = graphics::SMeshSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex };
 	}
-	SMeshDerived derived;
-	ComputeMeshDerived(streams.Vertices, streams.Indices, sections, derived);
-	SMeshContents contents;
-	contents.Vertices = AsBytes(streams.Vertices.data(), streams.Vertices.size() * SVertexBytes);
-	contents.Indices = AsBytes(streams.Indices.data(), streams.Indices.size() * sizeof(uint32));
-	contents.RtVertices = derived.RtVertices;
-	contents.Sections = sections;
-	contents.BoundsMin = derived.BoundsMin;
-	contents.BoundsMax = derived.BoundsMax;
-	return FString::Format("{} vertices {} indices {} sections {} materials {} {}", Model.MountPath, streams.Vertices.size(), streams.Indices.size(),
-		streams.Sections.size(), order.size() + 1u, FormatMeshContentsLine(contents));
-}
-
-// What one model's lines are made of now: its golden lines (the model line and one line per Assimp material, or its failed
-// line), and, in dev builds with the renderer, its model line through the GPU scene's seam as well.
-struct SModelLines
-{
-	std::vector<FString> Lines;
-	FString ModelLineThroughGpuScene;
-	uint64 Imports = 0u;   // the Assimp imports LoadFromFile counted (NoteModelImport)
-};
-
-// A model's golden lines through the kernel: LoadFromFile (Assimp, then ConvertModel, and each material's default from
-// ConvertMaterial and the runtime's texture probe), then ComputeMeshDerived. A material line's default hash is over the
-// recorder's text (FormatRecordedDefault; the recorder's own where it is built, which must be the same text).
-SModelLines LinesThroughKernel (const SModelFile& Model)
-{
-	SModelLines out;
-	FString error;
-	const std::optional<std::vector<uint32>> order = ReadMaterialOrder(Model.File, error);
-	if (!order)
+	out.Lines.push_back(FString::Format("{} vertices {} indices {} sections {} materials {} {}", Model.MountPath,
+		streams.Vertices.size(), streams.Indices.size(), streams.Sections.size(), scene.Get()->mNumMaterials,
+		ContentsThroughKernel(streams.Vertices, streams.Indices, sections)));
+	for (uint32 n = 0u; n < scene.Get()->mNumMaterials; ++n)
 	{
-		out.Lines.push_back(FString::Format("{} failed {}", Model.MountPath, error));
-		return out;
-	}
-	// Detached: each material is a transient of its default (ImportMaterial's), read from no file and written to none.
-	graphics::CMaterialLibrary library;
-	const uint64 importsBefore = GetModelImportsCount();
-	const graphics::SRenderModel model = graphics::SRenderModel::LoadFromFile(Model.File, {}, library);
-	out.Imports = GetModelImportsCount() - importsBefore;
-	if (model.Vertices.IsEmpty() && model.Sections.IsEmpty() && model.Materials.IsEmpty())
-	{
-		out.Lines.push_back(FString::Format("{} failed today's import gives an empty model", Model.MountPath));
-		return out;
-	}
-	const FString counts = FString::Format("{} vertices {} indices {} sections {} materials {}", Model.MountPath, model.Vertices.Count(),
-		model.Indices.Count(), model.Sections.Count(), model.Materials.Count());
-	out.Lines.push_back(FString::Format("{} {}", counts, ContentsThroughKernel(model)));
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-	out.ModelLineThroughGpuScene = FString::Format("{} {}", counts, ContentsThroughGpuScene(model));
-#endif
-	for (uint32 n = 0u; n < model.Materials.Count(); ++n)
-	{
-		const FString gltf = n < order->size() ? FString::Format("{}", (*order)[n]) : FString(n == order->size() ? "default" : "none");
-		const FString text = FormatRecordedDefault(graphics::ToMaterialFields(*model.Materials[n]));
+		const FString gltf = n < order.size() ? FString::Format("{}", order[n]) : FString(n == order.size() ? "default" : "none");
+		const graphics::SMaterialFields material = ImportLegacyMaterial(*scene.Get(), n, Model.File);
+		const FString text = FormatRecordedDefault(material);
 		EXPECT_FALSE(text.IsEmpty()) << Model.MountPath.CStr() << " material " << n << ": the default's text was refused";
 #if FRT_WITH_DEV_TOOLS
-		EXPECT_EQ(text, graphics::FormatMaterialDefault(*model.Materials[n])) << Model.MountPath.CStr() << " material " << n
+		EXPECT_EQ(text, graphics::FormatMaterialDefault(material)) << Model.MountPath.CStr() << " material " << n
 			<< ": the test's copy of the recorder's text (FormatRecordedDefault) differs from the recorder's own";
 #endif
 		out.Lines.push_back(FString::Format("{} material {} gltf {} default {:016x}", Model.MountPath, n, gltf, hash::Xxh3_64(text.View())));
@@ -564,17 +442,13 @@ SModelLines LinesThroughKernel (const SModelFile& Model)
 	return out;
 }
 
-// A transient mesh's golden line through its generator, FromMesh and the kernel; and through the GPU scene's seam where
-// there is one (dev builds with the renderer; empty elsewhere).
-std::pair<FString, FString> TransientLinesThroughKernel (const STransientCall& Call)
+FString TransientLineThroughKernel (const STransientCall& Call)
 {
-	const graphics::SRenderModel model = graphics::SRenderModel::FromMesh(Call.Make());
-	std::pair<FString, FString> lines;
-	lines.first = FString::Format("{} {} {}", TransientWord, Call.Call, ContentsThroughKernel(model));
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-	lines.second = FString::Format("{} {} {}", TransientWord, Call.Call, ContentsThroughGpuScene(model));
-#endif
-	return lines;
+	const graphics::SMesh mesh = Call.Make();
+	EXPECT_EQ(mesh.Sections.size(), 1u);
+	std::vector<graphics::SMeshSection> sections(mesh.Sections.begin(), mesh.Sections.end());
+	return FString::Format("{} {} {}", TransientWord, Call.Call,
+		ContentsThroughKernel(mesh.Vertices.AsSpan(), mesh.Indices.AsSpan(), sections));
 }
 
 bool IsHash (FStringView Token)
@@ -788,21 +662,12 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 		"a new model's lines are the kernel's (printed below), each in a commit that says so";
 	EXPECT_EQ(goldenTransients, calls) << "the golden's transient meshes are not the templates' generator calls";
 
-	// Every line, made now through the kernel, equals the golden's, in the golden's order (every configuration, every model
-	// and transient: well under the brief's 20 s in Debug). Where the GPU scene is built (dev builds with the renderer), the
-	// model and transient lines through EnsureModel's CPU part equal them too, so what the GPU scene uploads is the kernel's.
+	// Compare every line in golden order.
 	std::vector<FString> lines;
-	std::vector<FString> gpuSceneLines;
 	for (const SModelFile& model : models)
 	{
 		SModelLines made = LinesThroughKernel(model);
-		EXPECT_EQ(made.Imports, 1u) << model.MountPath.CStr() << ": LoadFromFile counts its one Assimp import (NoteModelImport)";
-		uint64 directImports = 0u;
-		const FString direct = ModelLineThroughImport(model, directImports);
-		EXPECT_EQ(directImports, 1u) << model.MountPath.CStr() << ": ImportGltfScene counts its one Assimp import";
-		EXPECT_EQ(direct, made.Lines.empty() ? FString() : made.Lines.front()) << model.MountPath.CStr()
-			<< ": ImportGltfScene, ConvertModel and ComputeMeshDerived give another model line than LoadFromFile";
-		gpuSceneLines.push_back(std::move(made.ModelLineThroughGpuScene));
+		EXPECT_EQ(made.Imports, 1u) << model.MountPath.CStr() << ": ImportGltfScene counts its one Assimp import";
 		for (FString& line : made.Lines)
 		{
 			lines.push_back(std::move(line));
@@ -810,9 +675,7 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 	}
 	for (const STransientCall& call : transients)
 	{
-		std::pair<FString, FString> made = TransientLinesThroughKernel(call);
-		lines.push_back(std::move(made.first));
-		gpuSceneLines.push_back(std::move(made.second));
+		lines.push_back(TransientLineThroughKernel(call));
 	}
 	ASSERT_EQ(lines.size(), golden.size()) << "the kernel gives " << lines.size() << " lines, the golden holds " << golden.size();
 	uint32 compared = 0u;
@@ -822,26 +685,6 @@ TEST(ModelKernelGoldenTest, EveryDemoModelAndTemplateTransientMeshReproducesItsG
 			<< golden[i].Key.CStr() << ") differs from the kernel's";
 		++compared;
 	}
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-	size_t next = 0u;
-	for (const SGoldenLine& line : golden)
-	{
-		if (line.Kind == ELineKind::Material)
-		{
-			continue;
-		}
-		ASSERT_LT(next, gpuSceneLines.size());
-		if (line.Kind == ELineKind::Failed)
-		{
-			++next;   // no model, so no GPU inputs
-			continue;
-		}
-		EXPECT_EQ(gpuSceneLines[next], line.Text) << "MeshKernel-Demo.txt line " << line.Number << " (" << line.Key.CStr()
-			<< ") differs from what the GPU scene's EnsureModel computes";
-		++next;
-	}
-	EXPECT_EQ(next, gpuSceneLines.size());
-#endif
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::printf("[ golden   ] %u lines of %u models and %u transient meshes reproduced in full; %.2f s\n", compared,
 		static_cast<uint32>(models.size()), static_cast<uint32>(transients.size()), seconds);
@@ -952,16 +795,16 @@ TEST(ModelKernelGoldenTest, TheAssimpMaterialOrderMatchesAssimp)
 		const std::vector<SGltfMaterialFacts> facts = ReadGltfMaterialFacts(model.File, error);
 		ASSERT_FALSE(facts.empty()) << error.CStr();
 
-		graphics::CMaterialLibrary library;
-		const graphics::SRenderModel loaded = graphics::SRenderModel::LoadFromFile(model.File, {}, library);
-		ASSERT_EQ(loaded.Materials.Count(), order->size() + 1u) << "Assimp imports the materials its retrieval reaches, then its default";
+		CGltfScene scene;
+		ASSERT_TRUE(ImportModelScene(model.File, scene, error)) << error.CStr();
+		ASSERT_EQ(scene.Get()->mNumMaterials, order->size() + 1u) << "Assimp imports the materials its retrieval reaches, then its default";
 
 		// Assimp's material N is glTF material Order[N]: ImportMaterial(N)'s factors and texture URIs are that material's.
 		for (uint32 n = 0u; n < order->size(); ++n)
 		{
 			ASSERT_LT((*order)[n], facts.size());
 			const SGltfMaterialFacts& expected = facts[(*order)[n]];
-			const graphics::SMaterial& material = *loaded.Materials[n];
+			const graphics::SMaterialFields material = ImportLegacyMaterial(*scene.Get(), n, model.File);
 			const FString what = FString::Format("Assimp material {} as glTF material {}", n, (*order)[n]);
 			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.R, expected.BaseColor[0]) << what.CStr();
 			EXPECT_FLOAT_EQ(material.DiffuseAlbedo.G, expected.BaseColor[1]) << what.CStr();

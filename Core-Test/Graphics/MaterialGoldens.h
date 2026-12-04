@@ -11,7 +11,7 @@
 #include "Assets/AssetId.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Containers/String.h"
-#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
 
 
@@ -40,7 +40,7 @@
  * recorded use's caller (the default its call site passed: MakeRecordedDefault), or `none` for a committed material no use
  * records, read over SMaterial{}. Floats are 8 hex digits of their bits, the shortest round-trip decimal in the comment
  * after them; texture fields are double-quoted (escapes `\"`, `\\`, `\xHH`) mount paths of the files the runtime would open
- * (ResolveTexturePath against the material's file, then the template's mount table); colours four floats. Keyed by GUID,
+ * (ResolveLegacyTexturePath against the material's file, then the template's mount table); colours four floats. Keyed by GUID,
  * so the renames of `migrate documents` keep it valid (`file` stays the spelling it was written with). Dev builds only, as
  * the recorder's reader it uses.
  */
@@ -58,7 +58,7 @@ struct SMaterialFieldBlock
 	FString Use;                 // DescribeCaller of a recorded use, or UnusedMaterial
 	uint64 DefaultHash = 0u;     // the use's DefaultHash; UnusedMaterial: XXH3-64 of FormatMaterialDefault(SMaterial{})
 	FString File;                // informative: the material's mount path at writing
-	graphics::SMaterial Fields;  // decision 36's 18 fields and Flags (texture fields as mount paths); nothing else is read
+	graphics::SMaterialFields Fields;  // decision 36's 18 fields and Flags (texture fields as mount paths); nothing else is read
 
 	// The sort key's comparison: GUID text, then Use, then DefaultHash.
 	[[nodiscard]] bool IsBefore (const SMaterialFieldBlock& Other) const;
@@ -107,10 +107,12 @@ bool FindCommittedMaterials (const assets::CMountTable& Mounts, std::vector<SCom
 // golden is re-derived from, until `migrate material-refs` (C7a) makes it a v4 body.
 [[nodiscard]] bool IsLegacyRuntimeMaterial (const std::filesystem::path& File);
 
-// Material's texture fields as the mount paths of the files the runtime would open: ResolveTexturePath (a relative string
-// against Material.SourcePath, an absolute one as it is) through Mounts; an empty field stays empty. False with Error for a
+// Material's texture fields as the mount paths of the files the legacy runtime opened: ResolveLegacyTexturePath (a relative
+// string against MaterialFile, the material's file, an absolute one as it is; SMaterial::ResolveTexturePath until module ABI
+// 10) through Mounts; an empty field stays empty. False with Error for a
 // texture outside every mount.
-bool ToMountTextures (graphics::SMaterial& Material, const assets::CMountTable& Mounts, FString& Error);
+bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem::path& MaterialFile, const assets::CMountTable& Mounts,
+	FString& Error);
 
 // Each GUID's distinct default hashes among Uses, for the rule that a material has at most one (decision 5: the façade's
 // GUID cache applies only the first default it is given).

@@ -143,13 +143,13 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			portal.Flags = cp.Shape == Comp_Portal::EShape::Ellipse ? portal_flags::Ellipse : 0u;
 			Scene.AddPortal(ConvertPortal(portal));
 
-			// Visualisation quad, built once from the component; camera rays only.
+			// Visualisation quad, built once from the component (a transient model, Ready on return: M9a decision 34); camera
+			// rays only.
 			if (entity->RenderModel)
 			{
 				if (!entity->RenderModel->Model)
 				{
-					entity->RenderModel->Model = memory::NewShared<SRenderModel>(
-						SRenderModel::FromMesh(mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal)));
+					entity->RenderModel->Model = SRenderModel::FromMesh(mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal));
 				}
 				entity->RenderModel->bVisible = Options.bShowPortalMeshes;
 			}
@@ -170,10 +170,12 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			Scene.AddLight(ConvertLight(light));
 		}
 
-		if (entity->RenderModel && entity->RenderModel->Model && entity->RenderModel->bVisible)
+		// Only a Ready model is an instance (M9a decision 36): a placeholder never becomes a draw or a TLAS instance.
+		if (entity->RenderModel && entity->RenderModel->Model.IsReady() && entity->RenderModel->bVisible)
 		{
 			SSceneInstance instance;
-			instance.Model = entity->RenderModel->Model.GetRawIgnoringLifetime();
+			instance.Model = entity->RenderModel->Model.Get();
+			instance.ModelHandle = entity->RenderModel->Model.GetHandle().Handle;
 			instance.ObjectToWorld = entity->Transform.GetRaytracingTransform();
 			instance.Key = (1ull << 62u) | entity->Id;
 			instance.bHelper = static_cast<bool>(entity->Portal);
@@ -190,6 +192,7 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			const SMeshInstance& src = ecsInstances[i];
 			SSceneInstance instance;
 			instance.Model = src.Model;
+			instance.ModelHandle = src.ModelHandle;
 			for (uint32 row = 0u; row < 3u; ++row)
 			{
 				for (uint32 col = 0u; col < 4u; ++col)

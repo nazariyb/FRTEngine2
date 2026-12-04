@@ -2,7 +2,7 @@
 // 25, 33, 36, 37; piece R9b), driven without a manager (DataTypeDriver.h) over a recording pool (RecordingGeometryPool.h).
 // Invariants:
 // - a cooked mesh (WriteCookedMesh's Header, then its Vertices, Indices and RtVertices chunks) decodes on a worker and
-//   finalizes into a graphics::v10::SMesh whose counts, bounds, flags and sections are the Header's, field for field, and
+//   finalizes into a graphics::SMesh whose counts, bounds, flags and sections are the Header's, field for field, and
 //   whose three streams are the very blocks the chunks were read into (TAssetSpans adopting them: no copy, decision 3); a
 //   mesh without an RT stream has none (RtVertices empty, the flag clear), an empty mesh is empty;
 // - a Header or a chunk set that is not one cooked mesh - the container, each payload field ReadCookedMesh checks, a chunk
@@ -41,7 +41,8 @@
 #include "Assets/Types/MeshType.h"
 #include "Assets/Types/MeshTypes.h"
 #include "BuildConfig.h"
-#include "Graphics/AssetPayloadsV10.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -121,9 +122,9 @@ SCookedMeshChunks MakeCookedMesh (uint32 Sections, bool bRt, uint32 Seed)
 	return out;
 }
 
-[[nodiscard]] const graphics::v10::SMesh& MeshOf (const SDriveResult& Result)
+[[nodiscard]] const graphics::SMesh& MeshOf (const SDriveResult& Result)
 {
-	return *static_cast<const graphics::v10::SMesh*>(Result.Payload);
+	return *static_cast<const graphics::SMesh*>(Result.Payload);
 }
 
 void ExpectSectionsEqual (std::span<const graphics::SMeshSection> Actual, const std::vector<graphics::SMeshSection>& Expected)
@@ -227,7 +228,7 @@ TEST(MeshTypeTest, ACookedMeshDecodesOnAWorkerAndFinalizesIntoAPayloadThatAdopts
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
 	EXPECT_NE(driver.DecodeThread, std::this_thread::get_id()) << "decoded on a worker";
 	EXPECT_EQ(result.Continues, 0u);
-	const graphics::v10::SMesh& mesh = MeshOf(result);
+	const graphics::SMesh& mesh = MeshOf(result);
 
 	EXPECT_EQ(mesh.Vertices.size(), cooked.Mesh.VertexCount);
 	EXPECT_EQ(mesh.Indices.size(), cooked.Mesh.IndexCount);
@@ -261,7 +262,7 @@ TEST(MeshTypeTest, AMeshWithoutAnRtStreamHasNoneAndAnEmptyMeshIsEmpty)
 	const SCookedMeshChunks cpuOnly = MakeCookedMesh(2u, false, 9u);
 	const SDriveResult result = Load(driver, cpuOnly.Chunks);
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
-	const graphics::v10::SMesh& mesh = MeshOf(result);
+	const graphics::SMesh& mesh = MeshOf(result);
 	EXPECT_EQ(mesh.Vertices.size(), 8u);
 	EXPECT_EQ(mesh.Indices.size(), 12u);
 	EXPECT_TRUE(mesh.RtVertices.empty());
@@ -273,7 +274,7 @@ TEST(MeshTypeTest, AMeshWithoutAnRtStreamHasNoneAndAnEmptyMeshIsEmpty)
 	const SDriveResult none = Load(driver, empty.Chunks, 0x52u);
 	ASSERT_EQ(none.Decode, EDecodeResult::Ok) << none.ErrorText.CStr();
 	ASSERT_EQ(none.Finalize, EFinalizeResult::Done) << none.ErrorText.CStr();
-	const graphics::v10::SMesh& nothing = MeshOf(none);
+	const graphics::SMesh& nothing = MeshOf(none);
 	EXPECT_TRUE(nothing.Vertices.empty());
 	EXPECT_TRUE(nothing.Indices.empty());
 	EXPECT_TRUE(nothing.RtVertices.empty());
@@ -356,7 +357,7 @@ TEST(MeshTypeTest, WithAPoolInstalledFinalizeAdmitsThePayloadsOwnSpansUnderTheOw
 	ASSERT_EQ(own.Finalize, EFinalizeResult::Done) << own.ErrorText.CStr();
 	ASSERT_EQ(pool.Admits.size(), 1u);
 	const CRecordingGeometryPool::SAdmit& admit = pool.Admits[0];
-	const auto& mesh = *static_cast<const graphics::v10::SMesh*>(payload);
+	const auto& mesh = *static_cast<const graphics::SMesh*>(payload);
 	EXPECT_EQ(admit.Owner, slot);
 	EXPECT_EQ(admit.Order, (SIssueOrder { 7u, 3u }));
 	EXPECT_EQ(admit.Streams.Vertices.Data, mesh.Vertices.Data);
@@ -413,7 +414,7 @@ TEST(MeshTypeTest, WithNoPoolInstalledAMeshIsCpuOnlyAndUnloadTouchesNoPool)
 	SDriveResult result;
 	void* const payload = FinalizeFor(driver, cooked.Chunks, slot, slot, SIssueOrder { 1u, 0u }, result);
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
-	EXPECT_EQ(static_cast<const graphics::v10::SMesh*>(payload)->Vertices.size(), 4u);
+	EXPECT_EQ(static_cast<const graphics::SMesh*>(payload)->Vertices.size(), 4u);
 	SUnloadContext unload = UnloadContext(slot, slot, false);
 	GetMeshAssetType().Unload(payload, unload);
 	EXPECT_TRUE(pool.Admits.empty());
@@ -460,9 +461,9 @@ TEST(MeshTypeTest, UnloadRemovesItsOwnSlotsMeshCancelsAnUnswappedShadowsAndLeave
 TEST(MeshTypeTest, ThePlaceholdersAreEmptyMeshesAndTheReloadCostIsTheCpuBytesAndTheBytesWrittenToTheBuffers)
 {
 	FRT_TEST_MEMORY_POOL();
-	const auto* const loading = static_cast<const graphics::v10::SMesh*>(
+	const auto* const loading = static_cast<const graphics::SMesh*>(
 		GetMeshAssetType().GetPlaceholder(EPlaceholder::Loading, reflect::InvalidTypeId, reflect::InvalidTypeId));
-	const auto* const failed = static_cast<const graphics::v10::SMesh*>(
+	const auto* const failed = static_cast<const graphics::SMesh*>(
 		GetMeshAssetType().GetPlaceholder(EPlaceholder::Failed, reflect::InvalidTypeId, reflect::InvalidTypeId));
 	ASSERT_NE(loading, nullptr);
 	EXPECT_EQ(loading, failed) << "Loading and Failed alike (decision 36)";
@@ -539,7 +540,7 @@ TEST_F(MeshTypeBuilderTest, WhatTheMeshBuilderMakesOfDuckDecodesIntoAPayloadWhos
 	const SDriveResult result = Load(driver, values);
 	ASSERT_EQ(result.Decode, EDecodeResult::Ok) << result.ErrorText.CStr();
 	ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
-	const graphics::v10::SMesh& mesh = MeshOf(result);
+	const graphics::SMesh& mesh = MeshOf(result);
 	SMeshContents contents;
 	contents.Vertices = std::span<const uint8>(reinterpret_cast<const uint8*>(mesh.Vertices.Data), mesh.Vertices.size() * sizeof(graphics::SVertex));
 	contents.Indices = std::span<const uint8>(reinterpret_cast<const uint8*>(mesh.Indices.Data), mesh.Indices.size() * sizeof(uint32));

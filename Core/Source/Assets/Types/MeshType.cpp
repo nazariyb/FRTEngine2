@@ -7,7 +7,8 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "BuildConfig.h"
-#include "Graphics/AssetPayloadsV10.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 #include "Memory/Memory.h"
 
 
@@ -20,7 +21,7 @@
 // CAssetHeap blocks the reads filled (or the decoder decompressed). The one block it makes holds the counts, flags and
 // bounds and the section table read field by field out of the Header (decision 20: the cooked section record is a byte
 // layout, never a struct copy), so the Header goes with the decode. Finalize (the main thread) makes the payload,
-// graphics::v10::SMesh (graphics::SMesh from the bump), in TLSF, whose TAssetSpans adopt those blocks, and with a pool
+// graphics::SMesh (Graphics/Mesh.h), in TLSF, whose TAssetSpans adopt those blocks, and with a pool
 // installed admits the streams to it under the context's Owner and IssueOrder (IGeometryPool::Admit: no GPU object until a
 // GPU use asks, decision 25); with none (the Headless hosts, a test) the mesh is CPU-only and Finalize succeeds (decision
 // 37). The CPU bytes (the blocks and the TLSF payload) are the manager's charge; the pool sets the GpuGeometry column
@@ -200,7 +201,7 @@ public:
 		SDecodedMesh head;
 		std::memcpy(&head, In.Blocks[DecodedBlock].GetData(), sizeof(head));
 
-		graphics::v10::SMesh* const payload = memory::NewUnmanaged<graphics::v10::SMesh>();
+		graphics::SMesh* const payload = memory::NewUnmanaged<graphics::SMesh>();
 		payload->Vertices = MakeAssetSpan<graphics::SVertex>(In.Blocks[VerticesBlock], 0u, head.VertexCount);
 		payload->Indices = MakeAssetSpan<uint32>(In.Blocks[IndicesBlock], 0u, head.IndexCount);
 		if ((head.Flags & MeshFlagHasRtStream) != 0u)
@@ -251,7 +252,7 @@ public:
 				pool->Remove(Context.Owner);
 			}
 		}
-		auto* const mesh = static_cast<graphics::v10::SMesh*>(Payload);
+		auto* const mesh = static_cast<graphics::SMesh*>(Payload);
 		mesh->~SMesh();   // the spans release their blocks (the pool keeps its own references while it needs them)
 		memory::DestroyUnmanaged(mesh);
 	}
@@ -259,7 +260,7 @@ public:
 	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
 	{
 		// Loading and Failed alike, an empty mesh (decision 36): it draws nothing.
-		static const graphics::v10::SMesh placeholder {};
+		static const graphics::SMesh placeholder {};
 		return &placeholder;
 	}
 
@@ -273,7 +274,7 @@ public:
 		{
 			return 0u;
 		}
-		const auto& mesh = *static_cast<const graphics::v10::SMesh*>(Payload);
+		const auto& mesh = *static_cast<const graphics::SMesh*>(Payload);
 		const uint64 vertexBytes = uint64 { mesh.Vertices.size() } * SVertexBytes;
 		const uint64 indexBytes = uint64 { mesh.Indices.size() } * 4u;
 		const uint64 cpu = vertexBytes + indexBytes + mesh.RtVertices.size() + uint64 { mesh.Sections.size() } * sizeof(graphics::SMeshSection);

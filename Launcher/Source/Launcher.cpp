@@ -41,6 +41,7 @@
 #include "imgui.h"
 #include "Window.h"
 #include "Graphics/Render/Renderer.h"
+#include "Graphics/Render/Scene/GpuScene.h"
 #include "Graphics/Render/Scene/WorldExtraction.h"
 #include "UI/DebugTools.h"
 #endif
@@ -203,9 +204,16 @@ int RunGameLoop (CEngine& Engine)
 					beginPlay();
 				}
 			}
-			// Unload, load and the new world's BuildWorld, as the editor logs it; then what the reload loaded, built and read.
+			// Unload, load and the new world's BuildWorld, as the editor logs it; what the reload loaded, built, read, uploaded
+			// and revived comes once the rebuilt world has rendered its frames (below).
 			log::Info("module", "reload: {:.1f} ms", reloadMs);
-			stage.LogModuleReload(figures);
+			// M9a decision 44: the stage prints it at the end of the rebuilt world's fourth rendered frame (its first scene
+			// Update is frame 1; a BLAS compaction requested there runs at frame 4), without a renderer after the first frame.
+#if !defined(FRT_HEADLESS)
+			stage.ArmModuleReloadLine(figures, [&renderer] { return renderer.GetScene().GetUpdateCount(); });
+#else
+			stage.ArmModuleReloadLine(figures, {});
+#endif
 			if (bBuilt)
 			{
 				std::cout << "[launcher] game module '" << name << "' reloaded" << std::endl;

@@ -444,8 +444,9 @@ SMOKE_TEXTURES = ('Demo',)
 # every pool and the reload contexts (StreamablePools, StreamableReloadContexts: decisions 49, 19), the registry's
 # ColorSpace stamp, decided texture strings left empty (decision 11), the texture-pool leak listener (decision 40), the
 # WARP backend's external waits and native resource (decision 6) and the texture benchmarks' guards (decision 41).
-# MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialBridgeTest.*, WatchedReloadTest.*,
-# CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's claim, detach, reload, cook and window cases by suite. The
+# MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialTypeTest.* (MaterialBridgeTest.*'s
+# cases since module ABI 10, M9a piece R9b), WatchedReloadTest.*, CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's
+# claim, detach, reload, cook and window cases by suite. The
 # RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
 # M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) and M9a's record of a material's
 # fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0. M9a's model goldens joined at
@@ -470,7 +471,7 @@ REGISTRY_GATE_TESTS = (
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
     'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
     'MaterialFieldsTest.*',
-    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialBridgeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
+    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
     'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
     'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
@@ -1743,9 +1744,10 @@ class Gate:
     # shutdown), and a load that failed (LOAD001-LOAD005, with its instigator chain).
     ASSET_STAGE_LINE = re.compile(r'\[assets\] stage: backend=(\S+) target=(\S+) source=(\S+)')
     GPU_DEVICE_LINE = re.compile(r'\[assets\] gpu device: attached')
-    # M8 (decision 31): the idle line counts the textures the GPU scene claimed beside the data, raw files and materials.
-    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+), texture (\d+)\), '
-                                  r'failed (\d+), sync loads (\d+)')
+    # M8 (decision 31): the idle line counts the textures the GPU scene claimed beside the data, raw files and materials;
+    # M9a (module ABI 10) the models and meshes too (transients' slots included).
+    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+), texture (\d+), '
+                                  r'model (\d+), mesh (\d+)\), failed (\d+), sync loads (\d+)')
     ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
     # M7 decision 31's exit lines of every dev host's stage (CAssetStage::ShutDown, once its build service quiesced): what
     # its builds came to - since M8 the main thread's fast-path state hits apart, and the images the texture kernel decoded
@@ -1815,7 +1817,7 @@ class Gate:
         idle = self.ASSETS_IDLE_LINE.search(text)
         if not idle:
             raise StepFailed(f'no "[assets] idle at frame" line: the loads were never idle after BuildWorld (log: {log})')
-        _, loaded, data_count, raw_count, material_count, texture_count, failed, sync = (int(group) for group in idle.groups())
+        _, loaded, data_count, raw_count, material_count, texture_count, _, _, failed, sync = (int(group) for group in idle.groups())
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
                  (('data', data_count, data), ('raw', raw_count, raw), ('material', material_count, materials),
                   ('texture', texture_count, textures), ('failed', failed, 0), ('sync loads', sync, 0)) if expected is not None and count != expected]

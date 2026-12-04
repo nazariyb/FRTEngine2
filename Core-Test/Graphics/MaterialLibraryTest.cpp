@@ -1,23 +1,26 @@
 // The material façade (Graphics/Render/MaterialLibrary.h; AssetManager-Design §14.1, §8.11; M7 decisions 5-9, 25, 48;
-// piece R7a), attached to a stage as CEngine attaches it, or detached. Invariants:
-// - inside a loading phase LoadOrCreateMaterial returns at once with the caller's default, and the phase's end completes
-//   the material; outside one it waits for that load, counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail);
-// - every spelling of one material - its path, a former path (FormerPaths), another case - is one GUID and one object, and
-//   a spelling that is not the file's current one is a REF006 notice, once, at Verbose;
-// - a texture the asset does not decide names the file the caller's relative string means beside the path it asked for
-//   (decision 10), wherever the material's document now lives: a model's material document moved to another folder
-//   resolves the model's default texture as an unmoved one does, which is what Release resolves (SourcePath stays the
-//   current file); unmoved, the resolved path is byte for byte the one SourcePath's folder gave;
-// - a path that resolves to nothing never writes: a standalone caller gets LOAD001 once and a transient built from its
-//   default (shared by repeated calls), a model's caller one Info line and no code; the project's files are unchanged;
-// - a detached library hands out cached transients of the caller's default and reads, writes and reports nothing; an attach
-//   ends when its stage's bridge is uninstalled, even if that address is installed again later, until the next Attach;
+// M9a decisions 5, 35; pieces R7a, then R9b), attached to a stage as CEngine attaches it, or detached. Invariants:
+// - the façade hands out the material's slot (decision 35): inside a loading phase LoadOrCreateMaterial returns at once
+//   with a handle that is not Ready yet, and the phase's end completes the material; outside one it waits for that load,
+//   counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail); a material resident already is that slot, with no
+//   wait and no count;
+// - the caller's default is no longer applied (decision 5): what the document does not decide is SMaterial{}'s, and a
+//   default that differs from SMaterial{} is one MIG002 per (path, default), naming the fields to write into the document;
+// - every spelling of one material - its path, a former path (FormerPaths), another case - is one GUID and one slot, and
+//   a spelling that is not the file's current one is a REF006 notice, once, at Verbose; a model's material document moved
+//   to another folder loads through the model's former spelling, its undecided textures null (no default string resolves
+//   any more);
+// - a path that resolves to nothing never writes: every caller gets LOAD001 once and a transient built from its default's
+//   factors (shared by repeated calls); the project's files are unchanged; ReleaseRequests drops the façade's requests and
+//   transients, so the slots only it held go;
+// - a detached library hands out null handles and reads, writes and reports nothing; every Attach starts the façade over
+//   (its transients and the lines it logged dropped);
 // - nothing at run time reads or rewrites a legacy material (decisions 15, 20; piece C7d): a version-1 key:value
 //   .frtmat.yml left in a project that recorded documents.material (a MIG002 stray, in a writable project) has no build,
-//   so its load gives the caller's default with one LOAD001, and the file keeps its bytes and its write time.
+//   so its load gives the Failed placeholder with one LOAD001, and the file keeps its bytes and its write time.
 // Scratch projects live under non-ASCII paths with their own DDCs. Every wait the test starts is bounded; the façade's
-// internal LoadNowSlot is not (M7 report, "Known limits", D3: the façades go in M10). Each stage installs its own bridge
-// and leaves none. The detached case runs in every configuration; the rest needs the dev pipeline (the registry and the
+// internal LoadNowSlot is not (M7 report, "Known limits", D3: the façades go in M10). Every case drops its handles before
+// its stage stops. The detached case runs in every configuration; the rest needs the dev pipeline (the registry and the
 // build service), so Release skips it.
 #include <gtest/gtest.h>
 
@@ -36,20 +39,22 @@
 #include "Log/LogCapture.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Runtime/AssetType.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Types/MaterialType.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialLibrary.h"
-#include "Graphics/Render/MaterialUseRecorder.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
+#include "Reflect/TypeRegistry.h"
 
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryView.h"
-#include "Graphics/Render/MaterialApply.h"
 #endif
 
 using namespace frt;
@@ -85,7 +90,6 @@ SMaterial MakeDefault (float Roughness)
 	SMaterial material;
 	material.Roughness = Roughness;
 	material.Metallic = 0.5f;
-	material.BaseColorTexturePath = "albedo.png";
 	return material;
 }
 
@@ -115,7 +119,7 @@ public:
 }
 
 
-TEST(MaterialLibraryTest, ADetachedLibraryReturnsCachedTransientsOfTheDefaultAndTouchesNoFile)
+TEST(MaterialLibraryTest, ADetachedLibraryHandsOutNullHandlesAndTouchesNoFile)
 {
 	FRT_TEST_MEMORY_POOL();
 	const CScratchDir scratch("відʼєднана");
@@ -127,23 +131,13 @@ TEST(MaterialLibraryTest, ADetachedLibraryReturnsCachedTransientsOfTheDefaultAnd
 
 	test::CLogCapture capture;
 	CMaterialLibrary library;
-	const memory::TRefShared<SMaterial> brick = library.LoadOrCreateMaterial(legacy, MakeDefault(0.9f));
-	const memory::TRefShared<SMaterial> again = library.LoadOrCreateMaterial(legacy, MakeDefault(0.1f));
-	const memory::TRefShared<SMaterial> missing = library.LoadOrCreateMaterial(scratch.Dir / "Missing.frtmat.yml", MakeDefault(0.4f));
-	ASSERT_TRUE(brick && again && missing);
-	EXPECT_EQ(brick.GetRawIgnoringLifetime(), again.GetRawIgnoringLifetime()) << "cached by path";
-	EXPECT_EQ(brick->Roughness, 0.9f) << "the caller's default: the file is not read";
-	EXPECT_EQ(brick->Metallic, 0.5f);
-	EXPECT_TRUE(brick->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "with its derived state";
-	EXPECT_EQ(brick->Name, "Цегла.frtmat") << "named after the file's stem, as the legacy library named it";
-	EXPECT_EQ(brick->SourcePath, legacy);
-	EXPECT_EQ(missing->Roughness, 0.4f);
+	const assets::TAssetPtr<SMaterial> brick = library.LoadOrCreateMaterial(legacy, MakeDefault(0.9f));
+	const assets::TAssetPtr<SMaterial> missing = library.LoadOrCreateMaterial(scratch.Dir / "Missing.frtmat.yml", MakeDefault(0.4f));
+	EXPECT_FALSE(brick.IsValid()) << "detached: no handle (decision 35), the file not read";
+	EXPECT_FALSE(missing.IsValid());
 	EXPECT_EQ(SnapshotFiles(scratch.Dir), before) << "nothing created, nothing rewritten";
 	EXPECT_EQ(std::filesystem::last_write_time(legacy, ec), time);
 	EXPECT_TRUE(capture.GetEntries().empty()) << "a detached library reports nothing";
-	uint32 visited = 0u;
-	library.ForEachMaterial([&] (const memory::TRefShared<SMaterial>&) { ++visited; });
-	EXPECT_EQ(visited, 2u);
 }
 
 
@@ -171,16 +165,20 @@ TEST(MaterialLibraryTest, InsideALoadingPhaseTheCallReturnsAtOnceAndThePhasesEnd
 	assets::CStreamableManager& manager = world.Manager();
 	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
 
+	test::CLogCapture capture;
 	assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
-	const memory::TRefShared<SMaterial> brick = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/Цегла.frt")), MakeDefault(0.9f));
-	ASSERT_TRUE(brick);
-	EXPECT_EQ(brick->Roughness, 0.9f) << "until the phase's end the material holds the caller's default";
-	EXPECT_EQ(brick->Metallic, 0.5f);
+	assets::TAssetPtr<SMaterial> brick = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/Цегла.frt")), MakeDefault(0.9f));
+	ASSERT_TRUE(brick.IsValid()) << "the material's slot, at once";
+	EXPECT_FALSE(brick.IsReady()) << "until the phase's end it loads";
 	ASSERT_TRUE(phase.End(30.0));
-	EXPECT_EQ(brick->Roughness, 0.25f) << "the phase's end completed it";
-	EXPECT_EQ(brick->Metallic, 0.5f) << "what the document does not decide is the caller's default";
+	ASSERT_TRUE(brick.IsReady()) << "the phase's end completed it";
+	EXPECT_EQ(brick->Roughness, 0.25f);
+	EXPECT_EQ(brick->Metallic, SMaterial {}.Metallic) << "what the document does not decide is SMaterial{}'s (decision 5)";
 	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore) << "no synchronous load";
-	EXPECT_EQ(world.Bridge().FindLive(IdOf(GuidBrick)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime());
+	EXPECT_EQ(brick.GetSlot(), CMaterialStage::SlotOf(IdOf(GuidBrick))) << "the material's own slot";
+	EXPECT_EQ(CountLines(capture, "MIG002"), 1u) << "the caller default that differs from SMaterial{} is reported";
+	EXPECT_EQ(CountLines(capture, "write metallic: 0.5"), 1u) << "naming what to write into the document";
+	brick.Reset();
 }
 
 TEST(MaterialLibraryTest, OutsideAPhaseTheCallWaitsAndCountsASyncLoadWhichIsLoad002UnderTheFailPolicy)
@@ -194,16 +192,20 @@ TEST(MaterialLibraryTest, OutsideAPhaseTheCallWaitsAndCountsASyncLoadWhichIsLoad
 	const uint64 syncBefore = manager.GetStats().SyncLoadsInGameplay;
 
 	test::CLogCapture capture;
-	const memory::TRefShared<SMaterial> brick = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Цегла.frt")), MakeDefault(0.9f));
+	assets::TAssetPtr<SMaterial> brick = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Цегла.frt")), SMaterial {});
+	ASSERT_TRUE(brick.IsReady());
 	EXPECT_EQ(brick->Roughness, 0.25f) << "waited for its load";
 	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u) << "counted as a synchronous load";
 	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u) << "LOAD002 under [Assets] SyncLoadPolicy=Fail";
-	// A cache hit waits for nothing.
-	(void)world.Library.LoadOrCreateMaterial(world.Content(FStringView("Цегла.frt")), MakeDefault(0.9f));
+	// A resident material waits for nothing.
+	const assets::TAssetPtr<SMaterial> again = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Цегла.frt")), SMaterial {});
+	EXPECT_EQ(again.GetSlot(), brick.GetSlot());
 	EXPECT_EQ(manager.GetStats().SyncLoadsInGameplay, syncBefore + 1u);
+	EXPECT_EQ(CountLines(capture, "MIG002"), 0u) << "SMaterial{} as the default reports nothing";
+	brick.Reset();
 }
 
-TEST(MaterialLibraryTest, EverySpellingOfOneMaterialIsOneObjectAndAFormerOneIsARef006NoticeOnce)
+TEST(MaterialLibraryTest, EverySpellingOfOneMaterialIsOneSlotAndAFormerOneIsARef006NoticeOnce)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Фасад 外观 написання");
@@ -212,24 +214,28 @@ TEST(MaterialLibraryTest, EverySpellingOfOneMaterialIsOneObjectAndAFormerOneIsAR
 	ASSERT_TRUE(world.Start().IsEmpty());
 
 	test::CLogCapture capture;
-	assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-	const memory::TRefShared<SMaterial> current = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/Brick.frt")), MakeDefault(0.9f));
-	// At the runtime log's level (Info) a former spelling writes nothing; at Verbose it is the one REF006 notice.
-	const memory::TRefShared<SMaterial> older = world.Library.LoadOrCreateMaterial(world.Content("Older/Brick.frtmat.yml"), MakeDefault(0.1f));
-	EXPECT_EQ(CountLines(capture, "REF006"), 0u) << "the runtime log stays quiet";
-	ASSERT_TRUE(log::SetMinLevel(log::Assets, log::ELevel::Verbose));
-	const memory::TRefShared<SMaterial> former = world.Library.LoadOrCreateMaterial(world.Content("Old/Brick.frtmat.yml"), MakeDefault(0.1f));
-	const memory::TRefShared<SMaterial> formerAgain = world.Library.LoadOrCreateMaterial(world.Content("Old/Brick.frtmat.yml"), MakeDefault(0.1f));
-	const memory::TRefShared<SMaterial> upper = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/BRICK.FRT")), MakeDefault(0.1f));
-	log::ResetMinLevel(log::Assets);
-	ASSERT_TRUE(phase.End(30.0));
-	EXPECT_EQ(former.GetRawIgnoringLifetime(), current.GetRawIgnoringLifetime()) << "a former path is the same GUID";
-	EXPECT_EQ(older.GetRawIgnoringLifetime(), current.GetRawIgnoringLifetime());
-	EXPECT_EQ(formerAgain.GetRawIgnoringLifetime(), current.GetRawIgnoringLifetime());
-	EXPECT_EQ(upper.GetRawIgnoringLifetime(), current.GetRawIgnoringLifetime()) << "another case is the same file";
+	std::vector<assets::TAssetPtr<SMaterial>> spellings;
+	{
+		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
+		spellings.push_back(world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/Brick.frt")), SMaterial {}));
+		// At the runtime log's level (Info) a former spelling writes nothing; at Verbose it is the one REF006 notice.
+		spellings.push_back(world.Library.LoadOrCreateMaterial(world.Content("Older/Brick.frtmat.yml"), SMaterial {}));
+		EXPECT_EQ(CountLines(capture, "REF006"), 0u) << "the runtime log stays quiet";
+		ASSERT_TRUE(log::SetMinLevel(log::Assets, log::ELevel::Verbose));
+		spellings.push_back(world.Library.LoadOrCreateMaterial(world.Content("Old/Brick.frtmat.yml"), SMaterial {}));
+		spellings.push_back(world.Library.LoadOrCreateMaterial(world.Content("Old/Brick.frtmat.yml"), SMaterial {}));
+		spellings.push_back(world.Library.LoadOrCreateMaterial(world.Content(FStringView("Матеріали/BRICK.FRT")), SMaterial {}));
+		log::ResetMinLevel(log::Assets);
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	const assets::TAssetPtr<SMaterial>& current = spellings[0];
+	ASSERT_TRUE(current.IsReady());
+	for (const assets::TAssetPtr<SMaterial>& spelling : spellings)
+	{
+		EXPECT_EQ(spelling.GetSlot(), current.GetSlot()) << "a former path, another case: the same GUID, the same slot";
+	}
 	EXPECT_EQ(current->Roughness, 0.25f);
-	EXPECT_EQ(current->Metallic, 0.5f) << "the first caller's default";
-	EXPECT_EQ(current->SourcePath.filename(), std::filesystem::path("Brick.frt")) << "the material's current file";
+	EXPECT_EQ(current->Name, "Brick") << "named after the material's current file";
 	EXPECT_EQ(CountLines(capture, "REF006 '/Project/Old/Brick.frtmat.yml'"), 1u) << "the former spelling noted once";
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
@@ -239,18 +245,17 @@ TEST(MaterialLibraryTest, EverySpellingOfOneMaterialIsOneObjectAndAFormerOneIsAR
 		}
 	}
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	spellings.clear();
 }
 
-// Decision 10 after the M7 review (F5): SRenderModel::LoadFromFile's defaults hold texture paths relative to the model's
-// folder, and it asks for <model folder>/<stem>_mat<N>.frtmat.yml. One material document stays beside the model, the other
-// was moved to another folder (its FormerPaths keep the model's spelling, as decision 7 follows it); neither decides the
-// normal texture. Both must resolve the default's normal texture to the model folder's file - what a package resolves
-// against the requested path - not to a file beside the moved document, while SourcePath stays the material's current file.
-TEST(MaterialLibraryTest, AModelDefaultsUndecidedTextureNamesTheSameFileAfterItsMaterialDocumentMoves)
+// Decisions 5 and 7 for a model's material documents (M7's F5 case, after the defaults went): one stays beside the model,
+// the other was moved to another folder (its FormerPaths keep the model's spelling); neither decides the normal texture.
+// Both load through the model's spelling, and the undecided normal texture is null in both - no caller default string
+// resolves any more (decision 4: a material names its textures by id) - so a package and a dev host agree.
+TEST(MaterialLibraryTest, AMovedModelMaterialDocumentLoadsThroughItsFormerSpellingAndItsUndecidedTextureStaysNull)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Фасад 外观 переміщений");
-	const std::filesystem::path model = world.Content(FStringView("Моделі/Качка/Качка.gltf"));
 	const std::filesystem::path normal = world.Content(FStringView("Моделі/Качка/Качка нормаль.png"));
 	ASSERT_TRUE(WriteAsset(normal, test::material_stage::TinyPng, GuidTexture));
 	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Моделі/Качка/Качка_mat0.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
@@ -259,43 +264,28 @@ TEST(MaterialLibraryTest, AModelDefaultsUndecidedTextureNamesTheSameFileAfterIts
 		{ FString("/Project/Моделі/Качка/Качка_mat1.frtmat.yml") }));
 	ASSERT_TRUE(world.Start().IsEmpty());
 
-	// The model's defaults: the normal map relative to the model's folder, as ImportMaterial writes it.
-	SMaterial modelDefault;
-	modelDefault.NormalTexturePath = FStringView("Качка нормаль.png");
 	const std::filesystem::path unmovedRequest = world.Content(FStringView("Моделі/Качка/Качка_mat0.frtmat.yml"));
 	const std::filesystem::path movedRequest = world.Content(FStringView("Моделі/Качка/Качка_mat1.frtmat.yml"));
-	memory::TRefShared<SMaterial> unmoved;
-	memory::TRefShared<SMaterial> moved;
+	assets::TAssetPtr<SMaterial> unmoved;
+	assets::TAssetPtr<SMaterial> moved;
 	{
 		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-		{
-			const SMaterialCallerScope caller(model, 0u);
-			unmoved = world.Library.LoadOrCreateMaterial(unmovedRequest, modelDefault);
-		}
-		{
-			const SMaterialCallerScope caller(model, 1u);
-			moved = world.Library.LoadOrCreateMaterial(movedRequest, modelDefault);
-		}
+		unmoved = world.Library.LoadOrCreateMaterial(unmovedRequest, SMaterial {});
+		moved = world.Library.LoadOrCreateMaterial(movedRequest, SMaterial {});
 		ASSERT_TRUE(phase.End(30.0));
 	}
-	ASSERT_TRUE(unmoved && moved);
-	ASSERT_EQ(unmoved->Roughness, 0.25f) << "loaded from its document";
-	ASSERT_EQ(moved->Roughness, 0.75f) << "the moved document, found through its FormerPaths";
-	EXPECT_EQ(moved->SourcePath.filename(), std::filesystem::path(FStringView("Качка_mat1.frt").ToPath())) << "SourcePath: the current file";
-	EXPECT_EQ(moved->SourcePath.parent_path().filename(), std::filesystem::path(FStringView("Матеріали").ToPath()));
-
-	const std::filesystem::path movedFile = moved->ResolveTexturePath(moved->NormalTexturePath);
-	const std::filesystem::path unmovedFile = unmoved->ResolveTexturePath(unmoved->NormalTexturePath);
-	const std::filesystem::path requested = (movedRequest.parent_path() / FStringView("Качка нормаль.png").ToPath()).lexically_normal();
-	EXPECT_EQ(movedFile.native(), requested.native()) << "the moved document's undecided texture is the model folder's file, as a package resolves it";
-	EXPECT_EQ(unmovedFile.native(), requested.native());
-	EXPECT_TRUE(std::filesystem::exists(movedFile)) << FString::FromPath(movedFile, EPathStyle::Generic).CStr();
-	// Unmoved, byte for byte what SourcePath's folder gave the caller's relative string.
-	const std::filesystem::path beside = (unmoved->SourcePath.parent_path() / FStringView("Качка нормаль.png").ToPath()).lexically_normal();
-	EXPECT_EQ(unmovedFile.native(), beside.native());
+	ASSERT_TRUE(unmoved.IsReady() && moved.IsReady());
+	EXPECT_EQ(unmoved->Roughness, 0.25f) << "loaded from its document";
+	EXPECT_EQ(moved->Roughness, 0.75f) << "the moved document, found through its FormerPaths";
+	EXPECT_EQ(moved.GetSlot(), CMaterialStage::SlotOf(IdOf(GuidMoss)));
+	EXPECT_EQ(moved->Name, "Качка_mat1") << "named after its current file";
+	EXPECT_TRUE(unmoved->NormalTexture.IsNull()) << "undecided: no texture, wherever the document lives";
+	EXPECT_TRUE(moved->NormalTexture.IsNull());
+	unmoved.Reset();
+	moved.Reset();
 }
 
-TEST(MaterialLibraryTest, AMissingStandaloneMaterialLogsLoad001OnceAndWritesNothing)
+TEST(MaterialLibraryTest, AMissingMaterialLogsLoad001OnceGivesATransientOfTheDefaultsFactorsAndWritesNothing)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Фасад 外观 відсутній");
@@ -306,91 +296,71 @@ TEST(MaterialLibraryTest, AMissingStandaloneMaterialLogsLoad001OnceAndWritesNoth
 
 	test::CLogCapture capture;
 	const std::filesystem::path path = world.Content(FStringView("Матеріали/Немає.frtmat.yml"));
-	const memory::TRefShared<SMaterial> first = world.Library.LoadOrCreateMaterial(path, MakeDefault(0.4f));
-	const memory::TRefShared<SMaterial> again = world.Library.LoadOrCreateMaterial(path, MakeDefault(0.7f));
-	ASSERT_TRUE(first && again);
-	EXPECT_EQ(first.GetRawIgnoringLifetime(), again.GetRawIgnoringLifetime()) << "the transient is cached under its path";
-	EXPECT_EQ(first->Roughness, 0.4f) << "built from the caller's default";
-	EXPECT_TRUE(first->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "with its derived state";
-	EXPECT_EQ(CountLines(capture, "LOAD001 /Project/Матеріали/Немає.frtmat.yml: material not found"), 1u) << "LOAD001 once, its subject the path";
+	assets::TAssetPtr<SMaterial> first = world.Library.LoadOrCreateMaterial(path, MakeDefault(0.4f));
+	assets::TAssetPtr<SMaterial> again = world.Library.LoadOrCreateMaterial(path, MakeDefault(0.7f));
+	ASSERT_TRUE(first.IsReady() && again.IsReady());
+	EXPECT_EQ(again.GetSlot(), first.GetSlot()) << "the transient is cached under its path";
+	EXPECT_EQ(first->Roughness, 0.4f) << "built from the caller's default's factors";
+	EXPECT_EQ(first->Metallic, 0.5f);
+	EXPECT_TRUE(first->BaseColorTexture.IsNull()) << "a transient names no texture";
+	EXPECT_EQ(CountLines(capture, "LOAD001 /Project/Матеріали/Немає.frtmat.yml: no asset has this path"), 1u) << "LOAD001 once, its subject the path";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 	EXPECT_TRUE(world.WaitIdle());
 	EXPECT_EQ(SnapshotFiles(world.ProjectDir / "Content"), before) << "a missing material is never created";
 	EXPECT_FALSE(std::filesystem::exists(path));
+	first.Reset();
+	again.Reset();
 }
 
-TEST(MaterialLibraryTest, AMissingModelMaterialLogsOneInfoLineAndNoCode)
+// Decision 35 at the exit (CEngine::UnloadGameModuleForExit): the façade holds the requests of a phase until they complete
+// and the transients it handed out; ReleaseRequests drops both, so a slot nothing else holds goes - the exit's leak report
+// then names none of the façade's.
+TEST(MaterialLibraryTest, ReleaseRequestsDropsTheFacadesTransientsAndRequestsSoTheSlotsOnlyItHeldGo)
 {
 	FRT_TEST_MEMORY_POOL();
-	CMaterialStage world("Фасад 外观 модель");
+	CMaterialStage world("Фасад 外观 звільнення");
 	ASSERT_TRUE(world.Start().IsEmpty());
-
-	test::CLogCapture capture;
-	const std::filesystem::path path = world.Content(FStringView("Моделі/Герой_mat0.frtmat.yml"));
-	memory::TRefShared<SMaterial> first;
+	assets::HAsset slot;
 	{
-		const SMaterialCallerScope caller(world.Content(FStringView("Моделі/Герой.gltf")), 0u);
-		first = world.Library.LoadOrCreateMaterial(path, MakeDefault(0.3f));
-		(void)world.Library.LoadOrCreateMaterial(path, MakeDefault(0.3f));
+		const assets::TAssetPtr<SMaterial> transient = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Немає.frt")), MakeDefault(0.4f));
+		ASSERT_TRUE(transient.IsReady());
+		slot = transient.GetSlot();
 	}
-	EXPECT_EQ(first->Roughness, 0.3f) << "the model's imported values render";
-	EXPECT_EQ(CountLines(capture, "/Project/Моделі/Герой_mat0.frtmat.yml"), 1u) << "one line per path";
-	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
-	{
-		EXPECT_EQ(entry.Level, log::ELevel::Info) << entry.Line.CStr();
-		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << "no code: a model material without its file is no failure (M7 decision 8)";
-	}
-	EXPECT_FALSE(std::filesystem::exists(path));
+	world.Frame();
+	EXPECT_TRUE(assets::CSlotTable::GetCurrent()->IsLive(slot)) << "the façade still holds its transient";
+	world.MaterialTestAccess().ReleaseRequests();
+	EXPECT_TRUE(world.FramesUntil([&] { return !assets::CSlotTable::GetCurrent()->IsLive(slot); })) << "released, the transient goes";
 }
 
-// Decision 48: an attach ends when its stage's bridge is uninstalled, whatever is installed later. A stage shut down
-// without a detach puts its bridge back, and a later stage's bridge may be allocated at the freed address; a bridge that
-// goes in over the attached one and comes out again leaves that same address installed, so this test makes the case
-// without freeing anything. The façade is then detached: a new path gets a transient of its default and registers nothing
-// with the bridge, and a path it handed out still gives that material. The next Attach loads assets again.
-TEST(MaterialLibraryTest, AnAttachEndsWhenItsBridgeIsUninstalledEvenIfThatAddressIsInstalledAgain)
+// Decision 48: every Attach starts the façade over - its transients dropped and the lines it logged forgotten - and writes
+// nothing to the stage; a path missing before is reported again, with a new transient.
+TEST(MaterialLibraryTest, EveryAttachStartsTheFacadeOverItsTransientsAndLinesDropped)
 {
 	FRT_TEST_MEMORY_POOL();
-	CMaterialStage world("Фасад 外观 та сама адреса");
-	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
+	CMaterialStage world("Фасад 外观 повторне");
 	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Мох.frt")), MaterialDocument("roughness: 0.6\n").View(), GuidMoss));
 	ASSERT_TRUE(world.Start().IsEmpty());
-	const std::filesystem::path brickPath = world.Content(FStringView("Цегла.frt"));
-	const std::filesystem::path mossPath = world.Content(FStringView("Мох.frt"));
-	memory::TRefShared<SMaterial> brick;
-	{
-		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-		brick = world.Library.LoadOrCreateMaterial(brickPath, MakeDefault(0.9f));
-		ASSERT_TRUE(phase.End(30.0));
-	}
-	ASSERT_TRUE(brick);
-	ASSERT_EQ(brick->Roughness, 0.25f) << "attached: loaded as an asset";
-
-	assets::CMaterialBridge* const stageBridge = assets::GetInstalledMaterialBridge();
-	{
-		const assets::CScopedMaterialBridge over;
-	}
-	ASSERT_EQ(assets::GetInstalledMaterialBridge(), stageBridge) << "the attached address is installed again";
-
+	const std::filesystem::path missing = world.Content(FStringView("Немає.frt"));
 	test::CLogCapture capture;
-	const memory::TRefShared<SMaterial> moss = world.Library.LoadOrCreateMaterial(mossPath, MakeDefault(0.4f));
-	ASSERT_TRUE(moss);
-	EXPECT_EQ(moss->Roughness, 0.4f) << "detached: a transient of the caller's default, not the document's 0.6";
-	EXPECT_FALSE(world.Bridge().FindLive(IdOf(GuidMoss))) << "nothing registered with the bridge";
-	EXPECT_EQ(world.Library.LoadOrCreateMaterial(brickPath, MakeDefault(0.1f)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime())
-		<< "a path it handed out gives that material";
-	EXPECT_EQ(CountLines(capture, "/Project/Мох.frt"), 0u) << "a detached library reports nothing";
+	assets::TAssetPtr<SMaterial> first = world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
+	ASSERT_TRUE(first.IsReady());
+	(void)world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 
 	world.MaterialTestAccess().Attach(world.MakeAttach());
-	assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-	const memory::TRefShared<SMaterial> attachedMoss = world.Library.LoadOrCreateMaterial(mossPath, MakeDefault(0.4f));
-	ASSERT_TRUE(phase.End(30.0));
-	ASSERT_TRUE(attachedMoss);
-	EXPECT_EQ(attachedMoss->Roughness, 0.6f) << "a new attach loads assets again";
-	EXPECT_EQ(world.Bridge().FindLive(IdOf(GuidMoss)).GetRawIgnoringLifetime(), attachedMoss.GetRawIgnoringLifetime());
-	EXPECT_NE(attachedMoss.GetRawIgnoringLifetime(), moss.GetRawIgnoringLifetime()) << "the transient never was the live object";
+	assets::TAssetPtr<SMaterial> second = world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
+	ASSERT_TRUE(second.IsReady());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "reported again after the attach";
+	EXPECT_NE(second.GetSlot(), first.GetSlot()) << "a transient of its own: the façade dropped the first";
+	assets::TAssetPtr<SMaterial> moss = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Мох.frt")), SMaterial {});
+	ASSERT_TRUE(moss.IsReady());
+	EXPECT_EQ(moss->Roughness, 0.6f) << "the new attach loads assets";
+	first.Reset();
+	second.Reset();
+	moss.Reset();
 }
 
-TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndGivesTheDefaultWithLoad001Once)
+TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndGivesTheFailedPlaceholderWithLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Фасад 外观 залишок");
@@ -415,22 +385,27 @@ TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsByte
 	ASSERT_TRUE(world.Stage->GetAssetRegistry()->IsWriter()) << "a writable project: today's library would have rewritten the file";
 
 	test::CLogCapture capture;
-	assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-	const memory::TRefShared<SMaterial> stone = world.Library.LoadOrCreateMaterial(file, MakeDefault(0.9f));
-	ASSERT_TRUE(phase.End(30.0)) << "a failed load completes the phase";
-	ASSERT_TRUE(stone);
-	EXPECT_EQ(stone->Roughness, 0.9f) << "no build (Material.Legacy names none): the caller's default, not the file's 0.25";
-	EXPECT_EQ(stone->Metallic, 0.5f);
-	EXPECT_EQ(world.Library.LoadOrCreateMaterial(file, MakeDefault(0.9f)).GetRawIgnoringLifetime(), stone.GetRawIgnoringLifetime())
-		<< "one object for the path";
+	assets::TAssetPtr<SMaterial> stone;
+	{
+		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
+		stone = world.Library.LoadOrCreateMaterial(file, SMaterial {});
+		ASSERT_TRUE(phase.End(30.0)) << "a failed load completes the phase";
+	}
+	ASSERT_TRUE(stone.IsValid());
+	EXPECT_TRUE(stone.HasFailed()) << "no build (Material.Legacy names none)";
+	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
+		reflect::InvalidTypeId);
+	EXPECT_EQ(static_cast<const void*>(stone.Get()), placeholder) << "the Failed placeholder, not the file's 0.25";
+	EXPECT_EQ(world.Library.LoadOrCreateMaterial(file, SMaterial {}).GetSlot(), stone.GetSlot()) << "one slot for the path";
 	ASSERT_TRUE(world.WaitIdle());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "LOAD001 once, for both calls";
-	EXPECT_EQ(CountLines(capture, "LOAD001 /Project/Матеріали/Камінь.frtmat.yml: its build failed: /Project/Матеріали/Камінь.frtmat.yml: "
+	EXPECT_EQ(CountLines(capture, "/Project/Матеріали/Камінь.frtmat.yml: its build failed: /Project/Матеріали/Камінь.frtmat.yml: "
 		"its importer Material.Legacy names no build for it"), 1u) << "its subject the path, its reason the importer's";
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	ASSERT_TRUE(bytes.has_value());
 	EXPECT_EQ(*bytes, std::vector<uint8>(stray.AsBytes().begin(), stray.AsBytes().end())) << "no upgrade-on-load write";
 	EXPECT_EQ(std::filesystem::last_write_time(file, ec), time);
+	stone.Reset();
 
 	// MIG002: the stray of a root that recorded documents.material.
 	assets::CAssetRegistry& registry = *world.Stage->GetAssetRegistry();

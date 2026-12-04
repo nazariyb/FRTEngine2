@@ -21,8 +21,10 @@ class IDataValidator;
  * barrier (Engine/Engine.h, CCoreModuleReleaseListener).
  */
 
-// Game asset types: refused in every v9 registration with a log line naming M9a (IAssetType changes in M8 and M9a, so game
-// asset types open with ABI v10). Game importers and builders produce records of Core asset types instead.
+// Game asset types (module ABI from v10, M9a decisions 7, 8): module-owned registrations, kept by name across reloads and
+// released with their module (Assets/AssetTypes.h, MakeModuleAssetTypeRegistrar). A type whose GetPool() answers non-null
+// (GPU pools are Core's: a game type's slots are CpuData), one without a decoder and one that takes a Core type's name are
+// refused with one warning. A game reaches GPU data by importing Core's frt.Texture and frt.Mesh assets.
 struct SAssetTypeRegistrar
 {
 	void* Context = nullptr;
@@ -67,13 +69,15 @@ namespace frt
  * design §6.1): a table of registrars, so a module registers its reflected types and its asset-system objects without
  * importing a Core symbol:
  *     FRT_REGISTER_TYPES(Registrar.Types, EDamageType, SFireMode, SWeaponData);   // type lists
- *     Registrar.Importers.Add(GMyImporter);                                      // one object each, no macro
+ *     Registrar.AssetTypes.Add(GMyAssetType);                                    // one object each, no macro
+ *     Registrar.Importers.Add(GMyImporter);
  *     Registrar.Builders.Add(GMyBuilder);
  *     Registrar.Validators.Add(GMyValidator);
  *
- * Module ABI (FRT_GAME_API_VERSION 9, M6 decision 2): { Types; AssetTypes; Importers; Builders; Validators; }, 80 bytes,
- * identical in every configuration, Release included, so FRT_WITH_DEV_TOOLS never changes it: Importers, Builders and
- * Validators are left null in Release, and AssetTypes refuses every registration until ABI v10 (M9a).
+ * Module ABI (since FRT_GAME_API_VERSION 9, M6 decision 2): { Types; AssetTypes; Importers; Builders; Validators; }, 80
+ * bytes, identical in every configuration, Release included, so FRT_WITH_DEV_TOOLS never changes it: Importers, Builders
+ * and Validators are left null in Release; AssetTypes refused every registration in v9 and accepts game asset types from
+ * v10 (M9a), in Release too.
  */
 struct SGameTypeRegistrar
 {

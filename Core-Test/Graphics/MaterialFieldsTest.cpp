@@ -1,22 +1,21 @@
 // The migrations' material record (Graphics/Render/MaterialFields.h, MaterialApply.h; AssetManager-Design §14.1, §14.8;
-// M9a decision 61, piece S0d). Invariants:
+// M9a decisions 4, 40, 61; pieces S0d, then R9b). Invariants:
 // - SMaterialFields{} is SMaterial{}'s record: ToMaterialFields(SMaterial{}) equals it in every member, so a default the
 //   migrations compare over or a recording holds as SMaterial{} is SMaterialFields{} (and records the same text);
-// - ToMaterialFields copies every member of the record from a payload, floats by their bits, and nothing else;
-//   SwapMaterialFields exchanges exactly those members, so the record as a payload (v9 only) gives them back and keeps
-//   SMaterial{}'s runtime state, and a payload swapped keeps its own;
-// - the migrations' apply is the bridge's rule without the live object's state: over every single leaf, all and none, with
-//   the asset's ids and with canonical ones, a texture that exists and one that does not, its record equals the record of
-//   what the bridge's SMaterial apply gives, but for the name, which the bridge takes from the live file's stem when the
-//   default has none and the record leaves as the default's.
+// - ToMaterialFields copies the payload's authored factors, name and Flags, floats by their bits, and writes each texture
+//   field as the catalog names its id (a null id, or no catalog: the empty string); the shader and raster members keep
+//   the record's defaults (the payload has none since module ABI 10);
+// - the payload apply is the record's rule over SMaterialFields{}: over every single leaf, all and none, with the asset's
+//   ids and with canonical ones, a texture that exists and one that does not, the record of the payload it gives equals
+//   the record the fields form gives over the empty default, its texture fields the ids' names.
 #include <gtest/gtest.h>
 
 #include <bit>
-#include <chrono>
-#include <filesystem>
+#include <optional>
 #include <vector>
 
 #include "Assets/AssetId.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
@@ -54,23 +53,23 @@ FString Describe (const SMaterialFields& F)
 		static_cast<uint32>(F.CullMode), static_cast<uint32>(F.DepthFunc), F.bDepthEnable, F.bDepthWrite, F.bAlphaBlend);
 }
 
-// A record with every member away from its default (and from the payload's below).
+// The expected record of a payload with every authored field set away from its default.
 SMaterialFields MakeRecord ()
 {
 	SMaterialFields f;
 	f.Name = "Цегла";
 	f.DiffuseAlbedo = SColor(0.5f, 0.25f, 0.125f, 0.75f);
-	f.BaseColorTexturePath = "Текстури/Base.png";
+	f.BaseColorTexturePath = "/Project/Текстури/Base.png";
 	f.Metallic = 0.625f;
 	f.Roughness = -0.0f;
-	f.MetallicRoughnessTexturePath = "mr.png";
-	f.NormalTexturePath = "n.png";
+	f.MetallicRoughnessTexturePath = "/Project/mr.png";
+	f.NormalTexturePath = "/Project/n.png";
 	f.NormalScale = 0.8f;
-	f.OcclusionTexturePath = "ao.png";
+	f.OcclusionTexturePath = "/Project/ao.png";
 	f.OcclusionStrength = 0.6f;
 	f.Emissive = SColor(1.0f, 0.5f, 0.0f, 0.5f);
 	f.EmissiveIntensity = 2.5f;
-	f.EmissiveTexturePath = "e.png";
+	f.EmissiveTexturePath = "/Project/e.png";
 	f.AlphaMode = EAlphaMode::Mask;
 	f.AlphaCutoff = 0.33f;
 	f.bDoubleSided = true;
@@ -78,33 +77,56 @@ SMaterialFields MakeRecord ()
 	f.Ior = 1.45f;
 	f.Transmission = 0.1f;
 	f.Flags << (EMaterialFlags::UseBaseColorTexture + true);
-	f.VertexShaderName = "VertexShader";
-	f.PixelShaderName = "PixelShader";
-	f.CullMode = ELegacyCullMode::Back;
-	f.DepthFunc = ELegacyCompareFunc::NotEqual;
-	f.bDepthEnable = false;
-	f.bDepthWrite = false;
-	f.bAlphaBlend = true;
 	return f;
 }
 
-// The payload with MakeRecord's values in the record's members, written member by member, and runtime state of its own.
+assets::SAssetId64 TextureId (uint64 N)
+{
+	return assets::SAssetId64 { 0x7000u + N };
+}
+
+class CTextureCatalog final : public assets::ICatalog
+{
+public:
+	assets::SAssetId64 ResolveAlias (assets::SAssetId64 Id) const override { return Id; }
+	std::optional<assets::SCatalogEntry> Find (assets::SAssetId64) const override { return std::nullopt; }
+	void ForEachHardDependency (assets::SAssetId64, TFunctionRef<void (assets::SAssetId64, bool)>) const override {}
+	std::optional<assets::SAssetId64> ResolvePath (FStringView) const override { return std::nullopt; }
+	std::optional<assets::SAssetId64> ResolvePrimary (FStringView, FStringView) const override { return std::nullopt; }
+	std::optional<assets::SAssetId64> ResolveRow (assets::SAssetId64, FStringView) const override { return std::nullopt; }
+	bool IsInitialScanComplete () const override { return true; }
+
+	void GetDebugName (assets::SAssetId64 Id, FString& Out) const override
+	{
+		switch (Id.Value)
+		{
+		case 0x700bu: Out += "/Project/Текстури/Base.png"; break;
+		case 0x700cu: Out += "/Project/mr.png"; break;
+		case 0x700du: Out += "/Project/n.png"; break;
+		case 0x700eu: Out += "/Project/ao.png"; break;
+		case 0x700fu: Out += "/Project/e.png"; break;
+		default: ADD_FAILURE() << "Unexpected texture id " << Id.Value; break;
+		}
+	}
+};
+
+// This payload supplies the authored fields of MakeRecord.
 SMaterial MakePayload ()
 {
 	SMaterial m;
 	m.Name = "Цегла";
 	m.DiffuseAlbedo = SColor(0.5f, 0.25f, 0.125f, 0.75f);
-	m.BaseColorTexturePath = "Текстури/Base.png";
+	m.BaseColorTexture.Id = TextureId(11u);
 	m.Metallic = 0.625f;
 	m.Roughness = -0.0f;
-	m.MetallicRoughnessTexturePath = "mr.png";
-	m.NormalTexturePath = "n.png";
+	m.MetallicRoughnessTexture.Id = TextureId(12u);
+	m.NormalTexture.Id = TextureId(13u);
 	m.NormalScale = 0.8f;
-	m.OcclusionTexturePath = "ao.png";
+	m.OcclusionTexture.Id = TextureId(14u);
 	m.OcclusionStrength = 0.6f;
 	m.Emissive = SColor(1.0f, 0.5f, 0.0f, 0.5f);
 	m.EmissiveIntensity = 2.5f;
-	m.EmissiveTexturePath = "e.png";
+	m.EmissiveTexture.Id = TextureId(15u);
 	m.AlphaMode = EAlphaMode::Mask;
 	m.AlphaCutoff = 0.33f;
 	m.bDoubleSided = true;
@@ -112,23 +134,7 @@ SMaterial MakePayload ()
 	m.Ior = 1.45f;
 	m.Transmission = 0.1f;
 	m.Flags << (EMaterialFlags::UseBaseColorTexture + true);
-	m.VertexShaderName = "VertexShader";
-	m.PixelShaderName = "PixelShader";
-	m.CullMode = ECullMode::Back;
-	m.DepthFunc = ECompareFunc::NotEqual;
-	m.bDepthEnable = false;
-	m.bDepthWrite = false;
-	m.bAlphaBlend = true;
-	m.SourcePath = std::filesystem::path(FStringView("P:/Проєкт/Materials/Цегла.frtmat.yml").ToPath());
-	m.LastWriteTime = std::filesystem::file_time_type(std::chrono::seconds(1234567));
-	m.RuntimeIndex = 7u;
-	m.Version = 77u;
 	return m;
-}
-
-assets::SAssetId64 TextureId (uint64 N)
-{
-	return assets::SAssetId64 { 0x7000u + N };
 }
 
 // Every leaf away from its C++ default and from MakePayload's, each texture a distinct id.
@@ -160,42 +166,32 @@ SMaterialData MakeData ()
 
 TEST(MaterialFieldsTest, TheDefaultRecordIsTheRecordOfTheDefaultPayload)
 {
-	EXPECT_EQ(Describe(SMaterialFields {}), Describe(ToMaterialFields(SMaterial {})));
+	EXPECT_EQ(Describe(SMaterialFields {}), Describe(ToMaterialFields(SMaterial {}, nullptr)));
 #if FRT_WITH_DEV_TOOLS
-	EXPECT_EQ(FormatMaterialDefault(SMaterialFields {}), FormatMaterialDefault(SMaterial {}));
-	EXPECT_FALSE(DiffMaterialFields(SMaterialFields {}, ToMaterialFields(SMaterial {})).has_value());
+	EXPECT_EQ(FormatMaterialDefault(SMaterialFields {}), FormatMaterialDefault(ToMaterialFields(SMaterial {}, nullptr)));
+	EXPECT_FALSE(DiffMaterialFields(SMaterialFields {}, ToMaterialFields(SMaterial {}, nullptr)).has_value());
 #endif
 }
 
-TEST(MaterialFieldsTest, ToMaterialFieldsCopiesEveryMemberAndTheSwapExchangesExactlyThose)
+TEST(MaterialFieldsTest, ToMaterialFieldsCopiesAuthoredFieldsAndResolvesTextureIds)
 {
-	const SMaterialFields record = MakeRecord();
-	ASSERT_NE(Describe(record), Describe(SMaterialFields {})) << "every member away from its default";
-	EXPECT_EQ(Describe(ToMaterialFields(MakePayload())), Describe(record));
-
-	// The record as the payload a caller passes (v9 only): the members back, SMaterial{}'s runtime state.
-	const SMaterial asPayload = record;
-	EXPECT_EQ(Describe(ToMaterialFields(asPayload)), Describe(record));
-	EXPECT_TRUE(asPayload.SourcePath.empty());
-	EXPECT_EQ(asPayload.RuntimeIndex, SMaterial {}.RuntimeIndex);
-	EXPECT_EQ(asPayload.Version, SMaterial {}.Version);
-
-	// A swap with a payload: each gets the other's members; the payload keeps its own runtime state.
+	const CTextureCatalog catalog;
 	SMaterial payload = MakePayload();
-	SMaterialFields swapped;
-	SwapMaterialFields(swapped, payload);
-	EXPECT_EQ(Describe(swapped), Describe(record));
-	EXPECT_EQ(Describe(ToMaterialFields(payload)), Describe(SMaterialFields {}));
-	EXPECT_EQ(payload.SourcePath, MakePayload().SourcePath);
-	EXPECT_TRUE(payload.LastWriteTime == MakePayload().LastWriteTime);
-	EXPECT_EQ(payload.RuntimeIndex, 7u);
-	EXPECT_EQ(payload.Version, 77u);
-	SwapMaterialFields(swapped, payload);
-	EXPECT_EQ(Describe(ToMaterialFields(payload)), Describe(record));
-	EXPECT_EQ(Describe(swapped), Describe(SMaterialFields {}));
+	SMaterialFields expected = MakeRecord();
+	EXPECT_EQ(Describe(ToMaterialFields(payload, &catalog)), Describe(expected));
+
+	payload.NormalTexture = {};
+	expected.NormalTexturePath.Clear();
+	EXPECT_EQ(Describe(ToMaterialFields(payload, &catalog)), Describe(expected));
+
+	expected.BaseColorTexturePath.Clear();
+	expected.MetallicRoughnessTexturePath.Clear();
+	expected.OcclusionTexturePath.Clear();
+	expected.EmissiveTexturePath.Clear();
+	EXPECT_EQ(Describe(ToMaterialFields(payload, nullptr)), Describe(expected));
 }
 
-TEST(MaterialFieldsTest, TheMigrationsApplyIsTheBridgesRuleWithoutTheLiveObjectsState)
+TEST(MaterialFieldsTest, TheRecordAndPayloadApplyAgreeOverTheEmptyDefault)
 {
 	const SMaterialData data = MakeData();
 	const assets::SAssetId64 canonical[MaterialTextureCount] = { TextureId(11u), TextureId(12u), TextureId(13u), TextureId(14u),
@@ -205,45 +201,37 @@ TEST(MaterialFieldsTest, TheMigrationsApplyIsTheBridgesRuleWithoutTheLiveObjects
 	{
 		masks.push_back(uint64 { 1u } << leaf);
 	}
-	SMaterial unnamed = MakePayload();
-	unnamed.Name.Clear();
-	unnamed.bAlphaBlend = false;
+	const SMaterialFields empty;
 	uint32 compared = 0u;
-	for (const SMaterial& payload : { MakePayload(), unnamed })
+	for (const uint64 mask : masks)
 	{
-		const SMaterialFields defaults = ToMaterialFields(payload);
-		for (const uint64 mask : masks)
+		for (const bool bCanonical : { false, true })
 		{
-			for (const bool bCanonical : { false, true })
+			for (const bool bExists : { false, true })
 			{
-				for (const bool bExists : { false, true })
-				{
-					const auto exists = [bExists] (assets::SAssetId64) { return bExists; };
-					const std::span<const assets::SAssetId64> ids = bCanonical ? std::span<const assets::SAssetId64>(canonical)
-						: std::span<const assets::SAssetId64>();
-					SMaterial live = MakePayload();
-					live.Version = 5u;
-					ApplyMaterialData(data, mask, payload, exists, ids, live);
-					SMaterialFields out = MakeRecord();
-					ApplyMaterialData(data, mask, defaults, exists, ids, out);
-
-					SMaterialFields expected = ToMaterialFields(live);
-					EXPECT_EQ(expected.Name, payload.Name.IsEmpty() ? FString::FromPath(live.SourcePath.stem()) : payload.Name);
-					EXPECT_EQ(out.Name, payload.Name) << "the record's name is the default's";
-					expected.Name = out.Name;
-					EXPECT_EQ(Describe(out), Describe(expected)) << FString::Format("mask {:#x}, canonical ids {}, exists {}", mask, bCanonical,
-						bExists).CStr();
-					EXPECT_EQ(live.Version, 6u);
-					++compared;
-				}
+				const auto exists = [bExists] (assets::SAssetId64) { return bExists; };
+				const std::span<const assets::SAssetId64> ids = bCanonical ? std::span<const assets::SAssetId64>(canonical)
+					: std::span<const assets::SAssetId64>();
+				SMaterial live = MakePayload();
+				ApplyMaterialData(data, mask, exists, ids, empty.Name.View(), live);
+				SMaterialFields out = MakeRecord();
+				ApplyMaterialData(data, mask, empty, exists, ids, out);
+				SMaterialFields projected = ToMaterialFields(live, nullptr);
+				EXPECT_FALSE(projected.bAlphaBlend);
+				EXPECT_EQ(out.bAlphaBlend, out.AlphaMode == EAlphaMode::Blend);
+				projected.bAlphaBlend = out.bAlphaBlend;
+				EXPECT_EQ(Describe(out), Describe(projected)) << FString::Format("mask {:#x}, canonical ids {}, exists {}",
+					mask, bCanonical, bExists).CStr();
+				++compared;
 			}
 		}
 	}
-	EXPECT_EQ(compared, 2u * (MaterialLeafCount + 2u) * 4u);
+	EXPECT_EQ(compared, (MaterialLeafCount + 2u) * 4u);
 
-	// Directly: every leaf decided takes the asset's values (decided textures empty), the rest is the default's, and the
-	// derived state follows.
-	const SMaterialFields defaults = ToMaterialFields(unnamed);
+	// The record form also accepts a legacy caller default.
+	SMaterialFields defaults = MakeRecord();
+	defaults.VertexShaderName = "VertexShader";
+	defaults.CullMode = ELegacyCullMode::Back;
 	SMaterialFields all;
 	ApplyMaterialData(data, MaterialAllLeavesMask, defaults, [] (assets::SAssetId64) { return true; }, {}, all);
 	EXPECT_EQ(Bits(all.DiffuseAlbedo), Bits(data.Albedo.Color));

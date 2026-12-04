@@ -1,6 +1,7 @@
 // The game module's loader and its release barrier (Engine/GameModule.h, Platform/Module.h, Platform/ModuleRelease.h;
-// design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for another ABI is refused
-// with the rebuild message, and v8 game code rebuilt against today's headers (the frozen Blank template) loads; modules
+// design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for an older ABI is refused
+// with the message naming its README migration note and asking for the rebuild (M9a decision 1), and v9 game code with
+// the note's edits, rebuilt against today's headers (the frozen Blank template), loads; modules
 // load, export and unload from any directory; a module's build stamp is its own and the same for every copy of one
 // build; and nothing of a module runs once it is unloaded - every job running or queued in its code is drained or
 // dropped, every pending callable it made is destroyed while its code is still mapped, a build of its step and a decode
@@ -8,7 +9,7 @@
 // barrier runs every phase in order around the drain and the unload, the CPU profiler collects the scopes the unload
 // itself recorded, and an engine's shutdown unloads its module through the same barrier.
 //
-// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v8 Blank template, all
+// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v9 Blank template, all
 // DLLs in Debug and Development only (a test that needs one fails when it is missing there, and skips in Release, where
 // games are linked in); Core-TestModule (Core-Test/TestModule/TestModule.h), a DLL in every configuration.
 #include <gtest/gtest.h>
@@ -488,8 +489,10 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	module.SetQuiet(true);
 	EXPECT_FALSE(module.Load(StaleModuleName, GetTestBinariesDir()));
 	EXPECT_FALSE(module.IsLoaded());
-	EXPECT_TRUE(module.GetLoadError().Contains("was built for another engine ABI")) << module.GetLoadError().CStr();
-	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("expected 0x%08x", FRT_GAME_MODULE_ABI))) << module.GetLoadError().CStr();
+	// M9a decision 1: an older module's refusal names both versions and the README note to apply before the rebuild.
+	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("was built for game API version %u, this engine is %u: apply README.md's "
+		"'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION)))
+		<< module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().EndsWith("rebuild it")) << module.GetLoadError().CStr();
 	EXPECT_FALSE(module.IsMissing()) << "the build is there: it does not load";
 	EXPECT_EQ(module.GetName(), StaleModuleName) << "the name is kept, so the next build is loaded the same way";
@@ -502,9 +505,10 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
 }
 
-// v8 game code (Core-Test/FrozenTemplates/v8/Blank), rebuilt against today's headers by gameProject, is a v9 module:
-// it declares an empty RegisterTypes and touches none of the registrar's new members, so it registers nothing.
-TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes)
+// v9 game code (Core-Test/FrozenTemplates/v9/Blank, with the v10 note's edits), rebuilt against today's headers by
+// gameProject, is a v10 module: it registers its two reflected types (BlankData.h's) and touches none of the registrar's
+// asset members.
+TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersItsTwoTypes)
 {
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetFrozenBlankBinariesDir(), "FrozenTemplate-Blank")));
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
@@ -513,11 +517,11 @@ TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes
 	module.SetQuiet(true);
 	ASSERT_TRUE(module.Load("FrozenTemplate-Blank", GetFrozenBlankBinariesDir())) << module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().IsEmpty());
-	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u);
+	EXPECT_EQ(module.GetRegisteredTypeCount(), 2u) << "BlankData.h's shape row and scene types";
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
 	EXPECT_EQ(registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
-		+ registrations.Validators.Offered, 0u) << "v8 game code knows no asset member of the registrar";
+		+ registrations.Validators.Offered, 0u) << "v9's Blank offers no asset member of the registrar";
 	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
 	const std::filesystem::path loaded = module.GetLoadedPath();
 	EXPECT_TRUE(platform::IsModuleLoaded(loaded));

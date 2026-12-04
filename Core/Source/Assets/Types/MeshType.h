@@ -89,6 +89,7 @@ struct SGeometryPoolStats
 	uint32 UsedTransient = 0u;
 	uint32 BuffersCreated = 0u;
 	uint64 UploadedBytes = 0u;        // bytes written to buffers
+	uint32 UploadsCooked = 0u;        // writes of cooked meshes' buffers, re-uploads included (decision 44's reload line; S1-54)
 	uint32 Published = 0u;            // distinct meshes published (a replacement's publication counts in Replaced)
 	uint32 Replaced = 0u;             // replacements published (decision 33)
 	uint32 Released = 0u;             // buffer sets released (a use count reaching zero, Remove, a replaced version)

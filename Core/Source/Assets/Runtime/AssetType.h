@@ -32,8 +32,16 @@ struct SRegisterContext;
  * a memory class's budget and evictions. Core's types implement them (Assets/Types/: data assets, tables and raw files in
  * M6; textures M8, meshes and models M9a), registered as SAssetTypeInfo::Runtime.
  *
- * Not module ABI in v9 (decision 2): IAssetType's GPU half changes in M8 and its mesh payloads in M9a, so a game's asset
- * types open with v10, and the registrar's AssetTypes member refuses every registration until then.
+ * Module ABI from v10 (M9a decision 7; Engine/GameModule.h): IAssetType's vtable as built in M9a (~IAssetType, GetInfo,
+ * Decode, Finalize, Unload, GetPlaceholder, GetPool, GetReloadCost) and the layouts it passes - EPlaceholder, EDecodeResult,
+ * EFinalizeResult, ETrimReason, SIssueOrder, SDecodeInput, SDecodeOutput, SFinalizeContext (with its function pointers),
+ * SUnloadContext, SResidencyContext, SAssetTypeInfo with EAssetRole and EReloadPolicy, and Assets/Runtime/AssetHeap.h's
+ * SAssetHeapBlock, SAssetHeapTag, EAssetHeapClass and CAssetHeap::Allocate - are pinned by
+ * Core-Test/Engine/GameModuleAbiTest.cpp. The rule: IAssetType is frozen at v10 (a new virtual Core calls needs a bump);
+ * the contexts grow only by appending members a game type may ignore. IResidencyPool, ITexturePool and IGeometryPool are
+ * implemented and called by Core only and are not module ABI: a game asset type's GetPool() answers null, so its slots
+ * are CpuData (the registrar refuses one that answers non-null), and a game reaches GPU data only by importing Core's
+ * frt.Texture and frt.Mesh assets.
  *
  * The pipeline around these calls (G6's CStreamableManager): the dispatcher reads a slot's chunks into CAssetHeap blocks;
  * a worker task decompresses zstd chunks and, in Debug and Development, checks each chunk's raw hash (decision 14: the
@@ -256,9 +264,9 @@ public:
 
 /**
  * The registrar member SGameTypeRegistrar::AssetTypes (SAssetTypeRegistrar, Engine/GameTypes.h) for the module Context
- * names, in every configuration: in v9 its Register refuses every registration with one warning naming the module and M9a
- * (game asset types open with ABI v10, decision 2) and never calls into the object, whose vtable is not v9 ABI. Context is
- * kept by address until the module's registration returns. Defined with the registrar's assembly (Engine/GameModule.cpp).
+ * names, in every configuration: from v10 MakeModuleAssetTypeRegistrar's (Assets/AssetTypes.h; M9a decision 8), which
+ * registers a game asset type as its module's own. Context is kept by address until the module's registration returns.
+ * Defined with the registrar's assembly (Engine/GameModule.cpp).
  */
 [[nodiscard]] FRT_CORE_API SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context);
 SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext&& Context) = delete;

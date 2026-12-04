@@ -27,17 +27,18 @@
 // - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
 //   at DLL_PROCESS_DETACH without touching freed memory; the exit barrier clears the engine's Global set before its leak
 //   report (M7 decision 6), so a slot the set alone holds is no leak and one a host's pointer holds too is reported once;
-//   a stage shut down under a material library still attached to it (M7 decision 48) leaves the library detached - a later
-//   call hands out a transient of its default, its bridge no longer installed - and destroying the library afterwards
-//   touches no stage state, while every material it handed out stays valid;
-// - materials (M7 piece R7b): the exit barrier reports no leak for the material façade's materials (the Global set's) and
-//   exactly one for a material a host's TAssetPtr still holds, and after ShutDown no material bridge is installed; a stage
-//   with no renderer loads materials through a façade of its own (CEngine's HeadlessMaterials, decision 22) and its idle
-//   line counts them (`material <m>`, `sync loads 0`); a cooked-mode stage over a loose cook, given the package's mount
-//   table (CMountTable::ForPackage, decision 7), gives a material's decided texture as its canonical id with an empty
-//   string (M8 decision 11) and loads that cooked texture, claimed by id, into the installed pool (decisions 4, 29), with
-//   no raw record; an unsaved edit of an open material document reloads the live material
-//   through a transient build (the same object, Version + 1, decisions 23 and 26) and an undo restores the file's value;
+//   a stage shut down under a material library still attached to it (M7 decision 48) leaves the library detached - every
+//   later call gives a null handle (M9a: the manager's link tells it the manager went) - and destroying the library
+//   afterwards touches no stage state;
+// - materials (M7 piece R7b; M9a decisions 5, 35): the exit barrier reports no leak for the material façade's materials once
+//   their holders dropped them and the façade released its requests, and exactly one for a material a host's TAssetPtr
+//   still holds; a stage with no renderer loads materials through a façade of its own (CEngine's HeadlessMaterials,
+//   decision 22) and its idle line counts them (`material <m>`, `model 0, mesh 0`, `sync loads 0`); a cooked-mode stage
+//   over a loose cook, given the package's mount table (CMountTable::ForPackage, decision 7), gives a material's decided
+//   texture as its canonical id in the payload (M8 decision 11) and loads that cooked texture, claimed by id, into the
+//   installed pool (decisions 4, 29), with no raw record; an unsaved edit of an open material document reloads the
+//   material through a transient build (a payload swap in the same slot, ContentVersion + 1, decisions 23 and 26; M9a
+//   decision 33) and an undo restores the file's value;
 //   a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
 //   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
@@ -690,17 +691,19 @@ protected:
 	void TearDown () override
 	{
 		World.reset();
-		// After the stage: its material bridge frees the live materials it still holds into this pool (UseMemoryPool).
+		// After the stage: its manager frees the payloads it still holds (materials' names included) into this pool
+		// (UseMemoryPool).
 		MemoryPool.reset();
 		Tree.reset();
 	}
 
 	[[nodiscard]] virtual bool WantsFonts () const { return false; }
 
-	// FRT_TEST_MEMORY_POOL's arena, claimed as the primary instance, for a case whose stage allocates from it (the material
-	// bridge's live materials are memory::NewShared's), owned by the fixture so that it outlives TearDown's World.reset():
-	// the stage shuts down with its pool standing on every way out of the test body, an ASSERT's early return included -
-	// a test-body pool would be gone by then, and the bridge would free into a dead arena instead of the test failing.
+	// FRT_TEST_MEMORY_POOL's arena, claimed as the primary instance, for a case whose stage allocates from it (material
+	// payloads are memory::NewUnmanaged's, their names FStrings), owned by the fixture so that it outlives TearDown's
+	// World.reset(): the stage shuts down with its pool standing on every way out of the test body, an ASSERT's early return
+	// included - a test-body pool would be gone by then, and the manager would free into a dead arena instead of the test
+	// failing.
 	void UseMemoryPool ()
 	{
 		MemoryPool.emplace(64ull * 1024ull * 1024ull);
@@ -1083,10 +1086,11 @@ TEST_F(AssetStageFontTest, TheWaitBeforeBuildWorldCompletesAColdScanAndLogsTheLi
 
 // The idle line: once the host's first BuildWorld ran (NoteWorldBuilt), the first Pump from the second after it (M8: the
 // renderer's first frame, which claims the world's textures, comes after the first) in which the front door is idle logs
-// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>, texture <t>), failed <m>, sync loads <k>`, once:
-// n counts every asset published since StartUp once - the fonts read during the cold scan, which went to the soft cache
-// since, too - d the data assets and tables, r the raw files, a the materials (none here; the material cases count theirs),
-// t the textures (none: no renderer); k the loads outside a loading phase. Never before NoteWorldBuilt, never in the first
+// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>, texture <t>, model <o>, mesh <s>), failed <m>,
+// sync loads <k>`, once: n counts every asset published since StartUp once - the fonts read during the cold scan, which
+// went to the soft cache since, too - d the data assets and tables, r the raw files, a the materials (none here; the
+// material cases count theirs), t the textures (none: no renderer), o and s the models and meshes (M9a, transients'
+// slots included; none here); k the loads outside a loading phase. Never before NoteWorldBuilt, never in the first
 // Pump after it, never twice.
 TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsEveryAssetPublishedSinceStartUpByKind)
 {
@@ -1124,18 +1128,20 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	}
 	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	ASSERT_EQ(lines[0].Numbers.size(), 8u) << lines[0].Line.CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 10u) << lines[0].Line.CStr();
 	const std::vector<FString>& n = lines[0].Numbers;
-	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}), failed {}, sync loads {}\n",
-		n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]));
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}, model {}, mesh {}), "
+		"failed {}, sync loads {}\n", n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]));
 	EXPECT_EQ(lines[0].Number(0), frame);
 	EXPECT_EQ(lines[0].Number(1), 7u) << "Hero, Ammo, Blob and the four fonts";
 	EXPECT_EQ(lines[0].Number(2), 2u);
 	EXPECT_EQ(lines[0].Number(3), 5u);
 	EXPECT_EQ(lines[0].Number(4), 0u) << "no material";
 	EXPECT_EQ(lines[0].Number(5), 0u) << "no texture";
-	EXPECT_EQ(lines[0].Number(6), 0u);
-	EXPECT_EQ(lines[0].Number(7), 1u);
+	EXPECT_EQ(lines[0].Number(6), 0u) << "no model (M9a: the line counts models and meshes too)";
+	EXPECT_EQ(lines[0].Number(7), 0u) << "no mesh";
+	EXPECT_EQ(lines[0].Number(8), 0u);
+	EXPECT_EQ(lines[0].Number(9), 1u);
 }
 
 // ---------------- Resolution (decisions 4, 5) ----------------
@@ -1649,10 +1655,9 @@ TEST_F(AssetStageTest, ASlotTheGlobalSetAndAHostsPointerBothHoldIsReportedOnceAt
 }
 
 // M7 decision 48: CEngine detaches the material library before the stage shuts down, but a stage that goes first leaves no
-// pointer behind either. The library notices its stage's bridge is no longer installed: it is detached from then on (a new
-// path gets a transient of its default; a path it handed out still gives that material), and destroying it touches no stage
-// state (Debug asserts any use of the dead manager, set or bridge). What it handed out stays valid: the bridge dropped only
-// its own references.
+// pointer behind either. The library notices its manager is gone (M9a: the manager's link, cleared when it goes): it is
+// detached from then on (every path gives a null handle) and destroying it touches no stage state (Debug asserts any use of
+// the dead manager).
 TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetachedAndItsDestructionTouchesNoStage)
 {
 	UseMemoryPool();
@@ -1664,28 +1669,26 @@ TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetac
 	auto library = std::make_unique<graphics::CMaterialLibrary>();
 	graphics::SMaterialLibraryAttach attach;
 	attach.Assets = &World->Assets();
-	attach.GlobalSet = &World->Stage->GetGlobalAssets();
-	attach.Bridge = World->Stage->GetMaterialBridge();
 	test::CMaterialTestAccess::Engine(*library).Attach(attach);
-	memory::TRefShared<graphics::SMaterial> brick;
 	{
-		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
-		brick = library->LoadOrCreateMaterial(brickPath, graphics::SMaterial {});
-		ASSERT_TRUE(phase.End(30.0));
+		TAssetPtr<graphics::SMaterial> brick;
+		{
+			SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+			brick = library->LoadOrCreateMaterial(brickPath, graphics::SMaterial {});
+			ASSERT_TRUE(phase.End(30.0));
+		}
+		ASSERT_TRUE(brick.IsReady());
+		EXPECT_EQ(brick->Roughness, 0.25f) << "attached: loaded as an asset";
 	}
-	ASSERT_TRUE(brick);
-	EXPECT_EQ(brick->Roughness, 0.25f) << "attached: loaded as an asset";
+	test::CMaterialTestAccess::Engine(*library).ReleaseRequests();   // as CEngine::UnloadGameModuleForExit does
 
 	World->Exit();
-	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr) << "the stage put back the bridge it found (none)";
 	graphics::SMaterial fallback;
 	fallback.Roughness = 0.4f;
-	const memory::TRefShared<graphics::SMaterial> later = library->LoadOrCreateMaterial(ProjectDirOf(Tree->Root) / "Content" / "Other.frt", fallback);
-	EXPECT_EQ(later->Roughness, 0.4f) << "detached: a transient of the caller's default";
-	const memory::TRefShared<graphics::SMaterial> again = library->LoadOrCreateMaterial(brickPath, fallback);
-	EXPECT_EQ(again.GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime()) << "a path it handed out gives that material";
+	EXPECT_FALSE(library->LoadOrCreateMaterial(ProjectDirOf(Tree->Root) / "Content" / "Other.frt", fallback).IsValid())
+		<< "detached: no handle";
+	EXPECT_FALSE(library->LoadOrCreateMaterial(brickPath, fallback).IsValid()) << "a path it handed out gives none either";
 	library.reset();
-	EXPECT_EQ(brick->Roughness, 0.25f) << "what it handed out stays valid";
 }
 
 // After ShutDown every exported slot function is a no-op: a pointer the stage outlived does nothing when it goes.
@@ -2263,13 +2266,15 @@ TEST_F(AssetStageTest, BaseToBaseReFinalizesFromTheDdcWithNoBuild)
 	EXPECT_EQ(after.Builds, before.Builds) << "re-finalized from the DDC";
 	EXPECT_GT(after.Reads, before.Reads) << "read again from the DDC";
 	EXPECT_EQ(after.Resident + 1u, before.Resident) << "the Cached Pistol, which nothing held, was freed (decision 24)";
-	// Decision 27's line around a host's reload, from the same figures.
+	// Decision 27's line around a host's reload, from the same figures (M9a decision 44's counters: no Assimp import, no
+	// geometry pool installed here, so no upload or BLAS build; every resident slot of before but the freed Pistol revived).
 	{
 		test::CLogCapture capture;
-		World->Stage->LogModuleReload(before);
+		World->Stage->LogModuleReload(before, 1u);
 		ASSERT_EQ(capture.GetEntries().size(), 1u);
-		EXPECT_EQ(capture.GetEntries()[0].Line, FString::Format("[module] reload: resident {} -> {}, builds 0, reads {}\n", before.Resident,
-			after.Resident, after.Reads - before.Reads));
+		EXPECT_EQ(capture.GetEntries()[0].Line, FString::Format("[module] reload: resident {} -> {}, builds 0, reads {}, imports 0, cooked mesh "
+			"uploads 0, cooked blas builds 0, transient meshes 0, slots revived {}, frames 1\n", before.Resident, after.Resident,
+			after.Reads - before.Reads, after.Resident));
 	}
 	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(HeroRef)), held.Hero) << "the same slots";
 	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle);
@@ -2583,21 +2588,19 @@ bool WriteMaterials (const std::filesystem::path& Root)
 		&& WriteProjectFile(Root, "Materials/Moss.frt", "$type: frt.Material\n$version: 4\nmetallic: 1\n", FRT_STAGE_MOSS_GUID);
 }
 
-// The material façade as CEngine attaches it (M7 decision 48): the stage's asset manager, Global set and bridge.
+// The material façade as CEngine attaches it (M7 decision 48; M9a decision 35: the stage's asset manager alone).
 void AttachMaterials (graphics::CMaterialLibrary& Library, const SStageWorld& World)
 {
 	graphics::SMaterialLibraryAttach attach;
 	attach.Assets = &World.Assets();
-	attach.GlobalSet = &World.Stage->GetGlobalAssets();
-	attach.Bridge = World.Stage->GetMaterialBridge();
 	test::CMaterialTestAccess::Engine(Library).Attach(attach);
 }
 }
 
-// M7 decisions 5 and 6: the material façade's materials live in the stage's Global set, which the exit barrier clears
-// before its leak report, so a host whose world loaded materials exits with "0 leaked" (verify's evidence), the live
-// objects still valid (the bridge keeps them); ShutDown then puts back the bridge it found - none.
-TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterialsAndShutDownLeavesNoBridgeInstalled)
+// M9a decisions 5, 35: the façade's materials are held by the handles it returns (the world's, in a host) and by the requests
+// it keeps until they complete, which CEngine::UnloadGameModuleForExit releases (ReleaseRequests) before the exit barrier's
+// leak report, so a host whose world dropped its materials exits with "0 leaked" (verify's evidence).
+TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterialsOnceTheirHoldersDropThem)
 {
 	UseMemoryPool();
 	ASSERT_TRUE(WriteMaterials(Tree->Root));
@@ -2605,36 +2608,37 @@ TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterials
 	const CScopedMountTable mounts(World->Mounts);
 	graphics::CMaterialLibrary library;
 	AttachMaterials(library, *World);
-	memory::TRefShared<graphics::SMaterial> brick;
-	memory::TRefShared<graphics::SMaterial> moss;
+	TAssetPtr<graphics::SMaterial> brick;
+	TAssetPtr<graphics::SMaterial> moss;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
 		brick = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
 		moss = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Moss"), graphics::SMaterial {});
 		ASSERT_TRUE(phase.End(30.0));
 	}
-	ASSERT_TRUE(brick && moss);
+	ASSERT_TRUE(brick.IsReady() && moss.IsReady());
 	EXPECT_EQ(brick->Roughness, 0.25f);
 	EXPECT_EQ(moss->Metallic, 1.0f);
 	World->Frame();
 	const HAsset brickSlot = assets::detail::FindLoaded(MaterialIdOf(FRT_STAGE_BRICK_GUID));
 	ASSERT_TRUE(assets::detail::IsReady(brickSlot));
-	EXPECT_EQ(SStageWorld::Table().GetCount(brickSlot, ESlotCount::Public), 1u) << "the Global set's ref alone";
+	EXPECT_EQ(brick.GetHandle().Handle, brickSlot) << "the façade's handle is the asset's slot";
+	test::CMaterialTestAccess::Engine(library).ReleaseRequests();
+	EXPECT_EQ(SStageWorld::Table().GetCount(brickSlot, ESlotCount::Public), 1u) << "the host's handle alone";
 
+	brick.Reset();
+	moss.Reset();
 	test::CLogCapture capture;
 	World->Stage->UnloadGameModuleForExit(World->Module);
-	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_TRUE(CountLines(capture, "exit: released 0 game payloads, 0 leaked") == 1u) << DescribeLines(capture).CStr();
 	EXPECT_EQ(CountLines(capture, "public ref(s) of /Project/Materials/"), 0u) << DescribeLines(capture).CStr();
 	EXPECT_TRUE(World->Stage->GetGlobalAssets().IsEmpty());
-	EXPECT_EQ(brick->Roughness, 0.25f) << "the live object outlives its slot's last ref";
 	test::CMaterialTestAccess::Engine(library).Attach({});   // as CEngine::ShutDownAssetStage detaches it
 	World->Stage->ShutDown();
-	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr) << "the stage put back the bridge it found (none)";
-	EXPECT_EQ(moss->Metallic, 1.0f) << "what the façade handed out stays valid after the bridge went";
 }
 
-// The same world with a host's TAssetPtr<graphics::SMaterial> to Moss (the façade's live object, one address): the barrier
-// clears the Global set and reports the host's ref - exactly one leak, naming the material.
+// The same world with a host's TAssetPtr<graphics::SMaterial> to Moss still held at the exit (the façade's handle is the
+// asset's slot): the barrier reports the host's ref - exactly one leak, naming the material.
 TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrierReports)
 {
 	UseMemoryPool();
@@ -2643,7 +2647,7 @@ TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrie
 	const CScopedMountTable mounts(World->Mounts);
 	graphics::CMaterialLibrary library;
 	AttachMaterials(library, *World);
-	memory::TRefShared<graphics::SMaterial> moss;
+	TAssetPtr<graphics::SMaterial> moss;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
 		(void)library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
@@ -2653,23 +2657,25 @@ TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrie
 	TAssetPtr<graphics::SMaterial> held = TAssetPtr<graphics::SMaterial>::FromSlot(
 		test::LoadNowWithin(World->Manager(), MaterialIdOf(FRT_STAGE_MOSS_GUID), 10.0));   // bounded (M7 decision 40)
 	ASSERT_TRUE(held.IsValid());
-	EXPECT_EQ(held.Get(), moss.GetRawIgnoringLifetime()) << "the handle and the façade share one live object";
+	EXPECT_EQ(held.GetHandle(), moss.GetHandle()) << "the handle and the façade name one slot";
+	moss.Reset();
 	World->Frame();
+	test::CMaterialTestAccess::Engine(library).ReleaseRequests();
 
 	test::CLogCapture capture;
 	World->Stage->UnloadGameModuleForExit(World->Module);
 	EXPECT_EQ(CountLines(capture, "leaked 1 public ref(s) of /Project/Materials/Moss.frt"), 1u) << DescribeLines(capture).CStr();
-	EXPECT_EQ(CountLines(capture, "Brick.frt"), 0u) << "the Global set's material is no leak: " << DescribeLines(capture).CStr();
-	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "Brick.frt"), 0u) << "the façade's released material is no leak: " << DescribeLines(capture).CStr();
+	EXPECT_TRUE(CountLines(capture, "exit: released 0 game payloads, 1 leaked") == 1u) << DescribeLines(capture).CStr();
 	held.Reset();
 	test::CMaterialTestAccess::Engine(library).Attach({});
 	World->Stage->ShutDown();
-	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr);
 }
 
 // M7 decision 22: a host with no renderer (Development-Headless) loads materials through a façade of its own, CEngine's
 // HeadlessMaterials, attached as the renderer's would be; inside BuildWorld's phase they load as frt.Material assets, and
-// the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2, texture 0), failed 0, sync loads 0`.
+// the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2, texture 0, model 0, mesh 0), failed 0,
+// sync loads 0` (M9a decision 44's model and mesh counts).
 TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnAndItsIdleLineCountsThem)
 {
 	UseMemoryPool();
@@ -2681,8 +2687,8 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 	test::CLogCapture capture;
 	(void)World->Stage->WaitBeforeBuildWorld();
 	CLoadSet set("World");
-	memory::TRefShared<graphics::SMaterial> brick;
-	memory::TRefShared<graphics::SMaterial> moss;
+	TAssetPtr<graphics::SMaterial> brick;
+	TAssetPtr<graphics::SMaterial> moss;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
 		set.Preload({ HeroRef });
@@ -2694,13 +2700,14 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; })) << DescribeLines(capture).CStr();
 	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	ASSERT_EQ(lines[0].Numbers.size(), 8u) << lines[0].Line.CStr();
-	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded 3 (data 1, raw 0, material 2, texture 0), failed 0, sync loads 0\n",
-		lines[0].Numbers[0])) << lines[0].Line.CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 10u) << lines[0].Line.CStr();
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded 3 (data 1, raw 0, material 2, texture 0, model 0, mesh 0), failed 0, "
+		"sync loads 0\n", lines[0].Numbers[0])) << lines[0].Line.CStr();
 	EXPECT_EQ(brick->Roughness, 0.25f);
 	EXPECT_EQ(moss->Metallic, 1.0f);
-	EXPECT_EQ(World->Stage->GetMaterialBridge()->FindLive(MaterialIdOf(FRT_STAGE_BRICK_GUID)).GetRawIgnoringLifetime(),
-		brick.GetRawIgnoringLifetime()) << "the stage's bridge holds the façade's material";
+	EXPECT_EQ(brick.GetHandle().Handle, assets::detail::FindLoaded(MaterialIdOf(FRT_STAGE_BRICK_GUID))) << "the façade hands out the asset's slot";
+	brick.Reset();
+	moss.Reset();
 	test::CMaterialTestAccess::Engine(headless).Attach({});
 	World->Exit();
 }
@@ -2708,9 +2715,9 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 // The Release path of decisions 7, 10 and 11 (M7) and M8 decisions 4, 10, 11 and 29 in a Development process: the scratch
 // project's material decides a texture; the cook converts the texture (cooked, with its own chunks: no raw record); a
 // cooked-mode stage over the loose cook, given the package's mount table (CMountTable::ForPackage: /Project at
-// <package>/Content), loads the material through the façade by the path a packaged game passes: the decided texture's
-// string is empty (decision 11), the bridge entry holds the texture's canonical id, the base colour flag is set (the id has
-// a record), and the material's SourcePath is the requested path. That id, claimed as the GPU scene claims it (a Request at
+// <package>/Content), loads the material through the façade by the path a packaged game passes: its payload names the
+// decided texture by its canonical id (M8 decision 11, M9a decision 4) and the base colour flag is set (the id has a
+// record). That id, claimed as the GPU scene claims it (a Request at
 // Normal), loads the cooked texture through the texture asset type into the installed pool (a GpuTextures pool over the
 // fake device): its payload is the cooked header's and the pool holds it. A Headless target cooks no texture (decision 34):
 // the package holds no record of it, so the flag is clear and nothing claims it.
@@ -2751,21 +2758,17 @@ TEST_F(AssetStageTest, ACookedStageGivesAMaterialsDecidedTextureAsItsIdAndLoadsT
 	graphics::CMaterialLibrary library;
 	AttachMaterials(library, *World);
 	const std::filesystem::path stonePath = package / "Content" / "Materials" / "Stone.frt";
-	memory::TRefShared<graphics::SMaterial> stone;
+	TAssetPtr<graphics::SMaterial> stone;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
 		stone = library.LoadOrCreateMaterial(stonePath, graphics::SMaterial {});
 		ASSERT_TRUE(phase.End(30.0));
 	}
-	ASSERT_TRUE(stone);
+	ASSERT_TRUE(stone.IsReady());
 	EXPECT_EQ(stone->Roughness, 0.25f) << "loaded from its cooked chunk";
-	EXPECT_EQ(stone->BaseColorTexturePath, "") << "a decided texture is its id (M8 decision 11): no file is resolved for it";
+	EXPECT_EQ(stone->BaseColorTexture.Id, texture) << "a decided texture is its canonical id, which the GPU scene claims (M9a decision 32)";
 	EXPECT_EQ(stone->Flags.HasFlag(graphics::EMaterialFlags::UseBaseColorTexture), bTextureCooked) << "set exactly when the id has a record";
-	EXPECT_TRUE(stone->SourcePath == stonePath) << "the requested path in Release (decision 10): " << FString::FromPath(stone->SourcePath).CStr();
-	const SMaterialBridgeEntry* entry = World->Stage->GetMaterialBridge()->GetEntry(MaterialIdOf(FRT_STAGE_STONE_GUID));
-	ASSERT_NE(entry, nullptr);
-	ASSERT_FALSE(entry->TextureIds.empty());
-	EXPECT_EQ(entry->TextureIds[0], texture) << "the canonical id M8 claims it by";
+	stone.Reset();
 #if !defined(FRT_HEADLESS)
 	{
 		// The claim the GPU scene takes for the albedo slot, loaded from the cooked chunks into the installed pool (decision 4:
@@ -2802,7 +2805,6 @@ TEST_F(AssetStageTest, ACookedStageGivesAMaterialsDecidedTextureAsItsIdAndLoadsT
 #endif
 	test::CMaterialTestAccess::Engine(library).Attach({});
 	World->Exit(false);
-	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr);
 }
 
 #if !defined(FRT_HEADLESS)
@@ -2950,8 +2952,9 @@ TEST_F(AssetStageTest, AStageWithNoTexturePoolFailsATextureRequestOnceSayingNoGp
 }
 
 // Decisions 23 and 26 through the editor's documents: an unsaved edit of an open material document builds its working copy
-// transiently (CAssetStage::UpdateTransientBuilds) and reloads the façade's live material - the same object, Version + 1,
-// the new value - while the file is unchanged; an undo back to the file's bytes publishes the file's tree again.
+// transiently (CAssetStage::UpdateTransientBuilds) and reloads the material - a payload swap into the same slot,
+// ContentVersion + 1 (M9a decision 33), the new value through the handle the façade returned - while the file is unchanged;
+// an undo back to the file's bytes publishes the file's tree again.
 TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThroughATransientBuildAndAnUndoRestoresIt)
 {
 	UseMemoryPool();
@@ -2960,15 +2963,16 @@ TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThr
 	const CScopedMountTable mounts(World->Mounts);
 	graphics::CMaterialLibrary library;
 	AttachMaterials(library, *World);
-	memory::TRefShared<graphics::SMaterial> brick;
+	TAssetPtr<graphics::SMaterial> brick;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
 		brick = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
 		ASSERT_TRUE(phase.End(30.0));
 	}
-	ASSERT_TRUE(brick);
+	ASSERT_TRUE(brick.IsReady());
 	ASSERT_EQ(brick->Roughness, 0.25f);
-	const uint32 loadedVersion = brick->Version;
+	const HAsset brickSlot = brick.GetHandle().Handle;
+	const uint32 loadedVersion = assets::detail::GetContentVersion(brickSlot);
 	const std::optional<std::vector<uint8>> fileBefore = platform::ReadFileBytesUncached(MaterialFileOf(Tree->Root, "Brick"));
 	ASSERT_TRUE(fileBefore.has_value());
 
@@ -2994,17 +2998,17 @@ TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThr
 	ASSERT_TRUE(apply());
 	ASSERT_TRUE(document->IsDirty());
 	ASSERT_TRUE(World->FramesUntil([&] { return brick->Roughness == 0.75f; })) << brick->Roughness;
-	EXPECT_GT(brick->Version, loadedVersion) << "a reload bumps the live object's Version";
-	EXPECT_EQ(stage.GetMaterialBridge()->FindLive(MaterialIdOf(FRT_STAGE_BRICK_GUID)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime())
-		<< "into the same live object";
+	EXPECT_GT(assets::detail::GetContentVersion(brickSlot), loadedVersion) << "a reload swaps the payload: ContentVersion + 1";
+	EXPECT_EQ(brick.GetHandle().Handle, brickSlot) << "into the same slot";
 	EXPECT_TRUE(platform::ReadFileBytesUncached(MaterialFileOf(Tree->Root, "Brick")) == fileBefore) << "an unsaved edit writes no file";
 
-	const uint32 editedVersion = brick->Version;
+	const uint32 editedVersion = assets::detail::GetContentVersion(brickSlot);
 	documents.RequestUndo(brickId);
 	ASSERT_TRUE(apply());
 	EXPECT_FALSE(document->IsDirty());
 	ASSERT_TRUE(World->FramesUntil([&] { return brick->Roughness == 0.25f; })) << "the file's tree again: " << brick->Roughness;
-	EXPECT_GT(brick->Version, editedVersion);
+	EXPECT_GT(assets::detail::GetContentVersion(brickSlot), editedVersion);
+	brick.Reset();
 	documents.ShutDown();
 	test::CMaterialTestAccess::Engine(library).Attach({});
 	World->Exit();

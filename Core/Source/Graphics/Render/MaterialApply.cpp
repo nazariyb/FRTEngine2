@@ -2,29 +2,28 @@
 
 #include <array>
 #include <bit>
-#include <filesystem>
 #include <utility>
 
 #include "Enum.h"
 
 
-// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36; M8 decision 11; M9a decision 61: both
-// over the migrations' record, the bridge's SMaterial forms wrappers).
+// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36; M8 decision 11; M9a decisions 4, 61:
+// both over the migrations' record, the payload's form the rule over SMaterial{}'s record).
 namespace frt::graphics
 {
 namespace
 {
 /**
- * Steps 3 and 4 of the rule over Live, which holds the default's fields on entry (step 2): what the asset decides, then
- * the derived state. Both ApplyMaterialData forms run it, so the bridge and the migrations share one rule.
+ * The overlay and the derived state over Live, which holds the default's fields on entry: what the asset decides, then
+ * the derived state. Every ApplyMaterialData form runs it, so the payload and the migrations share one rule.
  */
 void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
 	std::span<const assets::SAssetId64> TextureIds, SMaterialFields& Live)
 {
 	frt_assert(TextureIds.empty() || TextureIds.size() == MaterialTextureCount);
 
-	// 3. What the asset decides. A decided texture field is empty: its texture is the id (M8 decision 11), which the GPU
-	// scene claims from the bridge entry.
+	// What the asset decides. A decided texture field is empty: its texture is the id (M8 decision 11), which the payload
+	// holds and the GPU scene claims.
 	const auto decides = [Mask] (EMaterialLeaf Leaf) { return (Mask & GetMaterialLeafBit(Leaf)) != 0u; };
 	const std::array<assets::SAssetId64, MaterialTextureCount> authored = GetMaterialTextureIds(Data);
 	const auto textureId = [&] (uint32 Index)
@@ -104,7 +103,7 @@ void OverlayAndDerive (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool
 		Live.Transmission = Data.Specular.Transmission;
 	}
 
-	// 4. The derived state, as the legacy library derives it (UpdateDerivedState): a base colour texture that resolves - a
+	// The derived state, as the legacy library derives it (UpdateDerivedState): a base colour texture that resolves - a
 	// decided id with a record (what made today's decided file non-empty), or a non-empty default string. bAlphaBlend still
 	// holds the default's (no leaf decides it).
 	const bool bBaseColorTexture = decides(EMaterialLeaf::AlbedoTexture) ? textureId(0u).IsValid() && TextureExists(textureId(0u))
@@ -120,39 +119,54 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterialF
 {
 	frt_assert(&Out != &Default);
 
-	// 2. From scratch: the default's fields.
+	// From scratch: the default's fields, then the overlay and the derived state.
 	Out = Default;
-	// 3, 4.
 	OverlayAndDerive(Data, Mask, TextureExists, TextureIds, Out);
 }
 
-void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
-	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
+void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, TFunctionRef<bool (assets::SAssetId64)> TextureExists,
+	std::span<const assets::SAssetId64> TextureIds, FStringView Name, SMaterial& Out)
 {
-	frt_assert(&Live != &Default);
-
-	// 1. The live object's own runtime state.
-	const uint32 version = Live.Version;
-	std::filesystem::path sourcePath = std::move(Live.SourcePath);
-	const std::filesystem::file_time_type lastWriteTime = Live.LastWriteTime;
-
-	// 2. From scratch: the default's authored and runtime-only fields.
-	Live = Default;
-	Live.SourcePath = std::move(sourcePath);
-	Live.LastWriteTime = lastWriteTime;
-	if (Live.Name.IsEmpty() && !Live.SourcePath.empty())
-	{
-		Live.Name = FString::FromPath(Live.SourcePath.stem());
-	}
-
-	// 3, 4. The migrations' rule over the live object's fields, moved out of it and back without a copy.
+	// The rule over SMaterial{}'s record (SMaterialFields{}: no texture string, so an undecided texture leaf stays without
+	// one), then the payload: the fields as the rule left them, each decided texture leaf its id.
+	static const SMaterialFields noDefault {};
 	SMaterialFields fields;
-	SwapMaterialFields(fields, Live);
-	OverlayAndDerive(Data, Mask, TextureExists, TextureIds, fields);
-	SwapMaterialFields(fields, Live);
+	ApplyMaterialData(Data, Mask, noDefault, TextureExists, TextureIds, fields);
 
-	// 5. The live object's own version, one up.
-	Live.Version = version + 1u;
+	frt_assert(TextureIds.empty() || TextureIds.size() == MaterialTextureCount);
+	const std::array<assets::SAssetId64, MaterialTextureCount> authored = GetMaterialTextureIds(Data);
+	const auto texture = [&] (uint32 Index, EMaterialLeaf Leaf)
+	{
+		frt_assert(MaterialTextureLeaves[Index] == Leaf);
+		assets::TSoftAssetRef<STexture> reference;
+		if ((Mask & GetMaterialLeafBit(Leaf)) != 0u)
+		{
+			reference.Id = TextureIds.size() == MaterialTextureCount ? TextureIds[Index] : authored[Index];
+		}
+		return reference;
+	};
+
+	Out = SMaterial {};
+	Out.Name = FString(Name);
+	Out.DiffuseAlbedo = fields.DiffuseAlbedo;
+	Out.BaseColorTexture = texture(0u, EMaterialLeaf::AlbedoTexture);
+	Out.Metallic = fields.Metallic;
+	Out.Roughness = fields.Roughness;
+	Out.MetallicRoughnessTexture = texture(2u, EMaterialLeaf::MetallicRoughnessTexture);
+	Out.NormalTexture = texture(3u, EMaterialLeaf::NormalTexture);
+	Out.NormalScale = fields.NormalScale;
+	Out.OcclusionTexture = texture(4u, EMaterialLeaf::OcclusionTexture);
+	Out.OcclusionStrength = fields.OcclusionStrength;
+	Out.Emissive = fields.Emissive;
+	Out.EmissiveIntensity = fields.EmissiveIntensity;
+	Out.EmissiveTexture = texture(1u, EMaterialLeaf::EmissiveTexture);
+	Out.AlphaMode = fields.AlphaMode;
+	Out.AlphaCutoff = fields.AlphaCutoff;
+	Out.bDoubleSided = fields.bDoubleSided;
+	Out.SpecularFactor = fields.SpecularFactor;
+	Out.Ior = fields.Ior;
+	Out.Transmission = fields.Transmission;
+	Out.Flags = fields.Flags;
 }
 
 
@@ -282,11 +296,6 @@ std::optional<FString> DiffMaterialFields (const SMaterialFields& A, const SMate
 		return Differs("Flags", FString::Format("{:#x}", A.Flags.Flags).View(), FString::Format("{:#x}", B.Flags.Flags).View());
 	}
 	return std::nullopt;
-}
-
-std::optional<FString> DiffMaterialFields (const SMaterial& A, const SMaterial& B)
-{
-	return DiffMaterialFields(ToMaterialFields(A), ToMaterialFields(B));
 }
 #endif
 }
