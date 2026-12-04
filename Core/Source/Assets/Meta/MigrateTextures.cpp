@@ -80,7 +80,7 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
  *    JSON texture slots of glTF materials with builds (c, M9a decision 41). cgltf reads the JSON as Analyze does, and
  *    the registry probes each image URI as written, then with its URI escapes decoded. Like recorded defaults, model
  *    slots claim a variant by slot space and need no edit. A model material ends a `base:` chain and decides every leaf.
- *    Each use names a texture in the root's mounts.
+ *    Each use names a texture in the root's mounts. An unreadable model is refused, leaving the step unrecorded.
  * 3. per texture: its meta and effective spaces read, the main space and the variants decided, the meta planned; per
  *    document use whose reference does not claim the asset built in its slot's space, the field's rewrite planned;
  * 4. the plan check: each use's claim, read from the planned documents' emitted bytes and resolved over the planned metas,
@@ -954,6 +954,7 @@ public:
 	}
 
 	// (c) A model contributes the slots of the materials Assimp imports and Analyze declares (M9a decision 41).
+	// A model whose glTF cannot be read or parsed is refused so the step stays unrecorded until its uses can be read.
 	void CollectModelUses ()
 	{
 		std::vector<FString> models;
@@ -988,8 +989,9 @@ public:
 			}
 			if (!data)
 			{
-				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, model, FString::Format("{}: its glTF slots "
-					"decide no colour space because the glTF could not be read or parsed (its own Analyze reports why)", ToDisplayText(model))));
+				RefuseWith(model, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, model, FString::Format("{}: its glTF cannot "
+					"be read or parsed (its own Analyze reports why), so its material slots are uses this step cannot see. It is left "
+					"for a person, and the step stays unrecorded until it can be read", ToDisplayText(model))));
 				continue;
 			}
 			const std::vector<uint32> order = GltfAssimpMaterialOrder(*data);
@@ -1537,7 +1539,7 @@ public:
 	std::vector<SDocumentEntry> Documents;
 	std::vector<STextureEntry> Textures;
 	std::vector<SUse> Uses;
-	uint32 ModelCount = 0u;   // the root's Model.Gltf records whose slots were read (c)
+	uint32 ModelCount = 0u;   // the root's Model.Gltf records checked for slot uses (c)
 	uint32 Foreign = 0u;   // uses of textures of other roots
 };
 }

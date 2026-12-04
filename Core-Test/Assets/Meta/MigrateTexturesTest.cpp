@@ -15,8 +15,9 @@
 //   a normal map: Skull) and a leaf the document decides, null included, is none; a material the recording names but no
 //   record holds (`-`) leaves every leaf to the default. Recordings are optional for a root with a glTF model;
 // - the slots of glTF materials with builds decide their textures' spaces (M9a decision 41), including URI escape
-//   decoding when the as-written probe finds no texture. A model material ends a document's `base:` chain, decides every
-//   leaf for recorded defaults, and contributes its slots once for the model;
+//   decoding when the as-written probe finds no texture. A glTF that fails to parse is refused and leaves the step
+//   unrecorded. A model material ends a document's `base:` chain, decides every leaf for recorded defaults, and
+//   contributes its slots once for the model;
 // - a root whose Schemas/Migrations.yml does not record material-refs, or that holds a REF007, is refused writing nothing;
 // - a mismatch the plan check finds (its test seam) aborts the root before any write: no byte or modification time moves;
 // - `--dry-run` writes nothing (bytes and times) and prints the plan; a second run changes no byte or time and reports 0
@@ -713,6 +714,48 @@ TEST(MigrateTextures, AGltfRootWithoutRecordingsIsMigratedFromTheGltfsMaterialSl
 	EXPECT_EQ(repeated.Changed, 0u) << Describe(repeated).CStr();
 	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
 	EXPECT_EQ(SnapshotFiles(project.Root()), after);
+}
+
+// A registered glTF the step cannot read or parse hides its material slots, which may be the only uses of a texture: it is
+// refused (an Error on its path, in Refused), so the dispatcher leaves texture-colorspaces unrecorded, while the readable
+// model's normal map is still written. Before the fix it was a warning, the step complete and recorded.
+TEST(MigrateTextures, AGltfThatDoesNotParseIsRefusedAndTheStepIsNotRecorded)
+{
+	CTextureProject project("Пошкоджена модель");
+	WriteGltf(project, R"("images":[{"uri":"Normal.png"}],"textures":[{"source":0}],
+		"materials":[{"normalTexture":{"index":0}}])");
+	project.WriteTexture("Models/Skull/Normal.png", NormalGuid, 5u);
+	// Analyze keeps the Model.Gltf record after a parse failure, so the malformed file is present from the initial scan.
+	project.WriteAsset("Models/Broken.gltf", "{ \"asset\": ", "9c0c2d3e4f5a46b7889900aabbccdd22");
+	const auto ledger = GetMigrationsPath(project.Root());
+	const FString before = ReadText(ledger);
+
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const FStringView brokenModel = "/Project/Models/Broken.gltf";
+	const CRegistryView& view = rig.Registry->Live();
+	const std::optional<SRecordId> record = view.FindByPath(brokenModel);
+	ASSERT_TRUE(record.has_value());
+	ASSERT_EQ(view.GetImporterName(*record), "Model.Gltf");
+	const SMigratePlan plan = PlanMigrations("texture-colorspaces", project.Root());
+	ASSERT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty())
+		<< plan.Error.CStr() << plan.InternalError.CStr() << plan.UsageError.CStr();
+	ASSERT_EQ(plan.Steps.size(), 1u);
+	SMigrateResult result;
+	EXPECT_FALSE(RunMigrations(plan.Steps, rig.Context(), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
+	{
+		result = Result;
+	}));
+	EXPECT_EQ(result.Refused, (std::vector<FString> { FString(brokenModel) })) << Describe(result).CStr();
+	EXPECT_TRUE(std::any_of(result.Problems.begin(), result.Problems.end(), [&] (const SDiagnostic& Problem)
+	{
+		return Problem.Severity == ESeverity::Error && Problem.Subject == brokenModel;
+	})) << Describe(result).CStr();
+	EXPECT_FALSE(result.bComplete) << Describe(result).CStr();
+	EXPECT_FALSE(result.bRecorded);
+	EXPECT_EQ(ReadText(ledger), before);
+	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
+	EXPECT_EQ(project.ReadMeta("Models/Skull/Normal.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
 }
 
 // A document whose base: names a model's material (what `migrate model-materials` writes from M9a) reads without a
