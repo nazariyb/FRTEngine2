@@ -840,6 +840,13 @@ std::optional<SCatalogEntry> CCookedRegistry::Find (SAssetId64 Id) const
 	return Impl->Entries[*record];
 }
 
+std::optional<SAssetId> CCookedRegistry::FindAssetId (SAssetId64 Id) const
+{
+	// The mount checked that every record's Guid and SubId hash to its id.
+	const std::optional<uint32> record = Impl->FindRecord(Id.Value);
+	return record ? std::optional<SAssetId>(GetAssetId(*record)) : std::nullopt;
+}
+
 void CCookedRegistry::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const
 {
 	const std::optional<uint32> record = Impl->FindRecord(Id.Value);

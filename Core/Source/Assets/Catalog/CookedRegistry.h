@@ -235,6 +235,8 @@ public:
 	// ---- ICatalog (Assets/Catalog/Catalog.h) ----
 	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override;
 	[[nodiscard]] std::optional<SCatalogEntry> Find (SAssetId64 Id) const override;
+	// The record's RECORDS Guid and SubId (GetAssetId), which resolve its zero-GUID imports (§4.5); an alias is not followed.
+	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
 	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;

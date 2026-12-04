@@ -10,7 +10,8 @@
 // - the scan state is the registry's, and complete for good once the registry is quiesced; Tick(Frame) pumps the registry
 //   and DrainChanged then lists each changed record once; an idle registry has no deadline;
 // - decision 37: for an asset Find was asked about, DrainChanged lists only a change of what it loads from (its source,
-//   its importer's settings, its types, its edges), never a tag-only edit, a file row alone, a rule file alone or a
+//   its importer's settings, its types, its edges and the records they resolve to - a former GUID handed from one record to
+//   another in one commit included), never a tag-only edit, a file row alone, a rule file alone or a
 //   compaction; after a window the ring cannot list, such an asset is listed only if it changed, any other record always;
 // - M7 decision 13's reverse notes (piece B7): a changed record notes every record that reaches it through declared Build
 //   edges without Path (a material's `base:`), transitively - C -> B -> A: a change of A notes A, B and C, also when A is
@@ -813,6 +814,81 @@ TEST(RegistryCatalog, ATangentsRuleEditListsAModelTheLoaderAskedAboutAndALabelEd
 	ASSERT_TRUE(registry.Flush(30.0));
 	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
 	EXPECT_TRUE(lists(drain())) << "its AnalyzeStamp moved: listed";
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+TEST(RegistryCatalog, AFormerGuidHandedToAnotherRecordInOneCommitListsWhatResolvesThroughIt)
+{
+	// Decision 37: InputsOf hashes each edge as it resolves now. M's Hard edge names a former GUID F that texture A absorbed
+	// (an alias); one commit hands F to B (A's meta drops it, B's takes it). The edge keeps its declared id, its flags and its
+	// redirect bit; only the record it resolves to moves - and with it what M loads - so a loader that asked about M is told.
+	test::rules::CRulesTree tree("Каталог псевдонім 别名");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	const SGuid former = MakeDerivedGuid(SGuid {}, "catalog-test", "former texture");
+	const SAssetId64 a = Id64Of(MakeProvisionalGuid("/Project/T/A.png"));
+	const SAssetId64 b = Id64Of(MakeProvisionalGuid("/Project/T/B.png"));
+	const SAssetId64 m = Id64Of(MakeProvisionalGuid("/Project/M/M.frt"));
+	const auto commit = [&] (bool bToB)
+	{
+		SRegistryDelta delta;
+		for (const FStringView path : { FStringView("/Project/T/A.png"), FStringView("/Project/T/B.png") })
+		{
+			AddTexture(delta, path);
+			if (bToB == (path == FStringView("/Project/T/B.png")))
+			{
+				delta.RecordUpserts.back().Aliases = { SAssetId { former, 0u } };
+			}
+		}
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	};
+	{
+		commit(false);
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/M/M.frt"));
+		SRecordUpsert record = MakeRecord("/Project/M/M.frt", reflect::core_types::Get().Material, "Document");
+		SEdgeDecl edge = MakeEdge(SAssetId { former, 0u }, EDepFlags::Hard);
+		edge.FieldPath = FString("albedo");
+		record.Edges.push_back(std::move(edge));
+		delta.RecordUpserts.push_back(std::move(record));
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	ASSERT_TRUE(catalog.Find(m).has_value()) << "the loader asks about M";
+	const auto closure = [&]
+	{
+		std::vector<SAssetId64> ids;
+		catalog.ForEachHardDependency(m, [&] (SAssetId64 Target, bool /*bRow*/) { ids.push_back(Target); });
+		return ids;
+	};
+	ASSERT_EQ(closure(), std::vector<SAssetId64> { a }) << "the premise: F is A's";
+
+	commit(true);
+	ASSERT_EQ(catalog.ResolveAlias(Id64Of(former)), b) << "the premise: one commit handed F to B";
+	ASSERT_EQ(closure(), std::vector<SAssetId64> { b });
+	const std::vector<SAssetId64> changed = drain();
+	EXPECT_EQ(std::count(changed.begin(), changed.end(), m), 1) << "M loads B now";
+
+	commit(true);
+	const std::vector<SAssetId64> again = drain();
+	EXPECT_EQ(std::count(again.begin(), again.end(), m), 0) << "the same commit again changes nothing M loads";
 
 	registry.Quiesce();
 	registry.ShutDown();

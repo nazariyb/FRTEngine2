@@ -64,7 +64,7 @@ mount /Project
     formerpath /Project/Light/light_mat2.frtmat.yml
   file /Project/Models/Cube/Cube.bin Companion size=1800
   file /Project/Models/Cube/Cube.gltf Asset size=3671 meta=Paired
-    record guid=feaba72d3a7a4330a106b8a94591fb5f type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=feaba72d3a7a4330a106b8a94591fb5f type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 2
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -78,6 +78,9 @@ mount /Project
     sub mesh:Cube type=frt.Mesh flags=-
       tag TriangleCount = 12
       tag VertexCount = 36
+    edge /Project/Models/Cube/Cube.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Cube/Cube.gltf#material:Cube sub=a1a3ae69fae175e9 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Cube/Cube.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Cube/Cube_BaseColor.png sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     edge /Project/Models/Cube/Cube_MetallicRoughness.png sub=0000000000000000 flags=Build|Declared|Path field=images.1.uri from=image:#1 Resolved
     companion /Project/Models/Cube/Cube.bin
@@ -110,7 +113,7 @@ mount /Project
     tag Height = 512
     tag Width = 512
   file /Project/Models/Duck/Duck.gltf Asset size=4964 meta=Paired
-    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 1
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -123,6 +126,9 @@ mount /Project
     sub mesh:LOD3spShape type=frt.Mesh flags=-
       tag TriangleCount = 4212
       tag VertexCount = 2399
+    edge /Project/Models/Duck/Duck.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Duck/Duck.gltf#material:blinn3-fx sub=5997756dd82957d0 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Duck/Duck.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Duck/DuckCM.png sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     companion /Project/Models/Duck/Duck0.bin
   file /Project/Models/Duck/Duck0.bin Companion size=102040
@@ -178,7 +184,7 @@ mount /Project
     formerpath /Project/Models/Floor/floor_mat0.frtmat.yml
   file /Project/Models/Fox/Fox.bin Companion size=119904
   file /Project/Models/Fox/Fox.gltf Asset size=45064 meta=Paired
-    record guid=81e4231dd27744fb927007abe399c077 type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=81e4231dd27744fb927007abe399c077 type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 1
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -191,6 +197,9 @@ mount /Project
     sub mesh:fox1 type=frt.Mesh flags=-
       tag TriangleCount = 576
       tag VertexCount = 1728
+    edge /Project/Models/Fox/Fox.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Fox/Fox.gltf#material:fox_material sub=226e336051af7491 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Fox/Fox.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Fox/Texture.png sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     companion /Project/Models/Fox/Fox.bin
   file /Project/Models/Fox/Texture.png Asset size=26764 meta=Paired
@@ -201,7 +210,7 @@ mount /Project
     tag Width = 1024
   file /Project/Models/Lantern/Lantern.bin Companion size=231324
   file /Project/Models/Lantern/Lantern.gltf Asset size=5970 meta=Paired
-    record guid=2f00aed5f6774748b24a2a6014c88a2a type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=2f00aed5f6774748b24a2a6014c88a2a type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 4
     tag MaterialCount = 1
     tag MeshCount = 3
@@ -223,6 +232,9 @@ mount /Project
     sub mesh:LanternPole_Lantern type=frt.Mesh flags=-
       tag TriangleCount = 3274
       tag VertexCount = 2463
+    edge /Project/Models/Lantern/Lantern.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Lantern/Lantern.gltf#material:LanternPost_Mat sub=b51e6ff926b17be8 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Lantern/Lantern.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Lantern/Lantern_baseColor.png sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     edge /Project/Models/Lantern/Lantern_emissive.png sub=0000000000000000 flags=Build|Declared|Path field=images.3.uri from=image:#3 Resolved
     edge /Project/Models/Lantern/Lantern_normal.png sub=0000000000000000 flags=Build|Declared|Path field=images.2.uri from=image:#2 Resolved
@@ -269,7 +281,7 @@ mount /Project
   file /Project/Models/Skull/license.txt Unclaimed size=704
   file /Project/Models/Skull/scene.bin Companion size=1205376
   file /Project/Models/Skull/scene.gltf Asset size=4187 meta=Paired
-    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 2
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -283,6 +295,9 @@ mount /Project
     sub mesh:Object_0 type=frt.Mesh flags=-
       tag TriangleCount = 31016
       tag VertexCount = 17358
+    edge /Project/Models/Skull/scene.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Skull/scene.gltf#material:defaultMat sub=06b2742bedcb0af4 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Skull/scene.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Skull/textures/defaultMat_baseColor.jpeg sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     edge /Project/Models/Skull/textures/defaultMat_normal.jpeg sub=0000000000000000 flags=Build|Declared|Path field=images.1.uri from=image:#1 Resolved
     companion /Project/Models/Skull/scene.bin
@@ -738,7 +753,7 @@ mount /Project
     tag Width = 1024
   file /Project/Models/Sponza/Sponza.bin Companion size=9528220
   file /Project/Models/Sponza/Sponza.gltf Asset size=167176 meta=Paired
-    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=c1ef493daa9487ef cook=Auto chunk=0 flags=-
+    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
     tag ImageCount = 69
     tag MaterialCount = 25
     tag MeshCount = 1
@@ -911,6 +926,33 @@ mount /Project
     edge /Project/Models/Sponza/8783994986360286082.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.35.uri from=image:#35 Resolved
     edge /Project/Models/Sponza/9288698199695299068.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.52.uri from=image:#52 Resolved
     edge /Project/Models/Sponza/9916269861720640319.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.20.uri from=image:#20 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#0 sub=369dee432da58fe5 flags=Hard|Declared field=materials.0 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#1 sub=1e3b0c8d35998645 flags=Hard|Declared field=materials.1 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#10 sub=2224edbe1bbaac84 flags=Hard|Declared field=materials.10 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#11 sub=78cd3a9d96403e5e flags=Hard|Declared field=materials.11 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#12 sub=d4de5bd70cae41aa flags=Hard|Declared field=materials.12 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#13 sub=2d0672917997d5be flags=Hard|Declared field=materials.13 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#14 sub=33aad578b16a8e65 flags=Hard|Declared field=materials.14 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#15 sub=fa8d5caf22ec6ad5 flags=Hard|Declared field=materials.15 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#16 sub=cbc7c03545b4bdd6 flags=Hard|Declared field=materials.16 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#17 sub=6229bf813b0c3184 flags=Hard|Declared field=materials.17 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#18 sub=0aab8c42d159d505 flags=Hard|Declared field=materials.18 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#19 sub=ec3adcd492144971 flags=Hard|Declared field=materials.19 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#2 sub=687f86e2298a6330 flags=Hard|Declared field=materials.2 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#20 sub=5076b419cc8ff4d9 flags=Hard|Declared field=materials.20 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#21 sub=a9bd432b2e9cb14b flags=Hard|Declared field=materials.21 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#22 sub=c61503d26f63474b flags=Hard|Declared field=materials.22 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#23 sub=ee474b5e992816f1 flags=Hard|Declared field=materials.23 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#24 sub=20441e2292daafdb flags=Hard|Declared field=materials.24 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#3 sub=84dd8aa3112f9d18 flags=Hard|Declared field=materials.3 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#4 sub=fe4eb832baea9500 flags=Hard|Declared field=materials.4 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#5 sub=fbf50b474d735628 flags=Hard|Declared field=materials.5 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#6 sub=81d900200e2d6228 flags=Hard|Declared field=materials.6 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#7 sub=ef5d71d1a529d313 flags=Hard|Declared field=materials.7 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#8 sub=5b71451b4c704810 flags=Hard|Declared field=materials.8 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#9 sub=616be008c69f140a flags=Hard|Declared field=materials.9 Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
+    edge /Project/Models/Sponza/Sponza.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Sponza/white.png sub=0000000000000000 flags=Build|Declared|Path field=images.68.uri from=image:#68 Resolved
     companion /Project/Models/Sponza/Sponza.bin
   file /Project/Models/Sponza/Sponza_mat0.frt Asset size=675 meta=Paired

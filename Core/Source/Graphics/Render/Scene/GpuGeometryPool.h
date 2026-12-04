@@ -259,8 +259,10 @@ public:
 	void ReleaseAll ();
 
 #if FRT_WITH_DEV_TOOLS
-	// Mesh's published Stream read back from the GPU, its logical bytes only (decision 47's readback). False when it is not
-	// published or the readback failed.
+	// Mesh's published Stream read back from the GPU, its logical bytes only (decision 47's readback). Between frames only, once
+	// the frame whose list carried the publication's transitions has run (it starts its own list from the buffer's tracked
+	// state, ahead of the GPU's until then: called inside that frame, a debug-layer error). False when it is not published or
+	// the readback failed.
 	bool ReadBack (assets::HAsset Mesh, EGeometryStream Stream, std::vector<uint8>& Out);
 	// Tests: Seconds replaces decision 26's 30-second bound on a batch's report; 0 restores it.
 	void SetReportTimeoutForTest (double Seconds);

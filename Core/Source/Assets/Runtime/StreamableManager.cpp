@@ -128,9 +128,35 @@ SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
 	CStreamableManager::SImpl& impl = *static_cast<CStreamableManager::SImpl*>(Manager);
 	if (!Authored.Guid.IsValid())
 	{
-		// A zero GUID names the asset being finalized (H6's import table); its sub-entries need the asset's own GUID, which
-		// the catalog does not hand out in M6.
-		return Authored.SubId == 0u ? impl.Table.GetId64(impl.Finalizing) : SAssetId64 {};
+		/**
+		 * A zero GUID names "this asset" (§4.5, H6's import table): {the owner's GUID, SubId} - SubId 0 the asset itself, any
+		 * other one of its own sub-entries - through the alias index as any id (a renamed label too). The GUID is the
+		 * finalizing slot's own, which a sub-entry shares with its asset (ICatalog::FindAssetId when the slot was made; a
+		 * cooked slot's from its record; a shadow's copied from the slot it swaps into), so from a sub-entry SubId 0 is its
+		 * asset. Never another asset's: an alias that carries {owner, SubId} to a record of another asset (an id ledger entry
+		 * that moved a sub-id to another file, M5) resolves to nothing, as a label the owner lacks does. The owner is the
+		 * record its own id resolves to now: a wait's commit (decision 52) can move its GUID - a consolidated GUID, the former
+		 * one an alias of the new, which names each sub-entry too - while this slot's load is in flight, and the slot takes
+		 * that change only at the next full Pump, so a Finalize in that wait has the former GUID and follows the alias to the
+		 * new GUID's records. A slot without a GUID answers SubId 0 with itself and any other with nothing.
+		 */
+		const SAssetId self = impl.Table.GetAssetId(impl.Finalizing);   // no GUID: SubId 0
+		if (Authored.SubId == self.SubId)
+		{
+			return impl.Table.GetId64(impl.Finalizing);   // itself: an asset's SubId 0, a sub-entry its own
+		}
+		if (!self.Guid.IsValid())
+		{
+			return {};
+		}
+		const SAssetId64 canonical = impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, Authored.SubId }));
+		const std::optional<SAssetId> record = canonical.IsValid() ? impl.Catalog.FindAssetId(canonical) : std::nullopt;
+		if (record.has_value() && record->Guid != self.Guid
+			&& MakeAssetId64(SAssetId { record->Guid, 0u }) != impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, 0u })))
+		{
+			return {};   // another asset's: neither the owner's GUID nor the asset the owner's own id resolves to now
+		}
+		return canonical;
 	}
 	// A transient's import (M9a decision 34): its id as authored, which no catalog knows when it names another transient.
 	if (const SSlotLoad* load = impl.LoadOf(impl.Finalizing))
@@ -164,10 +190,20 @@ HAsset FindFinalizeSlot (void* Manager, SAssetId64 Canonical)
 			}
 		}
 	}
-	if (!slot.IsValid())
+	if (!slot.IsValid() && load != nullptr)
 	{
-		const HAsset found = impl.Table.Find(Canonical);
-		slot = impl.Table.IsLive(found) && IsSettledState(impl.Table.GetState(found)) ? found : HAsset {};
+		// Any other import: the hard dependency the load pinned (the closure walk's slot of Canonical, on which the load holds a
+		// private ref, §8.7 and M9a decision 2), Ready or Failed. A slot of that id the load did not pin - resident because
+		// something else loaded it - is never answered (AssetType.h's contract): the payload would name a slot it holds no
+		// ref on, and whether it found one would depend on what else had loaded first.
+		for (const HAsset dep : load->Deps)
+		{
+			if (impl.Table.IsLive(dep) && impl.Table.GetId64(dep) == Canonical && IsSettledState(impl.Table.GetState(dep)))
+			{
+				slot = dep;
+				break;
+			}
+		}
 	}
 	if (slot.IsValid() && load != nullptr && std::find(load->NamedSlots.begin(), load->NamedSlots.end(), slot) == load->NamedSlots.end())
 	{
@@ -351,6 +387,13 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	const IAssetType* type = GetRuntime(Entry.AssetType);
 	SSlotInit init;
 	init.Id64 = Id;
+	// §4.5: the record's persistent id, whose GUID a zero-GUID import of the asset takes at Finalize (ResolveFinalizeId; a
+	// type's own lookup through CSlotTable::GetAssetId). Taken only when it makes Id, so a zero GUID never names another
+	// asset's sub-entries.
+	if (const std::optional<SAssetId> assetId = Catalog.FindAssetId(Id); assetId.has_value() && MakeAssetId64(*assetId) == Id)
+	{
+		init.Id = *assetId;
+	}
 	init.AssetType = Entry.AssetType;
 	init.Type = Entry.Type;
 	init.RowType = Entry.RowType;

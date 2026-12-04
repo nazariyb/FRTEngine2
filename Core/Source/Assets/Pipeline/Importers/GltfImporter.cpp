@@ -412,6 +412,10 @@ FString ResolveSlotTexture (IBuildContext& Context, FStringView ModelPath, const
  * importer claims (.ktx2, .webp, .dds) - is a Companion only, never an edge: the store gives a companion FILES row
  * no record (§5.2), so a path edge to it would name nothing, and the record names it through Companions. The
  * `<stem>_mat<N>.frtmat.yml` files beside a model follow Assimp's material index and are not linked here.
+ * Last, what the model imports (M9a decision 21; the G1 amendment): Hard | Declared edges from the record to its own
+ * mesh:#flat, to each material Assimp imports, in Assimp's order, and to material:#default (ImporterUtils.h's
+ * AddOwnSubAssetEdge), so the dev catalog's closure of the model is its Model builder's import table and a load pins its
+ * mesh and materials before its Finalize; a meta's SubAssets.Remap replaces a material's edge by the target's.
  *
  * From M9a (piece K9b) the importer also names the record's builds (GetBuilds: Model, Mesh, Material) and runs its Translate
  * step: Assimp once per source change through ImportGltfScene and the recording I/O (GltfTranslate.h, AssimpRecordingIo.h),
@@ -477,8 +481,8 @@ public:
 		// The declaration order - the reserved labels, the meshes', the materials', then the images' - decides which label of
 		// a SubId is declared; GltfMaterialLabels (GltfLabels.cpp) replays it up to the materials', so change both together.
 		// What Translate builds (decisions 9, 10), first, for every glTF.
-		(void)labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh);
-		(void)labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material);
+		const bool bFlatMesh = labels.AddReserved(FlatMeshLabel, reflect::core_types::Get().Mesh) != nullptr;
+		const bool bDefaultMaterial = labels.AddReserved(DefaultMaterialLabel, reflect::core_types::Get().Material) != nullptr;
 
 		// Vertices are counted once per distinct POSITION accessor (a vertex buffer drawn by several primitives,
 		// or shared by two meshes, is one set of vertices); triangles per primitive, as they are drawn.
@@ -515,13 +519,17 @@ public:
 		// Assimp imports the glTF materials its retrieval order reaches (decision 10's replay, GltfAssimpMaterialOrder); any
 		// other keeps its entry, flagged NoBuild: GetBuilds names no build for it, and a reference to it is COOK001.
 		const std::vector<uint32> assimpOrder = GltfAssimpMaterialOrder(data);
+		std::vector<FString> materialLabels(data.materials_count);   // each glTF material's declared label; empty: none
 		for (cgltf_size i = 0u; i < data.materials_count; ++i)
 		{
 			const FString name = DecodeJsonString(data.materials[i].name, In, FString::Format("materials.{}.name", i), Out);
-			if (SSubEntryDecl* sub = labels.Add("material", name, i, reflect::core_types::Get().Material);
-				sub != nullptr && std::find(assimpOrder.begin(), assimpOrder.end(), static_cast<uint32>(i)) == assimpOrder.end())
+			if (SSubEntryDecl* sub = labels.Add("material", name, i, reflect::core_types::Get().Material))
 			{
-				sub->Flags |= ERecordFlags::NoBuild;
+				materialLabels[i] = sub->Label;
+				if (std::find(assimpOrder.begin(), assimpOrder.end(), static_cast<uint32>(i)) == assimpOrder.end())
+				{
+					sub->Flags |= ERecordFlags::NoBuild;
+				}
 			}
 		}
 		const auto addCompanion = [&] (const FString& Target)
@@ -567,6 +575,27 @@ public:
 			{
 				addCompanion(*target);
 			}
+		}
+
+		// What the model imports (its Model builder's import table, decision 21), so loading it pins them before its Finalize
+		// (the closure walk, §8.5 step 1): mesh:#flat, then each material Assimp imports in Assimp's order (the glTF material's
+		// label: one whose label collides has no entry, and Translate refuses the file), then the default it appends. Hard
+		// edges from the record to its own sub-entries (an importer declaration, §11.2); a material its meta remaps is the
+		// Remap target's instead (ApplySubAssetOverrides), a NoBuild one none (Assimp does not import it, decision 10).
+		if (bFlatMesh)
+		{
+			AddOwnSubAssetEdge(Out, In.FileMountPath, FlatMeshLabel, FString("meshes"));
+		}
+		for (const uint32 gltfIndex : assimpOrder)
+		{
+			if (gltfIndex < materialLabels.size() && !materialLabels[gltfIndex].IsEmpty())
+			{
+				AddOwnSubAssetEdge(Out, In.FileMountPath, materialLabels[gltfIndex], FString::Format("materials.{}", gltfIndex));
+			}
+		}
+		if (bDefaultMaterial)
+		{
+			AddOwnSubAssetEdge(Out, In.FileMountPath, DefaultMaterialLabel, FString("materials"));
 		}
 
 		Out.Tags.push_back({ "MeshCount", STagValue::FromInt64(static_cast<int64>(data.meshes_count)) });

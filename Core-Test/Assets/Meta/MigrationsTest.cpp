@@ -6,7 +6,8 @@
 // a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
 // modification time stay), previews no step after one that would write, and tells each step the names its earlier
 // complete steps and parts would have recorded (a run that writes, none); a step this engine cannot run is refused
-// naming its milestone (model-materials names M9a; texture-colorspaces is planned since C8 made it available), an unknown
+// naming its milestone (model-materials names M9a, though T9 gave it its function, until C9's availability commit;
+// texture-colorspaces is planned since C8 made it available), an unknown
 // one naming the steps, and a runnable step, or an available part of one, without a function is an internal error; a
 // part-split step is recorded once under each available part's Recorded name, never under its own, each part that
 // completes on its own; a root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a
@@ -36,6 +37,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Validation.h"
 #include "Jobs/WorkerPool.h"
@@ -652,6 +654,17 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 		<< colours.UsageError.CStr() << colours.InternalError.CStr() << colours.Error.CStr();
 	ASSERT_EQ(colours.Steps.size(), 1u);
 	EXPECT_EQ(colours.Steps[0], textures);
+#endif
+	// M9a: model-materials has its function (T9) and stays unavailable until C9's availability commit, which follows the
+	// content commit its run wrote (M7 decision 19's order): a named run still names its milestone (above).
+	const SMigrationStep* modelStep = FindMigrationStep("model-materials");
+	ASSERT_NE(modelStep, nullptr);
+	EXPECT_FALSE(modelStep->bAvailable);
+	EXPECT_TRUE(modelStep->Parts.empty());
+#if FRT_WITH_DEV_TOOLS
+	EXPECT_EQ(modelStep->Run, &MigrateModelMaterials);
+#else
+	EXPECT_EQ(modelStep->Run, nullptr);
 #endif
 
 	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };

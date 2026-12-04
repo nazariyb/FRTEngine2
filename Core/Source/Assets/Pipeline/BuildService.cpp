@@ -232,6 +232,7 @@ struct SKeyParts
 	FString TargetRhi;
 	FString TargetName;
 	FString Label;
+	FString Folder;                     // a Translate step's: its source's folder, as a mount path (see MakeKeyBlob)
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -423,6 +424,17 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * step's StaticKey follows the content it is fed by: the steps of two models differ in it (each its own DDC manifest, not
  * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
  * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
+ *
+ * Folder (a Translate step's; S1 amendment, I9's finding B1): the mount path of its source's folder (GetMountPathParent,
+ * the rule Translate resolves by). What a Translate step reads and probes is named relative to its source (a glTF's
+ * buffers and images), and Model.Gltf's intermediate stores the probed textures' mount paths (decisions 13, 15), so its
+ * output follows its folder. Without the folder two byte-identical sources in two folders shared one StaticKey, and the
+ * DDC's manifest, which judges each recorded input by its mount path (the first folder's buffer, unchanged), served the
+ * first's intermediate to the second. A path in a KeyBlob, against §7.4's "Never in a key: paths", for the reason Label
+ * is in one: content of the step, not identity; the companions' content would not do, as the stored mount paths differ
+ * between folders whose files are byte-identical. A mount path is the same on every machine and checkout ("/Engine",
+ * "/Project" or "/Plugin.<Name>", then the on-disk spelling EnumerateDirectory gives, '/' separated: RegistryTypes.h),
+ * never a disk path; a source moved to another folder translates again once.
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder* Builder, const SResolvedSettings& Settings,
 	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError,
@@ -504,6 +516,10 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 		key.WriteHash160("Hash", *SourceHash);
 		key.WriteU64("Size", SourceSize);
 		key.EndRecord();
+	}
+	if (Parts.bTranslate)
+	{
+		key.WriteStr("Folder", Parts.Folder);   // where its source's relative names resolve (above)
 	}
 	if (!Declared.empty())
 	{
@@ -843,8 +859,9 @@ SAssetId ResolvePathText (const CRegistryView& View, FStringView Text)
 
 /**
  * The target of the record RecordId's `SubAssets.Remap` entry for Label (M9a decision 16), through View: the record's
- * Hard | Declared edge at FieldPath "SubAssets.Remap.<Label>" (AssetImporter.cpp's ApplySubAssetOverrides), the first one in
- * the file's edge order; the zero id when the meta remaps no such label. With it, the target's asset type as View holds it (a
+ * Declared edge at FieldPath "SubAssets.Remap.<Label>" (AssetImporter.cpp's ApplySubAssetOverrides: Hard as well when it
+ * replaces the record's own use of a material, Declared alone for any other sub-asset), the first one in the file's edge
+ * order; the zero id when the meta remaps no such label. With it, the target's asset type as View holds it (a
  * sub-entry's: its type's default asset type), found as a load and the cook resolve the target - canonically, then through the
  * alias index (a consolidated GUID, a renamed sub-asset's former label) - so the type checked is the one they meet; Invalid
  * when no record has the target or nothing is remapped: the target is never built for it. The one resolution
@@ -866,7 +883,7 @@ SRemapTarget FindRemapTarget (const CRegistryView& View, SAssetId64 RecordId, FS
 	const FString fieldPath = FString::Format("SubAssets.Remap.{}", Label);
 	SRemapTarget remap;
 	bool bFound = false;
-	View.ForEachDependency(*record, EDepFlags::Hard | EDepFlags::Declared, EDepFlags {}, [&] (const SDependencyView& Edge)
+	View.ForEachDependency(*record, EDepFlags::Declared, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
 		if (!bFound && Edge.FieldPath == fieldPath.View())
 		{
@@ -2152,6 +2169,7 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const reflect::CDataTree> PendingTree;
 		uint64 PendingRevision = 0u;
+		FString Failure;                        // the latest build's failure (DescribeFailure), until a later one publishes
 	};
 
 	struct SCheckState
@@ -2545,6 +2563,7 @@ struct CBuildService::SImpl
 		parts.bTranslate = true;
 		parts.Origin = EBuilderOrigin::Core;
 		parts.Facet = ETargetFacet::None;   // a Translate step's outputs never depend on the cook target (§7.13)
+		parts.Folder = FString(GetMountPathParent(data.MountPath));   // the folder its relative names resolve in (MakeKeyBlob)
 
 		plan.Step.Asset = data.Id.Guid.ToString();
 		plan.Step.Builder = translateBuilder;
@@ -3443,6 +3462,16 @@ struct CBuildService::SImpl
 		}
 	}
 
+	// Decision 36's rebuild (a run planned with the repair) ends its asset's repair: it built, or failed for good.
+	static void EndRepair (SAssetState& State, const SStepRun& Run)
+	{
+		if (Run.Plan.bBypass)
+		{
+			State.bBypass = false;
+			State.bDeleteRecord = false;
+		}
+	}
+
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
 	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
 	{
@@ -3464,13 +3493,9 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		// Only decision 36's rebuild ends a repair. A step planned without it - one this request joined, or one that ran
-		// while ApplyUpstreamRepairs armed it - handed on what the repair distrusts, so the next plan still rebuilds.
-		if (run->Plan.bBypass)
-		{
-			state.bBypass = false;
-			state.bDeleteRecord = false;
-		}
+		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
+		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
+		// so the next plan still rebuilds.
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
@@ -3481,6 +3506,7 @@ struct CBuildService::SImpl
 
 		if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded)
 		{
+			EndRepair(state, *run);
 			if (out.bTransient)
 			{
 				if (bKeepUnsaved)
@@ -3538,6 +3564,9 @@ struct CBuildService::SImpl
 		const bool bUpstreamRepaired = state.RepairsAtRequest != UpstreamRepairs || !out.DamagedUpstreams.empty();
 		if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
 		{
+			// A repair this run was planned with stays armed: it built nothing (it failed on an upstream it found damaged, or
+			// on one a repair was armed for meanwhile), so the run again must still rebuild, not take as current the entry
+			// whose stored output a read failed on.
 			state.Status = EAssetStatus::Unknown;
 			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
 			if (again == EEnsureResult::Building)
@@ -3546,6 +3575,7 @@ struct CBuildService::SImpl
 			}
 			return;
 		}
+		EndRepair(state, *run);
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)
@@ -3691,11 +3721,15 @@ struct CBuildService::SImpl
 					plan.Asset.RowType != reflect::InvalidTypeId };
 				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
+				transient.Failure.Clear();
 			}
 			else if (Outcome.Outcome == EBuildOutcome::Failed)
 			{
 				++Counters.Failed;
-				for (const FString& line : out.Entry.Diagnostics)
+				// Why, every line logged and kept for GetFailure: a build that failed only because an input failed has no line
+				// of its own (it restarted for that input), so the scheduler's line and that input's own failure say it.
+				transient.Failure = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
+				for (const FStringView line : transient.Failure.View().Lines())
 				{
 					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
 				}
@@ -3711,6 +3745,64 @@ struct CBuildService::SImpl
 			transient.PendingTree.reset();
 			StartTransient(Id, std::move(tree), revision);
 		}
+	}
+
+	/**
+	 * A failed step's lines (StepLines, its own), then the scheduler's not among them (SchedulerLines: an input that failed, a
+	 * cycle), and after them the failure each failed input's step ended with when it ran only as an upstream (UpstreamFailures),
+	 * down a chain of inputs that failed on their inputs, each input once: what a failure caused by an input knows of it.
+	 * Lines joined by '\n'; never empty.
+	 */
+	[[nodiscard]] FString DescribeFailure (std::span<const FString> StepLines, std::span<const FString> SchedulerLines) const
+	{
+		FString why;
+		const auto add = [&why] (FStringView Line)
+		{
+			if (!Line.IsEmpty() && !why.Contains(Line))
+			{
+				why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", Line);
+			}
+		};
+		for (const FString& line : StepLines)
+		{
+			add(line);
+		}
+		for (const FString& line : SchedulerLines)
+		{
+			add(line);
+		}
+		// The failed inputs named so far, each followed once: its own failure when it ran (UpstreamFailures); for one the
+		// scheduler failed in turn (it never ran again, so it recorded nothing), the record's Translate step it needs first,
+		// when that step failed.
+		std::set<FString> named;
+		for (bool bMore = true; bMore;)
+		{
+			bMore = false;
+			for (const auto& [key, run] : Runs)
+			{
+				const FString& translate = run->Plan.TranslateKey;
+				if (!named.contains(key) && !UpstreamFailures.contains(key) && !translate.IsEmpty() && UpstreamFailures.contains(translate)
+					&& why.Contains(FString::Format("its input '{}' failed", key).View()))
+				{
+					named.insert(key);
+					add(FString::Format("{}: its input '{}' failed", key, translate));
+					bMore = true;
+				}
+			}
+			for (const auto& [key, failure] : UpstreamFailures)
+			{
+				if (!named.contains(key) && why.Contains(FString::Format("its input '{}' failed", key).View()))
+				{
+					named.insert(key);
+					for (const FStringView line : failure.View().Lines())
+					{
+						add(line);
+					}
+					bMore = true;
+				}
+			}
+		}
+		return why.IsEmpty() ? FString("it failed, and no step said why") : why;
 	}
 
 	void StartTransient (SAssetId64 Id, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Revision)
@@ -4180,12 +4272,21 @@ bool CBuildService::GetFailure (SAssetId64 Id, FString& Out) const
 		return true;
 	}
 	const auto state = Impl->Assets.find(Id);
-	if (state == Impl->Assets.end() || state->second.Failure.IsEmpty())
+	if (state != Impl->Assets.end() && !state->second.Failure.IsEmpty())
 	{
-		return false;
+		Out += state->second.Failure;
+		return true;
 	}
-	Out += state->second.Failure;
-	return true;
+	// An id no Ensure has asked for (its builds so far transient only: an unsaved document nothing loads) answers its latest
+	// transient build's failure, until a later one publishes. An asset Ensure decided answers its stored step's only, as
+	// before: the manager reads GetFailure on Ready as a failed reload (decision 54), which an unsaved edit's build is not.
+	if (const auto transient = Impl->Transients.find(Id); state == Impl->Assets.end() && transient != Impl->Transients.end()
+		&& !transient->second.Failure.IsEmpty())
+	{
+		Out += transient->second.Failure;
+		return true;
+	}
+	return false;
 }
 
 double CBuildService::GetNextDeadline () const

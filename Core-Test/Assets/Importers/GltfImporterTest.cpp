@@ -13,6 +13,12 @@
 // the record as the registry holds it (labels, ids, types, flags: no tags), so the builds of Analyze's result and of the
 // record's are one. A glTF material Assimp's retrieval order does not reach keeps its entry, flagged NoBuild (decision 10:
 // Assimp does not import it), and has no build.
+// M9a (decision 21; the G1 amendment): the record declares what its model imports - Hard | Declared edges from the record to
+// its own mesh:#flat, to each material Assimp imports, in Assimp's order, and to material:#default, by the path
+// "<file>#<label>" - so the closure of the model is its import table; none to a NoBuild or undeclared material, an image or
+// a glTF-native mesh. A meta's SubAssets.Remap drops its material's edge (the sub-entry's Remap edge, Hard, names the target)
+// and the Types filter's removal of a sub-entry drops the edge naming it; a Remap of the mesh or of a NoBuild material
+// replaces no edge, and its own edge is Declared without Hard.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -82,6 +88,42 @@ std::vector<FString> GetLabels (const SAnalyzeResult& Result)
 	return labels;
 }
 
+using SOwnEdge = std::pair<FString, FString>;   // (label, field)
+
+// The record's edges to the file's own sub-assets ("<FileMountPath>#<label>": what its model imports, decision 21), in order;
+// each must be Hard | Declared from the record.
+std::vector<SOwnEdge> GetOwnEdges (const SAnalyzeResult& Result, FStringView FileMountPath)
+{
+	const FString prefix = FString(FileMountPath) + "#";
+	std::vector<SOwnEdge> own;
+	for (const SEdgeDecl& edge : Result.Edges)
+	{
+		if (edge.TargetPath.View().StartsWith(prefix.View()))
+		{
+			EXPECT_EQ(edge.Flags, EDepFlags::Hard | EDepFlags::Declared) << edge.TargetPath.CStr();
+			EXPECT_EQ(edge.FromSub, 0u) << edge.TargetPath.CStr();
+			EXPECT_FALSE(edge.Target.IsValid()) << edge.TargetPath.CStr();
+			own.emplace_back(FString(edge.TargetPath.View().RightChop(prefix.Len())), edge.FieldPath);
+		}
+	}
+	return own;
+}
+
+// The other edges: the references to files beside it (image URIs).
+std::vector<const SEdgeDecl*> GetFileEdges (const SAnalyzeResult& Result, FStringView FileMountPath)
+{
+	const FString prefix = FString(FileMountPath) + "#";
+	std::vector<const SEdgeDecl*> edges;
+	for (const SEdgeDecl& edge : Result.Edges)
+	{
+		if (!edge.TargetPath.View().StartsWith(prefix.View()))
+		{
+			edges.push_back(&edge);
+		}
+	}
+	return edges;
+}
+
 struct SDemoModel
 {
 	FStringLiteral Path;
@@ -136,7 +178,7 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	ASSERT_NE(image, nullptr);
 	EXPECT_EQ(image->Type, reflect::core_types::Get().Texture);
 
-	ASSERT_EQ(result.Edges.size(), 1u);
+	ASSERT_EQ(GetFileEdges(result, "/Project/Models/Duck/Duck.gltf").size(), 1u);
 	const SEdgeDecl* texture = FindEdgeTo(result, "/Project/Models/Duck/DuckCM.png");
 	ASSERT_NE(texture, nullptr);
 	EXPECT_EQ(texture->FromSub, image->SubId);
@@ -146,6 +188,9 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	// The buffer is a companion only: it has no record, so no edge names it.
 	EXPECT_EQ(FindEdgeTo(result, "/Project/Models/Duck/Duck0.bin"), nullptr);
 	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/Models/Duck/Duck0.bin" }));
+	// What the model imports (decision 21): its mesh, its one material, the default Assimp appends.
+	EXPECT_EQ(GetOwnEdges(result, "/Project/Models/Duck/Duck.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" },
+		{ "material:blinn3-fx", "materials.0" }, { "material:#default", "materials" } }));
 
 	// Hashed in the same read: the registry's content hash of the file.
 	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Models/Duck/Duck.gltf");
@@ -180,12 +225,18 @@ TEST(GltfImporterTest, EveryDemoModelAnalyzesCleanly)
 		EXPECT_EQ(result.SubEntries[1].SubId, MakeSubId("material:#default"));
 		EXPECT_EQ(result.Companions, (std::vector<FString> { FString(model.Buffer) }));
 		// One edge per external image, none to the buffer; never a link to the _mat<N> files beside the model.
-		EXPECT_EQ(result.Edges.size(), static_cast<size_t>(model.Images));
-		for (const SEdgeDecl& edge : result.Edges)
+		const std::vector<const SEdgeDecl*> files = GetFileEdges(result, model.Path);
+		EXPECT_EQ(files.size(), static_cast<size_t>(model.Images));
+		for (const SEdgeDecl* edge : files)
 		{
-			EXPECT_FALSE(edge.TargetPath.View().EndsWith(".frtmat.yml")) << edge.TargetPath.CStr();
-			EXPECT_TRUE(IsWellFormedMountPath(edge.TargetPath)) << edge.TargetPath.CStr();
+			EXPECT_FALSE(edge->TargetPath.View().EndsWith(".frtmat.yml")) << edge->TargetPath.CStr();
+			EXPECT_TRUE(IsWellFormedMountPath(edge->TargetPath)) << edge->TargetPath.CStr();
 		}
+		// And one to each sub-asset its model imports: the mesh, each glTF material (Assimp imports every Demo one), the default.
+		const std::vector<SOwnEdge> own = GetOwnEdges(result, model.Path);
+		ASSERT_EQ(own.size(), static_cast<size_t>(2 + model.Materials));
+		EXPECT_EQ(own.front(), SOwnEdge("mesh:#flat", "meshes"));
+		EXPECT_EQ(own.back(), SOwnEdge("material:#default", "materials"));
 	}
 
 	// Unnamed objects fall back to their index; image URIs below the model's folder resolve into it.
@@ -216,8 +267,10 @@ TEST(GltfImporterTest, LabelsFollowTheVocabulary)
 	{
 		EXPECT_EQ(sub.SubId, MakeSubId(sub.Label)) << sub.Label.CStr();
 	}
-	// An embedded image (bufferView) and a GLB-less buffer without a URI make no edge.
-	EXPECT_TRUE(result.Edges.empty());
+	// An embedded image (bufferView) and a GLB-less buffer without a URI make no edge; with no scene Assimp imports no glTF
+	// material, so the model imports its mesh and the default alone.
+	EXPECT_TRUE(GetFileEdges(result, "/Project/Модель/labels.gltf").empty());
+	EXPECT_EQ(GetOwnEdges(result, "/Project/Модель/labels.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
 	EXPECT_TRUE(result.Companions.empty());
 }
 
@@ -310,7 +363,7 @@ TEST(GltfImporterTest, UnclaimedImagesAreCompanions)
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/albedo.ktx2", "/Project/M/normal.webp", "/Project/M/rough.dds",
 		"/Project/M/model.bin" }));
-	ASSERT_EQ(result.Edges.size(), 1u);
+	ASSERT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 1u);
 	EXPECT_EQ(FindEdgeTo(result, "/Project/M/albedo.ktx2"), nullptr);
 	const SEdgeDecl* png = FindEdgeTo(result, "/Project/M/base.png");
 	ASSERT_NE(png, nullptr);
@@ -365,7 +418,7 @@ TEST(GltfImporterTest, UrisResolveAsTranslateWillOpenThem)
 	// Two buffers naming one file: one companion and no edge.
 	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/data.bin" }));
 	EXPECT_EQ(FindEdgeTo(result, "/Project/M/data.bin"), nullptr);
-	EXPECT_EQ(result.Edges.size(), 5u);
+	EXPECT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 5u);
 }
 
 TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
@@ -377,9 +430,11 @@ TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 	const SAnalyzeResult glb = tree.Analyze("Rocks/rock.glb");
 	ASSERT_EQ(glb.Status, EImportStatus::Analyzed) << DescribeDiagnostics(glb).CStr();
 	EXPECT_EQ(GetLabels(glb), (std::vector<FString> { "mesh:#flat", "material:#default", "mesh:Rock", "image:Albedo" }));
-	ASSERT_EQ(glb.Edges.size(), 1u);
-	EXPECT_EQ(glb.Edges[0].TargetPath, "/Project/Rocks/albedo.png");
-	EXPECT_EQ(glb.Edges[0].FromSub, MakeSubId("image:Albedo"));
+	const std::vector<const SEdgeDecl*> files = GetFileEdges(glb, "/Project/Rocks/rock.glb");
+	ASSERT_EQ(files.size(), 1u);
+	EXPECT_EQ(files[0]->TargetPath, "/Project/Rocks/albedo.png");
+	EXPECT_EQ(files[0]->FromSub, MakeSubId("image:Albedo"));
+	EXPECT_EQ(GetOwnEdges(glb, "/Project/Rocks/rock.glb"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:#default", "materials" } }));
 	EXPECT_TRUE(glb.Companions.empty());          // the BIN chunk is the GLB's own buffer
 	EXPECT_FALSE(glb.ContentHash.has_value());    // never read whole, so never hashed
 
@@ -504,7 +559,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("7c130ccd0c494b7fa1f6b5e7dacca7ba").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("9b8d82fb33f94fbdab0494704f53953a").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();
@@ -642,4 +697,99 @@ TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAn
 		{ "Material", "material:A" }, { "Material", "material:C" } };
 	EXPECT_EQ(DescribeBuilds(result), expected) << "no build for material:B";
 	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
+}
+
+// Decision 21 (the G1 amendment): the record's edges to its own sub-assets are its model's import table - mesh:#flat, each
+// material Assimp imports, in Assimp's order (C, then A; none to the NoBuild B, nor to a material whose label collides and so
+// has no entry), the default - and a meta's SubAssets.Remap of a material drops that material's edge (its sub-entry's own
+// Remap edge names the target; the record's other edges stay), as the Types filter's removal of the materials drops theirs.
+TEST(GltfImporterTest, TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARemapOrTheTypesFilterDropsOne)
+{
+	const CImporterTree tree("Imports");
+	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
+		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
+	constexpr FStringLiteral Path = "/Project/Модель/unused.gltf";
+	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(GetOwnEdges(result, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:C", "materials.2" },
+		{ "material:A", "materials.0" }, { "material:#default", "materials" } })) << "Assimp's order; B is NoBuild";
+	EXPECT_TRUE(GetFileEdges(result, Path).empty());
+
+	// "a", "a", "a#2", all drawn: the second is labelled "a#2", so the third, named "a#2", has no entry and no edge.
+	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("meshes":[{"primitives":[{"attributes":{},"material":0},{"attributes":{},"material":1},{"attributes":{},"material":2}]}],)"
+		R"("materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
+	EXPECT_EQ(GetOwnEdges(tree.Analyze("Модель/collide.gltf"), "/Project/Модель/collide.gltf"), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" },
+		{ "material:a", "materials.0" }, { "material:a#2", "materials.1" }, { "material:#default", "materials" } }));
+
+	// C remapped in the meta: its edge goes, the Remap edge from its sub-entry names the target, the others stay.
+	const CMountTable mounts = tree.Resolve();
+	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), Path);
+	ASSERT_TRUE(input.has_value());
+	constexpr FStringLiteral Target = "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b";
+	SMetaParseResult meta;
+	ParseMeta(FString::Format("FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", Target), meta);
+	ASSERT_EQ(meta.State, EMetaParseState::Ok);
+	SAnalyzeResult remapped = result;
+	ApplySubAssetOverrides(remapped, *input, meta.Meta, "Content/Модель/unused.gltf.meta");
+	EXPECT_EQ(GetOwnEdges(remapped, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:A", "materials.0" },
+		{ "material:#default", "materials" } }));
+	const auto remap = std::find_if(remapped.Edges.begin(), remapped.Edges.end(), [] (const SEdgeDecl& Edge) { return Edge.FieldPath == "SubAssets.Remap.material:C"; });
+	ASSERT_NE(remap, remapped.Edges.end());
+	EXPECT_EQ(remap->FromSub, MakeSubId("material:C"));
+	EXPECT_EQ(remap->Target, (SAssetId { *SGuid::Parse(Target), 0u }));
+	EXPECT_EQ(remap->Flags, EDepFlags::Hard | EDepFlags::Declared);
+
+	// The Types filter without frt.Material: the materials' edges go with their sub-entries; the mesh's stays.
+	SAnalyzeResult filtered = result;
+	RemoveSubEntries(filtered, Path, [] (reflect::TypeId Type) { return Type != reflect::core_types::Get().Material; });
+	EXPECT_EQ(GetOwnEdges(filtered, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" } }));
+}
+
+// A Remap replaces only a material the model imports (decision 16: the Model builder asks for its materials' labels alone):
+// a Remap of mesh:#flat, which the builder imports whatever a Remap says, or of the NoBuild B, which it does not import,
+// leaves the record's own edges as they are and pins nothing - its edge is Declared without Hard - while C's, beside them,
+// replaces C's edge and is Hard. (Before, a Remap of the mesh dropped the mesh's edge, so such a model was requested
+// without its mesh, and one of B pinned a target nothing imports.)
+TEST(GltfImporterTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportReplacesNoEdgeAndPinsNothing)
+{
+	const CImporterTree tree("Remap Kinds");
+	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
+		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
+	constexpr FStringLiteral Path = "/Project/Модель/unused.gltf";
+	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	const CMountTable mounts = tree.Resolve();
+	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), Path);
+	ASSERT_TRUE(input.has_value());
+	constexpr FStringLiteral Target = "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b";
+	constexpr FStringLiteral Other = "2d8f1b0c44e34a2f8b7c1d2e3f4a5b6c";
+	SMetaParseResult meta;
+	ParseMeta(FString::Format("FormatVersion: 1\nGuid: 4b8d2f6a1c3e4e5f8a9b0c1d2e3f4a5b\nSubAssets:\n  Remap:\n"
+		"    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n    \"material:C\": {{ $asset: {} }}\n", Other, Other, Target), meta);
+	ASSERT_EQ(meta.State, EMetaParseState::Ok);
+	SAnalyzeResult remapped = result;
+	ApplySubAssetOverrides(remapped, *input, meta.Meta, "Content/Модель/unused.gltf.meta");
+	EXPECT_TRUE(remapped.Diagnostics.empty()) << DescribeDiagnostics(remapped).CStr();
+	EXPECT_EQ(GetOwnEdges(remapped, Path), (std::vector<SOwnEdge> { { "mesh:#flat", "meshes" }, { "material:A", "materials.0" },
+		{ "material:#default", "materials" } })) << "the mesh's edge stays; C's goes; B never had one";
+	const auto remapOf = [&] (FStringView Label) -> const SEdgeDecl*
+	{
+		const FString field = FString::Format("SubAssets.Remap.{}", Label);
+		const auto found = std::find_if(remapped.Edges.begin(), remapped.Edges.end(), [&] (const SEdgeDecl& Edge) { return Edge.FieldPath == field.View(); });
+		return found != remapped.Edges.end() ? &*found : nullptr;
+	};
+	for (const FStringView label : { FStringView("mesh:#flat"), FStringView("material:B") })
+	{
+		const SEdgeDecl* edge = remapOf(label);
+		ASSERT_NE(edge, nullptr) << FString(label).CStr();
+		EXPECT_EQ(edge->FromSub, MakeSubId(label));
+		EXPECT_EQ(edge->Target, (SAssetId { *SGuid::Parse(Other), 0u }));
+		EXPECT_EQ(edge->Flags, EDepFlags::Declared) << FString(label).CStr() << ": nothing imports it, so nothing loads its target";
+	}
+	const SEdgeDecl* c = remapOf("material:C");
+	ASSERT_NE(c, nullptr);
+	EXPECT_EQ(c->Flags, EDepFlags::Hard | EDepFlags::Declared) << "the model imports the target in C's place";
 }

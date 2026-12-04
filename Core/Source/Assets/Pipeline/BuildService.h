@@ -52,7 +52,8 @@ class CWorkerPool;
  * A GetUpstream that answers NotReady makes the builder return NeedInputs; the scheduler builds the upstream's step (key
  * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle. An upstream whose stored output a
  * step cannot read (its record gone or damaged behind a current BuildState entry, M8 decision 2) gets decision 36's
- * rebuild, as a failed read does, and the request whose step failed on it runs once more.
+ * rebuild, as a failed read does, and the request whose step failed on it runs once more - still with its own repair when
+ * that step was decision 36's rebuild (it built nothing).
  *
  * Translate steps (M9a decision 12; §7.1, §7.2, §7.6). A record whose importer's Core row (or, in tests, the seam
  * SetTranslateRowForTest) names a TranslateBuilder has one more step: the importer's Translate, scheduler key
@@ -64,9 +65,10 @@ class CWorkerPool;
  * "I:<record id64>/<value>" by content, so the importer translates once per source change for all of them; and they key
  * without the source (§7.4: "absent for steps fed only by upstream outputs"), so a source edit that leaves the intermediate's
  * bytes as they were rebuilds none of them (early cutoff); one that reads the source anyway records it as a File input.
- * GetSubAssetRemap answers from the record's Hard | Declared edge at FieldPath "SubAssets.Remap.<label>" (M9a decision 16)
- * and records a "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target)
- * or none.
+ * GetSubAssetRemap answers from the record's Declared edge at FieldPath "SubAssets.Remap.<label>" (M9a decision 16; Hard as
+ * well only where the Remap replaces the record's own use of a material it imports, AssetImporter.cpp's
+ * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
+ * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
  *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
@@ -95,7 +97,9 @@ class CWorkerPool;
  * the first stored (or in-memory) output after the file changed replaces it. One a module reload left undecodable (decision
  * 24: a type gone or its cook SchemaHash changed, or a table's row LayoutHash; a data asset's layout or a DefaultsHash
  * alone does not) is not served: Ensure answers Building while a transient build of it runs or waits (the dirty-documents hook's,
- * decision 25), else the stored output replaces it.
+ * decision 25), else the stored output replaces it. A failed unsaved build says why: its own lines, the scheduler's (an
+ * input that failed) and each failed input's own failure, every line logged as its warning; GetFailure answers them for an
+ * id no Ensure has asked for, until a later build of the edit publishes.
  * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
  * build dropped for the output of its changed file or schema, and (decision 55) every Ready or failed asset whose step's
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which

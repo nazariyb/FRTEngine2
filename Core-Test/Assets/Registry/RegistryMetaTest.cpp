@@ -632,8 +632,10 @@ TEST(RegistryMeta, SubAssetsRenamesKeepAnIdAndRemapsAddAnEdgeToTheExternalAsset)
 	CMetaTree tree("Підресурси");
 	tree.WritePng("Materials/Шкіра.png");
 	tree.WriteMeta("Materials/Шкіра.png", MetaText(GuidA));
-	tree.WriteProjectContent("Models/Box.gltf",
-		R"({"asset":{"version":"2.0"},"meshes":[{"name":"Body","primitives":[]}],"materials":[{"name":"Skin"}]})");
+	// Body draws Skin, so Assimp imports it and the model uses the Remap's target in its place (a Remap of a material the
+	// model does not import pins nothing: its edge is Declared alone, M9a's G1 amendment as refixed).
+	tree.WriteProjectContent("Models/Box.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("meshes":[{"name":"Body","primitives":[{"attributes":{},"material":0}]}],"materials":[{"name":"Skin"}]})");
 	const FString subAssets =
 		"SubAssets:\n"
 		"  Renamed:\n"

@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <system_error>
 #include <vector>
@@ -36,7 +37,9 @@
  *
  * - CFakeCatalog: an ICatalog over records the test adds (id, asset type, reflected type, path, row type, hard edges),
  *   aliases, rows, primary names, a settable initial-scan state, ids it reports changed, a hook run in every Tick (a
- *   registry committing during a wait) and a settable next deadline.
+ *   registry committing during a wait) and a settable next deadline. A record added by its SAssetId hands that id out
+ *   (FindAssetId, so the manager's slot carries it, M9a's S0 amendment O20); one added by its id64 alone has none to hand
+ *   out, and FindAssetId answers nullopt for it, as M6's catalogs did for every record.
  * - CFakeBuildProvider: an IBuildProvider whose answer per id the test scripts - Ready (the default for an id it was never
  *   told about), Building for a number of ticks (or until Finish), Failed - with the calls it received recorded; a build
  *   that finishes, a rebuild after ReportReadFailure and a Retry run the test's OnBuilt first (to publish the chunks).
@@ -44,8 +47,10 @@
  *   UnloadAll ...).
  * - CStreamableTestWorld: a manager over all of these, with its own CAssetHeap, slot table, worker pool, CFakeIoBackend (or
  *   one wrapping CBlockingIoBackend over real files), CDdcChunkSource under a non-ASCII temp directory and CIoDispatcher;
- *   AddAsset publishes an asset's chunks (one file per asset) and describes it to the catalog. Its destructor releases,
- *   unloads, drains and checks the fake's ViolationCount and the heap's counters in that order.
+ *   AddAsset publishes an asset's chunks (one file per asset) and describes it to the catalog (AddChunks publishes them
+ *   alone, for a world whose manager reads another catalog: SStreamableWorldDesc::Catalog, a real registry's or a cooked
+ *   one). Its destructor releases, unloads, drains and checks the fake's ViolationCount and the heap's counters in that
+ *   order.
  */
 namespace frt::test
 {
@@ -73,6 +78,7 @@ public:
 		assets::SCatalogEntry Entry;
 		FString Path;
 		std::vector<std::pair<SAssetId64, bool>> HardDeps;
+		std::optional<assets::SAssetId> AssetId;   // FindAssetId's answer: set by the SAssetId form of Add
 	};
 
 	void Add (SAssetId64 Id, assets::EAssetTypeIndex AssetType, reflect::TypeId Type = reflect::InvalidTypeId, FStringView Path = {},
@@ -84,6 +90,15 @@ public:
 		record.Entry.Index = static_cast<uint32>(Records.size() - 1u);
 		record.Entry.RowType = RowType;
 		record.Path = Path;
+	}
+
+	// The same, keyed by MakeAssetId64(Id), with Id the persistent id FindAssetId hands out.
+	void Add (const assets::SAssetId& Id, assets::EAssetTypeIndex AssetType, reflect::TypeId Type = reflect::InvalidTypeId, FStringView Path = {},
+		reflect::TypeId RowType = reflect::InvalidTypeId)
+	{
+		const SAssetId64 id = assets::MakeAssetId64(Id);
+		Add(id, AssetType, Type, Path, RowType);
+		Records[id.Value].AssetId = Id;
 	}
 
 	void AddHardDependency (SAssetId64 Owner, SAssetId64 Target, bool bRow = false)
@@ -188,6 +203,12 @@ public:
 		{
 			Visit(id);
 		}
+	}
+
+	[[nodiscard]] std::optional<assets::SAssetId> FindAssetId (SAssetId64 Id) const override
+	{
+		const auto it = Records.find(Id.Value);
+		return it != Records.end() ? it->second.AssetId : std::nullopt;
 	}
 
 private:
@@ -370,6 +391,13 @@ struct SStreamableWorldDesc
 	uint32 SoftCacheMinFrames = 120u;
 	assets::CLoadSet* ModuleSet = nullptr;   // the stage's sets the barrier clears and checks (SStreamableDesc)
 	assets::CLoadSet* GlobalSet = nullptr;
+	// The manager's catalog instead of the world's fake (a real registry's CRegistryCatalog, a CCookedRegistry); it outlives
+	// the world. AddChunks then publishes what the manager reads.
+	assets::ICatalog* Catalog = nullptr;
+	// The manager's asset types instead of the world's family (Types: Model at Raw's index, Blob at Texture's, ...): a test of
+	// a real registry's records of other asset types (a glTF's frt.Model, frt.Mesh and frt.Material) puts test types at
+	// their indices; it outlives the world.
+	const assets::CAssetTypeRegistry* AssetTypes = nullptr;
 };
 
 class CStreamableTestWorld
@@ -394,10 +422,10 @@ public:
 			Provider.OnBuilt = [this] (SAssetId64 Id) { Republish(Id); };
 		}
 		assets::SStreamableDesc desc;
-		desc.Catalog = &Catalog;
+		desc.Catalog = Desc.Catalog != nullptr ? Desc.Catalog : &Catalog;
 		desc.Dispatcher = &Dispatcher;
 		desc.BuildProvider = Desc.bProvider ? &Provider : nullptr;
-		desc.AssetTypes = &Types.Registry;
+		desc.AssetTypes = Desc.AssetTypes != nullptr ? Desc.AssetTypes : &Types.Registry;
 		desc.WorkerPool = &Pool;
 		desc.Heap = &Heap;
 		desc.CpuDataBudgetBytes = Desc.CpuDataBudgetBytes;
@@ -454,10 +482,16 @@ public:
 	void AddAsset (SAssetId64 Id, assets::EAssetTypeIndex AssetType, std::vector<FString> Chunks, assets::EChunkCodec Codec = assets::EChunkCodec::None,
 		reflect::TypeId Type = reflect::InvalidTypeId)
 	{
+		Catalog.Add(Id, AssetType, Type, FString::Format("/Project/Test/{:016x}", Id.Value));
+		AddChunks(Id, std::move(Chunks), Codec);
+	}
+
+	// Publishes an asset's chunks as AddAsset does, without describing it to the fake catalog.
+	void AddChunks (SAssetId64 Id, std::vector<FString> Chunks, assets::EChunkCodec Codec = assets::EChunkCodec::None)
+	{
 		SAssetFiles& files = Assets[Id.Value];
 		files.Chunks = std::move(Chunks);
 		files.Codec = Codec;
-		Catalog.Add(Id, AssetType, Type, FString::Format("/Project/Test/{:016x}", Id.Value));
 		Republish(Id);
 	}
 
