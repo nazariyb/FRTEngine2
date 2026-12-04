@@ -7,7 +7,9 @@
 //   remapped label's Remap target instead of its sub-entry, never a material Assimp does not import (NoBuild), an image or
 //   a glTF-native mesh - and that set is the Model builder's import table (a zero GUID the model's own, through the alias
 //   index: a label renamed with SubAssets.Renamed is its sub-entry's kept id); the record's own edges are Hard | Declared,
-//   from the record, resolved to the sub-entries;
+//   from the record, resolved to the sub-entries; a Remap of its mesh or of a NoBuild material, which the Model builder
+//   never applies, changes no closure (the mesh stays, the target is never loaded), and a glTF without materials has its
+//   mesh and Assimp's default;
 // - a manager request of the model alone (the test types at the indices of frt.Model, frt.Mesh and frt.Material; the
 //   model's text written from its import table, TestAssetTypes.h) loads its mesh and materials first: at its Finalize every
 //   import names a Ready slot the model then holds, and the remapped and the NoBuild material are never loaded;
@@ -51,6 +53,10 @@ constexpr FStringLiteral RenamedPath = "/Project/Модель/Renamed.gltf";
 constexpr FStringLiteral RenamedGuid = "9c3e4d5f607148c9a0e1f2a3b4c5d6e7";
 constexpr FStringLiteral TargetPath = "/Project/Цілі/Ціль.frt";
 constexpr FStringLiteral TargetGuid = "8b2d3c4e5f6047b8b9d0e1f2a3b4c5d6";
+constexpr FStringLiteral OtherPath = "/Project/Цілі/Інша.frt";
+constexpr FStringLiteral OtherGuid = "6d4f5e7a8b9c4d1ea2b3c4d5e6f7a8b9";
+constexpr FStringLiteral BarePath = "/Project/Модель/Bare.gltf";
+constexpr FStringLiteral BareGuid = "5e3a6b7c8d9e4f12b3c4d5e6f7a8b9c0";
 
 // Every label the models here have, for the test Model's "import-own <label>" lines.
 constexpr FStringView Labels[] = { FlatMeshLabel, "material:A", "material:A2", "material:B", "material:C", DefaultMaterialLabel };
@@ -404,6 +410,67 @@ TEST_F(ModelClosure, ARemapOrARenameOfAModelsMaterialReloadsTheModelWithItsNewCl
 	ASSERT_TRUE(reloadsTo(3u)) << "the rename reloads the model";
 	EXPECT_EQ(DepIdsOf(world, slot), Sorted({ mesh, target, a2, fallback }));
 	EXPECT_TRUE(ModelOf(slot).bDepsSettled) << "the renamed material was pinned before the reload's Finalize";
+
+	handle.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.LeakedSlots, 0u);
+}
+
+// A Remap of the mesh or of the NoBuild B changes no import (the Model builder remaps its materials alone, decision 16), so
+// it changes no closure: a request of the model alone still pins its mesh, and the target named for them is never loaded. A
+// glTF without materials imports its mesh and the default Assimp appends, which is its closure too.
+TEST_F(ModelClosure, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportLeavesTheClosureItsImportTable)
+{
+	WriteGltf("Модель/Model.gltf", MakeModel());
+	WriteMeta("Модель/Model.gltf", ModelGuid,
+		FString::Format("SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {} }}\n    \"material:B\": {{ $asset: {} }}\n", OtherGuid, OtherGuid).View());
+	SGltfDesc bare;
+	bare.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
+	bare.BufferUri = "bare.bin";
+	WriteGltf("Модель/Bare.gltf", bare);
+	WriteMeta("Модель/Bare.gltf", BareGuid);
+	WriteMaterialDocument("Цілі/Інша.frt", OtherGuid, "roughness: 0.5\n");
+	StartRegistry();
+	CRegistryCatalog catalog(*Registry);
+
+	const SAssetId64 model = IdOf(ModelPath);
+	const SAssetId64 mesh = IdOf(SubPath(ModelPath, FlatMeshLabel));
+	const SAssetId64 a = IdOf(SubPath(ModelPath, "material:A"));
+	const SAssetId64 c = IdOf(SubPath(ModelPath, "material:C"));
+	const SAssetId64 fallback = IdOf(SubPath(ModelPath, DefaultMaterialLabel));
+	const SAssetId64 other = IdOf(OtherPath);
+	const std::vector<SAssetId64> closure = ClosureOf(catalog, model);
+	EXPECT_EQ(closure, Sorted({ mesh, c, a, fallback })) << "its mesh and the three materials it imports; never the Remaps' target";
+	const std::vector<SCookedImport> imports = BuildImports(ModelPath);
+	ASSERT_EQ(imports.size(), 4u) << "the mesh, C, A, the default: neither Remap is applied";
+	EXPECT_EQ(Sorted(Resolve(catalog, ModelGuid, imports)), closure) << "the closure is the import table";
+
+	const SAssetId64 bareModel = IdOf(BarePath);
+	const std::vector<SAssetId64> bareClosure = ClosureOf(catalog, bareModel);
+	EXPECT_EQ(bareClosure, Sorted({ IdOf(SubPath(BarePath, FlatMeshLabel)), IdOf(SubPath(BarePath, DefaultMaterialLabel)) }));
+	EXPECT_EQ(Sorted(Resolve(catalog, BareGuid, BuildImports(BarePath))), bareClosure) << "the mesh and Assimp's default";
+
+	// The model requested alone: its mesh and materials pinned before its Finalize, the target never loaded.
+	SGltfTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	SStreamableWorldDesc desc;
+	desc.Catalog = &catalog;
+	desc.AssetTypes = &types.Registry;
+	desc.Name = "ModelClosureRemapKinds";
+	CStreamableTestWorld world(desc);
+	world.AddChunks(model, { ModelText(imports) });
+	std::vector<SAssetId64> published;
+	PublishSubAssets(world, published);
+	world.AddChunks(other, { FString(OtherPath) });
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&model, 1u), ELoadPriority::High);
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_FALSE(handle.HasFailures());
+	const HAsset slot = handle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_TRUE(ModelOf(slot).bDepsSettled) << "every import named a pinned slot when the model finalized";
+	EXPECT_EQ(DepIdsOf(world, slot), closure);
+	EXPECT_EQ(types.Mesh.Finalizes, 1u);
+	EXPECT_FALSE(world.Table.Find(other).IsValid()) << "nothing imports the Remaps' target";
 
 	handle.Release();
 	world.ShutDown();
