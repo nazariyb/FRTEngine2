@@ -38,6 +38,10 @@
 **/*.DotSettings.user
 # Hart's project model, written with the solution (Premake/ProjectModelExport.lua)
 *.ProjectModel.json
+# One user's choice of configuration (Tools/Hart/HartProject.py select), and the clangd file that
+# follows it. Generating the solution writes a first .clangd, for the first configuration.
+*.Selection.json
+/.clangd
 
 # The engine checkout's untracked files: remembered generation options, the editor's own files
 # (Local/Editor: layout, input overrides, project manager), what runs without a project write.

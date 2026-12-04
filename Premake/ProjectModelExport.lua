@@ -23,11 +23,12 @@ end
 local m = {}
 package.loaded[loadedKey] = m
 
-m.version = "0.1.0"
+m.version = "0.2.0"
 
 -- Settings (Docs/ProjectModel.md, "How it runs"). nil means the default.
 m.compileCommandsDir = nil   -- default ".hart/{platform}/{configuration}", relative to the workspace location
 m.regenerate = nil           -- default: the running Premake command line, in its working directory
+m.clangd = true              -- when the workspace has no .clangd, write one for the first configuration
 m.inputs = nil               -- default: the scripts Premake loaded in this run
 
 local defaultCompileCommandsDir = ".hart/{platform}/{configuration}"
@@ -900,7 +901,7 @@ local function workspaceFor(wks, root)
 	local msbuild = getMachine().msbuild
 	local solution = modelPath(root, p.filename(wks, ".sln"))
 	local function command(...)
-		return array(appendAll({ msbuild, solution, "-m", "-nologo", "-p:Configuration={configuration}", "-p:Platform={platform}" }, { ... }))
+		return array(appendAll({ msbuild, solution, "-m", "-nologo", "-v:minimal", "-p:Configuration={configuration}", "-p:Platform={platform}" }, { ... }))
 	end
 	return object(
 		"name", wks.name,
@@ -1010,6 +1011,24 @@ local function targetFor(prj, configs, root, ids, commands)
 		"configurations", configurations)
 end
 
+-- clangd reads one configuration's compile_commands.json, and is told which by the workspace's
+-- .clangd file. That file holds one user's choice (HartProject.py select rewrites its line), so it
+-- is only written when there is none: a fresh checkout then has code intelligence for the first
+-- configuration without a step of its own. Returns "written", or nil when it was left alone.
+local function writeDefaultClangd(wks, root, configs)
+	local fileName = path.join(wks.location, ".clangd")
+	if m.clangd == false or #configs == 0 or os.isfile(fileName) then
+		return nil
+	end
+	local folder = path.getdirectory(modelPath(root, compileCommandsPath(wks, configs[1])))
+	return writeIfChanged(fileName,
+		"# Which configuration's compile_commands.json clangd reads: the first one, until another is chosen\n" ..
+		"# (HartProject.py select rewrites the line; the rest of this file is yours). It holds one user's\n" ..
+		"# choice: do not commit it.\n" ..
+		"CompileFlags:\n" ..
+		"  CompilationDatabase: " .. folder .. "\n")
+end
+
 function m.export(wks)
 	local root = path.normalize(wks.location):gsub("\\", "/")
 	local configs = workspaceConfigurations(wks)
@@ -1057,6 +1076,9 @@ function m.export(wks)
 		"configurations", configurations,
 		"targets", targets)
 	count(writeIfChanged(path.join(wks.location, wks.name .. ".ProjectModel.json"), toJson(model)))
+	if writeDefaultClangd(wks, root, configs) then
+		written = written + 1
+	end
 
 	print(string.format("Hart project model %s: %d file(s) written, %d unchanged", m.version, written, unchanged))
 end
