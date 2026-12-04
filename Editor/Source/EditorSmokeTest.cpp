@@ -36,6 +36,7 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshContentsLine.h"
 #include "Assets/Types/TextureType.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Assets/Vcs/VcsProvider.h"
@@ -49,11 +50,13 @@
 #include "Hash/StableHash.h"
 #include "WorldScene.h"
 #include "Graphics/Camera.h"
+#include "Graphics/Mesh.h"
 #include "Graphics/Model.h"
 #include "Graphics/SceneExtraction.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
+#include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Graphics/Render/Scene/GpuTexturePool.h"
 #include "Graphics/Render/TextureAsset.h"
@@ -1083,6 +1086,132 @@ void UpdateTextureChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)
 bool AreTextureChecksPending ()
 {
 	return GetTextureSmoke().Check != STextureSmoke::ECheck::Done;
+}
+
+/**
+ * What the mesh contents step keeps between frames (M9a decision 47; piece R9b). File-scope, as STextureSmoke is.
+ *
+ * Read-only runs only, in place, once the texture checks are done (they waited for the first idle and read their textures
+ * back between frames): every mesh the GpuGeometry pool published is read back from the GPU (CGpuGeometryPool::ReadBack, its
+ * three streams' logical bytes), two meshes a frame, and printed as "mesh contents: <model mount path> vb <h> ib <h> rt <h>
+ * sec <h> stats <h>" - vb, ib and rt over the read-back bytes, sec and stats over the live payload's sections and bounds, all
+ * through assets::FormatMeshContentsLine, so the runtime decode is checked too - which verify (V9) compares with
+ * Core-Test/Assets/Golden/MeshKernel-Demo.txt. A transient mesh (FromMesh's; its slot names no generator call) prints
+ * "transient" in the path's place, and verify matches it with the golden's "transient <call> ..." lines by its hashes. A mesh
+ * admitted but never drawn (the hidden portal quad) has nothing published and no line.
+ */
+struct SMeshSmoke
+{
+	struct SSlot
+	{
+		assets::HAsset Slot;
+		FString Name;
+	};
+
+	enum class ECheck : uint8 { AwaitTextures, ReadBack, Done };
+	ECheck Check = ECheck::AwaitTextures;
+	bool bContents = false;
+	std::vector<SSlot> ToRead;
+	size_t NextRead = 0u;
+	uint32 Cooked = 0u;
+	uint32 ReadBack = 0u;
+	uint32 ReadFailed = 0u;
+};
+
+SMeshSmoke& GetMeshSmoke ()
+{
+	static SMeshSmoke state;
+	return state;
+}
+
+bool AreMeshChecksPending ()
+{
+	return GetMeshSmoke().Check != SMeshSmoke::ECheck::Done;
+}
+
+void UpdateMeshChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)> Check, TFunctionRef<void (FStringView)> Log)
+{
+	using ECheck = SMeshSmoke::ECheck;
+	SMeshSmoke& state = GetMeshSmoke();
+	if (state.Check == ECheck::Done || AreTextureChecksPending())
+	{
+		return;
+	}
+	if (state.Check == ECheck::AwaitTextures)
+	{
+		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+		state.bContents = registry == nullptr || !registry->IsWriter();
+		// The texture checks already report a failure if the first idle times out.
+		if (!state.bContents || GetTextureSmoke().IdleFrames < 2u)
+		{
+			state.Check = ECheck::Done;
+			return;
+		}
+	}
+	graphics::CGpuGeometryPool& pool = Engine.GetRenderer()->GetScene().GetGeometry();
+	if (state.Check == ECheck::AwaitTextures)
+	{
+		// The Loaded assets window lists admitted meshes too. Only the slots the pool published have streams to read.
+		ui::CLoadedAssetsModel model;
+		model.Refresh(Engine.GetAssets().GetStreamableManager());
+		for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+		{
+			const ui::SLoadedAssetRow row = model.DescribeRow(i);
+			if (!row.Slot.IsValid() || row.bReload || row.AssetType != "frt.Mesh" || !pool.GetSlotState(row.Slot).bPublished)
+			{
+				continue;
+			}
+			const FStringView name = row.Name.View();
+			if (name.StartsWith("/"))
+			{
+				const uint32 label = name.Find('#');
+				state.ToRead.push_back({ row.Slot, FString(label != FStringView::NotFound ? name.Left(label) : name) });
+				++state.Cooked;
+			}
+			else
+			{
+				// The slot cannot tell us the generator call. V9 matches MeshKernel-Demo.txt's "transient <call> ..."
+				// lines by hashes.
+				state.ToRead.push_back({ row.Slot, FString("transient") });
+			}
+		}
+		// Mount paths sort before "transient"; the stable sort keeps transients in listing order.
+		std::stable_sort(state.ToRead.begin(), state.ToRead.end(), [] (const SMeshSmoke::SSlot& A, const SMeshSmoke::SSlot& B)
+		{
+			return A.Name.View() < B.Name.View();
+		});
+		state.Check = ECheck::ReadBack;
+		return;
+	}
+	// Each mesh needs up to three readbacks. Between frames, read at most two meshes per call.
+	constexpr uint32 MeshesPerFrame = 2u;
+	for (uint32 i = 0u; i < MeshesPerFrame && state.NextRead < state.ToRead.size(); ++i)
+	{
+		const SMeshSmoke::SSlot& slot = state.ToRead[state.NextRead++];
+		const auto* mesh = static_cast<const graphics::SMesh*>(assets::detail::GetPayload(slot.Slot));
+		std::vector<uint8> vertices;
+		std::vector<uint8> indices;
+		std::vector<uint8> rtVertices;
+		if (mesh == nullptr || !pool.ReadBack(slot.Slot, graphics::EGeometryStream::Vertices, vertices)
+			|| !pool.ReadBack(slot.Slot, graphics::EGeometryStream::Indices, indices)
+			|| !pool.ReadBack(slot.Slot, graphics::EGeometryStream::RtVertices, rtVertices))
+		{
+			++state.ReadFailed;
+			Log(FString::Format("  FAIL  mesh contents: {} could not be read back", slot.Name));
+			continue;
+		}
+		const assets::SMeshContents contents { vertices, indices, rtVertices, mesh->Sections.AsSpan(), mesh->BoundsMin, mesh->BoundsMax };
+		Log(FString::Format("mesh contents: {} {}", slot.Name, assets::FormatMeshContentsLine(contents)));
+		++state.ReadBack;
+	}
+	if (state.NextRead < state.ToRead.size())
+	{
+		return;
+	}
+	Check(state.ReadFailed == 0u && state.ReadBack == state.ToRead.size(), FString::Format("mesh contents: {} of {} published mesh(es) "
+		"read back from the GPU ({} cooked, {} transient)", state.ReadBack, state.ToRead.size(), state.Cooked, state.ToRead.size() - state.Cooked));
+	state.ToRead.clear();
+	state.Check = ECheck::Done;
 }
 
 // Which of DemoReloadSources to write over the reloaded texture: the first whose bytes differ from the file's (an earlier run
@@ -2375,9 +2504,12 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	}
 	if (bTexturesOnly)
 	{
-		// [Editor] SmokeTestTextures: the texture checks alone (FRT.bat verify's texture contents from an empty and a warm DDC).
-		UpdateTextureChecks(Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [this] (FStringView Line) { Log(Line); });
-		if (!AreTextureChecksPending() && !bFinished)
+		// [Editor] SmokeTestTextures: the texture checks and mesh contents (FRT.bat verify's empty and warm DDC runs).
+		const auto check = [this] (bool bPassed, FStringView What) { Check(bPassed, What); };
+		const auto log = [this] (FStringView Line) { Log(Line); };
+		UpdateTextureChecks(Engine, check, log);
+		UpdateMeshChecks(Engine, check, log);
+		if (!AreTextureChecksPending() && !AreMeshChecksPending() && !bFinished)
 		{
 			bFinished = true;
 			Log(Failures == 0u ? "PASSED" : FString::Format("FAILED: {} check(s)", Failures));
@@ -3011,6 +3143,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	const auto check = [this] (bool bPassed, FStringView What) { Check(bPassed, What); };
 	const auto log = [this] (FStringView Line) { Log(Line); };
 	UpdateTextureChecks(Engine, check, log);
+	UpdateMeshChecks(Engine, check, log);
 	const bool bOtherEdits = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta || bDataEdits || bAwaitingMaterialReload
 		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty();
 	UpdateTextureEdits(Editor, Engine, bOtherEdits, check, log,
@@ -3028,7 +3161,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta
 		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done) || bAwaitingMaterialReload
 		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty()
-		|| AreTextureChecksPending() || (GetTextureSmoke().Edit != STextureSmoke::EEdit::Idle && GetTextureSmoke().Edit != STextureSmoke::EEdit::Done)
+		|| AreTextureChecksPending() || AreMeshChecksPending()
+		|| (GetTextureSmoke().Edit != STextureSmoke::EEdit::Idle && GetTextureSmoke().Edit != STextureSmoke::EEdit::Done)
 		|| GetTextureSmoke().bWatching;
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
