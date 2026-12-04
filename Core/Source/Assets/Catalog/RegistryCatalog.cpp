@@ -277,6 +277,23 @@ struct CRegistryCatalog::SImpl
 		}
 	}
 
+	// Every id the loader asked about, in id order (a stable order for the manager's reloads in deterministic mode): decision
+	// 37's filter then lists those whose InputsOf moved.
+	void NoteEveryFollowedId ()
+	{
+		std::vector<uint64> followed;
+		followed.reserve(Inputs.size());
+		for (const auto& [id, inputs] : Inputs)
+		{
+			followed.push_back(id);
+		}
+		std::sort(followed.begin(), followed.end());
+		for (const uint64 id : followed)
+		{
+			Note(id);
+		}
+	}
+
 	/**
 	 * §7.6's declared companions: a commit of a companion's file row alone (rewritten, there again, gone) changes no record,
 	 * so neither the set's lists nor the ring's records name its owners; the ring's companion entries for this window do.
@@ -371,8 +388,13 @@ struct CRegistryCatalog::SImpl
 				NoteRecord(change.Id, roots);
 			}
 		}
-		// After the records: an owner analyzed again in this window has its new companion list read already.
-		bFullCheck = !NoteCompanionOwners(roots) || bFullCheck;
+		// After the records: an owner analyzed again in this window has its new companion list read already. When the store's
+		// companion history dropped some of the window, every followed id is compared (its InputsOf holds the companions of
+		// every file it loads from); no record changed for it, so nothing else needs a full check.
+		if (!NoteCompanionOwners(roots))
+		{
+			NoteEveryFollowedId();
+		}
 		if (!roots.empty())
 		{
 			NoteUpstreamDependents(roots);
@@ -763,17 +785,7 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 			impl.Note(impl.IdOf(Record).Value);
 			view.ForEachSubEntry(Record, [&] (SRecordId Sub) { impl.Note(impl.IdOf(Sub).Value); });
 		});
-		std::vector<uint64> followed;
-		followed.reserve(impl.Inputs.size());
-		for (const auto& [id, inputs] : impl.Inputs)
-		{
-			followed.push_back(id);
-		}
-		std::sort(followed.begin(), followed.end());   // a stable order for the manager's reloads (deterministic mode)
-		for (const uint64 id : followed)
-		{
-			impl.Note(id);
-		}
+		impl.NoteEveryFollowedId();
 		// What the window held may have given an owner other companions: every watched owner's list read again.
 		std::vector<uint64> owners;
 		owners.reserve(impl.OwnerCompanions.size());

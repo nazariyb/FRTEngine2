@@ -1274,3 +1274,48 @@ TEST(RegistryCatalog, AnIdAskedAboutBeforeItsRecordAppearedInAWindowTheRingCanno
 		EXPECT_EQ(world.Commit(std::move(delta)), Sorted({ g, gMesh })) << "its buffer, watched since the full check";
 	}
 }
+
+// The review fix of the G3 amendment: a window of which the store's companion history dropped entries (one commit rewrites
+// more companions than it holds) compares every followed id - a followed model whose buffer was among them is listed, a
+// followed texture that loads from none of them is not - and needs no full check: no record changed, so the records nobody
+// asked about (the model that names the many companions) are not named.
+TEST(RegistryCatalog, AWindowTheCompanionHistoryCannotListComparesEveryFollowedIdAndNamesNoOtherRecord)
+{
+	SCompanionWorld world("Каталог переповнення 溢");
+	ASSERT_TRUE(world.bStarted);
+	constexpr uint32 count = CRegistryStore::ChangeRingCapacity + 10u;
+	const auto companion = [] (uint32 I) { return FString::Format("/Project/B{}/c{}.bin", I % 64u, I); };
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/M/A.gltf"));
+		delta.FileUpserts.push_back(MakeFile("/Project/M/Big.gltf"));
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/A.bin", 10u));
+		SRecordUpsert big = SCompanionWorld::Model("/Project/M/Big.gltf", { "mesh:#flat" }, {});
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			delta.FileUpserts.push_back(SCompanionWorld::Bin(companion(i).View(), 10u));
+			big.Companions.push_back(companion(i));
+		}
+		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/A.gltf", { "mesh:#flat" }, { "/Project/M/A.bin" }));
+		delta.RecordUpserts.push_back(std::move(big));
+		AddTexture(delta, "/Project/T/Rock.png");
+		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
+	}
+	const SGuid guidA = MakeProvisionalGuid("/Project/M/A.gltf");
+	const SAssetId64 a = Id64Of(guidA);
+	const SAssetId64 aMesh = Id64Of(guidA, MakeSubId("mesh:#flat"));
+	const SAssetId64 rock = Id64Of(MakeProvisionalGuid("/Project/T/Rock.png"));
+	(void)world.Drain();
+	for (const SAssetId64 id : { a, aMesh, rock })
+	{
+		ASSERT_TRUE(world.Catalog->Find(id).has_value());
+	}
+
+	SRegistryDelta delta;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		delta.FileUpserts.push_back(SCompanionWorld::Bin(companion(i).View(), 11u));
+	}
+	delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/A.bin", 11u));
+	EXPECT_EQ(world.Commit(std::move(delta)), Sorted({ a, aMesh })) << "A's buffer among more companions than the history holds";
+}

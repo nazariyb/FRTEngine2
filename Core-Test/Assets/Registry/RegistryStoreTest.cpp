@@ -1471,7 +1471,7 @@ TEST(RegistryStoreTest, AnOverflowingChangeRingAsksForAFullRefresh)
 // companion's FILES row (a glTF's buffer, no record of its own) changes no record - ForEachChangeSince lists nothing for it
 // and RecordsChanged does not count it - while ForEachCompanionChangeSince lists its path as spelled on disk, once per
 // commit, alone or beside the records the commit changed, and an identity-only refresh too (what a build's stamp judges).
-// An unchanged re-upsert and another file's row list nothing; an adopted image lists nothing (the shared bound: false).
+// An unchanged re-upsert and another file's row list nothing; an adopted image lists nothing (its bound: false).
 TEST(RegistryStoreTest, ACompanionsFileRowChangeIsListedApartFromTheRecords)
 {
 	CRegistryStore store;
@@ -1560,6 +1560,53 @@ TEST(RegistryStoreTest, ACompanionsFileRowChangeIsListedApartFromTheRecords)
 	CRegistryStore adopted;
 	adopted.AdoptImage(store.Live().ExportImage({}), 42u);
 	EXPECT_FALSE(adopted.ForEachCompanionChangeSince(10u, [] (FStringView) {})) << "an image: refresh everything";
+}
+
+// The review fix of the G3 amendment: the companions' changes are kept apart from the record ring, in a history with its
+// own bound. A commit that rewrites more companions than that history holds drops companion entries only:
+// ForEachCompanionChangeSince answers false for the window and lists the next commit's, while the record ring still lists
+// the window's record change (ForEachChangeSince true: the catalog's and DATA007's windows stay listable).
+TEST(RegistryStoreTest, CompanionTrafficPastItsHistorysBoundDropsNoRecordChange)
+{
+	constexpr uint32 count = CRegistryStore::ChangeRingCapacity + 10u;
+	const auto companion = [] (uint32 I) { return FString::Format("/Project/B{}/c{}.bin", I % 64u, I); };
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeFile("/Project/Big.gltf"));
+	SRecordUpsert model = MakeRecord("/Project/Big.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		delta.FileUpserts.push_back(MakeFile(companion(i), 10u, EFileClass::Unclaimed));
+		model.Companions.push_back(companion(i));
+	}
+	delta.RecordUpserts.push_back(std::move(model));
+	store.Commit(std::move(delta));
+	const uint64 start = store.GetRevision();
+
+	SRegistryDelta record;
+	AddTexture(record, "/Project/T/a.png");
+	store.Commit(std::move(record));
+	SRegistryDelta rewrite;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		rewrite.FileUpserts.push_back(MakeFile(companion(i), 11u, EFileClass::Unclaimed));
+	}
+	store.Commit(std::move(rewrite));
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChanged, 0u);
+
+	std::vector<FString> records;
+	EXPECT_TRUE(store.ForEachChangeSince(start, [&] (const SRecordChange& Change) { records.push_back(Change.MountPath); }))
+		<< "no record change was dropped for the companions";
+	EXPECT_EQ(records, std::vector<FString> { FString("/Project/T/a.png") });
+	EXPECT_FALSE(store.ForEachCompanionChangeSince(start, [] (FStringView) {})) << "the companion history dropped some of the window";
+
+	const uint64 after = store.GetRevision();
+	SRegistryDelta one;
+	one.FileUpserts.push_back(MakeFile(companion(0u), 12u, EFileClass::Unclaimed));
+	store.Commit(std::move(one));
+	std::vector<FString> companions;
+	EXPECT_TRUE(store.ForEachCompanionChangeSince(after, [&] (FStringView Path) { companions.emplace_back(Path); }));
+	EXPECT_EQ(companions, std::vector<FString> { companion(0u) });
 }
 
 

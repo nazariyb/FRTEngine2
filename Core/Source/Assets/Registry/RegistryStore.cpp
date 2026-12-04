@@ -101,19 +101,25 @@ void ClearCodeStampOverridesForTest ()
 
 
 // One change-ring entry: SRecordChange without its FString (the path is a PATHS id, which never changes and
-// is never reused), so 64k entries take 2 MB; ForEachChangeSince spells the path out. bCompanionFile: a companion's FILES
-// row (no record, no GUID) whose presence or stat changed, which only ForEachCompanionChangeSince lists.
+// is never reused), so 64k entries take 2 MB; ForEachChangeSince spells the path out.
 struct CRegistryStore::SRingEntry
 {
 	uint64 Revision = 0u;
 	SGuid Guid;
 	uint32 Path = InvalidRow;
 	ERecordChange Kind = ERecordChange::Modified;
-	bool bCompanionFile = false;
 };
 
 namespace
 {
+// One entry of the companions' change history (ForEachCompanionChangeSince): a companion's FILES row (no record, no GUID)
+// whose presence, stat or hash a commit changed, by its PATHS id. Kept apart from the record ring, with its own bound, so a
+// checkout that rewrites many buffers drops no record change (the catalog's and DATA007's windows stay listable).
+struct SCompanionChange
+{
+	uint64 Revision = 0u;
+	uint32 Path = InvalidRow;
+};
 // The epoch of the writer's own hash indices: they are never published, so their pages are never frozen.
 constexpr uint64 WriterEpoch = 0u;
 
@@ -314,6 +320,11 @@ struct CRegistryStore::SWriterState
 	std::vector<SRingEntry> Ring;
 	uint32 RingHead = 0u;                              // the oldest entry once the ring is full
 	uint64 DroppedUpTo = 0u;                           // the newest revision whose changes were dropped
+	// The companions' change history (ForEachCompanionChangeSince): a ring of its own, as long as the record ring, so
+	// companion rows never push a record change out of it.
+	std::vector<SCompanionChange> CompanionRing;
+	uint32 CompanionRingHead = 0u;                     // the oldest entry once the ring is full
+	uint64 CompanionDroppedUpTo = 0u;                  // the newest revision whose companion changes were dropped
 };
 
 
@@ -6460,10 +6471,6 @@ private:
 			{
 				break;
 			}
-			if (entry.bCompanionFile)
-			{
-				continue;   // a companion's file row: no record
-			}
 			Out.insert(HashGuid(entry.Guid));
 		}
 		return true;
@@ -7340,19 +7347,6 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.TargetsResolved = writer.TargetsResolved;
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
 	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
-	// The companions' FILES rows after the records, each path once (in PATHS id order: within one commit no order is a
-	// change's), so ForEachCompanionChangeSince lists them (ForEachChangeSince skips them).
-	std::vector<uint32>& companions = writer.CompanionFileChanges;
-	std::sort(companions.begin(), companions.end());
-	companions.erase(std::unique(companions.begin(), companions.end()), companions.end());
-	for (const uint32 path : companions)
-	{
-		SRingEntry entry;
-		entry.Revision = tables.Revision;
-		entry.Path = path;
-		entry.bCompanionFile = true;
-		changes.push_back(entry);
-	}
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{
@@ -7370,6 +7364,29 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 			state.DroppedUpTo = (std::max)(state.DroppedUpTo, state.Ring[state.RingHead].Revision);
 			state.Ring[state.RingHead] = change;
 			state.RingHead = (state.RingHead + 1u) % ChangeRingCapacity;
+		}
+	}
+	// The companions' FILES rows, each path once (in PATHS id order: within one commit no order is a change's), into their
+	// own history, so ForEachCompanionChangeSince lists them and no record change is pushed out for them.
+	std::vector<uint32>& companions = writer.CompanionFileChanges;
+	std::sort(companions.begin(), companions.end());
+	companions.erase(std::unique(companions.begin(), companions.end()), companions.end());
+	for (const uint32 path : companions)
+	{
+		const SCompanionChange change { tables.Revision, path };
+		if (state.CompanionRing.size() < ChangeRingCapacity)
+		{
+			if (state.CompanionRing.size() == state.CompanionRing.capacity())
+			{
+				state.CompanionRing.reserve((std::min)((std::max)(state.CompanionRing.capacity() * 2u, size_t(1024u)), size_t(ChangeRingCapacity)));
+			}
+			state.CompanionRing.push_back(change);
+		}
+		else
+		{
+			state.CompanionDroppedUpTo = (std::max)(state.CompanionDroppedUpTo, state.CompanionRing[state.CompanionRingHead].Revision);
+			state.CompanionRing[state.CompanionRingHead] = change;
+			state.CompanionRingHead = (state.CompanionRingHead + 1u) % ChangeRingCapacity;
 		}
 	}
 
@@ -7494,7 +7511,7 @@ bool CRegistryStore::ForEachChangeSince (uint64 Revision, TFunctionRef<void (con
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		const SRingEntry& entry = state.Ring[(state.RingHead + i) % count];
-		if (entry.Revision > Revision && !entry.bCompanionFile)
+		if (entry.Revision > Revision)
 		{
 			change.Revision = entry.Revision;
 			change.Kind = entry.Kind;
@@ -7509,25 +7526,21 @@ bool CRegistryStore::ForEachChangeSince (uint64 Revision, TFunctionRef<void (con
 bool CRegistryStore::ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const
 {
 	const SWriterState& state = *Writer;
-	if (Revision < state.DroppedUpTo)
+	if (Revision < state.CompanionDroppedUpTo)
 	{
 		return false;
 	}
-	// The ring holds revisions in order from RingHead: the entries after Revision are its newest, found from the end, so
-	// this costs the window's entries, not the ring's.
-	const uint32 count = static_cast<uint32>(state.Ring.size());
+	// The history holds revisions in order from its head: the entries after Revision are its newest, found from the end,
+	// so this costs the window's entries, not the history's.
+	const uint32 count = static_cast<uint32>(state.CompanionRing.size());
 	uint32 first = count;
-	while (first > 0u && state.Ring[(state.RingHead + first - 1u) % count].Revision > Revision)
+	while (first > 0u && state.CompanionRing[(state.CompanionRingHead + first - 1u) % count].Revision > Revision)
 	{
 		--first;
 	}
 	for (uint32 i = first; i < count; ++i)
 	{
-		const SRingEntry& entry = state.Ring[(state.RingHead + i) % count];
-		if (entry.bCompanionFile)
-		{
-			Visit(LiveView.Tables.Paths.Get(entry.Path));
-		}
+		Visit(LiveView.Tables.Paths.Get(state.CompanionRing[(state.CompanionRingHead + i) % count].Path));
 	}
 	return true;
 }
@@ -7578,7 +7591,7 @@ SRegistryMemoryStats CRegistryStore::GetMemoryStats () const
 	{
 		stats.Writer += 48u + references.capacity() * sizeof(SWriterState::SRowReference);   // a node, a bucket, the list
 	}
-	stats.ChangeRing = state.Ring.capacity() * sizeof(SRingEntry);
+	stats.ChangeRing = state.Ring.capacity() * sizeof(SRingEntry) + state.CompanionRing.capacity() * sizeof(SCompanionChange);
 	stats.Total += stats.Writer + stats.ChangeRing;
 	return stats;
 }
@@ -7613,6 +7626,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 			LastStats.RecordsChanged = tables.LiveRecords;
 			LastStats.bCompactedGraph = true;
 			Writer->DroppedUpTo = (std::max)(Writer->DroppedUpTo, Revision);   // readers refresh everything
+			Writer->CompanionDroppedUpTo = (std::max)(Writer->CompanionDroppedUpTo, Revision);
 			Publish();
 			LastStats.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 			return;
@@ -7643,6 +7657,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 	LastStats.bReplayedImage = bReplayed;
 	LastStats.RecordsChanged = static_cast<uint32>(writer.TakeChanges().size());
 	Writer->DroppedUpTo = (std::max)(Writer->DroppedUpTo, Revision);   // readers refresh everything
+	Writer->CompanionDroppedUpTo = (std::max)(Writer->CompanionDroppedUpTo, Revision);
 
 	CompactGraphTables();
 	LastStats.bCompactedGraph = true;

@@ -40,8 +40,10 @@
  *   Variants lists a loaded texture; a kind with key settings that are not must add them here before it loads through the
  *   manager.
  * - Companions (M9a, the G3 amendment): a companion's file row rewritten, there again or gone changes no record - its
- *   owner is not analyzed again - so the store's change ring lists the companion's path apart from the records
- *   (CAssetRegistry::ForEachCompanionChangeSince), in a commit of file rows alone or beside other records' changes. The
+ *   owner is not analyzed again - so the store lists the companion's path in a bounded history of its own, apart from the
+ *   record ring (CAssetRegistry::ForEachCompanionChangeSince), in a commit of file rows alone or beside other records'
+ *   changes; when that history dropped some of a window, every followed id is compared instead (no full check: no record
+ *   changed for it). The
  *   catalog watches the companions (by the portable fold, as the store matches them) of every file an id it follows (Find
  *   of the record or of a sub-entry) loads from: the id's own file's record, and the file's record of each record its
  *   resolved upstream edges reach, transitively - a material document held alone whose base: is a glTF's imported
