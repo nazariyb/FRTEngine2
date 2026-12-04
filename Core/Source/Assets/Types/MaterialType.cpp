@@ -4,11 +4,13 @@
 #include <array>
 #include <cstring>
 #include <new>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/CookedContainer.h"
@@ -337,7 +339,7 @@ const IAssetType& GetMaterialAssetType () noexcept
 }
 
 
-SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material)
+SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material, const ICatalog* Catalog)
 {
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	const reflect::TypeId type = reflect::core_types::Get().Material;
@@ -361,6 +363,36 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material)
 	data.Specular.Factor = Material.SpecularFactor;
 	data.Specular.Ior = Material.Ior;
 	data.Specular.Transmission = Material.Transmission;
+	// The textures (decision 5): each id the catalog names persistently, as an import of the chunk's table in first-use order;
+	// the writer's sink answers each reference with its import's index.
+	std::vector<SCookedImport> imports;
+	std::vector<SAssetId64> importIds;
+	const auto keep = [&] (const TSoftAssetRef<graphics::STexture>& From, TSoftAssetRef<graphics::STexture>& To)
+	{
+		const std::optional<SAssetId> persistent = From.Id.IsValid() && Catalog != nullptr ? Catalog->FindAssetId(From.Id) : std::nullopt;
+		if (!persistent.has_value() || !persistent->Guid.IsValid())
+		{
+			return;   // no import to give: null, as a document's texture with no record would resolve to nothing
+		}
+		To.Id = From.Id;
+		if (std::find(importIds.begin(), importIds.end(), From.Id) == importIds.end())
+		{
+			importIds.push_back(From.Id);
+			imports.push_back(SCookedImport { persistent->Guid, persistent->SubId });
+		}
+	};
+	keep(Material.BaseColorTexture, data.Albedo.Texture);
+	keep(Material.EmissiveTexture, data.Emissive.Texture);
+	keep(Material.MetallicRoughnessTexture, data.MetallicRoughnessTexture);
+	keep(Material.NormalTexture, data.Normal.Texture);
+	keep(Material.OcclusionTexture, data.Occlusion.Texture);
+	reflect::cooked::SReferenceSink sink;
+	sink.User = &importIds;
+	sink.ImportIndex = [] (void* User, SAssetId64 Target, EDepFlags /*Flags*/) -> uint32
+	{
+		const std::vector<SAssetId64>& ids = *static_cast<const std::vector<SAssetId64>*>(User);
+		return static_cast<uint32>(std::find(ids.begin(), ids.end(), Target) - ids.begin());   // every kept texture is listed
+	};
 
 	// MaterialData.h's payload: the present mask, little endian, then the cooked stream.
 	std::vector<uint8> payload(8u);
@@ -369,7 +401,7 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material)
 	{
 		payload[i] = static_cast<uint8>(mask >> (8u * i));
 	}
-	if (!reflect::cooked::WriteValue(registry, type, &data, reflect::cooked::EVariant::Cook, reflect::cooked::SReferenceSink {}, payload))
+	if (!reflect::cooked::WriteValue(registry, type, &data, reflect::cooked::EVariant::Cook, sink, payload))
 	{
 		return {};
 	}
@@ -378,7 +410,7 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material)
 	header.TypeId = GetCookedTypeId(info->Name);
 	header.SchemaHash = GetCookedHashPrefix(info->Schema.SchemaHashCook);
 	std::vector<uint8> chunk;
-	WriteCookedDataChunk(header, {}, payload, chunk);
+	WriteCookedDataChunk(header, imports, payload, chunk);
 	SAssetHeapBlock block = CAssetHeap::Get().Allocate(chunk.size(), 16u,
 		SAssetHeapTag { EAssetHeapClass::Decode, static_cast<uint16>(EAssetTypeIndex::Material), 0u });
 	if (block.IsValid())

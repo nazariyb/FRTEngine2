@@ -27,6 +27,7 @@
 namespace frt::assets
 {
 class IAssetType;
+class ICatalog;
 
 // The material asset type: frt.Material's loader, a stateless singleton.
 [[nodiscard]] FRT_CORE_API const IAssetType& GetMaterialAssetType () noexcept;
@@ -34,10 +35,13 @@ class IAssetType;
 /**
  * A transient material's Header chunk (decision 34; Core-internal): a cooked frt.Material, every leaf decided, holding
  * Material's 18 authored fields - what SRenderModel::FromMesh registers for a model without a material (SMaterial{}), and
- * the material façade for a path that resolves to no material (the caller's default, decision 5) - so a transient material
- * goes through the same Decode and Finalize as a cooked one. Texture ids are not kept (a transient names no import: its
- * textures render none); Name is not written (a transient's payload takes its generator's name). An empty block when the
- * frt.Material type is not registered or no memory can be had. Any thread.
+ * the material façade for a path that resolves to no material (the caller's default, decision 5: a missing material renders
+ * the default, its textures included) - so a transient material goes through the same Decode and Finalize as a cooked one.
+ * Each texture id Catalog names by a persistent id (ICatalog::FindAssetId) is kept as a cooked document keeps it: an import
+ * {GUID, sub-id} of the chunk's table, which Finalize resolves to the canonical id (and UseBaseColorTexture follows the base
+ * colour's record); a texture no catalog names - none given, or an id no record holds - has no import to give and stays
+ * null. Name is not written (a transient's payload takes its generator's name). An empty block when the frt.Material type
+ * is not registered or no memory can be had. Any thread that may read Catalog.
  */
-[[nodiscard]] FRT_CORE_API SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material);
+[[nodiscard]] FRT_CORE_API SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material, const ICatalog* Catalog = nullptr);
 }

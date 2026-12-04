@@ -213,13 +213,13 @@ assets::TAssetPtr<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
 	const assets::HAsset slot = s.LoadAsset(MaterialPath, assets::EAssetTypeIndex::Material);
 	if (!slot.IsValid())
 	{
-		// Decision 5: a path that resolves to no material renders a transient built from the caller's default (its factors),
-		// one per path; LoadAsset logged LOAD001 once.
+		// Decision 5: a path that resolves to no material renders a transient built from the caller's default (its factors and
+		// the textures the catalog knows), one per path; LoadAsset logged LOAD001 once.
 		if (const auto it = s.Transients.find(key); it != s.Transients.end() && it->second.IsValid())
 		{
 			return it->second;
 		}
-		const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(DefaultMaterial);
+		const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(DefaultMaterial, &assets->GetCatalog());
 		assets::TAssetPtr<SMaterial> transient;
 		if (chunk.IsValid())
 		{

@@ -11,8 +11,9 @@
 //   to another folder loads through the model's former spelling, its undecided textures null (no default string resolves
 //   any more);
 // - a path that resolves to nothing never writes: every caller gets LOAD001 once and a transient built from its default's
-//   factors (shared by repeated calls); the project's files are unchanged; ReleaseRequests drops the façade's requests and
-//   transients, so the slots only it held go;
+//   factors (shared by repeated calls) and its textures, each texture id the catalog knows kept (claimed as the default's
+//   was; an id no record holds is dropped); the project's files are unchanged; ReleaseRequests drops the façade's requests
+//   and transients, so the slots only it held go;
 // - a detached library hands out null handles and reads, writes and reports nothing; every Attach starts the façade over
 //   (its transients and the lines it logged dropped);
 // - nothing at run time reads or rewrites a legacy material (decisions 15, 20; piece C7d): a version-1 key:value
@@ -310,6 +311,32 @@ TEST(MaterialLibraryTest, AMissingMaterialLogsLoad001OnceGivesATransientOfTheDef
 	EXPECT_FALSE(std::filesystem::exists(path));
 	first.Reset();
 	again.Reset();
+}
+
+// Decision 5's "a missing material renders the default", its textures included: the transient keeps each texture id the
+// catalog names (an import of its own table, which the material type's Finalize resolves as a cooked document's), so its base
+// colour texture is the default's and UseBaseColorTexture follows the record; an id no record holds is dropped. Seen failing
+// before the fix: the transient's every texture was null.
+TEST(MaterialLibraryTest, AMissingMaterialsTransientKeepsEachTextureOfTheDefaultTheCatalogKnows)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Фасад 外观 текстури");
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Текстури/Основа.png")), test::material_stage::TinyPng, GuidTexture));
+	ASSERT_TRUE(world.Start().IsEmpty());
+	ASSERT_TRUE(world.WaitIdle());
+	SMaterial fallback = MakeDefault(0.4f);
+	fallback.BaseColorTexture.Id = IdOf(GuidTexture);
+	fallback.NormalTexture.Id = IdOf(GuidTexture);
+	fallback.EmissiveTexture.Id = assets::SAssetId64 { 0x5eed5eed5eed5eedull };   // no record holds it
+	assets::TAssetPtr<SMaterial> transient = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Немає.frt")), fallback);
+	ASSERT_TRUE(transient.IsReady());
+	EXPECT_EQ(transient->Roughness, 0.4f);
+	EXPECT_EQ(transient->BaseColorTexture.Id, IdOf(GuidTexture)) << "the default's base colour texture";
+	EXPECT_EQ(transient->NormalTexture.Id, IdOf(GuidTexture)) << "one import serves both slots";
+	EXPECT_TRUE(transient->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "the base colour id has a record";
+	EXPECT_TRUE(transient->EmissiveTexture.IsNull()) << "an id no record holds has no import to give";
+	EXPECT_TRUE(transient->MetallicRoughnessTexture.IsNull());
+	transient.Reset();
 }
 
 // Decision 35 at the exit (CEngine::UnloadGameModuleForExit): the façade holds the requests of a phase until they complete
