@@ -289,6 +289,25 @@ FStringLiteral DescribeReferenceProblem (EReferenceProblem Problem) noexcept
 	default:                             return "it names no file";
 	}
 }
+
+void AddOwnSubAssetEdge (SAnalyzeResult& Out, FStringView FileMountPath, FStringView Label, FString FieldPath)
+{
+	SEdgeDecl& edge = Out.Edges.emplace_back();
+	edge.TargetPath.Reserve(FileMountPath.Len() + 1u + Label.Len());
+	edge.TargetPath += FileMountPath;
+	edge.TargetPath += '#';
+	edge.TargetPath += Label;
+	edge.Flags = EDepFlags::Hard | EDepFlags::Declared;
+	edge.FieldPath = std::move(FieldPath);
+}
+
+bool NamesOwnSubAsset (const SEdgeDecl& Edge, FStringView FileMountPath, FStringView Label) noexcept
+{
+	const FStringView path = Edge.TargetPath.View();
+	return !Edge.Target.IsValid() && Edge.TargetName.IsEmpty() && path.Len() == FileMountPath.Len() + 1u + Label.Len()
+		&& path[FileMountPath.Len()] == '#' && path.RightChop(FileMountPath.Len() + 1u) == Label
+		&& path.Left(FileMountPath.Len()).Equals<ESearchCase::IgnoreCase>(FileMountPath);
+}
 }
 
 
@@ -516,6 +535,7 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool (reflect::TypeId)> Keep)
 {
 	std::vector<uint64> removed;
+	std::vector<FString> removedLabels;
 	std::vector<FString> removedSubjects;
 	std::erase_if(Result.SubEntries, [&] (const SSubEntryDecl& Sub)
 	{
@@ -524,6 +544,7 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 			return false;
 		}
 		removed.push_back(Sub.SubId);
+		removedLabels.push_back(Sub.Label);
 		removedSubjects.push_back(FString(FileMountPath) + "#" + Sub.Label);
 		return true;
 	});
@@ -531,6 +552,11 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 	{
 		return;
 	}
+	// The record's own use of a removed sub-asset (importers::AddOwnSubAssetEdge) goes with it: no record is left to name.
+	std::erase_if(Result.Edges, [&] (const SEdgeDecl& Edge)
+	{
+		return std::any_of(removedLabels.begin(), removedLabels.end(), [&] (const FString& Label) { return importers::NamesOwnSubAsset(Edge, FileMountPath, Label); });
+	});
 	for (SEdgeDecl& edge : Result.Edges)
 	{
 		if (edge.FromSub != 0u && std::find(removed.begin(), removed.end(), edge.FromSub) != removed.end())
@@ -646,6 +672,8 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 				continue;
 			}
 			const FString fieldPath = FString("Remap.") + entry.Key;
+			const uint64 subId = sub->SubId != 0u ? sub->SubId : MakeSubId(sub->Label);
+			bool bRemapped = false;
 			for (const SEdgeDecl& reference : references.Edges)
 			{
 				if (reference.FieldPath != fieldPath.View())
@@ -653,9 +681,18 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 					continue;
 				}
 				SEdgeDecl& edge = Result.Edges.emplace_back(reference);
-				edge.FromSub = sub->SubId != 0u ? sub->SubId : MakeSubId(sub->Label);
+				edge.FromSub = subId;
 				edge.Flags = (reference.Flags & ~EDepFlags::Schemaless) | EDepFlags::Hard | EDepFlags::Declared;
 				edge.FieldPath = FString("SubAssets.") + reference.FieldPath;
+				bRemapped = true;
+			}
+			if (bRemapped)
+			{
+				// The record uses the target where it used the sub-asset (a model imports it instead, M9a decision 16): its own
+				// use of the sub-asset (importers::AddOwnSubAssetEdge) goes, and the edge just added, which the file's hard
+				// dependencies include, names what it uses now.
+				const FString label = sub->Label;
+				std::erase_if(Result.Edges, [&] (const SEdgeDecl& Edge) { return Edge.FromSub != subId && importers::NamesOwnSubAsset(Edge, In.FileMountPath, label); });
 			}
 		}
 	}

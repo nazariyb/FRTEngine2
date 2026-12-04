@@ -68,6 +68,23 @@ enum class EReferenceProblem : uint8
 // "a reference that is not relative to the file's folder" and so on, for diagnostics.
 [[nodiscard]] FStringLiteral DescribeReferenceProblem (EReferenceProblem Problem) noexcept;
 
+/**
+ * An importer's declaration that its record uses one of the file's own sub-assets (a model its mesh:#flat and the
+ * materials it builds: its import table, M9a decision 21): a Hard | Declared edge from the record (FromSub 0) to the path
+ * "<FileMountPath>#<Label>", FieldPath where the source names it. The store resolves the path to the sub-entry of that
+ * label (a renamed one too: it keeps its old label's id), by path rather than by GUID, so neither a meta's GUID edit (a
+ * re-evaluation without Analyze) nor a copy sharing the GUID can turn it to another record. The dev catalog follows it
+ * (ForEachHardDependency: a Hard edge without Build), so a load of the record pins those sub-assets before its Finalize,
+ * as the closure walk does for any hard dependency (§8.5 step 1); the cook's closure check reports no COOK001 for an edge
+ * inside one file (Cooker.cpp step 4). ApplySubAssetOverrides drops one whose sub-asset the meta remaps (the record uses
+ * the target, which the sub-entry's own Remap edge names) and RemoveSubEntries one whose sub-entry the Types filter
+ * removed.
+ */
+void AddOwnSubAssetEdge (SAnalyzeResult& Out, FStringView FileMountPath, FStringView Label, FString FieldPath);
+// Whether Edge names the sub-entry Label of the file at FileMountPath by its path (AddOwnSubAssetEdge's target; the file
+// part under the case fold the store finds a path by).
+[[nodiscard]] bool NamesOwnSubAsset (const SEdgeDecl& Edge, FStringView FileMountPath, FStringView Label) noexcept;
+
 // §3.6: a row key is [A-Za-z_][A-Za-z0-9_.-]{0,62}.
 [[nodiscard]] bool IsValidRowKey (FStringView Key) noexcept;
 // A `$id` pin's text, "$3f9c0a7e5d21b864" ('$' and 16 hex digits) -> the id; nullopt for anything else.

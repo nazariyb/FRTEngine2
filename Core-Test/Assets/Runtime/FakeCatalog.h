@@ -394,6 +394,10 @@ struct SStreamableWorldDesc
 	// The manager's catalog instead of the world's fake (a real registry's CRegistryCatalog, a CCookedRegistry); it outlives
 	// the world. AddChunks then publishes what the manager reads.
 	assets::ICatalog* Catalog = nullptr;
+	// The manager's asset types instead of the world's family (Types: Model at Raw's index, Blob at Texture's, ...): a test of
+	// a real registry's records of other asset types (a glTF's frt.Model, frt.Mesh and frt.Material) puts test types at
+	// their indices; it outlives the world.
+	const assets::CAssetTypeRegistry* AssetTypes = nullptr;
 };
 
 class CStreamableTestWorld
@@ -421,7 +425,7 @@ public:
 		desc.Catalog = Desc.Catalog != nullptr ? Desc.Catalog : &Catalog;
 		desc.Dispatcher = &Dispatcher;
 		desc.BuildProvider = Desc.bProvider ? &Provider : nullptr;
-		desc.AssetTypes = &Types.Registry;
+		desc.AssetTypes = Desc.AssetTypes != nullptr ? Desc.AssetTypes : &Types.Registry;
 		desc.WorkerPool = &Pool;
 		desc.Heap = &Heap;
 		desc.CpuDataBudgetBytes = Desc.CpuDataBudgetBytes;
