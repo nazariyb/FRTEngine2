@@ -21,6 +21,9 @@
 //   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
+// - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
+//   holds its source's folder, where what it reads and probes resolves), and two checkouts of one project key a Translate
+//   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted;
@@ -478,10 +481,7 @@ protected:
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
 #else
-		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Переклад 翻译 {}", test->line()).View());
-		Tree->WriteEngineRules("FormatVersion: 1\n");
-		Tree->WriteProjectRules("FormatVersion: 1\n");
+		MakeTree(FStringView());
 		FString error;
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
 		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 8u, .Name = "FRT Translate" });
@@ -493,12 +493,27 @@ protected:
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
 		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
 		ResetCounts();
+		WriteShipProject();
+#endif
+	}
+
+	// The scratch project's tree (Suffix: a second one's), with empty rules.
+	void MakeTree (FStringView Suffix)
+	{
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Переклад 翻译 {}{}", test->line(), Suffix).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\n");
+	}
+
+	// The ship, its companion and the remap target every case starts with.
+	void WriteShipProject () const
+	{
 		WriteContent("Моделі/Корабель.tlate", ShipSource);
 		WriteMeta("Моделі/Корабель.tlate", ShipGuid);
 		WriteContent("Моделі/Корабель дані.tdat", "ship data, version 1");
 		WriteContent("Цілі/Ціль.notl", "a remap target");
 		WriteMeta("Цілі/Ціль.notl", TargetGuid);
-#endif
 	}
 
 	void TearDown () override
@@ -524,6 +539,7 @@ protected:
 		ExtraDdc.Close();
 		Ddc.Close();
 		Tree.reset();
+		FirstTree.reset();
 		ResetCounts();
 	}
 
@@ -696,6 +712,7 @@ protected:
 	}
 
 	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::unique_ptr<test::rules::CRulesTree> FirstTree;   // a case's first checkout once Tree is its second: it holds Ddc's directory
 	CDerivedDataCache Ddc;
 	CDerivedDataCache ExtraDdc;
 	CAssetHeap Heap;
@@ -1097,6 +1114,85 @@ TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllH
 	EXPECT_EQ(GTranslateRuns.load(), 0u) << "each Translate step a DDC hit";
 	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u) << "every step a DDC hit";
 	EXPECT_EQ(stateless.GetCounters().DdcHits, 3u * Count);
+}
+
+// Byte-identical sources in three folders, each beside a companion and a texture of its own (I9's bit-exactness finding B1:
+// two copies of one .gltf beside different .bin buffers): each translates from its own folder. What a Translate step reads
+// and probes is named relative to its source, and Model.Gltf's intermediate stores the probed mount paths (decisions 13,
+// 15), so its output follows its folder, and its key holds the folder's mount path. Without it the copies share one key,
+// and the DDC's manifest, which judges each recorded input by its mount path (the first folder's companion and probe, both
+// unchanged), serves the first copy's intermediate to the others. The third copy's companion is byte-identical to the
+// first's, so only its texture tells them apart: a key from the companions' content would still serve it the first's.
+// (Seen failing against 8d60f183's BuildService.cpp, which keyed no folder: one Translate run for the three, and the second
+// and third outputs the first's.)
+TEST_F(BuildServiceTranslateTest, ByteIdenticalSourcesInThreeFoldersEachTranslateFromTheirOwnFolder)
+{
+	constexpr FStringLiteral Source = "part fleet\nbin дані.tdat\ntexture Зонд.png\n";
+	constexpr FStringLiteral Folders[] = { "Флот/Перша", "Флот/Друга", "Флот/Третя" };
+	constexpr FStringLiteral Data[] = { "the first folder's data", "the second folder's data", "the first folder's data" };
+	for (uint32 i = 0u; i < std::size(Folders); ++i)
+	{
+		const FString model = FString::Format("{}/Корабель.tlate", Folders[i]);
+		WriteContent(model.View(), Source);
+		WriteMeta(model.View(), FString::Format("6a1f0e2d3c4b4a59b8c7d6e5f4a3b2{:02x}", i).View());
+		WriteContent(FString::Format("{}/дані.tdat", Folders[i]).View(), Data[i]);
+		const FString texture = FString::Format("{}/Зонд.png", Folders[i]);
+		WriteContent(texture.View(), "not a PNG: a record all the same");
+		WriteMeta(texture.View(), FString::Format("7b2a1f0e3d4c4b6ac9d8e7f6a5b4c3{:02x}", i).View());
+	}
+	StartRegistry();
+	CBuildService& service = MakeService();
+	std::vector<SAssetId64> models;
+	for (const FStringLiteral folder : Folders)
+	{
+		models.push_back(IdOf(FString::Format("/Project/{}/Корабель.tlate", folder).View()));
+		ASSERT_EQ(service.EnsureNow(models.back(), EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+			<< Failure(service, models.back()).CStr();
+	}
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "each copy translated, from its own folder";
+	EXPECT_EQ(service.GetCounters().Translated, 3u);
+	for (uint32 i = 0u; i < std::size(Folders); ++i)
+	{
+		SCOPED_TRACE(Folders[i].CStr());
+		SAssetData texture;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(FString::Format("/Project/{}/Зонд.png", Folders[i]).View());
+		ASSERT_TRUE(record && Registry->Live().GetRecord(*record, texture));
+		const FString header = HeaderTextOf(models[i]);
+		EXPECT_TRUE(header.Contains(FString::Format("bin дані.tdat: {}\n", hash::HashContent(ToBytes(Data[i])).ToString()).View()))
+			<< "its own companion's bytes: " << header.CStr();
+		EXPECT_TRUE(header.Contains(FString::Format("texture Зонд.png: {}\n", texture.Id.Guid.ToString()).View()))
+			<< "its own folder's texture: " << header.CStr();
+	}
+}
+
+// The folder enters the key as its mount path, never a disk path: two checkouts of one project (two worktrees over the
+// machine's one DDC) key the record's Translate step alike, so the second checkout translates nothing and builds nothing -
+// every step a DDC hit. (Seen failing against a mutation keying the source's folder on disk: the second checkout translated
+// again, under a StaticKey and a Key of its own.)
+TEST_F(BuildServiceTranslateTest, TwoCheckoutsOfOneProjectKeyItsTranslateStepAlikeAndTheSecondTranslatesNothing)
+{
+	StartRegistry();
+	BuildCold();
+	const std::optional<SBuildStateEntry> first = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(first.has_value());
+
+	// The second checkout: the same files at another disk path, over the same DDC (the first tree, which holds it, stays).
+	Registry->ShutDown();
+	Registry.reset();
+	FirstTree = std::move(Tree);
+	MakeTree(" копія");
+	WriteShipProject();
+	StartRegistry();
+	CBuildService& second = MakeService();
+	BuildAll(second);
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "the Translate step a DDC hit";
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "every step a DDC hit";
+	EXPECT_EQ(second.GetCounters().DdcHits, 3u);
+	EndServices();
+	const std::optional<SBuildStateEntry> other = EntryOf(TranslateBuilderName);
+	ASSERT_TRUE(other.has_value()) << "the second checkout's own BuildState";
+	EXPECT_EQ(other->StaticKey, first->StaticKey);
+	EXPECT_EQ(other->Key, first->Key);
 }
 
 // Each step's check reads the stored intermediate (its Translate step, built once) and needs the Translate step's own check,
