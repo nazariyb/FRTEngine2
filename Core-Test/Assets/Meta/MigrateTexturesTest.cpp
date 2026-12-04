@@ -13,8 +13,10 @@
 //   that inherits it, and a recorded default is no use for a leaf the material's `base:` chain decides;
 // - a recorded default string is a use (a model material whose document decides only albedo, its recorded default naming
 //   a normal map: Skull) and a leaf the document decides, null included, is none; a material the recording names but no
-//   record holds (`-`) leaves every leaf to the default; the same root without `--material-uses` and with a glTF model is
-//   refused, naming the model and the remedy, writing nothing;
+//   record holds (`-`) leaves every leaf to the default. Recordings are optional for a root with a glTF model;
+// - the slots of glTF materials with builds decide their textures' spaces (M9a decision 41), including URI escape
+//   decoding when the as-written probe finds no texture. A model material ends a document's `base:` chain, decides every
+//   leaf for recorded defaults, and contributes its slots once for the model;
 // - a root whose Schemas/Migrations.yml does not record material-refs, or that holds a REF007, is refused writing nothing;
 // - a mismatch the plan check finds (its test seam) aborts the root before any write: no byte or modification time moves;
 // - `--dry-run` writes nothing (bytes and times) and prints the plan; a second run changes no byte or time and reports 0
@@ -23,7 +25,7 @@
 // - `migrate --all --dry-run` over a root whose ledger lacks material-refs, and in which material-refs and documents would
 //   change nothing, previews the step over the ledger those steps would record, exactly as the run then goes, while a dry
 //   run of the step alone still refuses.
-// Every tree holds at most twenty files, in temp directories with non-ASCII names. Dev only: the migration and the
+// The temporary trees hold at most twenty files and have non-ASCII names. Dev only: the migration and the
 // recording reader are dev tools (Release has no AssetTool), so the cases skip in Release.
 #include <gtest/gtest.h>
 
@@ -36,8 +38,10 @@
 #include <memory>
 #include <optional>
 #include <system_error>
+#include <utility>
 #include <vector>
 
+#include "../Importers/ImporterTestUtils.h"
 #include "../Rules/RulesTestUtils.h"
 #include "../Vcs/GitTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
@@ -69,6 +73,7 @@ using frt::test::rules::CRulesTree;
 
 namespace
 {
+constexpr FStringLiteral ModelGuid = "9c0c2d3e4f5a46b7889900aabbccdd21";
 constexpr FStringLiteral Salt = "Кольори";
 constexpr FStringLiteral RockGuid = "7a0c2d3e4f5a46b7889900aabbccdd01";
 constexpr FStringLiteral NormalGuid = "7a0c2d3e4f5a46b7889900aabbccdd02";
@@ -247,8 +252,13 @@ class CMigrateRig
 {
 public:
 	CMigrateRig (const CTextureProject& Project, bool bWriter, IVcsProvider* Provider = nullptr, bool bNone = false)
+		: CMigrateRig(Project.Tree.Resolve(), Project.Root(), bWriter, Provider, bNone)
+	{
+	}
+
+	CMigrateRig (CMountTable Mounts, const std::filesystem::path& ProjectRoot, bool bWriter, IVcsProvider* Provider = nullptr, bool bNone = false)
 		: Pool(MakePoolDesc())
-		, Root(Project.Root())
+		, Root(ProjectRoot)
 	{
 		ProviderInUse = bNone ? nullptr : Provider != nullptr ? Provider : &Vcs;
 		if (ProviderInUse != nullptr)
@@ -257,7 +267,7 @@ public:
 		}
 		Lifecycle.ProjectSalt = FString(Salt);
 		Lifecycle.bRepairs = bWriter;
-		Desc.Mounts = std::make_shared<const CMountTable>(Project.Tree.Resolve());
+		Desc.Mounts = std::make_shared<const CMountTable>(std::move(Mounts));
 		Desc.Pool = &Pool;
 		Desc.bWriter = bWriter;
 		Desc.bLoadSnapshots = false;
@@ -328,6 +338,21 @@ public:
 	bool bOpened = false;
 	bool bDryRun = false;
 };
+
+// One triangle uses material 0. The caller supplies the images, textures and material declarations.
+void WriteGltf (const CTextureProject& Project, FStringView Declarations)
+{
+	FString json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+		"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+		"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+		"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"Skull.bin"}],)";
+	json += Declarations;
+	json += '}';
+	Project.WriteAsset("Models/Skull/Skull.gltf", json, ModelGuid);
+	const float positions[] = { 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f };
+	static_assert(sizeof(positions) == 36u);
+	Project.Write("Models/Skull/Skull.bin", FStringView(reinterpret_cast<const char*>(positions), sizeof(positions)));
+}
 
 // What a result says, for failure messages.
 FString Describe (const SMigrateResult& Result)
@@ -431,7 +456,7 @@ TEST(MigrateTextures, OneSpacePerTextureWritesTheOverrideOnlyWhereTheEffectiveSp
 			EXPECT_TRUE(std::any_of(writes[0].Files.begin(), writes[0].Files.end(), [&] (const FString& Written) { return Written.EndsWith(file); }))
 				<< file.ToStdString();
 		}
-		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Textures/Нормаль.png.meta (ColorSpace Srgb -> Normal; used as Normal by 1 field(s) and 0 default(s))"))
+		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Textures/Нормаль.png.meta (ColorSpace Srgb -> Normal; used as Normal by 1 field(s), 0 default(s) and 0 glTF slot(s))"))
 			<< rig.Output.Joined().CStr();
 		EXPECT_TRUE(rig.Output.Has("3 used texture(s): 2 meta(s) and 0 document(s) written, 1 already as their uses need")) << rig.Output.Joined().CStr();
 		ASSERT_EQ(rig.Output.Json.size(), 2u);
@@ -515,7 +540,7 @@ TEST(MigrateTextures, ATextureUsedInTwoSpacesGetsVariantsAndItsNonMainFieldsClai
 				<< file.ToStdString();
 		}
 		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Materials/Шорстка.frt (metallicRoughnessTexture claims variant:Linear)")) << rig.Output.Joined().CStr();
-		EXPECT_TRUE(rig.Output.Has("(ColorSpace Srgb -> Linear, Variants: Normal; used as Linear by 2 field(s) and 0 default(s); Normal by 1 field(s)"))
+		EXPECT_TRUE(rig.Output.Has("(ColorSpace Srgb -> Linear, Variants: Normal; used as Linear by 2 field(s), 0 default(s) and 0 glTF slot(s); Normal by 1 field(s)"))
 			<< rig.Output.Joined().CStr();
 
 		// The registry analyzed the metas again: the variants exist, and the spaces are the plan's.
@@ -562,10 +587,10 @@ TEST(MigrateTextures, TheMainSpaceIsTheEffectiveOneWhileUsedAndSrgbWinsATieOfThe
 	EXPECT_EQ(result.Changed, 5u) << "two metas and three documents: " << Describe(result).CStr();
 	EXPECT_EQ(project.ReadMeta("Textures/Ефективна.png"), MetaWith(SharedGuid, "  Variants: Linear\n")) << "Srgb used once beats Linear twice";
 	EXPECT_EQ(project.ReadMeta("Textures/Нормальна.png"), MetaWith(TieGuid, "  ColorSpace: Srgb\n  Variants: Linear\n")) << "Srgb before Linear";
-	EXPECT_TRUE(rig.Output.Has("Ефективна.png.meta (ColorSpace Srgb -> Srgb, Variants: Linear; used as Srgb by 1 field(s) and 0 default(s); Linear by "
-		"2 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
-	EXPECT_TRUE(rig.Output.Has("Нормальна.png.meta (ColorSpace Normal -> Srgb, Variants: Linear; used as Srgb by 1 field(s) and 0 default(s); Linear by "
-		"1 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("Ефективна.png.meta (ColorSpace Srgb -> Srgb, Variants: Linear; used as Srgb by 1 field(s), 0 default(s) and 0 glTF slot(s); Linear by "
+		"2 field(s), 0 default(s) and 0 glTF slot(s))")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("Нормальна.png.meta (ColorSpace Normal -> Srgb, Variants: Linear; used as Srgb by 1 field(s), 0 default(s) and 0 glTF slot(s); Linear by "
+		"1 field(s), 0 default(s) and 0 glTF slot(s))")) << rig.Output.Joined().CStr();
 
 	// Every metallic-roughness field now claims its texture's Linear variant; the albedo fields keep the main asset.
 	const auto variant = [] (FStringView Guid, FStringView Relative)
@@ -586,11 +611,11 @@ TEST(MigrateTextures, TheMainSpaceIsTheEffectiveOneWhileUsedAndSrgbWinsATieOfThe
 }
 
 // Skull: a model whose material document decides albedo (and metallic-roughness as null) and leaves normal to its caller's
-// recorded default. Without --material-uses the root, which holds the glTF, is refused naming the model and the remedy,
-// writing nothing. With the recording the default's normal map is a Normal use (its meta written), the decided null and the
+// recorded default. Without --material-uses the glTF has no slots and the run writes nothing. With the recording the
+// default's normal map is a Normal use (its meta written), the decided null and the
 // occlusion default are no use (their metas unchanged), and a use whose material no record holds (`-`) leaves every leaf to
 // its default (its roughness map a Linear use), read from a second recording file.
-TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootWithoutRecordingsIsRefused)
+TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootNeedsNoRecordings)
 {
 	CTextureProject project("Череп");
 	project.Write("Models/Skull/Skull.gltf", "{\"asset\":{\"version\":\"2.0\"}}");
@@ -606,13 +631,9 @@ TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootWithoutRe
 	{
 		CMigrateRig rig(project, true);
 		ASSERT_TRUE(rig.bOpened);
-		const SMigrateResult refused = rig.Run();
-		EXPECT_FALSE(refused.bComplete);
-		EXPECT_EQ(refused.Changed, 0u);
-		EXPECT_EQ(refused.Refused, (std::vector<FString> { "/Project/Models/Skull/Skull.gltf" })) << Describe(refused).CStr();
-		EXPECT_TRUE(refused.Error.Contains("/Project/Models/Skull/Skull.gltf")) << refused.Error.CStr();
-		EXPECT_TRUE(refused.Error.Contains("-Assets:RecordMaterialUses=<file>") && refused.Error.Contains("--material-uses")) << refused.Error.CStr();
-		EXPECT_TRUE(refused.Error.Contains("nothing in /Project was written")) << refused.Error.CStr();
+		const SMigrateResult result = rig.Run();
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 		EXPECT_EQ(SnapshotFiles(project.Root()), before);
 	}
@@ -642,9 +663,118 @@ TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootWithoutRe
 	{
 		EXPECT_TRUE(after.at(project.Abs(unchanged)) == before.at(project.Abs(unchanged))) << unchanged.ToStdString();
 	}
-	EXPECT_TRUE(rig.Output.Has("uses from 1 material document(s) and the 2 use(s) recorded in 2 file(s) (--material-uses)")) << rig.Output.Joined().CStr();
-	EXPECT_TRUE(rig.Output.Has("skull_normal.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s) and 1 default(s))"))
+	EXPECT_TRUE(rig.Output.Has("uses from 1 material document(s) and the material slots of 1 glTF model(s) and the 2 use(s) recorded in 2 file(s) (--material-uses)")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("skull_normal.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s), 1 default(s) and 0 glTF slot(s))"))
 		<< rig.Output.Joined().CStr();
+}
+
+// M9a decision 41: without --material-uses a root with a glTF model is migrated from the slots of the glTF materials that have
+// a build. The normal map in material 0's normal slot (its URI written with a %20 escape, so only the decoded probe finds
+// the file) gets Normal and its metallic-roughness texture Linear; the base colour texture (the rules' Srgb), the occlusion
+// texture (no slot) and the normal map of material 1, which no primitive uses so Assimp imports nothing of it, keep their
+// metas (bytes and times). A second run changes nothing.
+TEST(MigrateTextures, AGltfRootWithoutRecordingsIsMigratedFromTheGltfsMaterialSlots)
+{
+	CTextureProject project("Матеріали моделі");
+	WriteGltf(project, R"("images":[{"uri":"Color.png"},{"uri":"Normal%20Map.png"},{"uri":"Surface.png"},
+		{"uri":"Occlusion.png"},{"uri":"Unused.png"}],
+		"textures":[{"source":0},{"source":1},{"source":2},{"source":3},{"source":4}],
+		"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}},
+			"normalTexture":{"index":1},"occlusionTexture":{"index":3}},{"normalTexture":{"index":4}}])");
+	project.WriteTexture("Models/Skull/Color.png", RockGuid, 4u);
+	project.WriteTexture("Models/Skull/Normal Map.png", NormalGuid, 5u);
+	project.WriteTexture("Models/Skull/Surface.png", RoughGuid, 6u);
+	project.WriteTexture("Models/Skull/Occlusion.png", AoGuid, 7u);
+	project.WriteTexture("Models/Skull/Unused.png", MostGuid, 8u);
+	const auto before = SnapshotFiles(project.Root());
+	{
+		CMigrateRig rig(project, true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run();
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 2u) << Describe(result).CStr();
+		EXPECT_EQ(project.ReadMeta("Models/Skull/Normal Map.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
+		EXPECT_EQ(project.ReadMeta("Models/Skull/Surface.png"), MetaWith(RoughGuid, "  ColorSpace: Linear\n"));
+		EXPECT_TRUE(rig.Output.Has("uses from 0 material document(s) and the material slots of 1 glTF model(s) "
+			"(no --material-uses: no recorded default)")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("Normal Map.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s), 0 default(s) and 1 glTF slot(s))"))
+			<< rig.Output.Joined().CStr();
+	}
+	const auto after = SnapshotFiles(project.Root());
+	for (const FStringView unchanged : { FStringView("Models/Skull/Color.png.meta"), FStringView("Models/Skull/Occlusion.png.meta"),
+		FStringView("Models/Skull/Unused.png.meta") })
+	{
+		EXPECT_TRUE(after.at(project.Abs(unchanged)) == before.at(project.Abs(unchanged))) << unchanged.ToStdString();
+	}
+	CMigrateRig again(project, true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult repeated = again.Run();
+	EXPECT_TRUE(repeated.bComplete) << Describe(repeated).CStr();
+	EXPECT_EQ(repeated.Changed, 0u) << Describe(repeated).CStr();
+	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
+	EXPECT_EQ(SnapshotFiles(project.Root()), after);
+}
+
+// A document whose base: names a model's material (what `migrate model-materials` writes from M9a) reads without a
+// chain warning: the model material ends the chain and decides every leaf (M9a decision 17), so the recorded default's
+// metallic-roughness texture, a leaf the document leaves to its base, is no use (its meta unchanged), while the model's
+// normal slot is counted once, for the model (Normal).
+TEST(MigrateTextures, ADocumentWhoseBaseIsAModelsMaterialTakesEveryLeafFromIt)
+{
+	CTextureProject project("База моделі");
+	WriteGltf(project, R"("images":[{"uri":"Normal Map.png"}],"textures":[{"source":0}],
+		"materials":[{"normalTexture":{"index":0}}])");
+	project.WriteTexture("Models/Skull/Normal Map.png", NormalGuid, 5u);
+	project.WriteTexture("Models/Skull/Color.png", RockGuid, 4u);
+	project.WriteTexture("Models/Skull/Surface.png", RoughGuid, 6u);
+	project.WriteAsset("Models/Skull/Skull_mat0.frt",
+		Material(FString::Format("base: {{ $asset: {}, sub: \"material:#0\", path: /Project/Models/Skull/Skull.gltf }}\n"
+			"albedo:\n  texture: {}\n", ModelGuid, Ref(RockGuid, "Models/Skull/Color.png"))), MaterialGuids[0]);
+	graphics::SMaterialFields defaults;
+	defaults.MetallicRoughnessTexturePath = "Surface.png";
+	const std::filesystem::path uses[] =
+	{
+		WriteRecording(project, "Skull-uses.txt", MaterialGuids[0], "/Project/Models/Skull/Skull_mat0.frt", defaults),
+	};
+	const auto before = SnapshotFiles(project.Root());
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	ASSERT_TRUE(rig.HasSubAsset(ModelGuid, "material:#0"));
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
+	EXPECT_TRUE(std::none_of(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& Problem)
+	{
+		return Problem.Message.Contains("base:");
+	})) << Describe(result).CStr();
+	EXPECT_EQ(project.ReadMeta("Models/Skull/Normal Map.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
+	EXPECT_TRUE(rig.Output.Has("Normal Map.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s), 0 default(s) and 1 glTF slot(s))"))
+		<< rig.Output.Joined().CStr();
+	const auto after = SnapshotFiles(project.Root());
+	const auto surfaceMeta = project.Abs("Models/Skull/Surface.png.meta");
+	EXPECT_TRUE(after.at(surfaceMeta) == before.at(surfaceMeta));
+}
+
+// Demo in place and read-only (a reader registry, a dry run, no recordings): its six glTF models are read from their JSON,
+// and nothing is to write - C8 and the orchestrator's 504e51e set every non-Srgb space already (decision 41's expectation).
+// The initial scan reads the Demo template in place, so this case may take more than two seconds.
+TEST(MigrateTextures, DemosRunInPlaceIsReadOnlyAndWritesNothing)
+{
+	const auto root = paths::GetEngineDir() / "Templates" / "Demo";
+	const auto ledger = GetMigrationsPath(root);
+	const FString before = ReadText(ledger);
+	ASSERT_FALSE(before.IsEmpty());
+	CMigrateRig rig(test::importers::ResolveDemoMounts(), root, false, nullptr, true);
+	ASSERT_TRUE(rig.bOpened);
+	EXPECT_EQ(rig.Context().Writer, nullptr);
+	const SMigrateResult result = rig.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 0u) << Describe(result).CStr();
+	EXPECT_TRUE(result.Refused.empty()) << Describe(result).CStr();
+	EXPECT_TRUE(result.Error.IsEmpty()) << Describe(result).CStr();
+	EXPECT_TRUE(rig.Output.Has("the material slots of 6 glTF model(s) (no --material-uses: no recorded default)")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("0 meta(s) and 0 document(s) to write")) << rig.Output.Joined().CStr();
+	EXPECT_EQ(ReadText(ledger), before);
 }
 
 // `base:` (M8 decision 27: each document's effective tree). A base decides a tile's normal map and two documents inherit it
@@ -684,8 +814,8 @@ TEST(MigrateTextures, AFieldABaseDecidesIsAUseOfEachDocumentThatInheritsItAndNoR
 		EXPECT_EQ(result.Changed, 4u) << "two metas and two documents: " << Describe(result).CStr();
 		EXPECT_EQ(project.ReadMeta("Textures/Плитка.png"), MetaWith(SharedGuid, "  ColorSpace: Normal\n  Variants: Srgb\n"));
 		EXPECT_EQ(project.ReadMeta("Textures/Шорсткість.png"), MetaWith(RoughGuid, "  ColorSpace: Linear\n"));
-		EXPECT_TRUE(rig.Output.Has("Плитка.png.meta (ColorSpace Linear -> Normal, Variants: Srgb; used as Srgb by 2 field(s) and 0 default(s); Normal by "
-			"3 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("Плитка.png.meta (ColorSpace Linear -> Normal, Variants: Srgb; used as Srgb by 2 field(s), 0 default(s) and 0 glTF slot(s); Normal by "
+			"3 field(s), 0 default(s) and 0 glTF slot(s))")) << rig.Output.Joined().CStr();
 		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Materials/Фарба.frt (albedo.texture claims variant:Srgb, emissive.texture claims variant:Srgb)"))
 			<< rig.Output.Joined().CStr();
 		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Materials/Основа.frt (albedo.texture claims the main asset)")) << "one rewrite for three uses: "

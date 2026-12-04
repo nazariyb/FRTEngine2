@@ -18,11 +18,9 @@
  * `Settings.Variants` for a texture used in two or more spaces), one step of the migrate table (Migrations.h: the
  * `texture-colorspaces` step's Run), run per repository root, dev only.
  *
- * Per root it refuses, writing nothing, while the root's Schemas/Migrations.yml does not record `material-refs`, while any
- * REF007 (a legacy texture reference) remains in its mounts, and while it holds a Model.Gltf record and no
- * `--material-uses` names a recording: the textures a model's imported materials use are seen only through their callers'
- * recorded defaults (Skull's normal map), so it names the models and the remedy (record with
- * `-Assets:RecordMaterialUses=<file>`, then pass `--material-uses`).
+ * Per root it refuses, writing nothing, while the root's Schemas/Migrations.yml does not record `material-refs` or any
+ * REF007 (a legacy texture reference) remains in its mounts. `--material-uses` stays optional (M9a decision 41): a root with
+ * glTF models is no longer refused without it, since their imported materials' textures are read from the glTFs (c).
  *
  * Uses, each a texture at a slot's space (EnsureMaterial's table: albedo and emissive Srgb, metallic-roughness Linear,
  * normal Normal; occlusion has no slot and decides nothing):
@@ -31,12 +29,17 @@
  *     document along its `base:` chain that decides the leaf, as the Material builder merges them. A field documents
  *     inherit is a use of each of them and of the base that holds it (each claims it at run time), so with three
  *     children it counts four times; a rewrite it needs is the base's. A document whose chain cannot be read counts its
- *     own fields alone (a warning); a base of another root whose field must change aborts the root;
+ *     own fields alone (a warning); a base of another root whose field must change aborts the root. A `base:` naming a
+ *     model material ends the chain with every leaf decided; its slots are counted in (c) once for the model;
  * (b) with `--material-uses`, every recorded use (ReadMaterialUses, MakeRecordedDefault: the migrations' record,
  *     SMaterialFields, M9a decision 61) whose material is in the root or
  *     missing (`-`, or a GUID no record has now): each texture leaf the material asset leaves undecided - its present
  *     mask through its `base:` chain - whose default string is non-empty, anchored against the requested path's folder by
- *     AnchorTextureMountPath (Assets/MountPaths.h).
+ *     AnchorTextureMountPath (Assets/MountPaths.h);
+ * (c) every texture slot of every material with a build (Assimp imports it and Analyze declares its label) in each
+ *     Model.Gltf record of the root (M9a decision 41). ParseGltfJson reads the model's JSON through cgltf as Analyze does.
+ *     Each slot's texture supplies an image URI, resolved to a texture record by M9a decision 15's registry probe: the URI
+ *     as written, then with its URI escapes decoded. An unreadable model warns and contributes no uses.
  * A use of a texture of another root is that root's (each root migrates with its own recordings).
  *
  * Per texture: one space - its meta's `Settings.ColorSpace` is written where the effective space (rules plus meta,
@@ -45,7 +48,8 @@
  * the texture already has (enum order; a person's variant is kept, never one equal to the main space). Every document
  * field whose reference does not claim the asset built in its slot's space - the main asset for the main space, else
  * `sub: "variant:<Space>"` - is rewritten to claim it, through EmitDocument (DocumentWriters.h names this writer); a
- * default-string use needs no edit (the GPU scene's claim picks the variant by slot space, M8 decision 10). A document
+ * default-string or glTF-slot use needs no edit (the GPU scene and the model's built material claim the variant by slot
+ * space, falling back to the main asset). A document
  * whose field must change and cannot be rewritten (a `.frtmat.yml`: `migrate documents` first; a newer build's, TYPE005;
  * one left for a person; one past the op journal's step) aborts the root, since a texture's meta and the fields that claim
  * it go together. A used texture with no meta is refused (META001 first), as is one whose meta cannot be rewritten
