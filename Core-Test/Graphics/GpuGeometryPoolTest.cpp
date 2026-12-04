@@ -30,7 +30,9 @@
 //   replacement, queued or in flight, leaks no buffer and no block reference; CancelReplacement keeps what is published,
 //   and writes the current version when the replacement had stood in for its write; a replacement admitted before its
 //   payload swap (a Wait-scope Pump's shadow) is written only after the swap, so it publishes under the slot's new
-//   ContentVersion, and a shadow discarded unswapped is dropped unpublished.
+//   ContentVersion, and a shadow discarded unswapped is dropped unpublished. IsCopyCurrent (M9a amendment G4's reload
+//   cutoff) is false from a failed first or replacement write, and from the cancel of a replacement that superseded the
+//   swapped-in payload's pending version, until another replacement is admitted; true otherwise.
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
@@ -1662,6 +1664,78 @@ TEST(GpuGeometryPoolTest, CancelReplacementKeepsThePublishedVersionAndWritesTheC
 	ExpectSetHolds(world.PublishedSet(unused), second);
 	EXPECT_EQ(third.Streams.Vertices.Block.GetRefCount(), 1u);
 	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u);
+	ExpectClean(world);
+}
+
+// M9a amendment G4: the reload cutoff asks the pool whether the version an owner's payload describes is the one its uses
+// draw or is on its way (IsCopyCurrent). False from a failed first write and from a replacement's failed write (the version
+// before stays drawn), until another replacement is admitted - true while it waits and once it publishes; false after a
+// replacement that superseded the swapped-in payload's pending version is cancelled unswapped; a cancelled replacement that
+// superseded nothing leaves it true, and an owner the pool does not hold answers true.
+TEST(GpuGeometryPoolTest, IsCopyCurrentIsFalseFromAFailedWriteOrACancelledSupersedingReplacementUntilAnotherReplacementIsAdmitted)
+{
+	CGeometryWorld world;
+	std::vector<SSyntheticMesh> a;
+	for (uint32 v = 0u; v < 7u; ++v)
+	{
+		a.push_back(world.Mesh(20u + v, 60u, 1u, 10u + v));
+	}
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 2u, 20u);
+	const SSyntheticMesh b2 = world.Mesh(36u, 108u, 3u, 21u);
+	world.Gate.RefuseGroup(0u, 1u);   // B's first write
+	const HAsset meshA = world.AddMesh("A", a[0]);
+	const HAsset meshB = world.AddMesh("B", b);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA)) << "admitted, written at its first use";
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();   // batch 0: A published, B refused
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+	ASSERT_TRUE(world.Pool.GetSlotState(meshB).bFailed);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(meshB)) << "its first write failed";
+	world.Replace(meshB, b2);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshB)) << "a replacement on its way";
+	world.Tick();   // batch 1: B's replacement
+	ExpectSetHolds(world.PublishedSet(meshB), b2);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshB));
+
+	// A replacement whose write is refused: A's first version stays drawn under the second's payload.
+	world.Gate.RefuseGroup(2u, 0u);
+	world.Replace(meshA, a[1]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA)) << "on its way";
+	world.Tick();   // batch 2: refused
+	ExpectSetHolds(world.PublishedSet(meshA), a[0]);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(meshA));
+	world.Replace(meshA, a[2]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+	world.Tick();   // batch 3
+	ExpectSetHolds(world.PublishedSet(meshA), a[2]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+
+	// A shadow's replacement cancelled unswapped, nothing pending before it: the published version is the payload's.
+	world.Admit(meshA, a[3]);
+	world.Pool.CancelReplacement(meshA);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+
+	// The fifth version swapped in, its write pending; the sixth's replacement supersedes it and is cancelled unswapped: the
+	// third version is drawn under the fifth's payload until another replacement is admitted.
+	world.Replace(meshA, a[4]);
+	world.Admit(meshA, a[5]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+	world.Pool.CancelReplacement(meshA);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(meshA));
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(meshA), a[2]);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(meshA));
+	world.Replace(meshA, a[6]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(meshA), a[6]);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshA));
+
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(HAsset {})) << "an owner the pool does not hold";
+	world.Pool.Remove(meshB);
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(meshB));
+	world.Tick();
 	ExpectClean(world);
 }
 

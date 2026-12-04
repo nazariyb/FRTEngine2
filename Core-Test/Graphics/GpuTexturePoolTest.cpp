@@ -31,6 +31,10 @@
 //   published and no resource leaked. A shadow's texture never becomes the owner's before its swap: one freed unswapped
 //   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own;
 //   after a barrier cancel re-queued the owner's texture, a newer reload still wins over an older one.
+// - M9a amendment G4's reload cutoff asks the pool (IsCopyCurrent): after a replacement's write failed, or a replacement
+//   that superseded the swapped-in payload's pending write was cancelled, the texture shown is not the payload's, so a
+//   rebuild of the payload's same bytes is not cut off - it is admitted again and publishes them - and once the texture
+//   shown is the payload's, the next such rebuild is cut off (nothing admitted, nothing swapped).
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
 //   backend takes names the write's size and [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release. Its slot state says bFailed (nothing queued, written,
@@ -49,9 +53,11 @@
 #if !defined(FRT_HEADLESS)
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -881,6 +887,7 @@ public:
 	}
 	void Remove (HAsset Owner) override { Pool.Remove(Owner); }
 	void CancelReplacement (HAsset Owner) override { Pool.CancelReplacement(Owner); }
+	bool IsCopyCurrent (HAsset Owner) const override { return Pool.IsCopyCurrent(Owner); }
 	STexturePoolSlotState GetSlotState (HAsset Owner) const override { return Pool.GetSlotState(Owner); }
 	STexturePoolStats GetStats () const override { return Pool.GetStats(); }
 
@@ -1420,6 +1427,151 @@ TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowF
 	EXPECT_EQ(stats.Failed, 1u);
 	EXPECT_EQ(stats.Replaced, 1u);
 	EXPECT_EQ(stats.Published, 1u) << "the owner, published through its replacement";
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
+}
+
+namespace
+{
+// One frame at least (a change the catalog lists drains in a full Pump, which IsIdle does not see), then frames, every
+// pending group completed, until the manager and the pool are idle.
+bool SettleTextures (CTextureWorld& World)
+{
+	World.Frame();
+	return World.FramesUntil([&]
+	{
+		(void)World.World.Fake.CompleteAll();
+		return World.World.Get().IsIdle() && World.Pool.IsIdle();
+	});
+}
+
+// The width of the texture Slot shows (0: none, or the dev checker's).
+uint32 ShownWidth (const CTextureWorld& World, HAsset Slot)
+{
+	const CFakeTextureDevice::STexture* const shown = World.Device.FindBySrv(World.Pool.GetSrv(Slot));
+	return shown != nullptr && shown->Name != FString(CheckerName) && shown->Gpu != nullptr ? shown->Gpu->Width : 0u;
+}
+}
+
+// M9a amendment G4's reload cutoff over a GPU pool (IResidencyPool::IsCopyCurrent): a reload whose replacement's write
+// failed leaves the old texture shown under the new payload (decision 19); a rebuild of those same bytes is then not cut
+// off - read, finalized and admitted again, and its replacement publishes - while the next rebuild of the same bytes, once
+// the texture shown is the payload's, is cut off (no Admit, no swap).
+TEST(GpuTexturePoolTest, ARebuildOfTheSameBytesRetriesAReplacementWhoseWriteFailedAndIsCutOffOnceItPublished)
+{
+	CTextureWorld world(ManualDevWorld());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	const SSyntheticTexture first = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 81u);
+	const SSyntheticTexture second = MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 82u);
+	const uint32 failing = static_cast<uint32>(second.Chunks[1].size());
+	ASSERT_NE(first.Chunks[1].size(), failing);
+	auto bFail = std::make_shared<std::atomic<bool>>(false);
+	world.World.Fake.SetFaultHook([bFail, failing] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		CFakeIoBackend::SReadFault fault;
+		fault.bFail = bFail->load() && Read.Path.IsEmpty() && Read.Size == failing;   // second's GPU write, while armed
+		return fault;
+	});
+	const SAssetId64 id = world.Add(1u, first);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(id));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	ASSERT_TRUE(SettleTextures(world));
+	const HAsset slot = handles[0].GetSlot();
+	ASSERT_EQ(ShownWidth(world, slot), 64u);
+	ASSERT_TRUE(world.Pool.IsCopyCurrent(slot));
+	test::CLogCapture capture;
+
+	// The reload to second: swapped in, its replacement's write fails, the first texture stays shown.
+	bFail->store(true);
+	ChangeTexture(world, id, second);
+	ASSERT_TRUE(SettleTextures(world));
+	const uint32 version = assets::detail::GetContentVersion(slot);
+	ASSERT_EQ(watch.Admits, 2u);
+	ASSERT_EQ(world.Pool.GetStats().Failed, 1u);
+	ASSERT_EQ(CountLines(capture, "the texture loaded before stays"), 1u);
+	EXPECT_EQ(ShownWidth(world, slot), 64u) << "the payload is second's, the texture shown the first's";
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(slot));
+
+	// The same bytes rebuilt (the write would succeed now): not cut off - the upload is retried and published.
+	bFail->store(false);
+	ChangeTexture(world, id, second);
+	ASSERT_TRUE(SettleTextures(world));
+	EXPECT_EQ(watch.Admits, 3u) << "read, finalized and admitted again";
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), version + 1u) << "swapped";
+	EXPECT_EQ(ShownWidth(world, slot), 128u) << "the texture shown is the payload's";
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(slot));
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+
+	// The same bytes again: the texture shown is the payload's, so the reload is cut off.
+	ChangeTexture(world, id, second);
+	ASSERT_TRUE(SettleTextures(world));
+	EXPECT_EQ(watch.Admits, 3u) << "cut off: nothing admitted";
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), version + 1u);
+	EXPECT_EQ(ShownWidth(world, slot), 128u);
+	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
+}
+
+// The same cutoff when a reload's replacement superseded the pending write of the payload swapped in before it and its
+// shadow was then freed unswapped (decision 19's cancel): the texture shown is the one before both, so a rebuild of the
+// swapped-in payload's bytes is not cut off and publishes them.
+TEST(GpuTexturePoolTest, ARebuildOfTheSameBytesIsNotCutOffAfterTheirPendingWriteWasSupersededAndTheSupersedingReplacementCancelled)
+{
+	CTextureWorld world(ManualDevWorld());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	const SSyntheticTexture first = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 83u);
+	const SSyntheticTexture second = MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 84u);
+	const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 85u);
+	const SAssetId64 id = world.Add(1u, first);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(id));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	ASSERT_TRUE(SettleTextures(world));
+	const HAsset slot = handles[0].GetSlot();
+	ASSERT_EQ(ShownWidth(world, slot), 64u);
+
+	// second: finalized, admitted and swapped in (a full Pump, no GPU tick: its write waits in the queue).
+	ChangeTexture(world, id, second);
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 2u;
+	}, WaitSeconds));
+	const uint32 before = assets::detail::GetContentVersion(slot);
+	world.World.Pump();
+	ASSERT_EQ(assets::detail::GetContentVersion(slot), before + 1u) << "second swapped in";
+	ASSERT_TRUE(world.Pool.GetSlotState(slot).bQueued);
+	// third: finalized and admitted (its replacement drops second's pending one), not swapped (Wait-scope rounds only).
+	ChangeTexture(world, id, third);
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 3u;
+	}, WaitSeconds));
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(slot)) << "a replacement on its way";
+	// second's bytes again: the newer change frees third's shadow unswapped, which cancels its replacement.
+	ChangeTexture(world, id, second);
+	ASSERT_TRUE(SettleTextures(world));
+	EXPECT_EQ(watch.Admits, 4u) << "second read, finalized and admitted again, not cut off";
+	EXPECT_EQ(ShownWidth(world, slot), 128u) << "the texture shown is the payload's";
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(slot));
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 2u) << "the first texture and second's";
+	world.Tick();
+	EXPECT_EQ(world.Device.GetLiveCount(), 1u);
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
 	EXPECT_EQ(world.Device.Violations, 0u);
 	world.World.Handles = std::move(handles);
 	world.Installed.reset();

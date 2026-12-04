@@ -2311,6 +2311,10 @@ bool CStreamableManager::SImpl::IsUnchangedReload (HAsset Shadow, const SSlotLoa
 	{
 		return false;   // a type that copies data out of its dependencies at Finalize (§9.2) finalizes again
 	}
+	if (const IResidencyPool* const pool = owner->Type->GetPool(); pool != nullptr && !pool->IsCopyCurrent(slot))
+	{
+		return false;   // its pool's copy failed or was dropped (the GPU shows another payload): the reload retries its upload
+	}
 	if (Load.Deps != owner->Deps || Load.DepIds != owner->DepIds || NamesAGoneSlot(*owner))
 	{
 		return false;   // its hard closure changed (another dependency, another slot of one): FindSlot answers differently

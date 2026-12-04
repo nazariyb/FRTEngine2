@@ -227,6 +227,10 @@ public:
 	// No used mesh waits to be issued, no batch is in flight and no drawn model lacks its BLAS; a pending compaction is not
 	// work (decision 26).
 	[[nodiscard]] bool IsIdle () const override;
+	// False from a failed write of Owner's version, or the cancel of a replacement that had superseded its pending one, until
+	// another replacement is admitted (true while that one is on its way, and from its publication on). M9a amendment G4:
+	// the reload cutoff then lets a reload of the same bytes retry the upload.
+	[[nodiscard]] bool IsCopyCurrent (assets::HAsset Owner) const override;
 
 	// ---- assets::IGeometryPool ----
 	void Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams) override;

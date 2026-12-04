@@ -93,8 +93,10 @@
  * that would make the same payload is dropped before it reads anything: the provider publishes, value for value, the raw
  * bytes the payload was decoded from (hash and size; a value's location may differ), its type swaps payloads
  * (EReloadPolicy::SwapPayload), no module barrier moved the worker pool's epoch since its decode (the type's code is the
- * code that decoded it), its hard closure is the same slots, and every id its Finalize resolved resolves to the same id
- * now. The shadow goes (no read, decode, Finalize or swap; no ContentVersion + 1, no Reloaded change, nothing admitted to a
+ * code that decoded it), its hard closure is the same slots, every id its Finalize resolved resolves to the same id now,
+ * and its type's pool says its copy of the slot's payload is current or on its way (IResidencyPool::IsCopyCurrent: after a
+ * failed GPU write, or a pending copy superseded and then dropped unpublished, the GPU shows another payload, and the
+ * reload is its upload's retry). The shadow goes (no read, decode, Finalize or swap; no ContentVersion + 1, no Reloaded change, nothing admitted to a
  * pool) and the slot is current again (bChanged cleared). A payload whose values are not all file values with a raw hash -
  * a transient build's blocks, a build that wrote no value - always reloads, as does everything over a cooked catalog (no
  * provider: nothing changes there). A type's Finalize therefore builds its payload from its decoded bytes and what its
@@ -670,9 +672,9 @@ struct CStreamableManager::SImpl
 	/**
 	 * The reload cutoff (M9a amendment G4; the header comment): Shadow (Load) would make exactly the payload its slot holds -
 	 * the slot Ready and holding this shadow with no newer change queued, its payload's values known, the provider publishing
-	 * the same raw values now, the same type object and worker-pool epoch, EReloadPolicy::SwapPayload, the same hard closure
-	 * slot for slot, and every id its Finalize resolved resolving the same. Main thread, once Ensure answered Ready with no
-	 * failure; reads only (the caller drops the shadow).
+	 * the same raw values now, the same type object and worker-pool epoch, EReloadPolicy::SwapPayload, its type's pool's copy
+	 * current (IResidencyPool::IsCopyCurrent), the same hard closure slot for slot, and every id its Finalize resolved
+	 * resolving the same. Main thread, once Ensure answered Ready with no failure; reads only (the caller drops the shadow).
 	 */
 	[[nodiscard]] bool IsUnchangedReload (HAsset Shadow, const SSlotLoad& Load) const;
 	void ApplySwaps ();

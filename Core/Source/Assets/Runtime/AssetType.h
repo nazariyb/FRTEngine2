@@ -239,6 +239,14 @@ public:
 	// slots whose type's GetPool() is null; every slot's CPU bytes, a GPU pool's slots' included, are its separate charged
 	// figure (CCpuDataPool::GetChargedBytes, M9a decision 23).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
+	/**
+	 * Whether the pool's copy of Owner's payload (a GPU pool's resource, written from what its type's Finalize admitted)
+	 * shows the payload Owner holds, or is on its way to: false from a failed write of that copy, or from a replacement that
+	 * superseded it while it was still pending and was then dropped unpublished, until a newer copy is admitted. The
+	 * manager's reload cutoff asks it (M9a amendment G4): a reload that would make the same payload is still the retry of
+	 * an upload that failed. Main thread. A pool that keeps no copy of its own (CpuData) answers true.
+	 */
+	[[nodiscard]] virtual bool IsCopyCurrent (HAsset Owner) const { (void)Owner; return true; }
 	// Inside the CPU Pump (step 8): the pool's own bookkeeping. Eviction and admission are the manager's, for every pool
 	// (M8 decision 49): after this tick it evicts the pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it
 	// holds Background and Normal requests while the pool of any of their entries is over budget. A pool's charge drops

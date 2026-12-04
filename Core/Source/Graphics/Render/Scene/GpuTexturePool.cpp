@@ -366,6 +366,7 @@ struct SJob
 	EJobState State = EJobState::Queued;
 	bool bDropped = false;                       // its owner let it go while its write was in flight
 	bool bIssued = false;                        // issued once: issuing it again after a barrier cancel is no new issue
+	bool bSupersedes = false;                    // a replacement admitted while another was pending, which it dropped
 };
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
@@ -420,6 +421,9 @@ struct SEntry
 	SJob* Replacement = nullptr;
 	uint64 Charge = 0u;   // the footprint bytes of its live jobs (decision 8)
 	uint64 Id = 0u;       // its asset id (the distinct counts)
+	// The texture the owner's payload describes is not the one shown, nor on its way (IsCopyCurrent, M9a amendment G4): its
+	// write failed, or a replacement that superseded its pending write was cancelled. Cleared when a replacement publishes.
+	bool bCopyLost = false;
 };
 }
 
@@ -602,6 +606,7 @@ struct CGpuTexturePool::SImpl
 				DescribeRequester(Job->Owner), detail);
 			Uncharge(*entry, *Job);
 			entry->Replacement = nullptr;
+			entry->bCopyLost = true;   // the owner's payload (swapped in, or about to be) shows the old texture: a reload retries
 			DestroyJob(Job);
 			return;
 		}
@@ -615,6 +620,7 @@ struct CGpuTexturePool::SImpl
 		// The owner's texture: no GPU memory of its own any more. It stays the owner's (Failed) until a pending replacement
 		// publishes, so a reload's texture never becomes the owner's before its swap (decision 19).
 		Uncharge(*entry, *Job);
+		entry->bCopyLost = entry->bCopyLost || entry->Current == Job;
 #if FRT_WITH_DEV_TOOLS
 		if (entry->Current == Job && HasGpu(Checker))
 		{
@@ -708,6 +714,7 @@ struct CGpuTexturePool::SImpl
 			SJob* const old = entry->Current;
 			entry->Current = Job;
 			entry->Replacement = nullptr;
+			entry->bCopyLost = false;   // the newest texture admitted for the owner is the one shown
 			if (old != nullptr)
 			{
 				if (old->State != EJobState::Failed)
@@ -1267,6 +1274,7 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 	if (entry.Current == nullptr)
 	{
 		entry.Current = job;
+		entry.bCopyLost = false;
 	}
 	else
 	{
@@ -1278,6 +1286,9 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 		{
 			impl.Uncharge(entry, *entry.Replacement);
 			impl.DropJob(entry.Replacement);
+			// The dropped one was the copy of the payload the owner holds now (its shadow swapped in): if this one is cancelled
+			// unswapped, the owner shows the texture before it (IsCopyCurrent).
+			job->bSupersedes = true;
 		}
 		entry.Replacement = job;
 	}
@@ -1311,8 +1322,17 @@ void CGpuTexturePool::CancelReplacement (assets::HAsset Owner)
 	}
 	SJob* const replacement = entry->Replacement;
 	entry->Replacement = nullptr;
+	entry->bCopyLost = entry->bCopyLost || replacement->bSupersedes;   // the pending copy it dropped is gone with it
 	impl.Uncharge(*entry, *replacement);
 	impl.DropJob(replacement);
+}
+
+bool CGpuTexturePool::IsCopyCurrent (assets::HAsset Owner) const
+{
+	// A replacement on its way is the owner's newest payload's (a shadow freed unswapped cancels its own); without one, the
+	// owner's texture is current unless its copy was lost. An owner the pool holds nothing for has no copy to retry.
+	const SEntry* const entry = Impl->FindEntry(Owner);
+	return entry == nullptr || entry->Replacement != nullptr || !entry->bCopyLost;
 }
 
 assets::STexturePoolSlotState CGpuTexturePool::GetSlotState (assets::HAsset Owner) const
