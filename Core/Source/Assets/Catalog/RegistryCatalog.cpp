@@ -196,17 +196,18 @@ struct CRegistryCatalog::SImpl
 	}
 
 	// The owner's companion list read from the view again (none when the record is gone); the reverse map moves only when
-	// the list changed (a record that names the same companions costs one walk of them).
+	// the list changed (a record that names the same companions costs one walk of them, each path looked up once).
 	void ReadCompanions (uint64 Owner) const
 	{
 		std::vector<uint64> now;
+		std::unordered_set<uint64> seen;
 		const CRegistryView& view = View();
 		if (const std::optional<SRecordId> record = view.Find(SAssetId64 { Owner }); record && !record->IsSubEntry())
 		{
 			view.ForEachCompanion(*record, [&] (FStringView Path)
 			{
 				const uint64 hash = HashPortable(Path);   // the store's companion rule matches paths under the portable fold
-				if (std::find(now.begin(), now.end(), hash) == now.end())
+				if (seen.insert(hash).second)
 				{
 					now.push_back(hash);
 				}
@@ -241,8 +242,10 @@ struct CRegistryCatalog::SImpl
 	 * whose base: is a glTF's imported material builds from that glTF's Translate, which reads its buffers). Each such
 	 * owner's list is read again. Follow runs it for a new id, DrainChanged for a followed id whose InputsOf moved (it
 	 * appeared, its edges or upstreams changed, or a window the ring could not list hid that). A visited set ends a cycle.
+	 * Read, when given, holds the owners whose lists were read in the same view already (one drain's): each is read once,
+	 * however many followed ids reach it (every sub-entry of one glTF reaches its file's record).
 	 */
-	void WatchClosure (SAssetId64 Id) const
+	void WatchClosure (SAssetId64 Id, std::unordered_set<uint64>* Read = nullptr) const
 	{
 		const CRegistryView& view = View();
 		const std::optional<SRecordId> record = view.Find(Id);
@@ -253,7 +256,8 @@ struct CRegistryCatalog::SImpl
 		const SRegistryTables& tables = GetTables(view);
 		std::vector<SRecordId> frontier { *record };
 		std::unordered_set<uint32> visited;
-		std::unordered_set<uint64> owners;
+		std::unordered_set<uint64> local;
+		std::unordered_set<uint64>& owners = Read != nullptr ? *Read : local;
 		while (!frontier.empty())
 		{
 			const SRecordId at = frontier.back();
@@ -803,6 +807,7 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 	changed.swap(impl.Changed);
 	impl.ChangedSet.clear();
 	std::unordered_map<uint32, uint64> owners;
+	std::unordered_set<uint64> watched;   // the owners whose companion lists this drain read (WatchClosure): each once
 	for (const uint64 id : changed)
 	{
 		// Decision 37: a followed id is listed only when what it loads from changed (a tag-only edit, a problem or a move is
@@ -818,7 +823,7 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 			it->second = inputs;
 			// What it loads from moved - it appeared, its edges or upstreams changed, or a window the ring could not list hid
 			// that - so the files whose companions are watched for it may be others now.
-			impl.WatchClosure(SAssetId64 { id });
+			impl.WatchClosure(SAssetId64 { id }, &watched);
 		}
 		Visit(SAssetId64 { id });
 	}
