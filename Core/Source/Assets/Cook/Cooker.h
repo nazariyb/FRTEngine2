@@ -60,18 +60,23 @@
  * Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form, a sub-asset nothing builds - is COOK001 with the
  * instigator chain and why: a glTF's `image:` entry has no build in M9a (reference the image file, M9a decision 14), a
  * glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve` (decision 9), a glTF material Assimp does not
- * import is used by no mesh Assimp imports (decision 10; from its own file too, a `SubAssets.Remap` naming it). An edge a
- * cooked sub-asset declares (a model's `material:` sub-asset's Remap edge) is judged once, on that sub-asset, though the
- * file's main asset, whose dependencies are every edge of its file, holds it among its hard dependencies. A cooked
+ * import is used by no mesh Assimp imports (decision 10; from its own file too, a `SubAssets.Remap` naming it). An edge
+ * inside its own file is not judged (a sibling is cooked with its file), but a Hard one whose target is cooked is a hard
+ * dependency of the cooked registry all the same (the G1 amendment): a glTF record's Hard edges to its `mesh:#flat`, to
+ * each material Assimp imports and to `material:#default`, and a Remap edge in an imported material's place, so a
+ * package's closure (HARDDEPS) pins what the Model builder imports, as the dev catalog's does; a Remap of the mesh or of a
+ * material Assimp does not import is Declared alone and pins nothing. An edge a cooked sub-asset declares (a model's
+ * `material:` sub-asset's Remap edge) is judged once, on that sub-asset, though the file's main asset, whose dependencies
+ * are every edge of its file, holds it among its hard dependencies. A cooked
  * asset's Header may import what no edge of its own reaches: a material imports the textures its `base:` gives it (the
  * Material builder merges the base's surviving imports into its output's), over a Build edge to the base alone. Each
  * such import of a cooked kind is judged as an edge is - cooked or target-excluded, else COOK001 on the importer naming
  * it and why it is not cooked - since a package would otherwise hold an import of an id its cooked registry lacks. An
  * import that some edge of the asset reaches stays the closure's (an EditorOnly one, a meta::NoCook field's reference, is
  * imported and on purpose never required cooked). An import inside the importer's own file (a zero GUID: a model's
- * imports of its mesh and materials), which the closure passes over, is judged so whether an edge reaches it or not (only
- * a NoBuild material a Remap names stays the closure's): a sibling must be cooked itself, and one the registry does not
- * hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
+ * imports of its mesh and materials), which the closure does not judge, is judged so whether an edge reaches it or not
+ * (only a NoBuild material a Remap names stays the closure's): a sibling must be cooked itself, and one the registry does
+ * not hold (Types.Exclude [frt.Mesh] drops a model's mesh, which its Model builder still imports) is COOK001 too.
  * COOK002: two records of the cook (raw ones included) with one SAssetId64, an alias that is another record's id or names
  * two, two different paths or primary names with one hash and different records, two type names with one hash.
  *

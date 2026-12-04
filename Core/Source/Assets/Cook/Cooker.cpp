@@ -668,6 +668,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// why (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14: a glTF's image: and glTF-native mesh: entries; M9a
 	// decision 10: a glTF material Assimp does not import, from its own file too); a row edge needs its table. A Header's
 	// imports that no edge of its asset reaches (a material's through its base:) are step 8's.
+	// An edge inside its own file is not judged here (a sibling is cooked with its file; step 8 judges a Header's imports of
+	// its own file), but a Hard one whose target is cooked is a hard dependency all the same (the G1 amendment, orchestrator
+	// decision O21): a glTF record declares Hard edges to its mesh:#flat, to each material Assimp imports and to
+	// material:#default (Model.Gltf's Analyze, AddOwnSubAssetEdge), so HARDDEPS pins what the Model builder imports, as the
+	// dev catalog's ForEachHardDependency does (§8.5 step 1). A SubAssets.Remap edge is Hard only where it replaces such a
+	// material's own edge (its target is imported in that material's place); a Remap of the mesh or of a material Assimp
+	// does not import is Declared alone and pins nothing, in dev and in a package.
 	// An asset record's dependencies are every edge of its file (RegistryView.h). One that a sub-entry declares which is a cook
 	// member itself - a model's `material:` sub-asset, whose SubAssets.Remap edge it is (M9a decision 16) - is that sub-asset's
 	// to judge: the file's main asset still counts it among its hard dependencies (its Header imports the Remap target), but
@@ -726,7 +733,15 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (owner == fromFile)
 			{
-				return;   // a reference inside its own file
+				// A reference inside its own file, not judged here (above). A Hard (or Schemaless) one to a cooked sibling - a
+				// model's import of its mesh:#flat or of a material it builds, a SubAssets.Remap naming a sibling material in
+				// an imported one's place - is a hard dependency all the same, so a package's request of the model pins what
+				// dev's does. A row edge names its own table; a sibling the cook leaves out adds none (step 8 judges the import).
+				if (!bRow && HasAnyFlags(Edge.Flags, EDepFlags::Hard | EDepFlags::Schemaless) && to.Id64 != asset.Data.Id64 && byId.contains(to.Id64.Value))
+				{
+					asset.HardDependencies.emplace_back(to.Id64, false);
+				}
+				return;
 			}
 			// A row edge's dependency is its table; any other edge's is what it names (a model's mesh is a Mesh, a texture's
 			// variant a Texture).
@@ -979,10 +994,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 	//   which judges it or leaves it out on purpose (an EditorOnly edge: a meta::NoCook field's reference is imported, and
 	//   never required cooked).
 	// - an import inside the importer's own file (a zero GUID: a model's imports of its mesh and materials, M9a decision 21),
-	//   which the closure passes over, is judged the same way whether an edge reaches it or not: a sibling is cooked with its
-	//   file only when it is a member of the cook set itself (under Types.Exclude [frt.Mesh] a model's mesh is not even
-	//   registered, and the Model builder still imports it). Only a glTF material Assimp does not import that an edge
-	//   reaches (a SubAssets.Remap naming it) is the closure's (step 4's NoBuild rule).
+	//   which the closure does not judge (it only keeps the Hard edges to cooked siblings as hard dependencies, G1), is
+	//   judged the same way whether an edge reaches it or not: a sibling is cooked with its file only when it is a member of
+	//   the cook set itself (under Types.Exclude [frt.Mesh] a model's mesh is not even registered, nor is the record's edge
+	//   to it, and the Model builder still imports it). Only a glTF material Assimp does not import that an edge reaches (a
+	//   SubAssets.Remap naming it) is the closure's (step 4's NoBuild rule).
 	// An import that names nothing outside its own file adds none: the builder judges those.
 	struct SRawRecord
 	{
@@ -1063,9 +1079,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 				{
 					continue;
 				}
-				// An import an edge of the asset reaches is the closure's (step 4). Inside its own file - which the closure passes
-				// over, a sibling being cooked with its file - only a glTF material Assimp does not import is the closure's (a
-				// SubAssets.Remap naming it); any other sibling must be cooked itself, or target-excluded, like any import.
+				// An import an edge of the asset reaches is the closure's (step 4). Inside its own file - which the closure does
+				// not judge, a sibling being cooked with its file (a model's own Hard edges reach its built imports since G1) -
+				// only a glTF material Assimp does not import is the closure's (a SubAssets.Remap naming it); any other sibling
+				// must be cooked itself, or target-excluded, like any import.
 				const bool bOwnFile = owner == fromFile;
 				if (bOwnFile ? HasAnyFlags(data.Flags, ERecordFlags::NoBuild) && hasEdgeTo(id) : hasEdgeTo(id))
 				{

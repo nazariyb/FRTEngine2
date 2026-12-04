@@ -54,7 +54,8 @@
  *              path a package keeps of a file it ships raw (FindRawMountPath).
  *   Removes    Count 0 in M6: u64 tombstones of lower paks' ids (a Base cook removes nothing).
  *   HardDeps   Count M: u32 Offsets[N + 1] (padded to 16), u64 Targets[M] (canonical ids, padded), u8 Flags[M] (1: a row
- *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once.
+ *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once; from
+ *              M9a a model's include its own mesh and materials (its record's Hard edges inside its file, the G1 amendment).
  *   Closure    Count 0 until M10 (no format change then).
  *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
  *              when Safety.IdLedger is on, a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record
@@ -251,9 +252,10 @@ public:
 	/**
 	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
 	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or
-	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which is unchanged (game ABI). Since M8
-	 * (decision 11) no runtime code reads it: it stays for `dump cooked-registry` and the input kinds still raw until M10 (M9a
-	 * cooks models and meshes; it goes with the last raw kind in M12).
+	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which grows only by appending (game
+	 * ABI: M9a appended FindAssetId, the G2 amendment) and names no raw record. Since M8 (decision 11) no runtime code reads
+	 * it: it stays for `dump cooked-registry` and the input kinds still raw until M10 (M9a cooks models and meshes; it goes
+	 * with the last raw kind in M12).
 	 * Any thread.
 	 */
 	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;

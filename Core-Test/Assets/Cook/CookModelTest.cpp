@@ -22,6 +22,14 @@
 //   the model's record) while the remapped `material:` sub-asset is cooked too; a Remap target the cook leaves out is one
 //   COOK001, on the remapped sub-asset that declares the edge, never a second on the model, whose dependencies are every
 //   edge of its file;
+// - a package pins what dev pins (G1, orchestrator decision O21): a cooked model's hard dependencies (HARDDEPS, §8.5 step 1)
+//   are its mesh:#flat, the materials it builds and each remapped label's target - the Hard edges Model.Gltf's Analyze
+//   declares inside the model's file, kept where their target is cooked - equal to the dev catalog's closure and to its
+//   Header's imports resolved (Duck's: mesh:#flat, material:blinn3-fx, material:#default), never a remapped or a NoBuild
+//   material; every record of a cook has the dev catalog's closure; over the mounted cooked registry a manager request of
+//   the model alone finds every import Ready and pinned at its Finalize; a Remap of the mesh or of a NoBuild material,
+//   Declared alone (the tip's rule, cb455b2f), pins nothing in the package either, and a model with no material holds its
+//   mesh and Assimp's default;
 // - a Win64-Headless cook after a Win64-D3D12 one into the same DDC cooks the meshes without their RtVertices stream (two
 //   bulk chunks, RT layout None, the Vertices and Indices bytes unchanged) from the same intermediate (no Translate), and the
 //   model's material imports of its texture, target-excluded there, pass;
@@ -43,10 +51,11 @@
 //   its two cooks' translated and imports (1 and 1 each); `build --determinism-check type:Mesh` checks the mesh's step and
 //   its Translate step from the command line.
 // Every cook's waits are bounded (SCookOptions::BuildWaitSeconds, 60 s; decision 57); the AssetTool runs are child processes
-// with a 180 s timeout. Each in-process case scans a project of a few small files and cooks it once to three times:
-// 0.04-0.13 s in Development, 0.06-0.64 s in Debug. The AssetTool case runs nine AssetTool launches, each scanning /Engine,
-// its cooks building the engine's fonts and Duck into empty DDCs: 1.0 s in Development, 3.9 s in Debug (the Debug AssetTool,
-// Assimp included), over the ~2 s rule there for that reason alone. (Seconds of 2026-12-04, other worktrees building.)
+// with a 180 s timeout. Each in-process case scans a project of a few small files and cooks it once to three times (the
+// manager case then loads the cooked model over a fake chunk source): 0.04-0.16 s in Development, 0.06-0.64 s in Debug.
+// The AssetTool case runs nine AssetTool launches, each scanning /Engine, its cooks building the engine's fonts and Duck
+// into empty DDCs: 1.0-1.7 s in Development, 3.5-3.9 s in Debug (the Debug AssetTool, Assimp included), over the ~2 s rule
+// there for that reason alone. (Seconds of 2026-12-04, other worktrees building.)
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -59,16 +68,22 @@
 
 #include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/TestAssetTypes.h"
 #include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/ByteStream.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/CookedLayout.h"
 #include "Assets/Types/MeshTypes.h"
 #include "BuildConfig.h"
@@ -143,8 +158,34 @@ constexpr FStringLiteral NeverDocumentPath = "/Project/Ніколи/Камінь
 constexpr FStringLiteral DocumentRelative = "Матеріали/Камінь.frt";
 constexpr FStringLiteral DocumentPath = "/Project/Матеріали/Камінь.frt";
 constexpr FStringLiteral NeverRules = "FormatVersion: 1\nRules:\n  - { Match: \"/Project/Ніколи/**\", Cook: Never }\n";
+// The G1 model (ModelClosureTest's scene): materials A, B and C; mesh 0 draws C, mesh 1 draws A and nothing draws B, so
+// Assimp imports [C, A], then its default, and B is NoBuild; its meta remaps C to the material document (DocumentGuid).
+constexpr FStringLiteral ClosureRelative = "Замкнення/Модель.gltf";
+constexpr FStringLiteral ClosurePath = "/Project/Замкнення/Модель.gltf";
+// A second material document, a model with no material (Assimp imports only its default), for the Remaps the Model builder
+// never applies.
+constexpr FStringLiteral OtherDocumentRelative = "Матеріали/Інший.frt";
+constexpr FStringLiteral OtherDocumentPath = "/Project/Матеріали/Інший.frt";
+constexpr FStringLiteral OtherDocumentGuid = "78a791263dcc49afa16283c35c75e50c";
+constexpr FStringLiteral BareRelative = "Замкнення/Голий.gltf";
+constexpr FStringLiteral BarePath = "/Project/Замкнення/Голий.gltf";
+constexpr FStringLiteral BareGuid = "04edafd95e0240c88472b00efe612c2e";
+// Every label the G1 model has, for the test Model's "import-own <label>" lines (TestAssetTypes.h).
+constexpr FStringView ClosureLabels[] = { FlatMeshLabel, "material:A", "material:B", "material:C", DefaultMaterialLabel };
 
 constexpr uint32 ChunkAlignment = 4096u;
+
+SGltfDesc MakeClosureDesc ()
+{
+	SGltfDesc desc;
+	desc.Materials.resize(3u);
+	desc.Materials[0].Name = "A";
+	desc.Materials[1].Name = "B";
+	desc.Materials[2].Name = "C";
+	desc.Meshes.push_back({ MakeQuad(0.0f, 1.0f, 2) });
+	desc.Meshes.push_back({ MakeQuad(2.0f, 1.0f, 0) });
+	return desc;
+}
 
 SGltfDesc MakeModelDesc ()
 {
@@ -316,6 +357,84 @@ FString ContentsHash (FStringView Contents, FStringView Word)
 	return FString();
 }
 
+std::vector<SAssetId64> SortedIds (std::vector<SAssetId64> Ids)
+{
+	std::sort(Ids.begin(), Ids.end(), [] (SAssetId64 X, SAssetId64 Y) { return X.Value < Y.Value; });
+	return Ids;
+}
+
+// What a catalog lists as Id's hard dependencies (the closure walk's edges, §8.5 step 1), sorted.
+std::vector<SAssetId64> ClosureOf (const ICatalog& Catalog, SAssetId64 Id)
+{
+	std::vector<SAssetId64> ids;
+	Catalog.ForEachHardDependency(Id, [&] (SAssetId64 Target, bool /*bRow*/) { ids.push_back(Target); });
+	return SortedIds(std::move(ids));
+}
+
+// A model's imports as a catalog's canonical ids: a zero GUID the model's own (§4.5), every id through the alias index, as
+// the manager resolves a Finalize's imports.
+std::vector<SAssetId64> ResolveImports (const ICatalog& Catalog, FStringView OwnerGuid, std::span<const SCookedImport> Imports)
+{
+	const SGuid owner = SGuid::Parse(OwnerGuid).value_or(SGuid {});
+	std::vector<SAssetId64> ids;
+	for (const SCookedImport& import : Imports)
+	{
+		ids.push_back(Catalog.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })));
+	}
+	return ids;
+}
+
+// The test Model's text for a cooked import table (TestAssetTypes.h): its own sub-assets as "import-own <label>" (a label of
+// ClosureLabels), another asset as "hard <GUID>".
+FString TestModelText (std::span<const SCookedImport> Imports)
+{
+	FString text("model");
+	for (const SCookedImport& import : Imports)
+	{
+		if (import.Guid.IsValid())
+		{
+			EXPECT_EQ(import.SubId, 0u) << "the test Model's hard lines name whole assets";
+			text.AppendFormat("\nhard {}", import.Guid.ToString());
+			continue;
+		}
+		const FStringView* label = std::find_if(std::begin(ClosureLabels), std::end(ClosureLabels), [&] (FStringView Label) { return MakeSubId(Label) == import.SubId; });
+		EXPECT_NE(label, std::end(ClosureLabels)) << import.SubId;
+		text.AppendFormat("\nimport-own {}", label != std::end(ClosureLabels) ? *label : FStringView("?"));
+	}
+	return text;
+}
+
+// The test types at the indices a cooked glTF's records load as (EAssetTypeIndex::Texture, Model, Mesh, Material: a material
+// document too), as ModelClosureTest puts them over the dev catalog; 0 and 1 load nothing.
+struct SCookedGltfTestTypes
+{
+	test::CTestAssetType Texture { test::CTestAssetType::EKind::Blob, "Test.TextureBlob" };
+	test::CTestAssetType Model { test::CTestAssetType::EKind::Model, "Test.GltfModel" };
+	test::CTestAssetType Mesh { test::CTestAssetType::EKind::Blob, "Test.MeshBlob" };
+	test::CTestAssetType Material { test::CTestAssetType::EKind::Blob, "Test.MaterialBlob" };
+	CAssetTypeRegistry Registry;
+
+	SCookedGltfTestTypes ()
+	{
+		for (const FStringView name : { FStringView("Test.Unknown"), FStringView("Test.Raw") })
+		{
+			SAssetTypeInfo none;
+			none.Name = name;
+			(void)Registry.Register(none);
+		}
+		for (const test::CTestAssetType* type : { &Texture, &Model, &Mesh, &Material })
+		{
+			(void)Registry.Register(type->GetInfoRef());
+		}
+	}
+
+	[[nodiscard]] bool IsRegistered () const noexcept
+	{
+		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture && Registry.Get(EAssetTypeIndex::Model).Runtime == &Model
+			&& Registry.Get(EAssetTypeIndex::Mesh).Runtime == &Mesh && Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
+	}
+};
+
 class CookModelTest : public CModelProjectTest
 {
 protected:
@@ -428,6 +547,12 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u) << "no raw record: " << FString(path).CStr();
 		EXPECT_FALSE(registry.FindRawMountPath(*id).has_value());
 	}
+	// Its hard dependencies (G1): its mesh and both materials, the Hard edges its record declares inside its file, as the dev
+	// catalog lists them, so a package's request of the model alone pins them before its Finalize.
+	const std::vector<SAssetId64> closure = ClosureOf(registry, IdOf(DuckPath));
+	EXPECT_EQ(closure, SortedIds({ IdOf(mesh.View()), IdOf(material.View()), IdOf(defaultMaterial.View()) }))
+		<< "mesh:#flat, material:blinn3-fx, material:#default";
+	EXPECT_EQ(closure, ClosureOf(CRegistryCatalog(*Registry), IdOf(DuckPath))) << "the dev catalog's closure";
 
 	// The mesh: Header, Vertices, Indices, RtVertices, each of decision 20's size, and the golden's bytes.
 	const std::vector<std::vector<uint8>> meshChunks = ReadCookedChunks(registry, content, IdOf(mesh.View()));
@@ -804,6 +929,188 @@ TEST_F(CookModelTest, ARemapToAnImageOrAMeshOfItsOwnFileFailsTheModelsBuild)
 	EXPECT_TRUE(build001[0]->Message.Contains("the Remap target of material:A is no frt.Material (the registry holds it as frt.Texture)"))
 		<< build001[0]->Message.CStr();
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
+}
+
+// G1 (orchestrator decision O21): a package pins what dev pins. The cooked registry's hard dependencies of a model (HARDDEPS,
+// §8.5 step 1) are its mesh:#flat, the materials it builds and the remapped label's target - the Hard edges Model.Gltf's
+// Analyze declares inside the model's file, which the closure keeps where their target is cooked - exactly the dev catalog's
+// closure and the model's Header imports (a zero GUID the model's, through the cooked aliases); never the remapped C nor the
+// NoBuild B. Every record of the cook has the dev catalog's closure (C's own: its Remap target).
+TEST_F(CookModelTest, ACookedModelsHardDependenciesAreItsDevClosureAndItsHeadersImports)
+{
+	WriteGltf(ClosureRelative, MakeClosureDesc());
+	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
+	WriteMaterialDocument(DocumentRelative, DocumentGuid);
+	StartRegistry();
+	const SAssetId64 model = IdOf(ClosurePath);
+	const SAssetId64 b = IdOf(SubPath(ClosurePath, "material:B").View());
+	const SAssetId64 c = IdOf(SubPath(ClosurePath, "material:C").View());
+	{
+		SAssetData data;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(SubPath(ClosurePath, "material:B").View());
+		ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data) && HasAnyFlags(data.Flags, ERecordFlags::NoBuild))
+			<< "the premise: Assimp does not import B";
+	}
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_NE(FindAsset(result, SubPath(ClosurePath, "material:C").View()), nullptr) << "the remapped C is cooked (decision 38)";
+	EXPECT_EQ(FindAsset(result, SubPath(ClosurePath, "material:B").View()), nullptr) << "B has no build";
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	const CRegistryCatalog catalog(*Registry);
+
+	const std::vector<SAssetId64> closure = ClosureOf(registry, model);
+	EXPECT_EQ(closure, SortedIds({ IdOf(SubPath(ClosurePath, FlatMeshLabel).View()), IdOf(SubPath(ClosurePath, "material:A").View()),
+		IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View()), IdOfGuid(DocumentGuid) })) << "its mesh, A, the default and the document in C's place";
+	EXPECT_EQ(std::count(closure.begin(), closure.end(), c), 0) << "the remapped material is not loaded with the model";
+	EXPECT_EQ(std::count(closure.begin(), closure.end(), b), 0) << "nor the one Assimp does not import";
+	EXPECT_EQ(closure, ClosureOf(catalog, model)) << "the dev catalog's closure (ModelClosure's first case)";
+
+	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	ASSERT_EQ(chunks.size(), 1u);
+	SCookedModel header;
+	FString error;
+	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
+	ASSERT_EQ(header.Imports.size(), 4u) << "the mesh, the document in C's place, A, the default";
+	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure) << "the closure is the Header's import table";
+
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		const SAssetId64 id { registry.GetIds()[record] };
+		EXPECT_EQ(ClosureOf(registry, id), ClosureOf(catalog, id)) << FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
+	}
+	std::vector<SAssetId64> fromC;
+	registry.ForEachHardDependency(c, [&] (SAssetId64 Target, bool) { fromC.push_back(Target); });
+	EXPECT_EQ(fromC, std::vector<SAssetId64> { IdOfGuid(DocumentGuid) }) << "C's own Remap edge, as in dev";
+}
+
+// The package's side of ModelClosure's manager case: over the mounted cooked registry (the test types at the indices of
+// frt.Model, frt.Mesh and frt.Material; the model's text written from its cooked import table), a request of the model alone
+// loads its mesh and materials first - at its Finalize every import names a Ready slot the model then holds (strict
+// FindSlot: only what the load pinned through HARDDEPS) - and the remapped C and the NoBuild B never get a slot.
+TEST_F(CookModelTest, AManagerRequestOfACookedModelPinsItsMeshAndMaterialsBeforeItsFinalize)
+{
+	WriteGltf(ClosureRelative, MakeClosureDesc());
+	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"material:C\": {{ $asset: {} }}\n", DocumentGuid).View());
+	WriteMaterialDocument(DocumentRelative, DocumentGuid);
+	StartRegistry();
+	{
+		const SCookResult result = Cook(MakeService(), "Кук");
+		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+		EndServices();
+	}
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	const SAssetId64 model = IdOf(ClosurePath);
+	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	ASSERT_EQ(chunks.size(), 1u);
+	SCookedModel header;
+	FString error;
+	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
+	const std::vector<SAssetId64> expected = SortedIds(ResolveImports(registry, ModelGuid, header.Imports));
+	ASSERT_EQ(expected.size(), 4u);
+
+	SCookedGltfTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	test::SStreamableWorldDesc desc;
+	desc.Catalog = &registry;
+	desc.AssetTypes = &types.Registry;
+	desc.Name = "CookModelClosure";
+	test::CStreamableTestWorld world(desc);
+	world.AddChunks(model, { TestModelText(header.Imports) });
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		const SAssetId64 id { registry.GetIds()[record] };
+		if (id != model)
+		{
+			world.AddChunks(id, { FString::Format("blob {:016x}", id.Value) });
+		}
+	}
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&model, 1u), ELoadPriority::High);
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_FALSE(handle.HasFailures());
+	const HAsset slot = handle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(types.Model.Finalizes, 1u);
+	const test::STestModel& payload = *static_cast<const test::STestModel*>(assets::detail::GetPayload(slot));
+	EXPECT_TRUE(payload.bDepsSettled) << "every import named a settled slot when the model finalized";
+	std::vector<SAssetId64> deps;
+	for (const HAsset dep : payload.Deps)
+	{
+		if (!dep.IsValid())
+		{
+			ADD_FAILURE() << "an import named no slot its load pinned";
+			continue;
+		}
+		deps.push_back(world.Table.GetId64(dep));
+		EXPECT_EQ(world.StateOf(dep), EAssetState::Ready);
+		EXPECT_GE(world.CountOf(dep, ESlotCount::Private), 1u) << "the model holds what it imports (§8.7)";
+	}
+	EXPECT_EQ(SortedIds(std::move(deps)), expected) << "its mesh, A, the default and the document";
+	EXPECT_EQ(types.Mesh.Finalizes, 1u);
+	EXPECT_EQ(types.Material.Finalizes, 3u) << "A, the default and the document";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:C").View())).IsValid()) << "the remapped material is never loaded";
+	EXPECT_FALSE(world.Table.Find(IdOf(SubPath(ClosurePath, "material:B").View())).IsValid()) << "nor the one Assimp does not import";
+	handle.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.LeakedSlots, 0u);
+}
+
+// The tip's Remap rule in the package (S1 amendment cb455b2f): a SubAssets.Remap edge is Hard only where it replaces the
+// model's use of a material Assimp imports. A Remap of its mesh:#flat (here to its own material A) or of the NoBuild B (to
+// another document, cooked all the same) is Declared alone, which the Model builder never applies: no record of the cook
+// holds its target as a hard dependency, the model's is still its mesh and the three materials it imports, and every record
+// has the dev catalog's closure. A model with no material holds its mesh and Assimp's default.
+TEST_F(CookModelTest, ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportPinsNothingInThePackageEither)
+{
+	WriteGltf(ClosureRelative, MakeClosureDesc());
+	WriteMeta(ClosureRelative, ModelGuid, FString::Format("SubAssets:\n  Remap:\n    \"mesh:#flat\": {{ $asset: {}, sub: \"material:A\" }}\n"
+		"    \"material:B\": {{ $asset: {} }}\n", ModelGuid, OtherDocumentGuid).View());
+	WriteMaterialDocument(OtherDocumentRelative, OtherDocumentGuid);
+	SGltfDesc bare;
+	bare.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
+	bare.BufferUri = "bare.bin";
+	WriteGltf(BareRelative, bare);
+	WriteMeta(BareRelative, BareGuid);
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук");
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_NE(FindAsset(result, SubPath(ClosurePath, FlatMeshLabel).View()), nullptr);
+	EXPECT_NE(FindAsset(result, OtherDocumentPath), nullptr) << "the document is cooked (AllIncluded), only nothing pins it";
+	CCookedRegistry registry;
+	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
+	const CRegistryCatalog catalog(*Registry);
+	const SAssetId64 model = IdOf(ClosurePath);
+	const SAssetId64 mesh = IdOf(SubPath(ClosurePath, FlatMeshLabel).View());
+	const SAssetId64 a = IdOf(SubPath(ClosurePath, "material:A").View());
+	const std::vector<SAssetId64> closure = ClosureOf(registry, model);
+	EXPECT_EQ(closure, SortedIds({ mesh, IdOf(SubPath(ClosurePath, "material:C").View()), a, IdOf(SubPath(ClosurePath, DefaultMaterialLabel).View()) }))
+		<< "its mesh and the three materials it imports; never a Remap's target";
+	const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", model);
+	ASSERT_EQ(chunks.size(), 1u);
+	SCookedModel header;
+	FString error;
+	ASSERT_TRUE(ReadCookedModel(chunks[0], header, error)) << error.CStr();
+	ASSERT_EQ(header.Imports.size(), 4u) << "the mesh, C, A, the default: neither Remap is applied";
+	EXPECT_EQ(SortedIds(ResolveImports(registry, ModelGuid, header.Imports)), closure) << "the closure is the Header's import table";
+	EXPECT_TRUE(ClosureOf(registry, mesh).empty()) << "the mesh's Remap to A is Declared alone";
+
+	const SAssetId64 bareModel = IdOf(BarePath);
+	const std::vector<SAssetId64> bareClosure = ClosureOf(registry, bareModel);
+	EXPECT_EQ(bareClosure, SortedIds({ IdOf(SubPath(BarePath, FlatMeshLabel).View()), IdOf(SubPath(BarePath, DefaultMaterialLabel).View()) }));
+	const std::vector<std::vector<uint8>> bareChunks = ReadCookedChunks(registry, OutputOf("Кук", ETarget::Win64_D3D12) / "Content", bareModel);
+	ASSERT_EQ(bareChunks.size(), 1u);
+	SCookedModel bareHeader;
+	ASSERT_TRUE(ReadCookedModel(bareChunks[0], bareHeader, error)) << error.CStr();
+	EXPECT_EQ(SortedIds(ResolveImports(registry, BareGuid, bareHeader.Imports)), bareClosure) << "the mesh and Assimp's default";
+
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		const SAssetId64 id { registry.GetIds()[record] };
+		const std::vector<SAssetId64> cooked = ClosureOf(registry, id);
+		EXPECT_EQ(cooked, ClosureOf(catalog, id)) << FString::Format("{:016x} {}", id.Value, registry.GetDebugNameOf(record)).CStr();
+		EXPECT_EQ(std::count(cooked.begin(), cooked.end(), IdOfGuid(OtherDocumentGuid)), 0) << "nothing pins the Remap's target";
+	}
 }
 
 

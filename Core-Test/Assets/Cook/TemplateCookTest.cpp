@@ -15,7 +15,8 @@
 // CookedSources.txt through its file's main asset; from piece I9 (decision 38) it cooks the six models and their
 // `mesh:#flat` meshes too - so no model or mesh has a raw record either - and lists each .gltf with its .bin companion, so
 // the packager drops both; the first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the
-// second neither.
+// second neither; and each cooked model's hard dependencies are its Header's imports, its mesh and materials (the G1
+// amendment: Demo's six models hold 42), so a package's request of a model pins them before its Finalize.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -51,10 +53,12 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Targets.h"
+#include "Assets/Types/MeshTypes.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "EnginePaths.h"
+#include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -388,6 +392,45 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
 	}
 	EXPECT_EQ(raw, first.RawRecords) << "the cooked registry's raw records are the cook's";
+	// The G1 amendment (orchestrator decision O21): each cooked model's hard dependencies, the closure a package's request
+	// walks (§8.5 step 1), are its Header's imports - its mesh:#flat, then its materials in Assimp's order, a zero GUID the
+	// model's, each through the cooked aliases - from the Hard edges Model.Gltf's Analyze declares inside its file, which the
+	// cook keeps where their target is cooked. Demo's six models hold 42: Cube, Duck, Fox, Lantern and Skull 3 each (the
+	// mesh, their one glTF material, Assimp's default), Sponza 27 (its 25 materials); a SubAssets.Remap puts its target in
+	// a material's place, one for one.
+	uint32 modelEdges = 0u;
+	for (const FString& model : models)
+	{
+		const std::optional<SAssetId64> id = registry.ResolvePath(model.View());
+		ASSERT_TRUE(id.has_value()) << model.CStr();
+		const std::optional<uint32> record = registry.FindRecord(*id);
+		ASSERT_TRUE(record.has_value()) << model.CStr();
+		const auto [firstChunk, chunkCount] = registry.GetChunkRange(*record);
+		ASSERT_GE(chunkCount, 1u) << model.CStr();
+		const SCookedChunk& header = registry.GetChunks()[firstChunk];
+		const std::vector<uint8> file = ReadBytes(originalCook / "Content" / GetLooseChunkPath(*id).ToPath());
+		ASSERT_GE(file.size(), size_t(header.Offset) + header.StoredSize) << model.CStr();
+		const std::span<const uint8> stored(file.data() + header.Offset, header.StoredSize);
+		const std::optional<std::vector<uint8>> bytes = header.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, header.RawSize)
+			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
+		SCookedModel cooked;
+		FString why;
+		ASSERT_TRUE(bytes && ReadCookedModel(*bytes, cooked, why)) << model.CStr() << ": " << why.CStr();
+		const SGuid owner = registry.GetAssetId(*record).Guid;
+		std::vector<uint64> imports;
+		for (const SCookedImport& import : cooked.Imports)
+		{
+			imports.push_back(registry.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })).Value);
+		}
+		std::sort(imports.begin(), imports.end());
+		imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
+		std::vector<uint64> closure;
+		registry.ForEachHardDependency(*id, [&] (SAssetId64 Target, bool /*bRow*/) { closure.push_back(Target.Value); });
+		std::sort(closure.begin(), closure.end());
+		EXPECT_EQ(closure, imports) << model.CStr() << ": its hard dependencies are its imports";
+		modelEdges += static_cast<uint32>(closure.size());
+	}
+	EXPECT_EQ(modelEdges, bTextured ? 42u : 0u) << FString(Template).CStr() << "'s models' hard dependencies";
 }
 }
 #endif
