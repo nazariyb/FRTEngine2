@@ -1,21 +1,26 @@
 #include "Assets/Meta/Validation.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/TextAssetIO.h"
@@ -45,6 +50,7 @@ constexpr int32 LegacyMaterialHeaderVersion = 4;
 // MIG002's colour-space pattern (M8 decision 28): a root whose Schemas/Migrations.yml records this step has every material
 // document's texture fields claiming an asset built in their slots' spaces.
 constexpr FStringLiteral TextureColorSpacesStep = "texture-colorspaces";
+constexpr FStringLiteral ModelMaterialsStep = "model-materials";
 
 [[nodiscard]] bool IsHashedText (FStringView MountPath) noexcept
 {
@@ -162,6 +168,7 @@ public:
 				if (!Options.bQuick || Options.Paths.has_value())
 				{
 					CheckTextureSpaces(file);
+					CheckModelMaterial(file);
 				}
 				if (GetsMeta(file.Class) && (file.MetaState == EMetaState::Paired || file.MetaState == EMetaState::Broken))
 				{
@@ -211,6 +218,15 @@ public:
 	}
 
 private:
+	// MIG002's `_mat<N>` pattern, per model (GetModelMaterials): the documents its meta's SubAssets.Remap names, and the label
+	// of each Assimp material index (GltfLabels' order and labels; empty for an undeclared one), the appended default last.
+	// Both empty when the meta has no Remap block: such a model's `_mat<N>` documents are standalone by evidence.
+	struct SModelMaterials
+	{
+		std::set<SGuid> RemappedDocuments;
+		std::vector<FString> Labels;
+	};
+
 	struct SPair
 	{
 		MountId Mount = InvalidMountId;
@@ -227,6 +243,7 @@ private:
 	std::vector<SDiagnostic> Own;
 	std::vector<std::pair<std::filesystem::path, std::vector<FString>>> RootLedgers;   // MIG002: each owner root's recorded steps
 	std::map<SGuid, std::optional<ETextureColorSpace>> TextureSpaces;                   // MIG002: a texture's main space, once
+	TStringMap<SModelMaterials> ModelMaterials;                                         // MIG002: each model's Remap and labels, once
 
 	[[nodiscard]] const SMount* MountOf (FStringView Subject) const noexcept
 	{
@@ -652,8 +669,8 @@ private:
 
 	// ---- MIG002: a legacy material left in a root that migrated its documents (M7 decision 20) ----
 
-	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, texture-colorspaces); each root's
-	// file is read once per run, and one that cannot be read records nothing (its MIG001 says why).
+	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, texture-colorspaces, model-materials);
+	// each root's file is read once per run, and one that cannot be read records nothing (its MIG001 says why).
 	[[nodiscard]] bool RecordsStep (const SMount& Mount, FStringView Step)
 	{
 		auto known = std::find_if(RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
@@ -803,6 +820,143 @@ private:
 			problem.Line = field.GetLine();
 			problem.Column = field.GetColumn();
 		}
+	}
+
+	// Cache each model's override GUIDs and material labels, including empty results for unreadable models.
+	[[nodiscard]] const SModelMaterials& GetModelMaterials (const SAssetData& Model)
+	{
+		auto [known, bInserted] = ModelMaterials.try_emplace(Model.MountPath);
+		SModelMaterials& materials = known->second;
+		if (!bInserted)
+		{
+			return materials;
+		}
+
+		const std::optional<std::filesystem::path> metaPath = Mounts.FromMountPath(GetMetaPath(Model.MountPath));
+		const std::optional<FString> metaText = metaPath.has_value() ? ReadStable(*metaPath) : std::nullopt;
+		SMetaParseResult parsed;
+		if (metaText.has_value())
+		{
+			ParseMeta(*metaText, parsed);
+		}
+		const reflect::HDataNode subAssets = parsed.Meta.SubAssets.GetRoot();
+		const reflect::HDataNode remap = subAssets.IsMap() ? subAssets.FindChild("Remap") : reflect::HDataNode();
+		if (parsed.State != EMetaParseState::Ok || !remap.IsMap())
+		{
+			return materials;
+		}
+		for (const reflect::SDataChild& entry : remap.GetChildren())
+		{
+			SArchiveRef reference;
+			if (reflect::ReadAssetRefNode(entry.Value, reference))
+			{
+				materials.RemappedDocuments.insert(reference.Id.Guid);
+			}
+		}
+
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(Model.MountPath);
+		if (!path.has_value())
+		{
+			return materials;
+		}
+		const bool bGlb = Model.MountPath.View().EndsWith<ESearchCase::IgnoreCaseAscii>(".glb");
+		const std::optional<std::vector<uint8>> chunk = bGlb ? ReadGlbJsonChunk(*path) : std::nullopt;
+		const std::optional<FString> text = bGlb ? std::nullopt : ReadStable(*path);
+		const std::span<const uint8> json = bGlb
+			? (chunk.has_value() ? std::span<const uint8>(*chunk) : std::span<const uint8>())
+			: (text.has_value() ? text->View().AsBytes() : std::span<const uint8>());
+		const TGltfDataPtr data = json.empty() ? TGltfDataPtr() : ParseGltfJson(json);
+		if (data != nullptr)
+		{
+			const std::vector<uint32> order = GltfAssimpMaterialOrder(*data);
+			// Resolve declarations once, then arrange them in the old runtime's material order.
+			std::vector<SGltfMaterialLabel> labels = GltfMaterialLabels(*data);
+			materials.Labels.reserve(order.size() + 1u);
+			for (const uint32 index : order)
+			{
+				materials.Labels.push_back(labels[index].bDeclared ? std::move(labels[index].Label) : FString());
+			}
+			materials.Labels.push_back(GltfMaterialLabelOfAssimpIndex(*data, order, static_cast<uint32>(order.size())));
+		}
+		return materials;
+	}
+
+	// The old runtime's spelling can indicate a missed override when the migrated model has a Remap block.
+	void CheckModelMaterial (const SFileData& File)
+	{
+		if (!IsDocumentPath(File.MountPath))
+		{
+			return;
+		}
+		const FStringView leaf = GetMountPathLeaf(File.MountPath);
+		const FStringView name = leaf.Left(leaf.Len() - 4u);
+		const uint32 marker = name.FindLast("_mat");
+		if (marker == 0u || marker == FStringView::NotFound)
+		{
+			return;
+		}
+		const FStringView digits = name.RightChop(marker + 4u);
+		if (digits.IsEmpty() || (digits.Len() > 1u && digits[0] == '0'))
+		{
+			return;
+		}
+		uint32 index = 0u;
+		const auto [end, error] = std::from_chars(digits.GetData(), digits.GetData() + digits.Len(), index);
+		if (error != std::errc() || end != digits.GetData() + digits.Len())
+		{
+			return;
+		}
+		SAssetData material;
+		if (File.Class != EFileClass::Asset || !File.Record.IsValid() || !View.GetRecord(File.Record, material)
+			|| (material.AssetType != EAssetTypeIndex::Material && !View.IsOfType(File.Record, "frt.Material")))
+		{
+			return;
+		}
+		const SMount* mount = MountOf(File.MountPath);
+		if (mount == nullptr || !RecordsStep(*mount, ModelMaterialsStep))
+		{
+			return;
+		}
+
+		const FString stem = FString::Format("{}/{}", GetMountPathParent(File.MountPath), name.Left(marker));
+		std::optional<SRecordId> record = View.FindByPath(FString::Format("{}.gltf", stem));
+		if (!record.has_value())
+		{
+			record = View.FindByPath(FString::Format("{}.glb", stem));
+		}
+		SAssetData model;
+		if (!record.has_value() || !View.GetImporterName(*record).Equals<ESearchCase::IgnoreCaseAscii>("Model.Gltf")
+			|| !View.GetRecord(*record, model))
+		{
+			return;
+		}
+		const SModelMaterials& materials = GetModelMaterials(model);
+		if (index >= materials.Labels.size() || materials.Labels[index].IsEmpty()
+			|| materials.RemappedDocuments.contains(material.Id.Guid))
+		{
+			return;
+		}
+
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(File.MountPath);
+		std::optional<FString> text = path.has_value() ? ReadStable(*path) : std::nullopt;
+		text = text.has_value() ? platform::DecodeTextFile(std::move(*text)) : std::nullopt;
+		reflect::CDataTree tree;
+		if (!text.has_value() || !reflect::ParseYaml(*text, tree))
+		{
+			return;   // The document importer reports malformed text.
+		}
+		SArchiveRef base;
+		const reflect::HDataNode field = tree.GetRoot().FindChild("base");
+		if (field.IsValid() && reflect::ReadAssetRefNode(field, base) && base.Id.Guid == model.Id.Guid && base.Id.SubId != 0u)
+		{
+			return;
+		}
+
+		const FStringView engine = mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView();
+		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is named as material {} of '{}' ({}), and neither the model's "
+			"SubAssets.Remap nor the document's base: links them, while {} records {}: run FRT.bat assets migrate {} --material-uses=<file>{} "
+			"to make it that material's override, or rename it if it is standalone", ToDisplayText(File.MountPath), index,
+			ToDisplayText(model.MountPath), materials.Labels[index], MigrationsFile, ModelMaterialsStep, ModelMaterialsStep, engine));
 	}
 
 	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----
