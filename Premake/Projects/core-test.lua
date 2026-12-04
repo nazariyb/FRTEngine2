@@ -43,6 +43,12 @@ project "Core-Test"
 
 	useCore()
 	useGoogleTest()
+	-- Assimp's headers, and its import library where Core is a DLL (in Release the executable links Assimp with Core,
+	-- coreDependencies): the model kernel's tests build synthetic Assimp scenes (Assets/Builders/ModelKernelTest.cpp, M9a
+	-- piece K9a, decision 18). No other test names an Assimp type: models reach the tests through Core's import and the
+	-- kernel.
+	useAssimp()
+	linkThirdParty({ "configurations:not Release*" }, { "assimp" })
 	usePrecompiledHeader("TestPch.h", rootpath("%{prj.name}/TestPch.cpp"))
 
 

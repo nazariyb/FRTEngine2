@@ -203,10 +203,14 @@ public:
 	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) = 0;
 	/**
 	 * The record's `SubAssets.Remap` target for Label (M9a decision 16): true with Out the target's id when the meta remaps
-	 * that label, false when it does not. The answer - the label and the target, or none - is recorded as a key input, so a
-	 * Remap edit rebuilds the steps that asked. The Model builder's import table is the one place Remap is applied.
+	 * that label, false when it does not. OutAssetType is the target's asset type as the registry holds it (a sub-asset's:
+	 * its type's default asset type), EAssetTypeIndex::Invalid when no record has the target or nothing is remapped - read
+	 * from the registry, never by building the target, so the step depends on the target's type alone, not on its content
+	 * or on its build succeeding. The answer - the label, the target and its asset type, or none - is recorded as a key
+	 * input, so a Remap edit, or a change of the target's type, rebuilds the steps that asked. The Model builder's import
+	 * table is the one place Remap is applied.
 	 */
-	virtual bool GetSubAssetRemap (FStringView Label, SAssetId& Out) = 0;
+	virtual bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) = 0;
 
 protected:
 	~IBuildContext () = default;

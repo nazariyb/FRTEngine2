@@ -161,8 +161,9 @@ FString MakeUpstreamInputName (SAssetId64 Id, bool bTranslate, FStringView Value
 
 // The DDC bucket of every Translate step's values (§7.1).
 constexpr FStringLiteral IntermediateBucket = "Intermediate";
-// A discovered input "Remap" <label> (M9a decision 16): what GetSubAssetRemap answered for the label, hashed as a ResolvePath
-// answer is (the target's id, or the zero id for none).
+// A discovered input "Remap" <label> (M9a decision 16): what GetSubAssetRemap answered for the label - the target's id (the zero
+// id for none) and its asset type as the registry holds it (Invalid for none, or for a target no record has) - hashed
+// together (HashRemapResolution).
 constexpr FStringLiteral RemapInputKind = "Remap";
 
 FString DescribeDiagnostic (const SDiagnostic& Diagnostic)
@@ -843,28 +844,65 @@ SAssetId ResolvePathText (const CRegistryView& View, FStringView Text)
 /**
  * The target of the record RecordId's `SubAssets.Remap` entry for Label (M9a decision 16), through View: the record's
  * Hard | Declared edge at FieldPath "SubAssets.Remap.<Label>" (AssetImporter.cpp's ApplySubAssetOverrides), the first one in
- * the file's edge order; the zero id when the meta remaps no such label. The one resolution GetSubAssetRemap records and
- * both currency checks repeat.
+ * the file's edge order; the zero id when the meta remaps no such label. With it, the target's asset type as View holds it (a
+ * sub-entry's: its type's default asset type), found as a load and the cook resolve the target - canonically, then through the
+ * alias index (a consolidated GUID, a renamed sub-asset's former label) - so the type checked is the one they meet; Invalid
+ * when no record has the target or nothing is remapped: the target is never built for it. The one resolution
+ * GetSubAssetRemap records and both currency checks repeat.
  */
-SAssetId FindRemapTarget (const CRegistryView& View, SAssetId64 RecordId, FStringView Label)
+struct SRemapTarget
+{
+	SAssetId Target;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+};
+
+SRemapTarget FindRemapTarget (const CRegistryView& View, SAssetId64 RecordId, FStringView Label)
 {
 	const std::optional<SRecordId> record = View.Find(RecordId);
 	if (!record)
 	{
-		return SAssetId {};
+		return SRemapTarget {};
 	}
 	const FString fieldPath = FString::Format("SubAssets.Remap.{}", Label);
-	SAssetId target;
+	SRemapTarget remap;
 	bool bFound = false;
 	View.ForEachDependency(*record, EDepFlags::Hard | EDepFlags::Declared, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
 		if (!bFound && Edge.FieldPath == fieldPath.View())
 		{
-			target = Edge.TargetId;
+			remap.Target = Edge.TargetId;
 			bFound = true;
 		}
 	});
-	return target;
+	SAssetData data;
+	if (const std::optional<SRecordId> target = remap.Target.IsValid() ? View.Find(remap.Target) : std::nullopt;
+		target && View.GetRecord(*target, data))
+	{
+		remap.AssetType = data.AssetType;
+	}
+	return remap;
+}
+
+/**
+ * A Remap input's hash (RemapInputKind): the target's GUID and SubId (little endian), then its asset type's stable name
+ * (CAssetTypeRegistry's "frt.Material"; nothing for Invalid). Never the EAssetTypeIndex number, which RegistryTypes.h keeps
+ * out of everything persisted: a game module's asset type takes the index after Core's in registration order, so two
+ * processes may number it differently, and the hash goes into BuildState.
+ */
+hash::SContentHash HashRemapResolution (const SRemapTarget& Remap)
+{
+	std::vector<uint8> bytes(SGuid::Size + 8u);
+	std::memcpy(bytes.data(), Remap.Target.Guid.Bytes, SGuid::Size);
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		bytes[SGuid::Size + i] = static_cast<uint8>(Remap.Target.SubId >> (8u * i));
+	}
+	if (Remap.AssetType != EAssetTypeIndex::Invalid)
+	{
+		const std::span<const uint8> name = CAssetTypeRegistry::Get().Get(Remap.AssetType).Name.AsBytes();
+		bytes.insert(bytes.end(), name.begin(), name.end());
+	}
+	return hash::HashContent(bytes);
 }
 
 // The stamp of a file read whole between the stats Before and After (SBuildFileStamp): nullopt unless both are the same, with
@@ -1227,12 +1265,15 @@ public:
 
 	/**
 	 * M9a decision 16: the record's `SubAssets.Remap` target for Label (FindRemapTarget, through the plan's registry view),
-	 * recorded as the "Remap" input Label, hashed as a ResolvePath answer is: the target's id, or the zero id for none.
+	 * recorded as the "Remap" input Label: the target's id (the zero id for none) and its asset type's name, together
+	 * (HashRemapResolution).
 	 */
-	bool GetSubAssetRemap (FStringView Label, SAssetId& Out) override
+	bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
-		Out = Plan.View ? FindRemapTarget(*Plan.View, Plan.RecordId, Label) : SAssetId {};
-		Inputs.push_back(SDdcInput { RemapInputKind, FString(Label), HashPathResolution(Out), 0u });
+		const SRemapTarget remap = Plan.View ? FindRemapTarget(*Plan.View, Plan.RecordId, Label) : SRemapTarget {};
+		Inputs.push_back(SDdcInput { RemapInputKind, FString(Label), HashRemapResolution(remap), 0u });
+		Out = remap.Target;
+		OutAssetType = remap.AssetType;
 		return Out.IsValid();
 	}
 
@@ -1302,7 +1343,7 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 	}
 	if (Input.Kind == RemapInputKind)
 	{
-		return Plan.View && CBuildContext::HashPathResolution(FindRemapTarget(*Plan.View, Plan.RecordId, Input.Name.View())) == Input.Hash;
+		return Plan.View && HashRemapResolution(FindRemapTarget(*Plan.View, Plan.RecordId, Input.Name.View())) == Input.Hash;
 	}
 	if (Input.Kind == "Schema")
 	{
@@ -2627,7 +2668,7 @@ struct CBuildService::SImpl
 			}
 			else if (input.Kind == RemapInputKind)
 			{
-				if (CBuildContext::HashPathResolution(FindRemapTarget(view, Plan.RecordId, input.Name.View())) != input.Hash)
+				if (HashRemapResolution(FindRemapTarget(view, Plan.RecordId, input.Name.View())) != input.Hash)
 				{
 					return false;
 				}

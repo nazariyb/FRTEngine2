@@ -182,8 +182,8 @@ TEST_F(ModelImportTest, NonAsciiModelLoadsWithItsImportedMaterialsAndWritesNoMat
 	// The override is made relative to the model's directory, which std::filesystem spells with '\'.
 	EXPECT_EQ(model.Materials[1]->BaseColorTexturePath, "textures/override.png");
 
-	// The materials carry the imported values, and no file is written for them (decision 8: until M9a a model without its
-	// _mat<N> files renders its imported values).
+	// The materials carry the imported values, and no file is written for them (M7 decision 8: a model without its _mat<N>
+	// files renders its imported values; from M9a they are its `material:` sub-assets, built from the model's intermediate).
 	EXPECT_TRUE(model.Materials[0]->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 	EXPECT_EQ(model.Materials[0]->SourcePath, Dir / u8"Трикутник_mat0.frtmat.yml");
 	EXPECT_FALSE(std::filesystem::exists(Dir / u8"Трикутник_mat0.frtmat.yml"));

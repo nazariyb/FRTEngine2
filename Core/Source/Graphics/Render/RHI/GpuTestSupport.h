@@ -130,7 +130,7 @@ private:
 /**
  * A Bytes-byte buffer on GetIoTestDevice(), on the default heap in COMMON (DirectStorage's destination rule, M9a decision
  * 27): a GPU buffer destination (GetNative is what platform::SIoRead::NativeResource takes) whose bytes the test reads back.
- * S0b's declaration; D9 implements it (RHI/D3D12/GpuIoTestSupport.cpp: until then it is never valid).
+ * S0b's declaration; D9 implements it (RHI/D3D12/GpuIoTestSupport.cpp).
  */
 class FRT_CORE_API CIoTestBuffer
 {

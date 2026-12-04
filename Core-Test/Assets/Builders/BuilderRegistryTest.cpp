@@ -237,7 +237,7 @@ TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHa
 		{ "DataTable.Csv", EAssetTypeIndex::DataTable, "DataTable" },
 		{ "Material.Legacy", EAssetTypeIndex::Material, "" },
 		{ "Texture", EAssetTypeIndex::Texture, "Texture" },
-		{ "Model.Gltf", EAssetTypeIndex::Model, "" },
+		{ "Model.Gltf", EAssetTypeIndex::Model, "Model" },   // M9a piece K9b: the record's own build (its sub-assets' need sub-entries)
 		{ "Input.Legacy", EAssetTypeIndex::InputActionMap, "" },
 	};
 	for (const SCase& c : Cases)

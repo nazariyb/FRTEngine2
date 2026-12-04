@@ -192,7 +192,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("0d7d768cc9eb49ccb87d4123d1260d4f"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("7c130ccd0c494b7fa1f6b5e7dacca7ba"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },

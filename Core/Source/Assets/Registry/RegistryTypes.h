@@ -90,7 +90,11 @@ enum class ERecordFlags : uint16
 	// M5: the record's computed tags wait for the main-thread step after the commit (a type that is not
 	// bWorkerConstructible); its computed columns are absent meanwhile, never stale. Never persisted: a snapshot stores
 	// such a record StaleTags.
-	TagsPending = 1 << 11
+	TagsPending = 1 << 11,
+	// M9a (decision 10): a sub-entry its importer declares but builds nothing for, although its type is one that builds - a
+	// glTF material Assimp does not import (referenced by nothing Assimp retrieves). Analyze sets it; GetBuilds names no build
+	// for it, so it is never a cook member, and a reference to it is COOK001. Persisted like every other flag.
+	NoBuild = 1 << 12
 };
 FRT_DECLARE_FLAG_ENUM(ERecordFlags)
 
@@ -543,7 +547,8 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, LegacyReferences),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, Aliased),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TypeExcluded),
-	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TagsPending));
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TagsPending),
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, NoBuild));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::ETagType,

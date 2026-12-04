@@ -8,6 +8,11 @@
 // material:#default (frt.Material), so a glTF mesh named "#flat" or material named "#default" collides with them and
 // gets no sub-entry; every frt.GltfSettings field is Analyze-relevant, so a rule or meta edit of Hierarchy, Tangents
 // or ScaleFactor gives the record another AnalyzeStamp under the importer's new AnalyzeVersion.
+// M9a (decisions 9, 10, 17; piece K9b): the importer names its builds - Model for the record, Mesh for mesh:#flat, Material
+// for material:#default and every glTF material entry Assimp imports, none for image: and glTF-native mesh: entries - over
+// the record as the registry holds it (labels, ids, types, flags: no tags), so the builds of Analyze's result and of the
+// record's are one. A glTF material Assimp's retrieval order does not reach keeps its entry, flagged NoBuild (decision 10:
+// Assimp does not import it), and has no build.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -18,7 +23,12 @@
 
 #include "Assets/FileHash.h"
 #include "Assets/Meta/MetaFile.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/MaterialBuilder.h"
+#include "Assets/Pipeline/Builders/MeshBuilder.h"
+#include "Assets/Pipeline/Builders/ModelBuilder.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/TypeRegistry.h"
@@ -494,7 +504,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("0d7d768cc9eb49ccb87d4123d1260d4f").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("7c130ccd0c494b7fa1f6b5e7dacca7ba").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();
@@ -514,4 +524,122 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	EXPECT_NE(scale.Stamp, tangents.Stamp);
 	EXPECT_EQ(spelled.Stamp, plain.Stamp) << "the default spelled out is the default";
 	EXPECT_EQ(GetLabels(rule.Result), GetLabels(plain.Result)) << "Analyze declares the same entries under Preserve (Translate refuses it)";
+}
+
+namespace
+{
+// The builds a record's importer names, as (builder, label) in its order.
+std::vector<std::pair<FString, FString>> DescribeBuilds (const SAnalyzeResult& Analysis)
+{
+	const SImporterDesc* const desc = FindImporter("Model.Gltf");
+	EXPECT_NE(desc, nullptr);
+	std::vector<SBuildRequest> builds;
+	if (desc != nullptr)
+	{
+		GetImporterBuilds(*desc, Analysis, builds);
+	}
+	std::vector<std::pair<FString, FString>> described;
+	for (const SBuildRequest& build : builds)
+	{
+		FString label = build.SubId == 0u ? FString("(record)") : FString("(unknown)");
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			if (sub.SubId == build.SubId)
+			{
+				label = sub.Label;
+			}
+		}
+		described.emplace_back(FString(build.Builder), std::move(label));
+	}
+	return described;
+}
+
+// Analysis as the build service and the cook reconstruct it from a record: its sub-entries' labels, ids, types and flags.
+SAnalyzeResult AsRecorded (const SAnalyzeResult& Analysis)
+{
+	SAnalyzeResult record;
+	record.Type = Analysis.Type;
+	record.AssetType = Analysis.AssetType;
+	record.Status = Analysis.Status;
+	record.Flags = Analysis.Flags;
+	for (const SSubEntryDecl& sub : Analysis.SubEntries)
+	{
+		SSubEntryDecl& copy = record.SubEntries.emplace_back();
+		copy.Label = sub.Label;
+		copy.SubId = sub.SubId;
+		copy.Type = sub.Type;
+		copy.Flags = sub.Flags;
+	}
+	return record;
+}
+}
+
+
+TEST(GltfImporterTest, TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImageOrNativeMesh)
+{
+	const CMountTable mounts = ResolveDemoMounts();
+	const SAnalyzeResult duck = AnalyzeAt(mounts, "/Project/Models/Duck/Duck.gltf");
+	ASSERT_EQ(duck.Status, EImportStatus::Analyzed) << DescribeDiagnostics(duck).CStr();
+	using SBuild = std::pair<FString, FString>;
+	EXPECT_EQ(DescribeBuilds(duck), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:blinn3-fx" } })) << "no build for mesh:LOD3spShape (glTF-native) or image:#0";
+	EXPECT_EQ(FStringView(ModelBuilderName), FStringView("Model"));
+	EXPECT_EQ(FStringView(MeshBuilderName), FStringView("Mesh"));
+	EXPECT_EQ(FStringView(MaterialBuilderName), FStringView("Material"));
+
+	for (const SDemoModel& model : DemoModels)
+	{
+		SCOPED_TRACE(model.Path.GetData());
+		const SAnalyzeResult result = AnalyzeAt(mounts, model.Path);
+		const std::vector<SBuild> builds = DescribeBuilds(result);
+		EXPECT_EQ(DescribeBuilds(AsRecorded(result)), builds) << "the record as the registry holds it names the same builds";
+		ASSERT_EQ(builds.size(), static_cast<size_t>(3 + model.Materials)) << "the model, its mesh, its default and each glTF material";
+		EXPECT_EQ(builds[0], SBuild("Model", "(record)"));
+		EXPECT_EQ(builds[1], SBuild("Mesh", FString(FlatMeshLabel)));
+		EXPECT_EQ(builds[2], SBuild("Material", FString(DefaultMaterialLabel)));
+		for (size_t i = 3u; i < builds.size(); ++i)
+		{
+			EXPECT_EQ(builds[i].first, FString("Material"));
+			EXPECT_TRUE(builds[i].second.View().StartsWith("material:")) << builds[i].second.CStr();
+		}
+	}
+}
+
+TEST(GltfImporterTest, AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild)
+{
+	// "a", "a", "a#2": the third's label is the second's, so Analyze declares no entry for it, and no build is named for it.
+	// One mesh draws all three, so Assimp would import each (none is flagged NoBuild).
+	const CImporterTree tree("Builds");
+	tree.Write("Модель/collide.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("meshes":[{"primitives":[{"attributes":{},"material":0},{"attributes":{},"material":1},{"attributes":{},"material":2}]}],)"
+		R"("materials":[{"name":"a"},{"name":"a"},{"name":"a#2"}]})");
+	const SAnalyzeResult result = tree.Analyze("Модель/collide.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed);
+	using SBuild = std::pair<FString, FString>;
+	EXPECT_EQ(DescribeBuilds(result), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:a" }, { "Material", "material:a#2" } }));
+}
+
+TEST(GltfImporterTest, AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAndHasNoBuild)
+{
+	// Materials A, B, C; node 0 draws C and node 1 draws A, nothing draws B: Assimp retrieves [C, A] (decision 10's replay,
+	// GltfAssimpMaterialOrder) and never imports B, so B keeps its entry, flagged NoBuild, and no build is named for it - also
+	// over the record as the registry holds it, which keeps the flag.
+	const CImporterTree tree("Builds");
+	tree.Write("Модель/unused.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+		R"("nodes":[{"mesh":0},{"mesh":1}],"meshes":[{"primitives":[{"attributes":{},"material":2}]},{"primitives":[{"attributes":{},"material":0}]}],)"
+		R"("materials":[{"name":"A"},{"name":"B"},{"name":"C"}]})");
+	const SAnalyzeResult result = tree.Analyze("Модель/unused.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	for (const FStringView label : { FStringView("material:A"), FStringView("material:B"), FStringView("material:C"), FStringView(DefaultMaterialLabel) })
+	{
+		const SSubEntryDecl* sub = FindSubEntry(result, label);
+		ASSERT_NE(sub, nullptr) << FString(label).CStr();
+		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::NoBuild), label == FStringView("material:B")) << FString(label).CStr();
+	}
+	using SBuild = std::pair<FString, FString>;
+	const std::vector<SBuild> expected { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:A" }, { "Material", "material:C" } };
+	EXPECT_EQ(DescribeBuilds(result), expected) << "no build for material:B";
+	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
 }

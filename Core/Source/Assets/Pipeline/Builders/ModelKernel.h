@@ -49,7 +49,8 @@ struct SModelStreams
  * vertex the position (times Options.ScaleFactor), the normal, the tangent and the negated bitangent (the default tangent
  * (1, 0, 0) and bitangent (0, 0, 1) when either is missing), the first uv set (0, 0 when missing) and the first colour set
  * (white when missing); a face of other than 3 indices becomes the degenerate 0, 0, 0. Out is replaced. False with Error
- * for a scene it cannot read (no mesh array where meshes are counted).
+ * for a scene it cannot read (no mesh array where meshes are counted) or a face of 3 indices naming a vertex past its
+ * mesh (Error names the aiMesh, the face and the index; Assimp's glTF importer drops such faces, so no glTF has one).
  */
 [[nodiscard]] FRT_CORE_API bool ConvertModel (const aiScene& Scene, const SModelConvertOptions& Options, SModelStreams& Out, FString& Error);
 

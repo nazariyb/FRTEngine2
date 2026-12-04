@@ -186,9 +186,10 @@ public:
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
-	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out) override
+	bool GetSubAssetRemap (FStringView /*Label*/, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
 	{
 		Out = SAssetId {};
+		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
 	}
 
