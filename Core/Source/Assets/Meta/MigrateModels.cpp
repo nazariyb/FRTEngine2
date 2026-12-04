@@ -1382,7 +1382,16 @@ public:
 			SModelEntry& model = LoadModel(site.Model);
 			const SMaterialUse& use = *site.Use;
 			const FString wanted = GetDocumentSpelling(use.MaterialPath).value_or(FString(use.MaterialPath));
-			if (!model.Refusal.IsEmpty() || use.AssimpIndex >= model.Labels.size() || model.Labels[use.AssimpIndex].IsEmpty())
+			if (!model.Refusal.IsEmpty())
+			{
+				// A model this step cannot settle (no meta, a broken or newer one, a glTF that does not read): the call site
+				// cannot be compared, and a v10 runtime may still load the model once that is repaired, so it is refused (the
+				// step stays unrecorded) rather than passed over.
+				RefuseWith(wanted, MakeProblem(*Context.Mounts, ESeverity::Error, 0u, wanted, FString::Format("{} asks for {}, which is no file, "
+					"and its model's material cannot be compared with its recorded default: {}", DescribeCaller(use), ToDisplayText(wanted), model.Refusal)));
+				continue;
+			}
+			if (use.AssimpIndex >= model.Labels.size() || model.Labels[use.AssimpIndex].IsEmpty())
 			{
 				continue;   // no imported material to compare with: no v10 load of this call site either (its model fails Translate)
 			}
@@ -1398,9 +1407,12 @@ public:
 					"its model's material cannot be compared: {}", DescribeCaller(use), ToDisplayText(wanted), why)));
 				continue;
 			}
+			// The call received its default as a material with nothing decided (the library's transient), so the recorded
+			// default goes through the migrations' apply with an empty mask: that derives what the recording leaves out (the
+			// base colour flag of a default naming a texture) and writes its strings as mount paths, as the import's read does.
 			const std::filesystem::path file = GetDefaultsFile(use, std::filesystem::path());
-			SMaterialFields recorded = GetRecordedDefault(use, wanted);
-			Comparer.CompareTextures(recorded, file);
+			SMaterialFields recorded;
+			Comparer.ReadMaterialData(SMaterialData(), 0u, file, GetRecordedDefault(use, wanted), recorded);
 			SMaterialFields importFields;
 			Comparer.ReadMaterialData(imported->Data, imported->Mask, file, SMaterialFields(), importFields);
 			const std::optional<FString> difference = graphics::DiffMaterialFields(recorded, importFields);

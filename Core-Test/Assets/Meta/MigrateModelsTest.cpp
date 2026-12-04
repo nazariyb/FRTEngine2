@@ -1332,6 +1332,9 @@ TEST(MigrateModels, ABaseThatNamesTheModelsMaterialByItsNativeIdIsWrittenAgainBy
 }
 
 // A model needs its meta to hold Remap. A reader leaves the missing meta visible and the refusal names the step that pairs it.
+// A recorded `-` call site of that model (its `_mat1` is no file) is refused too, not passed over: without the meta it
+// cannot be compared, and once the meta exists v10 loads the model and would drop what the call set. Before the fix that
+// call site was skipped silently.
 TEST(MigrateModels, AModelWithoutAMetaRefusesItsDocuments)
 {
 	const CScopedDdc ddc("Без мети");
@@ -1340,6 +1343,7 @@ TEST(MigrateModels, AModelWithoutAMetaRefusesItsDocuments)
 	project.WriteAsset(MaterialPath(0u), EmptyMaterial, MaterialGuids[0]);
 	const std::filesystem::path uses[] = { WriteUses(project, "Без мети.txt", {
 		MakeUse(MaterialGuids[0], MountPath(MaterialPath(0u, ".frtmat.yml")), ModelPath, 0u, {}),
+		MakeUse({}, MountPath(MaterialPath(1u, ".frtmat.yml")), ModelPath, 1u, {}),
 	}) };
 	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
 	ASSERT_TRUE(rig.bOpened);
@@ -1347,8 +1351,10 @@ TEST(MigrateModels, AModelWithoutAMetaRefusesItsDocuments)
 	EXPECT_FALSE(result.bComplete);
 	EXPECT_EQ(result.Changed, 0u);
 	const FString doc = MountPath(MaterialPath(0u));
-	EXPECT_EQ(result.Refused, (std::vector<FString> { doc }));
+	const FString lost = MountPath(MaterialPath(1u));
+	EXPECT_EQ(result.Refused, (std::vector<FString> { doc, lost })) << Describe(result).CStr();
 	EXPECT_TRUE(HasProblem(result, doc, { "has no meta", "FRT.bat assets migrate metas" })) << Describe(result).CStr();
+	EXPECT_TRUE(HasProblem(result, lost, { "is no file", "has no meta" })) << Describe(result).CStr();
 	EXPECT_FALSE(std::filesystem::exists(project.Abs("Models/Модель/Модель.gltf.meta")));
 }
 
@@ -1404,10 +1410,25 @@ TEST(MigrateModels, ALostCallSiteWhoseDefaultDiffersIsRefusedAndTheEmptyDocument
 		ExpectReference(doc.GetRoot().Find("albedo.texture"), TileGuid, {}, MountPath(tile));
 	}
 
+	// The model's material has a base colour texture here, and its recorded default names it: the recording leaves out the
+	// derived base colour flag, which the call's material had, so the recorded side goes through the same apply before the
+	// compare. Before the fix the flag alone differed and this call site was refused.
 	CModelProject equal("Збережений типовий матеріал");
-	WriteModel(equal, ModelFolder, "Модель", ModelGuid, desc);
+	auto textured = desc;
+	textured.Materials[0].BaseColorUri = "Плитка.png";
+	WriteModel(equal, ModelFolder, "Модель", ModelGuid, textured);
 	equal.WriteAsset(tile, MakePng(4u), TileGuid);
-	const std::filesystem::path equalUses[] = { WriteUses(equal, "Однаковий.txt", { MakeUse({}, legacy, ModelPath, 0u, defaults) }) };
+	graphics::SMaterialFields texturedDefaults;
+	{
+		CMigrateRig reader(equal.Tree.Resolve(), equal.Root(), false);
+		ASSERT_TRUE(reader.bOpened);
+		CTestBuilds builds(reader);
+		const auto built = builds.BuildMaterial(*SGuid::Parse(ModelGuid), "material:#0");
+		ASSERT_TRUE(built.has_value());
+		texturedDefaults = RecordedDefaultOf(reader, *built, ModelPath, MountPath(ModelFolder));
+	}
+	ASSERT_EQ(texturedDefaults.BaseColorTexturePath, "Плитка.png");
+	const std::filesystem::path equalUses[] = { WriteUses(equal, "Однаковий.txt", { MakeUse({}, legacy, ModelPath, 0u, texturedDefaults) }) };
 	CMigrateRig equalRig(equal.Tree.Resolve(), equal.Root(), true);
 	ASSERT_TRUE(equalRig.bOpened);
 	const auto before = SnapshotFiles(equal.Content());
