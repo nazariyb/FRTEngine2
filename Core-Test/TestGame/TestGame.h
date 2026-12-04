@@ -26,9 +26,10 @@
  * dev builds, the importer Test.Blob (claims .testblob, records of frt.Raw), the builder Test.Blob (facet None; Raw's
  * Header and Data through WriteRawOutputs, the source's bytes reversed) and the validator Test.UniqueDisplayName
  * (DATA010 for a DisplayName two Test.Named records share); members whose owner has not landed refuse, which never fails
- * the load. Besides the game, it exports hooks a test calls by name, so the code they run - a job blocked in the module, a
- * callable whose invoker and manager the module instantiated, a build step, a decode - is in the module's image when
- * the module is released and unloaded (Core-Test/Engine/GameModuleTest.cpp).
+ * the load. From ABI 10 it also registers one game asset type, TestGame.Tally (its document type TestGame.TallyData,
+ * registered after Test.Named, and its builder Test.Tally). Besides the game, it exports hooks a test calls by name, so
+ * the code they run - a job blocked in the module, a callable whose invoker and manager the module instantiated, a build
+ * step, a decode - is in the module's image when the module is released and unloaded (Core-Test/Engine/GameModuleTest.cpp).
  *
  * Core-TestGameStale is the same kind of module built for the ABI version before this one: the loader refuses it.
  */
@@ -51,6 +52,20 @@ inline constexpr FStringLiteral BlobImporterName = "Test.Blob";          // clai
 inline constexpr FStringLiteral BlobExtension = ".testblob";
 inline constexpr FStringLiteral BlobBuilderName = "Test.Blob";           // Raw's Header and Data, the source reversed
 inline constexpr FStringLiteral UniqueDisplayNameValidatorName = "Test.UniqueDisplayName";   // DATA010 on Test.Named
+
+// ABI 10's game asset type, game side (Game/TestGame.cpp): TestGame.Tally, whose documents are of TestGame.TallyData (one
+// field, Count) and whose builder is Test.Tally; its payload is an STally made and freed by the module's code.
+inline constexpr FStringLiteral TallyAssetTypeName = "TestGame.Tally";
+inline constexpr FStringLiteral TallyDataTypeName = "TestGame.TallyData";
+inline constexpr FStringLiteral TallyBuilderName = "Test.Tally";
+
+// TestGame.Tally's payload: the document's Count, and the type object that finalized it (an object of the module image
+// that loaded it). Its placeholders: Count -1 while Loading, -2 when Failed, LoadedBy null.
+struct STally
+{
+	int32 Count = 0;
+	const void* LoadedBy = nullptr;
+};
 
 // What a hook blocked in the module waits on. Entered once the module's code runs, Release set by the test (a second
 // thread, or its watchdog), Returned once the module's code has returned.

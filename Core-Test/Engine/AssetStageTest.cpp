@@ -3239,4 +3239,59 @@ TEST_F(AssetStageTest, AReloadThatChangesAnEditedDocumentsSchemaNeverServesItsOl
 	stage.SetDirtyDocumentsHook({});
 	documents.ShutDown();
 }
+// ---------------- A game asset type (module ABI 10, M9a decisions 7 and 8; piece R9b) ----------------
+
+// Decisions 7 and 8 end to end, through the real game DLL and a dev stage: Core-TestGame registers the game asset type
+// TestGame.Tally (its document type TestGame.TallyData, its builder Test.Tally) through ABI 10's registrar. A document of it
+// builds through the game builder and loads through the module's own IAssetType: the slot is of that type's index and its
+// payload, made by the module's code, names the module's type object. The module reloaded (the barrier releases the type
+// and unbinds the held slot; the new image registers it again, the same index rebound by name), the held slot loads again
+// in place through the new image's object (ContentVersion + 1, the same Count); a fresh request gets that slot; and the
+// exit leaks nothing. Seen to fail with the module's Finalize ignoring the decoded Count (both Count checks).
+TEST_F(AssetStageTest, AGameAssetTypeLoadsThroughItsModuleAndAgainInItsSlotThroughTheReloadedModule)
+{
+	UseMemoryPool();
+	constexpr FStringLiteral TallyGuid = "7a11e5c0b4d24e6f9a8b7c6d5e4f3a21";
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Лічильники/Сім.frt", FString::Format("$type: {}\nCount: 7\n", test_game::TallyDataTypeName).View(),
+		TallyGuid));
+	Start();
+	const std::optional<EAssetTypeIndex> index = CAssetTypeRegistry::Get().Find(test_game::TallyAssetTypeName);
+	ASSERT_TRUE(index.has_value()) << "the module registered TestGame.Tally";
+	const CSlotTable& table = SStageWorld::Table();
+	const SAssetId64 id = MaterialIdOf(TallyGuid);
+	const auto tallyOf = [&] (HAsset Slot) { return static_cast<const test_game::STally*>(table.GetPayload(Slot)); };
+
+	CStreamableHandle held = World->Manager().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::Normal);
+	ASSERT_TRUE(World->FramesUntil([&] { return held.IsComplete(); }));
+	ASSERT_FALSE(held.HasFailures());
+	const HAsset slot = held.GetSlot();
+	ASSERT_EQ(table.GetState(slot), EAssetState::Ready);
+	EXPECT_EQ(table.GetAssetType(slot), *index) << "the game type's slot";
+	ASSERT_NE(tallyOf(slot), nullptr);
+	EXPECT_EQ(tallyOf(slot)->Count, 7) << "built by Test.Tally, decoded by the module";
+	EXPECT_TRUE(World->Module.GetImage().Contains(tallyOf(slot)->LoadedBy)) << "finalized by the module's own type object";
+	const uint32 version = table.GetContentVersion(slot);
+
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	EXPECT_EQ(CAssetTypeRegistry::Get().Find(test_game::TallyAssetTypeName), index) << "rebound under the same index";
+	ASSERT_TRUE(World->FramesUntil([&] { return table.GetState(slot) == EAssetState::Ready && table.GetContentVersion(slot) > version; }))
+		<< "the held slot loads again after the reload";
+	EXPECT_EQ(held.GetSlot(), slot) << "in its slot";
+	EXPECT_EQ(table.GetContentVersion(slot), version + 1u);
+	ASSERT_NE(tallyOf(slot), nullptr);
+	EXPECT_EQ(tallyOf(slot)->Count, 7);
+	EXPECT_TRUE(World->Module.GetImage().Contains(tallyOf(slot)->LoadedBy)) << "finalized by the reloaded image's type object";
+
+	CStreamableHandle again = World->Manager().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::Normal);
+	ASSERT_TRUE(World->FramesUntil([&] { return again.IsComplete(); }));
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(again.GetSlot(), slot) << "a fresh request gets the same slot";
+	held.Release();
+	again.Release();
+	test::CLogCapture capture;
+	World->Exit();
+	EXPECT_EQ(CountLines(capture, "exit: released"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, " 0 leaked"), 1u) << DescribeLines(capture).CStr();
+}
+
 #endif

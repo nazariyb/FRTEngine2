@@ -644,9 +644,10 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 /**
  * ABI 9's registrar (M6 decision 2, brief S0 items 8 and 9): Load hands the module every member, counts what it registers
  * through the asset members apart from the types, and a refusal there - every one, until C6 and V6 replace the stage-0
- * adapters - never fails the load or touches GetRefusedTypeCount. Core-TestGame registers one importer, one builder and
- * one validator in every variant, and no asset type (the game implements no IAssetType). The counts of offers hold
- * whatever the owners decide; each owner's own test asserts its refusals are 0.
+ * adapters - never fails the load or touches GetRefusedTypeCount. Core-TestGame registers one importer, two builders
+ * (Test.Blob and, from ABI 10, Test.Tally) and one validator in every variant, and from ABI 10 one asset type
+ * (TestGame.Tally, which ABI 10's MakeModuleAssetTypeRegistrar accepts: no refusal). The counts of offers hold whatever
+ * the owners decide; each owner's own test asserts its refusals are 0.
  */
 TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFailsTheLoad)
 {
@@ -660,9 +661,10 @@ TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFai
 	EXPECT_TRUE(module.GetLoadError().IsEmpty());
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u) << "the asset members' refusals are counted apart";
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
-	EXPECT_EQ(registrations.AssetTypes.Offered, 0u);
+	EXPECT_EQ(registrations.AssetTypes.Offered, 1u) << "TestGame.Tally";
+	EXPECT_EQ(registrations.AssetTypes.Refused, 0u) << "ABI 10 accepts game asset types";
 	EXPECT_EQ(registrations.Importers.Offered, 1u);
-	EXPECT_EQ(registrations.Builders.Offered, 1u);
+	EXPECT_EQ(registrations.Builders.Offered, 2u) << "Test.Blob and Test.Tally";
 	EXPECT_EQ(registrations.Validators.Offered, 1u);
 	EXPECT_LE(registrations.Importers.Refused, registrations.Importers.Offered);
 	EXPECT_LE(registrations.Builders.Refused, registrations.Builders.Offered);
@@ -671,7 +673,8 @@ TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFai
 	// A reload counts afresh: the counts are the last Load's, not a running total.
 	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
 	EXPECT_EQ(module.GetAssetRegistrations().Importers.Offered, 1u);
-	EXPECT_EQ(module.GetAssetRegistrations().Builders.Offered, 1u);
+	EXPECT_EQ(module.GetAssetRegistrations().Builders.Offered, 2u);
+	EXPECT_EQ(module.GetAssetRegistrations().AssetTypes.Offered, 1u);
 	EXPECT_EQ(module.GetAssetRegistrations().Validators.Offered, 1u);
 	module.Unload();
 }
