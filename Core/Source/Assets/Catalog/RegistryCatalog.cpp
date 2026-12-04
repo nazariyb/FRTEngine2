@@ -280,6 +280,9 @@ struct CRegistryCatalog::SImpl
 		}
 		// Its edges, as they resolve now, in any order (a compaction may reorder them): a resolution that changed changes its
 		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
+		// The record an edge resolves to is its id (never its row, which a compaction renumbers): a GUID edge keeps its
+		// declared id, flags and redirect bit when one commit hands the former GUID it names from one record to another (an
+		// alias moved), and only the target tells that its closure changed.
 		uint64 edgeSum = 0u;
 		uint64 edgeCount = 0u;
 		view.ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
@@ -288,6 +291,8 @@ struct CRegistryCatalog::SImpl
 			edge.AddBytes(Edge.TargetId.Guid.Bytes);
 			edge.Add(Edge.TargetId.SubId);
 			edge.Add(Edge.TargetSub);
+			edge.Add(!Edge.To.IsValid() ? 0u
+				: Edge.To.IsSubEntry() ? tables.SubEntries.AssetId64[Edge.To.Value & ~SubEntryBit] : tables.Assets.AssetId64[Edge.To.Value]);
 			edge.Add(Edge.FromSub);
 			edge.Add(static_cast<uint64>(Edge.Flags) | (Edge.bRedirected ? 1ull << 32u : 0u) | (Edge.bAmbiguous ? 1ull << 33u : 0u)
 				| (Edge.bCompanion ? 1ull << 34u : 0u));
