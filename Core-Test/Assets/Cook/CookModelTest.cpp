@@ -29,11 +29,13 @@
 // - through AssetTool (a project with Duck): `cook` prints `translated 1, imports 1` from an empty DDC and `translated 0,
 //   imports 0` warm; `dump asset` prints Duck's mesh (counts, layouts, bounds, the section table, its streams) with each
 //   chunk's raw BLAKE3-160 equal to the golden's vb, ib and rt, and Duck's model's imports in order, each named by the
-//   registry; `size --ddc` lists frt.Mesh, frt.Model and the Translate step's Intermediate; `cook --verify` checks every
-//   chunk of every cooked asset, the mesh's three streams among them, against its DDC value (the counts exact).
-// Each in-process case scans a project of a few small files and cooks it once to three times; the AssetTool case runs seven
-// AssetTool launches, each scanning /Engine and its cooks building the engine's fonts into empty DDCs, over the ~2 s rule
-// for that reason alone (seconds in the piece's report).
+//   registry; `size` totals frt.Model and frt.Mesh, and `size --ddc` lists frt.Mesh, frt.Model and the Translate step's
+//   Intermediate; `cook --verify` checks every chunk of every cooked asset, the mesh's three streams among them, against its
+//   DDC value (the counts exact).
+// Each in-process case scans a project of a few small files and cooks it once to three times: 0.05-0.14 s in Development,
+// 0.06-0.30 s in Debug. The AssetTool case runs seven AssetTool launches, each scanning /Engine, its cooks building the
+// engine's fonts and Duck into empty DDCs: 0.9 s in Development, 3.3 s in Debug (the Debug AssetTool, Assimp included), over
+// the ~2 s rule there for that reason alone.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -796,6 +798,15 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 		<< model.Output.CStr();
 	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model material 1: import 2 = {}\n", SubPath(DuckPath, DefaultMaterialLabel)).View()))
 		<< model.Output.CStr();
+
+	// size: the cook report's per-type totals hold the model and its mesh.
+	const FStringView targetName = GetTargetDesc(target).Name;
+	const test::SProcessResult size = run({ "size", "--json" });
+	EXPECT_EQ(size.ExitCode, 0) << size.Output.CStr() << size.Errors.CStr();
+	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Mesh\",\"assets\":1,", targetName).View()))
+		<< size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains(FString::Format("{{\"kind\":\"type\",\"target\":\"{}\",\"assetType\":\"frt.Model\",\"assets\":1,", targetName).View()))
+		<< size.Output.CStr();
 
 	// size --ddc: the mesh's values (Header and its streams), the model's Header, and the Translate step's intermediate in
 	// the Intermediate bucket, each once.

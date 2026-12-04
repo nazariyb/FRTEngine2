@@ -23,7 +23,9 @@
 // about 0.57 GB besides its 70 MB copy. Measured by piece I8 on C8's metas, with no other build running (not quotable
 // figures): Demo 3.4 s in Development and 23.8 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug,
 // so it runs in every dev configuration. Under a full foreign load (other worktrees' builds and tests at 100% CPU) the
-// Debug case took 63.8 s once.
+// Debug case took 63.8 s once. M9a translates the six glTFs and cooks their models, meshes and materials besides: piece
+// K9b measured 4.05 s and 26.9 s, piece I9 (models and meshes cooked too, other worktrees building meanwhile) 4.0 s in
+// Development and 28.3 s in Debug; Blank 0.26 s and 0.87 s.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
