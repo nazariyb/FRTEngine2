@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "hlsl": {
+    "compiler": "ThirdParty/Dxc/bin/x64/dxc.exe",
+    "arguments": "-HV 2021 -Zpc -enable-16bit-types -I Core/Content/Shaders",
+    "default": "-T lib_6_9 -Wno-misplaced-attributes"
+  },
+  "files": {
+    "Core/Content/Shaders/Denoiser/Atrous.hlsl": ["-T cs_6_6 -E main -D ATROUS_FIRST=1", "-T cs_6_6 -E main -D ATROUS_FIRST=0"],
+    "Core/Content/Shaders/PathTracing/PathTracer.hlsl": ["-T lib_6_8 -D FRT_SER=0", "-T lib_6_9 -D FRT_SER=1"]
+  }
+}
