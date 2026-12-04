@@ -1,5 +1,6 @@
 // Model import through Assimp: the model and its side files are opened by their UTF-16 names
-// (CAssimpWideIOSystem), and the materials it imports keep texture paths with '/', relative to the model.
+// (AssimpRecordingIo's I/O system, the one Assimp I/O system since M9a decision 18), and the materials it imports keep
+// texture paths with '/', relative to the model.
 // Since M7 (decision 8, piece R7a) nothing at run time writes a material file: through a detached material
 // library (no stage) the imported values, names and texture strings reach the returned materials, and the
 // model's directory - its listing and every file's bytes - is unchanged by the load.
