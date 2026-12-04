@@ -69,6 +69,7 @@
 
 #include "Assets/Runtime/FakeIoBackend.h"
 #include "Graphics/FakeTextureDevice.h"
+#include "Graphics/GpuSceneTestAccess.h"
 
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Types/TextureType.h"
@@ -435,111 +436,6 @@ TEST(MaterialTypeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow)
 
 // The GPU scene is not compiled into Headless Core (Premake/Projects/core.lua).
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-namespace frt::test
-{
-// The fixture CGpuScene befriends (Graphics/Render/Scene/GpuScene.h): an Update's work on the material entries without a
-// device, in Update's order - the next update number, a table dirtied by the pool's publications (M8 decision 13), slot 0
-// while the table is empty, EnsureMaterial for each drawn material slot in the table's two passes (the second only when the
-// first dirtied the table), the undrawn entries' claims released (decision 12 (b)), the table's upload clearing the dirty
-// flag - then the check a requested Update runs as its last step. With no asset manager set, no texture claim is taken; a
-// test that wants claims gives the scene's pool a device side (InitTextures) and sets one (CGpuScene::SetAssets). Changed
-// is whether the Update changed what the scene shows (Update's return). Entries are keyed by the material's slot (M9a
-// decision 31).
-class CGpuSceneTestAccess
-{
-public:
-	static graphics::CGpuScene::SMaterialEntriesCheck Update (graphics::CGpuScene& Scene, std::initializer_list<assets::HAsset> Drawn,
-		bool* Changed = nullptr)
-	{
-		++Scene.FrameNumber;
-		Scene.bMaterialVersionChanged = false;
-		bool bChanged = false;
-		if (Scene.Textures.TakePublishedCount() > 0u)
-		{
-			Scene.bMaterialTableDirty = true;
-			bChanged = true;
-		}
-		if (Scene.MaterialTable.empty())
-		{
-			Scene.MaterialTable.push_back({});
-		}
-		for (uint32 pass = 0u; pass < 2u; ++pass)
-		{
-			for (const assets::HAsset material : Drawn)
-			{
-				(void)Scene.EnsureMaterial(material, bChanged);
-			}
-			if (!Scene.bMaterialTableDirty)
-			{
-				break;
-			}
-		}
-		Scene.ReleaseUndrawnClaims();
-		bChanged = bChanged || Scene.bMaterialTableDirty;
-		Scene.bMaterialTableDirty = false;
-		if (Changed != nullptr)
-		{
-			*Changed = bChanged;
-		}
-		return Scene.CheckMaterialEntries();
-	}
-
-	// Material's row of the table, for a test to spoil as a regression would.
-	static gpu::SMaterialData& TableRow (graphics::CGpuScene& Scene, assets::HAsset Material)
-	{
-		return Scene.MaterialTable[Scene.MaterialEntries.at(Material).Index];
-	}
-
-	static uint32 RowIndex (const graphics::CGpuScene& Scene, assets::HAsset Material) { return Scene.MaterialEntries.at(Material).Index; }
-	static size_t EntryCount (const graphics::CGpuScene& Scene) { return Scene.MaterialEntries.size(); }
-
-	// The scene's GpuTextures pool over DeviceOps (Core-Test's fake) instead of the renderer's nvrhi device side.
-	static void InitTextures (graphics::CGpuScene& Scene, graphics::ITextureDeviceOps& DeviceOps)
-	{
-		Scene.Textures.Initialize(DeviceOps);
-	}
-
-	// Material's entry's claim of texture slot Slot (0 base colour, 1 normal, 2 metallic-roughness, 3 emissive).
-	static assets::HAsset ClaimSlot (const graphics::CGpuScene& Scene, assets::HAsset Material, uint32 Slot)
-	{
-		return Scene.MaterialEntries.at(Material).Claims[Slot].Slot;
-	}
-
-	static DirectX::XMFLOAT4 Average (const graphics::CGpuScene& Scene, assets::HAsset Material, uint32 Slot)
-	{
-		return Scene.GetTextureAverage(Material, Slot);
-	}
-
-	// Material's claim of texture slot Slot takes Other's request and slot for that texture slot, and its row Other's index
-	// there, and the other way round; the ids stay. What a TakeClaims that updated a claim's id over a kept request would leave.
-	static void SwapClaimRequests (graphics::CGpuScene& Scene, assets::HAsset Material, assets::HAsset Other, uint32 Slot)
-	{
-		auto& mine = Scene.MaterialEntries.at(Material);
-		auto& theirs = Scene.MaterialEntries.at(Other);
-		std::swap(mine.Claims[Slot].Handle, theirs.Claims[Slot].Handle);
-		std::swap(mine.Claims[Slot].Slot, theirs.Claims[Slot].Slot);
-		std::swap(TextureIndex(Scene.MaterialTable[mine.Index], Slot), TextureIndex(Scene.MaterialTable[theirs.Index], Slot));
-	}
-
-	// Material's claim of texture slot Slot loses its request and slot, and its row's index there is no SRV; the id stays. What a
-	// claim taken while no manager was attached, and never released, would leave.
-	static void DropClaimRequest (graphics::CGpuScene& Scene, assets::HAsset Material, uint32 Slot)
-	{
-		auto& entry = Scene.MaterialEntries.at(Material);
-		entry.Claims[Slot].Handle.Release();
-		entry.Claims[Slot].Slot = {};
-		TextureIndex(Scene.MaterialTable[entry.Index], Slot) = graphics::rhi::InvalidDescriptorIndex;
-	}
-
-private:
-	static uint32& TextureIndex (gpu::SMaterialData& Row, uint32 Slot)
-	{
-		uint32* const indices[] = { &Row.BaseColorTexture, &Row.NormalTexture, &Row.MetallicRoughnessTexture, &Row.EmissiveTexture };
-		return *indices[Slot];
-	}
-};
-}
-
 
 namespace
 {

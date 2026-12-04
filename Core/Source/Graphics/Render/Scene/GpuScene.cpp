@@ -201,6 +201,10 @@ nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Forma
 }
 
 
+#if FRT_WITH_DEV_TOOLS
+bool CGpuScene::bKeyBySlotIndexForTest = false;
+#endif
+
 void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& InLiveObjects,
 	rhi::CPipelineLibrary& InPipelines)
 {

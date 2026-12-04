@@ -311,14 +311,34 @@ private:
 		bool bBlasCompacted = false;
 	};
 
-	// The HAsset keys' hash (index and generation): a slot freed and reused is another key (decision 31).
+	// The HAsset keys' hash and equality (index and generation): a slot freed and reused is another key (decision 31).
 	struct SAssetHash
 	{
 		[[nodiscard]] size_t operator() (assets::HAsset Slot) const noexcept
 		{
-			return std::hash<uint64> {}((uint64 { Slot.Generation } << 32u) | Slot.Index);
+			return std::hash<uint64> {}((uint64 { KeyGeneration(Slot) } << 32u) | Slot.Index);
 		}
 	};
+	struct SAssetKeyEqual
+	{
+		[[nodiscard]] bool operator() (assets::HAsset A, assets::HAsset B) const noexcept
+		{
+			return A.Index == B.Index && KeyGeneration(A) == KeyGeneration(B);
+		}
+	};
+	// A key's generation: the slot's, or 0 while Core-Test's key seam is set (dev builds; GpuSceneKeyTest's "the check can
+	// fail": keyed by the slot index alone, its ABA scenario fails).
+	[[nodiscard]] static uint32 KeyGeneration (assets::HAsset Slot) noexcept
+	{
+#if FRT_WITH_DEV_TOOLS
+		return bKeyBySlotIndexForTest ? 0u : Slot.Generation;
+#else
+		return Slot.Generation;
+#endif
+	}
+#if FRT_WITH_DEV_TOOLS
+	static bool bKeyBySlotIndexForTest;   // the key seam, set only by CGpuSceneTestAccess
+#endif
 
 	// One texture slot's claim (M8 decision 10, M9a decision 32): the id the material payload holds for it (null: no claim),
 	// the request that holds it and its slot, which the pool answers by (GetSrv, GetAverageColor: no SRV and white for a null
@@ -423,8 +443,8 @@ private:
 	SSceneSky FrameSky;
 
 	// Persistent GPU data.
-	std::unordered_map<assets::HAsset, SModelEntry, SAssetHash> Models;
-	std::unordered_map<assets::HAsset, SMaterialEntry, SAssetHash> MaterialEntries;
+	std::unordered_map<assets::HAsset, SModelEntry, SAssetHash, SAssetKeyEqual> Models;
+	std::unordered_map<assets::HAsset, SMaterialEntry, SAssetHash, SAssetKeyEqual> MaterialEntries;
 	std::vector<gpu::SMaterialData> MaterialTable;
 	std::vector<gpu::SGeometryData> GeometryTable;
 	std::vector<gpu::SInstanceData> InstanceTable;

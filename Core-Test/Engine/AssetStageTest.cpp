@@ -123,6 +123,8 @@
 #include "Engine/GameModule.h"
 #include "EnginePaths.h"
 #include "Graphics/MaterialTestAccess.h"
+#include "Graphics/MeshGeneration.h"
+#include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/MaterialLibraryAttach.h"
@@ -142,7 +144,10 @@
 #include "imgui.h"
 
 #include "Assets/Runtime/FakeCatalog.h"
+#include "Graphics/FakeGeometryDevice.h"
 #include "Graphics/FakeTextureDevice.h"
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuTexturePool.h"
 #include "Graphics/Render/TextureAsset.h"
 #include "UI/ImGuiFonts.h"
@@ -2921,7 +2926,159 @@ TEST_F(AssetStageTest, AnEngineLikeStageWhoseTextureClaimsAreReleasedFirstShutsD
 	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
 	EXPECT_EQ(CountLines(capture, "[assets] textures:"), 0u) << "the renderer detached first: " << DescribeLines(capture).CStr();
 }
+
+namespace
+{
+/**
+ * What CRenderer::AttachAssets does with the GPU scene's pools (M8 decision 16, M9a decision 24), over the fake devices:
+ * Attach registers, attaches and installs the GpuTextures pool, then the GpuGeometry pool; Detach is the renderer's detach
+ * after the scene dropped its claims and uses - each pool drained in registration order, the pump until idle (full pumps),
+ * unregistered, uninstalled, every resource released.
+ */
+struct SStagePools
+{
+	explicit SStagePools (SStageWorld& InWorld)
+		: World(InWorld)
+	{
+		CStreamableManager::CEngineAccess engine = test::CStreamableTestAccess::Engine(World.Manager());
+		Textures.Initialize(TextureDevice);
+		engine.RegisterPool(Textures);
+		Textures.Attach(engine.GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		InstalledTextures.emplace(Textures);
+		Geometry.Initialize(GeometryDevice);
+		engine.RegisterPool(Geometry);
+		Geometry.Attach(engine.GetIoDispatcher(), World.Manager().GetDesc().Gpu);
+		InstalledGeometry.emplace(Geometry);
+	}
+
+	~SStagePools () { Detach(); }
+
+	void Detach ()
+	{
+		if (!InstalledGeometry.has_value())
+		{
+			return;
+		}
+		(void)Textures.DrainForDetach(10.0);
+		(void)Geometry.DrainForDetach(10.0);
+		(void)World.Manager().PumpUntil([&] { return World.Manager().IsIdle(); }, 10.0, EPumpScope::Frame);
+		CStreamableManager::CEngineAccess engine = test::CStreamableTestAccess::Engine(World.Manager());
+		engine.UnregisterPool(Textures);
+		InstalledTextures.reset();
+		Textures.ReleaseAll();
+		engine.UnregisterPool(Geometry);
+		InstalledGeometry.reset();
+		Geometry.ReleaseAll();
+	}
+
+	SStageWorld& World;
+	test::CFakeTextureDevice TextureDevice;
+	graphics::CGpuTexturePool Textures;
+	std::optional<CScopedTexturePool> InstalledTextures;
+	test::CFakeGeometryDevice GeometryDevice;
+	graphics::CGpuGeometryPool Geometry;
+	std::optional<CScopedGeometryPool> InstalledGeometry;
+};
+
+/**
+ * The engine-like exit over models (M9a decisions 24, 25, 34, 44; M8 decision 16): two transient models a world builds
+ * (SRenderModel::FromMesh of Demo's unit cube and a sphere) while the pools are installed - their meshes admitted at
+ * Finalize - and a GPU use of each (the scene's first draw; no GPU tick runs, so nothing is written); then the world's
+ * handles go (bRelease: the world dropped before the exit) or stay, the exit barrier and ShutDown (bBarrier), or ShutDown
+ * alone after the renderer's detach; the exit's lines in Capture.
+ */
+void DrawModelsAndExit (SStageWorld& World, bool bRelease, bool bBarrier, test::CLogCapture& Capture)
+{
+	SStagePools pools(World);
+	std::vector<TAssetPtr<graphics::SRenderModel>> models;
+	models.push_back(graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(1.0f), 1u)));
+	models.push_back(graphics::SRenderModel::FromMesh(graphics::mesh::GenerateSphere(0.3f, 8u, 8u)));
+	for (const TAssetPtr<graphics::SRenderModel>& model : models)
+	{
+		ASSERT_TRUE(model.IsReady());
+		ASSERT_TRUE(pools.Geometry.GetSlotState(model->Mesh.Handle).bAdmitted) << "its mesh was admitted at its Finalize";
+		pools.Geometry.AddGpuUse(model->Mesh.Handle);
+	}
+	ASSERT_EQ(pools.Geometry.GetStats().UsedTransient, 2u);
+	if (bRelease)
+	{
+		models.clear();   // the world goes before the exit
+	}
+	else
+	{
+		models.pop_back();   // one model still held at the exit
+	}
+	Capture.Clear();
+	if (bBarrier)
+	{
+		World.Stage->UnloadGameModuleForExit(World.Module);
+	}
+	models.clear();
+	pools.Detach();
+	World.Stage->ShutDown();
+}
+}
+
+// M9a decision 44 and M8 decision 16 through the exit barrier with models: a world's transient models dropped before it
+// leave `exit: released 0 game payloads, 0 leaked`, and the geometry line comes while the renderer still has the pool
+// installed (`used 2 (cooked 0, transient 2), published 0`: no GPU tick ran). A model still held at the barrier is the one
+// leak (a transient has no name: the line names its id).
+TEST_F(AssetStageTest, AnEngineLikeStageWithModelsWhoseWorldWentFirstExitsThroughTheBarrierWithNoLeak)
+{
+	UseMemoryPool();
+	Start();
+	test::CLogCapture capture;
+	DrawModelsAndExit(*World, true, true, capture);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "geometry: used 2 (cooked 0, transient 2), published 0, replaced 0, released 0, uploaded 0.0 MiB"), 1u)
+		<< DescribeLines(capture).CStr();
+
+	World.reset();
+	World = std::make_unique<SStageWorld>(Tree->Root);
+	Start();
+	test::CLogCapture held;
+	DrawModelsAndExit(*World, false, true, held);
+	EXPECT_EQ(CountLines(held, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(held).CStr();
+	EXPECT_EQ(CountLines(held, "leaked 1 public ref(s) of "), 1u) << DescribeLines(held).CStr();
+}
+
+// The other exit path with models: ShutDown with no exit barrier, after the renderer's detach: the dropped models are no leak,
+// and the geometry line comes from ShutDown with no pool installed by then (zeros but the imports).
+TEST_F(AssetStageTest, AnEngineLikeStageWithModelsWhoseWorldWentFirstShutsDownWithNoLeakWithoutTheBarrier)
+{
+	UseMemoryPool();
+	Start();
+	test::CLogCapture capture;
+	DrawModelsAndExit(*World, true, false, capture);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "geometry: used 0 (cooked 0, transient 0), published 0"), 1u)
+		<< "the renderer detached first: " << DescribeLines(capture).CStr();
+}
 #endif
+
+// M9a decision 37: a stage with no geometry pool installed (a headless host's: no renderer) loads a model CPU-only - FromMesh's
+// model is Ready, its mesh's payload holds the streams in CPU memory, frt.Mesh answers no pool - and its exit leaks nothing.
+TEST_F(AssetStageTest, AStageWithNoGeometryPoolLoadsAModelCpuOnlyAndItsExitLeaksNothing)
+{
+	UseMemoryPool();
+	Start();
+	ASSERT_EQ(GetInstalledGeometryPool(), nullptr);
+	test::CLogCapture capture;
+	{
+		const TAssetPtr<graphics::SRenderModel> model = graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(1.0f), 1u));
+		ASSERT_TRUE(model.IsReady());
+		const TAssetPtr<graphics::SMesh> mesh = model->Mesh.Resolve();
+		ASSERT_TRUE(mesh.IsReady());
+		EXPECT_EQ(mesh->Vertices.size(), 24u) << "the cube's streams in CPU memory";
+		EXPECT_EQ(mesh->Indices.size(), 36u);
+		EXPECT_EQ(mesh->RtVertices.size(), 24u * SRtVertexBytes);
+		EXPECT_EQ(GetMeshAssetType().GetPool(), nullptr) << "no pool: the mesh's slot is CpuData's alone";
+		EXPECT_EQ(model->Materials.size(), 1u);
+	}
+	World->Exit();
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u) << DescribeLines(capture).CStr();
+}
 
 // M8 decisions 4 and 34: a stage with no GPU pool installed (a headless host's: no renderer) fails a texture request, and
 // says why once - LOAD001 "frt.Texture has no GPU pool in this host" from the texture type's Finalize; a second request of
