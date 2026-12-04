@@ -128,9 +128,16 @@ SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
 	CStreamableManager::SImpl& impl = *static_cast<CStreamableManager::SImpl*>(Manager);
 	if (!Authored.Guid.IsValid())
 	{
-		// A zero GUID names the asset being finalized (H6's import table); its sub-entries need the asset's own GUID, which
-		// the catalog does not hand out in M6.
-		return Authored.SubId == 0u ? impl.Table.GetId64(impl.Finalizing) : SAssetId64 {};
+		// A zero GUID names the asset being finalized (§4.5, H6's import table): SubId 0 the asset itself, any other one of
+		// its own sub-entries, {the owner's GUID, SubId} through the alias index as any id (a renamed label too). The GUID is
+		// the slot's own (ICatalog::FindAssetId when the slot was made; a cooked slot's from its record; a shadow's copied
+		// from the slot it swaps into); a slot without one resolves a sub-entry to nothing.
+		if (Authored.SubId == 0u)
+		{
+			return impl.Table.GetId64(impl.Finalizing);
+		}
+		const SGuid owner = impl.Table.GetAssetId(impl.Finalizing).Guid;
+		return owner.IsValid() ? impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { owner, Authored.SubId })) : SAssetId64 {};
 	}
 	// A transient's import (M9a decision 34): its id as authored, which no catalog knows when it names another transient.
 	if (const SSlotLoad* load = impl.LoadOf(impl.Finalizing))
@@ -351,6 +358,13 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	const IAssetType* type = GetRuntime(Entry.AssetType);
 	SSlotInit init;
 	init.Id64 = Id;
+	// §4.5: the record's persistent id, whose GUID a zero-GUID import of the asset takes at Finalize (ResolveFinalizeId; a
+	// type's own lookup through CSlotTable::GetAssetId). Taken only when it makes Id, so a zero GUID never names another
+	// asset's sub-entries.
+	if (const std::optional<SAssetId> assetId = Catalog.FindAssetId(Id); assetId.has_value() && MakeAssetId64(*assetId) == Id)
+	{
+		init.Id = *assetId;
+	}
 	init.AssetType = Entry.AssetType;
 	init.Type = Entry.Type;
 	init.RowType = Entry.RowType;

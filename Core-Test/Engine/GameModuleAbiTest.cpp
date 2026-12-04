@@ -357,6 +357,11 @@ static_assert(std::is_same_v<decltype(&assets::ICatalog::GetDebugName), void (as
 static_assert(std::is_same_v<decltype(&assets::ICatalog::IsInitialScanComplete), bool (assets::ICatalog::*) () const>);
 static_assert(std::is_same_v<decltype(&assets::ICatalog::GetNextDeadline), double (assets::ICatalog::*) () const>);
 static_assert(sizeof(std::optional<assets::SCatalogEntry>) == 16u && sizeof(std::optional<assets::SAssetId64>) == 16u);
+// Appended within v9 by M9a's S0 amendment (O20), last in the vtable: a record's persistent id, so the manager's slots
+// carry it and a zero-GUID import resolves to the owner's own sub-asset (§4.5). A module built before it never calls it.
+static_assert(std::is_same_v<decltype(&assets::ICatalog::FindAssetId),
+	std::optional<assets::SAssetId> (assets::ICatalog::*) (assets::SAssetId64) const>);
+static_assert(sizeof(std::optional<assets::SAssetId>) == 32u);   // SAssetId itself: below, with the pipeline's types
 
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 

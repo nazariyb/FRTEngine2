@@ -18,6 +18,7 @@
  *   former GUID map to the canonical id64. The alias map is rebuilt from the view only when a lookup misses and the
  *   registry's revision moved since the last build (aliases are few).
  * - Records: an asset record or a sub-entry; a table's RowType is its first row's type (what the build service keys by).
+ *   FindAssetId answers the record's own SAssetId (a sub-entry's: its asset's GUID and its SubId) from the view.
  * - Hard edges: the record's (an asset record: its whole file's) resolved edges with EDepFlags::Hard and neither
  *   EditorOnly nor Build; a Row edge names its table, the row's owner. Unresolved targets are not visited.
  * - The initial scan (decision 52): complete once the registry's is, or once the registry is quiesced, whose scan state
@@ -71,6 +72,7 @@ public:
 	void Tick (EPumpScope Scope) override;
 	[[nodiscard]] double GetNextDeadline () const override;
 	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
+	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;
 

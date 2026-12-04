@@ -593,6 +593,19 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 	}
 }
 
+std::optional<SAssetId> CRegistryCatalog::FindAssetId (SAssetId64 Id) const
+{
+	// The record's own id, as the view holds it (canonical ids only, as Find takes them).
+	const CRegistryView& view = Impl->View();
+	const std::optional<SRecordId> record = view.Find(Id);
+	SAssetData data;
+	if (!record || !view.GetRecord(*record, data) || !data.Id.Guid.IsValid())
+	{
+		return std::nullopt;
+	}
+	return data.Id;
+}
+
 CAssetRegistry& CRegistryCatalog::GetRegistry () const noexcept
 {
 	return Impl->Registry;
