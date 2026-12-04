@@ -678,6 +678,47 @@ TEST_F(CookModelTest, AModelWhoseTranslateFailsFailsTheCookWithBuild001)
 	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
 }
 
+// A model's imports inside its own file (zero GUIDs), which the closure passes over, are judged too: under Types.Exclude
+// [frt.Mesh] the registry holds no mesh:#flat while the Model builder still imports it, so the cook fails with one COOK001
+// on the model naming that import, and never publishes a model whose package lacks its mesh. Its materials, cooked, pass.
+TEST_F(CookModelTest, AModelWhoseOwnMeshATypesRuleExcludesIsCook001)
+{
+	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\n");
+	WriteModel();
+	StartRegistry();
+	ASSERT_FALSE(Registry->Live().FindByPath(SubPath(ModelPath, FlatMeshLabel).View()).has_value()) << "the premise: the registry drops the mesh";
+	ASSERT_TRUE(Registry->Live().FindByPath(SubPath(ModelPath, "material:A").View()).has_value());
+	const SCookResult result = Cook(MakeService(), "Кук", true);
+	EXPECT_FALSE(result.bSucceeded);
+	const std::vector<const SDiagnostic*> cook001 = FindProblems(result, Cook001);
+	ASSERT_EQ(cook001.size(), 1u) << "one COOK001, for the mesh alone:" << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(cook001[0]->Subject, ModelPath);
+	EXPECT_TRUE(cook001[0]->Message.Contains(FString::Format("{}#{:016x}: its Header imports a sub-asset of its own file that the registry does "
+		"not hold", ModelPath, MakeSubId(FlatMeshLabel)).View())) << cook001[0]->Message.CStr();
+	EXPECT_TRUE(FindProblems(result, Build001).empty()) << "the model builds: only the cook knows its mesh is not there" << DescribeProblems(result.Problems).CStr();
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12))) << "a failed cook moves nothing into place";
+}
+
+// SubAssets.Remap naming a sibling that is no material - the model's own `image:#0` or glTF-native `mesh:#0` - is the Model
+// builder's BUILD001 at SubAssets.Remap.<label> (decision 16; S1's F2: the target's type from the registry), so the cook
+// fails on the model's build and publishes nothing; the closure, which passes over edges inside their own file, adds no
+// COOK001 (the reference is a type error, not a sub-asset left out).
+TEST_F(CookModelTest, ARemapToAnImageOrAMeshOfItsOwnFileFailsTheModelsBuild)
+{
+	WriteModel(FString::Format("SubAssets:\n  Remap:\n    \"material:A\": {{ $asset: {}, sub: \"image:#0\" }}\n"
+		"    \"material:B\": {{ $asset: {}, sub: \"mesh:#0\" }}\n", ModelGuid, ModelGuid).View());
+	StartRegistry();
+	const SCookResult result = Cook(MakeService(), "Кук", true);
+	EXPECT_FALSE(result.bSucceeded);
+	EXPECT_TRUE(FindProblems(result, Cook001).empty()) << DescribeProblems(result.Problems).CStr();
+	const std::vector<const SDiagnostic*> build001 = FindProblems(result, Build001);
+	ASSERT_EQ(build001.size(), 1u) << "the model's step alone:" << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(build001[0]->Subject, ModelPath);
+	EXPECT_TRUE(build001[0]->Message.Contains("the Remap target of material:A is no frt.Material (the registry holds it as frt.Texture)"))
+		<< build001[0]->Message.CStr();
+	EXPECT_FALSE(std::filesystem::exists(OutputOf("Кук", ETarget::Win64_D3D12)));
+}
+
 
 namespace
 {

@@ -975,10 +975,15 @@ SCookResult RunCook (const SCookDesc& Desc)
 	//   texture it inherits through `base:`, over a Build edge to the base alone (MaterialBuilder.cpp: the base's surviving
 	//   imports merge into the output's) - is judged as the closure judges an edge (a row: its table): cooked or
 	//   target-excluded, else COOK001 on the importer, since a package would hold an import of an id its cooked registry
-	//   lacks (M7 shipped such a texture raw, through its raw record). One inside the importer's own file passes, as an
-	//   edge there does. One an edge of the importer reaches is the closure's, which judges it or leaves it out on purpose
-	//   (an EditorOnly edge: a meta::NoCook field's reference is imported, and never required cooked).
-	// An import that names nothing adds none: the builder judges those.
+	//   lacks (M7 shipped such a texture raw, through its raw record). One an edge of the importer reaches is the closure's,
+	//   which judges it or leaves it out on purpose (an EditorOnly edge: a meta::NoCook field's reference is imported, and
+	//   never required cooked).
+	// - an import inside the importer's own file (a zero GUID: a model's imports of its mesh and materials, M9a decision 21),
+	//   which the closure passes over, is judged the same way whether an edge reaches it or not: a sibling is cooked with its
+	//   file only when it is a member of the cook set itself (under Types.Exclude [frt.Mesh] a model's mesh is not even
+	//   registered, and the Model builder still imports it). Only a glTF material Assimp does not import that an edge
+	//   reaches (a SubAssets.Remap naming it) is the closure's (step 4's NoBuild rule).
+	// An import that names nothing outside its own file adds none: the builder judges those.
 	struct SRawRecord
 	{
 		SAssetData Data;
@@ -1027,10 +1032,24 @@ SCookResult RunCook (const SCookDesc& Desc)
 		};
 		for (const SAssetId& import : imports)
 		{
+			// A zero GUID names the importer's own file (SCookedImport; a model's imports of its mesh and materials, M9a
+			// decision 21): the file's GUID is the importer's own.
+			const bool bSelf = !import.Guid.IsValid();
 			SAssetData data;
-			const std::optional<SRecordId> record = import.Guid.IsValid() ? view.Find(import) : std::nullopt;   // a zero GUID: itself
+			const std::optional<SRecordId> record = view.Find(bSelf ? SAssetId { asset.Data.Id.Guid, import.SubId } : import);
 			if (!record || !view.GetRecord(*record, data))
 			{
+				if (bSelf)
+				{
+					// A sub-asset of its own file that the registry does not hold (a Types: rule drops the sub-entries of a type it
+					// excludes, so a model's mesh goes under Types.Exclude [frt.Mesh] while the Model builder still imports it): no
+					// builder judges it, and a package would hold an import of an id its cooked registry lacks.
+					SAssetData file;
+					problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}#{:016x}: its Header imports a sub-asset of its "
+						"own file that the registry does not hold (a Types: rule excludes its type, or its file declares it no more), so the cook has "
+						"nothing of it", asset.Instigator, asset.Data.MountPath, view.GetRecord(fromFile, file) ? file.MountPath : asset.Data.MountPath,
+						import.SubId)));
+				}
 				continue;
 			}
 			const SRecordId owner = record->IsSubEntry() ? view.GetOwner(*record) : *record;
@@ -1040,7 +1059,15 @@ SCookResult RunCook (const SCookDesc& Desc)
 			if (GetCookKind(dependency.AssetType) == ECookKind::Cooked)
 			{
 				const uint64 id = dependency.Id64.Value;
-				if (owner == fromFile || byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end() || hasEdgeTo(id))
+				if (byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end())
+				{
+					continue;
+				}
+				// An import an edge of the asset reaches is the closure's (step 4). Inside its own file - which the closure passes
+				// over, a sibling being cooked with its file - only a glTF material Assimp does not import is the closure's (a
+				// SubAssets.Remap naming it); any other sibling must be cooked itself, or target-excluded, like any import.
+				const bool bOwnFile = owner == fromFile;
+				if (bOwnFile ? HasAnyFlags(data.Flags, ERecordFlags::NoBuild) && hasEdgeTo(id) : hasEdgeTo(id))
 				{
 					continue;
 				}
@@ -1050,10 +1077,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 				{
 					continue;   // target-excluded: satisfied (§11.1)
 				}
-				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} (its Header imports it through no reference "
-					"of its own, as a material imports what its base: gives it and a model's material the textures of its glTF slots)",
-					asset.Instigator, asset.Data.MountPath, data.MountPath, it != excluded.end() ? it->second
-					: data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(ownerData, data) : FString("is not cooked"))));
+				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath,
+					data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(ownerData, data)
+					: FString("is not cooked"), bOwnFile ? FStringView("its Header imports it from its own file, as a model imports its mesh and "
+					"materials, and the cook leaves it out") : FStringView("its Header imports it through no reference of its own, as a material imports "
+					"what its base: gives it and a model's material the textures of its glTF slots"))));
 				continue;
 			}
 			if (GetCookKind(data.AssetType) != ECookKind::Raw)
