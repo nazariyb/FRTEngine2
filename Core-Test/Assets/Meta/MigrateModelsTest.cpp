@@ -384,17 +384,29 @@ constexpr FStringView MaterialGuids[] = {
 };
 constexpr FStringLiteral EmptyMaterial = "$type: frt.Material\n$version: 4\n";
 
+// Demo's Duck as it was before `migrate model-materials` (Demo at 636a397): the two documents and the model meta are
+// written from these bytes, not copied, because C9's content commit migrates the template's own (base:, Remap), and a copy
+// of those would start every Duck case migrated already.
+constexpr FStringLiteral DuckMat0Before = "$type: frt.Material\n$version: 4\nalbedo:\n  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, "
+	"path: /Project/Models/Duck/DuckCM.png }\nroughness: 0.9\n";
+constexpr FStringLiteral DuckMat1Before = "$type: frt.Material\n$version: 4\nalbedo:\n  color: [ 1, 0, 0, 1 ]\nmetallic: 1\nroughness: 0\n";
+constexpr FStringLiteral DuckMetaBefore = "FormatVersion: 1\nGuid: 38cc1301eff24814951eedafd5800f8d\n";
+
+// A copy of Demo's Duck/ before the migration: the model, its buffer, its texture and the documents' metas copied from the
+// template (no migration changes them), the two documents and the model meta from the pre-migration bytes above.
 void CopyDuck (const CModelProject& Project)
 {
 	const std::filesystem::path source = paths::GetEngineDir() / "Templates" / "Demo" / "Content";
-	for (const FStringView file : { FStringView(DuckModel), FStringView(DuckMeta), FStringView("Models/Duck/Duck0.bin"),
-		FStringView("Models/Duck/DuckCM.png"), FStringView("Models/Duck/DuckCM.png.meta"), FStringView(DuckMat0),
-		FStringView("Models/Duck/Duck_mat0.frt.meta"), FStringView(DuckMat1), FStringView("Models/Duck/Duck_mat1.frt.meta") })
+	for (const FStringView file : { FStringView(DuckModel), FStringView("Models/Duck/Duck0.bin"), FStringView("Models/Duck/DuckCM.png"),
+		FStringView("Models/Duck/DuckCM.png.meta"), FStringView("Models/Duck/Duck_mat0.frt.meta"), FStringView("Models/Duck/Duck_mat1.frt.meta") })
 	{
 		const auto bytes = platform::ReadFileBytes(source / file.ToPath());
 		ASSERT_TRUE(bytes.has_value()) << file.ToStdString();
 		Project.Write(file, FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
 	}
+	Project.Write(DuckMat0, DuckMat0Before);
+	Project.Write(DuckMat1, DuckMat1Before);
+	Project.Write(DuckMeta, DuckMetaBefore);
 }
 
 std::filesystem::path DuckRecordings (const CModelProject& Project)
