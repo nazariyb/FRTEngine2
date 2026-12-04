@@ -15,8 +15,15 @@
 //   each; drawn again while their entries live, nothing uploads; once the entries were dropped (the 600-update rule) a
 //   rebuild that draws them again uploads exactly one more per cooked mesh, and a transient model drawn beside them never
 //   counts there.
+// - a model entry's geometry rows follow what they are built from (decision 31's in-place refresh, decision 33): a payload
+//   that names another published mesh - same ContentVersion, same section count - refreshes the entry's triangle count and
+//   bounds and dirties the geometry table, and so does the model's own ContentVersion moving (a swap that remaps a section
+//   to another material keeps the mesh); a drawn model whose mesh no longer publishes anything (replaced by an empty mesh)
+//   releases its BLAS at once instead of keeping it alive while it is drawn.
 // How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
-// build's 3. Every wait is bounded. Not in Headless, whose Core has no GPU scene; the seam exists in dev builds only.
+// build's 3. How the rows cases were seen to fail: with EnsureModel's refresh keyed on the mesh version and section count
+// alone (before this check), the mesh swap kept A's 1 triangle and left the table clean, and the version bump left it clean;
+// without the release, the emptied model's BLAS stayed counted in BlasBytes. Every wait is bounded. Not in Headless, whose Core has no GPU scene; the seam exists in dev builds only.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -288,6 +295,84 @@ TEST(GpuSceneKeyTest, AModelSlotFreedAndReusedAtItsIndexGetsANewEntryWhoseMeshIs
 #endif
 }
 
+
+// Decisions 31 and 33: an entry's rows (its geometry table range, triangle count and bounds) are rebuilt when the model names
+// another mesh, even one of the same ContentVersion and section count whose buffers another model already published, and
+// when the model's ContentVersion moves; never only when the mesh's version or section count does.
+TEST(GpuSceneKeyTest, AModelEntrysRowsFollowItsPublishedMeshAndItsOwnContentVersion)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world;
+	graphics::CGpuScene& scene = world.Scene;
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 4u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(1u, 1.0f), material);
+	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(3u, 2.0f), material);
+	ASSERT_TRUE(a.IsReady() && b.IsReady());
+	ASSERT_NE(a->Mesh.Handle, b->Mesh.Handle);
+	ASSERT_EQ(world.World().Table.GetContentVersion(a->Mesh.Handle), world.World().Table.GetContentVersion(b->Mesh.Handle))
+		<< "the scenario needs both meshes at one ContentVersion";
+	const std::vector<graphics::SSceneInstance> both { InstanceOf(a, 1u), InstanceOf(b, 2u) };
+	ASSERT_TRUE(world.FramesUntilDrawn(both, 2u));
+	for (uint32 frame = 0u; frame < 4u; ++frame)
+	{
+		(void)world.Frame(both);   // settled: compactions done, nothing left dirty
+	}
+	ASSERT_FALSE(world.Frame(both).bGeometryTableDirty) << "a settled scene rebuilds no geometry table";
+	ASSERT_EQ(CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot()).TriangleCount, 1u);
+
+	// A's payload as a swap would leave it naming B's mesh (published already, by B): A's slot drawn with B's payload.
+	graphics::SSceneInstance swapped = InstanceOf(a, 1u);
+	swapped.Model = b.Get();
+	const std::vector<graphics::SSceneInstance> afterSwap { swapped, InstanceOf(b, 2u) };
+	const CGpuSceneTestAccess::SModelUpdate meshSwap = world.Frame(afterSwap);
+	const CGpuSceneTestAccess::SModelEntryView entry = CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot());
+	EXPECT_EQ(entry.Mesh, b->Mesh.Handle);
+	EXPECT_EQ(entry.TriangleCount, 3u) << "A's rows still describe its old mesh: 1 triangle where its payload's mesh has 3";
+	EXPECT_EQ(entry.BoundsMax.x, 8.0f) << "A's bounds are not its new mesh's";
+	EXPECT_TRUE(meshSwap.bGeometryTableDirty) << "the table keeps A's rows over the old mesh's buffers and SRVs";
+	EXPECT_TRUE(meshSwap.bChanged);
+	EXPECT_EQ(meshSwap.TlasInstances, 2u);
+	ASSERT_FALSE(world.Frame(afterSwap).bGeometryTableDirty) << "the refresh happens once";
+
+	// The model's own version moves (a payload swap that names other materials for the same mesh): the rows are rebuilt.
+	(void)world.World().Table.BumpContentVersion(a.GetSlot());
+	const CGpuSceneTestAccess::SModelUpdate modelSwap = world.Frame(afterSwap);
+	EXPECT_TRUE(modelSwap.bGeometryTableDirty) << "a model whose ContentVersion moved keeps its old material rows";
+	EXPECT_TRUE(modelSwap.bChanged);
+	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot()).ContentVersion, world.World().Table.GetContentVersion(a.GetSlot()));
+	EXPECT_FALSE(world.Frame(afterSwap).bGeometryTableDirty);
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// Decisions 25 and 30: a drawn model whose mesh no longer publishes anything (here its payload names an empty mesh, as a
+// reload to an empty mesh leaves it) has no TLAS instance, and its BLAS over the old geometry goes at once, not when the model
+// stops being drawn.
+TEST(GpuSceneKeyTest, ADrawnModelWhoseMeshPublishesNothingReleasesItsBlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world;
+	graphics::CGpuScene& scene = world.Scene;
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 5u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(2u, 1.0f), material);
+	const assets::TAssetPtr<graphics::SRenderModel> empty = graphics::SRenderModel::FromMesh(graphics::SMesh(), material);
+	ASSERT_TRUE(a.IsReady() && empty.IsReady());
+	const graphics::SSceneInstance drawn = InstanceOf(a, 1u);
+	ASSERT_TRUE(world.FramesUntilDrawn(std::span<const graphics::SSceneInstance>(&drawn, 1u), 1u));
+	const uint64 blasBytes = world.Stats().BlasBytes;
+	ASSERT_GT(blasBytes, 0u);
+	ASSERT_TRUE(CGpuSceneTestAccess::ModelEntry(scene, a.GetSlot()).bBlas);
+
+	graphics::SSceneInstance emptied = InstanceOf(a, 1u);
+	emptied.Model = empty.Get();
+	for (uint32 frame = 0u; frame < 4u; ++frame)
+	{
+		EXPECT_EQ(world.Frame({ emptied }).TlasInstances, 0u) << "a model with nothing published is no instance";
+	}
+	EXPECT_TRUE(CGpuSceneTestAccess::HasModelEntry(scene, a.GetSlot())) << "the drawn model keeps its entry";
+	EXPECT_EQ(world.Stats().BlasBytes, 0u) << "the emptied model still holds its BLAS of " << blasBytes << " bytes";
+	EXPECT_TRUE(world.Device.Blases.back().bReleased) << "its structure was not released";
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
 
 // Decision 44's module-reload counter can fail: the line's `cooked mesh uploads` is the pool's UploadsCooked difference, and
 // a rebuild after the scene's entries were dropped uploads one cooked mesh per cooked model again - so the reload's

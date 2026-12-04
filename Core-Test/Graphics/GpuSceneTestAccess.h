@@ -162,6 +162,7 @@ public:
 	{
 		uint32 TlasInstances = 0u;
 		bool bChanged = false;
+		bool bGeometryTableDirty = false;   // the Update would rebuild the geometry table (an entry's rows moved)
 	};
 
 	static SModelUpdate UpdateModels (graphics::CGpuScene& Scene, graphics::CRenderContext& Render, std::span<const graphics::SSceneInstance> Instances,
@@ -189,6 +190,8 @@ public:
 		{
 			(void)Scene.EnsureModel(Render, instance, result.bChanged);
 		}
+		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
+		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
 		std::erase_if(Scene.FrameInstances, [&Scene] (const graphics::SSceneInstance& Instance)
 		{
 			const auto& entry = Scene.Models[Instance.ModelHandle];

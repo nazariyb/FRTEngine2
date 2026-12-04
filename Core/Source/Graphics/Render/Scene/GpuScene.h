@@ -297,6 +297,12 @@ private:
 		assets::HAsset Mesh;
 		bool bMeshUsed = false;
 		uint32 MeshContentVersion = 0u;
+		// What the entry's geometry rows (its range of the geometry table, triangle count and bounds) were last built from,
+		// beside MeshContentVersion and SectionCount (decision 31's in-place refresh): the published mesh's HAsset - another
+		// mesh, even of the same ContentVersion and section count, has other buffers and SRVs - and the model's
+		// ContentVersion, whose payload swap may name other materials for the same sections.
+		assets::HAsset RowsMesh;
+		uint32 RowsModelVersion = 0u;
 		uint64 OpacitySignature = 0u;
 		uint32 GeometryBase = 0u;                // into the geometry table
 		uint32 SectionCount = 0u;

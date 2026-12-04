@@ -473,18 +473,26 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 	entry.Blas = nullptr;
 	if (entry.Published == nullptr || entry.Published->Sections.empty())
 	{
-		// Empty, failed or not published yet (decision 25): no draw and no TLAS instance.
+		// Empty, failed or not published yet (decision 25): no draw and no TLAS instance. A BLAS built over an earlier version
+		// (a mesh replaced by an empty one) goes with it: no TLAS instance names it and the drawn model would keep it alive past
+		// the 600-update rule (a model with none: nothing).
 		entry.Published = nullptr;
+		Geometry.ReleaseBlas(Instance.ModelHandle);
 		return entry;
 	}
 	const SGeometryBuffers& published = *entry.Published;
-	if (entry.SectionCount != published.Sections.size() || entry.MeshContentVersion != published.ContentVersion)
+	// The rows follow what they are built from (decision 31's in-place refresh): the published mesh - its HAsset, its version
+	// and its section count - and the model's version (a payload swap that names other materials keeps the mesh).
+	if (entry.SectionCount != published.Sections.size() || entry.MeshContentVersion != published.ContentVersion || entry.RowsMesh != entry.Mesh
+		|| entry.RowsModelVersion != entry.ContentVersion)
 	{
 		entry.SectionCount = static_cast<uint32>(published.Sections.size());
 		entry.TriangleCount = published.Indices.size() / 3u;
 		entry.BoundsMin = published.BoundsMin;
 		entry.BoundsMax = published.BoundsMax;
 		entry.MeshContentVersion = published.ContentVersion;
+		entry.RowsMesh = entry.Mesh;
+		entry.RowsModelVersion = entry.ContentVersion;
 		bGeometryTableDirty = true;
 		bOutChanged = true;
 	}
@@ -1053,8 +1061,13 @@ bool CGpuScene::Update (CRenderContext& Context)
 			if (seen.insert(instance.ModelHandle).second)
 			{
 				modelOrder.push_back(&instance);
+				// What each model's rows and emissive triangles are built from (EnsureModel's refresh): its mesh, that mesh's
+				// published version and the model's own version, so a mesh or model swap rebuilds both.
+				const SModelEntry& entry = Models[instance.ModelHandle];
 				layoutHash = HashValue(layoutHash, instance.ModelHandle);
-				layoutHash = HashValue(layoutHash, Models[instance.ModelHandle].MeshContentVersion);
+				layoutHash = HashValue(layoutHash, entry.RowsMesh);
+				layoutHash = HashValue(layoutHash, entry.MeshContentVersion);
+				layoutHash = HashValue(layoutHash, entry.RowsModelVersion);
 			}
 		}
 	}
