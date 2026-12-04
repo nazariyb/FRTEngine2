@@ -906,6 +906,51 @@ TEST(MigrateModels, LabelsFollowAssimpsOrderAndTheOverrideIsWrittenOnlyWhereTheB
 	}
 }
 
+// A recorded override whose texture is built Linear with an Srgb variant: the pre-M9a runtime claimed the default string's
+// texture in the albedo slot's space first (GpuScene's ResolveDefault), so the override is written as that variant, `sub:
+// "variant:Srgb"`, not as the main asset, which would decode the bytes as Linear while the comparison (texture fields as
+// mount paths) still read equal; validate then finds no colour-space MIG002 on the document (the root records
+// texture-colorspaces). Before the fix the main asset was written and validate reported MIG002.
+TEST(MigrateModels, ARecordedOverrideWhoseTextureHasAnAlbedoSpaceVariantIsWrittenAsThatVariant)
+{
+	const CScopedDdc ddc("Варіант");
+	CModelProject project("Варіант плитки");
+	WriteModel(project, ModelFolder, "Модель", ModelGuid, MakeUnnamedModel(1u));
+	const FString tile = FString::Format("{}/Плитка.png", ModelFolder);
+	project.WriteAsset(tile, MakePng(4u), TileGuid, "SettingsVersion: 1\nSettings:\n  ColorSpace: Linear\n  Variants: Srgb\n");
+	project.WriteAsset(MaterialPath(0u), EmptyMaterial, MaterialGuids[0]);
+	graphics::SMaterialFields fields;
+	{
+		CMigrateRig reader(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(reader.bOpened);
+		CTestBuilds builds(reader);
+		const auto built = builds.BuildMaterial(*SGuid::Parse(ModelGuid), "material:#0");
+		ASSERT_TRUE(built.has_value());
+		fields = RecordedDefaultOf(reader, *built, ModelPath, MountPath(ModelFolder));
+	}
+	fields.BaseColorTexturePath = "Плитка.png";
+	const std::filesystem::path uses[] = { WriteUses(project, "Варіант.txt", {
+		MakeUse(MaterialGuids[0], MountPath(MaterialPath(0u, ".frtmat.yml")), ModelPath, 0u, fields),
+	}) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr() << rig.Output.Joined().CStr();
+	EXPECT_EQ(result.Changed, 2u);
+	reflect::CDataTree doc;
+	ASSERT_TRUE(reflect::ParseYaml(project.Read(MaterialPath(0u)), doc));
+	ExpectReference(doc.GetRoot().Find("albedo.texture"), TileGuid, "variant:Srgb", MountPath(tile));
+	EXPECT_TRUE(rig.Output.Has(FString::Format("albedo.texture: {}#variant:Srgb, the recorded override; compared equal over 1 call site(s))",
+		MountPath(tile)))) << rig.Output.Joined().CStr();
+
+	SValidateOptions options;
+	options.Mounts = rig.Desc.Mounts.get();
+	options.Rules = &rig.Registry->GetRules();
+	std::vector<SDiagnostic> problems;
+	RunValidation(rig.Registry->Live(), options, problems);
+	EXPECT_EQ(test::rules::CountCode(problems, Mig002), 0u) << test::rules::DescribeDiagnostics(problems).CStr();
+}
+
 // The recorded caller determines ownership so one model call can migrate even when another document needs a manual split.
 // A standalone document and an unrecorded neighbour keep their bytes.
 TEST(MigrateModels, OwnershipMigratesOneModelCallSiteRefusesMixedUseAndLeavesStandaloneOnes)

@@ -48,6 +48,7 @@
 #include "Assets/Meta/MaterialMigrationCompare.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/GltfParse.h"
@@ -58,6 +59,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Types/CookedContainer.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialFields.h"
@@ -67,6 +69,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/DataTreeEdit.h"
 #include "Reflect/DataTreeYaml.h"
@@ -233,6 +236,50 @@ bool MakeReferenceTree (const SArchiveRef& Reference, CDataTree& Out, FString& E
 		return false;
 	}
 	return true;
+}
+
+/**
+ * A reference as the canonical writer spells it as a value (`{ $asset: <guid>, sub: "<label>", path: <mount path> }`, a path
+ * that needs quotes in flow quoted), so that `<key path>: <this>` pasted into a document reads back as the same reference.
+ * False when the reference cannot be written.
+ */
+[[nodiscard]] bool FormatReference (const SArchiveRef& Reference, FString& Out)
+{
+	constexpr FStringLiteral Key = "v";
+	CDataTree value;
+	FString error;
+	if (!MakeReferenceTree(Reference, value, error))
+	{
+		return false;
+	}
+	CDataTreeEdit edit;
+	const uint32 root = edit.ResetToMap();
+	CDataTree document;
+	FString text;
+	if (edit.SetSubtree(root, Key, value.GetRoot()) == CDataTreeEdit::InvalidNode || !edit.Finish(document)
+		|| !reflect::EmitCanonical(document, reflect::SEmitPolicy {}, text))
+	{
+		return false;
+	}
+	const FString prefix = FString::Format("{}: ", Key);
+	FStringView line = text.View();
+	if (!line.StartsWith(prefix.View()) || !line.EndsWith('\n'))
+	{
+		return false;
+	}
+	line = line.Mid(prefix.Len(), line.Len() - prefix.Len() - 1u);
+	if (line.Contains('\n'))
+	{
+		return false;
+	}
+	Out = FString(line);
+	return true;
+}
+
+// How a person reads a texture reference in a report line: its mount path, and the sub-asset's label after a '#'.
+[[nodiscard]] FString DescribeReference (const SArchiveRef& Reference)
+{
+	return Reference.Sub.IsEmpty() ? FString(Reference.Path) : FString::Format("{}#{}", Reference.Path, Reference.Sub);
 }
 
 /**
@@ -491,8 +538,7 @@ struct SDocumentEntry
 	bool bDocumentDone = false;                        // its base: names the label already
 	bool bRemapDone = false;                           // the model's Remap names it already
 	// The plan.
-	SGuid OverrideGuid;                                // albedo.texture added: the recorded override's texture
-	FString OverridePath;
+	std::optional<SArchiveRef> Override;               // albedo.texture added: the recorded override's texture, as its slot claims it
 	FString NewText;
 	CDataTree NewTree;
 	std::optional<SBuiltMaterial> Built;               // the planned bytes' transient build
@@ -1125,8 +1171,14 @@ public:
 		return fields;
 	}
 
-	// A texture's mount path as a reference: its record's GUID (paired meta) and the registry's spelling; nullopt for none.
-	[[nodiscard]] std::optional<SArchiveRef> FindTextureReference (FStringView MountPath) const
+	/**
+	 * A texture's mount path as a reference: its record's GUID (paired meta) and the registry's spelling; nullopt for none.
+	 * With Space (a texture slot's), the reference claims what the pre-M9a runtime claimed for a default string in that slot
+	 * (GpuScene's ResolveDefault, M8 decision 26): the texture's `variant:<Space>` sub-asset when it has one, else the main
+	 * asset. So a recorded override written as albedo.texture claims the same texture bytes as before, and its slot's space
+	 * (MIG002's colour-space pattern), even where the file's main asset is built in another space.
+	 */
+	[[nodiscard]] std::optional<SArchiveRef> FindTextureReference (FStringView MountPath, std::optional<ETextureColorSpace> Space = std::nullopt) const
 	{
 		const std::optional<SRecordId> record = View().FindByPath(MountPath);
 		SAssetData data;
@@ -1139,7 +1191,30 @@ public:
 		{
 			return std::nullopt;
 		}
+		if (Space.has_value())
+		{
+			const FStringView label = TextureVariantLabel(*Space);
+			const std::optional<SRecordId> variant = View().FindByPath(FString::Format("{}#{}", data.MountPath, label));
+			if (variant.has_value() && variant->IsSubEntry() && View().GetOwner(*variant) == View().GetOwner(*record))
+			{
+				return SArchiveRef::MakeSub(data.Id.Guid, label, data.MountPath);
+			}
+		}
 		return SArchiveRef::MakeAsset(data.Id.Guid, data.MountPath);
+	}
+
+	// The space the GPU scene claims a texture leaf's texture in (MaterialTextureSlots); nullopt for occlusion, which has no
+	// slot and so claims the main asset.
+	[[nodiscard]] static std::optional<ETextureColorSpace> GetSlotSpace (EMaterialLeaf Leaf) noexcept
+	{
+		for (const SMaterialTextureSlot& slot : MaterialTextureSlots)
+		{
+			if (slot.Leaf == Leaf)
+			{
+				return slot.Space;
+			}
+		}
+		return std::nullopt;
 	}
 
 	/**
@@ -1175,16 +1250,14 @@ public:
 				{
 					continue;
 				}
-				const std::optional<SArchiveRef> texture = FindTextureReference(recorded.BaseColorTexturePath);
-				if (!texture.has_value())
+				Document.Override = FindTextureReference(recorded.BaseColorTexturePath, GetSlotSpace(EMaterialLeaf::AlbedoTexture));
+				if (!Document.Override.has_value())
 				{
 					Refuse(Document, FString::Format("{}: the default recorded for {} names the base colour texture {}, which is no texture with a meta "
 						"here, so the override cannot be written as albedo.texture: settle it by hand", ToDisplayText(Document.MountPath),
 						DescribeCaller(*use), ToDisplayText(recorded.BaseColorTexturePath)));
 					return false;
 				}
-				Document.OverrideGuid = texture->Id.Guid;
-				Document.OverridePath = texture->Path;
 				break;
 			}
 		}
@@ -1199,7 +1272,7 @@ public:
 			Refuse(Document, FString::Format("{}: its base: cannot be written ({})", ToDisplayText(Document.MountPath), error));
 			return false;
 		}
-		if (Document.OverrideGuid.IsValid())
+		if (Document.Override.has_value())
 		{
 			uint32 albedo = edit.FindChild(root, "albedo");
 			if (!edit.IsValid(albedo) || edit.GetKind(albedo) != reflect::EDataNodeKind::Map)
@@ -1207,7 +1280,7 @@ public:
 				albedo = edit.SetMap(root, "albedo");
 			}
 			CDataTree textureTree;
-			if (!MakeReferenceTree(SArchiveRef::MakeAsset(Document.OverrideGuid, Document.OverridePath), textureTree, error)
+			if (!MakeReferenceTree(*Document.Override, textureTree, error)
 				|| edit.SetSubtree(albedo, "texture", textureTree.GetRoot()) == CDataTreeEdit::InvalidNode)
 			{
 				Refuse(Document, FString::Format("{}: its albedo.texture cannot be written ({})", ToDisplayText(Document.MountPath), error));
@@ -1293,7 +1366,8 @@ public:
 	}
 
 	// Field of Fields as the document form writes it (decision 39: `<key path>: <old value>` written into the document
-	// makes the next run take it).
+	// makes the next run take it). A texture is the reference its slot claims (FindTextureReference with the slot's space),
+	// in the canonical writer's text, so a printed value pastes as it is.
 	[[nodiscard]] FString FormatField (uint32 Field, const SMaterialFields& Fields) const
 	{
 		const auto texture = [&] (const FString& MountPath)
@@ -1302,9 +1376,9 @@ public:
 			{
 				return FString("null");
 			}
-			const std::optional<SArchiveRef> reference = FindTextureReference(MountPath);
-			return reference.has_value() ? FString::Format("{{ $asset: {}, path: {} }}", reference->Id.Guid.ToString(), reference->Path)
-				: FString::Format("'{}' (no texture with a meta)", MountPath);
+			const std::optional<SArchiveRef> reference = FindTextureReference(MountPath, GetSlotSpace(ComparedFields[Field].Leaf));
+			FString text;
+			return reference.has_value() && FormatReference(*reference, text) ? text : FString::Format("'{}' (no texture with a meta)", MountPath);
 		};
 		const auto colour = [] (const SColor& Value)
 		{
@@ -1631,12 +1705,13 @@ public:
 			{
 				continue;
 			}
+			const FString overridden = document.Override.has_value() ? DescribeReference(*document.Override) : FString();
 			Print(FString::Format("  {}  {} (base: {}#{}{}; compared equal over {} call site(s))", verb, ToDisplayText(document.MountPath),
-				ToDisplayText(model.MountPath), document.Label, document.OverrideGuid.IsValid()
-				? FString::Format("; albedo.texture: {}, the recorded override", ToDisplayText(document.OverridePath)) : FString(), document.Compared));
+				ToDisplayText(model.MountPath), document.Label, overridden.IsEmpty() ? FString()
+				: FString::Format("; albedo.texture: {}, the recorded override", ToDisplayText(overridden)), document.Compared));
 			PrintJson(json::CJsonObject().AddString("kind", "document").AddString("step", Step).AddString("path", document.MountPath)
 				.AddString("guid", document.Guid.ToString()).AddString("model", model.MountPath).AddString("label", document.Label)
-				.AddUInt("assimpIndex", document.Index).AddString("override", document.OverridePath).AddUInt("compared", document.Compared)
+				.AddUInt("assimpIndex", document.Index).AddString("override", overridden).AddUInt("compared", document.Compared)
 				.AddBool("dryRun", Context.bDryRun));
 		}
 		for (const SModelEntry& model : Models)
