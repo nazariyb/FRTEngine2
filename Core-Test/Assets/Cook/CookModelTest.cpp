@@ -857,8 +857,13 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	EXPECT_EQ(mesh.ExitCode, 0) << mesh.Output.CStr() << mesh.Errors.CStr();
 	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout Rt28, flags 00000001\n")
 		: FStringView("\n    mesh: 2399 vertices, 12636 indices, 1 section(s), vertex layout Vertex72, RT layout None, flags 00000000\n"))) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh bounds: min ")) << mesh.Output.CStr();
-	EXPECT_TRUE(mesh.Output.Contains("\n    mesh section 0: indices 0 +12636, vertices 0 +2399, material 0, area ")) << mesh.Output.CStr();
+	// Duck's bounds and its one section (area, centroid, bounds) whole, as the runtime's code computes them (the in-process
+	// Duck case proves the Header's section bytes are MeshKernel-Demo.txt's sec and stats); the floats' shortest text, the
+	// bounds' bits too. No target facet: a Win64-Headless cook's are the same.
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh bounds: min -0.692985 0.099293694 -0.61328197, max 0.96179897 1.6396999 0.539252 (bits bf316777 "
+		"3dcb5a7e bf1d000c 3f763875 3fd1e1b0 3f0a0c6b)\n")) << mesh.Output.CStr();
+	EXPECT_TRUE(mesh.Output.Contains("\n    mesh section 0: indices 0 +12636, vertices 0 +2399, material 0, area 7.023517, centroid 0.17203863 "
+		"0.7268048 -0.044209536, bounds -0.692985 0.099293694 -0.61328197 .. 0.96179897 1.6396999 0.539252\n")) << mesh.Output.CStr();
 	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Vertices: chunk 1, 172728 raw bytes (2399 x 72)\n")) << mesh.Output.CStr();
 	EXPECT_TRUE(mesh.Output.Contains("\n    mesh stream Indices: chunk 2, 50544 raw bytes (12636 x 4)\n")) << mesh.Output.CStr();
 	EXPECT_TRUE(mesh.Output.Contains(bRhi ? FStringView("\n    mesh stream RtVertices: chunk 3, 67172 raw bytes (2399 x 28)\n")
@@ -870,15 +875,13 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	EXPECT_EQ(mesh.Output.Contains(FString::Format(" 67172 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "rt")).View()), bRhi)
 		<< "the RtVertices chunk is the golden's rt: " << mesh.Output.CStr();
 
-	// dump asset of the model: its imports in order, each named by the registry.
+	// dump asset of the model: its imports in order (one block: the mesh, then the materials in Assimp's order), each named by
+	// the registry.
 	const test::SProcessResult model = run({ "dump", "asset", FString(DuckPath) });
 	EXPECT_EQ(model.ExitCode, 0) << model.Output.CStr() << model.Errors.CStr();
-	EXPECT_TRUE(model.Output.Contains("\n    model: mesh import 0, 2 material(s), 0 node(s)\n")) << model.Output.CStr();
-	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model mesh: import 0 = {}\n", meshPath).View())) << model.Output.CStr();
-	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model material 0: import 1 = {}\n", SubPath(DuckPath, "material:blinn3-fx")).View()))
-		<< model.Output.CStr();
-	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model material 1: import 2 = {}\n", SubPath(DuckPath, DefaultMaterialLabel)).View()))
-		<< model.Output.CStr();
+	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model: mesh import 0, 2 material(s), 0 node(s)\n    model mesh: import 0 = {}\n"
+		"    model material 0: import 1 = {}\n    model material 1: import 2 = {}\n", meshPath, SubPath(DuckPath, "material:blinn3-fx"),
+		SubPath(DuckPath, DefaultMaterialLabel)).View())) << model.Output.CStr();
 
 	// size: the cook report's per-type totals hold the model and its mesh.
 	const FStringView targetName = GetTargetDesc(target).Name;
