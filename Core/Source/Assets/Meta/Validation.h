@@ -56,11 +56,17 @@
  *	           `sub: "variant:<Space>"`, or to use a texture of this root. It reads the
  *	           document, so not with bQuick but for Paths. A default-string use is no document's: the GPU scene logs the
  *	           same code once per texture and slot space at run time when a claim's texture is published in another space.
+ *	  MIG002   since M9a (decision 42), the `_mat<N>` pattern: in a repository root whose Schemas/Migrations.yml records
+ *	           model-materials, a `<stem>_mat<N>.frt` material document gets a warning when a current Model.Gltf sibling
+ *	           (`.gltf` or `.glb`) has a SubAssets.Remap map and a label for N (including Assimp's appended default), and
+ *	           neither sibling's Remap names the document nor does its base name a sub-asset of either sibling. A root without
+ *	           the step gets no warning (MIG001 covers a root behind). The message says to run FRT.bat assets migrate model-materials
+ *	           --material-uses=<file> (with --engine on /Engine) to make it an override, or rename it if it is
+ *	           standalone. It reads the files, so it is skipped with bQuick except for Paths.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
  *	  keep the id of the label, not of the row (`"row:Gold": "row:GoldPile"`), a warning with no code.
- *	MIG002's last legacy pattern (`<stem>_mat<N>` beside a model without SubAssets.Remap) goes with M9a's step.
  *	DATA010  what the cross-asset validators report (RunDataValidators, Assets/Validation/DataValidator.h; §6.8 layer 3,
  *	           M6 decision 30), each result with the severity its validator gave and a message that starts with the
  *	           validator's name. A result is about a set of records, reported on one: a whole run takes it when that

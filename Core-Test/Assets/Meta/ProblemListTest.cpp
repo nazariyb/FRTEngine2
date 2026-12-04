@@ -18,7 +18,10 @@
 // fix-it (`migrate texture-colorspaces`); a field whose texture or variant is built in its slot's space is none, and a root
 // that does not record the step reports none (MIG001 covers it). A texture of another repository root, which this root's
 // step never migrates, gets a message naming that root and the variant to list and claim instead of the step.
-// Each test holds at most four files and drives the lifecycle with its own clock (Settle), never with sleeps.
+// From M9a (decision 42), a root recording model-materials reports MIG002 for a leftover `_mat<N>` document when a current
+// `.gltf` or `.glb` sibling has a Remap block and a label for N, unless either sibling links it through Remap or the document's base.
+// The fixtures use small file sets, with extra documents in the model-material test to cover the Assimp indices, and
+// drive the lifecycle with their own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -39,6 +42,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/GltfParse.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -845,4 +849,209 @@ TEST(ProblemList, ATextureOfAnotherRootUsedInAnotherSpaceIsMig002NamingThatRootA
 		"/Engine/Textures/Шум.png }}\n", GuidD)));
 	const std::vector<SProblemEntry> claimed = rig.List();
 	EXPECT_EQ(count(claimed), 0) << "the field claims the Normal variant: " << Describe(claimed).CStr();
+}
+
+namespace
+{
+constexpr FStringLiteral ModelMaterialLedger = "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n";
+constexpr FStringLiteral MaterialDocument = "$type: frt.Material\n$version: 4\n";
+
+// Both primitives are reached through the default scene, so Assimp imports both materials before appending its default.
+void WriteModelMaterialSource (const CProblemTree& Tree, FStringView Path)
+{
+	const bool bGlb = Path.EndsWith<ESearchCase::IgnoreCaseAscii>(".glb");
+	FString json(R"({
+		"asset":{"version":"2.0"},
+		"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+		"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0},{"attributes":{"POSITION":0},"material":1}]}],
+		"materials":[{"name":"Тіло"},{}],
+		"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+		"bufferViews":[{"buffer":0,"byteLength":36,"target":34962}],
+		"buffers":[{)");
+	if (!bGlb)
+	{
+		json += R"("uri":"Качка.bin",)";
+	}
+	json += R"("byteLength":36}]
+	})";
+	const uint8 triangle[36] = {
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 128, 63, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 0
+	};
+	if (!bGlb)
+	{
+		Tree.WriteProjectContent(Path, json);
+		ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path).parent_path() / FStringView("Качка.bin").ToPath(), triangle));
+		return;
+	}
+
+	// A GLB embeds the same triangle in its BIN chunk and pads the JSON chunk to a four-byte boundary.
+	const std::span<const uint8> jsonBytes = json.View().AsBytes();
+	const uint32 jsonLength = (json.Len() + 3u) & ~3u;
+	constexpr uint32 binLength = sizeof(triangle);
+	const uint32 totalLength = GlbHeaderBytes + GlbChunkHeaderBytes + jsonLength + GlbChunkHeaderBytes + binLength;
+	std::vector<uint8> glb;
+	glb.reserve(totalLength);
+	const auto appendU32 = [&] (uint32 Value)
+	{
+		for (uint32 i = 0u; i < 4u; ++i)
+		{
+			glb.push_back(static_cast<uint8>(Value >> (8u * i)));
+		}
+	};
+	appendU32(GlbMagic);
+	appendU32(2u);
+	appendU32(totalLength);
+	appendU32(jsonLength);
+	appendU32(GlbJsonChunkType);
+	glb.insert(glb.end(), jsonBytes.begin(), jsonBytes.end());
+	glb.insert(glb.end(), jsonLength - json.Len(), ' ');
+	appendU32(binLength);
+	appendU32(GlbBinChunkType);
+	glb.insert(glb.end(), triangle, triangle + binLength);
+	ASSERT_TRUE(platform::WriteFileBytes(Tree.Abs(Path), glb));
+}
+
+void WriteRemappedDuck (const CProblemTree& Tree)
+{
+	WriteModelMaterialSource(Tree, "Models/Качка/Качка.gltf");
+	Tree.WriteMeta("Models/Качка/Качка.gltf", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+		"{{ $asset: {}, path: /Project/Models/Качка/Качка_mat0.frt }}\n", MetaText(GuidA), GuidB));
+	Tree.WriteProjectContent("Models/Качка/Качка_mat0.frt", MaterialDocument);
+	Tree.WriteMeta("Models/Качка/Качка_mat0.frt", MetaText(GuidB));
+}
+}
+
+// MIG002's `_mat<N>` pattern (M9a decision 42; Validation.h): beside a model whose meta's SubAssets.Remap names only
+// Качка_mat0, the documents named as its material 1 (`material:#1`) and as Assimp's appended default (`material:#default`)
+// are MIG002 once the root records model-materials, each message naming its label, the step and the rename; the remapped
+// one is not, nor _mat7, which names no material of the model (no label). In a root that does not record the step (behind:
+// MIG001 covers it) none is. This fixture needs four material documents and the model with its buffer to cover a remap,
+// two labels and an index past the labels.
+TEST(ProblemList, ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002OnceTheRootRecordsModelMaterials)
+{
+	CProblemTree tree("Матеріали качки");
+	WriteRemappedDuck(tree);
+	tree.WriteProjectContent("Models/Качка/Качка_mat1.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка/Качка_mat1.frt", MetaText(GuidC));
+	tree.WriteProjectContent("Models/Качка/Качка_mat2.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка/Качка_mat2.frt", MetaText(GuidD));
+	tree.WriteProjectContent("Models/Качка/Качка_mat7.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка/Качка_mat7.frt", MetaText("23a78f12e2cd41eaa48f72b9b8446734"));
+	const std::filesystem::path ledger = tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml";
+	test::rules::WriteFile(ledger, ModelMaterialLedger);
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const auto count = [] (std::span<const SProblemEntry> Entries)
+	{
+		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+	};
+	const std::vector<SProblemEntry> before = rig.List();
+	EXPECT_EQ(count(before), 0) << Describe(before).CStr();
+
+	test::rules::WriteFile(ledger, FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	const std::vector<SProblemEntry> migrated = rig.List();
+	EXPECT_EQ(count(migrated), 2) << Describe(migrated).CStr();
+	const SProblemEntry* unnamed = Find(migrated, Mig002, P("Models/Качка/Качка_mat1.frt"));
+	ASSERT_NE(unnamed, nullptr) << Describe(migrated).CStr();
+	EXPECT_EQ(unnamed->Problem.Severity, ESeverity::Warning);
+	EXPECT_TRUE(unnamed->Problem.Message.Contains("material:#1"));
+	EXPECT_TRUE(unnamed->Problem.Message.Contains("migrate model-materials --material-uses="));
+	EXPECT_TRUE(unnamed->Problem.Message.Contains("rename it if it is standalone"));
+	const SProblemEntry* appended = Find(migrated, Mig002, P("Models/Качка/Качка_mat2.frt"));
+	ASSERT_NE(appended, nullptr) << Describe(migrated).CStr();
+	EXPECT_TRUE(appended->Problem.Message.Contains("material:#default"));
+	EXPECT_EQ(Find(migrated, Mig002, P("Models/Качка/Качка_mat0.frt")), nullptr);
+	EXPECT_EQ(Find(migrated, Mig002, P("Models/Качка/Качка_mat7.frt")), nullptr);
+}
+
+// A `_mat<N>` document the Remap block does not name but whose own base: names a material of that model (a migrated
+// override that is not the model's Remap target, or one a person wrote) is no MIG002.
+TEST(ProblemList, AModelMaterialDocumentWhoseBaseNamesTheModelsMaterialIsNoMig002)
+{
+	CProblemTree tree("Базовий матеріал");
+	WriteRemappedDuck(tree);
+	tree.WriteProjectContent("Models/Качка/Качка_mat1.frt", FString::Format("{}base: {{ $asset: {}, sub: \"material:#1\" }}\n",
+		MaterialDocument, GuidA));
+	tree.WriteMeta("Models/Качка/Качка_mat1.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	EXPECT_EQ(Find(entries, Mig002, P("Models/Качка/Качка_mat1.frt")), nullptr) << Describe(entries).CStr();
+}
+
+// A `_mat<N>` document beside a model whose meta has no Remap block is no MIG002 even where the root records
+// model-materials: the migration saw no model use of it, so it is standalone by evidence (Demo's cube_mat0 beside Cube.gltf).
+TEST(ProblemList, AModelMaterialDocumentBesideAModelWithNoRemapBlockIsNoMig002)
+{
+	CProblemTree tree("Окремий матеріал");
+	WriteModelMaterialSource(tree, "Models/Куб.gltf");
+	tree.WriteMeta("Models/Куб.gltf", MetaText(GuidA));
+	tree.WriteProjectContent("Models/Куб_mat0.frt", MaterialDocument);
+	tree.WriteMeta("Models/Куб_mat0.frt", MetaText(GuidB));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	EXPECT_EQ(Find(entries, Mig002, P("Models/Куб_mat0.frt")), nullptr) << Describe(entries).CStr();
+}
+
+// A remapped .glb beside a `_mat<N>` document can produce MIG002 even when the .gltf beside it has no Remap block.
+// Previously the .gltf hit ended the lookup and the document got no warning.
+TEST(ProblemList, AGlbSiblingWithARemapBlockReportsMig002WhenTheGltfSiblingHasNoRemapBlock)
+{
+	CProblemTree tree("Дві моделі качки");
+	WriteModelMaterialSource(tree, "Models/Качка.gltf");
+	tree.WriteMeta("Models/Качка.gltf", MetaText(GuidA));
+	WriteModelMaterialSource(tree, "Models/Качка.glb");
+	tree.WriteMeta("Models/Качка.glb", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+		"{{ $asset: {}, path: /Project/Models/Качка_mat0.frt }}\n", MetaText(GuidB), GuidD));
+	tree.WriteProjectContent("Models/Качка_mat0.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка_mat0.frt", MetaText(GuidD));
+	tree.WriteProjectContent("Models/Качка_mat1.frt", MaterialDocument);
+	tree.WriteMeta("Models/Качка_mat1.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> entries = rig.List();
+	const SProblemEntry* leftover = Find(entries, Mig002, P("Models/Качка_mat1.frt"));
+	ASSERT_NE(leftover, nullptr) << Describe(entries).CStr();
+	EXPECT_EQ(leftover->Problem.Severity, ESeverity::Warning);
+	EXPECT_TRUE(leftover->Problem.Message.Contains("'/Project/Models/Качка.glb' (material:#1)")) << Describe(entries).CStr();
+}
+
+// A model's former path cannot make it a sibling of a `_mat<N>` document left behind when the model moved.
+// Previously FindByPath followed the former path and validation reported MIG002 for the document.
+TEST(ProblemList, AModelMaterialDocumentAtAModelsFormerPathIsNoMig002)
+{
+	CProblemTree tree("Переміщена качка");
+	WriteModelMaterialSource(tree, "Models/New/Качка.gltf");
+	tree.WriteMeta("Models/New/Качка.gltf", FString::Format("{}SubAssets:\n  Remap:\n    \"material:Тіло\": "
+		"{{ $asset: {}, path: /Project/Models/New/Качка_mat0.frt }}\nFormerPaths:\n  - /Project/Models/Old/Качка.gltf\n", MetaText(GuidA), GuidB));
+	tree.WriteProjectContent("Models/New/Качка_mat0.frt", MaterialDocument);
+	tree.WriteMeta("Models/New/Качка_mat0.frt", MetaText(GuidB));
+	tree.WriteProjectContent("Models/Old/Качка_mat1.frt", MaterialDocument);
+	tree.WriteMeta("Models/Old/Качка_mat1.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml", FString::Format("{}  - model-materials\n", ModelMaterialLedger));
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const auto view = rig.Registry->Acquire();
+	const std::optional<SRecordId> moved = view->FindByPath(P("Models/New/Качка.gltf"));
+	ASSERT_TRUE(moved.has_value());
+	ASSERT_EQ(view->FindByPath(P("Models/Old/Качка.gltf")), moved);
+	ASSERT_TRUE(view->FindByPath(P("Models/Old/Качка_mat1.frt")).has_value());
+	const std::vector<SProblemEntry> entries = rig.List();
+	EXPECT_EQ(Find(entries, Mig002, P("Models/Old/Качка_mat1.frt")), nullptr) << Describe(entries).CStr();
 }
