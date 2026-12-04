@@ -382,6 +382,7 @@ std::optional<SBuildExclusion> FindBuildExclusion (const SRecordBuilds& Builds, 
 	out.StateAppends = After.StateAppends - Before.StateAppends;
 	out.JournalAppends = After.JournalAppends - Before.JournalAppends;
 	out.Publications = After.Publications - Before.Publications;
+	out.Translated = After.Translated - Before.Translated;   // M9a decision 12: the cook summary's translated (decision 44)
 	return out;
 }
 
