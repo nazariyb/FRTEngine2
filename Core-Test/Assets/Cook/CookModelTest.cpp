@@ -922,5 +922,16 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	// Each of its two cooks from an empty DDC translated and imported Duck exactly once (decision 38; what V9's nightly
 	// checks per cook).
 	EXPECT_TRUE(verify.Output.Contains("\"cooks\":[{\"translated\":1,\"imports\":1},{\"translated\":1,\"imports\":1}],")) << verify.Output.CStr();
+
+	// size --ddc after the model's file is gone: its Translate step's value, which BuildState still points at, stays under
+	// Intermediate (known by the step's builder, though the registry has no record of the model any more), and the model's
+	// own steps count under "(no record)".
+	std::filesystem::remove(project / "Content" / DuckFolder.ToPath() / "Duck.gltf", ec);
+	std::filesystem::remove(project / "Content" / DuckFolder.ToPath() / "Duck.gltf.meta", ec);
+	const test::SProcessResult gone = run({ "size", "--ddc", "--json" });
+	EXPECT_EQ(gone.ExitCode, 0) << gone.Output.CStr() << gone.Errors.CStr();
+	EXPECT_TRUE(gone.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"Intermediate\",\"values\":1,")) << gone.Output.CStr();
+	EXPECT_TRUE(gone.Output.Contains("{\"kind\":\"ddcType\",\"assetType\":\"(no record)\",")) << gone.Output.CStr();
+	EXPECT_FALSE(gone.Output.Contains("\"assetType\":\"frt.Model\"")) << gone.Output.CStr();
 #endif
 }

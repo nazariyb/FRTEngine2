@@ -623,22 +623,20 @@ FString GetStepAssetType (const assets::CRegistryView& View, FStringView Asset)
 }
 
 /**
- * What size --ddc counts a step's values under: an importer's Translate step (M9a decision 12: the step of a record whose
- * importer names a Translate builder, BuildState's { record GUID, that builder }) under "Intermediate", the DDC bucket its
- * value lives in - it is no asset of its own, and every step of the file's records reads it; any other step under its
- * asset's type.
+ * What size --ddc counts a step's values under: an importer's Translate step (M9a decision 12: BuildState's { record GUID,
+ * the builder an importer names as its TranslateBuilder }) under "Intermediate", the DDC bucket its value lives in - it is
+ * no asset of its own, and every step of the file's records reads it - known by its builder alone, so the step of a record
+ * the registry no longer has (a deleted model's, kept in BuildState until a GC) is counted there too; any other step under
+ * its asset's type.
  */
 FString GetStepBucket (const assets::CRegistryView& View, const assets::SBuildStateEntry& Entry)
 {
 	const FStringView asset = Entry.Step.Asset.View();
 	if (asset.Find('#') == FStringView::NotFound)
 	{
-		const std::optional<assets::SGuid> guid = assets::SGuid::Parse(asset);
-		const std::optional<assets::SRecordId> record = guid ? View.Find(assets::SAssetId { *guid, 0u }) : std::nullopt;
-		const assets::SImporterDesc* importer = record ? assets::FindImporter(View.GetImporterName(*record)) : nullptr;
-		if (importer != nullptr)
+		for (const assets::SImporterDesc& importer : assets::GetImporters())
 		{
-			const FString builder = assets::GetTranslateBuilder(*importer);
+			const FString builder = assets::GetTranslateBuilder(importer);
 			if (!builder.IsEmpty() && builder == Entry.Step.Builder)
 			{
 				return "Intermediate";
