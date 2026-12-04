@@ -6,7 +6,9 @@
 //   slots FindSlot gives for its imports as authored: a zero GUID is the model itself (its slot's GUID with the import's
 //   sub-id), any other id is resolved through ResolveId; a Failed material's slot is taken (its handle serves that
 //   material's Failed placeholder), a material import naming no slot is a null handle, and a mesh import naming no slot
-//   fails the model (LOAD001; LOAD003 in Release);
+//   fails the model (LOAD001; LOAD003 in Release); an import whose slot is of another type than its role (a material import
+//   naming the mesh, the mesh import naming a material) fails the model naming the import, while a slot with no type at all
+//   (an unknown id's Failed slot) is taken as before;
 // - a Header or a chunk set that is not one cooked model - the container, an import index outside the table, a node table,
 //   a material count the payload's size does not hold, a bulk chunk - is refused by Decode naming what is wrong;
 // - the placeholders are a model with no mesh and no material, Loading and Failed alike; the type has no pool (CpuData);
@@ -18,7 +20,8 @@
 // - and the builder and the loader agree (dev builds): what the real Model builder (K9b) makes of Demo's Duck decodes into
 //   its mesh:#flat and its two materials (blinn3-fx, then Assimp's appended #default), each the slot of its label's id.
 // How each was seen to fail: mutations of ModelType.cpp (the self GUID ignored, so a zero-GUID import resolves through
-// ResolveId alone; a mesh naming no slot left null instead of failing; the handles written in reverse) each failed its case.
+// ResolveId alone; a mesh naming no slot left null instead of failing; the handles written in reverse) each failed its case;
+// without the type check the wrong-type case finalized a model whose material handle names the mesh's slot.
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -92,10 +95,11 @@ std::vector<uint8> MakeModelHeader (std::span<const SCookedImport> Materials)
 class CModelLoad
 {
 public:
-	HAsset AddSlot (SAssetId64 Id, EAssetState State, const void* Payload = nullptr)
+	HAsset AddSlot (SAssetId64 Id, EAssetState State, const void* Payload = nullptr, reflect::TypeId Type = reflect::InvalidTypeId)
 	{
 		SSlotInit init;
 		init.Id64 = Id;
+		init.Type = Type;
 		init.Payload = Payload;
 		const HAsset slot = Driver.Table.CreateSlot(init);
 		Driver.Table.SetState(slot, State);
@@ -251,6 +255,55 @@ TEST(ModelTypeTest, AModelWhoseMeshNamesNoSlotOfItsLoadFailsAndOneWithNoMaterial
 	EXPECT_TRUE(ModelOf(empty).Materials.empty());
 	EXPECT_EQ(ModelOf(empty).Mesh.Handle, load.Slots.at(IdOfLabel(ModelGuid, FlatMeshLabel).Value));
 	EXPECT_EQ(GetModelAssetType().GetReloadCost(empty.Payload), 0u);
+}
+
+TEST(ModelTypeTest, AnImportWhoseSlotIsOfAnotherTypeThanItsRoleFailsTheModelNamingIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const reflect::TypeId meshType = assets::detail::TRefTypeIds<graphics::SMesh>::GetType();
+	const reflect::TypeId materialType = assets::detail::TRefTypeIds<graphics::SMaterial>::GetType();
+	ASSERT_NE(meshType, reflect::InvalidTypeId);
+	ASSERT_NE(materialType, reflect::InvalidTypeId);
+	const graphics::SMesh meshPayload {};
+
+	// A material import naming the model's own mesh:#flat (an in-range index of a malformed table): the GPU scene would read
+	// the mesh's payload as an SMaterial.
+	{
+		CModelLoad load;
+		(void)load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &meshPayload, meshType);
+		const SCookedImport materials[] = { { SGuid {}, MakeSubId(FlatMeshLabel) } };
+		const std::vector<std::vector<uint8>> chunks = { MakeModelHeader(materials) };
+		const SDriveResult result = load.Load(chunks, load.AddModelSlot(ModelGuid));
+		ASSERT_EQ(result.Decode, EDecodeResult::Ok) << result.ErrorText.CStr();
+		EXPECT_EQ(result.Finalize, EFinalizeResult::Failed) << "a model whose material handle names its mesh's slot";
+		EXPECT_EQ(result.ErrorCode, ExpectedFailure);
+		EXPECT_TRUE(result.ErrorText.Contains("its material 0 (import 1:") && result.ErrorText.Contains("frt.Mesh, not frt.Material"))
+			<< result.ErrorText.CStr();
+	}
+	// The mesh import naming a material.
+	{
+		CModelLoad load;
+		const int materialPayload = 0;
+		(void)load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &materialPayload, materialType);
+		const std::vector<std::vector<uint8>> chunks = { MakeModelHeader({}) };
+		const SDriveResult result = load.Load(chunks, load.AddModelSlot(ModelGuid));
+		EXPECT_EQ(result.Finalize, EFinalizeResult::Failed);
+		EXPECT_TRUE(result.ErrorText.Contains("its mesh (import 0:") && result.ErrorText.Contains("frt.Material, not frt.Mesh"))
+			<< result.ErrorText.CStr();
+	}
+	// Each of the right type finalizes.
+	{
+		CModelLoad load;
+		const HAsset mesh = load.AddSlot(IdOfLabel(ModelGuid, FlatMeshLabel), EAssetState::Ready, &meshPayload, meshType);
+		const HAsset material = load.AddSlot(IdOfLabel(ModelGuid, "material:a"), EAssetState::Ready, nullptr, materialType);
+		const SCookedImport materials[] = { { SGuid {}, MakeSubId("material:a") } };
+		const std::vector<std::vector<uint8>> chunks = { MakeModelHeader(materials) };
+		const SDriveResult result = load.Load(chunks, load.AddModelSlot(ModelGuid));
+		ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
+		EXPECT_EQ(ModelOf(result).Mesh.Handle, mesh);
+		ASSERT_EQ(ModelOf(result).Materials.size(), 1u);
+		EXPECT_EQ(ModelOf(result).Materials[0].Handle, material);
+	}
 }
 
 TEST(ModelTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecode)

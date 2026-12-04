@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/MeshTypes.h"
@@ -12,6 +13,7 @@
 #include "Graphics/Mesh.h"
 #include "Graphics/Model.h"
 #include "Memory/Memory.h"
+#include "Reflect/TypeRegistry.h"
 
 
 // frt.Model's loader (ModelType.h; AssetManager-Design §6.2, §8.5, §8.9, §9.1; M9a decisions 2, 21, 33, 36; pieces S0b and
@@ -28,7 +30,10 @@
 // another slot loads again in its own). A slot is taken in whatever state it is in: a Failed material's handle serves that
 // material's Failed placeholder. A material import that names no slot keeps a null handle (the GPU scene draws the
 // default material for it, as for an out-of-range MaterialIndex); a mesh import that names no slot fails the model, which
-// would draw nothing. The payload, graphics::SRenderModel (Graphics/Model.h), lives in TLSF, its
+// would draw nothing. A slot of another type than its import's role (a malformed import table naming the mesh as a
+// material, say) fails the model too, naming the import: its payload would be read as the role's (the GPU scene reads a
+// material handle's payload as an SMaterial). A slot with no type at all - the Failed slot of an id no catalog holds, whose
+// own failure logged it - is no mismatch. The payload, graphics::SRenderModel (Graphics/Model.h), lives in TLSF, its
 // Materials a TAssetSpan over Decode's block. Unload frees it; a model holds no GPU data (its slots are CpuData, its
 // mesh's pool is the mesh's). A model that cannot load is LOAD001 in dev builds and LOAD003 in a package (§13.4), and its
 // slot serves the Failed placeholder, a model with no mesh and no material, as Loading does (decision 36).
@@ -66,6 +71,26 @@ EFinalizeResult FailFinalize (SFinalizeContext& Context, FString Text)
 [[nodiscard]] std::span<const uint8> BytesOf (const SAssetHeapBlock& Block) noexcept
 {
 	return std::span<const uint8>(static_cast<const uint8*>(Block.GetData()), static_cast<size_t>(Block.GetSize()));
+}
+
+// Empty when Slot may serve as a T (its type is T's, or it has none: a reference that resolves to nothing); else what it is.
+template <typename T>
+[[nodiscard]] FString DescribeWrongType (HAsset Slot)
+{
+	const CSlotTable* const table = CSlotTable::GetCurrent();
+	const reflect::TypeId type = table != nullptr ? table->GetType(Slot) : reflect::InvalidTypeId;
+	if (type == reflect::InvalidTypeId || type == detail::TRefTypeIds<T>::GetType())
+	{
+		return FString();
+	}
+	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(type);
+	return FString::Format("an asset of type {}, not {}", info != nullptr ? info->Name : FStringView("an unregistered type"),
+		reflect::TTypeTraits<T>::Name);
+}
+
+[[nodiscard]] FString DescribeImport (uint32 Index, const SCookedImport& Import)
+{
+	return FString::Format("import {}: {}, sub-id {:016x}", Index, Import.Guid.IsValid() ? Import.Guid.ToString() : FString("this asset"), Import.SubId);
 }
 
 // Finalize's imports, resolved as authored (decision 22) and taken through FindSlot (decision 2).
@@ -196,15 +221,25 @@ public:
 		const HAsset mesh = imports.FindSlot(meshImport);
 		if (!mesh.IsValid())
 		{
-			return FailFinalize(Context, FString::Format("its mesh (import {}: {}, sub-id {:016x}) is no asset this load holds", model.MeshImport,
-				meshImport.Guid.IsValid() ? meshImport.Guid.ToString() : FString("this asset"), meshImport.SubId));
+			return FailFinalize(Context, FString::Format("its mesh ({}) is no asset this load holds", DescribeImport(model.MeshImport, meshImport)));
+		}
+		if (FString wrong = DescribeWrongType<graphics::SMesh>(mesh); !wrong.IsEmpty())
+		{
+			return FailFinalize(Context, FString::Format("its mesh ({}) is {}", DescribeImport(model.MeshImport, meshImport), wrong));
 		}
 		if (materialCount != 0u)
 		{
 			auto* const handles = static_cast<SMaterialHandle*>(In.Blocks[HandlesBlock].GetData());
 			for (uint64 i = 0u; i < materialCount; ++i)
 			{
-				handles[i] = SMaterialHandle { imports.FindSlot(model.Imports[model.MaterialImports[i]]) };
+				const SCookedImport& import = model.Imports[model.MaterialImports[i]];
+				const HAsset material = imports.FindSlot(import);
+				if (FString wrong = material.IsValid() ? DescribeWrongType<graphics::SMaterial>(material) : FString(); !wrong.IsEmpty())
+				{
+					std::memset(handles, 0, static_cast<size_t>(materialCount * sizeof(SMaterialHandle)));
+					return FailFinalize(Context, FString::Format("its material {} ({}) is {}", i, DescribeImport(model.MaterialImports[i], import), wrong));
+				}
+				handles[i] = SMaterialHandle { material };
 			}
 		}
 
