@@ -16,7 +16,8 @@
 //   record holds (`-`) leaves every leaf to the default. Recordings are optional for a root with a glTF model;
 // - the slots of glTF materials with builds decide their textures' spaces (M9a decision 41), including URI escape
 //   decoding when the as-written probe finds no texture. A glTF that fails to parse is refused and leaves the step
-//   unrecorded. A model material ends a document's `base:` chain, decides every leaf for recorded defaults, and
+//   unrecorded. A slot takes the image Assimp imports (a KHR_texture_basisu source when the glTF lists the extension in
+//   extensionsUsed). A model material ends a document's `base:` chain, decides every leaf for recorded defaults, and
 //   contributes its slots once for the model;
 // - a root whose Schemas/Migrations.yml does not record material-refs, or that holds a REF007, is refused writing nothing;
 // - a mismatch the plan check finds (its test seam) aborts the root before any write: no byte or modification time moves;
@@ -756,6 +757,44 @@ TEST(MigrateTextures, AGltfThatDoesNotParseIsRefusedAndTheStepIsNotRecorded)
 	EXPECT_EQ(ReadText(ledger), before);
 	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
 	EXPECT_EQ(project.ReadMeta("Models/Skull/Normal.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
+}
+
+// A texture with a KHR_texture_basisu source, in a glTF whose extensionsUsed lists the extension, is the basisu image for
+// Assimp (Texture::Read, glTF2Asset.inl), so the built model material never claims the fallback PNG: the PNG is no use and
+// its meta keeps its bytes and time. Without extensionsUsed Assimp ignores the extension, and the PNG is a Normal use.
+// Before the fix the fallback was counted in both cases and became Normal.
+TEST(MigrateTextures, AGltfSlotWhoseTextureHasABasisuImageCountsTheImageAssimpImports)
+{
+	CTextureProject project("Джерело текстури");
+	const FStringView declarations = R"("images":[{"uri":"Fallback.png"},{"uri":"Normal.ktx2"}],
+		"textures":[{"source":0,"extensions":{"KHR_texture_basisu":{"source":1}}}],
+		"materials":[{"normalTexture":{"index":0}}])";
+	WriteGltf(project, FString::Format("\"extensionsUsed\":[\"KHR_texture_basisu\"],{}", declarations));
+	// The texture importer does not claim .ktx2, so only the fallback has a texture record the migration could use.
+	project.WriteTexture("Models/Skull/Fallback.png", NormalGuid, 5u);
+	const auto fallbackMeta = project.Abs("Models/Skull/Fallback.png.meta");
+	const auto before = SnapshotFiles(project.Root());
+	{
+		CMigrateRig rig(project, true);
+		ASSERT_TRUE(rig.bOpened);
+		ASSERT_TRUE(rig.HasSubAsset(ModelGuid, "material:#0"));
+		const SMigrateResult result = rig.Run();
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u) << Describe(result).CStr();
+		EXPECT_FALSE(rig.Output.Has("glTF slot(s)")) << rig.Output.Joined().CStr();
+	}
+	const auto after = SnapshotFiles(project.Root());
+	EXPECT_TRUE(after.at(fallbackMeta) == before.at(fallbackMeta));
+
+	WriteGltf(project, declarations);
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
+	EXPECT_EQ(project.ReadMeta("Models/Skull/Fallback.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
+	EXPECT_TRUE(rig.Output.Has("Fallback.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s), 0 default(s) and 1 glTF slot(s))"))
+		<< rig.Output.Joined().CStr();
 }
 
 // A document whose base: names a model's material (what `migrate model-materials` writes from M9a) reads without a

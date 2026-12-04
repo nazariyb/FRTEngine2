@@ -919,9 +919,17 @@ public:
 		return std::nullopt;
 	}
 
-	void CollectModelSlot (FStringView Model, FStringView Label, uint32 Slot, const cgltf_texture_view& TextureView)
+	void CollectModelSlot (FStringView Model, FStringView Label, uint32 Slot, const cgltf_texture_view& TextureView, bool bUsesBasisu)
 	{
-		const cgltf_image* image = TextureView.texture != nullptr ? TextureView.texture->image : nullptr;
+		if (TextureView.texture == nullptr)
+		{
+			return;
+		}
+		const cgltf_texture& gltfTexture = *TextureView.texture;
+		// Assimp's Texture::Read (glTF2Asset.inl) uses the Basis Universal source when the document lists the extension
+		// and the texture supplies that source, so the slot must claim that same image.
+		const cgltf_image* image = bUsesBasisu && gltfTexture.has_basisu && gltfTexture.basisu_image != nullptr
+			? gltfTexture.basisu_image : gltfTexture.image;
 		if (image == nullptr || image->uri == nullptr)
 		{
 			return;
@@ -994,6 +1002,15 @@ public:
 					"for a person, and the step stays unrecorded until it can be read", ToDisplayText(model))));
 				continue;
 			}
+			bool bUsesBasisu = false;
+			for (cgltf_size i = 0; i < data->extensions_used_count; ++i)
+			{
+				if (FStringView(data->extensions_used[i]) == "KHR_texture_basisu")
+				{
+					bUsesBasisu = true;
+					break;
+				}
+			}
 			const std::vector<uint32> order = GltfAssimpMaterialOrder(*data);
 			for (const uint32 index : order)
 			{
@@ -1015,7 +1032,7 @@ public:
 				static_assert(sizeof(views) / sizeof(views[0]) == Slots.size());
 				for (uint32 slot = 0u; slot < Slots.size(); ++slot)
 				{
-					CollectModelSlot(model, label, slot, *views[slot]);
+					CollectModelSlot(model, label, slot, *views[slot], bUsesBasisu);
 				}
 			}
 		}
