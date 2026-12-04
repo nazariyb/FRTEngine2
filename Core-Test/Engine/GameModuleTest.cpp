@@ -524,6 +524,32 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
 }
 
+// M9a decision 1 for a module the loader refuses before its version can be asked (a v9 DLL importing what v10 removed: the
+// OS loader fails on its imports): the refusal still names the README note. A file that is no DLL stands in for it here (the
+// loader refuses it the same way, before any export is read). Seen failing before the hint: "error 193: ..." alone.
+TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT Модуль 外观 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDir(&dir, [] (const std::filesystem::path* Dir)
+	{
+		std::error_code ignored;
+		std::filesystem::remove_all(*Dir, ignored);
+	});
+	constexpr FStringLiteral name = "Core-TestGameNotADll";
+	ASSERT_TRUE(platform::WriteFileBytes(GetModuleFile(dir, name), std::vector<uint8>(4096u, 0x5au)));
+	CGameModule module;
+	module.SetQuiet(true);
+	EXPECT_FALSE(module.Load(name, dir));
+	EXPECT_FALSE(module.IsLoaded());
+	EXPECT_FALSE(module.IsMissing()) << "the file is there: it does not load";
+	EXPECT_TRUE(module.GetLoadError().StartsWith(FString::Format("cannot load game module '{}'", name))) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().EndsWith(FString::Printf("apply README.md's 'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION)))
+		<< module.GetLoadError().CStr();
+}
+
 // v9 game code (Core-Test/FrozenTemplates/v9/Blank, with the v10 note's edits), rebuilt against today's headers by
 // gameProject, is a v10 module: it registers its two reflected types (BlankData.h's) and touches none of the registrar's
 // asset members.
@@ -1243,15 +1269,15 @@ public:
  * entities as asset ids (the CEntity list in spawn order, then the named ECS entities with a model), the module unloaded
  * again; Error says why when it did not load or build.
  */
-std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView ModuleName,
+std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView GameModuleName,
 	const std::filesystem::path& Directory, FString& Error)
 {
 	std::vector<SEntityAssets> entities;
 	CGameModule module(&Stage.Pool);
 	module.SetQuiet(true);
-	if (!module.Load(ModuleName, Directory))
+	if (!module.Load(GameModuleName, Directory))
 	{
-		Error = FString::Format("{} did not load: {}", ModuleName, module.GetLoadError());
+		Error = FString::Format("{} did not load: {}", GameModuleName, module.GetLoadError());
 		return entities;
 	}
 	Stage.Stage->OnModuleLoaded(module);
@@ -1262,7 +1288,7 @@ std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStag
 		std::unique_ptr<GameInstance> game = world.Initialize() ? module.CreateGame() : nullptr;
 		if (game == nullptr)
 		{
-			Error = FString::Format("{} made no world or no game", ModuleName);
+			Error = FString::Format("{} made no world or no game", GameModuleName);
 		}
 		else
 		{
@@ -1271,7 +1297,7 @@ std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStag
 				Stage.Config });
 			if (!phase.End(600.0))
 			{
-				Error = FString::Format("{}'s BuildWorld phase did not end within 600 s", ModuleName);
+				Error = FString::Format("{}'s BuildWorld phase did not end within 600 s", GameModuleName);
 			}
 			for (const memory::TRefShared<CEntity>& entity : world.GetEntities())
 			{

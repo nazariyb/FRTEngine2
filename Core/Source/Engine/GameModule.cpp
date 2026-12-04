@@ -339,8 +339,12 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 #endif
 	if (module == nullptr)
 	{
-		return Fail(FString::Format("cannot load game module '{}' ({}), error {}{}{}", requested, FString::FromPath(path), error.Code,
-			error.Message.IsEmpty() ? "" : ": ", error.Message));
+		// M9a decision 1: a module built for an older game API version may never reach the version check below - its imports
+		// of what version 10 removed or re-typed (FromMesh, LoadFromFile, LoadOrCreateMaterial returning v9's types) do not
+		// resolve, and the loader refuses the file before FrtGameModuleAbi can answer - so the refusal names the note too.
+		return Fail(FString::Format("cannot load game module '{}' ({}), error {}{}{}; a module built for an older game API version fails "
+			"here when it calls what this engine removed: apply README.md's 'ABI version {}' edits, then rebuild it", requested,
+			FString::FromPath(path), error.Code, error.Message.IsEmpty() ? "" : ": ", error.Message, FRT_GAME_API_VERSION));
 	}
 
 	// A module refused below goes with its hot-reload copy, as Unload takes a loaded one's: nothing of a build that did not
