@@ -95,7 +95,9 @@ class CWorkerPool;
  * the first stored (or in-memory) output after the file changed replaces it. One a module reload left undecodable (decision
  * 24: a type gone or its cook SchemaHash changed, or a table's row LayoutHash; a data asset's layout or a DefaultsHash
  * alone does not) is not served: Ensure answers Building while a transient build of it runs or waits (the dirty-documents hook's,
- * decision 25), else the stored output replaces it.
+ * decision 25), else the stored output replaces it. A failed unsaved build says why: its own lines, the scheduler's (an
+ * input that failed) and each failed input's own failure, every line logged as its warning; GetFailure answers them for an
+ * id no Ensure has asked for, until a later build of the edit publishes.
  * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
  * build dropped for the output of its changed file or schema, and (decision 55) every Ready or failed asset whose step's
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which

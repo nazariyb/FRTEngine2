@@ -28,7 +28,9 @@
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
-//   holds - no second translation - in this service and the next;
+//   holds - no second translation - in this service and the next; a transient build of the record's main asset fails on
+//   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
+//   the transient build's warning;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
 //   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
@@ -79,6 +81,8 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -1330,6 +1334,61 @@ TEST_F(BuildServiceTranslateTest, ATranslateFailureFailsEachStepOnceWithBuild001
 		EXPECT_TRUE(Failure(next, id).Contains("BUILD001 error: its Translate step")) << Failure(next, id).CStr();
 	}
 	EXPECT_EQ(GTranslateRuns.load(), 0u) << "the recorded failure holds: no second translation";
+}
+
+namespace
+{
+// The non-empty lines of a failure (GetFailure joins them with a newline).
+uint32 CountLines (const FString& Text)
+{
+	uint32 lines = 0u;
+	for (const FStringView line : Text.View().Lines())
+	{
+		lines += line.IsEmpty() ? 0u : 1u;
+	}
+	return lines;
+}
+}
+
+// A transient build (an unsaved edit of the record's main asset) fails on its failed Translate step without a line of its
+// own - it only restarted for that input - so it says why with the scheduler's line and that step's own failure: GetFailure
+// answers them (nothing Ensured the asset), every line is the transient build's warning, and nothing is published. Seen
+// failing against 8d60f183's BuildService.cpp (M9a T9-fix2): no warning was logged and GetFailure answered false.
+TEST_F(BuildServiceTranslateTest, AFailedTransientBuildSaysWhyWithItsFailedInputsOwnFailure)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService(false);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	test::CLogCapture capture;
+	service.RunTransient(Ship, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	const FString why = Failure(service, Ship);
+	EXPECT_TRUE(why.Contains("its input 'I:")) << why.CStr();
+	EXPECT_TRUE(why.Contains("Test.TranslatingImporter: the source asks to fail")) << why.CStr();
+	SIoChunkLocation location;
+	EXPECT_FALSE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location)) << "nothing published";
+	uint32 warnings = 0u;
+	bool bNamesTheTranslateFailure = false;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		if (entry.Level == log::ELevel::Warning && entry.Line.Contains(FString::Format("transient build of {}: ", ShipPath).View()))
+		{
+			++warnings;
+			bNamesTheTranslateFailure = bNamesTheTranslateFailure || entry.Line.Contains("the source asks to fail");
+		}
+	}
+	EXPECT_EQ(warnings, CountLines(why)) << "every line logged";
+	EXPECT_TRUE(bNamesTheTranslateFailure);
+
+	// A later build of the edit that publishes ends it.
+	WriteContent("Моделі/Корабель.tlate", ShipSource);
+	Rescan({ ShipPath });
+	service.RunTransient(Ship, edit, 2u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location)) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(Failure(service, Ship).IsEmpty()) << Failure(service, Ship).CStr();
 }
 
 TEST_F(BuildServiceTranslateTest, AStepOfARecordWithoutATranslateStepGetsMissingWithBuild001)

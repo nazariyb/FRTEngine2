@@ -2168,6 +2168,7 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const reflect::CDataTree> PendingTree;
 		uint64 PendingRevision = 0u;
+		FString Failure;                        // the latest build's failure (DescribeFailure), until a later one publishes
 	};
 
 	struct SCheckState
@@ -3708,11 +3709,15 @@ struct CBuildService::SImpl
 					plan.Asset.RowType != reflect::InvalidTypeId };
 				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
+				transient.Failure.Clear();
 			}
 			else if (Outcome.Outcome == EBuildOutcome::Failed)
 			{
 				++Counters.Failed;
-				for (const FString& line : out.Entry.Diagnostics)
+				// Why, every line logged and kept for GetFailure: a build that failed only because an input failed has no line
+				// of its own (it restarted for that input), so the scheduler's line and that input's own failure say it.
+				transient.Failure = DescribeFailure(out.Entry.Diagnostics, Outcome.Diagnostics);
+				for (const FStringView line : transient.Failure.View().Lines())
 				{
 					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
 				}
@@ -3728,6 +3733,64 @@ struct CBuildService::SImpl
 			transient.PendingTree.reset();
 			StartTransient(Id, std::move(tree), revision);
 		}
+	}
+
+	/**
+	 * A failed step's lines (StepLines, its own), then the scheduler's not among them (SchedulerLines: an input that failed, a
+	 * cycle), and after them the failure each failed input's step ended with when it ran only as an upstream (UpstreamFailures),
+	 * down a chain of inputs that failed on their inputs, each input once: what a failure caused by an input knows of it.
+	 * Lines joined by '\n'; never empty.
+	 */
+	[[nodiscard]] FString DescribeFailure (std::span<const FString> StepLines, std::span<const FString> SchedulerLines) const
+	{
+		FString why;
+		const auto add = [&why] (FStringView Line)
+		{
+			if (!Line.IsEmpty() && !why.Contains(Line))
+			{
+				why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", Line);
+			}
+		};
+		for (const FString& line : StepLines)
+		{
+			add(line);
+		}
+		for (const FString& line : SchedulerLines)
+		{
+			add(line);
+		}
+		// The failed inputs named so far, each followed once: its own failure when it ran (UpstreamFailures); for one the
+		// scheduler failed in turn (it never ran again, so it recorded nothing), the record's Translate step it needs first,
+		// when that step failed.
+		std::set<FString> named;
+		for (bool bMore = true; bMore;)
+		{
+			bMore = false;
+			for (const auto& [key, run] : Runs)
+			{
+				const FString& translate = run->Plan.TranslateKey;
+				if (!named.contains(key) && !UpstreamFailures.contains(key) && !translate.IsEmpty() && UpstreamFailures.contains(translate)
+					&& why.Contains(FString::Format("its input '{}' failed", key).View()))
+				{
+					named.insert(key);
+					add(FString::Format("{}: its input '{}' failed", key, translate));
+					bMore = true;
+				}
+			}
+			for (const auto& [key, failure] : UpstreamFailures)
+			{
+				if (!named.contains(key) && why.Contains(FString::Format("its input '{}' failed", key).View()))
+				{
+					named.insert(key);
+					for (const FStringView line : failure.View().Lines())
+					{
+						add(line);
+					}
+					bMore = true;
+				}
+			}
+		}
+		return why.IsEmpty() ? FString("it failed, and no step said why") : why;
 	}
 
 	void StartTransient (SAssetId64 Id, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Revision)
@@ -4197,12 +4260,21 @@ bool CBuildService::GetFailure (SAssetId64 Id, FString& Out) const
 		return true;
 	}
 	const auto state = Impl->Assets.find(Id);
-	if (state == Impl->Assets.end() || state->second.Failure.IsEmpty())
+	if (state != Impl->Assets.end() && !state->second.Failure.IsEmpty())
 	{
-		return false;
+		Out += state->second.Failure;
+		return true;
 	}
-	Out += state->second.Failure;
-	return true;
+	// An id no Ensure has asked for (its builds so far transient only: an unsaved document nothing loads) answers its latest
+	// transient build's failure, until a later one publishes. An asset Ensure decided answers its stored step's only, as
+	// before: the manager reads GetFailure on Ready as a failed reload (decision 54), which an unsaved edit's build is not.
+	if (const auto transient = Impl->Transients.find(Id); state == Impl->Assets.end() && transient != Impl->Transients.end()
+		&& !transient->second.Failure.IsEmpty())
+	{
+		Out += transient->second.Failure;
+		return true;
+	}
+	return false;
 }
 
 double CBuildService::GetNextDeadline () const
