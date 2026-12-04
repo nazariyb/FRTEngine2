@@ -358,9 +358,10 @@ struct SBuiltMaterial
 /**
  * The step's own build service over the run's registry (decision 39: the planned documents are built through the real
  * pipeline): the machine's DDC (CDerivedDataCache::OpenDefault: FRT_DDC_DIR, else the per-user store), a chunk source to
- * read what it publishes, a small worker pool, and the root's BuildState, appended only when the run writes (a dry run
- * reads it and keeps every addition in memory). Made at the first build the root needs, so a run with nothing to compare
- * touches neither the DDC nor Local/.
+ * read what it publishes, a small worker pool, and the root's BuildState read but never appended (bWriter false: every
+ * entry it adds stays in memory, so neither a dry run nor a run that writes, nor one a difference aborts, changes Local/;
+ * the next start finds the builds in the DDC). Made at the first build the root needs, so a run with nothing to compare
+ * touches neither the DDC nor the logs.
  */
 class CStepBuilds
 {
@@ -384,7 +385,7 @@ public:
 		desc.ChunkSource = Chunks.get();
 		desc.Heap = &Heap;
 		desc.StateRoot = Context.Root;
-		desc.bWriter = !Context.bDryRun && Context.Writer != nullptr;
+		desc.bWriter = false;
 		Service = CreateBuildService(desc, &Error);
 		return Service != nullptr;
 	}

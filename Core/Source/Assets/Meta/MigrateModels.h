@@ -49,7 +49,8 @@
  * `migrate model-materials: <document> (<model> <label>, call site model:<model>#<N>, default <hash>): <key path> was <old>
  * and would be <new>`, the old value in the document form, so writing `<key path>: <old>` into the document makes the next
  * run migrate it (a key the document decides compares equal by construction). The builds run in a build service of the
- * step's own over the run's registry and the machine's DDC; it appends to the root's BuildState only when the run writes.
+ * step's own over the run's registry and the machine's DDC; it never appends to the root's BuildState (Local/ is left as
+ * it is by every run, a dry run's, a writing run's and an aborted one's alike).
  *
  * The writes, as one journalled op of the root's writer (RunAssetOp: one CheckOut of every file): each document through
  * EmitDocument (its authored keys and `$asset` textures kept, `base:` and the override added), each model meta through

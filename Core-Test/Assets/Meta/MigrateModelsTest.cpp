@@ -6,6 +6,27 @@
 //   decision 39's (Sponza_mat1 -> #3, Sponza_mat12 -> #2, Sponza_mat25 -> #default, Duck's blinn3-fx, Skull's defaultMat);
 //   Duck_mat1 and scene_mat1 (the models' #default) take their recorded override as albedo.texture; nothing is written and
 //   nothing appended to BuildState. Once C9 has migrated Demo the same run finds every document migrated already: 0 files.
+// - a copy of Duck/ with its two recorded call sites: each document gains `base:` naming its label (Duck_mat0 ->
+//   blinn3-fx, Duck_mat1 -> #default) and keeps every authored key; Duck_mat1, whose base has no base colour texture and
+//   which sets none, takes its recorded override as albedo.texture; Duck.gltf.meta keeps its GUID and gains the two Remap
+//   entries in Assimp index order (the meta writer); the documents and the meta go through one CheckOut; a second run in a
+//   new registry writes nothing and changes no byte or time, Local/ included, with no comparison;
+// - a synthetic glTF whose primitives use its three materials out of document order: labels follow Assimp's retrieval
+//   order (its _mat1 is the material retrieved second, not glTF #1), #default last, and the Remap entries follow it; the
+//   recorded override is written only where neither the document nor its base has a base colour texture; every recorded
+//   call site's planned document, built through the transient build, equals the old read;
+// - ownership comes from the recordings: one model call site migrates, a document a model and standalone code both use
+//   is refused (its bytes kept), a standalone-only one and a `_mat<N>` beside the model no use names are left;
+// - a forced mismatch (the recorded-default seam) aborts before any write, Local/ included, printing decision 39's line and
+//   its remedy; writing the printed `metallic: 0.25` into the document lets the next run migrate it, keeping that key;
+// - a dry run writes nothing, appends nothing to BuildState, and prints the plan and the comparison;
+// - refusals, each naming its remedy: a root that does not record material-refs and documents.material; `_mat<N>`
+//   documents and no --material-uses (the M7/M8 engine's recorder, or Demo's frozen golden), while a root that recorded the
+//   step leaves them as standalone; a document with comments (its planned bytes printed, the others migrated); a model
+//   without a meta; a `-` call site whose default differs from the model's material (create the empty document: the next
+//   run owns it by its `.frt` spelling and writes the override), while one whose default equals it is no refusal;
+// - through the dispatcher the ledger records model-materials, the Model builder's import table then names both documents'
+//   GUIDs (the Remap applied) and `validate` reports no MIG002; Git's provider and none write the same three files.
 // Every case skips in Release: the migration, the recordings' reader and the build service are dev tools.
 #include <gtest/gtest.h>
 
@@ -14,27 +35,50 @@
 #if FRT_WITH_DEV_TOOLS
 #include <algorithm>
 #include <filesystem>
+#include <initializer_list>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "../Importers/ImporterTestUtils.h"
-#include "../Rules/RulesTestUtils.h"
 #include "../Vcs/GitTestUtils.h"
-#include "Assets/Vcs/RecordingVcsProvider.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Builders/ModelBuildTestSupport.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/MaterialMigrationCompare.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateModels.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Types/CookedContainer.h"
+#include "Assets/Vcs/GitVcsProvider.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
 #include "EnginePaths.h"
+#include "Graphics/Render/MaterialData.h"
+#include "Graphics/Render/MaterialFields.h"
+#include "Graphics/Render/MaterialUseRecorder.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/DataTreeArchive.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/TreeWalkers.h"
+#include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 
 using namespace frt;
@@ -201,6 +245,419 @@ public:
 	std::filesystem::path Dir;
 	test::CScopedEnvironment Environment;
 };
+
+FString MakePng (uint32 Size)
+{
+	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	u32(13u);
+	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
+	u32(Size);
+	u32(Size);
+	png.insert(png.end(), { 8u, 6u, 0u, 0u, 0u });
+	u32(0u);
+	for (const char* type : { "IDAT", "IEND" })
+	{
+		u32(0u);
+		png.insert(png.end(), type, type + 4);
+		u32(0u);
+	}
+	return FString(FStringView(reinterpret_cast<const char*>(png.data()), static_cast<uint32>(png.size())));
+}
+
+class CModelProject
+{
+public:
+	explicit CModelProject (FStringView Name)
+		: Tree(Name)
+	{
+		WriteLedger({ "documents.material", "material-refs", "metas", "texture-colorspaces" });
+	}
+
+	[[nodiscard]] std::filesystem::path Root () const { return Tree.Tree.ProjectDir(); }
+	[[nodiscard]] std::filesystem::path Content () const { return Tree.Tree.ProjectContent(); }
+	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Content() / Relative.ToPath(); }
+
+	void Write (FStringView Relative, FStringView Bytes) const
+	{
+		test::rules::WriteFile(Abs(Relative), Bytes);
+	}
+
+	void WriteAsset (FStringView Relative, FStringView Bytes, FStringView Guid, FStringView MetaRest = {}) const
+	{
+		Write(Relative, Bytes);
+		Write(FString::Format("{}.meta", Relative), FString::Format("FormatVersion: 1\nGuid: {}\n{}", Guid, MetaRest));
+	}
+
+	void WriteLedger (std::initializer_list<FStringView> Steps) const
+	{
+		std::vector<FString> names;
+		for (const FStringView step : Steps)
+		{
+			names.emplace_back(step);
+		}
+		FString text;
+		ASSERT_TRUE(EmitMigrations(names, text));
+		test::rules::WriteFile(GetMigrationsPath(Root()), text);
+	}
+
+	[[nodiscard]] FString Read (FStringView Relative) const { return ReadText(Abs(Relative)); }
+
+	test::rules::CRulesTree Tree;
+};
+
+// Every project file's bytes and modification time, Local/ included, but Git's own files and the registry's own journal
+// (Local/Assets/AssetRegistry.*: the host's registry, a writer, commits to it whether or not a step runs).
+struct SFileState
+{
+	std::vector<uint8> Bytes;
+	std::filesystem::file_time_type Time;
+
+	[[nodiscard]] bool operator== (const SFileState& Other) const = default;
+};
+
+std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem::path& Root)
+{
+	std::map<std::filesystem::path, SFileState> files;
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(Root, ec))
+	{
+		const std::filesystem::path relative = entry.path().lexically_relative(Root);
+		if (entry.is_regular_file(ec) && !relative.empty() && *relative.begin() != FStringView(".git").ToPath()
+			&& !FString::FromPath(relative.filename()).View().StartsWith("AssetRegistry."))
+		{
+			auto bytes = platform::ReadFileBytesUncached(entry.path());
+			EXPECT_TRUE(bytes.has_value()) << entry.path();
+			const auto time = entry.last_write_time(ec);
+			EXPECT_FALSE(ec) << entry.path() << ": " << ec.message();
+			files.emplace(entry.path(), SFileState { bytes ? std::move(*bytes) : std::vector<uint8> {}, time });
+		}
+	}
+	EXPECT_FALSE(ec) << Root << ": " << ec.message();
+	return files;
+}
+
+// The paths whose bytes or time differ between two snapshots (added and removed ones too), for failure messages.
+std::string DescribeChanges (const std::map<std::filesystem::path, SFileState>& Before, const std::map<std::filesystem::path, SFileState>& After)
+{
+	std::string text;
+	for (const auto& [path, state] : After)
+	{
+		const auto found = Before.find(path);
+		if (found == Before.end() || !(found->second == state))
+		{
+			text += (found == Before.end() ? "added " : found->second.Bytes != state.Bytes ? "changed " : "touched ") + FString::FromPath(path).ToStdString() + "\n";
+		}
+	}
+	for (const auto& [path, state] : Before)
+	{
+		if (!After.contains(path))
+		{
+			text += "removed " + FString::FromPath(path).ToStdString() + "\n";
+		}
+	}
+	return text;
+}
+
+constexpr FStringLiteral DuckModel = "Models/Duck/Duck.gltf";
+constexpr FStringLiteral DuckMeta = "Models/Duck/Duck.gltf.meta";
+constexpr FStringLiteral DuckMat0 = "Models/Duck/Duck_mat0.frt";
+constexpr FStringLiteral DuckMat1 = "Models/Duck/Duck_mat1.frt";
+constexpr FStringLiteral DuckTexture = "/Project/Models/Duck/DuckCM.png";
+constexpr FStringLiteral DuckModelGuid = "38cc1301eff24814951eedafd5800f8d";
+constexpr FStringLiteral DuckMat0Guid = "a5737728d59f41aa91114cc08654f84b";
+constexpr FStringLiteral DuckMat1Guid = "835eb0dbdb1045eb90a47e76cbc6a92f";
+constexpr FStringLiteral DuckTextureGuid = "66d6cc786ffc48999852aeab007e9eee";
+constexpr FStringView DuckWrites[] = { DuckMeta, DuckMat0, DuckMat1 };
+constexpr FStringLiteral ModelFolder = "Models/Модель";
+constexpr FStringLiteral ModelPath = "/Project/Models/Модель/Модель.gltf";
+constexpr FStringLiteral ModelGuid = "10000000000040008000000000000001";
+constexpr FStringLiteral StoneGuid = "10000000000040008000000000000002";
+constexpr FStringLiteral TileGuid = "10000000000040008000000000000003";
+constexpr FStringView MaterialGuids[] = {
+	"10000000000040008000000000000004", "10000000000040008000000000000005",
+	"10000000000040008000000000000006", "10000000000040008000000000000007",
+};
+constexpr FStringLiteral EmptyMaterial = "$type: frt.Material\n$version: 4\n";
+
+void CopyDuck (const CModelProject& Project)
+{
+	const std::filesystem::path source = paths::GetEngineDir() / "Templates" / "Demo" / "Content";
+	for (const FStringView file : { FStringView(DuckModel), FStringView(DuckMeta), FStringView("Models/Duck/Duck0.bin"),
+		FStringView("Models/Duck/DuckCM.png"), FStringView("Models/Duck/DuckCM.png.meta"), FStringView(DuckMat0),
+		FStringView("Models/Duck/Duck_mat0.frt.meta"), FStringView(DuckMat1), FStringView("Models/Duck/Duck_mat1.frt.meta") })
+	{
+		const auto bytes = platform::ReadFileBytes(source / file.ToPath());
+		ASSERT_TRUE(bytes.has_value()) << file.ToStdString();
+		Project.Write(file, FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
+	}
+}
+
+std::filesystem::path DuckRecordings (const CModelProject& Project)
+{
+	const FString source = ReadText(paths::GetEngineDir() / "Core-Test" / "Assets" / "Golden" / "MaterialUses-Demo.txt");
+	FString text("# FRT material uses v1\n");
+	uint32 count = 0u;
+	for (const FStringView line : source.View().Lines())
+	{
+		if (line.Contains(" model:/Project/Models/Duck/"))
+		{
+			text += line;
+			text += '\n';
+			++count;
+		}
+	}
+	EXPECT_EQ(count, 2u);
+	const auto file = Project.Tree.Tree.Root / FStringView("Записи качки.txt").ToPath();
+	test::rules::WriteFile(file, text);
+	return file;
+}
+
+// A built material's Header decoded as the material asset type decodes it: its present mask and its data.
+struct SBuiltMaterial
+{
+	uint64 Mask = 0u;
+	graphics::SMaterialData Data;
+};
+
+// Builds fixture assets through the registry with publication to the test DDC and no BuildState on disk.
+class CTestBuilds
+{
+public:
+	explicit CTestBuilds (const CMigrateRig& Rig)
+		: Pool(MakePoolDesc())
+	{
+		FString error;
+		if (!Ddc.OpenDefault(nullptr, &error))
+		{
+			ADD_FAILURE() << error.CStr();
+			return;
+		}
+		Chunks = std::make_unique<CDdcChunkSource>(Ddc.GetRoot());
+		SBuildServiceDesc desc;
+		desc.Ddc = &Ddc;
+		desc.Registry = Rig.Registry.get();
+		desc.Pool = &Pool;
+		desc.ChunkSource = Chunks.get();
+		desc.Heap = &Heap;
+		desc.bWriter = false;
+		Service = CreateBuildService(desc, &error);
+		EXPECT_NE(Service, nullptr) << error.CStr();
+	}
+
+	[[nodiscard]] std::optional<SBuiltMaterial> BuildMaterial (const SGuid& Model, FStringView Label)
+	{
+		const auto header = BuildHeader({ Model, MakeSubId(Label) });
+		SCookedDataView view;
+		if (!header || !ReadCookedDataChunk(*header, view) || view.Header.TypeId != GetCookedTypeId("frt.Material") || view.Payload.size() < 8u)
+		{
+			ADD_FAILURE() << Label.ToStdString() << " has no cooked frt.Material header";
+			return std::nullopt;
+		}
+		SBuiltMaterial out;
+		out.Mask = ReadCookedLe(view.Payload, 0u, 8u);
+		std::vector<SAssetId64> ids;
+		for (uint32 i = 0u; i < view.ImportCount; ++i)
+		{
+			const SCookedImport import = view.GetImport(i);
+			ids.push_back(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : Model, import.SubId }));
+		}
+		const std::span<const uint8> stream = view.Payload.subspan(8u);
+		const reflect::TypeId type = reflect::CTypeRegistry::Get().Find("frt.Material").Type;
+		if (reflect::ReadCooked(type, stream, &out.Data, ids) != stream.size())
+		{
+			ADD_FAILURE() << Label.ToStdString() << " did not decode the whole material stream";
+			return std::nullopt;
+		}
+		return out;
+	}
+
+	[[nodiscard]] std::vector<SAssetId> ModelImports (const SGuid& Model)
+	{
+		const auto header = BuildHeader({ Model, {} });
+		SCookedDataView view;
+		if (!header || !ReadCookedDataChunk(*header, view))
+		{
+			ADD_FAILURE() << "the model has no cooked header";
+			return {};
+		}
+		std::vector<SAssetId> imports;
+		for (uint32 i = 0u; i < view.ImportCount; ++i)
+		{
+			const SCookedImport import = view.GetImport(i);
+			imports.push_back({ import.Guid, import.SubId });
+		}
+		return imports;
+	}
+
+private:
+	[[nodiscard]] std::optional<std::vector<uint8>> BuildHeader (const SAssetId& Asset)
+	{
+		if (Service == nullptr)
+		{
+			return std::nullopt;
+		}
+		const SAssetId64 id = MakeAssetId64(Asset);
+		if (Service->EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 120.0) != EEnsureResult::Ready)
+		{
+			FString error;
+			(void)Service->GetFailure(id, error);
+			ADD_FAILURE() << error.CStr();
+			return std::nullopt;
+		}
+		const auto locations = Service->GetLocations(id);
+		return locations && !locations->empty() ? test::models::ReadDdcValue(Ddc.GetRoot(), locations->front()) : std::nullopt;
+	}
+
+	CDerivedDataCache Ddc;
+	CAssetHeap Heap;
+	jobs::CWorkerPool Pool;
+	std::unique_ptr<CDdcChunkSource> Chunks;
+	std::unique_ptr<CBuildService> Service;
+};
+
+// What the pre-M9a runtime recorded as a model call site's default: the model's imported material (here its build, which
+// MaterialFromModelGoldenTest holds equal to ImportMaterial(N)), its textures relative to the model's folder as
+// ImportMaterial wrote them.
+graphics::SMaterialFields RecordedDefaultOf (CMigrateRig& Rig, const SBuiltMaterial& Material, FStringView Model,
+	FStringView ModelFolderMountPath)
+{
+	const SMigrateContext context = Rig.Context();
+	const auto file = context.Mounts->FromMountPath(Model);
+	EXPECT_TRUE(file.has_value()) << Model.ToStdString();
+	graphics::SMaterialFields fields;
+	CMaterialMigrationCompare(context).ReadMaterialData(Material.Data, Material.Mask, file.value_or(std::filesystem::path {}),
+		graphics::SMaterialFields(), fields);
+	const FString prefix = FString::Format("{}/", ModelFolderMountPath);
+	for (FString* path : { &fields.BaseColorTexturePath, &fields.EmissiveTexturePath, &fields.MetallicRoughnessTexturePath,
+		&fields.NormalTexturePath, &fields.OcclusionTexturePath })
+	{
+		if (path->View().StartsWith(prefix))
+		{
+			*path = FString(path->View().RightChop(prefix.Len()));
+		}
+	}
+	return fields;
+}
+
+// One recorded use (format v1): Guid empty for `-`, Model empty for a standalone call.
+graphics::SMaterialUse MakeUse (FStringView Guid, FStringView MaterialPath, FStringView Model, uint32 AssimpIndex,
+	const graphics::SMaterialFields& Fields)
+{
+	graphics::SMaterialUse use;
+	use.Guid = Guid.IsEmpty() ? SGuid {} : *SGuid::Parse(Guid);
+	use.MaterialPath = FString(MaterialPath);
+	use.ModelPath = FString(Model);
+	use.AssimpIndex = AssimpIndex;
+	use.Default = graphics::FormatMaterialDefault(Fields);
+	return use;
+}
+
+// Uses as a recordings file (format v1: lines sorted by their bytes, distinct), read back once to prove it reads.
+std::filesystem::path WriteUses (const CModelProject& Project, FStringView Name, std::vector<graphics::SMaterialUse> Uses)
+{
+	std::vector<FString> lines;
+	for (graphics::SMaterialUse& use : Uses)
+	{
+		use.DefaultHash = hash::Xxh3_64(use.Default.View());
+		const FString formatted = graphics::FormatMaterialUses(std::span(&use, 1u));
+		lines.emplace_back(formatted.View().RightChop(graphics::MaterialUsesHeader.Len() + 1u));
+	}
+	std::sort(lines.begin(), lines.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+	FString text("# FRT material uses v1\n");
+	for (const FString& line : lines)
+	{
+		text += line;
+	}
+	std::vector<graphics::SMaterialUse> read;
+	FString error;
+	EXPECT_TRUE(graphics::ReadMaterialUses(text, read, error)) << error.CStr();
+	const auto file = Project.Tree.Tree.Root / Name.ToPath();
+	test::rules::WriteFile(file, text);
+	return file;
+}
+
+// A synthetic glTF at <Folder>/<Stem>.gltf with its buffer, and its meta unless Guid is empty.
+void WriteModel (const CModelProject& Project, FStringView Folder, FStringView Stem, FStringView Guid,
+	const test::models::SGltfDesc& Desc)
+{
+	std::vector<uint8> buffer;
+	const FString json = test::models::WriteGltfJson(Desc, buffer);
+	const FString model = FString::Format("{}/{}.gltf", Folder, Stem);
+	if (Guid.IsEmpty())
+	{
+		Project.Write(model, json);
+	}
+	else
+	{
+		Project.WriteAsset(model, json, Guid);
+	}
+	Project.Write(FString::Format("{}/{}", Folder, Desc.BufferUri),
+		FStringView(reinterpret_cast<const char*>(buffer.data()), static_cast<uint32>(buffer.size())));
+}
+
+test::models::SGltfDesc MakeUnnamedModel (uint32 MaterialCount)
+{
+	test::models::SGltfDesc desc;
+	desc.Materials.resize(MaterialCount);
+	desc.Meshes.emplace_back();
+	for (uint32 i = 0u; i < MaterialCount; ++i)
+	{
+		desc.Meshes.front().push_back(test::models::MakeQuad(static_cast<float>(i), 1.0f, static_cast<int32>(i)));
+	}
+	return desc;
+}
+
+FString MaterialPath (uint32 Index, FStringView Extension = ".frt")
+{
+	return FString::Format("{}/Модель_mat{}{}", ModelFolder, Index, Extension);
+}
+
+FString MountPath (FStringView Relative)
+{
+	return FString::Format("/Project/{}", Relative);
+}
+
+void ExpectReference (reflect::HDataNode Node, FStringView Guid, FStringView Sub, FStringView Path)
+{
+	SArchiveRef reference;
+	ASSERT_TRUE(reflect::ReadAssetRefNode(Node, reference)) << Path.ToStdString();
+	EXPECT_EQ(reference.Id.Guid, *SGuid::Parse(Guid));
+	EXPECT_EQ(reference.Sub, Sub);
+	EXPECT_EQ(reference.Path, Path);
+}
+
+bool HasProblem (const SMigrateResult& Result, FStringView Subject, std::initializer_list<FStringView> Texts)
+{
+	return std::any_of(Result.Problems.begin(), Result.Problems.end(), [&] (const SDiagnostic& Problem)
+	{
+		return Problem.Subject == Subject && std::all_of(Texts.begin(), Texts.end(), [&] (FStringView Text)
+		{
+			return Problem.Message.Contains(Text);
+		});
+	});
+}
+
+// The forced-mismatch seam on for one document, off again on every way out.
+class CScopedMetallic
+{
+public:
+	CScopedMetallic (FStringView MountPath, float Value) { SetModelMaterialsRecordedMetallicForTest(MountPath, Value); }
+	~CScopedMetallic () { SetModelMaterialsRecordedMetallicForTest({}, 0.0f); }
+	CScopedMetallic (const CScopedMetallic&) = delete;
+	CScopedMetallic& operator= (const CScopedMetallic&) = delete;
+};
+
+// A step table of the test's, the engine's back on every way out.
+class CScopedMigrationSteps
+{
+public:
+	explicit CScopedMigrationSteps (std::span<const SMigrationStep> Steps) { SetMigrationStepsForTest(Steps); }
+	~CScopedMigrationSteps () { SetMigrationStepsForTest({}); }
+	CScopedMigrationSteps (const CScopedMigrationSteps&) = delete;
+	CScopedMigrationSteps& operator= (const CScopedMigrationSteps&) = delete;
+};
 }
 
 
@@ -271,6 +728,559 @@ TEST(MigrateModels, DemosDryRunInPlaceOwnsThirtyDocumentsComparesEveryCallSiteEq
 	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), ledger);
 	EXPECT_EQ(ReadText(root / "Content" / "Models" / "Duck" / "Duck.gltf.meta"), duckMeta);
+}
+
+// The Duck documents keep their authored fields and the appended default gains the recorded texture so both old calls read
+// the same values. The documents and Remap are checked out together, and a fresh registry skips a fully migrated copy.
+TEST(MigrateModels, ADuckCopyIsMigratedItsDefaultTakesTheRecordedOverrideAndASecondRunWritesNothing)
+{
+	const CScopedDdc ddc("Качка");
+	CModelProject project("Копія качки");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run(uses);
+		ASSERT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 3u);
+
+		reflect::CDataTree mat0;
+		ASSERT_TRUE(reflect::ParseYaml(project.Read(DuckMat0), mat0));
+		ExpectReference(mat0.GetRoot().Find("base"), DuckModelGuid, "material:blinn3-fx", MountPath(DuckModel));
+		ExpectReference(mat0.GetRoot().Find("albedo.texture"), DuckTextureGuid, {}, DuckTexture);
+		EXPECT_EQ(mat0.GetRoot().Find("roughness").AsDouble(), 0.9);
+
+		reflect::CDataTree mat1;
+		ASSERT_TRUE(reflect::ParseYaml(project.Read(DuckMat1), mat1));
+		ExpectReference(mat1.GetRoot().Find("base"), DuckModelGuid, "material:#default", MountPath(DuckModel));
+		ExpectReference(mat1.GetRoot().Find("albedo.texture"), DuckTextureGuid, {}, DuckTexture);
+		const reflect::HDataNode color = mat1.GetRoot().Find("albedo.color");
+		ASSERT_EQ(color.GetCount(), 4u);
+		EXPECT_EQ(color.GetValue(0u).AsDouble(), 1.0);
+		EXPECT_EQ(color.GetValue(1u).AsDouble(), 0.0);
+		EXPECT_EQ(color.GetValue(2u).AsDouble(), 0.0);
+		EXPECT_EQ(color.GetValue(3u).AsDouble(), 1.0);
+		EXPECT_EQ(mat1.GetRoot().Find("metallic").AsDouble(), 1.0);
+		EXPECT_EQ(mat1.GetRoot().Find("roughness").AsDouble(), 0.0);
+
+		SMetaParseResult meta;
+		ParseMeta(project.Read(DuckMeta), meta);
+		ASSERT_EQ(meta.State, EMetaParseState::Ok);
+		EXPECT_EQ(meta.Meta.Guid, *SGuid::Parse(DuckModelGuid));
+		const reflect::HDataNode remap = meta.Meta.SubAssets.GetRoot().Find("Remap");
+		ASSERT_EQ(remap.GetCount(), 2u);
+		EXPECT_EQ(remap.GetKey(0u), "material:blinn3-fx");
+		EXPECT_EQ(remap.GetKey(1u), "material:#default");
+		ExpectReference(remap.GetValue(0u), DuckMat0Guid, {}, MountPath(DuckMat0));
+		ExpectReference(remap.GetValue(1u), DuckMat1Guid, {}, MountPath(DuckMat1));
+
+		const auto writes = rig.Vcs.GetWriteCalls();
+		ASSERT_EQ(writes.size(), 1u);
+		EXPECT_EQ(writes[0].Name, "CheckOut");
+		// One CheckOut for the root's whole op: the three written files (the writer may name each one's pair with it), and
+		// nothing outside the Duck folder.
+		FString checkedOut;
+		for (const FString& written : writes[0].Files)
+		{
+			checkedOut += written;
+			checkedOut += "; ";
+			EXPECT_TRUE(written.Contains("/Models/Duck/") || written.Contains("Models" "\\" "Duck" "\\")) << written.CStr();
+		}
+		for (const FStringView file : DuckWrites)
+		{
+			const FStringView leaf = GetMountPathLeaf(file);
+			EXPECT_TRUE(std::any_of(writes[0].Files.begin(), writes[0].Files.end(), [&] (const FString& Written)
+			{
+				return Written.EndsWith(leaf);
+			})) << file.ToStdString() << " in " << checkedOut.CStr();
+		}
+		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Models/Duck/Duck_mat1.frt (base: /Project/Models/Duck/Duck.gltf#material:#default; "
+			"albedo.texture: /Project/Models/Duck/DuckCM.png, the recorded override; compared equal over 1 call site(s))"));
+	}
+
+	const auto before = SnapshotFiles(project.Root());
+	{
+		CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(again.bOpened);
+		const SMigrateResult result = again.Run(uses);
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u);
+		EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
+		EXPECT_TRUE(again.Output.Has("0 document(s) and 0 model meta(s) written, 2 migrated already"));
+	}
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+}
+
+// The primitive retrieval order governs labels and Remap order because indices in recordings belong to Assimp. Only a
+// recorded override missing from both the imported material and the document becomes an authored texture.
+TEST(MigrateModels, LabelsFollowAssimpsOrderAndTheOverrideIsWrittenOnlyWhereTheBaseHasNoBaseColourTexture)
+{
+	const CScopedDdc ddc("Порядок");
+	CModelProject project("Порядок матеріалів");
+	test::models::SGltfDesc desc;
+	desc.BufferUri = "Модель.bin";
+	desc.Materials.resize(3u);
+	desc.Materials[0].Name = "Перший";
+	desc.Materials[1].Name = "Другий";
+	desc.Materials[1].BaseColorUri = "Камінь.png";
+	desc.Materials[2].Name = "Третій";
+	desc.Meshes = { { test::models::MakeQuad(0, 1, 2), test::models::MakeQuad(1, 1, 0), test::models::MakeQuad(2, 1, 1) } };
+	WriteModel(project, ModelFolder, "Модель", ModelGuid, desc);
+	const FString stone = FString::Format("{}/Камінь.png", ModelFolder);
+	const FString tile = FString::Format("{}/Плитка.png", ModelFolder);
+	project.WriteAsset(stone, MakePng(4u), StoneGuid);
+	project.WriteAsset(tile, MakePng(5u), TileGuid);
+	for (uint32 i = 0u; i < std::size(MaterialGuids); ++i)
+	{
+		const FString body = i == 1u ? FString::Format("albedo:\n  texture: {{ $asset: {}, path: {} }}\n", StoneGuid, MountPath(stone)) : FString();
+		project.WriteAsset(MaterialPath(i), FString::Format("{}{}", EmptyMaterial, body), MaterialGuids[i]);
+	}
+
+	const FStringView labels[] = { "material:Третій", "material:Перший", "material:Другий", "material:#default" };
+	std::vector<graphics::SMaterialUse> records;
+	{
+		CMigrateRig reader(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(reader.bOpened);
+		CTestBuilds builds(reader);
+		for (uint32 i = 0u; i < std::size(labels); ++i)
+		{
+			const auto built = builds.BuildMaterial(*SGuid::Parse(ModelGuid), labels[i]);
+			ASSERT_TRUE(built.has_value());
+			auto fields = RecordedDefaultOf(reader, *built, ModelPath, MountPath(ModelFolder));
+			if (i < 2u)
+			{
+				fields.BaseColorTexturePath = "Плитка.png";
+			}
+			records.push_back(MakeUse(MaterialGuids[i], MountPath(MaterialPath(i, ".frtmat.yml")), ModelPath, i, fields));
+		}
+	}
+	const std::filesystem::path uses[] = { WriteUses(project, "Порядок.txt", records) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr() << rig.Output.Joined().CStr();
+	EXPECT_EQ(result.Changed, 5u);
+
+	SMetaParseResult meta;
+	ParseMeta(project.Read(FString::Format("{}/Модель.gltf.meta", ModelFolder)), meta);
+	ASSERT_EQ(meta.State, EMetaParseState::Ok);
+	const reflect::HDataNode remap = meta.Meta.SubAssets.GetRoot().Find("Remap");
+	ASSERT_EQ(remap.GetCount(), std::size(labels));
+	for (uint32 i = 0u; i < std::size(labels); ++i)
+	{
+		reflect::CDataTree doc;
+		ASSERT_TRUE(reflect::ParseYaml(project.Read(MaterialPath(i)), doc));
+		const auto root = doc.GetRoot();
+		ExpectReference(root.Find("base"), ModelGuid, labels[i], ModelPath);
+		if (i == 0u)
+		{
+			ExpectReference(root.Find("albedo.texture"), TileGuid, {}, MountPath(tile));
+		}
+		else if (i == 1u)
+		{
+			ExpectReference(root.Find("albedo.texture"), StoneGuid, {}, MountPath(stone));
+		}
+		else
+		{
+			EXPECT_FALSE(root.Find("albedo").IsValid());
+		}
+		EXPECT_EQ(remap.GetKey(i), labels[i]);
+		ExpectReference(remap.GetValue(i), MaterialGuids[i], {}, MountPath(MaterialPath(i)));
+	}
+}
+
+// The recorded caller determines ownership so one model call can migrate even when another document needs a manual split.
+// A standalone document and an unrecorded neighbour keep their bytes.
+TEST(MigrateModels, OwnershipMigratesOneModelCallSiteRefusesMixedUseAndLeavesStandaloneOnes)
+{
+	const CScopedDdc ddc("Власники");
+	CModelProject project("Власники матеріалів");
+	WriteModel(project, ModelFolder, "Модель", ModelGuid, MakeUnnamedModel(2u));
+	const FStringView standalone = "Materials/Окремий.frt";
+	project.WriteAsset(MaterialPath(0u), EmptyMaterial, MaterialGuids[0]);
+	project.WriteAsset(MaterialPath(1u), EmptyMaterial, MaterialGuids[1]);
+	project.WriteAsset(standalone, EmptyMaterial, MaterialGuids[2]);
+	project.WriteAsset(MaterialPath(5u), EmptyMaterial, MaterialGuids[3]);
+
+	graphics::SMaterialFields fields;
+	{
+		CMigrateRig reader(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(reader.bOpened);
+		CTestBuilds builds(reader);
+		const auto built = builds.BuildMaterial(*SGuid::Parse(ModelGuid), "material:#0");
+		ASSERT_TRUE(built.has_value());
+		fields = RecordedDefaultOf(reader, *built, ModelPath, MountPath(ModelFolder));
+	}
+	const FString legacy0 = MountPath(MaterialPath(0u, ".frtmat.yml"));
+	const FString legacy1 = MountPath(MaterialPath(1u, ".frtmat.yml"));
+	const std::filesystem::path uses[] = { WriteUses(project, "Власники.txt", {
+		MakeUse(MaterialGuids[0], legacy0, ModelPath, 0u, fields),
+		MakeUse(MaterialGuids[1], legacy1, ModelPath, 1u, fields),
+		MakeUse(MaterialGuids[1], legacy1, {}, 0u, fields),
+		MakeUse(MaterialGuids[2], "/Project/Materials/Окремий.frtmat.yml", {}, 0u, fields),
+	}) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 2u) << Describe(result).CStr();
+	const FString mixed = MountPath(MaterialPath(1u));
+	EXPECT_EQ(result.Refused, (std::vector<FString> { mixed }));
+	EXPECT_TRUE(HasProblem(result, mixed, { FString::Format("model:{}#1", ModelPath), "standalone" })) << Describe(result).CStr();
+	EXPECT_TRUE(project.Read(MaterialPath(0u)).Contains("base:"));
+	EXPECT_TRUE(project.Read("Models/Модель/Модель.gltf.meta").Contains("Remap:"));
+	EXPECT_EQ(project.Read(MaterialPath(1u)), EmptyMaterial);
+	EXPECT_EQ(project.Read(MaterialPath(5u)), EmptyMaterial);
+	EXPECT_EQ(project.Read(standalone), EmptyMaterial);
+	EXPECT_TRUE(rig.Output.Has(FString::Format("left  {} (standalone uses only)", MountPath(standalone))));
+	EXPECT_TRUE(rig.Output.Has(FString::Format("left  {} (beside {}: no recorded use names it)", MountPath(MaterialPath(5u)), ModelPath)));
+	EXPECT_TRUE(rig.Output.Has("1 document(s) owned by a model call site, 1 standalone, 1 mixed"));
+}
+
+// A differing call site aborts the root before checkout. Writing the reported old value into its document keeps that
+// value under the new base and lets the next run migrate both documents.
+TEST(MigrateModels, AForcedMismatchAbortsBeforeAnyWriteAndThePrintedKeyLetsTheNextRunMigrate)
+{
+	const CScopedDdc ddc("Розбіжність");
+	CModelProject project("Розбіжність качки");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	const CScopedMetallic metallic(MountPath(DuckMat0), 0.25f);
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const auto before = SnapshotFiles(project.Root());
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_TRUE(result.Error.Contains("nothing in /Project was written")) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 0u);
+		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+		EXPECT_EQ(rig.Output.Count("): metallic was "), 1u);
+		const FStringView difference = "migrate model-materials: /Project/Models/Duck/Duck_mat0.frt "
+			"(/Project/Models/Duck/Duck.gltf material:blinn3-fx, call site model:/Project/Models/Duck/Duck.gltf#0, "
+			"default c2bbf962caeec943): metallic was 0.25 and would be 0";
+		EXPECT_TRUE(std::any_of(rig.Output.Lines.begin(), rig.Output.Lines.end(), [&] (const FString& Line) { return Line == difference; }))
+			<< rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("  to keep an old value, write it into that document"));
+	}
+
+	const FString old = project.Read(DuckMat0);
+	project.Write(DuckMat0, FString::Format("{}metallic: 0.25\n", old));
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult result = again.Run(uses);
+	ASSERT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 3u);
+	reflect::CDataTree doc;
+	ASSERT_TRUE(reflect::ParseYaml(project.Read(DuckMat0), doc));
+	EXPECT_EQ(doc.GetRoot().Find("metallic").AsDouble(), 0.25);
+}
+
+// A reader previews both comparisons and the model's Remap without changing project files or leaving BuildState behind.
+TEST(MigrateModels, ADryRunWritesNothingAppendsNoBuildStateAndPrintsThePlanAndTheComparison)
+{
+	const CScopedDdc ddc("Перегляд");
+	CModelProject project("Перегляд качки");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	const auto before = SnapshotFiles(project.Root());
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	ASSERT_EQ(rig.Context().Writer, nullptr);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 3u);
+	for (const FStringView doc : { FStringView(DuckMat0), FStringView(DuckMat1) })
+	{
+		const FString prefix = FString::Format("  would write  {} (base:", MountPath(doc));
+		EXPECT_TRUE(std::any_of(rig.Output.Lines.begin(), rig.Output.Lines.end(), [&] (const FString& Line)
+		{
+			return Line.View().StartsWith(prefix) && Line.Contains("compared equal over 1 call site(s)");
+		})) << rig.Output.Joined().CStr();
+	}
+	EXPECT_TRUE(rig.Output.Has("would write  /Project/Models/Duck/Duck.gltf.meta (SubAssets.Remap: material:blinn3-fx -> Duck_mat0.frt, "
+		"material:#default -> Duck_mat1.frt)"));
+	EXPECT_TRUE(rig.Output.Has("2 document(s) and 1 model meta(s) to write"));
+	EXPECT_TRUE(rig.Output.Has(", 0 BuildState append(s)"));
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+}
+
+
+// A root behind the legacy material steps is refused before planning so a model cannot take unmigrated documents as overrides.
+TEST(MigrateModels, ARootThatHasNotMigratedItsLegacyMaterialsIsRefusedWritingNothing)
+{
+	const CScopedDdc ddc("Передумови");
+	CModelProject project("Попередні міграції");
+	CopyDuck(project);
+	project.WriteLedger({ "metas" });
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(rig.bOpened);
+	const auto before = SnapshotFiles(project.Root());
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_TRUE(result.Error.Contains("does not record material-refs and documents.material")) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 0u);
+	EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+}
+
+// Without a recording the first run cannot tell who called the documents, so it names the engines and switches that
+// recover that evidence. A root that already recorded the step can leave the documents as standalone.
+TEST(MigrateModels, ModelMaterialDocumentsWithoutRecordingsAreRefusedNamingTheEngineThatRecordsThem)
+{
+	const CScopedDdc ddc("Без записів");
+	CModelProject project("Немає записів качки");
+	CopyDuck(project);
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const auto before = SnapshotFiles(project.Root());
+		const SMigrateResult result = rig.Run();
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_EQ(result.Changed, 0u);
+		ASSERT_EQ(result.Refused.size(), 2u);
+		for (const FStringView doc : { FStringView(DuckMat0), FStringView(DuckMat1) })
+		{
+			EXPECT_NE(std::find(result.Refused.begin(), result.Refused.end(), MountPath(doc)), result.Refused.end());
+		}
+		for (const FStringView remedy : { FStringView("M7 or M8"), FStringView("-Assets:RecordMaterialUses=<file>"),
+			FStringView("--material-uses=<file>"), FStringView("Core-Test/Assets/Golden/MaterialUses-Demo.txt") })
+		{
+			EXPECT_TRUE(result.Error.Contains(remedy)) << Describe(result).CStr();
+		}
+		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+		{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+	}
+
+	project.WriteLedger({ "documents.material", "material-refs", "metas", "texture-colorspaces", "model-materials" });
+	CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(again.bOpened);
+	const auto before = SnapshotFiles(project.Root());
+	const SMigrateResult result = again.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 0u);
+	EXPECT_TRUE(result.Refused.empty());
+	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
+	{ const auto now = SnapshotFiles(project.Root()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+}
+
+// The canonical writer would drop comments, so the step prints the planned document for a hand merge and commits only
+// the uncommented document and its Remap entry.
+TEST(MigrateModels, ADocumentWithCommentsIsRefusedAndItsPlannedBytesArePrintedWhileTheOthersMigrate)
+{
+	const CScopedDdc ddc("Коментар");
+	CModelProject project("Коментар до качки");
+	CopyDuck(project);
+	const FString commented = project.Read(DuckMat1).Replace("$version: 4\n", "$version: 4\n# червоний\n");
+	project.Write(DuckMat1, commented);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 2u) << Describe(result).CStr();
+	EXPECT_EQ(result.Refused, (std::vector<FString> { MountPath(DuckMat1) }));
+	EXPECT_EQ(project.Read(DuckMat1), commented);
+	EXPECT_TRUE(project.Read(DuckMat0).Contains("base:"));
+	EXPECT_TRUE(rig.Output.Has("  planned  /Project/Models/Duck/Duck_mat1.frt (it holds comments"));
+	EXPECT_TRUE(std::any_of(rig.Output.Lines.begin(), rig.Output.Lines.end(), [] (const FString& Line)
+	{
+		return Line.View().StartsWith("    ") && Line.Contains("material:#default");
+	})) << rig.Output.Joined().CStr();
+
+	SMetaParseResult meta;
+	ParseMeta(project.Read(DuckMeta), meta);
+	ASSERT_EQ(meta.State, EMetaParseState::Ok);
+	const reflect::HDataNode remap = meta.Meta.SubAssets.GetRoot().Find("Remap");
+	ASSERT_EQ(remap.GetCount(), 1u);
+	EXPECT_EQ(remap.GetKey(0u), "material:blinn3-fx");
+	ExpectReference(remap.GetValue(0u), DuckMat0Guid, {}, MountPath(DuckMat0));
+}
+
+// A model needs its meta to hold Remap. A reader leaves the missing meta visible and the refusal names the step that pairs it.
+TEST(MigrateModels, AModelWithoutAMetaRefusesItsDocuments)
+{
+	const CScopedDdc ddc("Без мети");
+	CModelProject project("Модель без мети");
+	WriteModel(project, ModelFolder, "Модель", {}, MakeUnnamedModel(1u));
+	project.WriteAsset(MaterialPath(0u), EmptyMaterial, MaterialGuids[0]);
+	const std::filesystem::path uses[] = { WriteUses(project, "Без мети.txt", {
+		MakeUse(MaterialGuids[0], MountPath(MaterialPath(0u, ".frtmat.yml")), ModelPath, 0u, {}),
+	}) };
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run(uses);
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 0u);
+	const FString doc = MountPath(MaterialPath(0u));
+	EXPECT_EQ(result.Refused, (std::vector<FString> { doc }));
+	EXPECT_TRUE(HasProblem(result, doc, { "has no meta", "FRT.bat assets migrate metas" })) << Describe(result).CStr();
+	EXPECT_FALSE(std::filesystem::exists(project.Abs("Models/Модель/Модель.gltf.meta")));
+}
+
+// A missing document needs to be created only when the old default would be lost. Once it exists, the same GUID-less
+// recording claims its .frt spelling and the migration preserves the old texture there.
+TEST(MigrateModels, ALostCallSiteWhoseDefaultDiffersIsRefusedAndTheEmptyDocumentItNamesIsOwnedByTheNextRun)
+{
+	const CScopedDdc ddc("Втрачений виклик");
+	CModelProject project("Втрачена плитка");
+	const auto desc = MakeUnnamedModel(1u);
+	WriteModel(project, ModelFolder, "Модель", ModelGuid, desc);
+	const FString tile = FString::Format("{}/Плитка.png", ModelFolder);
+	project.WriteAsset(tile, MakePng(4u), TileGuid);
+
+	graphics::SMaterialFields defaults;
+	{
+		CMigrateRig reader(project.Tree.Resolve(), project.Root(), false);
+		ASSERT_TRUE(reader.bOpened);
+		CTestBuilds builds(reader);
+		const auto built = builds.BuildMaterial(*SGuid::Parse(ModelGuid), "material:#0");
+		ASSERT_TRUE(built.has_value());
+		defaults = RecordedDefaultOf(reader, *built, ModelPath, MountPath(ModelFolder));
+	}
+	auto overridden = defaults;
+	overridden.BaseColorTexturePath = "Плитка.png";
+	const FString legacy = MountPath(MaterialPath(0u, ".frtmat.yml"));
+	const std::filesystem::path uses[] = { WriteUses(project, "Втрачений.txt", { MakeUse({}, legacy, ModelPath, 0u, overridden) }) };
+	{
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const auto before = SnapshotFiles(project.Content());
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_FALSE(result.bComplete);
+		EXPECT_EQ(result.Changed, 0u);
+		EXPECT_TRUE(rig.Vcs.GetWriteCalls().empty());
+		{ const auto now = SnapshotFiles(project.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+		const FString doc = MountPath(MaterialPath(0u));
+		EXPECT_EQ(result.Refused, (std::vector<FString> { doc }));
+		EXPECT_TRUE(HasProblem(result, doc, { FString::Format("create {}", doc), "$type: frt.Material", "new-meta" }))
+			<< Describe(result).CStr();
+	}
+
+	project.WriteAsset(MaterialPath(0u), EmptyMaterial, MaterialGuids[0]);
+	{
+		CMigrateRig again(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(again.bOpened);
+		const SMigrateResult result = again.Run(uses);
+		ASSERT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 2u);
+		reflect::CDataTree doc;
+		ASSERT_TRUE(reflect::ParseYaml(project.Read(MaterialPath(0u)), doc));
+		ExpectReference(doc.GetRoot().Find("base"), ModelGuid, "material:#0", ModelPath);
+		ExpectReference(doc.GetRoot().Find("albedo.texture"), TileGuid, {}, MountPath(tile));
+	}
+
+	CModelProject equal("Збережений типовий матеріал");
+	WriteModel(equal, ModelFolder, "Модель", ModelGuid, desc);
+	equal.WriteAsset(tile, MakePng(4u), TileGuid);
+	const std::filesystem::path equalUses[] = { WriteUses(equal, "Однаковий.txt", { MakeUse({}, legacy, ModelPath, 0u, defaults) }) };
+	CMigrateRig equalRig(equal.Tree.Resolve(), equal.Root(), true);
+	ASSERT_TRUE(equalRig.bOpened);
+	const auto before = SnapshotFiles(equal.Content());
+	const SMigrateResult equalResult = equalRig.Run(equalUses);
+	EXPECT_TRUE(equalResult.bComplete) << Describe(equalResult).CStr();
+	EXPECT_EQ(equalResult.Changed, 0u);
+	EXPECT_TRUE(equalResult.Refused.empty());
+	EXPECT_TRUE(equalRig.Vcs.GetWriteCalls().empty());
+	{ const auto now = SnapshotFiles(equal.Content()); EXPECT_TRUE(now == before) << DescribeChanges(before, now); }
+}
+
+// The dispatcher records a completed migration. A fresh registry then feeds the Remap to the Model builder so the
+// cooked model imports both migrated documents and validation finds no omitted remap.
+TEST(MigrateModels, TheLedgerRecordsTheStepAndTheModelThenBuildsWithTheRemappedImportsAndValidatesClean)
+{
+	const CScopedDdc ddc("Журнал");
+	CModelProject project("Журнал качки");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	{
+		static constexpr SMigrationStep table[] = { { "model-materials", "M9a", true, {}, &MigrateModelMaterials } };
+		const CScopedMigrationSteps steps(table);
+		CMigrateRig rig(project.Tree.Resolve(), project.Root(), true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigratePlan plan = PlanMigrations("model-materials", project.Root());
+		ASSERT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty())
+			<< plan.Error.CStr() << plan.InternalError.CStr() << plan.UsageError.CStr();
+		ASSERT_EQ(plan.Steps.size(), 1u);
+		std::vector<SMigrateResult> results;
+		ASSERT_TRUE(RunMigrations(plan.Steps, rig.Context(uses), [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep*)
+		{
+			results.push_back(Result);
+		}));
+		ASSERT_EQ(results.size(), 1u);
+		EXPECT_TRUE(results.front().bComplete) << Describe(results.front()).CStr();
+		EXPECT_TRUE(results.front().bRecorded);
+		EXPECT_EQ(results.front().Changed, 3u);
+		SMigrationsFile ledger;
+		ASSERT_TRUE(ReadMigrations(project.Root(), ledger));
+		EXPECT_NE(std::find(ledger.Applied.begin(), ledger.Applied.end(), FString("model-materials")), ledger.Applied.end());
+	}
+
+	CMigrateRig rig(project.Tree.Resolve(), project.Root(), false);
+	ASSERT_TRUE(rig.bOpened);
+	CTestBuilds builds(rig);
+	const auto imports = builds.ModelImports(*SGuid::Parse(DuckModelGuid));
+	for (const FStringView guid : { FStringView(DuckMat0Guid), FStringView(DuckMat1Guid) })
+	{
+		EXPECT_NE(std::find(imports.begin(), imports.end(), SAssetId { *SGuid::Parse(guid), {} }), imports.end())
+			<< guid.ToStdString();
+	}
+	SValidateOptions options;
+	options.Mounts = rig.Desc.Mounts.get();
+	options.Rules = &rig.Registry->GetRules();
+	std::vector<SDiagnostic> problems;
+	RunValidation(rig.Registry->Live(), options, problems);
+	EXPECT_EQ(test::rules::CountCode(problems, Mig002), 0u) << test::rules::DescribeDiagnostics(problems).CStr();
+}
+
+// Git sees exactly the planned Content changes. The same migration without a provider produces the same bytes so
+// checkout policy cannot change the documents or Remap.
+TEST(MigrateModels, GitsProviderAndNoneWriteTheSameFiles)
+{
+	const std::optional<std::filesystem::path> git = platform::FindOnPath("git");
+	if (!git.has_value())
+	{
+		GTEST_SKIP() << "no git.exe on PATH";
+	}
+	const CScopedDdc ddc("Git качка");
+	CModelProject project("Качка під Git");
+	CopyDuck(project);
+	const std::filesystem::path uses[] = { DuckRecordings(project) };
+	const std::filesystem::path repository = project.Root();
+	ASSERT_EQ(test::RunGit(*git, repository, { "init", "-q" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(*git, repository, { "add", "-A" }).ExitCode, 0);
+	ASSERT_EQ(test::RunGit(*git, repository, { "commit", "-q", "-m", "model materials" }).ExitCode, 0);
+	{
+		CGitVcsProvider provider;
+		ASSERT_TRUE(provider.Detect(FString::FromPath(project.Content())));
+		CMigrateRig rig(project.Tree.Resolve(), repository, true, &provider);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 3u);
+	}
+	const test::SProcessResult status = test::RunGit(*git, repository, { "status", "--porcelain", "--", "Content" });
+	ASSERT_EQ(status.ExitCode, 0) << status.Errors.CStr();
+	EXPECT_EQ(status.Output, " M Content/Models/Duck/Duck.gltf.meta\n M Content/Models/Duck/Duck_mat0.frt\n"
+		" M Content/Models/Duck/Duck_mat1.frt\n") << status.Output.CStr();
+
+	CModelProject plain("Качка без VCS");
+	CopyDuck(plain);
+	const std::filesystem::path plainUses[] = { DuckRecordings(plain) };
+	CMigrateRig rig(plain.Tree.Resolve(), plain.Root(), true, nullptr, true);
+	ASSERT_TRUE(rig.bOpened);
+	ASSERT_EQ(rig.Context().Provider, nullptr);
+	const SMigrateResult result = rig.Run(plainUses);
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 3u);
+	for (const FStringView file : DuckWrites)
+	{
+		EXPECT_EQ(plain.Read(file), project.Read(file)) << file.ToStdString();
+	}
 }
 
 #else
