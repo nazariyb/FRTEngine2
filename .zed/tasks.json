@@ -52,6 +52,16 @@
     "reveal": "no_focus"
   },
   {
+    // PIX's window opens, and the editor runs with PIX's capturer loaded (HART_PIX_CAPTURER; see
+    // the README). In PIX: Select Target Process > Attach, pick the editor, Attach; then GPU Capture.
+    "label": "FRT: run Editor under PIX",
+    "command": "py",
+    "args": ["Tools/Hart/HartProject.py", "run", "--target", "Editor", "--under", "pix"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "no_focus"
+  },
+  {
     "label": "FRT: run Core-Test",
     "command": "py",
     "args": ["Tools/Hart/HartProject.py", "run", "--target", "Core-Test"],

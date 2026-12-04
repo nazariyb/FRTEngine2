@@ -5,7 +5,7 @@
     HartProject.py select [<configuration>]    choose the configuration everything follows
     HartProject.py build [--target <name>]     build the selected configuration
     HartProject.py clean                       clean it
-    HartProject.py run [--target <name>] [--under renderdoc] [-- <arguments>]
+    HartProject.py run [--target <name>] [--under renderdoc|pix] [-- <arguments>]
 
 The workspace is the one whose <Name>.ProjectModel.json is in the current folder or a folder
 above it; --model names another. The selection is kept beside the model, in <Name>.Selection.json:
@@ -21,6 +21,13 @@ With nothing selected, the model's first configuration and the workspace's start
 (F12 in the program; the captures show up in RenderDoc). RenderDoc is found where its installer
 puts it, or through the environment variable HART_RENDERDOC (the path of qrenderdoc.exe).
 
+`run --under pix` opens PIX and runs the program with HART_PIX_CAPTURER set to the path of PIX's
+WinPixGpuCapturer.dll. PIX can capture a process only if that library is in it before its D3D12
+device is made, and nothing outside the program can put it there for a session a person drives:
+so the program has to load the library the variable names, at start. One that does can be
+attached to from PIX's window. PIX is found under Program Files (the newest version), or through
+HART_PIX (its folder).
+
 This is one file with no dependencies beyond Python 3.8, so that a project can carry a copy
 (Docs/DECISIONS.md, D16). Exit codes: 0 done, 1 the command that was run failed (its own exit
 code where there is one), 2 the request could not be understood or carried out.
@@ -34,7 +41,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MODEL_SUFFIX = ".ProjectModel.json"
 SELECTION_SUFFIX = ".Selection.json"
 
@@ -398,6 +405,51 @@ def run_under_renderdoc(name, program, program_arguments, cwd, environment):
     return 0
 
 
+def find_pix():
+    """The folder of the newest PIX: where HART_PIX says, or under Program Files, where "Microsoft
+    PIX" and "Microsoft PIX Preview" each hold a folder a version."""
+    named = os.environ.get("HART_PIX")
+    if named:
+        candidates = [Path(named)]
+    else:
+        candidates = []
+        for variable in ("ProgramFiles", "ProgramW6432"):
+            for product in ("Microsoft PIX", "Microsoft PIX Preview"):
+                parent = Path(os.environ.get(variable, r"C:\Program Files")) / product
+                if parent.is_dir():
+                    candidates += [folder for folder in parent.iterdir() if folder.is_dir() and folder not in candidates]
+
+        def version(folder):
+            return [int(part) for part in "".join(c if c.isdigit() else " " for c in folder.name).split()]
+        candidates.sort(key=version, reverse=True)
+    for folder in candidates:
+        if (folder / "WinPix.exe").is_file() and (folder / "WinPixGpuCapturer.dll").is_file():
+            return folder
+    if named:
+        raise Problem(f"HART_PIX names {named}, which has no WinPix.exe and WinPixGpuCapturer.dll in it. It is PIX's own folder.")
+    raise Problem("PIX was not found under Program Files (\"Microsoft PIX\" or \"Microsoft PIX Preview\"). Install it "
+                  "(search for \"PIX on Windows\"), or set the environment variable HART_PIX to its folder.")
+
+
+def run_under_pix(program, program_arguments, cwd, environment):
+    """PIX's window is opened, and the program runs here with HART_PIX_CAPTURER naming PIX's
+    capture library, for the program to load. PIX offers no way to start a program from a command
+    line and capture it later: its pixtool keeps a program only while pixtool itself runs."""
+    pix = find_pix()
+    environment = {**(environment or os.environ), "HART_PIX_CAPTURER": str(pix / "WinPixGpuCapturer.dll")}
+    running = os.name == "nt" and "WinPix.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq WinPix.exe", "/FO", "CSV", "/NH"],
+                                                                 capture_output=True, text=True).stdout
+    if not running:
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        subprocess.Popen([str(pix / "WinPix.exe")], cwd=str(pix), creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+    print(f"PIX ({pix.name}) is {'already open' if running else 'opening'}. In its window: Select Target Process > Attach, pick "
+          f"{program.name}, Attach; then GPU Capture takes a frame.")
+    print("The program must load the library HART_PIX_CAPTURER names before it creates its D3D12 device. "
+          "If PIX can't attach, the program does not do that.", flush=True)
+    return run_command([str(program), *program_arguments], cwd, environment)
+
+
 def command_run(workspace, arguments):
     configuration, selected_target, _ = workspace.selection()
     name = arguments.target or selected_target
@@ -418,6 +470,8 @@ def command_run(workspace, arguments):
     if arguments.under == "renderdoc":
         return run_under_renderdoc(f"{workspace.model.get('workspace', {}).get('name', 'Workspace')}-{name}-{configuration['name']}",
                                    program, program_arguments, cwd, environment)
+    if arguments.under == "pix":
+        return run_under_pix(program, program_arguments, cwd, environment)
     return run_command([str(program), *program_arguments], cwd, environment)
 
 
@@ -438,7 +492,7 @@ def main(argv=None):
     commands.add_parser("clean", help="clean the selected configuration")
     run = commands.add_parser("run", help="run a target of the selected configuration")
     run.add_argument("--target", help="default: the selected target, or the workspace's start target")
-    run.add_argument("--under", choices=["renderdoc"], help="start it from a graphics debugger, ready to capture frames")
+    run.add_argument("--under", choices=["renderdoc", "pix"], help="run it ready for a graphics debugger to capture frames")
     run.add_argument("arguments", nargs=argparse.REMAINDER, help="after --: more arguments for the program")
     arguments = parser.parse_args(argv)
     if not arguments.command:

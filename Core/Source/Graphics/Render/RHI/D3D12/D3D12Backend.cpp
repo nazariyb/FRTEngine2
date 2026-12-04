@@ -546,6 +546,24 @@ void CD3D12Backend::CreateDevice ()
 		}
 	}
 	const UINT factoryFlags = bGpuDebug ? DXGI_CREATE_FACTORY_DEBUG : 0u;
+
+	// PIX takes GPU captures only of a process that has its capturer in it before the device is made.
+	// Whoever starts the engine for that names the library in HART_PIX_CAPTURER (Hart does, for its "run
+	// under PIX": HartProject.py run --under pix); PIX's window then attaches to the process like to any
+	// other. A process PIX launched itself has the library already.
+	if (const std::filesystem::path capturer = platform::GetEnvironmentPath("HART_PIX_CAPTURER");
+		!capturer.empty() && !GetModuleHandleW(L"WinPixGpuCapturer.dll"))
+	{
+		if (LoadLibraryW(capturer.c_str()))
+		{
+			log::Info("rhi", "PIX capturer loaded: attach from PIX to take a GPU capture");
+		}
+		else
+		{
+			log::Warning("rhi", "warning: the PIX capturer {} cannot be loaded (error {}): no GPU captures from PIX",
+				FString::FromPath(capturer), GetLastError());
+		}
+	}
 #else
 	const UINT factoryFlags = 0u;
 #endif
