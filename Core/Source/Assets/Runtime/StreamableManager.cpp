@@ -134,8 +134,11 @@ SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
 		 * finalizing slot's own, which a sub-entry shares with its asset (ICatalog::FindAssetId when the slot was made; a
 		 * cooked slot's from its record; a shadow's copied from the slot it swaps into), so from a sub-entry SubId 0 is its
 		 * asset. Never another asset's: an alias that carries {owner, SubId} to a record of another asset (an id ledger entry
-		 * that moved a sub-id to another file, M5) resolves to nothing, as a label the owner lacks does. A slot without a GUID
-		 * answers SubId 0 with itself and any other with nothing.
+		 * that moved a sub-id to another file, M5) resolves to nothing, as a label the owner lacks does. The owner is the
+		 * record its own id resolves to now: a wait's commit (decision 52) can move its GUID - a consolidated GUID, the former
+		 * one an alias of the new, which names each sub-entry too - while this slot's load is in flight, and the slot takes
+		 * that change only at the next full Pump, so a Finalize in that wait has the former GUID and follows the alias to the
+		 * new GUID's records. A slot without a GUID answers SubId 0 with itself and any other with nothing.
 		 */
 		const SAssetId self = impl.Table.GetAssetId(impl.Finalizing);   // no GUID: SubId 0
 		if (Authored.SubId == self.SubId)
@@ -151,7 +154,7 @@ SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
 		if (record.has_value() && record->Guid != self.Guid
 			&& MakeAssetId64(SAssetId { record->Guid, 0u }) != impl.Catalog.ResolveAlias(MakeAssetId64(SAssetId { self.Guid, 0u })))
 		{
-			return {};   // another asset's (the owner's own GUID may have moved: then its canonical record is still the owner)
+			return {};   // another asset's: neither the owner's GUID nor the asset the owner's own id resolves to now
 		}
 		return canonical;
 	}

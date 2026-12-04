@@ -16,6 +16,9 @@
 //   still finalizes (R9b's model type fails on a mesh import that names no slot and keeps a null handle for a material one);
 // - SubId 0 resolves to the owner itself, and from a sub-entry to its asset (§4.5: the owner's GUID substituted, the SubId
 //   kept), as a sibling's SubId resolves to the sibling;
+// - the owner is the asset its own id resolves to now: when a wait's commit (decision 52) moved the owner's GUID while a
+//   sub-entry's load was in flight, that wait's Finalize still has the former GUID and follows its alias to the new GUID's
+//   records, and an alias carrying the former GUID's label to another asset still resolves to nothing;
 // - the owners' sub-entries are their hard dependencies (a glTF's own edges, the G1 amendment; HARDDEPS; the fake's), and
 //   FindSlot answers only a slot the load pinned (AssetType.h; M9a decision 2: the payload's imports are private refs its
 //   slot holds): an import whose slot is resident but which the closure does not list finds nothing.
@@ -33,6 +36,7 @@
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
+#include "Log/LogCapture.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
@@ -361,6 +365,98 @@ TEST(StreamableSelfImport, AZeroGuidImportResolvesToTheOwnersOwnSubEntryOverTheF
 	EXPECT_FALSE(world.Table.GetAssetId(slot).IsValid());
 	EXPECT_EQ(ModelOf(slot).OwnIds, std::vector<SAssetId64> { SAssetId64 {} });
 	EXPECT_EQ(ModelOf(slot).Deps, std::vector<HAsset> { HAsset {} });
+}
+
+// The window decision 52 leaves: a wait commits registry deltas, and a slot whose load is already in flight takes the change
+// only at the next full Pump, so the wait can finalize it after a commit that moved its owner's GUID (a consolidated GUID:
+// the owner's records under a new GUID, the former one an alias of it that names each sub-entry too, as
+// CRegistryCatalog::RebuildAliases and the cook expand a whole-GUID alias). The owner's mesh, finalized in that wait, still
+// has the former GUID; "this asset" follows the owner to its new GUID - SubId 0 the asset, a sibling's SubId the sibling,
+// its own SubId itself - and an alias carrying the former GUID's "Gone" to another asset still resolves to nothing. The next
+// full Pump brings the change: the slot's id names no record now, so it cannot reload (LOAD001), and the window closes.
+TEST(StreamableSelfImport, AZeroGuidImportFollowsItsOwnersGuidMovedByAWaitsCommitAndStillNeverReachesAnotherAsset)
+{
+	const SScenario s;
+	const SGuid former = MakeProvisionalGuid("/Project/Моделі/C.gltf");
+	const SGuid current = MakeDerivedGuid(SGuid {}, "self-import-test", "consolidated");
+	const SGuid other = MakeProvisionalGuid("/Project/Моделі/D.gltf");
+	const auto idOf = [] (const SGuid& Guid, uint64 SubId) { return MakeAssetId64(SAssetId { Guid, SubId }); };
+	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = test::CFakeIoBackend::EMode::ManualStep, .Name = "SelfImportMoved" });
+	const uint64 owned[] = { 0u, s.Mesh, s.Old };
+	for (const uint64 sub : owned)
+	{
+		world.Catalog.Add(SAssetId { former, sub }, sub == 0u ? test::STestAssetTypes::ModelIndex : test::STestAssetTypes::BlobIndex);
+	}
+	world.Catalog.Add(SAssetId { other, 0u }, test::STestAssetTypes::ModelIndex);
+	world.Catalog.Add(SAssetId { other, s.Gone }, test::STestAssetTypes::BlobIndex);
+	const SAssetId64 mesh = idOf(former, s.Mesh);
+	world.AddChunks(mesh, { "C mesh" });
+
+	std::vector<SAssetId64> fromMesh;
+	bool bMovedBeforeFinalize = false;
+	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext& Context)
+	{
+		if (Context.Id == mesh)
+		{
+			bMovedBeforeFinalize = !world.Catalog.Contains(mesh) && world.Catalog.Contains(idOf(current, s.Mesh));
+			fromMesh = { Context.ResolveId(SAssetId { SGuid {}, 0u }), Context.ResolveId(SAssetId { SGuid {}, s.Mesh }),
+				Context.ResolveId(SAssetId { SGuid {}, s.Old }), Context.ResolveId(SAssetId { SGuid {}, s.Gone }) };
+		}
+	};
+
+	// The mesh's read goes out under the former GUID and is held (ManualStep).
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&mesh, 1u), ELoadPriority::High);
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Fake.GetPendingGroupCount() != 0u; }, 10.0));
+	ASSERT_EQ(world.Fake.GetPendingGroupCount(), 1u) << "the premise: the mesh's read is in flight";
+	const HAsset slot = handle.GetSlot(0u);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Reading);
+	EXPECT_EQ(world.Table.GetAssetId(slot), (SAssetId { former, s.Mesh }));
+
+	// The commit the wait drives (Tick(Wait)): the owner's records move to the new GUID, each former id an alias of its new
+	// one, and an alias carries the former GUID's "Gone" to the other asset; each id with the change note a commit makes.
+	bool bCommitted = false;
+	world.Catalog.OnTick = [&] (EPumpScope Scope)
+	{
+		if (Scope != EPumpScope::Wait || bCommitted)
+		{
+			return;
+		}
+		bCommitted = true;
+		for (const uint64 sub : owned)
+		{
+			world.Catalog.Remove(idOf(former, sub));
+			world.Catalog.Add(SAssetId { current, sub }, sub == 0u ? test::STestAssetTypes::ModelIndex : test::STestAssetTypes::BlobIndex);
+			world.Catalog.AddAlias(idOf(former, sub), idOf(current, sub));
+			world.Catalog.MarkChanged(idOf(former, sub));
+			world.Catalog.MarkChanged(idOf(current, sub));
+		}
+		world.Catalog.AddAlias(idOf(former, s.Gone), idOf(other, s.Gone));
+	};
+	(void)world.Fake.CompleteAll();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	world.Catalog.OnTick = nullptr;
+	ASSERT_TRUE(bCommitted);
+	EXPECT_TRUE(bMovedBeforeFinalize) << "the premise: the wait finalized the mesh after the commit";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.Table.GetAssetId(slot), (SAssetId { former, s.Mesh })) << "the slot keeps the id it was made with";
+	EXPECT_EQ(world.Catalog.ResolveAlias(idOf(former, 0u)), idOf(current, 0u)) << "the premise: the owner's own id resolves to the new GUID";
+	EXPECT_EQ(fromMesh, (std::vector<SAssetId64> { idOf(current, 0u), mesh, idOf(current, s.Old), SAssetId64 {} }))
+		<< "the owner under its new GUID, the mesh itself, its sibling under the new GUID, and never the other asset's";
+
+	{
+		test::CLogCapture capture;
+		world.Pump();
+		uint32 load001 = 0u;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			load001 += entry.Line.Contains("LOAD001") ? 1u : 0u;
+		}
+		EXPECT_EQ(load001, 1u) << "the next full Pump brings the change: the former id names no record, so the slot cannot reload";
+	}
+	world.Types.Blob.FinalizeHook = nullptr;
+	handle.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.LeakedSlots, 0u);
 }
 
 // FindSlot answers only a slot the load pinned (AssetType.h's contract; M9a decision 2: a payload's imports are private refs
