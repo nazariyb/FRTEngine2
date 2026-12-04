@@ -106,10 +106,11 @@ struct CRegistryCatalog::SImpl
 	bool bFullCheck = false;
 	// Decision 37's filter: what each id the loader asked about (Find) loads from (InputsOf), as of its last listing.
 	mutable std::unordered_map<uint64, uint64> Inputs;
-	// §7.6's declared companions (Analyze's Companions, a Build input of the record: a glTF's buffers) of the records whose
-	// loads it follows: each followed owner's id64 -> HashPortable of each companion path it names, and each such hash -> the
-	// owners naming it. Follow adds an owner; NoteRecord (the record analyzed again, removed, added) and a full check read
-	// an owner's list again; OnChanged maps each companion the change ring lists to its owners.
+	// §7.6's declared companions (Analyze's Companions, a Build input of the record: a glTF's buffers) of the files the ids it
+	// follows load from: each watched owner's id64 (a followed id's file's record, or an upstream's: WatchClosure) ->
+	// HashPortable of each companion path it names, and each such hash -> the owners naming it. Follow and a followed id
+	// whose InputsOf moved watch its closure; NoteRecord (the record analyzed again, removed, added) and a full check read an
+	// owner's list again; OnChanged maps each companion the store lists to its owners.
 	mutable std::unordered_map<uint64, std::vector<uint64>> OwnerCompanions;
 	mutable std::unordered_map<uint64, std::vector<uint64>> CompanionOwners;
 
@@ -135,9 +136,10 @@ struct CRegistryCatalog::SImpl
 	}
 
 	// A changed asset record and its sub-entries (a removed record's sub-entries are gone with it: its own id only), and the
-	// record into Roots, whose upstream dependents are noted next (NoteUpstreamDependents). A record whose loads are followed
-	// has its companion list read again (analyzed again, it may name others; a removed one names none).
-	void NoteRecord (const SAssetId& Id, std::vector<SAssetId>& Roots)
+	// record into Roots, whose upstream dependents are noted next (NoteUpstreamDependents). A watched owner's record that
+	// changed (bRecordChanged) has its companion list read again (analyzed again, it may name others; a removed one names
+	// none); one noted for a companion's change alone (NoteOwner) keeps it.
+	void NoteRecord (const SAssetId& Id, std::vector<SAssetId>& Roots, bool bRecordChanged = true)
 	{
 		const uint64 id = MakeAssetId64(Id).Value;
 		Note(id);
@@ -149,7 +151,7 @@ struct CRegistryCatalog::SImpl
 		{
 			view.ForEachSubEntry(*record, [&] (SRecordId Sub) { Note(IdOf(Sub).Value); });
 		}
-		if (id != 0u && (OwnerCompanions.contains(id) || (bAssetRecord && IsUnwatchedFollowedOwner(*record, id))))
+		if (bRecordChanged && id != 0u && (OwnerCompanions.contains(id) || (bAssetRecord && IsUnwatchedFollowedOwner(*record, id))))
 		{
 			ReadCompanions(id);
 		}
@@ -176,14 +178,16 @@ struct CRegistryCatalog::SImpl
 	}
 
 	// An owner the change ring named through a companion: its record and sub-entries as NoteRecord notes them (its id alone
-	// once the record is gone).
+	// once the record is gone), its record into Roots, so the records that reach it through upstream edges - a document whose
+	// base: is one of its imported materials, held with no slot of the owner's - are noted too. Its record did not change: its
+	// companion list stays.
 	void NoteOwner (uint64 Owner, std::vector<SAssetId>& Roots)
 	{
 		SAssetData data;
 		const std::optional<SRecordId> record = View().Find(SAssetId64 { Owner });
 		if (record && View().GetRecord(*record, data))
 		{
-			NoteRecord(data.Id, Roots);
+			NoteRecord(data.Id, Roots, false);
 		}
 		else
 		{
@@ -191,10 +195,28 @@ struct CRegistryCatalog::SImpl
 		}
 	}
 
-	// The owner's companion list read from the view again (none when the record is gone), the reverse map moved with it.
+	// The owner's companion list read from the view again (none when the record is gone); the reverse map moves only when
+	// the list changed (a record that names the same companions costs one walk of them).
 	void ReadCompanions (uint64 Owner) const
 	{
+		std::vector<uint64> now;
+		const CRegistryView& view = View();
+		if (const std::optional<SRecordId> record = view.Find(SAssetId64 { Owner }); record && !record->IsSubEntry())
+		{
+			view.ForEachCompanion(*record, [&] (FStringView Path)
+			{
+				const uint64 hash = HashPortable(Path);   // the store's companion rule matches paths under the portable fold
+				if (std::find(now.begin(), now.end(), hash) == now.end())
+				{
+					now.push_back(hash);
+				}
+			});
+		}
 		std::vector<uint64>& hashes = OwnerCompanions[Owner];
+		if (hashes == now)
+		{
+			return;
+		}
 		for (const uint64 hash : hashes)
 		{
 			if (const auto it = CompanionOwners.find(hash); it != CompanionOwners.end())
@@ -206,17 +228,50 @@ struct CRegistryCatalog::SImpl
 				}
 			}
 		}
-		hashes.clear();
-		const CRegistryView& view = View();
-		if (const std::optional<SRecordId> record = view.Find(SAssetId64 { Owner }); record && !record->IsSubEntry())
+		for (const uint64 hash : now)
 		{
-			view.ForEachCompanion(*record, [&] (FStringView Path)
+			CompanionOwners[hash].push_back(Owner);
+		}
+		hashes = std::move(now);
+	}
+
+	/**
+	 * Watches the companions of every file Id loads from: its own file's record and the file's record of each record its
+	 * resolved upstream edges reach, transitively (InputsOf folds those files in, companions included: a material document
+	 * whose base: is a glTF's imported material builds from that glTF's Translate, which reads its buffers). Each such
+	 * owner's list is read again. Follow runs it for a new id, DrainChanged for a followed id whose InputsOf moved (it
+	 * appeared, its edges or upstreams changed, or a window the ring could not list hid that). A visited set ends a cycle.
+	 */
+	void WatchClosure (SAssetId64 Id) const
+	{
+		const CRegistryView& view = View();
+		const std::optional<SRecordId> record = view.Find(Id);
+		if (!record || !view.IsValid(*record))
+		{
+			return;
+		}
+		const SRegistryTables& tables = GetTables(view);
+		std::vector<SRecordId> frontier { *record };
+		std::unordered_set<uint32> visited;
+		std::unordered_set<uint64> owners;
+		while (!frontier.empty())
+		{
+			const SRecordId at = frontier.back();
+			frontier.pop_back();
+			if (!view.IsValid(at) || !visited.insert(at.Value).second)
 			{
-				const uint64 hash = HashPortable(Path);   // the store's companion rule matches paths under the portable fold
-				if (std::find(hashes.begin(), hashes.end(), hash) == hashes.end())
+				continue;
+			}
+			const uint64 owner = tables.Assets.AssetId64[view.GetOwner(at).Value];   // from its column: no record copied out
+			if (owner != 0u && owners.insert(owner).second)
+			{
+				ReadCompanions(owner);
+			}
+			view.ForEachDependency(at, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+			{
+				if (IsUpstreamEdge(Edge.Flags) && Edge.To.IsValid())
 				{
-					hashes.push_back(hash);
-					CompanionOwners[hash].push_back(Owner);
+					frontier.push_back(Edge.To);
 				}
 			});
 		}
@@ -225,10 +280,12 @@ struct CRegistryCatalog::SImpl
 	/**
 	 * §7.6's declared companions: a commit of a companion's file row alone (rewritten, there again, gone) changes no record,
 	 * so neither the set's lists nor the ring's records name its owners; the ring's companion entries for this window do.
-	 * Each owner that names one and whose loads are followed is noted like a changed record - in a commit of file rows alone
-	 * and in one that changed other records too - and decision 37's filter then lists its followed ids, whose InputsOf
-	 * holds the companions' stat (FileInputsOf). Nothing is analyzed again. Costs the window's ring entries and the owners
-	 * found; nothing when no followed owner names a companion. False: the ring dropped some of the window.
+	 * Each watched owner that names one (a followed record's file, or an upstream's: WatchClosure) is noted like a changed
+	 * record - in a commit of file rows alone and in one that changed other records too - with the records that reach it
+	 * through upstream edges, and decision 37's filter then lists the followed ids whose InputsOf, which holds the
+	 * companions' stat (FileInputsOf), moved. Nothing is analyzed again. Costs the window's companion entries and the owners
+	 * found, each once (a set beside the ordered list); nothing when no watched owner names a companion. False: the store
+	 * dropped some of the window's companion entries.
 	 */
 	bool NoteCompanionOwners (std::vector<SAssetId>& Roots)
 	{
@@ -237,22 +294,23 @@ struct CRegistryCatalog::SImpl
 			return true;
 		}
 		std::vector<uint64> owners;
+		std::unordered_set<uint64> seen;
 		const bool bListed = Registry.ForEachCompanionChangeSince(SeenRevision, [&] (FStringView Path)
 		{
 			if (const auto it = CompanionOwners.find(HashPortable(Path)); it != CompanionOwners.end())
 			{
 				for (const uint64 owner : it->second)
 				{
-					if (std::find(owners.begin(), owners.end(), owner) == owners.end())
+					if (seen.insert(owner).second)
 					{
-						owners.push_back(owner);   // in the ring's order, then the order they were followed in
+						owners.push_back(owner);   // in the ring's order, then the order they were watched in
 					}
 				}
 			}
 		});
 		for (const uint64 owner : owners)
 		{
-			NoteOwner(owner, Roots);   // NoteRecord may move CompanionOwners: the owners were copied out first
+			NoteOwner(owner, Roots);
 		}
 		return bListed;
 	}
@@ -457,7 +515,9 @@ struct CRegistryCatalog::SImpl
 			words.Add(file.MetaHash);
 		}
 		// Its declared companions (§7.6: Analyze's Companions, a Build input of every step of the record - a glTF's buffers,
-		// which Translate reads): each one's path, whether it is there, and its stat. Nothing here when it names none.
+		// which Translate reads): each one's path, whether it is there, its stat and its content hash (what the store lists a
+		// companion's row for, and what the build service's File input compares first when the row has one). Nothing here
+		// when it names none.
 		view.ForEachCompanion(Owner, [&] (FStringView Path)
 		{
 			words.AddText(Path);
@@ -467,6 +527,7 @@ struct CRegistryCatalog::SImpl
 				words.Add(companion.Size);
 				words.Add(static_cast<uint64>(companion.MTime));
 				words.AddBytes(companion.Identity.Bytes);
+				words.AddBytes(companion.ContentHash.Bytes);
 			}
 			else
 			{
@@ -482,8 +543,8 @@ struct CRegistryCatalog::SImpl
 	}
 
 	// Find's side of the filter: an id the loader asks about is followed from the record it finds now; DrainChanged keeps it
-	// current, so a later Find never moves it (a change committed but not drained yet would be lost). Its file's record's
-	// companions are watched from now on (OnChanged).
+	// current, so a later Find never moves it (a change committed but not drained yet would be lost). The companions of its
+	// file's record and of its upstreams' files are watched from now on (WatchClosure, OnChanged).
 	void Follow (SAssetId64 Id) const
 	{
 		if (!Id.IsValid() || Inputs.contains(Id.Value))
@@ -491,16 +552,7 @@ struct CRegistryCatalog::SImpl
 			return;
 		}
 		Inputs.emplace(Id.Value, InputsOf(Id, nullptr));
-		const CRegistryView& view = View();
-		if (const std::optional<SRecordId> record = view.Find(Id); record && view.IsValid(*record))
-		{
-			// The owner's id from its column (no record copied out: Find's path, once per id).
-			const uint64 owner = GetTables(view).Assets.AssetId64[view.GetOwner(*record).Value];
-			if (owner != 0u && !OwnerCompanions.contains(owner))
-			{
-				ReadCompanions(owner);
-			}
-		}
+		WatchClosure(Id);   // its file's companions and its upstreams' files' (Find's path, once per id)
 	}
 
 	void RebuildAliases () const
@@ -752,6 +804,9 @@ void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 				continue;
 			}
 			it->second = inputs;
+			// What it loads from moved - it appeared, its edges or upstreams changed, or a window the ring could not list hid
+			// that - so the files whose companions are watched for it may be others now.
+			impl.WatchClosure(SAssetId64 { id });
 		}
 		Visit(SAssetId64 { id });
 	}

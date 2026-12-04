@@ -1064,3 +1064,213 @@ TEST(RegistryCatalog, AChangedCompanionListsEveryRecordOfEachOwnerThatNamesItAlo
 	registry.Quiesce();
 	registry.ShutDown();
 }
+
+namespace
+{
+// A registry over an empty scratch project, its catalog, and the G3 cases' helpers: a glTF record with labels and declared
+// companions, a companion's file row, a commit that drains the catalog (each id once, sorted).
+struct SCompanionWorld
+{
+	explicit SCompanionWorld (FStringView Name)
+		: Tree(Name)
+	{
+		Tree.WriteEngineRules("FormatVersion: 1\n");
+		Tree.WriteProjectRules("FormatVersion: 1\n");
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
+		desc.Pool = &Pool;
+		Registry.emplace(std::move(desc));
+		Registry->Start();
+		bStarted = Registry->WaitForInitialScan(60.0);
+		Catalog.emplace(*Registry);
+	}
+
+	~SCompanionWorld ()
+	{
+		Catalog.reset();
+		Registry->Quiesce();
+		Registry->ShutDown();
+	}
+
+	[[nodiscard]] static SRecordUpsert Model (FStringView Path, std::initializer_list<FStringView> Labels, std::initializer_list<FStringView> Companions)
+	{
+		const reflect::SCoreTypeIds& types = reflect::core_types::Get();
+		SRecordUpsert record = MakeRecord(Path, types.Model, "Model.Gltf");
+		for (const FStringView label : Labels)
+		{
+			record.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, label.StartsWith("mesh:") ? types.Mesh : types.Material, ERecordFlags::None, {} });
+		}
+		for (const FStringView companion : Companions)
+		{
+			record.Companions.push_back(FString(companion));
+		}
+		return record;
+	}
+
+	[[nodiscard]] static SFileUpsert Bin (FStringView Path, uint64 Size, int64 MTime = 1000)
+	{
+		SFileUpsert file = MakeFile(Path, Size, EFileClass::Unclaimed);
+		file.MTime = MTime;
+		return file;
+	}
+
+	std::vector<SAssetId64> Drain ()
+	{
+		std::vector<SAssetId64> changed;
+		Catalog->Tick(EPumpScope::Frame);
+		Catalog->DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		for (const SAssetId64 id : changed)
+		{
+			EXPECT_EQ(std::count(changed.begin(), changed.end(), id), 1) << "each once";
+		}
+		return Sorted(changed);
+	}
+
+	std::vector<SAssetId64> Commit (SRegistryDelta&& Delta)
+	{
+		SAssetRegistryTestAccess::Commit(*Registry, std::move(Delta));
+		return Drain();
+	}
+
+	test::rules::CRulesTree Tree;
+	jobs::CWorkerPool Pool { jobs::SWorkerPoolDesc { .ThreadCount = 2u } };
+	std::optional<CAssetRegistry> Registry;
+	std::optional<CRegistryCatalog> Catalog;
+	bool bStarted = false;
+};
+
+bool Contains (const std::vector<SAssetId64>& Ids, SAssetId64 Id)
+{
+	return std::find(Ids.begin(), Ids.end(), Id) != Ids.end();
+}
+}
+
+// The review fix of the G3 amendment (§7.6, §9.1, decision 37, M7 decision 13): a material document held alone whose base:
+// (a declared Build edge without Path) is a glTF's imported material builds from that glTF's Translate, which reads its
+// buffers, so a companion of the base's file is watched for the document although the loader never asked about the glTF:
+// its rewrite lists the document - a Failed document retries once its base's buffer is repaired. When the document's base
+// moves to another glTF, that glTF's companion lists it and the first's no longer does. A commit that changes only a
+// companion's content hash (its size, write time and identity kept: what the build service's File input compares first)
+// lists its followed owner, and the same hash again nothing.
+TEST(RegistryCatalog, ACompanionOfAnUpstreamsFileListsTheDocumentHeldAloneAndAHashOnlyCommitListsItsOwner)
+{
+	SCompanionWorld world("Каталог основа 基");
+	ASSERT_TRUE(world.bStarted);
+	const SGuid guidD = MakeProvisionalGuid("/Project/M/D.gltf");
+	const SGuid guidE = MakeProvisionalGuid("/Project/M/E.gltf");
+	const SGuid guidF = MakeProvisionalGuid("/Project/M/F.gltf");
+	const SGuid guidDoc = MakeProvisionalGuid("/Project/M/Doc.frt");
+	const auto document = [] (SRegistryDelta& Delta, const SGuid& BaseOwner, uint64 Size)
+	{
+		Delta.FileUpserts.push_back(MakeFile("/Project/M/Doc.frt", Size));
+		SRecordUpsert record = MakeRecord("/Project/M/Doc.frt", reflect::core_types::Get().Material, "Document");
+		SEdgeDecl edge = MakeEdge(SAssetId { BaseOwner, MakeSubId("material:Body") }, EDepFlags::Build);
+		edge.FieldPath = FString("base");
+		record.Edges.push_back(std::move(edge));
+		Delta.RecordUpserts.push_back(std::move(record));
+	};
+	{
+		SRegistryDelta delta;
+		for (const FStringView path : { FStringView("/Project/M/D.gltf"), FStringView("/Project/M/E.gltf"), FStringView("/Project/M/F.gltf") })
+		{
+			delta.FileUpserts.push_back(MakeFile(path));
+		}
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/D.bin", 10u));
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/E.bin", 10u));
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/F.bin", 10u));
+		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/D.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/D.bin" }));
+		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/E.gltf", { "mesh:#flat", "material:Body" }, { "/Project/M/E.bin" }));
+		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/F.gltf", { "mesh:#flat" }, { "/Project/M/F.bin" }));
+		document(delta, guidD, 100u);
+		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
+	}
+	const SAssetId64 doc = Id64Of(guidDoc);
+	const SAssetId64 d = Id64Of(guidD);
+	const SAssetId64 dBody = Id64Of(guidD, MakeSubId("material:Body"));
+	const SAssetId64 e = Id64Of(guidE);
+	const SAssetId64 f = Id64Of(guidF);
+	(void)world.Drain();
+	// The loader asks about the document alone, and about F (a model whose own companion's hash changes below).
+	ASSERT_TRUE(world.Catalog->Find(doc).has_value());
+	ASSERT_TRUE(world.Catalog->Find(f).has_value());
+
+	// D.bin rewritten: the document is listed (its InputsOf folds in its base's file, companions included), and D's records
+	// are named as any noted record nobody asked about is.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/D.bin", 11u));
+		const std::vector<SAssetId64> changed = world.Commit(std::move(delta));
+		EXPECT_TRUE(Contains(changed, doc)) << "the document held alone, whose base's file's buffer changed";
+		EXPECT_TRUE(Contains(changed, d) && Contains(changed, dBody));
+		EXPECT_FALSE(Contains(changed, f));
+	}
+
+	// The document's base moves to E's material: listed (its record changed); then E.bin lists it and D.bin no longer does.
+	{
+		SRegistryDelta delta;
+		document(delta, guidE, 101u);
+		EXPECT_TRUE(Contains(world.Commit(std::move(delta)), doc));
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/E.bin", 12u));
+		const std::vector<SAssetId64> changed = world.Commit(std::move(delta));
+		EXPECT_TRUE(Contains(changed, doc)) << "its new base's file's buffer";
+		EXPECT_TRUE(Contains(changed, e));
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/D.bin", 13u));
+		EXPECT_FALSE(Contains(world.Commit(std::move(delta)), doc)) << "D is no longer what it loads from";
+	}
+
+	// F.bin's content hash alone (size, write time and identity kept): F listed; the same hash again lists nothing.
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/F.bin", 10u));
+		hash::SContentHash contentHash;
+		contentHash.Bytes[0] = 0x5Au;
+		delta.FileUpserts.back().ContentHash = contentHash;
+		const std::vector<SAssetId64> changed = world.Commit(std::move(delta));
+		EXPECT_TRUE(Contains(changed, f)) << "a hash-only commit of its companion";
+		EXPECT_FALSE(Contains(changed, doc));
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/F.bin", 10u));
+		hash::SContentHash contentHash;
+		contentHash.Bytes[0] = 0x5Au;
+		delta.FileUpserts.back().ContentHash = contentHash;
+		EXPECT_EQ(world.Commit(std::move(delta)), std::vector<SAssetId64> {});
+	}
+}
+
+// The review fix of the G3 amendment: an id the loader asked about before its record existed, whose record then appears in
+// a window the change ring cannot list (an image adopted after the commit, before the drain), is listed by the full check
+// and has its file's companions watched from then on: a rewrite of its buffer lists it.
+TEST(RegistryCatalog, AnIdAskedAboutBeforeItsRecordAppearedInAWindowTheRingCannotListHasItsCompanionsWatched)
+{
+	SCompanionWorld world("Каталог образ 像");
+	ASSERT_TRUE(world.bStarted);
+	const SGuid guidG = MakeProvisionalGuid("/Project/M/G.gltf");
+	const SAssetId64 g = Id64Of(guidG);
+	const SAssetId64 gMesh = Id64Of(guidG, MakeSubId("mesh:#flat"));
+	(void)world.Drain();
+	EXPECT_FALSE(world.Catalog->Find(g).has_value()) << "asked about before it exists";
+
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/M/G.gltf"));
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/G.bin", 10u));
+		delta.RecordUpserts.push_back(SCompanionWorld::Model("/Project/M/G.gltf", { "mesh:#flat" }, { "/Project/M/G.bin" }));
+		SAssetRegistryTestAccess::Commit(*world.Registry, std::move(delta));
+		CRegistryStore& store = SAssetRegistryTestAccess::GetStore(*world.Registry);
+		store.AdoptImage(store.Live().ExportImage({}), store.GetRevision() + 1u);
+		EXPECT_TRUE(Contains(world.Drain(), g)) << "it appeared: the full check lists it";
+	}
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(SCompanionWorld::Bin("/Project/M/G.bin", 11u));
+		EXPECT_EQ(world.Commit(std::move(delta)), Sorted({ g, gMesh })) << "its buffer, watched since the full check";
+	}
+}

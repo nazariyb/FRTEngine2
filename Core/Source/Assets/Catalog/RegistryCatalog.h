@@ -28,9 +28,9 @@
  * - DrainChanged (decision 37): every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or
  *   removed since the last drain, each once - but an id the loader asked about (Find) only when what it loads from
  *   changed: its types, a sub-entry's label, its edges as they resolve, its file's importer, AnalyzeStamp (the importer's
- *   settings) and import status, the file's stat and meta hash, and the presence and stat of each companion the file's
- *   record declares (§7.6: Analyze's Companions, a Build input of the record - a glTF's buffers, which its Translate step
- *   reads). A tag-only edit, a problem, a move, a compaction and a commit of other file rows alone list nothing. The
+ *   settings) and import status, the file's stat and meta hash, and the presence, stat and content hash of each companion
+ *   the file's record declares (§7.6: Analyze's Companions, a Build input of the record - a glTF's buffers, which its
+ *   Translate step reads). A tag-only edit, a problem, a move, a compaction and a commit of other file rows alone list nothing. The
  *   registry's bRefreshAll covers both a window its ring cannot list and one in which no record changed; the catalog asks
  *   the ring for its own window to tell them apart, and after one it cannot list compares every id it follows and names
  *   every record of the view it does not. Code changes reach a slot through the module barrier (decision 24) instead.
@@ -42,12 +42,16 @@
  * - Companions (M9a, the G3 amendment): a companion's file row rewritten, there again or gone changes no record - its
  *   owner is not analyzed again - so the store's change ring lists the companion's path apart from the records
  *   (CAssetRegistry::ForEachCompanionChangeSince), in a commit of file rows alone or beside other records' changes. The
- *   catalog keeps, for every record whose loads it follows (Find of the record or of a sub-entry), the companions it names
- *   (by the portable fold, as the store matches them; read again when the record changes), and notes each owner of a
- *   listed companion like a changed record: every record and sub-entry of each owner that names it (two owners of one
- *   companion: both), then their upstream dependents, so the filter lists every loaded one. Cost: the window's ring
- *   entries and the owners found, nothing when no followed record names a companion; memory: one entry per followed
- *   record and one per companion it names.
+ *   catalog watches the companions (by the portable fold, as the store matches them) of every file an id it follows (Find
+ *   of the record or of a sub-entry) loads from: the id's own file's record, and the file's record of each record its
+ *   resolved upstream edges reach, transitively - a material document held alone whose base: is a glTF's imported
+ *   material builds from that glTF's Translate (the review fix of the G3 amendment). An owner's list is read again when
+ *   its record changes, and the closure walked again when a followed id's InputsOf moves (it appeared, its upstreams
+ *   changed, or a window the ring could not list hid that). Each owner of a listed companion is noted like a changed
+ *   record: every record and sub-entry of each owner that names it (two owners of one companion: both), then their
+ *   upstream dependents, so the filter lists every loaded one. Cost: the window's companion entries and the owners found,
+ *   each once; nothing when no watched owner names a companion; memory: one entry per watched owner and one per companion
+ *   it names.
  * - Upstream edges (M7 decision 13): a declared Build edge without Path (a material's `base:`; later a model
  *   material's imported base, an EntityChunk's prefab), what a build step reads through IBuildContext::GetUpstream.
  *   The reverse notes: DrainChanged also lists every record that reaches a changed record through such edges,
