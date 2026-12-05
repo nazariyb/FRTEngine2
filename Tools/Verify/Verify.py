@@ -128,9 +128,12 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      chunks (source=loose), with no load failed, the engine's four fonts read (raw 4), Blank's two data
      documents too, each template's cooked materials (TEMPLATE_MATERIALS), no synchronous load, and at exit Blank's
      payloads released and none leaked, and (M8) its textures from their cooked chunks (TEMPLATE_TEXTURES); each
-     package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES), the package holds no
-     material source (no .frtmat.yml, no .frt of type frt.Material) and no source image under its Content/, and its
-     chunk files - one per converted asset, none besides - texture bytes and size are printed (check_package_textures);
+     package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES) and, M9a, its models and
+     meshes (COOK_MODELS_AND_MESHES), the package holds no material source (no .frtmat.yml, no .frt of type
+     frt.Material), no source image under its Content/ and no model source (MODEL_SOURCE_EXTENSIONS: no .gltf, .glb or
+     .bin buffer; check_package_models), and its chunk files - one per converted asset, none besides - texture bytes and
+     size are printed (check_package_textures); each packaged run's GpuGeometry exit line shows imports 0 and, with a
+     renderer, the template's cooked meshes used (check_packaged_geometry: packaged Release runs no Assimp);
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
 Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
 hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
@@ -147,7 +150,7 @@ twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
 ddc verify:" line checked at least the template's materials and textures) against their baselines, assets cook --verify of
 each template for both Win64 targets (two cooks from empty DDCs, byte-identical, the first's chunks read back against
-its DDC values: exactly BASE_COOKED assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
+its DDC values: exactly BASE_COOKED and COOK_MODELS_AND_MESHES assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
 headless target converts no texture), the determinism check once more over each template's
 textures alone (their count printed), and HEADLESS_TEMPLATE packaged in
 Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running as step 7's
@@ -340,6 +343,19 @@ COOK_TEXTURES = {'Demo': 79, 'Blank': 0}
 # copy of Demo at K9's merge with a private DDC (cooked 154 for Win64-D3D12: 75 and the 79 textures) and that copy's
 # Win64-Headless cook (cooked 75, 79 excluded). Blank has no model.
 BASE_COOKED = {('Demo', 'Win64-D3D12'): 75, ('Blank', 'Win64-D3D12'): 9, ('Demo', 'Win64-Headless'): 75, ('Blank', 'Win64-Headless'): 9}
+# M9a (decision 38; piece R9b, after I9's merge): the models and meshes each template's cook converts on top of BASE_COOKED,
+# for both targets (no RHI needed): every frt.Model record of its Content/ is Cooked, and the generic sub-asset cook converts
+# its mesh:#flat (decision 9; the glTF-native mesh: entries and the image: entries have no build), so two per glTF record -
+# Demo's six (Cube, Duck, Fox, Lantern, Skull's scene and Sponza: AllIncluded cooks the four its world never loads too), Blank
+# none. From R9b's FRT.bat package of both templates after merging I9 (3da4494c), each from a private empty DDC: Demo cooked
+# 166 for Win64-D3D12 (75 + 79 textures + 6 frt.Model + 6 frt.Mesh in its CookReport.json) and 87 for Win64-Headless
+# (75 + 12, 79 textures excluded), Blank 9 for both. V9 splits it into COOK_MODELS and COOK_MESHES.
+COOK_MODELS_AND_MESHES = {'Demo': 12, 'Blank': 0}
+# Decision 38: what a package never holds once models are cooked - a model's source (.gltf, .glb) or its companion buffers
+# (.bin), which CookedSources.txt lists and the packager drops - anywhere in it, except the cooked registry the cook writes
+# as Content/AssetRegistry.bin (Assets/Catalog/CookedRegistry.h's CookedRegistryFileName).
+MODEL_SOURCE_EXTENSIONS = ('.gltf', '.glb', '.bin')
+COOKED_REGISTRY_FILE = Path('Content') / 'AssetRegistry.bin'
 # The cook targets that convert textures (the ones whose games have a renderer: Assets/Targets.inl).
 TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 # The image files a package never holds once textures are cooked (M8 decision 29): no source image under its Content/.
@@ -3256,7 +3272,9 @@ class Gate:
         (check_headless_engine_content, decision 32). M8 (piece V8): its textures ship cooked - the cook converted BASE_COOKED
         plus the template's COOK_TEXTURES for a target with a renderer, no source image is under its Content/, and a
         Release-Headless package holds no texture chunk (check_package_textures, which prints the package's size and its
-        texture bytes)."""
+        texture bytes). M9a (decision 38; piece R9b): its models and meshes ship cooked - the cook converted the template's
+        COOK_MODELS_AND_MESHES on top, each with its chunk file, and no model source or companion buffer is in it
+        (check_package_models)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -3298,8 +3316,9 @@ class Gate:
                 raise StepFailed(f'no {", ".join(missing)} beside the game: its asset stage reads through DirectStorage')
         materials = self.check_package_materials(output, name, cook)
         textures = self.check_package_textures(output, name, cook)
+        models = self.check_package_models(output, name, cook)
         content = self.check_headless_engine_content(output) if headless else ''
-        return '; '.join(filter(None, (str(output), materials, textures, content)))
+        return '; '.join(filter(None, (str(output), materials, textures, models, content)))
 
     # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
     # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any
@@ -3315,28 +3334,30 @@ class Gate:
     def check_package_materials(self, output, name, cook):
         """M7 (decisions 11, 35; piece V7) and M8 (decision 29; piece V8): a package's materials and textures ship cooked.
         Its cook (Cook, the COOK_LINE match of FRT.bat package's log) converted exactly BASE_COOKED (M8's BASE, its materials
-        cooked and its textures not) plus the template's COOK_TEXTURES for a target with a renderer (TEXTURE_COOK_TARGETS),
-        and no material source is in the package: no `*.frtmat.yml` and no `*.frt` whose `$type` is frt.Material anywhere in
-        it (the packager drops what CookedSources.txt lists). Returns a detail text (the count and the `.frt` files looked
-        at), or raises StepFailed."""
+        cooked and its textures not) plus the template's COOK_TEXTURES for a target with a renderer (TEXTURE_COOK_TARGETS)
+        and, M9a (decision 38), its COOK_MODELS_AND_MESHES for every target, and no material source is in the package: no
+        `*.frtmat.yml` and no `*.frt` whose `$type` is frt.Material anywhere in it (the packager drops what CookedSources.txt
+        lists). Returns a detail text (the count and the `.frt` files looked at), or raises StepFailed."""
         if not cook:
             raise StepFailed('no "cooked ... asset(s)" line in the log: the cook\'s count cannot be checked')
         cooked, target = int(cook.group(1)), cook.group(2)
         base = BASE_COOKED.get((name, target))
         textures = COOK_TEXTURES.get(name) if target in TEXTURE_COOK_TARGETS else 0
-        if base is None or textures is None:
-            raise StepFailed(f'no BASE_COOKED or COOK_TEXTURES figure for {name} and {target}')
-        if cooked != base + textures:
-            raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + textures}: BASE\'s {base} (BASE_COOKED, its '
-                             f'materials among them) and {name}\'s {textures} textures (COOK_TEXTURES)')
+        models = COOK_MODELS_AND_MESHES.get(name)
+        if base is None or textures is None or models is None:
+            raise StepFailed(f'no BASE_COOKED, COOK_TEXTURES or COOK_MODELS_AND_MESHES figure for {name} and {target}')
+        if cooked != base + textures + models:
+            raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + textures + models}: BASE\'s {base} (BASE_COOKED, '
+                             f'its materials among them), {name}\'s {textures} textures (COOK_TEXTURES) and its {models} models and '
+                             f'meshes (COOK_MODELS_AND_MESHES)')
         legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*.frtmat.yml'))
         documents = [p for p in output.rglob('*.frt') if p.is_file()]
         sources = sorted(str(p.relative_to(output)) for p in documents if self.is_material_document(p.read_bytes()))
         if legacy or sources:
             stray = legacy + sources
             raise StepFailed(f'{len(stray)} material source(s) in the package, e.g. {stray[0]}: materials ship cooked (CookedSources.txt)')
-        return (f'cooked {cooked} asset(s) for {target}: BASE\'s {base} and {textures} textures; no material source among its '
-                f'{len(documents)} .frt file(s)')
+        return (f'cooked {cooked} asset(s) for {target}: BASE\'s {base}, {textures} textures and {models} models and meshes; no material '
+                f'source among its {len(documents)} .frt file(s)')
 
     def check_package_textures(self, output, name, cook):
         """M8 (decisions 29, 30; piece V8): a package's textures ship as cooked chunks. No source image (IMAGE_EXTENSIONS) is
@@ -3357,11 +3378,7 @@ class Gate:
         if len(chunks) != int(cook.group(1)):
             raise StepFailed(f'{len(chunks)} chunk file(s) under the package\'s Content/, not the {cook.group(1)} asset(s) the cook converted for '
                              f'{target}')
-        report_file = ROOT / 'Templates' / name / 'Local' / 'Cooked' / target / 'Metadata' / 'CookReport.json'
-        try:
-            report = json.loads(report_file.read_text(encoding='utf-8'))
-        except (OSError, ValueError) as error:
-            raise StepFailed(f'the cook\'s report {report_file} cannot be read: {error}') from None
+        report_file, report = self.cook_report(name, target)
         textures = [asset for asset in report.get('assetList', []) if asset.get('assetType') == 'frt.Texture']
         excluded = [entry for entry in report.get('excluded', []) if entry.get('assetType') == 'frt.Texture']
         expected = COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0
@@ -3374,6 +3391,41 @@ class Gate:
         return (f'{len(chunks)} chunk file(s) under Content/, no source image; {len(textures)} texture chunk(s), {texture_bytes / 1048576.0:.1f} MiB'
                 + (f' ({len(excluded)} texture(s) excluded for {target})' if excluded else '')
                 + f'; the package {package_bytes / 1048576.0:.1f} MiB ({package_bytes} bytes)')
+
+    @staticmethod
+    def cook_report(name, target):
+        """(path, parsed JSON) of the cook report FRT.bat package's cook of Name for Target wrote (the project's
+        Local/Cooked/<target>/Metadata/CookReport.json), or StepFailed when it cannot be read."""
+        report_file = ROOT / 'Templates' / name / 'Local' / 'Cooked' / target / 'Metadata' / 'CookReport.json'
+        try:
+            return report_file, json.loads(report_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise StepFailed(f'the cook\'s report {report_file} cannot be read: {error}') from None
+
+    def check_package_models(self, output, name, cook):
+        """M9a (decision 38; piece R9b): a package's models and meshes ship cooked. No model source or companion buffer
+        (MODEL_SOURCE_EXTENSIONS: .gltf, .glb, .bin) is anywhere in it but the cooked registry (COOKED_REGISTRY_FILE), so
+        packaged Release cannot run Assimp on one; the cook's report lists exactly the template's COOK_MODELS_AND_MESHES
+        frt.Model and frt.Mesh assets, as many of each (a model's one cooked mesh, mesh:#flat), each with its chunk file in
+        the package. Returns a detail text, or raises StepFailed."""
+        sources = sorted(str(path.relative_to(output)) for path in output.rglob('*')
+                         if path.is_file() and path.suffix.lower() in MODEL_SOURCE_EXTENSIONS and path.relative_to(output) != COOKED_REGISTRY_FILE)
+        if sources:
+            raise StepFailed(f'{len(sources)} model source(s) or companion buffer(s) in the package, e.g. {sources[0]}: models and meshes '
+                             f'ship cooked (CookedSources.txt lists a record\'s companions)')
+        target = cook.group(2)
+        report_file, report = self.cook_report(name, target)
+        assets = report.get('assetList', [])
+        models = [asset for asset in assets if asset.get('assetType') == 'frt.Model']
+        meshes = [asset for asset in assets if asset.get('assetType') == 'frt.Mesh']
+        chunks = {path.stem.lower() for path in (output / 'Content').rglob('*.chunk') if path.is_file()}
+        unshipped = [asset.get('path') for asset in models + meshes if str(asset.get('id', '')).lower() not in chunks]
+        expected = COOK_MODELS_AND_MESHES.get(name, 0)
+        if len(models) + len(meshes) != expected or len(models) != len(meshes) or unshipped:
+            raise StepFailed(f'{report_file.name} lists {len(models)} frt.Model and {len(meshes)} frt.Mesh asset(s) for {target}, not '
+                             f'{expected // 2} of each (COOK_MODELS_AND_MESHES {expected})'
+                             + (f'; {len(unshipped)} without its chunk file in the package, e.g. {unshipped[0]}' if unshipped else ''))
+        return f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk; no .gltf, .glb or .bin source'
 
     def check_headless_engine_content(self, output):
         """M7 decision 32: a Release-Headless package ships no Engine/Content/Shaders (no renderer compiles them). Returns the
@@ -3413,7 +3465,25 @@ class Gate:
         # M8: the package's textures load from their cooked chunks (none in a Release-Headless package, which claims none).
         loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None,
                                        materials=TEMPLATE_MATERIALS.get(name), textures=0 if headless else TEMPLATE_TEXTURES.get(name))
-        return f'{loads}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
+        geometry = self.check_packaged_geometry(text, log, name, renderer=not headless)
+        return f'{loads}; {geometry}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
+
+    def check_packaged_geometry(self, text, log, name, renderer):
+        """M9a (decisions 38, 44, 52; piece R9b): a packaged run's GpuGeometry exit line, which every configuration prints
+        (zeros where no pool is installed, as in a headless host): imports 0, since packaged Release reads cooked meshes and
+        runs no Assimp, and with a renderer the template's cooked meshes used, one per glTF model its world loads
+        (TEMPLATE_GLTF_MODELS), none without one. Returns a detail text, or raises StepFailed."""
+        geometry = self.ASSETS_GEOMETRY_LINE.search(text)
+        if not geometry:
+            raise StepFailed(f'no "[assets] geometry:" line: the asset stage did not report its geometry at exit (log: {log})')
+        cooked, transient, imports = int(geometry.group(2)), int(geometry.group(3)), int(geometry.group(14))
+        expected = TEMPLATE_GLTF_MODELS.get(name, 0) if renderer else 0
+        if imports or cooked != expected:
+            raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(filter(None, (
+                f'imports {imports}, not 0 (a package runs no Assimp)' if imports else '',
+                f'cooked {cooked}, not {expected} (TEMPLATE_GLTF_MODELS{"" if renderer else ", none without a renderer"})'
+                if cooked != expected else ''))) + f' (log: {log})')
+        return f'geometry: used {geometry.group(1)} (cooked {cooked}, transient {transient}), imports 0'
 
     # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----
 
@@ -3447,7 +3517,8 @@ class Gate:
         registry and the metadata - must be byte-identical (exit 1 and "difference" lines otherwise, both cooks kept in
         Local/Cooked/<Target>.verify). Their times go into the timings: a cook from an empty DDC (M6 decision 47). M8 (piece
         V8): the first cook's assets read back against their DDC values number exactly BASE_COOKED plus, for a target with a
-        renderer, COOK_TEXTURES: a headless target converts no texture (decision 34)."""
+        renderer, COOK_TEXTURES: a headless target converts no texture (decision 34). M9a (decision 38; piece R9b): plus the
+        template's COOK_MODELS_AND_MESHES for both targets."""
         found = []
         for name in TEMPLATES:
             lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'cook', '--verify', '--target=Win64', '--json',
@@ -3461,11 +3532,12 @@ class Gate:
             # cook is the gate's one cook of a template with textures for a target without a renderer, so it is what proves that
             # such a cook converts none (the nightly's headless package is HEADLESS_TEMPLATE's, Blank's, which has none).
             wrong = [f'{target} {o.get("assetsChecked")}, not {expected}' for target, o in verified.items()
-                     for expected in (BASE_COOKED.get((name, target), 0) + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0),)
+                     for expected in (BASE_COOKED.get((name, target), 0) + COOK_MODELS_AND_MESHES.get(name, 0)
+                                      + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0),)
                      if o.get('assetsChecked') != expected]
             if wrong:
-                raise StepFailed(f'{name}: assets checked against their DDC values other than BASE_COOKED and, for '
-                                 f'{"/".join(TEXTURE_COOK_TARGETS)}, COOK_TEXTURES: {", ".join(wrong)}')
+                raise StepFailed(f'{name}: assets checked against their DDC values other than BASE_COOKED and COOK_MODELS_AND_MESHES and, '
+                                 f'for {"/".join(TEXTURE_COOK_TARGETS)}, COOK_TEXTURES: {", ".join(wrong)}')
             for target, o in verified.items():
                 self.timings.append((f'cook --verify of {name} for {target} (two cooks from empty DDCs)',
                                      f'{o.get("milliseconds", 0) / 1000.0:.2f} s'))
