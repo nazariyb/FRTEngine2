@@ -1202,6 +1202,46 @@ TEST_F(BuildServiceTranslateTest, ARetryWhoseStepJoinedATranslatePlannedWithoutI
 	EXPECT_EQ(GTranslateRuns.load(), 2u);
 }
 
+// §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the
+// source is saved; an inspector edit of the main asset builds in memory, its step joining that Translate while it runs. The
+// edit's publication rests on the Translate's older plan and on what it read, which the save changed, and nothing else
+// builds the edit again while it stays unsaved (Ensure keeps it until the document's own file changes): so the same edit
+// builds again at once, over a Translate of the saved source, and that publication replaces the first.
+TEST_F(BuildServiceTranslateTest, AnUnsavedEditBuiltOverATranslateThatReadTheSourceBeforeASaveBuildsAgainOverTheSavedSource)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate read the "
+		"first source and waits";
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	service.RunTransient(Ship, edit, 1u);
+	// The edit's step returns Need of the Translate step at once, and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+
+	SIoChunkLocation location;
+	ASSERT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location));
+	ASSERT_TRUE(location.IsMemory()) << "the edit's build, in memory";
+	const std::span<const uint8> bytes = location.Memory.GetBytes();
+	const FString header(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
+	EXPECT_TRUE(header.Contains("\npart alpha, saved mid-translate\n")) << "built again over the saved source: " << header.CStr();
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 2u) << "the edit published over the earlier Translate, then again";
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for it, once";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "the unsaved edit serves";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.contains(Ship)) << "its publication listed";
+}
+
 // Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own
 // intermediates' values (Declared), so each step has a manifest of its own, and a start without BuildState over the same
 // DDC (a fresh worktree, a lost log) finds every step there: no builder runs and nothing is translated. (Seen failing

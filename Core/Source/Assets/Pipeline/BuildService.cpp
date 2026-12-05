@@ -2207,7 +2207,10 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const reflect::CDataTree> PendingTree;
 		uint64 PendingRevision = 0u;
-		FString Failure;                       // the latest build's failure (DescribeFailure), until a later one publishes
+		// The published edit's build run again (CommitTransient): what it rested on - an upstream step planned before a save it
+		// joined - changed. Its revision may publish over itself once; 0: none.
+		uint64 RebuildRevision = 0u;
+		FString Failure;                        // the latest build's failure (DescribeFailure), until a later one publishes
 	};
 
 	struct SCheckState
@@ -3597,14 +3600,7 @@ struct CBuildService::SImpl
 	{
 		const uint64 since = OlderRevision(State.RequestRegistryRevision, Outcome.Stamp);
 		const uint64 now = Desc.Registry->GetRevision();
-		if (since == 0u || since >= now || Run.Outcome.bRestarted)
-		{
-			return since;
-		}
-		const std::optional<SChangedSince> changed = ListChangedSince(since);
-		std::set<FString> judged;
-		return changed && RestsOnNothingChanged(*changed, Run.Plan, Run.Outcome.Entry, Run.Outcome.ReadStamps, &Run.Outcome.Declared, 0u, judged)
-			? now : since;
+		return since != 0u && since < now && !RestsOnAChangeSince(Run, since) ? now : since;
 	}
 
 	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
@@ -4023,12 +4019,19 @@ struct CBuildService::SImpl
 			transient.InFlightRevision = 0u;
 			transient.InFlightRequest = 0u;
 		}
+		const bool bRebuild = transient.RebuildRevision != 0u && transient.RebuildRevision == Revision;
+		if (bRebuild)
+		{
+			transient.RebuildRevision = 0u;
+		}
+		std::shared_ptr<const reflect::CDataTree> rebuildTree;
 		const auto runIt = Runs.find(Key);
 		if (runIt != Runs.end())
 		{
 			SStepOutcome& out = runIt->second->Outcome;
 			Counters.Builds += out.BuildCount;
-			if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded && Revision > transient.PublishedRevision)
+			if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded
+				&& (Revision > transient.PublishedRevision || (bRebuild && Revision == transient.PublishedRevision)))
 			{
 				// The file's stamp now, not at the request: a save the registry committed meanwhile is already in it. The schema
 				// is the plan's, which the builder ran with.
@@ -4038,6 +4041,15 @@ struct CBuildService::SImpl
 				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
 				transient.Failure.Clear();
+				// §7.9 for an unsaved edit: its build rests on the oldest plan it consumed - a `base:` or a Translate step planned
+				// before a save that it joined while it ran (the outcome's stamp). Its publication serves until the document's
+				// own file changes (decision 25), so nothing else would build the edit again over the saved upstream: when the
+				// registry's change history shows a change it rests on since that plan (RestsOnNothingChanged, as a stored
+				// step's commit judges), the same edit builds again now, its upstream planned anew (the scheduler's Stamps).
+				if (RestsOnAChangeSince(*runIt->second, Outcome.Stamp))
+				{
+					rebuildTree = plan.TransientTree;
+				}
 			}
 			else if (Outcome.Outcome == EBuildOutcome::Failed)
 			{
@@ -4053,7 +4065,7 @@ struct CBuildService::SImpl
 				ApplyUpstreamRepairs();
 			}
 		}
-		// The latest pending edit builds next.
+		// The latest pending edit builds next; else the published edit again, when what it rests on changed.
 		if (transient.PendingTree && transient.InFlightRevision == 0u)
 		{
 			std::shared_ptr<const reflect::CDataTree> tree = std::move(transient.PendingTree);
@@ -4061,6 +4073,32 @@ struct CBuildService::SImpl
 			transient.PendingTree.reset();
 			StartTransient(Id, std::move(tree), revision);
 		}
+		else if (rebuildTree && transient.InFlightRevision == 0u)
+		{
+			transient.RebuildRevision = Revision;
+			StartTransient(Id, std::move(rebuildTree), Revision);
+		}
+	}
+
+	/**
+	 * Whether Run's result, resting on plans as old as Since (an outcome's stamp; 0: none), may rest on something the registry
+	 * changed since: the registry moved after Since, and its change history cannot list the window or lists a change of what
+	 * Run read (RestsOnNothingChanged), or Run records no reads to judge (a failure the scheduler gave it: an input failed, a
+	 * cycle). False when the registry has not moved since.
+	 */
+	bool RestsOnAChangeSince (const SStepRun& Run, uint64 Since)
+	{
+		if (Since == 0u || Since >= Desc.Registry->GetRevision())
+		{
+			return false;
+		}
+		if (Run.Outcome.bRestarted)
+		{
+			return true;
+		}
+		const std::optional<SChangedSince> changed = ListChangedSince(Since);
+		std::set<FString> judged;
+		return !changed || !RestsOnNothingChanged(*changed, Run.Plan, Run.Outcome.Entry, Run.Outcome.ReadStamps, &Run.Outcome.Declared, 0u, judged);
 	}
 
 	/**
