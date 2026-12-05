@@ -134,10 +134,12 @@ class CConfig;
 //   decision 8), refusing one whose GetPool() answers non-null, one without a decoder and one that
 //   takes a Core type's name;
 // - the two members IBuildContext appended in M9a, GetIntermediate and GetSubAssetRemap.
-// A narrower contract with no layout or vtable change: an importer's Translate step (IAssetImporter::Translate, a game
-// importer's included) reads only its source and the files it names. GetUpstream answers it Missing with BUILD001, as
-// GetIntermediate does, so a v9 Translate that waited on another asset's output through NeedInputs and restarts gets
-// Missing now, and a Translate that returns NeedInputs all the same fails with BUILD001 (M9a amendment 2d1f0e63).
+// A narrower contract with no layout or vtable change (M9a amendment 2d1f0e63), which needs no game edit: the build
+// service runs IAssetImporter::Translate as a Translate step of its own only for an importer whose Core row names a
+// TranslateBuilder (Model.Gltf; a game importer only through Core-Test's SetTranslateRowForTest seam). Such a step reads
+// only its source and the files it names: GetUpstream answers it Missing with BUILD001, as GetIntermediate does, and a
+// Translate that returns NeedInputs there fails with BUILD001. A game builder that calls its own importer's Translate
+// in-process hands it the builder's context, whose GetUpstream answers as any builder's (NotReady, then NeedInputs).
 // A module built for 9 is refused at load, the message naming README.md's 'ABI version 10' note:
 // the first bump whose frozen copy needed source edits (Core-Test/FrozenTemplates/v9, each marked
 // "// MIGRATION v10:").
