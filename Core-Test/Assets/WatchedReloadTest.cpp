@@ -894,7 +894,10 @@ TEST_F(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTh
 	x *= 0.5f;
 	std::memcpy(buffer.data() + DuckFirstPositionByte, &x, 4u);
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", FStringView(reinterpret_cast<const char*>(buffer.data()), static_cast<uint32>(buffer.size()))));
-	ASSERT_TRUE(world.FramesUntil([&] { return world.Scene.GetGeometry().GetStats().Replaced == 1u; })) << "the new mesh published as a replacement";
+	// The mesh published, and every reload the change listed - the model's and the materials' included, judged on their own
+	// schedule - settled, so the counts below are final.
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Scene.GetGeometry().GetStats().Replaced == 1u && world.World.Manager().IsIdle(); }))
+		<< "the new mesh published as a replacement";
 	for (uint32 i = 0u; i < 10u; ++i)
 	{
 		world.Frame();
@@ -916,8 +919,8 @@ TEST_F(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTh
 
 // A malformed buffer (a few bytes) fails the Translate, and with it the rebuild of every slot the companion's change listed
 // (amendment G3): each of the Duck's loaded closure - the model, its mesh and its two materials - logs LOAD001 once, its
-// reload failed, the mesh's line among them once; and the published mesh stays - its slot's ContentVersion, nothing
-// replaced, the model still drawn.
+// reload failed, a line of its own each (none twice, none missing); and the published mesh stays - its slot's
+// ContentVersion, nothing replaced, the model still drawn.
 TEST_F(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -937,10 +940,15 @@ TEST_F(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLog
 		world.Frame();
 	}
 	EXPECT_EQ(CountLines(capture, "LOAD001"), Closure) << "once per failed slot:\n" << LinesWith(capture, "LOAD001").CStr();
-	EXPECT_EQ(std::count_if(capture.GetEntries().begin(), capture.GetEntries().end(), [] (const test::CLogCapture::SEntry& Entry)
-		{
-			return Entry.Line.Contains("LOAD001") && Entry.Line.Contains("mesh:#flat");
-		}), 1) << "the mesh's once";
+	// Each slot's line once: a line's subject is its referrer chain, the slot last ("<model> → <model>#<label>"), then ": ".
+	for (const FStringView slot : { FStringView("Duck.gltf: "), FStringView("Duck.gltf#mesh:#flat: "), FStringView("Duck.gltf#material:blinn3-fx: "),
+		FStringView("Duck.gltf#material:#default: ") })
+	{
+		EXPECT_EQ(std::count_if(capture.GetEntries().begin(), capture.GetEntries().end(), [&] (const test::CLogCapture::SEntry& Entry)
+			{
+				return Entry.Line.Contains("LOAD001") && Entry.Line.Contains(slot);
+			}), 1) << "the line of '" << FString(slot).CStr() << "' once:\n" << LinesWith(capture, "LOAD001").CStr();
+	}
 	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion) << "the published mesh stays";
 	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u);
 	EXPECT_EQ(world.Last.TlasInstances, 1u) << "still drawn";
@@ -972,7 +980,8 @@ TEST_F(WatchedReloadTest, AGltfMaterialFactorEditReloadsTheRemappedDocumentRepla
 		.Replace("\"metallicFactor\": 0.0", "\"metallicFactor\": 0.5");
 	ASSERT_NE(edited.View(), FStringView(reinterpret_cast<const char*>(gltf.data()), static_cast<uint32>(gltf.size())));
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck.gltf", edited.View()));
-	ASSERT_TRUE(world.FramesUntil([&] { return assets::CSlotTable::GetCurrent()->GetContentVersion(document) > version; }))
+	// The document swapped, and every other reload the edit listed (the mesh's, the model's) settled, so no late one follows.
+	ASSERT_TRUE(world.FramesUntil([&] { return assets::CSlotTable::GetCurrent()->GetContentVersion(document) > version && world.World.Manager().IsIdle(); }))
 		<< "the document reloaded through its base";
 	for (uint32 i = 0u; i < 10u; ++i)
 	{

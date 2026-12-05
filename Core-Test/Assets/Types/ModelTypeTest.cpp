@@ -435,7 +435,9 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	// The model names its mesh as the Model builder does, by a zero GUID ("this asset") and its label's sub-id. The catalog
 	// hands out the model's and the mesh's SAssetIds (the SAssetId form of CFakeCatalog::Add, as CRegistryCatalog's
 	// FindAssetId does, M9a's S0 amendment O20), so the model's slot carries its GUID and Finalize resolves the import to
-	// its own mesh:#flat - through that GUID, or the manager's ResolveId({SGuid{}, SubId}), which answers it the same way.
+	// its own mesh:#flat through that GUID: frt.Model, as the data types' ResolveCookedImports, puts its slot's GUID in a
+	// zero GUID's place and asks ResolveId for {GUID, SubId}. The manager's own answer to {SGuid{}, SubId}, which frt.Model
+	// asks only for a slot without a GUID, is StreamableSelfImportTest's.
 	const SAssetId64 modelId = IdOfLabel(ModelGuid, {});
 	const SAssetId64 meshId = IdOfLabel(ModelGuid, FlatMeshLabel);
 	const SAssetId64 good = test::TestId(31u);
