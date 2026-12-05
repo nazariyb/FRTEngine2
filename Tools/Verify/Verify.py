@@ -292,6 +292,16 @@ HEADLESS_CONFIG = 'Development-Headless'
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
+# M9a (piece R9b, re-derived after C9's content commit 2ce29430, with the switch and I9's cook merged): Demo loads no
+# material through the facade any more; its 34 are the 4 standalone documents DemoGame.cpp preloads by FRT_ASSET (floor,
+# pillar, cube, light) and the 30 owned documents its three models import as their SubAssets.Remap targets (Sponza 26,
+# Duck 2, Skull 2: every material of the three import tables), loaded through each model's hard closure where the deleted
+# _mat<N> loop requested them before. The material: sub-assets they replace are never loaded (each is a document's base:,
+# built only as an upstream, TEMPLATE_UPSTREAM_STEPS); the default material FromMesh gives a mesh made without one is not
+# in the count (MATERIAL_ENTRIES counts it). Blank's 3 still load through the facade (its BlankShapes.frt names paths; R9c
+# moves them). Seen as "material 34" and "material 3" in every run R9b made at 226f9484: the in-place smokes and
+# texture-contents runs (Debug, Development, empty and warm DDC), the capture A/Bs, the launcher module reloads and the
+# packaged smoke runs.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # M8 (decisions 10, 31; piece R8b): the textures each template's world claims through its materials (the GPU scene's claims,
 # frt.Texture assets), which its game and editor runs with a renderer must report loaded ("[assets] idle at frame ...
@@ -306,6 +316,10 @@ TEMPLATE_TEXTURES = {'Demo': 73, 'Blank': 0}
 # Sphere's default material (DemoGame.cpp's FromMesh without a material; the portal quad's default is never drawn) - which
 # TEXTURE_CLAIMS already counted: 35 = its 34 material assets + 1, as R9b's in-place smoke of Demo showed after the world's
 # build and both module reloads (2026-12-04, the tip's G1 and G2 merged). Blank's three shapes each name a material asset.
+# C9's content changes neither: the 30 documents are the same assets, reached as Remap targets (TEMPLATE_MATERIALS), and
+# each model still holds as many materials as Assimp's list. Seen again after merging C9 and I9 (226f9484): 35 and 3 after
+# the world's build and both module reloads in the in-place smokes, Debug and Development, and 35 after the scratch copy's
+# material reload and inspector edit.
 MATERIAL_ENTRIES = {'Demo': 35, 'Blank': 3}
 # M9a (decisions 18, 44; piece R9b): the glTF models each template's world loads (Demo's Skull, Duck and Sponza,
 # DemoGame.cpp's FRT_ASSET constants; Blank none), which a run from a DDC without them translates and imports exactly once
@@ -364,6 +378,11 @@ IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.tga', '.bmp')
 # idle ("[smoke] ok texture claims: <n> checked, 0 stale"): n, the drawn material entries whose claims it compared, per
 # template, measured by V8's in-place runs, Debug and Development: every material entry of the world (MATERIAL_ENTRIES) and
 # the ones of materials no bridge holds - Demo's 34 and its Sphere's default material (a mesh made without one), Blank's 3.
+# M9a (piece R9b): claims are made by id from the material payloads, transients' included (decision 32), so the count is
+# MATERIAL_ENTRIES' again: Demo's 34 material assets and the Sphere's transient default material, Blank's 3; C9's content
+# (the same 30 documents, reached as Remap targets) leaves the count where it was. Seen after merging C9 and I9
+# (226f9484): "texture claims: 35 checked, 0 stale" in Demo's in-place smokes and texture-contents runs, Debug and
+# Development, empty and warm DDC, and "3 checked, 0 stale" in Blank's.
 TEXTURE_CLAIMS = {'Demo': 35, 'Blank': 3}
 # Decision 46: the golden each template's read-back textures are compared with ("[smoke] texture contents: <mount path>
 # <space> <BLAKE3-160>", one line per published texture, each the golden line of that path and space), in GOLDEN_DIR. Blank
