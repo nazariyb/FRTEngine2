@@ -3292,8 +3292,8 @@ class Gate:
         plus the template's COOK_TEXTURES for a target with a renderer, no source image is under its Content/, and a
         Release-Headless package holds no texture chunk (check_package_textures, which prints the package's size and its
         texture bytes). M9a (decision 38; piece R9b): its models and meshes ship cooked - the cook converted the template's
-        COOK_MODELS_AND_MESHES on top, each with its chunk file, and no model source or companion buffer is in it
-        (check_package_models)."""
+        COOK_MODELS_AND_MESHES on top, each with its chunk file at its loose path (Content/Chunks/<aa>/<id>.chunk, the one
+        a packaged run opens), and no model source or companion buffer is in it (check_package_models)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -3425,8 +3425,9 @@ class Gate:
         """M9a (decision 38; piece R9b): a package's models and meshes ship cooked. No model source or companion buffer
         (MODEL_SOURCE_EXTENSIONS: .gltf, .glb, .bin) is anywhere in it but the cooked registry (COOKED_REGISTRY_FILE), so
         packaged Release cannot run Assimp on one; the cook's report lists exactly the template's COOK_MODELS_AND_MESHES
-        frt.Model and frt.Mesh assets, as many of each (a model's one cooked mesh, mesh:#flat), each with its chunk file in
-        the package. Returns a detail text, or raises StepFailed."""
+        frt.Model and frt.Mesh assets, as many of each (a model's one cooked mesh, mesh:#flat), each with its chunk file at
+        its loose path (loose_chunk_path), the one file a packaged run opens for it. Returns a detail text, or raises
+        StepFailed."""
         sources = sorted(str(path.relative_to(output)) for path in output.rglob('*')
                          if path.is_file() and path.suffix.lower() in MODEL_SOURCE_EXTENSIONS and path.relative_to(output) != COOKED_REGISTRY_FILE)
         if sources:
@@ -3437,14 +3438,26 @@ class Gate:
         assets = report.get('assetList', [])
         models = [asset for asset in assets if asset.get('assetType') == 'frt.Model']
         meshes = [asset for asset in assets if asset.get('assetType') == 'frt.Mesh']
-        chunks = {path.stem.lower() for path in (output / 'Content').rglob('*.chunk') if path.is_file()}
-        unshipped = [asset.get('path') for asset in models + meshes if str(asset.get('id', '')).lower() not in chunks]
+        # A chunk file of the right name in another directory counts in check_package_textures' total, but no packaged run
+        # reads it: CLooseChunkSource opens the loose path alone.
+        unshipped = [(asset.get('path'), self.loose_chunk_path(asset.get('id'))) for asset in models + meshes
+                     if not (output / self.loose_chunk_path(asset.get('id'))).is_file()]
         expected = COOK_MODELS_AND_MESHES.get(name, 0)
         if len(models) + len(meshes) != expected or len(models) != len(meshes) or unshipped:
             raise StepFailed(f'{report_file.name} lists {len(models)} frt.Model and {len(meshes)} frt.Mesh asset(s) for {target}, not '
                              f'{expected // 2} of each (COOK_MODELS_AND_MESHES {expected})'
-                             + (f'; {len(unshipped)} without its chunk file in the package, e.g. {unshipped[0]}' if unshipped else ''))
-        return f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk; no .gltf, .glb or .bin source'
+                             + (f'; {len(unshipped)} without its chunk file in the package, e.g. {unshipped[0][0]} (no {unshipped[0][1]})'
+                                if unshipped else ''))
+        return (f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk at its loose path; no .gltf, .glb or .bin '
+                f'source')
+
+    @staticmethod
+    def loose_chunk_path(asset_id):
+        """The path in a package of the chunk file of the cooked asset Asset_id (the cook report's 16-digit hex id64), the one
+        file CLooseChunkSource opens for it: Content/Chunks/<its first two digits>/<id>.chunk (GetLooseChunkPath,
+        CookedRegistry.cpp), with forward slashes."""
+        text = str(asset_id or '').lower()
+        return f'Content/Chunks/{text[:2]}/{text}.chunk'
 
     def check_headless_engine_content(self, output):
         """M7 decision 32: a Release-Headless package ships no Engine/Content/Shaders (no renderer compiles them). Returns the

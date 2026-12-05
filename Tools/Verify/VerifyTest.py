@@ -655,8 +655,8 @@ class PackagedModels(unittest.TestCase):
     """The package step's M9a checks (decision 38, piece R9b) over a package directory this test writes and a cook report
     it gives, FRT.bat package replaced: the cook converted BASE_COOKED, COOK_TEXTURES for a target with a renderer and the
     template's COOK_MODELS_AND_MESHES (check_package_materials), no .gltf, .glb or .bin is in the package but the cooked
-    registry, and the report lists as many cooked models as meshes, COOK_MODELS_AND_MESHES in all, each with its chunk
-    (check_package_models); a packaged run's geometry line shows imports 0 and, with a renderer, one cooked mesh per glTF
+    registry, and the report lists as many cooked models as meshes, COOK_MODELS_AND_MESHES in all, each with its chunk at its
+    loose path (check_package_models); a packaged run's geometry line shows imports 0 and, with a renderer, one cooked mesh per glTF
     model the world loads (check_packaged_geometry); and COOK_MODELS_AND_MESHES is each template's registry golden's count."""
 
     NAME = 'Demo'
@@ -721,6 +721,26 @@ class PackagedModels(unittest.TestCase):
         result = self.models()
         self.assertIsInstance(result, verify.StepFailed)
         self.assertIn(f'without its chunk file in the package, e.g. {models[0]["path"]}', str(result))
+
+    def test_a_chunk_file_of_the_right_name_outside_its_loose_path_fails(self):
+        """A packaged run opens a cooked asset's chunk at Content/Chunks/<aa>/<id>.chunk alone (CLooseChunkSource): a mesh's
+        chunk moved to another directory keeps every count and name the package holds, and still fails, naming that path."""
+        mesh = next(asset for asset in self.assets if asset['assetType'] == 'frt.Mesh')
+        loose = f'Content/Chunks/{mesh["id"][:2]}/{mesh["id"]}.chunk'
+        self.assertEqual(verify.Gate.loose_chunk_path(mesh['id'].upper()), loose)
+        home = self.output / loose
+        self.assertTrue(home.is_file())
+        for elsewhere in ('Content/Chunks/ff', 'Content/Chunks', 'Content', 'Content/Models/M0'):
+            with self.subTest(elsewhere=elsewhere):
+                self.assertNotEqual(f'{elsewhere}/{home.name}', loose)
+                moved = self.output / elsewhere / home.name
+                moved.parent.mkdir(parents=True, exist_ok=True)
+                home.replace(moved)
+                result = self.models()
+                moved.replace(home)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertIn(f'without its chunk file in the package, e.g. {mesh["path"]} (no {loose})', str(result))
+        self.assertNotIsInstance(self.models(), verify.StepFailed, 'back at its loose path')
 
     def test_the_cooks_count_holds_the_models_and_meshes_for_both_targets(self):
         self.output.mkdir(parents=True, exist_ok=True)
