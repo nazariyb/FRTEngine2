@@ -362,9 +362,8 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 				FString readError;
 				ASSERT_TRUE(assets::ReadLegacyMaterialFile(Material.File, Default, read, readError)) << readError.CStr();
 				// The block's fields as the legacy runtime held them: its texture strings resolved against the material's file.
-				SMaterial fields = read;
-				fields.SourcePath = Material.File;
-				ASSERT_TRUE(ToMountTextures(fields, mounts, readError)) << Material.MountPath.CStr() << ": " << readError.CStr();
+				SMaterialFields fields = read;
+				ASSERT_TRUE(ToMountTextures(fields, Material.File, mounts, readError)) << Material.MountPath.CStr() << ": " << readError.CStr();
 				entry.Block.Fields = std::move(fields);
 				entry.bDerived = true;
 			}

@@ -58,8 +58,7 @@ class CConfig;
 // - SGameContext's Assets, WorldAssets and ModuleAssets (GameInstance.h), and the registrar's five
 //   members { Types; AssetTypes; Importers; Builders; Validators; } (80 bytes,
 //   Engine/GameTypes.h), each a POD with an inline Add, the dev members null in Release.
-//   AssetTypes refuses every registration in 9: IAssetType, its decode, finalize and unload
-//   structs and IResidencyPool are not module ABI, and game asset types open with 10 (M9a);
+//   AssetTypes refused every registration in 9 (game asset types open with 10, below);
 // - the vtables of IAssetImporter, IAssetBuilder, IBuildContext and IDataValidator
 //   (Assets/Pipeline/Importers/AssetImporter.h, Assets/Pipeline/Builders/AssetBuilder.h,
 //   Assets/Validation/DataValidator.h): each virtual's signature, in declaration order (the
@@ -98,21 +97,59 @@ class CConfig;
 // out of line and its state is behind one pointer, so neither its size nor its members are module
 // ABI; engine-only members live on CMaterialLibrary::CEngineAccess, which game code cannot
 // construct. What is ABI: LoadOrCreateMaterial's signature (its pointer-to-member type is pinned),
-// the TRefShared<SMaterial> it returns and SMaterial's layout (Graphics/Render/Material.h; size and
-// every member's offset pinned, the deprecated raster members included until the bump to 10 in M9a
-// removes them). From asset manager M8 (M8 decision 1), SMaterial's texture strings hold
+// what it returns and SMaterial's layout (Graphics/Render/Material.h; size and every member's offset
+// pinned; in 9 a TRefShared<SMaterial> and the deprecated raster members, which the bump to 10 in
+// M9a removed). From asset manager M8 (M8 decision 1), SMaterial's texture strings hold
 // caller-default strings only; a texture the material asset decides is its id (M8): what those v9
 // fields hold changes, not their layout, and no template, frozen template or test game reads them.
 // The members M7 deleted (GetSerializers with the legacy serializers it handed out,
 // SetFileWatcher, ReloadModifiedMaterials) were engine plumbing no template, frozen template or test
-// game called, so the version stays 9.
+// game called, so the version stayed 9.
+// Since 10 (asset manager M9a, design §14.7; M9a decisions 1-8) models, meshes and materials are
+// assets in game code, and game asset types register. Added to the contract:
+// - the payloads: graphics::SRenderModel { TAssetHandle<SMesh> Mesh; TAssetSpan<TAssetHandle
+//   <SMaterial>> Materials; } (Graphics/Model.h, 32 bytes), graphics::SMesh (Graphics/Mesh.h:
+//   TAssetSpan streams and Sections, bounds, Flags; 128 bytes) with SMeshSection (64 bytes,
+//   Assets/Types/MeshTypes.h), and SMaterial's v10 layout (Graphics/Render/Material.h: its texture
+//   paths are TSoftAssetRef<STexture> ids; SourcePath, LastWriteTime, Version, RuntimeIndex, the
+//   shader names, the raster members and their enums are gone); payloads are read-only (TAssetPtr
+//   hands out const payloads); Comp_RenderModel { TAssetPtr<SRenderModel> Model; bool bVisible; }
+//   (12 bytes); assets::TAssetSpan (Assets/Runtime/AssetSpan.h, 24 bytes) with SAssetHeapBlock;
+// - the functions that make them: MakeMesh, SRenderModel::FromMesh (a transient model,
+//   TAssetPtr<SRenderModel>), and the two façades until 11 (M10), SRenderModel::LoadFromFile
+//   (File, Library) and CMaterialLibrary::LoadOrCreateMaterial, both returning TAssetPtrs (the
+//   texture-override argument and CMaterialLibrary::ForEachMaterial are removed); graphics::STexture
+//   is not readable (only its 8-byte reference is, decision 6);
+// - IAssetType's vtable as built in M9a (~IAssetType, GetInfo, Decode, Finalize, Unload,
+//   GetPlaceholder, GetPool, GetReloadCost; Assets/Runtime/AssetType.h) and what it passes:
+//   EPlaceholder, EDecodeResult, EFinalizeResult, ETrimReason, SIssueOrder, SDecodeInput,
+//   SDecodeOutput, SFinalizeContext (with its function pointers), SUnloadContext,
+//   SResidencyContext, SAssetTypeInfo with EAssetRole and EReloadPolicy, SAssetHeapBlock,
+//   SAssetHeapTag, EAssetHeapClass and CAssetHeap::Allocate's signature. The vtable rule:
+//   IAssetType is frozen at 10 (a new virtual Core calls needs a bump); the contexts grow only by
+//   appending members a game type may ignore. IResidencyPool, ITexturePool and IGeometryPool are
+//   implemented and called by Core only and are not module ABI: a game asset type's GetPool()
+//   answers null (its slots are CpuData) - SGameTypeRegistrar::AssetTypes accepts game asset types
+//   now (MakeModuleAssetTypeRegistrar: module-owned registrations, released with their module,
+//   decision 8), refusing one whose GetPool() answers non-null, one without a decoder and one that
+//   takes a Core type's name;
+// - the two members IBuildContext appended in M9a, GetIntermediate and GetSubAssetRemap.
+// A narrower contract with no layout or vtable change (M9a amendment 2d1f0e63), which needs no game edit: the build
+// service runs IAssetImporter::Translate as a Translate step of its own only for an importer whose Core row names a
+// TranslateBuilder (Model.Gltf; a game importer only through Core-Test's SetTranslateRowForTest seam). Such a step reads
+// only its source and the files it names: GetUpstream answers it Missing with BUILD001, as GetIntermediate does, and a
+// Translate that returns NeedInputs there fails with BUILD001. A game builder that calls its own importer's Translate
+// in-process hands it the builder's context, whose GetUpstream answers as any builder's (NotReady, then NeedInputs).
+// A module built for 9 is refused at load, the message naming README.md's 'ABI version 10' note:
+// the first bump whose frozen copy needed source edits (Core-Test/FrozenTemplates/v9, each marked
+// "// MIGRATION v10:").
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
 // fails to compile until this number goes up with it.
 //
 // Each bump replaces Core-Test/FrozenTemplates/v<N> with the templates of the version before it,
 // so the build proves that game code written for it still compiles (a rebuild is all a game
 // needs, unless the bump's migration note in README.md says otherwise).
-#define FRT_GAME_API_VERSION 9u
+#define FRT_GAME_API_VERSION 10u
 
 #if defined(FRT_HEADLESS)
 #define FRT_GAME_MODULE_HEADLESS 1u

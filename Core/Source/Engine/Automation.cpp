@@ -17,6 +17,7 @@
 #include "Platform/FileSystem.h"
 
 #if !defined(FRT_HEADLESS)
+#include "Assets/Types/MeshType.h"
 #include "Assets/Types/TextureType.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuScene.h"
@@ -155,11 +156,14 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 		// M8 decision 9: a deterministic GPU texture batch not reported within its bound was logged once by the pool
 		// ("[assets] error: GPU texture writes not reported after 30 s ..."); the scripted run then fails with exit code 1,
 		// so verify sees a failure, not a process timeout. The count rises with each such batch (it starts again at an
-		// attach, which only start-up makes in a scripted run).
-		const uint32 timeouts = renderer->GetScene().GetTextures().GetStats().ReportTimeouts;
+		// attach, which only start-up makes in a scripted run). M9a decision 26: one rule for both GPU pools, so the count
+		// is the GpuTextures pool's plus the installed GpuGeometry pool's ("GPU geometry writes not reported after 30 s").
+		const assets::IGeometryPool* const geometry = assets::GetInstalledGeometryPool();
+		const uint32 timeouts = renderer->GetScene().GetTextures().GetStats().ReportTimeouts
+			+ (geometry != nullptr ? geometry->GetStats().ReportTimeouts : 0u);
 		if (timeouts > SeenReportTimeouts)
 		{
-			std::fprintf(stderr, "[automation] error: GPU texture writes not reported in time at frame %llu (%u batch(es)); the run fails\n",
+			std::fprintf(stderr, "[automation] error: GPU writes not reported in time at frame %llu (%u batch(es)); the run fails\n",
 				static_cast<unsigned long long>(frame), timeouts);
 			std::fflush(stderr);
 			ExitFrame = -1;

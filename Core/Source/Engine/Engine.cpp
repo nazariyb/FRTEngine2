@@ -8,6 +8,7 @@
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -89,6 +90,11 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 			// released-type stubs. The streamable manager's ReleaseImage pointed every slot that showed one at the Unbound
 			// sentinel first.
 			(void)assets::ReleaseTablePlaceholders(true);
+			// M9a decision 8: the game's asset types (ABI 10's registrar member, every configuration) are objects of its
+			// image: each module-owned index is rebound to the Unbound sentinel type, so a slot of a released type is
+			// Unbound until FrtRegisterGameTypes registers it again (the manager unloaded the module's payloads of them at
+			// ReleaseImage, with the code still mapped).
+			assets::CAssetTypeRegistry::Get().ReleaseModule(Image);
 #if FRT_WITH_DEV_TOOLS
 			// The game's builders, importers and cross-asset validators (ABI 9's registrar members, M6 decision 2): objects of
 			// its image, which only dev builds register.
@@ -381,15 +387,13 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
 
-	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, the stage's Global
-	//     set and its material bridge, so materials load as frt.Material assets; and the material-use recording (decision 9:
-	//     [Assets] RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library,
-	//     or when it goes first). ShutDownAssetStage detaches it before the stage goes.
+	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, so materials and
+	//     the model façade load as assets (M9a decision 5); and the material-use recording (decision 9: [Assets]
+	//     RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library, or when it
+	//     goes first). ShutDownAssetStage detaches it before the stage goes.
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &AssetStage->GetAssets();
-		attach.GlobalSet = &AssetStage->GetGlobalAssets();
-		attach.Bridge = AssetStage->GetMaterialBridge();
 		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
 #if FRT_WITH_DEV_TOOLS
 		if (!recordFile.IsEmpty())
@@ -476,6 +480,19 @@ void CEngine::UnloadGameModuleForExit ()
 	if (Graphics && Graphics->Renderer)
 	{
 		Graphics->Renderer->ReleaseAssetClaims();
+	}
+#endif
+	// M9a decision 5: the façades' own requests and transients go before any leak report too (what the world still holds
+	// is the host's to drop).
+#if !defined(FRT_HEADLESS)
+	if (Graphics && Graphics->Renderer)
+	{
+		graphics::CMaterialLibrary::CEngineAccess(Graphics->Renderer->GetMaterialLibrary()).ReleaseRequests();
+	}
+#else
+	if (HeadlessMaterials)
+	{
+		graphics::CMaterialLibrary::CEngineAccess(*HeadlessMaterials).ReleaseRequests();
 	}
 #endif
 	// Decision 6: the build service and the registry quiesce (the exit snapshot keeps the game's type tables, their types

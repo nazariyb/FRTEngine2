@@ -1,6 +1,7 @@
 // The game module's loader and its release barrier (Engine/GameModule.h, Platform/Module.h, Platform/ModuleRelease.h;
-// design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for another ABI is refused
-// with the rebuild message, and v8 game code rebuilt against today's headers (the frozen Blank template) loads; modules
+// design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for an older ABI is refused
+// with the message naming its README migration note and asking for the rebuild (M9a decision 1), and v9 game code with
+// the note's edits, rebuilt against today's headers (the frozen Blank template), loads; modules
 // load, export and unload from any directory; a module's build stamp is its own and the same for every copy of one
 // build; and nothing of a module runs once it is unloaded - every job running or queued in its code is drained or
 // dropped, every pending callable it made is destroyed while its code is still mapped, a build of its step and a decode
@@ -8,7 +9,7 @@
 // barrier runs every phase in order around the drain and the unload, the CPU profiler collects the scopes the unload
 // itself recorded, and an engine's shutdown unloads its module through the same barrier.
 //
-// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v8 Blank template, all
+// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v9 Blank template, all
 // DLLs in Debug and Development only (a test that needs one fails when it is missing there, and skips in Release, where
 // games are linked in); Core-TestModule (Core-Test/TestModule/TestModule.h), a DLL in every configuration.
 #include <gtest/gtest.h>
@@ -32,8 +33,14 @@
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
+#include "BuildConfig.h"
 #include "TestGame/TestGame.h"
 #include "TestModule/TestModule.h"
+#if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
+#include "Graphics/MaterialGoldens.h"
+#include "Graphics/MaterialStageWorld.h"
+#include "Log/LogCapture.h"
+#endif
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildScheduler.h"
@@ -51,6 +58,19 @@
 #include "Platform/Process.h"
 #include "Profiler/CpuProfiler.h"
 #include "Reflect/TypeRegistry.h"
+#if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Types/MeshType.h"
+#include "ECS/CoreComponents.h"
+#include "ECS/World.h"
+#include "Entity.h"
+#include "GameInstance.h"
+#include "Graphics/Model.h"
+#include "Input/InputActionLibrary.h"
+#include "Project/Project.h"
+#include "WorldScene.h"
+#endif
 
 using namespace frt;
 using namespace frt::test_game;
@@ -488,8 +508,10 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	module.SetQuiet(true);
 	EXPECT_FALSE(module.Load(StaleModuleName, GetTestBinariesDir()));
 	EXPECT_FALSE(module.IsLoaded());
-	EXPECT_TRUE(module.GetLoadError().Contains("was built for another engine ABI")) << module.GetLoadError().CStr();
-	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("expected 0x%08x", FRT_GAME_MODULE_ABI))) << module.GetLoadError().CStr();
+	// M9a decision 1: an older module's refusal names both versions and the README note to apply before the rebuild.
+	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("was built for game API version %u, this engine is %u: apply README.md's "
+		"'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION - 1u, FRT_GAME_API_VERSION, FRT_GAME_API_VERSION)))
+		<< module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().EndsWith("rebuild it")) << module.GetLoadError().CStr();
 	EXPECT_FALSE(module.IsMissing()) << "the build is there: it does not load";
 	EXPECT_EQ(module.GetName(), StaleModuleName) << "the name is kept, so the next build is loaded the same way";
@@ -502,9 +524,36 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
 }
 
-// v8 game code (Core-Test/FrozenTemplates/v8/Blank), rebuilt against today's headers by gameProject, is a v9 module:
-// it declares an empty RegisterTypes and touches none of the registrar's new members, so it registers nothing.
-TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes)
+// M9a decision 1 for a module the loader refuses before its version can be asked (a v9 DLL importing what v10 removed: the
+// OS loader fails on its imports): the refusal still names the README note. A file that is no DLL stands in for it here (the
+// loader refuses it the same way, before any export is read). Seen failing before the hint: "error 193: ..." alone.
+TEST(GameModule, AModuleTheLoaderRefusesNamesTheReadmeNoteOfThisGameApiVersion)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT Модуль 外观 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDir(&dir, [] (const std::filesystem::path* Dir)
+	{
+		std::error_code ignored;
+		std::filesystem::remove_all(*Dir, ignored);
+	});
+	constexpr FStringLiteral name = "Core-TestGameNotADll";
+	ASSERT_TRUE(platform::WriteFileBytes(GetModuleFile(dir, name), std::vector<uint8>(4096u, 0x5au)));
+	CGameModule module;
+	module.SetQuiet(true);
+	EXPECT_FALSE(module.Load(name, dir));
+	EXPECT_FALSE(module.IsLoaded());
+	EXPECT_FALSE(module.IsMissing()) << "the file is there: it does not load";
+	EXPECT_TRUE(module.GetLoadError().StartsWith(FString::Format("cannot load game module '{}'", name))) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().EndsWith(FString::Printf("apply README.md's 'ABI version %u' edits, then rebuild it", FRT_GAME_API_VERSION)))
+		<< module.GetLoadError().CStr();
+}
+
+// v9 game code (Core-Test/FrozenTemplates/v9/Blank, with the v10 note's edits), rebuilt against today's headers by
+// gameProject, is a v10 module: it registers its two reflected types (BlankData.h's) and touches none of the registrar's
+// asset members.
+TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersItsTwoTypes)
 {
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetFrozenBlankBinariesDir(), "FrozenTemplate-Blank")));
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
@@ -513,11 +562,11 @@ TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes
 	module.SetQuiet(true);
 	ASSERT_TRUE(module.Load("FrozenTemplate-Blank", GetFrozenBlankBinariesDir())) << module.GetLoadError().CStr();
 	EXPECT_TRUE(module.GetLoadError().IsEmpty());
-	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u);
+	EXPECT_EQ(module.GetRegisteredTypeCount(), 2u) << "BlankData.h's shape row and scene types";
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
 	EXPECT_EQ(registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
-		+ registrations.Validators.Offered, 0u) << "v8 game code knows no asset member of the registrar";
+		+ registrations.Validators.Offered, 0u) << "v9's Blank offers no asset member of the registrar";
 	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
 	const std::filesystem::path loaded = module.GetLoadedPath();
 	EXPECT_TRUE(platform::IsModuleLoaded(loaded));
@@ -621,9 +670,10 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 /**
  * ABI 9's registrar (M6 decision 2, brief S0 items 8 and 9): Load hands the module every member, counts what it registers
  * through the asset members apart from the types, and a refusal there - every one, until C6 and V6 replace the stage-0
- * adapters - never fails the load or touches GetRefusedTypeCount. Core-TestGame registers one importer, one builder and
- * one validator in every variant, and no asset type (the game implements no IAssetType). The counts of offers hold
- * whatever the owners decide; each owner's own test asserts its refusals are 0.
+ * adapters - never fails the load or touches GetRefusedTypeCount. Core-TestGame registers one importer, two builders
+ * (Test.Blob and, from ABI 10, Test.Tally) and one validator in every variant, and from ABI 10 one asset type
+ * (TestGame.Tally, which ABI 10's MakeModuleAssetTypeRegistrar accepts: no refusal). The counts of offers hold whatever
+ * the owners decide; each owner's own test asserts its refusals are 0.
  */
 TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFailsTheLoad)
 {
@@ -637,9 +687,10 @@ TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFai
 	EXPECT_TRUE(module.GetLoadError().IsEmpty());
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u) << "the asset members' refusals are counted apart";
 	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
-	EXPECT_EQ(registrations.AssetTypes.Offered, 0u);
+	EXPECT_EQ(registrations.AssetTypes.Offered, 1u) << "TestGame.Tally";
+	EXPECT_EQ(registrations.AssetTypes.Refused, 0u) << "ABI 10 accepts game asset types";
 	EXPECT_EQ(registrations.Importers.Offered, 1u);
-	EXPECT_EQ(registrations.Builders.Offered, 1u);
+	EXPECT_EQ(registrations.Builders.Offered, 2u) << "Test.Blob and Test.Tally";
 	EXPECT_EQ(registrations.Validators.Offered, 1u);
 	EXPECT_LE(registrations.Importers.Refused, registrations.Importers.Offered);
 	EXPECT_LE(registrations.Builders.Refused, registrations.Builders.Offered);
@@ -648,7 +699,8 @@ TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFai
 	// A reload counts afresh: the counts are the last Load's, not a running total.
 	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
 	EXPECT_EQ(module.GetAssetRegistrations().Importers.Offered, 1u);
-	EXPECT_EQ(module.GetAssetRegistrations().Builders.Offered, 1u);
+	EXPECT_EQ(module.GetAssetRegistrations().Builders.Offered, 2u);
+	EXPECT_EQ(module.GetAssetRegistrations().AssetTypes.Offered, 1u);
 	EXPECT_EQ(module.GetAssetRegistrations().Validators.Offered, 1u);
 	module.Unload();
 }
@@ -1129,4 +1181,222 @@ TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotL
 	std::filesystem::remove_all(dir, ec);
 }
 
+#endif
+
+
+// ---------------- v9 game code builds today's world (M9a decision 1; piece R9b) ----------------
+//
+// FrozenTemplate-Demo is the Demo's game code as it was at module ABI 9 (Core-Test/FrozenTemplates/v9/Demo) with the v10
+// note's edits (its `// MIGRATION v10:` lines: LoadFromFile and FromMesh return the handle), rebuilt against today's
+// headers. Built over the Demo template in place - a dev stage, read-only, CPU-only (no GPU pool installed), a DDC of its own
+// - as the Launcher builds a world (a new world and its load set, BuildWorld inside a loading phase), it gives every entity
+// the model and the materials the live Demo's (Templates/Demo, its FRT_ASSET constants) gives: the same model id - the
+// glTF's record, Ready, or the transient id the same generator call derives - and the same material ids in order, with no
+// synchronous load and no MIG002 or LOAD00x line; Skull, Duck and Sponza each a Ready model in both worlds (a null model
+// on both sides would compare equal). So v9 code with the two edits builds today's world. Development only: the live Demo
+// module is built there (and Debug's Translate of Sponza is slow). Its DDC goes on every exit, a failed assertion's included.
+#if FRT_BUILD_DEVELOPMENT && !defined(FRT_HEADLESS)
+namespace
+{
+// One entity of a built world as asset ids: its name, its model's id (0: none) and whether it is Ready, and its model's
+// materials' ids in order.
+struct SEntityAssets
+{
+	FString Name;
+	uint64 Model = 0u;
+	bool bReady = false;
+	std::vector<uint64> Materials;
+
+	[[nodiscard]] FString Describe () const
+	{
+		FString text = FString::Format("{}: model {:016x}{}, materials", Name, Model, bReady ? "" : " (not Ready)");
+		for (const uint64 material : Materials)
+		{
+			text.AppendFormat(" {:016x}", material);
+		}
+		return text;
+	}
+};
+
+SEntityAssets AssetsOf (FStringView Name, const assets::TAssetPtr<graphics::SRenderModel>& Model)
+{
+	SEntityAssets out;
+	out.Name = FString(Name);
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	if (!Model.IsValid() || table == nullptr)
+	{
+		return out;
+	}
+	out.Model = table->GetId64(Model.GetSlot()).Value;
+	out.bReady = Model.IsReady();
+	if (out.bReady)
+	{
+		for (const assets::TAssetHandle<graphics::SMaterial>& material : Model->Materials)
+		{
+			out.Materials.push_back(material.Handle.IsValid() ? table->GetId64(material.Handle).Value : 0u);
+		}
+	}
+	return out;
+}
+
+// The Demo template as this process's project while it lives (paths::SetProject, as a host sets it before StartUp: v9's
+// Demo names its files under paths::GetProjectContentDir()), the project before it put back after.
+class CScopedDemoProject
+{
+public:
+	CScopedDemoProject ()
+		: Previous(paths::GetProject())
+		, bHadProject(paths::HasProject())
+	{
+		project::SProjectDescriptor demo;
+		bSet = project::SProjectDescriptor::Load(paths::GetEngineDir() / "Templates" / "Demo" / "Demo.frtproject", demo, &Error)
+			&& paths::SetProject(demo);
+	}
+
+	~CScopedDemoProject () { (void)paths::SetProject(bHadProject ? Previous : project::SProjectDescriptor {}); }
+
+	CScopedDemoProject (const CScopedDemoProject&) = delete;
+	CScopedDemoProject& operator= (const CScopedDemoProject&) = delete;
+
+	project::SProjectDescriptor Previous;
+	bool bHadProject = false;
+	bool bSet = false;
+	FString Error;
+};
+
+/**
+ * Module ModuleName (from Directory) loaded beside Stage, its world built as the Launcher builds one, and the world's
+ * entities as asset ids (the CEntity list in spawn order, then the named ECS entities with a model), the module unloaded
+ * again; Error says why when it did not load or build.
+ */
+std::vector<SEntityAssets> BuildModuleWorld (test::material_stage::CMaterialStage& Stage, FStringView GameModuleName,
+	const std::filesystem::path& Directory, FString& Error)
+{
+	std::vector<SEntityAssets> entities;
+	CGameModule module(&Stage.Pool);
+	module.SetQuiet(true);
+	if (!module.Load(GameModuleName, Directory))
+	{
+		Error = FString::Format("{} did not load: {}", GameModuleName, module.GetLoadError());
+		return entities;
+	}
+	Stage.Stage->OnModuleLoaded(module);
+	{
+		input::CInputActionLibrary inputs;
+		assets::CLoadSet worldAssets("World");
+		CWorldScene world;
+		std::unique_ptr<GameInstance> game = world.Initialize() ? module.CreateGame() : nullptr;
+		if (game == nullptr)
+		{
+			Error = FString::Format("{} made no world or no game", GameModuleName);
+		}
+		else
+		{
+			assets::SLoadingPhaseScope phase = Stage.Manager().BeginLoadingPhase("BuildWorld");
+			game->BuildWorld(SGameContext { world, Stage.Assets(), worldAssets, Stage.Stage->GetModuleAssets(), Stage.Library, inputs,
+				Stage.Config });
+			if (!phase.End(600.0))
+			{
+				Error = FString::Format("{}'s BuildWorld phase did not end within 600 s", GameModuleName);
+			}
+			for (const memory::TRefShared<CEntity>& entity : world.GetEntities())
+			{
+				if (entity->RenderModel)
+				{
+					entities.push_back(AssetsOf(entity->Name, entity->RenderModel->Model));
+				}
+			}
+			for (auto [id, name, model] : world.GetEcsWorld().View<const Comp_Name, const graphics::Comp_RenderModel>())
+			{
+				entities.push_back(AssetsOf(FStringView(name.Get()), model.Model));
+			}
+			game.reset();
+		}
+	}
+	Stage.MaterialTestAccess().ReleaseRequests();
+	module.Unload();
+	return entities;
+}
+}
+
+
+TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
+{
+	FRT_TEST_MEMORY_POOL();
+	const auto start = std::chrono::steady_clock::now();
+	const std::filesystem::path frozen = GetTestBinariesDir().parent_path().parent_path() / "Intermediate" / "FrozenTemplates" / "Demo" / "Binaries"
+		/ GetTestBinariesDir().filename();
+	const std::filesystem::path live = paths::GetEngineDir() / "Templates" / "Demo" / "Binaries" / GetTestBinariesDir().filename();
+	ASSERT_TRUE(IsBuilt(GetModuleFile(frozen, "FrozenTemplate-Demo"))) << "FrozenTemplate-Demo is not built";
+	ASSERT_TRUE(IsBuilt(GetModuleFile(live, "Demo"))) << "the Demo template's module is not built: FRT.bat build -Project=Templates/Demo";
+
+	std::error_code ec;
+	const std::filesystem::path ddc = std::filesystem::temp_directory_path() / FString::Format("FRT Frozen Demo DDC {}", platform::GetCurrentProcessId()).ToPath();
+	std::filesystem::remove_all(ddc, ec);
+	std::filesystem::create_directories(ddc, ec);
+	// Removed on every exit (an ASSERT returns early), after the stage below has stopped and closed it.
+	const std::unique_ptr<const std::filesystem::path, void (*) (const std::filesystem::path*)> removeDdc(&ddc, [] (const std::filesystem::path* Dir)
+	{
+		std::error_code ignored;
+		std::filesystem::remove_all(*Dir, ignored);
+	});
+	const CScopedDemoProject project;
+	ASSERT_TRUE(project.bSet) << "the Demo's project descriptor did not load: " << project.Error.CStr();
+	std::vector<SEntityAssets> v9;
+	std::vector<SEntityAssets> today;
+	uint64 syncLoads = 0u;
+	uint32 problems = 0u;
+	FString problemLines;
+	{
+		test::material_stage::CMaterialStage stage(paths::GetEngineDir() / "Templates" / "Demo", test::material_goldens::ResolveTemplateMounts("Demo"), ddc);
+		test::material_stage::CMaterialStage::SOptions options;
+		options.bWriter = false;
+		ASSERT_TRUE(stage.Start(options).IsEmpty());
+		ASSERT_EQ(assets::GetInstalledGeometryPool(), nullptr) << "CPU-only: no geometry pool";
+		const uint64 syncBefore = stage.Manager().GetStats().SyncLoadsInGameplay;
+		FString error;
+		{
+			test::CLogCapture capture;
+			v9 = BuildModuleWorld(stage, "FrozenTemplate-Demo", frozen, error);
+			for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+			{
+				if (entry.Line.Contains("MIG002") || entry.Line.Contains("LOAD00"))
+				{
+					++problems;
+					problemLines += entry.Line;
+				}
+			}
+		}
+		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+		syncLoads = stage.Manager().GetStats().SyncLoadsInGameplay - syncBefore;
+		today = BuildModuleWorld(stage, "Demo", live, error);
+		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+		stage.Stop();
+	}
+
+	EXPECT_EQ(syncLoads, 0u) << "v9's façades load with BuildWorld's phase: no synchronous load";
+	EXPECT_EQ(problems, 0u) << problemLines.CStr();
+	ASSERT_FALSE(today.empty());
+	ASSERT_EQ(v9.size(), today.size()) << "the same entities with a model component";
+	uint32 glTFs = 0u;
+	for (const SEntityAssets& entity : today)
+	{
+		const auto match = std::find_if(v9.begin(), v9.end(), [&] (const SEntityAssets& Other) { return Other.Name == entity.Name; });
+		ASSERT_NE(match, v9.end()) << "v9's world has no " << entity.Name.CStr();
+		EXPECT_EQ(match->Describe(), entity.Describe()) << "v9's entity differs from today's";
+		// A portal's entity holds no model until its first extraction builds the quad (decision 45).
+		EXPECT_TRUE(entity.bReady || entity.Model == 0u) << entity.Describe().CStr();
+		if (entity.Name == "Skull" || entity.Name == "Duck" || entity.Name == "Sponza")
+		{
+			// Equal descriptions would also hold for a null model on both sides: each glTF is a Ready model in both worlds.
+			EXPECT_TRUE(entity.Model != 0u && entity.bReady) << "today's " << entity.Describe().CStr();
+			EXPECT_TRUE(match->Model != 0u && match->bReady) << "v9's " << match->Describe().CStr();
+			++glTFs;
+		}
+	}
+	EXPECT_EQ(glTFs, 3u) << "the three glTF models are among them";
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	std::printf("[ frozen   ] v9's Demo world: %u entities with a model component, the same assets as today's; %.2f s\n",
+		static_cast<uint32>(today.size()), seconds);
+}
 #endif

@@ -17,7 +17,7 @@
 // - `Tangents: Import` keeps a file's tangents (so does Generate: Assimp computes only missing ones) and leaves a mesh
 //   without them the kernel's default frame, which Generate computes; `ScaleFactor: 0.01` scales positions and the bounds
 //   by it, areas by 1e-4, and leaves normals bit for bit;
-// - Translate's streams and sections are SRenderModel::LoadFromFile's for Duck and Cube (cached vs direct, §17 R3), and the
+// - Translate's streams and sections are the direct import's for Duck and Cube (cached vs direct, §17 R3), and the
 //   Mesh step's chunks are its kernel output;
 // - Duck, Cube and a synthetic glTF translated by 24 calls on 8 threads at once give intermediates byte-identical to one
 //   serial call each, each call one counted import (decision 18: one Assimp::Importer per call, no logger);
@@ -42,6 +42,7 @@
 #include <thread>
 #include <vector>
 
+#include "Assets/Builders/LegacyModelImportForTest.h"
 #include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/Importers/ImporterTestUtils.h"
 
@@ -58,8 +59,6 @@
 #include "Assets/Types/MeshContentsLine.h"
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
-#include "Graphics/Model.h"
-#include "Graphics/Render/MaterialLibrary.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -544,9 +543,9 @@ TEST_F(GltfTranslateTest, ScaleFactorScalesPositionsBoundsAndAreasButNotNormals)
 	}
 }
 
-TEST_F(GltfTranslateTest, TranslateGivesLoadFromFilesStreamsForDuckAndCube)
+TEST_F(GltfTranslateTest, TranslateGivesTheDirectImportsStreamsForDuckAndCube)
 {
-	FRT_TEST_MEMORY_POOL();   // SRenderModel holds TArrays
+	FRT_TEST_MEMORY_POOL();
 	CopyDuck();
 	CopyCube();
 	StartRegistry();
@@ -560,31 +559,32 @@ TEST_F(GltfTranslateTest, TranslateGivesLoadFromFilesStreamsForDuckAndCube)
 		const SIntermediate read = ReadIntermediate(IntermediateOf(model));
 		const SModelIntermediate& intermediate = read.Value;
 
-		// Direct: the runtime's import of the same file (a detached library: its materials are transients).
-		graphics::CMaterialLibrary library;
-		const graphics::SRenderModel direct = graphics::SRenderModel::LoadFromFile(ContentPath(FStringView(model).RightChop(9u)), {}, library);
-		ASSERT_EQ(intermediate.VertexCount, direct.Vertices.Count());
-		ASSERT_EQ(intermediate.IndexCount, direct.Indices.Count());
-		ASSERT_EQ(intermediate.Sections.size(), direct.Sections.Count());
-		ASSERT_EQ(intermediate.Materials.size(), direct.Materials.Count());
-		EXPECT_EQ(std::memcmp(intermediate.VertexBytes.data(), direct.Vertices.GetData(), intermediate.VertexBytes.size()), 0) << "vertex bytes";
-		EXPECT_EQ(std::memcmp(intermediate.IndexBytes.data(), direct.Indices.GetData(), intermediate.IndexBytes.size()), 0) << "index bytes";
-		std::vector<graphics::SMeshSection> sections(direct.Sections.Count());
-		for (uint32 s = 0u; s < direct.Sections.Count(); ++s)
+		const std::filesystem::path file = ContentPath(FStringView(model).RightChop(9u));
+		CGltfScene scene;
+		FString importError;
+		ASSERT_TRUE(ImportModelScene(file, scene, importError)) << importError.CStr();
+		SModelStreams direct;
+		ASSERT_TRUE(ConvertModel(*scene.Get(), SModelConvertOptions {}, direct, importError)) << importError.CStr();
+		ASSERT_EQ(intermediate.VertexCount, direct.Vertices.size());
+		ASSERT_EQ(intermediate.IndexCount, direct.Indices.size());
+		ASSERT_EQ(intermediate.Sections.size(), direct.Sections.size());
+		ASSERT_EQ(intermediate.Materials.size(), scene.Get()->mNumMaterials);
+		EXPECT_EQ(std::memcmp(intermediate.VertexBytes.data(), direct.Vertices.data(), intermediate.VertexBytes.size()), 0) << "vertex bytes";
+		EXPECT_EQ(std::memcmp(intermediate.IndexBytes.data(), direct.Indices.data(), intermediate.IndexBytes.size()), 0) << "index bytes";
+		std::vector<graphics::SMeshSection> sections(direct.Sections.size());
+		for (size_t s = 0u; s < direct.Sections.size(); ++s)
 		{
-			const graphics::SRenderSection& from = direct.Sections[s];
-			const SModelSection& cached = intermediate.Sections[s];
-			EXPECT_EQ(cached, (SModelSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex })) << "section " << s;
+			const SModelSection& from = direct.Sections[s];
+			EXPECT_EQ(intermediate.Sections[s], from) << "section " << s;
 			sections[s] = graphics::SMeshSection { from.IndexOffset, from.IndexCount, from.VertexOffset, from.VertexCount, from.MaterialIndex };
 		}
 
 		// The Mesh step's chunks are the kernel's output over the direct streams, line for line.
 		SMeshDerived derived;
-		ComputeMeshDerived(std::span<const graphics::SVertex>(direct.Vertices.GetData(), direct.Vertices.Count()),
-			std::span<const uint32>(direct.Indices.GetData(), direct.Indices.Count()), sections, derived);
+		ComputeMeshDerived(direct.Vertices, direct.Indices, sections, derived);
 		SMeshContents expected;
-		expected.Vertices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Vertices.GetData()), static_cast<size_t>(direct.Vertices.Count()) * SVertexBytes);
-		expected.Indices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Indices.GetData()), static_cast<size_t>(direct.Indices.Count()) * 4u);
+		expected.Vertices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Vertices.data()), direct.Vertices.size() * SVertexBytes);
+		expected.Indices = std::span<const uint8>(reinterpret_cast<const uint8*>(direct.Indices.data()), direct.Indices.size() * sizeof(uint32));
 		expected.RtVertices = derived.RtVertices;
 		expected.Sections = sections;
 		expected.BoundsMin = derived.BoundsMin;

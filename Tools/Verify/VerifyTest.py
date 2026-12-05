@@ -2,7 +2,8 @@
 by M9a decision 40 (every live use one of the frozen golden's by GUID, caller kind and default hash; no live count fixed), the
 refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
 failed, the steps --steps selects (a pattern that names none fails the run), FRT.bat verify's forwarding of --steps (M9a
-decision 56) and the owner restart's builds lines (M8 decision 25). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+decision 56), the owner restart's builds lines (M8 decision 25) and the package step's cooked models and meshes (M9a
+decision 38). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -14,6 +15,7 @@ Standard library only.
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -356,12 +358,12 @@ class GateListWhenATestFailed(unittest.TestCase):
 
     def test_a_failing_suite_also_names_the_gate_tests_it_lost(self):
         result, listings = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n',
-                                          listing_of(drop={'MaterialBridgeTest.*'}))
+                                          listing_of(drop={'MaterialTypeTest.*'}))
         self.assertIsInstance(result, verify.StepFailed)
         self.assertEqual(len(listings), 1)
         self.assertTrue(str(result).startswith('10 passed, 1 failed: '), str(result))
         self.assertIn('A.B', str(result))
-        self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialBridgeTest.*"), str(result))
+        self.assertTrue(str(result).endswith("; the gate's tests are missing or disabled: MaterialTypeTest.*"), str(result))
 
     def test_a_timed_out_suite_is_listed_too(self):
         result, listings = self.core_test(None, '', listing_of(drop={'CoreSchemaLockTest.*'}))
@@ -493,7 +495,8 @@ class OwnerRestart(unittest.TestCase):
     run's registry commits is planned again at its next Ensure: M9a's oldest-plan rule), never a hit on state that survived
     the deletion, which takes a served step's DDC hit away (and no DDC hit of a step outside the count stands in for it) or
     an upstream's append. The builds lines carry the Translate counts R9b's switch adds (M9a decision 44), which the
-    pattern before it does not read."""
+    pattern before it does not read; since the switch the served steps hold the template's Model and Mesh steps
+    (TEMPLATE_MODEL_STEPS), and the counts are checked against the template's sources."""
 
     SERVED = verify.Gate.template_builds(verify.SCRATCH_TEMPLATE) + verify.ENGINE_FONTS
     UPSTREAMS = verify.TEMPLATE_UPSTREAM_STEPS[verify.SCRATCH_TEMPLATE]
@@ -588,6 +591,201 @@ class OwnerRestart(unittest.TestCase):
         result = self.restart((0, self.SERVED, 1, 0, self.SERVED + self.UPSTREAMS, 0), self.warm())
         self.assertIsInstance(result, verify.StepFailed)
         self.assertIn('1 state hits (0 on the main thread)', str(result))
+
+    def test_models_and_meshes_served_from_surviving_state_fail(self):
+        # R9b's switch (stage 4): the template's Model and Mesh steps are requested steps, each a DDC hit of start 1's. A start
+        # 1 with only the old runtime's DDC hits (its materials, data, textures and the fonts: Demo's 111) and the model and
+        # mesh steps found current on the main thread, from entries that survived the deletion, fails.
+        name = verify.SCRATCH_TEMPLATE
+        before = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_DATA[name] + verify.TEMPLATE_TEXTURES[name] + verify.ENGINE_FONTS
+        steps = verify.TEMPLATE_MODEL_STEPS[name]
+        self.assertGreater(steps, 0)
+        result = self.restart((0, before, steps, steps, before + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'{before} DDC hits, {steps} state hits ({steps} on the main thread)', str(result))
+        self.assertIn(f'exactly {before + steps} DDC hits', str(result))
+
+    def test_the_counts_follow_the_game_modules_and_the_registry_goldens(self):
+        """TEMPLATE_GLTF_MODELS, TEMPLATE_MODEL_STEPS and TEMPLATE_UPSTREAM_STEPS as each template's sources give them,
+        never a run: the FRT_ASSET constants its BuildWorld preloads (Templates/<T>/Source/<T>Game.cpp) and its records in
+        Core-Test/Assets/Golden/Registry-<T>.txt. A preloaded glTF is the Model step of its record, and each Hard own-file
+        edge of that record one more requested step (its mesh:#flat; a material: label no Remap replaces), while a Remap
+        edge's target is a document the model loads instead. The documents loaded (Remap targets, preloaded .frt files)
+        name their bases, each a step built only as an upstream, which must be no step the world loads (the owner
+        restart's exact count rests on it), and every glTF record whose intermediate is read - a loaded model's, a base's -
+        is one Translate step built only as an upstream."""
+        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
+        edge = re.compile(r'^    edge (?:\{[0-9a-f]{32}\} )?(\S+) sub=([0-9a-f]{16}) flags=(\S+) field=(\S+)')
+        for name in verify.TEMPLATES:
+            source = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
+            paths = dict(constant.findall(source))
+            preload = re.search(r'Preload\(\{([^}]*)\}\)', source)
+            self.assertIsNotNone(preload, name)
+            loaded = [paths[ref.strip()] for ref in preload.group(1).split(',') if ref.strip()]
+            edges = {}
+            current = None
+            for line in (verify.GOLDEN_DIR / f'Registry-{name}.txt').read_text(encoding='utf-8').splitlines():
+                if line.startswith('  file '):
+                    current = line.split()[1]
+                    edges[current] = []
+                elif current is not None and (match := edge.match(line)):
+                    edges[current].append(match.groups())
+            whole = '0' * 16
+            models = [path for path in loaded if path.endswith('.gltf')]
+            documents = {path for path in loaded if path.endswith('.frt')}
+            requested = {(model, whole) for model in models}
+            for model in models:
+                for target, sub, flags, field in edges[model]:
+                    if 'Hard' in flags.split('|'):
+                        if field.startswith('SubAssets.Remap.'):
+                            documents.add(target)
+                        else:
+                            requested.add((target.split('#')[0], sub))
+            steps = len(requested)
+            requested |= {(document, whole) for document in documents}
+            bases = {(target, sub) for document in documents for target, sub, _, field in edges[document] if field == 'base'}
+            self.assertFalse(bases & requested, f'{name}: a base is also a step the world loads')
+            translated = set(models) | {target for target, _ in bases if target.endswith('.gltf')}
+            self.assertEqual(verify.TEMPLATE_GLTF_MODELS[name], len(models), name)
+            self.assertEqual(verify.TEMPLATE_MODEL_STEPS[name], steps, name)
+            self.assertEqual(verify.TEMPLATE_UPSTREAM_STEPS[name], len(bases) + len(translated), name)
+
+
+class PackagedModels(unittest.TestCase):
+    """The package step's M9a checks (decision 38, piece R9b) over a package directory this test writes and a cook report
+    it gives, FRT.bat package replaced: the cook converted BASE_COOKED, COOK_TEXTURES for a target with a renderer and the
+    template's COOK_MODELS_AND_MESHES (check_package_materials), no .gltf, .glb or .bin is in the package but the cooked
+    registry, and the report lists as many cooked models as meshes, COOK_MODELS_AND_MESHES in all, each with its chunk at its
+    loose path (check_package_models); a packaged run's geometry line shows imports 0 and, with a renderer, one cooked mesh per glTF
+    model the world loads (check_packaged_geometry); and COOK_MODELS_AND_MESHES is each template's registry golden's count."""
+
+    NAME = 'Demo'
+    TARGET = 'Win64-D3D12'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.output = Path(folder.name) / self.NAME
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.pairs = verify.COOK_MODELS_AND_MESHES[self.NAME] // 2
+        self.assertGreater(self.pairs, 0)
+        self.assets = []
+        for index in range(self.pairs):
+            for kind, label in (('frt.Model', ''), ('frt.Mesh', '#mesh:#flat')):
+                asset_id = f'{len(self.assets) + 1:016x}'
+                self.assets.append({'assetType': kind, 'id': asset_id, 'path': f'/Project/Models/M{index}/M{index}.gltf{label}'})
+                self.write(f'Content/Chunks/{asset_id[:2]}/{asset_id}.chunk')
+        self.write(str(verify.COOKED_REGISTRY_FILE))
+
+    def write(self, relative):
+        path = self.output / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'\0')
+
+    def cook(self, count, target=TARGET):
+        return verify.Gate.COOK_LINE.search(f'cooked {count} asset(s) for {target} into X in 1.25 s: 1 chunk-file bytes; built {count}, hit 0')
+
+    def models(self, assets=None):
+        report = {'assetList': self.assets if assets is None else assets}
+        with mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))):
+            try:
+                return self.gate.check_package_models(self.output, self.NAME, self.cook(len(self.assets)))
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_cooked_models_and_meshes_with_their_chunks_and_only_the_cooked_registry_pass(self):
+        result = self.models()
+        self.assertNotIsInstance(result, verify.StepFailed, result)
+        self.assertIn(f'{self.pairs} model(s) and {self.pairs} mesh(es) cooked', result)
+
+    def test_a_model_source_or_companion_buffer_anywhere_in_the_package_fails(self):
+        for stray in ('Content/Models/Duck/Duck.gltf', 'Content/Models/Duck/Duck0.bin', 'Content/Models/Fox/Fox.GLB', 'AssetRegistry.bin',
+                      'Engine/Content/Fonts/stray.bin'):
+            with self.subTest(stray=stray):
+                self.write(stray)
+                result = self.models()
+                (self.output / stray).unlink()
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertIn('model source(s) or companion buffer(s) in the package', str(result))
+                self.assertIn(str(Path(stray)), str(result))
+
+    def test_a_report_other_than_one_mesh_per_model_or_a_model_without_its_chunk_fails(self):
+        meshes = [asset for asset in self.assets if asset['assetType'] == 'frt.Mesh']
+        models = [asset for asset in self.assets if asset['assetType'] == 'frt.Model']
+        for what, assets in (('a mesh missing', self.assets[:-1]), ('a mesh for a model', models + meshes[:-1] + models[:1]),
+                             ('no model or mesh', [])):
+            with self.subTest(what=what):
+                self.assertIsInstance(self.models(assets), verify.StepFailed)
+        chunk = next((self.output / 'Content' / 'Chunks').rglob(f'{models[0]["id"]}.chunk'))
+        chunk.unlink()
+        result = self.models()
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'without its chunk file in the package, e.g. {models[0]["path"]}', str(result))
+
+    def test_a_chunk_file_of_the_right_name_outside_its_loose_path_fails(self):
+        """A packaged run opens a cooked asset's chunk at Content/Chunks/<aa>/<id>.chunk alone (CLooseChunkSource): a mesh's
+        chunk moved to another directory keeps every count and name the package holds, and still fails, naming that path."""
+        mesh = next(asset for asset in self.assets if asset['assetType'] == 'frt.Mesh')
+        loose = f'Content/Chunks/{mesh["id"][:2]}/{mesh["id"]}.chunk'
+        self.assertEqual(verify.Gate.loose_chunk_path(mesh['id'].upper()), loose)
+        home = self.output / loose
+        self.assertTrue(home.is_file())
+        for elsewhere in ('Content/Chunks/ff', 'Content/Chunks', 'Content', 'Content/Models/M0'):
+            with self.subTest(elsewhere=elsewhere):
+                self.assertNotEqual(f'{elsewhere}/{home.name}', loose)
+                moved = self.output / elsewhere / home.name
+                moved.parent.mkdir(parents=True, exist_ok=True)
+                home.replace(moved)
+                result = self.models()
+                moved.replace(home)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertIn(f'without its chunk file in the package, e.g. {mesh["path"]} (no {loose})', str(result))
+        self.assertNotIsInstance(self.models(), verify.StepFailed, 'back at its loose path')
+
+    def test_the_cooks_count_holds_the_models_and_meshes_for_both_targets(self):
+        self.output.mkdir(parents=True, exist_ok=True)
+        for target in verify.COOK_TARGETS:
+            textures = verify.COOK_TEXTURES[self.NAME] if target in verify.TEXTURE_COOK_TARGETS else 0
+            base = verify.BASE_COOKED[(self.NAME, target)] + textures
+            with self.subTest(target=target):
+                detail = self.gate.check_package_materials(self.output, self.NAME, self.cook(base + 2 * self.pairs, target))
+                self.assertIn(f'{2 * self.pairs} models and meshes', detail)
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.gate.check_package_materials(self.output, self.NAME, self.cook(base, target))
+                self.assertIn('(COOK_MODELS_AND_MESHES)', str(failure.exception))
+
+    def test_a_packaged_run_that_imported_or_used_another_count_of_cooked_meshes_fails(self):
+        def line(cooked, imports):
+            return (f'[assets] geometry: used {cooked + 7} (cooked {cooked}, transient 7), published {cooked + 7}, replaced 0, released 0, '
+                    f'uploaded 9.5 MiB, wait 1.2 ms total, 0.4 ms max, blas built {cooked + 7} (cooked {cooked}), compacted 10, blas 3.1 MiB, '
+                    f'imports {imports}, heaps 1 (16.0 MiB placed)\n')
+        models = verify.TEMPLATE_GLTF_MODELS[self.NAME]
+        self.assertIn('imports 0', self.gate.check_packaged_geometry(line(models, 0), 'log', self.NAME, renderer=True))
+        self.assertIn('cooked 0', self.gate.check_packaged_geometry(line(0, 0), 'log', self.NAME, renderer=False))
+        for cooked, imports, renderer, expected in ((models, 1, True, 'imports 1, not 0'), (models - 1, 0, True, f'cooked {models - 1}, not {models}'),
+                                                    (models, 0, False, f'cooked {models}, not 0')):
+            with self.subTest(cooked=cooked, imports=imports, renderer=renderer):
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.gate.check_packaged_geometry(line(cooked, imports), 'log', self.NAME, renderer=renderer)
+                self.assertIn(expected, str(failure.exception))
+        with self.assertRaises(verify.StepFailed):
+            self.gate.check_packaged_geometry('[assets] exit: released 0 game payloads, 0 leaked\n', 'log', self.NAME, renderer=True)
+
+    def test_the_count_follows_the_registry_goldens(self):
+        """COOK_MODELS_AND_MESHES from each template's Core-Test/Assets/Golden/Registry-<T>.txt, never a run: every frt.Model
+        record the cook converts (cook=Auto) and its mesh:#flat sub-entry, the one mesh the Mesh builder makes of it."""
+        record = re.compile(r'^    record guid=[0-9a-f]{32} type=(\S+) importer=\S+ status=\S+ stamp=[0-9a-f]+ cook=(\S+)')
+        for name in verify.TEMPLATES:
+            count, kind = 0, None
+            for line in (verify.GOLDEN_DIR / f'Registry-{name}.txt').read_text(encoding='utf-8').splitlines():
+                if match := record.match(line):
+                    kind = match.group(1) if match.group(2) == 'Auto' else None
+                    count += kind == 'frt.Model'
+                elif line.startswith('    sub mesh:#flat ') and kind == 'frt.Model':
+                    count += 1
+                elif line.startswith('  file '):
+                    kind = None
+            self.assertEqual(verify.COOK_MODELS_AND_MESHES[name], count, name)
 
 
 if __name__ == '__main__':

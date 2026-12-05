@@ -1,308 +1,241 @@
 #include "Model.h"
 
-#include <stdlib.h>
-#include <atomic>
-#include <filesystem>
-#include <optional>
+#include <cstring>
 #include <span>
 #include <utility>
 #include <vector>
-#include <assimp/scene.h>
-#include <assimp/GltfMaterial.h>
-#include <assimp/material.h>
-
-#include <cstdio>
-#include <cstring>
 
 #include "Mesh.h"
-#include "Assets/Pipeline/Builders/ModelKernel.h"
-#include "Assets/Pipeline/Importers/AssimpRecordingIo.h"
-#include "Assets/Pipeline/Importers/GltfTranslate.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Runtime/LoadPipeline.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
-#include "Memory/Memory.h"
-#include "Platform/FileSystem.h"
-
+#include "Diagnostics/Diagnostics.h"
+#include "Engine/AssetStage.h"
+#include "Hash/StableHash.h"
+#include "Log/Log.h"
 #include "Render/MaterialLibrary.h"
-#include "Render/MaterialUseRecorder.h"
 
 
+// The model and mesh payloads' construction at run time (Model.h, Mesh.h; AssetManager-Design §8.14, §14.3; M9a decisions 3, 5,
+// 34): MakeMesh, the transients of FromMesh and the model façade. A model file is never imported at run time any more: its
+// Translate step and the Mesh and Model builders made the cooked mesh and model the asset types load (decision 18).
 namespace frt::graphics
 {
 namespace
 {
-// Assimp reports a URI as written (glTF), so an escaped name ("Brick%20Wall.png") is decoded when
-// only the decoded form names a file next to the model - as CAssimpWideIOSystem opens the model's
-// buffers. Embedded textures ("*N") have no escapes. Uri and DecodedUri are the model kernel's
-// (ConvertMaterial: the URI as written, and its escapes decoded, empty when it has none); empty Uri:
-// no texture. The probe of the runtime import until R9b (M9a decision 15: Translate's is the registry's).
-std::filesystem::path ToTexturePath (FStringView Uri, FStringView DecodedUri, const std::filesystem::path& ModelDir)
+// A stream copied into a CAssetHeap block of exactly its bytes; an empty block for an empty stream.
+assets::SAssetHeapBlock CopyToBlock (const void* Data, uint64 Bytes)
 {
-	if (Uri.IsEmpty())
+	if (Bytes == 0u)
 	{
 		return {};
 	}
-	std::filesystem::path path = Uri.ToPath();
-	std::error_code ec;
-	if (!DecodedUri.IsEmpty() && !std::filesystem::exists(ModelDir / path, ec))
+	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(Bytes, 16u,
+		assets::SAssetHeapTag { assets::EAssetHeapClass::Payload, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u });
+	if (block.IsValid())
 	{
-		std::filesystem::path decodedPath = DecodedUri.ToPath();
-		if (std::filesystem::exists(ModelDir / decodedPath, ec))
-		{
-			return decodedPath;
-		}
+		std::memcpy(block.GetData(), Data, static_cast<size_t>(Bytes));
 	}
-	return path;
+	return block;
 }
 
-// Assimp reports texture URIs as authored (relative to the model). Materials live next to the
-// model, so a relative URI already resolves against the material file; absolute ones are made
-// relative to keep the asset relocatable. Written with '/', as asset files store paths.
-FString MakeMaterialRelative (const std::filesystem::path& TexturePath, const std::filesystem::path& MaterialDir)
+// A span's bytes as a chunk of their own: its block when the span is that whole block (MakeMesh's, a cooked mesh's streams),
+// else a copy.
+template <typename T>
+assets::SAssetHeapBlock ToChunk (const assets::TAssetSpan<T>& Span)
 {
-	if (TexturePath.empty() || !TexturePath.is_absolute())
+	const uint64 bytes = uint64 { Span.size() } * sizeof(T);
+	if (bytes == 0u)
 	{
-		return FString::FromPath(TexturePath, EPathStyle::Generic);
+		return {};
 	}
-	std::error_code ec;
-	const std::filesystem::path rel = std::filesystem::relative(TexturePath, MaterialDir, ec);
-	return FString::FromPath(ec ? TexturePath : rel, EPathStyle::Generic);
-}
-
-// A model material's default as the runtime imported it until M9a (ImportMaterial): the model kernel's description
-// (ConvertMaterial: the factors, the emissive-texture fixup and each slot's URI), the material's Assimp name (else
-// FallbackName), the shader names, and each slot's texture file found next to the model (ToTexturePath) relative to it.
-SMaterial MakeDefaultMaterial (const aiMaterial& Material, const assets::SModelMaterial& Description, FStringView FallbackName,
-	const std::filesystem::path& MaterialDir)
-{
-	static_assert(static_cast<uint8>(assets::EModelAlphaMode::Opaque) == static_cast<uint8>(EAlphaMode::Opaque)
-		&& static_cast<uint8>(assets::EModelAlphaMode::Mask) == static_cast<uint8>(EAlphaMode::Mask)
-		&& static_cast<uint8>(assets::EModelAlphaMode::Blend) == static_cast<uint8>(EAlphaMode::Blend));
-
-	SMaterial m;
-	aiString aiName;
-	m.Name = Material.Get(AI_MATKEY_NAME, aiName) == AI_SUCCESS && aiName.length > 0 ? FStringView(aiName.data, aiName.length) : FallbackName;
-	m.VertexShaderName = "VertexShader";
-	m.PixelShaderName = "PixelShader";
-
-	m.DiffuseAlbedo = SColor(Description.BaseColor[0], Description.BaseColor[1], Description.BaseColor[2], Description.BaseColor[3]);
-	m.Metallic = Description.Metallic;
-	m.Roughness = Description.Roughness;
-	m.Emissive = SColor(Description.Emissive[0], Description.Emissive[1], Description.Emissive[2], 1.0f);
-	m.EmissiveIntensity = Description.EmissiveIntensity;
-	m.AlphaMode = static_cast<EAlphaMode>(Description.AlphaMode);
-	m.AlphaCutoff = Description.AlphaCutoff;
-	m.bDoubleSided = Description.bDoubleSided;
-	m.SpecularFactor = Description.SpecularFactor;
-	m.Ior = Description.Ior;
-	m.Transmission = Description.Transmission;
-
-	const auto texture = [&] (assets::EModelMaterialSlot Slot)
+	if (Span.Block.IsValid() && Span.Block.GetData() == static_cast<const void*>(Span.Data) && Span.Block.GetSize() == bytes)
 	{
-		const uint32 slot = static_cast<uint32>(Slot);
-		return MakeMaterialRelative(ToTexturePath(Description.SlotUris[slot].View(), Description.SlotDecodedUris[slot].View(), MaterialDir),
-			MaterialDir);
-	};
-	m.BaseColorTexturePath = texture(assets::EModelMaterialSlot::BaseColor);
-	m.NormalTexturePath = texture(assets::EModelMaterialSlot::Normal);
-	m.MetallicRoughnessTexturePath = texture(assets::EModelMaterialSlot::MetallicRoughness);
-	m.EmissiveTexturePath = texture(assets::EModelMaterialSlot::Emissive);
-	m.OcclusionTexturePath = texture(assets::EModelMaterialSlot::Occlusion);
-
-	// The kernel applies the emissive-texture fixup when the material names an emissive texture (the URI as written: it
-	// probes nothing); ImportMaterial applied it when the texture path found above was not empty. They differ only where
-	// MakeMaterialRelative empties a URI - an absolute path on another root than the model's, which std::filesystem::relative
-	// makes an empty path with no error - and there ImportMaterial had neither the texture nor the fixup: so has this, with
-	// the factors the kernel reads from the material without its emissive texture. Until R9b deletes this import.
-	if (m.EmissiveTexturePath.IsEmpty() && !Description.SlotUris[static_cast<uint32>(assets::EModelMaterialSlot::Emissive)].IsEmpty())
-	{
-		aiMaterial withoutTexture;
-		aiMaterial::CopyPropertyList(&withoutTexture, &Material);
-		withoutTexture.RemoveProperty(AI_MATKEY_TEXTURE(aiTextureType_EMISSIVE, 0));
-		assets::SModelMaterial factors;
-		assets::ConvertMaterial(withoutTexture, factors);
-		m.Emissive = SColor(factors.Emissive[0], factors.Emissive[1], factors.Emissive[2], 1.0f);
-		m.EmissiveIntensity = factors.EmissiveIntensity;
+		return Span.Block;
 	}
-	return m;
+	return CopyToBlock(Span.Data, bytes);
 }
 
 /**
- * The runtime import's files (M9a decision 18, until R9b deletes the import): the model by its path, and every other name
- * Assimp opens (the model's folder, then a URI) as a file path, read through platform:: - what CAssimpWideIOSystem opened
- * before, every name Windows allows included. The two-form URI rule is the recording I/O's (AssimpRecordingIo.h).
+ * The id a transient's Header names an import by, matched to the slot its caller holds (STransientImport: any id with a
+ * GUID; decision 34): the slot's own SAssetId when it has one (a transient's derived id), else a stand-in derived from its
+ * Id64 (a catalog slot carries no SAssetId), which only this transient's import table ever names.
  */
-class CModelFileSource final : public assets::IGltfFileSource
+assets::SAssetId ImportIdOf (const assets::CSlotTable& Table, assets::HAsset Slot)
 {
-public:
-	explicit CModelFileSource (const std::filesystem::path& InFile)
-		: File(InFile)
-	{}
-
-	std::optional<std::span<const uint8>> ReadRoot () override
+	const assets::SAssetId own = Table.GetAssetId(Slot);
+	if (own.Guid.IsValid())
 	{
-		if (!bRootRead)
-		{
-			bRootRead = true;
-			RootBytes = platform::ReadFileBytes(File);
-		}
-		return RootBytes ? std::optional<std::span<const uint8>>(*RootBytes) : std::nullopt;
+		return own;
 	}
-
-	std::optional<std::vector<uint8>> Read (FStringView Name) override
-	{
-		return platform::ReadFileBytes(Name.ToPath());
-	}
-
-private:
-	std::filesystem::path File;
-	bool bRootRead = false;
-	std::optional<std::vector<uint8>> RootBytes;
-};
+	return assets::SAssetId { assets::MakeDerivedGuid(assets::SGuid {}, "FromMesh.Import", FString::Format("{:016x}", Table.GetId64(Slot).Value).View()), 0u };
 }
 
-SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, const std::filesystem::path& TextureOverride, CMaterialLibrary& MaterialLibrary)
+// Header chunk bytes into a block of their own.
+assets::SAssetHeapBlock HeaderBlock (const std::vector<uint8>& Bytes)
 {
-	// Coordinate conventions. glTF assets face +Z with +Y up, so in the asset's own frame +X is
-	// its left: that is exactly the engine's LUF frame, and positions, normals and tangents
-	// import unchanged (an X flip here mirrors every model). The render-space conversion
-	// (negate world X) happens once, on the instance transform.
-	//
-	// UVs: assimp stores bottom-left-origin UVs; FlipUVs restores glTF's top-left origin, which
-	// is also D3D's, and negates the bitangents to match.
-	//
-	// Assimp runs through the one import function and the one I/O system (M9a decision 18; GltfTranslate.h, which owns the
-	// flags and counts the import), here over the model's files read by path, with the settings' defaults (Flatten, Generate,
-	// ScaleFactor 1): what the Model.Gltf importer's Translate step imports, so both give one scene.
-	const FString fileName = FString::FromPath(File);
-	CModelFileSource files(File);
-	assets::CAssimpRecordingIo io(files, fileName.View());
-	assets::CGltfScene imported;
-	FString importError;
-	if (!assets::ImportGltfScene(io.GetIoSystem(), fileName.View(), assets::SModelSettingsEcho {}, imported, importError))
+	assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(Bytes.size(), 16u,
+		assets::SAssetHeapTag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Mesh), 0u });
+	if (block.IsValid())
 	{
-		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), importError.CStr());
-		frt_assert(false);
-		return {};
+		std::memcpy(block.GetData(), Bytes.data(), Bytes.size());
 	}
-	const aiScene* scene = imported.Get();
-
-	// The flattened streams and the sections, through the model kernel (M9a decision 18), as Translate makes them.
-	assets::SModelStreams streams;
-	FString convertError;
-	if (!assets::ConvertModel(*scene, assets::SModelConvertOptions {}, streams, convertError))
-	{
-		std::fprintf(stderr, "[model] failed to import %s: %s\n", fileName.CStr(), convertError.CStr());
-		frt_assert(false);
-		return {};
-	}
-
-	SRenderModel result;
-	result.SourcePath = File;
-
-	const std::filesystem::path materialDir = File.parent_path();
-	const FString materialBaseName = FString::FromPath(File.stem());
-
-
-	result.Materials = TArray<memory::TRefShared<SMaterial>>(scene->mNumMaterials);
-	for (uint32 materialIndex = 0; materialIndex < scene->mNumMaterials; ++materialIndex)
-	{
-		const aiMaterial* material = scene->mMaterials[materialIndex];
-		frt_assert(material);
-
-		const FString materialName = FString::Format("{}_mat{}", materialBaseName, materialIndex);
-		assets::SModelMaterial description;
-		assets::ConvertMaterial(*material, description);
-		SMaterial defaultMaterial = MakeDefaultMaterial(*material, description, materialName, materialDir);
-
-		// Optional override used by the demo for models whose glTF lacks a base colour texture.
-		if (!TextureOverride.empty() && defaultMaterial.BaseColorTexturePath.IsEmpty())
-		{
-			std::error_code ec;
-			const std::filesystem::path abs = std::filesystem::absolute(TextureOverride, ec);
-			defaultMaterial.BaseColorTexturePath = MakeMaterialRelative(abs, std::filesystem::absolute(materialDir, ec));
-		}
-
-		const std::filesystem::path materialPath = materialDir / (materialName + ".frtmat.yml").ToPath();
-		// A model's call, not game code's (M7 decision 9): the material-use recorder names this model and index.
-		const SMaterialCallerScope caller(File, materialIndex);
-		result.Materials.Add(MaterialLibrary.LoadOrCreateMaterial(materialPath, defaultMaterial));
-	}
-
-	// Sections: one per aiMesh with triangles and normals, section-local indices into one shared vertex/index buffer, as the
-	// kernel made them (SourceMesh, the importer's own bookkeeping, is not kept: nothing reads it).
-	result.Sections = TArray<SRenderSection>(scene->mNumMeshes);
-	for (const assets::SModelSection& from : streams.Sections)
-	{
-		SRenderSection& section = result.Sections.Add();
-		section.MaterialIndex = from.MaterialIndex;
-		section.IndexOffset = from.IndexOffset;
-		section.VertexOffset = from.VertexOffset;
-		section.IndexCount = from.IndexCount;
-		section.VertexCount = from.VertexCount;
-	}
-
-	result.Vertices.SetSizeUninitialized(static_cast<uint32>(streams.Vertices.size()));
-	result.Indices.SetSizeUninitialized(static_cast<uint32>(streams.Indices.size()));
-	if (!streams.Vertices.empty())
-	{
-		std::memcpy(result.Vertices.GetData(), streams.Vertices.data(), streams.Vertices.size() * sizeof(SVertex));
-	}
-	if (!streams.Indices.empty())
-	{
-		std::memcpy(result.Indices.GetData(), streams.Indices.data(), streams.Indices.size() * sizeof(uint32));
-	}
-
-	return result;
+	return block;
+}
 }
 
-namespace
-{
-std::atomic<uint64> NextModelIdentity { 1u };
-}
 
-SRenderModel::SIdentity::SIdentity ()
-	: Value(NextModelIdentity.fetch_add(1u, std::memory_order_relaxed))
+SMesh MakeMesh (std::span<const SVertex> Vertices, std::span<const uint32> Indices)
 {
-}
-
-SRenderModel::SIdentity::SIdentity (const SIdentity&)
-	: SIdentity()
-{
-}
-
-SRenderModel::SIdentity& SRenderModel::SIdentity::operator= (const SIdentity&)
-{
-	Value = NextModelIdentity.fetch_add(1u, std::memory_order_relaxed);
-	return *this;
-}
-
-SRenderModel SRenderModel::FromMesh (SMesh&& Mesh, memory::TRefShared<SMaterial> Material)
-{
-	SRenderModel result;
-	result.Vertices = std::move(Mesh.Vertices);
-	result.Indices = std::move(Mesh.Indices);
-
-	if (Material)
+	if (Vertices.empty() || Indices.empty())
 	{
-		result.Materials.Add(Material);
+		return SMesh {};
 	}
-	else
-	{
-		memory::TRefShared<SMaterial> material = memory::NewShared<SMaterial>();
-		material->VertexShaderName = "VertexShader";
-		material->PixelShaderName = "PixelShader";
-		result.Materials.Add(material);
-	}
-
-	SRenderSection& section = result.Sections.Add();
+	SMesh mesh;
+	const assets::SAssetHeapBlock vertices = CopyToBlock(Vertices.data(), Vertices.size_bytes());
+	const assets::SAssetHeapBlock indices = CopyToBlock(Indices.data(), Indices.size_bytes());
+	SMeshSection section;
 	section.IndexOffset = 0u;
+	section.IndexCount = static_cast<uint32>(Indices.size());
 	section.VertexOffset = 0u;
-	section.IndexCount = result.Indices.Count();
-	section.VertexCount = result.Vertices.Count();
+	section.VertexCount = static_cast<uint32>(Vertices.size());
 	section.MaterialIndex = 0u;
+	const assets::SAssetHeapBlock sections = CopyToBlock(&section, sizeof(section));
+	if (!vertices.IsValid() || !indices.IsValid() || !sections.IsValid())
+	{
+		return SMesh {};
+	}
+	mesh.Vertices = assets::MakeAssetSpan<SVertex>(vertices, 0u, Vertices.size());
+	mesh.Indices = assets::MakeAssetSpan<uint32>(indices, 0u, Indices.size());
+	mesh.Sections = assets::MakeAssetSpan<SMeshSection>(sections, 0u, 1u);
+	return mesh;
+}
 
-	// TODO: map Mesh.Texture to a texture slot when materials land.
-	return result;
+
+assets::TAssetPtr<SRenderModel> SRenderModel::LoadFromFile (const std::filesystem::path& File, CMaterialLibrary& Library)
+{
+	// Decision 5: the façade's one rule, through the library's attached asset manager (null when detached).
+	return assets::TAssetPtr<SRenderModel>::FromSlot(CMaterialLibrary::CEngineAccess(Library).LoadAsset(File, assets::EAssetTypeIndex::Model));
+}
+
+assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material)
+{
+	assets::CStreamableManager* const manager = assets::detail::GetCurrentStreamableManager();
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	if (manager == nullptr || table == nullptr || !table->IsStarted())
+	{
+		return {};
+	}
+	const SMesh mesh = std::move(Mesh);
+
+	// The mesh completed through the one function the Mesh builder uses (decisions 18, 34): the RT records, the bounds and
+	// each section's area, centroid and bounds. A mesh without a section but with triangles gets one over all of them (a
+	// game's own SMesh built before MakeMesh existed is not possible: MakeMesh is the one way); the empty mesh keeps none.
+	const std::span<const SVertex> vertices = mesh.Vertices.AsSpan();
+	const std::span<const uint32> indices = mesh.Indices.AsSpan();
+	const bool bEmpty = vertices.empty() || indices.empty();
+	std::vector<SMeshSection> sections;
+	if (!bEmpty)
+	{
+		sections.assign(mesh.Sections.begin(), mesh.Sections.end());
+		if (sections.empty())
+		{
+			SMeshSection all;
+			all.IndexCount = static_cast<uint32>(indices.size());
+			all.VertexCount = static_cast<uint32>(vertices.size());
+			sections.push_back(all);
+		}
+	}
+	assets::SMeshDerived derived;
+	if (!bEmpty)
+	{
+		assets::ComputeMeshDerived(vertices, indices, sections, derived);
+	}
+
+	// Laid out as a cooked mesh (decision 34): the Header, then the streams - the vertex and index blocks themselves where the
+	// spans are whole blocks (no copy), the RT records in a block of their own.
+	assets::SCookedMesh cooked;
+	cooked.VertexCount = bEmpty ? 0u : static_cast<uint32>(vertices.size());
+	cooked.IndexCount = bEmpty ? 0u : static_cast<uint32>(indices.size());
+	cooked.RtLayout = bEmpty ? assets::ERtVertexLayout::None : assets::ERtVertexLayout::Rt28;
+	cooked.Flags = bEmpty ? 0u : assets::MeshFlagHasRtStream;
+	cooked.BoundsMin[0] = derived.BoundsMin.x;
+	cooked.BoundsMin[1] = derived.BoundsMin.y;
+	cooked.BoundsMin[2] = derived.BoundsMin.z;
+	cooked.BoundsMax[0] = derived.BoundsMax.x;
+	cooked.BoundsMax[1] = derived.BoundsMax.y;
+	cooked.BoundsMax[2] = derived.BoundsMax.z;
+	cooked.Sections = std::move(sections);
+	std::vector<uint8> header;
+	FString error;
+	if (!assets::WriteCookedMesh(cooked, header, &error))
+	{
+		log::Error(log::Assets, "{} FromMesh: the mesh is no mesh a loader takes: {}", FormatDiagnosticCode(assets::Load001), error);
+		return {};
+	}
+	std::vector<assets::SAssetHeapBlock> chunks;
+	chunks.push_back(HeaderBlock(header));
+	chunks.push_back(bEmpty ? assets::SAssetHeapBlock {} : ToChunk(mesh.Vertices));
+	chunks.push_back(bEmpty ? assets::SAssetHeapBlock {} : ToChunk(mesh.Indices));
+	if (!bEmpty)
+	{
+		chunks.push_back(CopyToBlock(derived.RtVertices.data(), derived.RtVertices.size()));
+	}
+
+	// Identities (decision 34): identical calls share an Id64, never a slot.
+	const uint64 vertexHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
+	const uint64 meshHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
+	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh", meshHash },
+		assets::MeshTypeName, chunks);
+	const assets::HAsset meshSlot = meshHandle.GetSlot(0u);
+	if (!meshSlot.IsValid())
+	{
+		return {};
+	}
+
+	// Its material, or a transient default SMaterial{} of its own, one per call as v9's default material was (M7 decision 46).
+	assets::CStreamableHandle materialHandle;
+	assets::HAsset materialSlot = Material.GetHandle().Handle;
+	if (!Material.IsValid())
+	{
+		const assets::SAssetHeapBlock materialChunk = assets::MakeTransientMaterialChunk(SMaterial {});
+		materialHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "Material.Default", hash::Xxh3_64(FStringView()) },
+			FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&materialChunk, 1u));
+		materialSlot = materialHandle.GetSlot(0u);
+	}
+
+	// The model (decision 21's cooked form): import 0 the mesh, import 1 the material, both named by the ids its imports
+	// match (STransientImport), each pinned with a private ref while the model lives.
+	std::vector<assets::STransientImport> imports;
+	assets::SCookedModel model;
+	model.MeshImport = 0u;
+	imports.push_back(assets::STransientImport { ImportIdOf(*table, meshSlot), meshSlot });
+	model.Imports.push_back(assets::SCookedImport { imports.back().Authored.Guid, imports.back().Authored.SubId });
+	if (materialSlot.IsValid())
+	{
+		imports.push_back(assets::STransientImport { ImportIdOf(*table, materialSlot), materialSlot });
+		model.Imports.push_back(assets::SCookedImport { imports.back().Authored.Guid, imports.back().Authored.SubId });
+		model.MaterialImports.push_back(1u);
+	}
+	std::vector<uint8> modelHeader;
+	if (!assets::WriteCookedModel(model, modelHeader, &error))
+	{
+		log::Error(log::Assets, "{} FromMesh: the model is no model a loader takes: {}", FormatDiagnosticCode(assets::Load001), error);
+		return {};
+	}
+	const assets::SAssetHeapBlock modelChunk = HeaderBlock(modelHeader);
+	const uint64 modelHash = hash::Xxh3_64(FString::Format("{:016x}{:016x}", table->GetId64(meshSlot).Value,
+		materialSlot.IsValid() ? table->GetId64(materialSlot).Value : 0u).View());
+	assets::CStreamableHandle modelHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh.Model", modelHash },
+		assets::ModelTypeName, std::span<const assets::SAssetHeapBlock>(&modelChunk, 1u), imports);
+	// The model's slot holds its mesh and material now: the handles of both may go.
+	return modelHandle.Get<SRenderModel>(0u);
 }
 }

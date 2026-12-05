@@ -1138,6 +1138,8 @@ struct CGpuGeometryPool::SImpl
 					// Bytes on the GPU (SGeometryPoolStats::UploadedBytes): counted when written, so a write the barrier cancelled
 					// and issued again counts once, a failed one never.
 					Stats.UploadedBytes += version->GetTotalBytes();
+					// Decision 44's "cooked mesh uploads" (S1-54): every write of a cooked mesh's buffers, a re-upload included.
+					Stats.UploadsCooked += version->bTransient ? 0u : 1u;
 				}
 				if (version->bDropped)
 				{

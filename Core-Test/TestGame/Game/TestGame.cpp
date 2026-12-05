@@ -12,11 +12,14 @@
 #include <vector>
 
 #include "GameInstance.h"
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/BuildScheduler.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/AssetType.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Engine/GameModule.h"
 #include "Platform/Thread.h"
@@ -123,6 +126,13 @@ struct SInserted
 // What Test.Named's destructor counts into: every destruction of an instance (a payload, a default instance, a copy).
 inline SDestroyCounter NamedDestroyed;
 
+// TestGame.TallyData (module ABI 10): the document type of the game asset type TestGame.Tally - a .frt document of it is
+// an asset of that type, built by the game builder Test.Tally and loaded by the module's own IAssetType.
+struct STallyData
+{
+	int32 Count = 0;
+};
+
 struct SNamed
 {
 	FString DisplayName;
@@ -170,6 +180,7 @@ FRT_DECLARE_TYPE(frt::test_game::types::SBlaster, "TestGame.Blaster");
 FRT_DECLARE_TYPE(frt::test_game::types::SGadget, "TestGame.Gadget");
 FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
 FRT_DECLARE_TYPE(frt::test_game::types::SNamed, "Test.Named");
+FRT_DECLARE_TYPE(frt::test_game::types::STallyData, "TestGame.TallyData");
 
 FRT_REFLECT_STRUCT(frt::test_game::types::SAmmoRow, meta::TableRow)
 	FRT_FIELD(Damage)
@@ -253,6 +264,10 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SNamed, meta::DataAsset)
 	FRT_FIELD(DisplayName)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(frt::test_game::types::STallyData, meta::DataAsset)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
 namespace
 {
 // The variant's types, in registration order (the Weapon first: its closure brings the enum and the row type).
@@ -293,6 +308,8 @@ void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView
 	}
 	// Last in every variant: no TypeId of the types above moves because of it.
 	(void)FRT_REGISTER_TYPES(Registrar, SNamed);
+	// Since module ABI 10, after it: the game asset type's document type (TestGame.Tally, below).
+	(void)FRT_REGISTER_TYPES(Registrar, STallyData);
 }
 }
 
@@ -437,6 +454,126 @@ const CUniqueDisplayNameValidator UniqueDisplayNameValidator;
 }
 
 
+/**
+ * Module ABI 10's game asset type (M9a decisions 7, 8), registered in every variant through SGameTypeRegistrar::AssetTypes
+ * with its builder: a module-owned registration, released at the module's barrier and bound again by name when the module
+ * loads again.
+ *	- The asset type TestGame.Tally (CpuData: GetPool() null) names TestGame.TallyData as its document type and Test.Tally as
+ *	  its document builder, so a `.frt` document of TestGame.TallyData is a TestGame.Tally asset. Its Decode reads the
+ *	  document's `Count:` line from the Header chunk; its Finalize makes the payload, a test_game::STally holding that count
+ *	  and the address of the type object that finalized it (an object of this module's image: which load of the module
+ *	  loaded it), allocated and freed by this module's code; its placeholders are static objects of the module (Count -1
+ *	  while Loading, -2 when Failed).
+ *	- The builder Test.Tally (facet None) writes the document's bytes as the Header.
+ */
+namespace frt::test_game::assets_v10
+{
+STally LoadingTally { -1, nullptr };
+STally FailedTally { -2, nullptr };
+
+class CTallyType final : public assets::IAssetType
+{
+public:
+	CTallyType ()
+	{
+		Info.Name = TallyAssetTypeName;
+		Info.Runtime = this;
+		Info.DocumentType = TallyDataTypeName;
+		Info.DocumentBuilder = TallyBuilderName;
+	}
+
+	const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override
+	{
+		if (In.Chunks.empty() || !In.Chunks[0].IsValid())
+		{
+			Out.ErrorCode = assets::Load001;
+			Out.ErrorText = "a TestGame.Tally has no Header chunk";
+			return assets::EDecodeResult::Failed;
+		}
+		const FStringView text(static_cast<const char*>(In.Chunks[0].GetData()), static_cast<uint32>(In.Chunks[0].GetSize()));
+		for (const FStringView line : text.Lines())
+		{
+			FStringView rest = line.TrimStartAndEnd();
+			if (rest.RemoveFromStart("Count:"))
+			{
+				if (const std::optional<int32> count = rest.TrimStartAndEnd().TryParse<int32>())
+				{
+					Out.Values[0] = static_cast<uint32>(*count);
+					return assets::EDecodeResult::Ok;
+				}
+			}
+		}
+		Out.ErrorCode = assets::Load001;
+		Out.ErrorText = "the TestGame.Tally document has no Count";
+		return assets::EDecodeResult::Failed;
+	}
+
+	assets::EFinalizeResult Finalize (assets::SFinalizeContext& /*Ctx*/, assets::SDecodeOutput&& In, void*& InOutPayload) const override
+	{
+		InOutPayload = new STally { static_cast<int32>(static_cast<uint32>(In.Values[0])), this };
+		return assets::EFinalizeResult::Done;
+	}
+
+	void Unload (void* Payload, assets::SUnloadContext& /*Ctx*/) const override
+	{
+		if (Payload != nullptr && Payload != &LoadingTally && Payload != &FailedTally)
+		{
+			delete static_cast<STally*>(Payload);
+		}
+	}
+
+	const void* GetPlaceholder (assets::EPlaceholder Kind, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
+	{
+		return Kind == assets::EPlaceholder::Loading ? &LoadingTally : &FailedTally;
+	}
+
+	assets::IResidencyPool* GetPool () const override { return nullptr; }
+
+private:
+	assets::SAssetTypeInfo Info;
+};
+
+class CTallyBuilder final : public assets::IAssetBuilder
+{
+public:
+	CTallyBuilder ()
+	{
+		Info.Name = TallyBuilderName;
+		Info.Bucket = TallyBuilderName;
+		Info.Version = assets::SGuid::Parse("77235099cfe2402cbd19c8a5c06edf09").value_or(assets::SGuid {});
+		Info.Facet = assets::ETargetFacet::None;
+	}
+
+	const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
+
+	void WriteKeySettings (const assets::SResolvedSettings& /*Settings*/, const assets::STargetView& /*Target*/,
+		assets::CKeyWriter& /*Writer*/) const override
+	{}
+
+	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+		assets::SBuildOutputs& Out) const override
+	{
+		if (Context.IsCancelled())
+		{
+			return assets::EBuildResult::Cancelled;
+		}
+		const std::span<const uint8> source = Context.ReadSource();
+		std::vector<uint8>& header = Out.Add("Header");
+		header.assign(source.begin(), source.end());
+		return assets::EBuildResult::Ok;
+	}
+
+private:
+	assets::SAssetBuilderInfo Info;
+};
+
+const CTallyType TallyType;
+const CTallyBuilder TallyBuilder;
+}
+
+
 namespace
 {
 FString Variant = "base";
@@ -496,6 +633,9 @@ public:
 		(void)Registrar.Importers.Add(test_game::assets_v9::BlobImporter);
 		(void)Registrar.Builders.Add(test_game::assets_v9::BlobBuilder);
 		(void)Registrar.Validators.Add(test_game::assets_v9::UniqueDisplayNameValidator);
+		// ABI 10's game asset type and its builder, in every variant (a refusal is counted by CGameModule, never fatal).
+		(void)Registrar.AssetTypes.Add(test_game::assets_v10::TallyType);
+		(void)Registrar.Builders.Add(test_game::assets_v10::TallyBuilder);
 	}
 
 	void BuildWorld (const SGameContext& /*Context*/) override {}

@@ -1,10 +1,20 @@
 // Projection of ECS entities into the GPU light and portal lists. These replace
 // Sys_MeshRenderer's scans of the CEntity list, so the assertions track that collector's
 // semantics rather than what might be nicer - a migration has to be behaviour-preserving
-// before it can be an improvement.
+// before it can be an improvement. Since module ABI 10 (M9a decisions 25, 36; piece R9b) a model is an asset: extraction
+// emits only Ready models (a Loading one is no instance), and a Ready model of an empty mesh, though extracted, is no TLAS
+// instance of the GPU scene (not in Headless, which has none). The Loading case was seen to fail with extraction testing
+// IsValid instead of IsReady (SceneExtraction.cpp).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Graphics/ModelTestWorld.h"
+#if !defined(FRT_HEADLESS)
+#include "Graphics/GpuSceneWorld.h"
+#endif
+
+#include <span>
+#include <vector>
 
 #include "ECS/CoreComponents.h"
 #include "ECS/Sys_Transform.h"
@@ -377,15 +387,13 @@ TEST(ExtractPortals, DestroyedPortalDropsOut)
 
 namespace
 {
-/** A model with InSectionCount sections, enough for the hit-group prefix sums. */
-memory::TRefShared<graphics::SRenderModel> MakeModel (uint32 InSectionCount)
+/**
+ * A Ready model whose mesh has InSectionCount sections, enough for the hit-group prefix sums (M9a: a transient model,
+ * SRenderModel::FromMesh, registered through the test's CModelTestWorld, which every mesh test makes first).
+ */
+assets::TAssetPtr<graphics::SRenderModel> MakeModel (uint32 InSectionCount)
 {
-	auto model = memory::NewShared<graphics::SRenderModel>();
-	for (uint32 i = 0u; i < InSectionCount; ++i)
-	{
-		model->Sections.Add(graphics::SRenderSection{});
-	}
-	return model;
+	return graphics::SRenderModel::FromMesh(test::CModelTestWorld::MakeSectionedMesh(InSectionCount));
 }
 
 EntityId SpawnMesh (CWorld& InWorld, const Vector3r& InTranslation, uint32 InSectionCount = 1u)
@@ -399,6 +407,7 @@ EntityId SpawnMesh (CWorld& InWorld, const Vector3r& InTranslation, uint32 InSec
 TEST(ExtractMeshInstances, EmptyWorldAppendsNothing)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 
 	TArray<graphics::SMeshInstance> instances;
@@ -410,6 +419,7 @@ TEST(ExtractMeshInstances, EmptyWorldAppendsNothing)
 TEST(ExtractMeshInstances, CarriesEntityModelAndTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -436,6 +446,7 @@ TEST(ExtractMeshInstances, CarriesEntityModelAndTransform)
 TEST(ExtractMeshInstances, MatchesTheSTransformRaytracingTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -478,6 +489,7 @@ TEST(ExtractMeshInstances, MatchesTheSTransformRaytracingTransform)
 TEST(ExtractMeshInstances, HiddenAndModellessEntitiesAreSkipped)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -501,6 +513,7 @@ TEST(ExtractMeshInstances, HiddenAndModellessEntitiesAreSkipped)
 TEST(ExtractMeshInstances, OriginIsSubtractedBeforeNarrowing)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -522,6 +535,7 @@ TEST(ExtractMeshInstances, OriginIsSubtractedBeforeNarrowing)
 TEST(ExtractMeshInstances, OrderIsStableWhileTheSetIsUnchanged)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -558,6 +572,7 @@ TEST(ExtractMeshInstances, OrderIsStableWhileTheSetIsUnchanged)
 TEST(ExtractMeshInstances, StructuralVersionIsTheRefitVersusRebuildSignal)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -581,6 +596,7 @@ TEST(ExtractMeshInstances, StructuralVersionIsTheRefitVersusRebuildSignal)
 TEST(ExtractMeshInstances, DestroyedInstanceDropsOut)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -605,6 +621,7 @@ TEST(ExtractMeshInstances, DestroyedInstanceDropsOut)
 TEST(ExtractMeshInstances, ModelReferenceSurvivesPoolGrowth)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -624,13 +641,14 @@ TEST(ExtractMeshInstances, ModelReferenceSurvivesPoolGrowth)
 	for (uint32 i = 0u; i < instances.Count(); ++i)
 	{
 		ASSERT_NE(instances[i].Model, nullptr) << "instance " << i;
-		EXPECT_EQ(instances[i].Model->Sections.Count(), 1u + (i % 3u));
+		EXPECT_EQ(test::CModelTestWorld::GetSectionCount(*instances[i].Model), 1u + (i % 3u));
 	}
 }
 
 TEST(ExtractMeshInstances, InheritsAParentTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -652,6 +670,7 @@ TEST(ExtractMeshInstances, InheritsAParentTransform)
 TEST(ExtractMeshInstances, DoesNotDirtyWhatItReads)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 
@@ -667,6 +686,79 @@ TEST(ExtractMeshInstances, DoesNotDirtyWhatItReads)
 	EXPECT_EQ(world.Pool<graphics::Comp_RenderModel>().GetVersion(), meshMark);
 	EXPECT_EQ(world.Pool<Comp_WorldTransform>().GetVersion(), transformMark);
 }
+
+// M9a decision 36: extraction emits an instance only for a Ready model. A cooked model requested and not pumped yet is
+// Loading (its handle serves the Loading placeholder: a model with no mesh): no instance; once it is Ready, one.
+TEST(ExtractMeshInstances, ALoadingModelEmitsNoInstanceUntilItIsReady)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
+	const assets::SAssetId64 modelId = models.AddCookedModel(test::TestGuid(70u), 1u);
+	assets::CStreamableHandle handle = models.World.Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u));
+	CWorld world;
+	Sys_Transform transforms(world);
+	const EntityId e = SpawnAt(world, Vector3r(0, 0, 0));
+	world.Add<graphics::Comp_RenderModel>(e).Model = handle.Get<graphics::SRenderModel>(0u);
+	transforms.Run();
+	ASSERT_TRUE(world.Get<graphics::Comp_RenderModel>(e).Model.IsValid());
+	ASSERT_FALSE(world.Get<graphics::Comp_RenderModel>(e).Model.IsReady()) << "nothing pumped the request yet";
+
+	TArray<graphics::SMeshInstance> instances;
+	graphics::ExtractMeshInstances(world, Vector3r::ZeroVector, instances);
+	EXPECT_EQ(instances.Count(), 0u) << "a Loading model is no instance";
+
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	ASSERT_TRUE(world.Get<graphics::Comp_RenderModel>(e).Model.IsReady());
+	instances.Clear();
+	graphics::ExtractMeshInstances(world, Vector3r::ZeroVector, instances);
+	ASSERT_EQ(instances.Count(), 1u) << "the check can fail: Ready, the same component is one";
+	EXPECT_EQ(instances[0].ModelHandle, handle.GetSlot(0u));
+	world.Get<graphics::Comp_RenderModel>(e).Model.Reset();
+}
+
+#if !defined(FRT_HEADLESS)
+// M9a decisions 25 and 36: a Ready model whose mesh is empty is extracted (it is Ready), but the GPU scene makes no TLAS
+// instance and no draw of it - its mesh is used with no buffer set and no BLAS - while a model with triangles beside it is
+// one (the check can fail). Over CGpuSceneWorld (Graphics/GpuSceneWorld.h): the scene's GpuGeometry pool on the fake device.
+TEST(ExtractMeshInstances, AReadyModelOfAnEmptyMeshIsExtractedButTheSceneMakesNoTlasInstanceOfIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CGpuSceneWorld scene;
+	CWorld world;
+	Sys_Transform transforms(world);
+	const EntityId empty = SpawnAt(world, Vector3r(0, 0, 0));
+	world.Add<graphics::Comp_RenderModel>(empty).Model = graphics::SRenderModel::FromMesh(graphics::SMesh {});
+	const EntityId full = SpawnAt(world, Vector3r(1, 0, 0));
+	world.Add<graphics::Comp_RenderModel>(full).Model = graphics::SRenderModel::FromMesh(test::MakeFan(2u, 1.0f));
+	transforms.Run();
+	ASSERT_TRUE(world.Get<graphics::Comp_RenderModel>(empty).Model.IsReady()) << "an empty mesh's model is Ready";
+
+	TArray<graphics::SMeshInstance> extracted;
+	graphics::ExtractMeshInstances(world, Vector3r::ZeroVector, extracted);
+	ASSERT_EQ(extracted.Count(), 2u) << "both models are Ready, so both are extracted";
+	std::vector<graphics::SSceneInstance> instances;
+	for (const graphics::SMeshInstance& instance : extracted)
+	{
+		graphics::SSceneInstance& added = instances.emplace_back();
+		added.Model = instance.Model;
+		added.ModelHandle = instance.ModelHandle;
+		added.ObjectToWorld = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+		added.Key = instances.size();
+	}
+	ASSERT_TRUE(scene.FramesUntilDrawn(instances, 1u)) << "the model with triangles is drawn";
+	for (uint32 frame = 0u; frame < 4u; ++frame)
+	{
+		EXPECT_EQ(scene.Frame(instances).TlasInstances, 1u) << "frame " << frame << ": the empty mesh's model is never a TLAS instance";
+	}
+	const assets::HAsset emptyModel = world.Get<graphics::Comp_RenderModel>(empty).Model.GetSlot();
+	const test::CGpuSceneTestAccess::SModelEntryView entry = test::CGpuSceneTestAccess::ModelEntry(scene.Scene, emptyModel);
+	EXPECT_FALSE(entry.bPublished) << "no published buffers";
+	EXPECT_FALSE(entry.bBlas) << "no BLAS";
+	EXPECT_EQ(scene.Device.Sets.size(), 1u) << "one buffer set, the other model's: none was created for the empty mesh";
+	world.Get<graphics::Comp_RenderModel>(empty).Model.Reset();
+	world.Get<graphics::Comp_RenderModel>(full).Model.Reset();
+}
+#endif
 
 
 // ---------------------------------------------------------------------------------
@@ -708,6 +800,7 @@ TEST(ToWorldMatrix, RoundTripsSTransformsWorldMatrix)
 TEST(ToWorldMatrix, RoundTripsAnEcsInstanceTransform)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorld world;
 	Sys_Transform transforms(world);
 

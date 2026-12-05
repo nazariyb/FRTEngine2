@@ -199,9 +199,9 @@ private:
 	// ---- [Editor] SmokeTestEdits ----
 	bool bEditFiles = false;                   // asked for
 	bool bCanEditFiles = false;                // and the files are a scratch copy's
-	const graphics::SMaterial* EditedMaterial = nullptr;   // the material library keeps it alive
-	assets::SAssetId64 EditedMaterialId;       // its id in the material bridge, which must keep that address
-	uint32 MaterialVersion = 0u;
+	assets::SAssetId64 EditedMaterialId;       // the edited material (M9a: its payload swaps at a reload, so it is found by id)
+	std::filesystem::path EditedMaterialFile;  // its document
+	uint32 MaterialVersion = 0u;               // its slot's ContentVersion before the edit
 	float EditedRoughness = 0.0f;
 	bool bAwaitingMaterialReload = false;      // EditMaterial wrote it; UpdateMaterialReload polls
 	uint64 MaterialEditFrame = 0u;             // the engine frame it was written in
@@ -215,13 +215,13 @@ private:
 	EInspectorEditStep InspectorEditStep = EInspectorEditStep::Idle;
 	uint64 InspectorEditDeadline = 0u;          // platform::ReadTimestamp ticks
 	uint64 InspectorEditFrame = 0u;            // the engine frame the step's request went out in
-	const graphics::SMaterial* InspectedMaterial = nullptr;   // the material library keeps it alive
+	assets::SAssetId64 InspectedMaterialId;    // the inspected material, found by id (its payload swaps at each build)
 	assets::SAssetId InspectedMaterialAsset;   // its document's id (the record's)
 	FString InspectedMaterialPath;             // its mount path
 	std::filesystem::path InspectedMaterialFile;
 	FString InspectedMaterialText;             // the file's bytes before the edit
 	float InspectedRoughness[2] = { 0.0f, 0.0f };   // the live roughness before the edit, the edit's
-	uint32 InspectedVersion = 0u;              // the live Version before the step's request
+	uint32 InspectedVersion = 0u;              // the slot's ContentVersion before the step's request
 	uint64 InspectedRevision = 0u;             // the document's revision before the step's request
 	std::filesystem::path EditedInclude;
 	uint32 IncludePrograms = 0u;               // programs that read EditedInclude

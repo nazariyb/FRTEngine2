@@ -128,9 +128,12 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      chunks (source=loose), with no load failed, the engine's four fonts read (raw 4), Blank's two data
      documents too, each template's cooked materials (TEMPLATE_MATERIALS), no synchronous load, and at exit Blank's
      payloads released and none leaked, and (M8) its textures from their cooked chunks (TEMPLATE_TEXTURES); each
-     package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES), the package holds no
-     material source (no .frtmat.yml, no .frt of type frt.Material) and no source image under its Content/, and its
-     chunk files - one per converted asset, none besides - texture bytes and size are printed (check_package_textures);
+     package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES) and, M9a, its models and
+     meshes (COOK_MODELS_AND_MESHES), the package holds no material source (no .frtmat.yml, no .frt of type
+     frt.Material), no source image under its Content/ and no model source (MODEL_SOURCE_EXTENSIONS: no .gltf, .glb or
+     .bin buffer; check_package_models), and its chunk files - one per converted asset, none besides - texture bytes and
+     size are printed (check_package_textures); each packaged run's GpuGeometry exit line shows imports 0 and, with a
+     renderer, the template's cooked meshes used (check_packaged_geometry: packaged Release runs no Assimp);
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
 Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
 hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
@@ -147,7 +150,7 @@ twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
 ddc verify:" line checked at least the template's materials and textures) against their baselines, assets cook --verify of
 each template for both Win64 targets (two cooks from empty DDCs, byte-identical, the first's chunks read back against
-its DDC values: exactly BASE_COOKED assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
+its DDC values: exactly BASE_COOKED and COOK_MODELS_AND_MESHES assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
 headless target converts no texture), the determinism check once more over each template's
 textures alone (their count printed), and HEADLESS_TEMPLATE packaged in
 Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running as step 7's
@@ -289,17 +292,51 @@ HEADLESS_CONFIG = 'Development-Headless'
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
+# M9a (piece R9b, re-derived after C9's content commit 2ce29430, with the switch and I9's cook merged): Demo loads no
+# material through the facade any more; its 34 are the 4 standalone documents DemoGame.cpp preloads by FRT_ASSET (floor,
+# pillar, cube, light) and the 30 owned documents its three models import as their SubAssets.Remap targets (Sponza 26,
+# Duck 2, Skull 2: every material of the three import tables), loaded through each model's hard closure where the deleted
+# _mat<N> loop requested them before. The material: sub-assets they replace are never loaded (each is a document's base:,
+# built only as an upstream, TEMPLATE_UPSTREAM_STEPS); the default material FromMesh gives a mesh made without one is not
+# in the count (MATERIAL_ENTRIES counts it). Blank's 3 still load through the facade (its BlankShapes.frt names paths; R9c
+# moves them). Seen as "material 34" and "material 3" in every run R9b made at 226f9484: the in-place smokes and
+# texture-contents runs (Debug, Development, empty and warm DDC), the capture A/Bs, the launcher module reloads and the
+# packaged smoke runs.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # M8 (decisions 10, 31; piece R8b): the textures each template's world claims through its materials (the GPU scene's claims,
 # frt.Texture assets), which its game and editor runs with a renderer must report loaded ("[assets] idle at frame ...
 # texture <t>), ..."): every distinct texture its drawn materials use - Demo 73 (C8's dry run: 73 used, 28 Srgb), Blank
 # none (its materials have no image), measured by R8b's in-place runs. A host without a renderer (headless) claims none.
 TEMPLATE_TEXTURES = {'Demo': 73, 'Blank': 0}
-# The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
-# CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
-# the checked Update drew (the review's F6; the rest count as Undrawn), after the world's build, each module reload and (on
-# a scratch copy) the material reload. Each template draws all of its materials, so <n> is every bridge material.
-MATERIAL_ENTRIES = {'Demo': 34, 'Blank': 3}
+# The GPU scene's material entries the editor's smoke test checks (CGpuScene::CheckMaterialEntries, M7 decision 24: "[smoke]
+# ok material entries: <n> checked after ..."): the material entries the checked Update drew (the review's F6; the rest count
+# as Undrawn), after the world's build, each module reload and (on a scratch copy) the material reload. Each template draws
+# all of its materials. M9a (decision 33, piece R9b): the entries are keyed by the material's slot and transients are checked
+# too (M7 decision 46's skip went with the bridge), so Demo's count gains the one transient material a drawn model holds - the
+# Sphere's default material (DemoGame.cpp's FromMesh without a material; the portal quad's default is never drawn) - which
+# TEXTURE_CLAIMS already counted: 35 = its 34 material assets + 1, as R9b's in-place smoke of Demo showed after the world's
+# build and both module reloads (2026-12-04, the tip's G1 and G2 merged). Blank's three shapes each name a material asset.
+# C9's content changes neither: the 30 documents are the same assets, reached as Remap targets (TEMPLATE_MATERIALS), and
+# each model still holds as many materials as Assimp's list. Seen again after merging C9 and I9 (226f9484): 35 and 3 after
+# the world's build and both module reloads in the in-place smokes, Debug and Development, and 35 after the scratch copy's
+# material reload and inspector edit.
+MATERIAL_ENTRIES = {'Demo': 35, 'Blank': 3}
+# M9a (decisions 18, 44; piece R9b): the glTF models each template's world loads (Demo's Skull, Duck and Sponza,
+# DemoGame.cpp's FRT_ASSET constants; Blank none), which a run from a DDC without them translates and imports exactly once
+# each ("[assets] builds: ... <t> translated, <im> imports") and a warm run never.
+TEMPLATE_GLTF_MODELS = {'Demo': 3, 'Blank': 0}
+# M9a (decisions 9, 16, 21; piece R9b): the Model and Mesh steps each template's world requests from the build service once
+# models are assets, derived from its game module and content, never recorded from a run. Each glTF model its world loads
+# (TEMPLATE_GLTF_MODELS) is the Model step of its record, and the model's hard closure holds that record's one Mesh step,
+# the flattened mesh:#flat (decision 9; the glTF-native mesh: entries build nothing): Demo 3 + 3 (DemoGame.cpp preloads
+# SkullModel, DuckModel and SponzaModel), Blank none (BlankGame.cpp loads no model). The closure requests no material: step
+# of the model's own: every material of the three import tables (Assimp's order, decision 21: Sponza #0-#24 and #default,
+# Duck blinn3-fx and #default, Skull defaultMat and #default) is a SubAssets.Remap target in its meta since C9's content
+# commit (2ce29430), so the model imports the document, one of TEMPLATE_MATERIALS, and the replaced material's own edge
+# is gone (Registry-Demo.txt: Sponza 27 Hard edges, Duck 3, Skull 3, i.e. 3 meshes and 30 documents). The transient meshes,
+# models and default materials FromMesh registers (decision 34: Demo's Floor, Pillar, Mirror, Cube, Sphere, Light 1 and
+# Ceiling, the portal quad) are no build-service steps.
+TEMPLATE_MODEL_STEPS = {'Demo': 6, 'Blank': 0}
 # M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
 # all `.frt` documents once its content is migrated (Demo has one more than its world loads) - which validate's step counts.
 # BASE_COOKED holds them since M8's BASE cooked them.
@@ -320,6 +357,19 @@ COOK_TEXTURES = {'Demo': 79, 'Blank': 0}
 # copy of Demo at K9's merge with a private DDC (cooked 154 for Win64-D3D12: 75 and the 79 textures) and that copy's
 # Win64-Headless cook (cooked 75, 79 excluded). Blank has no model.
 BASE_COOKED = {('Demo', 'Win64-D3D12'): 75, ('Blank', 'Win64-D3D12'): 9, ('Demo', 'Win64-Headless'): 75, ('Blank', 'Win64-Headless'): 9}
+# M9a (decision 38; piece R9b, after I9's merge): the models and meshes each template's cook converts on top of BASE_COOKED,
+# for both targets (no RHI needed): every frt.Model record of its Content/ is Cooked, and the generic sub-asset cook converts
+# its mesh:#flat (decision 9; the glTF-native mesh: entries and the image: entries have no build), so two per glTF record -
+# Demo's six (Cube, Duck, Fox, Lantern, Skull's scene and Sponza: AllIncluded cooks the four its world never loads too), Blank
+# none. From R9b's FRT.bat package of both templates after merging I9 (3da4494c), each from a private empty DDC: Demo cooked
+# 166 for Win64-D3D12 (75 + 79 textures + 6 frt.Model + 6 frt.Mesh in its CookReport.json) and 87 for Win64-Headless
+# (75 + 12, 79 textures excluded), Blank 9 for both. V9 splits it into COOK_MODELS and COOK_MESHES.
+COOK_MODELS_AND_MESHES = {'Demo': 12, 'Blank': 0}
+# Decision 38: what a package never holds once models are cooked - a model's source (.gltf, .glb) or its companion buffers
+# (.bin), which CookedSources.txt lists and the packager drops - anywhere in it, except the cooked registry the cook writes
+# as Content/AssetRegistry.bin (Assets/Catalog/CookedRegistry.h's CookedRegistryFileName).
+MODEL_SOURCE_EXTENSIONS = ('.gltf', '.glb', '.bin')
+COOKED_REGISTRY_FILE = Path('Content') / 'AssetRegistry.bin'
 # The cook targets that convert textures (the ones whose games have a renderer: Assets/Targets.inl).
 TEXTURE_COOK_TARGETS = ('Win64-D3D12',)
 # The image files a package never holds once textures are cooked (M8 decision 29): no source image under its Content/.
@@ -328,6 +378,11 @@ IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.tga', '.bmp')
 # idle ("[smoke] ok texture claims: <n> checked, 0 stale"): n, the drawn material entries whose claims it compared, per
 # template, measured by V8's in-place runs, Debug and Development: every material entry of the world (MATERIAL_ENTRIES) and
 # the ones of materials no bridge holds - Demo's 34 and its Sphere's default material (a mesh made without one), Blank's 3.
+# M9a (piece R9b): claims are made by id from the material payloads, transients' included (decision 32), so the count is
+# MATERIAL_ENTRIES' again: Demo's 34 material assets and the Sphere's transient default material, Blank's 3; C9's content
+# (the same 30 documents, reached as Remap targets) leaves the count where it was. Seen after merging C9 and I9
+# (226f9484): "texture claims: 35 checked, 0 stale" in Demo's in-place smokes and texture-contents runs, Debug and
+# Development, empty and warm DDC, and "3 checked, 0 stale" in Blank's.
 TEXTURE_CLAIMS = {'Demo': 35, 'Blank': 3}
 # Decision 46: the golden each template's read-back textures are compared with ("[smoke] texture contents: <mount path>
 # <space> <BLAKE3-160>", one line per published texture, each the golden line of that path and space), in GOLDEN_DIR. Blank
@@ -350,7 +405,9 @@ BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
 # (BuildService.h; BuildService.cpp's CommitUpstreamRuns), so the owner restart's first start appends them without a DDC hit
 # of theirs: Demo's 30 model materials, the material:<label> sub-assets its owned documents name with base: (Sponza 26, Duck
 # 2, Skull 2, each document a label of its own), and the Translate steps of their 3 models (Sponza.gltf, Duck.gltf and
-# Skull's scene.gltf), whose intermediates those read. Blank's documents name no base:.
+# Skull's scene.gltf), whose intermediates those read. Blank's documents name no base:. R9b's switch (stage 4) moves
+# neither: the 3 Model and 3 Mesh steps it requests (TEMPLATE_MODEL_STEPS) read the same 3 Translate steps
+# (GetIntermediate), which stay unrequested, and the model imports each Remap target instead of the material it replaces.
 TEMPLATE_UPSTREAM_STEPS = {'Demo': 33, 'Blank': 0}
 # The template whose texture contents verify reads back from an empty and a warm DDC of their own in each of CAPTURE_CONFIGS
 # (texture_contents: the editor's smoke test with [Editor] SmokeTestTextures=1), so both configurations see both; the
@@ -451,8 +508,9 @@ SMOKE_TEXTURES = ('Demo',)
 # every pool and the reload contexts (StreamablePools, StreamableReloadContexts: decisions 49, 19), the registry's
 # ColorSpace stamp, decided texture strings left empty (decision 11), the texture-pool leak listener (decision 40), the
 # WARP backend's external waits and native resource (decision 6) and the texture benchmarks' guards (decision 41).
-# MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialBridgeTest.*, WatchedReloadTest.*,
-# CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's claim, detach, reload, cook and window cases by suite. The
+# MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialTypeTest.* (MaterialBridgeTest.*'s
+# cases since module ABI 10, M9a piece R9b), WatchedReloadTest.*, CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's
+# claim, detach, reload, cook and window cases by suite. The
 # RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
 # M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) and M9a's record of a material's
 # fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0. M9a's model goldens joined at
@@ -477,7 +535,7 @@ REGISTRY_GATE_TESTS = (
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
     'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
     'MaterialFieldsTest.*',
-    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialBridgeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
+    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialTypeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
     'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
     'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
@@ -1750,15 +1808,23 @@ class Gate:
     # shutdown), and a load that failed (LOAD001-LOAD005, with its instigator chain).
     ASSET_STAGE_LINE = re.compile(r'\[assets\] stage: backend=(\S+) target=(\S+) source=(\S+)')
     GPU_DEVICE_LINE = re.compile(r'\[assets\] gpu device: attached')
-    # M8 (decision 31): the idle line counts the textures the GPU scene claimed beside the data, raw files and materials.
-    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+), texture (\d+)\), '
-                                  r'failed (\d+), sync loads (\d+)')
+    # M8 (decision 31): the idle line counts the textures the GPU scene claimed beside the data, raw files and materials;
+    # M9a (module ABI 10) the models and meshes too (transients' slots included).
+    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+), texture (\d+), '
+                                  r'model (\d+), mesh (\d+)\), failed (\d+), sync loads (\d+)')
     ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
     # M7 decision 31's exit lines of every dev host's stage (CAssetStage::ShutDown, once its build service quiesced): what
     # its builds came to - since M8 the main thread's fast-path state hits apart, and the images the texture kernel decoded
     # in the process (decision 31) - and with -Ddc:Verify above 0 what that rebuilt and found different.
+    # M9a decision 44 adds what Translate ran and how many scenes Assimp imported.
     ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits \((\d+) main thread\), (\d+) state appends, '
-                                    r'(\d+) images decoded')
+                                    r'(\d+) images decoded, (\d+) translated, (\d+) imports')
+    # M9a decision 44's exit line of the GpuGeometry pool (CAssetStage::UnloadGameModuleForExit, every configuration with a
+    # renderer): meshes used (cooked and transient apart), published, replaced, released, uploaded MiB, the main thread's
+    # wait, BLASes built (cooked apart) and compacted, BLAS MiB, Assimp imports, heaps and placed MiB.
+    ASSETS_GEOMETRY_LINE = re.compile(r'\[assets\] geometry: used (\d+) \(cooked (\d+), transient (\d+)\), published (\d+), replaced (\d+), '
+                                      r'released (\d+), uploaded ([\d.]+) MiB, wait ([\d.]+) ms total, ([\d.]+) ms max, blas built (\d+) '
+                                      r'\(cooked (\d+)\), compacted (\d+), blas ([\d.]+) MiB, imports (\d+), heaps (\d+) \(([\d.]+) MiB placed\)')
     # M8 decision 31's exit line of a dev host's GpuTextures pool (CAssetStage::UnloadGameModuleForExit, while the renderer
     # still has it installed): distinct textures claimed and published, replacements, failures, the two order counters
     # (issue-order breaks 0 by construction; claim-order breaks 0 in deterministic runs), uploaded and peak staging MiB.
@@ -1822,7 +1888,7 @@ class Gate:
         idle = self.ASSETS_IDLE_LINE.search(text)
         if not idle:
             raise StepFailed(f'no "[assets] idle at frame" line: the loads were never idle after BuildWorld (log: {log})')
-        _, loaded, data_count, raw_count, material_count, texture_count, failed, sync = (int(group) for group in idle.groups())
+        _, loaded, data_count, raw_count, material_count, texture_count, _, _, failed, sync = (int(group) for group in idle.groups())
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
                  (('data', data_count, data), ('raw', raw_count, raw), ('material', material_count, materials),
                   ('texture', texture_count, textures), ('failed', failed, 0), ('sync loads', sync, 0)) if expected is not None and count != expected]
@@ -1842,6 +1908,15 @@ class Gate:
             if wrong:
                 raise StepFailed(f'{line.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
             pool = f'; textures: published {published}, uploaded {line.group(7)} MiB, claim-order breaks {claim_breaks}'
+            # M9a decision 44: the GpuGeometry pool's exit line beside it, its Assimp imports the process's (the builds line's
+            # when a build service reported one).
+            geometry = self.ASSETS_GEOMETRY_LINE.search(text)
+            if not geometry:
+                raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
+            builds = self.ASSETS_BUILDS_LINE.search(text)
+            if builds and int(geometry.group(14)) != int(builds.group(8)):
+                raise StepFailed(f'{geometry.group(0)}: imports {geometry.group(14)}, not the builds line\'s {builds.group(8)} (log: {log})')
+            pool += f'; geometry: used {geometry.group(1)}, published {geometry.group(4)}, blas built {geometry.group(10)}, imports {geometry.group(14)}'
         ended_line = self.ASSETS_EXIT_LINE.search(text)
         if not ended_line:
             raise StepFailed(f'no "[assets] exit: released" line: the asset stage did not report its exit (log: {log})')
@@ -1859,8 +1934,16 @@ class Gate:
         match = self.ASSETS_BUILDS_LINE.search(text)
         if not match:
             raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
-        run_count, ddc_hits, state_hits, main_thread, appends, decoded = (int(group) for group in match.groups())
+        run_count, ddc_hits, state_hits, main_thread, appends, decoded = (int(group) for group in match.groups()[:6])
         return run_count, ddc_hits, state_hits, appends, main_thread, decoded
+
+    def translate_counts(self, text, log):
+        """(translated, imports) of the "[assets] builds:" line (M9a decision 44): the Translate steps the build service ran
+        and the scenes Assimp imported in the process; StepFailed without the line."""
+        match = self.ASSETS_BUILDS_LINE.search(text)
+        if not match:
+            raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
+        return int(match.group(7)), int(match.group(8))
 
     def check_read_only_builds(self, text, log):
         """M7 decision 31 (V24, design 16.1 item 2): a dev host's run in place and read-only - a scripted run, or the editor
@@ -1885,31 +1968,38 @@ class Gate:
 
     @staticmethod
     def template_builds(name):
-        """What an editor or game run of Name loads that the build service builds: its materials, data and textures (the
-        engine's fonts come on top)."""
-        return TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0) + TEMPLATE_TEXTURES.get(name, 0)
+        """What an editor or game run of Name loads that the build service builds: its materials, data and textures, and
+        since M9a its glTF models' Model and Mesh steps (TEMPLATE_MODEL_STEPS); the engine's fonts come on top."""
+        return (TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0) + TEMPLATE_TEXTURES.get(name, 0)
+                + TEMPLATE_MODEL_STEPS.get(name, 0))
 
     def check_builds_from(self, warmth, name, text, log):
         """M8 (decisions 20, 25, 31; piece V8): the "[assets] builds:" line of a run of Name in place from a DDC Warmth
-        describes. 'empty' (nothing of Name in it yet): at least the template's materials, data and textures run
-        (template_builds) and at least its TEMPLATE_TEXTURES images decoded. 'warm' (a run of Name filled it): 0 run, 0 images
-        decoded (no image is decoded at run time on a warm start), and at least template_builds DDC and state hits together.
+        describes. 'empty' (nothing of Name in it yet): at least the template's materials, data and textures, and since M9a
+        its models and meshes, run (template_builds) and at least its TEMPLATE_TEXTURES images decoded. 'warm' (a run of
+        Name filled it): 0 run, 0 images decoded (no image is decoded at run time on a warm start), and at least
+        template_builds DDC and state hits together.
         None: unknown (an earlier run failed, or note_untracked_ddc_run), nothing checked. Returns a detail text, or raises
         StepFailed."""
         run_count, ddc_hits, state_hits, _, main_thread, decoded = self.build_counts(text, log)
+        translated, imports = self.translate_counts(text, log)
         line = self.ASSETS_BUILDS_LINE.search(text).group(0)
         least = self.template_builds(name)
         textures = TEMPLATE_TEXTURES.get(name, 0)
+        models = TEMPLATE_GLTF_MODELS.get(name, 0)
         if warmth == 'empty':
             if run_count < least or decoded < textures:
-                raise StepFailed(f'{line}: from a DDC without the values of {name}, fewer than its {least} materials, data and textures run or its '
-                                 f'{textures} images decoded (log: {log})')
-            return f'from an empty DDC: {run_count} run, {decoded} images decoded'
+                raise StepFailed(f'{line}: from a DDC without the values of {name}, fewer than its {least} materials, data, textures, models '
+                                 f'and meshes run or its {textures} images decoded (log: {log})')
+            if translated != models or imports != models:
+                raise StepFailed(f'{line}: from a DDC without the values of {name}, not {models} translated and {models} imports (its glTF '
+                                 f'models, TEMPLATE_GLTF_MODELS: each translated once) (log: {log})')
+            return f'from an empty DDC: {run_count} run, {decoded} images decoded, {translated} translated, {imports} imports'
         if warmth == 'warm':
-            if run_count or decoded or ddc_hits + state_hits < least:
-                raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded and at least {least} DDC and state hits '
-                                 f'(the materials, data and textures of {name}) (log: {log})')
-            return f'warm: 0 run, 0 images decoded, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
+            if run_count or decoded or translated or imports or ddc_hits + state_hits < least:
+                raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded, 0 translated, 0 imports and at least {least} DDC and '
+                                 f'state hits (the materials, data, textures, models and meshes of {name}) (log: {log})')
+            return f'warm: 0 run, 0 images decoded, 0 translated, 0 imports, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
         return ('the state of the DDC unknown (an earlier run of the template failed, or a scratch copy\'s, the headless host\'s or a cook\'s '
                 'run built into it first)')
 
@@ -2438,9 +2528,10 @@ class Gate:
         line. The copy's earlier runs (owners too, which quit through RequestQuit) left a BuildState entry for every step, so
         start 1 would have nothing to append: its BuildState.log (BUILD_STATE_LOG) is deleted first, which costs key
         recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing and finds every step it
-        serves in the DDC once - the template's materials, data and textures and the engine's fonts (template_builds,
-        ENGINE_FONTS), every one of them requested, so exactly that many DDC hits: with the log gone, a step's first decision is
-        a worker's DDC hit, and the DDC hits count requested steps only - and appends an entry for each of them and for each step
+        serves in the DDC once - the template's materials, data and textures, its glTF models' Model and Mesh steps
+        (TEMPLATE_MODEL_STEPS, since M9a's switch) and the engine's fonts (template_builds, ENGINE_FONTS), every one of them
+        requested, so exactly that many DDC hits: with the log gone, a step's first decision is a worker's DDC hit, and the
+        DDC hits count requested steps only - and appends an entry for each of them and for each step
         built only as their upstream (TEMPLATE_UPSTREAM_STEPS, found in the DDC by the step that needs it and counted in no step
         counter): at least that many appends, since an upstream needed by a step planned after one of the run's registry commits
         runs anew rather than ride a run planned before it (f69b95f0; BuildService.cpp's AppendState) - and its close through the
@@ -2455,8 +2546,10 @@ class Gate:
         a counter, leaves its append out (short of the count unless another upstream ran anew in that start); and a worker's
         state hit fails. This holds while no step the template loads is also another's upstream (its own first Ensure could
         find the entry an upstream build of it appended, and a need planned after a registry commit could run it anew: one DDC
-        hit more, AppendState's known limit): Demo's model materials are only its documents' bases, never loaded themselves.
-        The second start's builds
+        hit more, AppendState's known limit): Demo's model materials are only its documents' bases, never loaded themselves,
+        and its Model and Mesh steps read only their record's Translate step (GetIntermediate, itself never requested) and the
+        registry (the Model builder's GetSubAssetRemap; its AddReference is no input), so none of them is another step's
+        upstream either. The second start's builds
         line shows the warm fast path over those entries: 0 run, 0 images decoded, 0 appends, and a state hit for each of
         those steps, every one of them on the main thread (P8's fast path, not a worker's source read), its TEMPLATE_TEXTURES
         textures among them. Returns a detail text, or raises StepFailed (the copy is kept)."""
@@ -2495,8 +2588,8 @@ class Gate:
                     raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits '
                                      f'({main_thread} on the main thread), {appends} state appends, {decoded} images decoded, {state_log.name} '
                                      + ('written again' if state_log.is_file() else 'not written') + f': not 0 run, 0 decoded, exactly {served} '
-                                     f'DDC hits (the template\'s materials, data and textures and the engine\'s fonts, each served from the DDC once) '
-                                     f'and at least {served + upstreams} appends (those and the {upstreams} steps built only as their upstreams) left '
+                                     f'DDC hits (the template\'s materials, data, textures, models and meshes and the engine\'s fonts, each '
+                                     f'served from the DDC once) and at least {served + upstreams} appends (those and the {upstreams} steps built only as their upstreams) left '
                                      f'in its log by the close through its window, and state hits only on the main thread, each a second serving of '
                                      f'an entry it appended (M8 decision 25; the copy is kept: {root})')
         # Every step start 1 appended is a state hit on the main thread: SCRATCH_TEMPLATE's importers (materials, textures, raw
@@ -3198,7 +3291,9 @@ class Gate:
         (check_headless_engine_content, decision 32). M8 (piece V8): its textures ship cooked - the cook converted BASE_COOKED
         plus the template's COOK_TEXTURES for a target with a renderer, no source image is under its Content/, and a
         Release-Headless package holds no texture chunk (check_package_textures, which prints the package's size and its
-        texture bytes)."""
+        texture bytes). M9a (decision 38; piece R9b): its models and meshes ship cooked - the cook converted the template's
+        COOK_MODELS_AND_MESHES on top, each with its chunk file at its loose path (Content/Chunks/<aa>/<id>.chunk, the one
+        a packaged run opens), and no model source or companion buffer is in it (check_package_models)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -3240,8 +3335,9 @@ class Gate:
                 raise StepFailed(f'no {", ".join(missing)} beside the game: its asset stage reads through DirectStorage')
         materials = self.check_package_materials(output, name, cook)
         textures = self.check_package_textures(output, name, cook)
+        models = self.check_package_models(output, name, cook)
         content = self.check_headless_engine_content(output) if headless else ''
-        return '; '.join(filter(None, (str(output), materials, textures, content)))
+        return '; '.join(filter(None, (str(output), materials, textures, models, content)))
 
     # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
     # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any
@@ -3257,28 +3353,30 @@ class Gate:
     def check_package_materials(self, output, name, cook):
         """M7 (decisions 11, 35; piece V7) and M8 (decision 29; piece V8): a package's materials and textures ship cooked.
         Its cook (Cook, the COOK_LINE match of FRT.bat package's log) converted exactly BASE_COOKED (M8's BASE, its materials
-        cooked and its textures not) plus the template's COOK_TEXTURES for a target with a renderer (TEXTURE_COOK_TARGETS),
-        and no material source is in the package: no `*.frtmat.yml` and no `*.frt` whose `$type` is frt.Material anywhere in
-        it (the packager drops what CookedSources.txt lists). Returns a detail text (the count and the `.frt` files looked
-        at), or raises StepFailed."""
+        cooked and its textures not) plus the template's COOK_TEXTURES for a target with a renderer (TEXTURE_COOK_TARGETS)
+        and, M9a (decision 38), its COOK_MODELS_AND_MESHES for every target, and no material source is in the package: no
+        `*.frtmat.yml` and no `*.frt` whose `$type` is frt.Material anywhere in it (the packager drops what CookedSources.txt
+        lists). Returns a detail text (the count and the `.frt` files looked at), or raises StepFailed."""
         if not cook:
             raise StepFailed('no "cooked ... asset(s)" line in the log: the cook\'s count cannot be checked')
         cooked, target = int(cook.group(1)), cook.group(2)
         base = BASE_COOKED.get((name, target))
         textures = COOK_TEXTURES.get(name) if target in TEXTURE_COOK_TARGETS else 0
-        if base is None or textures is None:
-            raise StepFailed(f'no BASE_COOKED or COOK_TEXTURES figure for {name} and {target}')
-        if cooked != base + textures:
-            raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + textures}: BASE\'s {base} (BASE_COOKED, its '
-                             f'materials among them) and {name}\'s {textures} textures (COOK_TEXTURES)')
+        models = COOK_MODELS_AND_MESHES.get(name)
+        if base is None or textures is None or models is None:
+            raise StepFailed(f'no BASE_COOKED, COOK_TEXTURES or COOK_MODELS_AND_MESHES figure for {name} and {target}')
+        if cooked != base + textures + models:
+            raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + textures + models}: BASE\'s {base} (BASE_COOKED, '
+                             f'its materials among them), {name}\'s {textures} textures (COOK_TEXTURES) and its {models} models and '
+                             f'meshes (COOK_MODELS_AND_MESHES)')
         legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*.frtmat.yml'))
         documents = [p for p in output.rglob('*.frt') if p.is_file()]
         sources = sorted(str(p.relative_to(output)) for p in documents if self.is_material_document(p.read_bytes()))
         if legacy or sources:
             stray = legacy + sources
             raise StepFailed(f'{len(stray)} material source(s) in the package, e.g. {stray[0]}: materials ship cooked (CookedSources.txt)')
-        return (f'cooked {cooked} asset(s) for {target}: BASE\'s {base} and {textures} textures; no material source among its '
-                f'{len(documents)} .frt file(s)')
+        return (f'cooked {cooked} asset(s) for {target}: BASE\'s {base}, {textures} textures and {models} models and meshes; no material '
+                f'source among its {len(documents)} .frt file(s)')
 
     def check_package_textures(self, output, name, cook):
         """M8 (decisions 29, 30; piece V8): a package's textures ship as cooked chunks. No source image (IMAGE_EXTENSIONS) is
@@ -3299,11 +3397,7 @@ class Gate:
         if len(chunks) != int(cook.group(1)):
             raise StepFailed(f'{len(chunks)} chunk file(s) under the package\'s Content/, not the {cook.group(1)} asset(s) the cook converted for '
                              f'{target}')
-        report_file = ROOT / 'Templates' / name / 'Local' / 'Cooked' / target / 'Metadata' / 'CookReport.json'
-        try:
-            report = json.loads(report_file.read_text(encoding='utf-8'))
-        except (OSError, ValueError) as error:
-            raise StepFailed(f'the cook\'s report {report_file} cannot be read: {error}') from None
+        report_file, report = self.cook_report(name, target)
         textures = [asset for asset in report.get('assetList', []) if asset.get('assetType') == 'frt.Texture']
         excluded = [entry for entry in report.get('excluded', []) if entry.get('assetType') == 'frt.Texture']
         expected = COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0
@@ -3316,6 +3410,54 @@ class Gate:
         return (f'{len(chunks)} chunk file(s) under Content/, no source image; {len(textures)} texture chunk(s), {texture_bytes / 1048576.0:.1f} MiB'
                 + (f' ({len(excluded)} texture(s) excluded for {target})' if excluded else '')
                 + f'; the package {package_bytes / 1048576.0:.1f} MiB ({package_bytes} bytes)')
+
+    @staticmethod
+    def cook_report(name, target):
+        """(path, parsed JSON) of the cook report FRT.bat package's cook of Name for Target wrote (the project's
+        Local/Cooked/<target>/Metadata/CookReport.json), or StepFailed when it cannot be read."""
+        report_file = ROOT / 'Templates' / name / 'Local' / 'Cooked' / target / 'Metadata' / 'CookReport.json'
+        try:
+            return report_file, json.loads(report_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise StepFailed(f'the cook\'s report {report_file} cannot be read: {error}') from None
+
+    def check_package_models(self, output, name, cook):
+        """M9a (decision 38; piece R9b): a package's models and meshes ship cooked. No model source or companion buffer
+        (MODEL_SOURCE_EXTENSIONS: .gltf, .glb, .bin) is anywhere in it but the cooked registry (COOKED_REGISTRY_FILE), so
+        packaged Release cannot run Assimp on one; the cook's report lists exactly the template's COOK_MODELS_AND_MESHES
+        frt.Model and frt.Mesh assets, as many of each (a model's one cooked mesh, mesh:#flat), each with its chunk file at
+        its loose path (loose_chunk_path), the one file a packaged run opens for it. Returns a detail text, or raises
+        StepFailed."""
+        sources = sorted(str(path.relative_to(output)) for path in output.rglob('*')
+                         if path.is_file() and path.suffix.lower() in MODEL_SOURCE_EXTENSIONS and path.relative_to(output) != COOKED_REGISTRY_FILE)
+        if sources:
+            raise StepFailed(f'{len(sources)} model source(s) or companion buffer(s) in the package, e.g. {sources[0]}: models and meshes '
+                             f'ship cooked (CookedSources.txt lists a record\'s companions)')
+        target = cook.group(2)
+        report_file, report = self.cook_report(name, target)
+        assets = report.get('assetList', [])
+        models = [asset for asset in assets if asset.get('assetType') == 'frt.Model']
+        meshes = [asset for asset in assets if asset.get('assetType') == 'frt.Mesh']
+        # A chunk file of the right name in another directory counts in check_package_textures' total, but no packaged run
+        # reads it: CLooseChunkSource opens the loose path alone.
+        unshipped = [(asset.get('path'), self.loose_chunk_path(asset.get('id'))) for asset in models + meshes
+                     if not (output / self.loose_chunk_path(asset.get('id'))).is_file()]
+        expected = COOK_MODELS_AND_MESHES.get(name, 0)
+        if len(models) + len(meshes) != expected or len(models) != len(meshes) or unshipped:
+            raise StepFailed(f'{report_file.name} lists {len(models)} frt.Model and {len(meshes)} frt.Mesh asset(s) for {target}, not '
+                             f'{expected // 2} of each (COOK_MODELS_AND_MESHES {expected})'
+                             + (f'; {len(unshipped)} without its chunk file in the package, e.g. {unshipped[0][0]} (no {unshipped[0][1]})'
+                                if unshipped else ''))
+        return (f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk at its loose path; no .gltf, .glb or .bin '
+                f'source')
+
+    @staticmethod
+    def loose_chunk_path(asset_id):
+        """The path in a package of the chunk file of the cooked asset Asset_id (the cook report's 16-digit hex id64), the one
+        file CLooseChunkSource opens for it: Content/Chunks/<its first two digits>/<id>.chunk (GetLooseChunkPath,
+        CookedRegistry.cpp), with forward slashes."""
+        text = str(asset_id or '').lower()
+        return f'Content/Chunks/{text[:2]}/{text}.chunk'
 
     def check_headless_engine_content(self, output):
         """M7 decision 32: a Release-Headless package ships no Engine/Content/Shaders (no renderer compiles them). Returns the
@@ -3355,7 +3497,25 @@ class Gate:
         # M8: the package's textures load from their cooked chunks (none in a Release-Headless package, which claims none).
         loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None,
                                        materials=TEMPLATE_MATERIALS.get(name), textures=0 if headless else TEMPLATE_TEXTURES.get(name))
-        return f'{loads}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
+        geometry = self.check_packaged_geometry(text, log, name, renderer=not headless)
+        return f'{loads}; {geometry}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
+
+    def check_packaged_geometry(self, text, log, name, renderer):
+        """M9a (decisions 38, 44, 52; piece R9b): a packaged run's GpuGeometry exit line, which every configuration prints
+        (zeros where no pool is installed, as in a headless host): imports 0, since packaged Release reads cooked meshes and
+        runs no Assimp, and with a renderer the template's cooked meshes used, one per glTF model its world loads
+        (TEMPLATE_GLTF_MODELS), none without one. Returns a detail text, or raises StepFailed."""
+        geometry = self.ASSETS_GEOMETRY_LINE.search(text)
+        if not geometry:
+            raise StepFailed(f'no "[assets] geometry:" line: the asset stage did not report its geometry at exit (log: {log})')
+        cooked, transient, imports = int(geometry.group(2)), int(geometry.group(3)), int(geometry.group(14))
+        expected = TEMPLATE_GLTF_MODELS.get(name, 0) if renderer else 0
+        if imports or cooked != expected:
+            raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(filter(None, (
+                f'imports {imports}, not 0 (a package runs no Assimp)' if imports else '',
+                f'cooked {cooked}, not {expected} (TEMPLATE_GLTF_MODELS{"" if renderer else ", none without a renderer"})'
+                if cooked != expected else ''))) + f' (log: {log})')
+        return f'geometry: used {geometry.group(1)} (cooked {cooked}, transient {transient}), imports 0'
 
     # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----
 
@@ -3389,7 +3549,8 @@ class Gate:
         registry and the metadata - must be byte-identical (exit 1 and "difference" lines otherwise, both cooks kept in
         Local/Cooked/<Target>.verify). Their times go into the timings: a cook from an empty DDC (M6 decision 47). M8 (piece
         V8): the first cook's assets read back against their DDC values number exactly BASE_COOKED plus, for a target with a
-        renderer, COOK_TEXTURES: a headless target converts no texture (decision 34)."""
+        renderer, COOK_TEXTURES: a headless target converts no texture (decision 34). M9a (decision 38; piece R9b): plus the
+        template's COOK_MODELS_AND_MESHES for both targets."""
         found = []
         for name in TEMPLATES:
             lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'cook', '--verify', '--target=Win64', '--json',
@@ -3403,11 +3564,12 @@ class Gate:
             # cook is the gate's one cook of a template with textures for a target without a renderer, so it is what proves that
             # such a cook converts none (the nightly's headless package is HEADLESS_TEMPLATE's, Blank's, which has none).
             wrong = [f'{target} {o.get("assetsChecked")}, not {expected}' for target, o in verified.items()
-                     for expected in (BASE_COOKED.get((name, target), 0) + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0),)
+                     for expected in (BASE_COOKED.get((name, target), 0) + COOK_MODELS_AND_MESHES.get(name, 0)
+                                      + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0),)
                      if o.get('assetsChecked') != expected]
             if wrong:
-                raise StepFailed(f'{name}: assets checked against their DDC values other than BASE_COOKED and, for '
-                                 f'{"/".join(TEXTURE_COOK_TARGETS)}, COOK_TEXTURES: {", ".join(wrong)}')
+                raise StepFailed(f'{name}: assets checked against their DDC values other than BASE_COOKED and COOK_MODELS_AND_MESHES and, '
+                                 f'for {"/".join(TEXTURE_COOK_TARGETS)}, COOK_TEXTURES: {", ".join(wrong)}')
             for target, o in verified.items():
                 self.timings.append((f'cook --verify of {name} for {target} (two cooks from empty DDCs)',
                                      f'{o.get("milliseconds", 0) / 1000.0:.2f} s'))

@@ -95,9 +95,9 @@ TEST(MaterialDataTest, TheCppDefaultsEqualSMaterialsMemberForMemberBitForBit)
 	EXPECT_EQ(BitsOf(data.Specular.Factor), BitsOf(material.SpecularFactor));
 	EXPECT_EQ(BitsOf(data.Specular.Ior), BitsOf(material.Ior));
 	EXPECT_EQ(BitsOf(data.Specular.Transmission), BitsOf(material.Transmission));
-	// SMaterial's texture strings start empty: a null reference is the same "no texture".
-	EXPECT_TRUE(material.BaseColorTexturePath.IsEmpty() && material.EmissiveTexturePath.IsEmpty()
-		&& material.MetallicRoughnessTexturePath.IsEmpty() && material.NormalTexturePath.IsEmpty() && material.OcclusionTexturePath.IsEmpty());
+	// SMaterial's textures start null (since module ABI 10 its texture fields are ids): the same "no texture".
+	EXPECT_TRUE(material.BaseColorTexture.IsNull() && material.EmissiveTexture.IsNull() && material.MetallicRoughnessTexture.IsNull()
+		&& material.NormalTexture.IsNull() && material.OcclusionTexture.IsNull());
 }
 
 TEST(MaterialDataTest, FrtMaterialIsADataAssetOfVersionFourInTheImportFactsSlotWithInstanceableGroups)

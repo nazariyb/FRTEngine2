@@ -40,15 +40,13 @@
 #include <vector>
 
 #include "TestCommon.h"
+#include "Assets/Builders/LegacyModelImportForTest.h"
 
 #include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Pipeline/Builders/ModelKernel.h"
 #include "Assets/Types/MeshDerived.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Containers/String.h"
-#include "Graphics/Model.h"
-#include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -485,7 +483,7 @@ std::filesystem::path FindFileOnAnotherRoot (const std::filesystem::path& Dir)
 }
 }
 
-TEST(ModelKernelTest, TheRuntimeImportAppliesTheEmissiveTextureFixupOnlyWhereItKeepsTheTexture)
+TEST(ModelKernelTest, TheLegacyDefaultAppliesTheEmissiveTextureFixupOnlyWhereItKeepsTheTexture)
 {
 	FRT_TEST_MEMORY_POOL();
 	const std::filesystem::path dir = std::filesystem::temp_directory_path()
@@ -510,25 +508,39 @@ TEST(ModelKernelTest, TheRuntimeImportAppliesTheEmissiveTextureFixupOnlyWhereItK
 	ASSERT_TRUE(platform::WriteFileText(dir / "triangle.bin",
 		FStringView(reinterpret_cast<const char*>(EmissiveTriangle), static_cast<uint32>(sizeof(EmissiveTriangle)))));
 
-	graphics::CMaterialLibrary library;
-	const graphics::SRenderModel model = graphics::SRenderModel::LoadFromFile(dir / "Emissive.gltf", {}, library);
-	const graphics::SMaterial* awayMaterial = nullptr;
-	const graphics::SMaterial* hereMaterial = nullptr;
-	for (uint32 n = 0u; n < model.Materials.Count(); ++n)
+	const std::filesystem::path file = dir / "Emissive.gltf";
+	CGltfScene scene;
+	FString error;
+	ASSERT_TRUE(test::models::ImportModelScene(file, scene, error)) << error.CStr();
+	std::optional<graphics::SMaterialFields> awayMaterial;
+	std::optional<graphics::SMaterialFields> hereMaterial;
+	for (uint32 n = 0u; n < scene.Get()->mNumMaterials; ++n)
 	{
-		awayMaterial = model.Materials[n]->Name == FStringView("Away") ? &*model.Materials[n] : awayMaterial;
-		hereMaterial = model.Materials[n]->Name == FStringView("Here") ? &*model.Materials[n] : hereMaterial;
+		const graphics::SMaterialFields material = test::models::ImportLegacyMaterial(*scene.Get(), n, file);
+		if (material.Name == FStringView("Away"))
+		{
+			SModelMaterial kernel;
+			ConvertMaterial(*scene.Get()->mMaterials[n], kernel);
+			EXPECT_EQ(kernel.SlotUris[static_cast<uint32>(EModelMaterialSlot::Emissive)], away);
+			EXPECT_TRUE(SameFloat(kernel.Emissive[0], 1.0f) && SameFloat(kernel.Emissive[1], 1.0f)
+				&& SameFloat(kernel.Emissive[2], 1.0f));
+			EXPECT_TRUE(SameFloat(kernel.EmissiveIntensity, 1.0f));
+			awayMaterial = material;
+		}
+		if (material.Name == FStringView("Here"))
+		{
+			hereMaterial = material;
+		}
 	}
-	ASSERT_NE(awayMaterial, nullptr);
-	ASSERT_NE(hereMaterial, nullptr);
+	ASSERT_TRUE(awayMaterial.has_value());
+	ASSERT_TRUE(hereMaterial.has_value());
 
-	// The URI the runtime kept (missing file or not): the texture, white emission at 1.
+	// The legacy default keeps the relative URI and applies the fixup.
 	EXPECT_EQ(hereMaterial->EmissiveTexturePath, FString("glow.png"));
 	EXPECT_TRUE(SameFloat(hereMaterial->Emissive.R, 1.0f) && SameFloat(hereMaterial->Emissive.G, 1.0f) && SameFloat(hereMaterial->Emissive.B, 1.0f));
 	EXPECT_TRUE(SameFloat(hereMaterial->EmissiveIntensity, 1.0f));
 
-	// The absolute URI on another root: made relative to the model it is an empty path, so today's runtime had no texture and
-	// applied no fixup (the kernel's description has it, keyed on the URI as written; the runtime keeps its own rule until R9b).
+	// Relativizing the other-root URI clears the path and restores the original emissive factors.
 	EXPECT_TRUE(awayMaterial->EmissiveTexturePath.IsEmpty()) << awayMaterial->EmissiveTexturePath.CStr() << " (URI " << away.CStr() << ")";
 	EXPECT_TRUE(SameFloat(awayMaterial->Emissive.R, 0.0f) && SameFloat(awayMaterial->Emissive.G, 0.0f) && SameFloat(awayMaterial->Emissive.B, 0.0f)
 		&& SameFloat(awayMaterial->Emissive.A, 1.0f)) << "black: glTF's emissiveFactor default, alpha 1";

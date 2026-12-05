@@ -106,16 +106,17 @@ void ExtractMeshInstances (CWorld& InWorld, const Vector3r& InOrigin, TArray<SMe
 {
 	for (auto [id, transform, source] : InWorld.View<const Comp_WorldTransform, const Comp_RenderModel>())
 	{
-		// Matches the acceleration-structure build's filter: an entity with no model, or a
-		// hidden one, contributes no instance at all.
-		if (!source.bVisible || !source.Model)
+		// Matches the acceleration-structure build's filter: an entity with no model, a hidden one, or one whose model is not
+		// Ready (a placeholder is never an instance, M9a decision 36), contributes no instance at all.
+		if (!source.bVisible || !source.Model.IsReady())
 		{
 			continue;
 		}
 
 		SMeshInstance instance;
 		instance.Entity = id;
-		instance.Model = source.Model.GetRawIgnoringLifetime();
+		instance.Model = source.Model.Get();
+		instance.ModelHandle = source.Model.GetHandle().Handle;
 
 		// Subtract first, narrow second. With a double-precision build that is what keeps
 		// an instance accurate far from the origin - the offset is small even when the

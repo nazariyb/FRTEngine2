@@ -168,12 +168,15 @@ SSceneDescriptor CaptureSceneDescriptor (
 		}
 		++d.EntityCount;
 
-		if (e->RenderModel && e->RenderModel->Model)
+		// The sections of the model's mesh (M9a decision 3: they moved into the mesh), once both are Ready.
+		if (e->RenderModel && e->RenderModel->Model.IsReady())
 		{
-			const graphics::SRenderModel& m = *e->RenderModel->Model;
-			for (uint32 s = 0; s < m.Sections.Count(); ++s)
+			if (const assets::TAssetPtr<graphics::SMesh> mesh = e->RenderModel->Model->Mesh.Resolve(); mesh.IsReady())
 			{
-				d.TriangleCount += m.Sections[s].IndexCount / 3u;
+				for (const graphics::SMeshSection& section : mesh->Sections)
+				{
+					d.TriangleCount += section.IndexCount / 3u;
+				}
 			}
 		}
 

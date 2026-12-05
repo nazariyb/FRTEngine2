@@ -1,97 +1,33 @@
 #include "Assets/Types/MaterialType.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <new>
-#include <unordered_map>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Graphics/Render/MaterialApply.h"
 #include "Memory/Memory.h"
+#include "Reflect/CookedWriter.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 
-// frt.Material's loader and the material bridge (MaterialType.h; AssetManager-Design §14.1, §8.5, §8.9; M7 decisions 3, 4,
-// 10, 12, 22-24; piece R7; M8 decision 11: a decided texture is its id, its string empty).
+// frt.Material's loader (MaterialType.h; AssetManager-Design §14.1, §8.5, §8.9, §9.1; M7 decisions 3, 10, 12, 22-24; M8
+// decision 11: a decided texture is its id; M9a decisions 4, 33, 35: the payload is the SMaterial, a reload swaps it).
 namespace frt::assets
 {
-// The bridge's state: one entry per material GUID (by its SAssetId64), node-based so that an entry's address (GetEntry)
-// survives later insertions; each live object's id (FindByLive's reverse map, M8 decision 10: kept wherever an entry gets
-// its live object or loses it); per material, the decided texture ids its last Finalize found no record for (M8 decision
-// 11: the base colour flag's "a decided id with a record"); the ABA test's seam.
-struct CMaterialBridge::SImpl
-{
-	std::unordered_map<uint64, SMaterialBridgeEntry> Entries;
-	std::unordered_map<const graphics::SMaterial*, uint64> IdsByLive;
-	std::unordered_map<uint64, std::vector<SAssetId64>> MissingTextures;
-	bool bUnloadDropsLive = false;
-
-	// Entry (Id's) gets its live object: a new one, never an address another entry holds.
-	void SetLive (uint64 Id, SMaterialBridgeEntry& Entry, memory::TRefShared<graphics::SMaterial> Live)
-	{
-		Entry.Shared = std::move(Live);
-		[[maybe_unused]] const bool bInserted = IdsByLive.emplace(Entry.Shared.GetRawIgnoringLifetime(), Id).second;
-		frt_assert(bInserted);
-	}
-
-	// Id's entry goes, with its live object's reverse mapping (the ABA test's seam).
-	void DropEntry (uint64 Id)
-	{
-		const auto it = Entries.find(Id);
-		if (it == Entries.end())
-		{
-			return;
-		}
-		if (it->second.Shared)
-		{
-			IdsByLive.erase(it->second.Shared.GetRawIgnoringLifetime());
-		}
-		Entries.erase(it);
-	}
-
-	// A nested class has its enclosing class's access: the material asset type reaches a bridge's state through this.
-	[[nodiscard]] static SImpl& Of (CMaterialBridge& Bridge) noexcept { return *Bridge.Impl; }
-
-	// Whether material Id's decided texture Texture has a record (M8 decision 11): every id but those its last Finalize
-	// found no record for (an apply with no Finalize - the façade's default, a test's ApplyAsset - finds none missing).
-	[[nodiscard]] bool TextureExists (uint64 Id, SAssetId64 Texture) const
-	{
-		const auto it = MissingTextures.find(Id);
-		return it == MissingTextures.end() || std::find(it->second.begin(), it->second.end(), Texture) == it->second.end();
-	}
-
-	// Decision 4's recompute of Entry's (Id's) live object from scratch: its default (or SMaterial{}) overlaid with what the
-	// asset decides; Version + 1 from the live object's own.
-	void Recompute (uint64 Id, SMaterialBridgeEntry& Entry) const
-	{
-		static const graphics::SMaterial noDefault {};
-		graphics::ApplyMaterialData(Entry.Data, Entry.PresentMask, Entry.bHasDefault ? Entry.Default : noDefault,
-			[this, Id] (SAssetId64 Texture) { return TextureExists(Id, Texture); }, Entry.TextureIds, *Entry.Shared.GetRawIgnoringLifetime());
-	}
-};
-
-
 namespace
 {
-CMaterialBridge* InstalledBridge = nullptr;
-// Every SetMaterialBridge so far (GetMaterialBridgeInstallCount).
-uint64 BridgeInstallCount = 0u;
-
-// §8.8, §17 R2: the bridge, its live objects and the installed pointer are the main thread's - the slot table's bound one
-// while a stage runs (any thread when none runs: tools and the bridge's unit tests).
-bool IsMaterialThread () noexcept
-{
-	const CSlotTable* const table = CSlotTable::GetCurrent();
-	return table == nullptr || !table->IsStarted() || table->IsMainThread();
-}
-
 // Decode's output for one material: the decoded data in a CAssetHeap block of its own (Blocks[1]; Blocks[0] keeps the
 // Header chunk for Finalize's import table), worker-constructible (MaterialData.h), with the mask and the import table as
 // authored (MakeAssetId64 of each import, in table order), which map the data's references to Finalize's canonical ids.
@@ -123,6 +59,44 @@ EFinalizeResult FailFinalize (SFinalizeContext& Context, uint32 Code, FString Te
 	Context.ErrorCode = Code;
 	Context.ErrorText = std::move(Text);
 	return EFinalizeResult::Failed;
+}
+
+// The payload's Name (decision 4; dev builds, which keep slot names): a document's file stem ("floor_mat0"), a model
+// material's "<model stem>:<label>" ("Duck:blinn3-fx"), a transient's generator; empty in Release.
+FString MaterialNameOf (HAsset Slot)
+{
+#if FRT_WITH_DEV_TOOLS
+	const CSlotTable* const table = CSlotTable::GetCurrent();
+	const FStringView debugName = table != nullptr ? table->GetDebugName(Slot) : FStringView();
+	if (!debugName.StartsWith('/'))
+	{
+		return FString(debugName);
+	}
+	FStringView path = debugName;
+	FStringView label;
+	if (const uint32 hash = debugName.Find('#'); hash != FStringView::NotFound)
+	{
+		path = debugName.Left(hash);
+		label = debugName.RightChop(hash + 1u);
+		if (label.StartsWith(FStringView("material:")))
+		{
+			label = label.RightChop(9u);
+		}
+	}
+	FStringView stem = path;
+	if (const uint32 slash = stem.FindLast('/'); slash != FStringView::NotFound)
+	{
+		stem = stem.RightChop(slash + 1u);
+	}
+	if (const uint32 dot = stem.Find('.'); dot != FStringView::NotFound && dot > 0u)
+	{
+		stem = stem.Left(dot);
+	}
+	return label.IsEmpty() ? FString(stem) : FString::Format("{}:{}", stem, label);
+#else
+	(void)Slot;
+	return FString();
+#endif
 }
 
 // The checks of a material's Header chunk (MaterialData.h's layout, decision 12); empty when it is one.
@@ -248,7 +222,7 @@ public:
 			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
 				"bytes the type cannot take)", info->Name, view.ImportCount));
 		}
-		// What the slot keeps once Finalize has run: the live object, whose bytes the bridge owns (decision 4).
+		// What the slot keeps once Finalize has run: the payload.
 		Out.ResidentBytes = sizeof(graphics::SMaterial);
 		Out.Values[0] = view.ImportCount;
 		Out.Blocks.push_back(In.Chunks[0]);
@@ -256,11 +230,10 @@ public:
 		return EDecodeResult::Ok;
 	}
 
-	// Main thread: the canonical texture ids, the bridge entry and the live object recomputed (decisions 3, 4, 10); the
-	// decoded block freed before returning; the payload is the live object.
+	// Main thread: the canonical texture ids (decision 22), the payload made from the asset over SMaterial{}'s values (M9a
+	// decision 4), the decoded block freed before returning.
 	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
-		CMaterialBridge* const bridge = GetInstalledMaterialBridge();
 		if (In.Blocks.size() < 2u || !In.Blocks[1].IsValid())
 		{
 			return FailFinalize(Context, Load001, FString("the decoded material is gone"));
@@ -273,16 +246,16 @@ public:
 			block.Reset();
 			In.Blocks.clear();
 		};
-		if (bridge == nullptr)
-		{
-			release();
-			return FailFinalize(Context, Load001, FString("no material bridge is installed (the asset stage installs one)"));
-		}
 		SCookedDataView view;
 		if (!ReadCookedDataChunk(In.Blocks[0].GetBytes(), view) || view.ImportCount != decoded.ImportCount)
 		{
 			release();
 			return FailFinalize(Context, Load001, FString("the decoded header is gone"));
+		}
+		if (memory::DefaultPool::GetPrimaryInstance() == nullptr)
+		{
+			release();
+			return FailFinalize(Context, Load001, FString("no TLSF pool holds payloads on this thread"));
 		}
 
 		// Each reference the data holds as authored becomes the canonical id its import resolves to (decision 22); one the
@@ -320,33 +293,28 @@ public:
 		toCanonical(data.Occlusion.Texture);
 		release();
 
+		// The payload (decision 4): what the asset decides over SMaterial{}'s values, each decided texture its canonical id,
+		// UseBaseColorTexture set when the base colour id has a record.
 		const std::array<SAssetId64, graphics::MaterialTextureCount> textureIds = graphics::GetMaterialTextureIds(data);
-		CMaterialBridge::SImpl& state = CMaterialBridge::SImpl::Of(*bridge);
-		if (missing.empty())
-		{
-			state.MissingTextures.erase(Context.Id.Value);
-		}
-		else
-		{
-			state.MissingTextures[Context.Id.Value] = std::move(missing);
-		}
-		memory::TRefShared<graphics::SMaterial> live = bridge->ApplyAsset(Context.Id, data, mask, textureIds);
-		InOutPayload = live.GetRawIgnoringLifetime();
+		graphics::SMaterial* const payload = memory::NewUnmanaged<graphics::SMaterial>();
+		graphics::ApplyMaterialData(data, mask,
+			[&missing] (SAssetId64 Texture) { return std::find(missing.begin(), missing.end(), Texture) == missing.end(); },
+			textureIds, MaterialNameOf(Context.Slot).View(), *payload);
+		InOutPayload = payload;
 		return EFinalizeResult::Done;
 	}
 
-	// The CpuData charge goes with the slot (the pool drops it); the bridge entry and the live object stay (decision 4),
-	// unless the ABA test's seam asks the installed bridge to drop them.
-	void Unload (void* /*Payload*/, SUnloadContext& Context) const override
+	// The payload is freed whoever unloads it: the slot's own, a swap's old payload (bSwapped, decision 33) or a shadow's
+	// that was never swapped in. The CpuData charge goes with the slot (the pool drops it).
+	void Unload (void* Payload, SUnloadContext& /*Context*/) const override
 	{
-		if (CMaterialBridge* const bridge = GetInstalledMaterialBridge())
+		if (Payload == nullptr)
 		{
-			CMaterialBridge::SImpl& state = CMaterialBridge::SImpl::Of(*bridge);
-			if (state.bUnloadDropsLive)
-			{
-				state.DropEntry(Context.Id.Value);
-			}
+			return;
 		}
+		auto* const material = static_cast<graphics::SMaterial*>(Payload);
+		material->~SMaterial();
+		memory::DestroyUnmanaged(material);
 	}
 
 	const void* GetPlaceholder (EPlaceholder /*Kind*/, reflect::TypeId /*Type*/, reflect::TypeId /*RowType*/) const override
@@ -371,134 +339,84 @@ const IAssetType& GetMaterialAssetType () noexcept
 }
 
 
-CMaterialBridge::CMaterialBridge ()
-	: Impl(std::make_unique<SImpl>())
+SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material, const ICatalog* Catalog)
 {
-}
-
-CMaterialBridge::~CMaterialBridge () = default;
-
-memory::TRefShared<graphics::SMaterial> CMaterialBridge::RegisterDefault (SAssetId64 Id, const graphics::SMaterial& Default,
-	const std::filesystem::path& SourcePath)
-{
-	frt_assert(IsMaterialThread());
-	SMaterialBridgeEntry& entry = Impl->Entries[Id.Value];
-	if (!entry.Shared)
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const reflect::TypeId type = reflect::core_types::Get().Material;
+	const reflect::STypeInfo* const info = registry.Get(type);
+	if (info == nullptr || info->Size != sizeof(graphics::SMaterialData))
 	{
-		// The live object, filled with the default (its derived state, its name) until the first Finalize decides more.
-		graphics::SMaterial live;
-		live.SourcePath = SourcePath;
-		Impl->SetLive(Id.Value, entry, memory::NewShared<graphics::SMaterial>(std::move(live)));
-		entry.Default = Default;
-		entry.bHasDefault = true;
-		Impl->Recompute(Id.Value, entry);
-		return entry.Shared;
+		return {};
 	}
-	graphics::SMaterial& live = *entry.Shared.GetRawIgnoringLifetime();
-	if (live.SourcePath.empty())
+	// Every leaf decided, each the material's value (a texture null: a transient names no import).
+	graphics::SMaterialData data;
+	data.Albedo.Color = Material.DiffuseAlbedo;
+	data.Metallic = Material.Metallic;
+	data.Roughness = Material.Roughness;
+	data.Emissive.Color = Material.Emissive;
+	data.Emissive.Intensity = Material.EmissiveIntensity;
+	data.Normal.Scale = Material.NormalScale;
+	data.Occlusion.Strength = Material.OcclusionStrength;
+	data.Alpha.Mode = Material.AlphaMode;
+	data.Alpha.Cutoff = Material.AlphaCutoff;
+	data.bDoubleSided = Material.bDoubleSided;
+	data.Specular.Factor = Material.SpecularFactor;
+	data.Specular.Ior = Material.Ior;
+	data.Specular.Transmission = Material.Transmission;
+	// The textures (decision 5): each id the catalog names persistently, as an import of the chunk's table in first-use order;
+	// the writer's sink answers each reference with its import's index.
+	std::vector<SCookedImport> imports;
+	std::vector<SAssetId64> importIds;
+	const auto keep = [&] (const TSoftAssetRef<graphics::STexture>& From, TSoftAssetRef<graphics::STexture>& To)
 	{
-		live.SourcePath = SourcePath;
-	}
-	if (!entry.bHasDefault)
-	{
-		// A handle loaded it first, with no default: this one is the first, and re-applies at once.
-		entry.Default = Default;
-		entry.bHasDefault = true;
-		Impl->Recompute(Id.Value, entry);
-	}
-	return entry.Shared;
-}
-
-memory::TRefShared<graphics::SMaterial> CMaterialBridge::ApplyAsset (SAssetId64 Id, const graphics::SMaterialData& Data, uint64 PresentMask,
-	std::span<const SAssetId64> TextureIds)
-{
-	frt_assert(IsMaterialThread());
-	frt_assert(TextureIds.empty() || TextureIds.size() == graphics::MaterialTextureCount);
-	SMaterialBridgeEntry& entry = Impl->Entries[Id.Value];
-	if (!entry.Shared)
-	{
-		Impl->SetLive(Id.Value, entry, memory::NewShared<graphics::SMaterial>());
-	}
-	entry.Data = Data;
-	entry.PresentMask = PresentMask;
-	if (TextureIds.empty())
-	{
-		const std::array<SAssetId64, graphics::MaterialTextureCount> authored = graphics::GetMaterialTextureIds(Data);
-		entry.TextureIds.assign(authored.begin(), authored.end());
-	}
-	else
-	{
-		entry.TextureIds.assign(TextureIds.begin(), TextureIds.end());
-	}
-	Impl->Recompute(Id.Value, entry);
-	return entry.Shared;
-}
-
-memory::TRefShared<graphics::SMaterial> CMaterialBridge::FindLive (SAssetId64 Id) const
-{
-	const auto it = Impl->Entries.find(Id.Value);
-	return it != Impl->Entries.end() ? it->second.Shared : memory::TRefShared<graphics::SMaterial> {};
-}
-
-const SMaterialBridgeEntry* CMaterialBridge::GetEntry (SAssetId64 Id) const
-{
-	const auto it = Impl->Entries.find(Id.Value);
-	return it != Impl->Entries.end() ? &it->second : nullptr;
-}
-
-const SMaterialBridgeEntry* CMaterialBridge::FindByLive (const graphics::SMaterial* Live) const
-{
-	if (Live == nullptr)
-	{
-		return nullptr;
-	}
-	const auto it = Impl->IdsByLive.find(Live);
-	return it != Impl->IdsByLive.end() ? GetEntry(SAssetId64 { it->second }) : nullptr;
-}
-
-void CMaterialBridge::ForEachLive (TFunctionRef<void (SAssetId64 Id, const SMaterialBridgeEntry& Entry)> Visit) const
-{
-	for (const auto& [id, entry] : Impl->Entries)
-	{
-		if (entry.Shared)
+		const std::optional<SAssetId> persistent = From.Id.IsValid() && Catalog != nullptr ? Catalog->FindAssetId(From.Id) : std::nullopt;
+		if (!persistent.has_value() || !persistent->Guid.IsValid())
 		{
-			Visit(SAssetId64 { id }, entry);
+			return;   // no import to give: null, as a document's texture with no record would resolve to nothing
 		}
-	}
-}
-
-bool CMaterialBridge::IsEmpty () const
-{
-	for (const auto& [id, entry] : Impl->Entries)
-	{
-		if (entry.Shared)
+		To.Id = From.Id;
+		if (std::find(importIds.begin(), importIds.end(), From.Id) == importIds.end())
 		{
-			return false;
+			importIds.push_back(From.Id);
+			imports.push_back(SCookedImport { persistent->Guid, persistent->SubId });
 		}
+	};
+	keep(Material.BaseColorTexture, data.Albedo.Texture);
+	keep(Material.EmissiveTexture, data.Emissive.Texture);
+	keep(Material.MetallicRoughnessTexture, data.MetallicRoughnessTexture);
+	keep(Material.NormalTexture, data.Normal.Texture);
+	keep(Material.OcclusionTexture, data.Occlusion.Texture);
+	reflect::cooked::SReferenceSink sink;
+	sink.User = &importIds;
+	sink.ImportIndex = [] (void* User, SAssetId64 Target, EDepFlags /*Flags*/) -> uint32
+	{
+		const std::vector<SAssetId64>& ids = *static_cast<const std::vector<SAssetId64>*>(User);
+		return static_cast<uint32>(std::find(ids.begin(), ids.end(), Target) - ids.begin());   // every kept texture is listed
+	};
+
+	// MaterialData.h's payload: the present mask, little endian, then the cooked stream.
+	std::vector<uint8> payload(8u);
+	const uint64 mask = graphics::MaterialAllLeavesMask;
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		payload[i] = static_cast<uint8>(mask >> (8u * i));
 	}
-	return true;
-}
-
-void CMaterialBridge::SetUnloadDropsLiveForTest (bool bDrop) noexcept
-{
-	Impl->bUnloadDropsLive = bDrop;
-}
-
-
-void SetMaterialBridge (CMaterialBridge* Bridge) noexcept
-{
-	frt_assert(IsMaterialThread());
-	InstalledBridge = Bridge;
-	++BridgeInstallCount;
-}
-
-CMaterialBridge* GetInstalledMaterialBridge () noexcept
-{
-	return InstalledBridge;
-}
-
-uint64 GetMaterialBridgeInstallCount () noexcept
-{
-	return BridgeInstallCount;
+	if (!reflect::cooked::WriteValue(registry, type, &data, reflect::cooked::EVariant::Cook, sink, payload))
+	{
+		return {};
+	}
+	SCookedDataHeader header;
+	header.TypeVersion = graphics::MaterialTypeVersion;
+	header.TypeId = GetCookedTypeId(info->Name);
+	header.SchemaHash = GetCookedHashPrefix(info->Schema.SchemaHashCook);
+	std::vector<uint8> chunk;
+	WriteCookedDataChunk(header, imports, payload, chunk);
+	SAssetHeapBlock block = CAssetHeap::Get().Allocate(chunk.size(), 16u,
+		SAssetHeapTag { EAssetHeapClass::Decode, static_cast<uint16>(EAssetTypeIndex::Material), 0u });
+	if (block.IsValid())
+	{
+		std::memcpy(block.GetData(), chunk.data(), chunk.size());
+	}
+	return block;
 }
 }

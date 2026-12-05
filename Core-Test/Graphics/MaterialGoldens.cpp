@@ -5,6 +5,7 @@
 #include <bit>
 #include <system_error>
 
+#include "Assets/Meta/LegacyMaterialReader.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/TextAssetIO.h"
@@ -232,7 +233,7 @@ bool ReadBlock (std::span<const FStringView> Lines, SMaterialFieldBlock& Out, ui
 	Out.File = value;
 	++line;
 
-	graphics::SMaterial& m = Out.Fields;
+	graphics::SMaterialFields& m = Out.Fields;
 	const auto color = [&] (FStringView Name, SColor& Color)
 	{
 		float channels[4] = {};
@@ -329,12 +330,12 @@ FString DescribeCaller (const graphics::SMaterialUse& Use)
 
 uint64 GetUnusedMaterialHash ()
 {
-	return hash::Xxh3_64(graphics::FormatMaterialDefault(graphics::SMaterial {}).View());
+	return hash::Xxh3_64(graphics::FormatMaterialDefault(graphics::SMaterialFields {}).View());
 }
 
 FString FormatMaterialFieldBlock (const SMaterialFieldBlock& Block)
 {
-	const graphics::SMaterial& m = Block.Fields;
+	const graphics::SMaterialFields& m = Block.Fields;
 	FString out;
 	out.Append("material ");
 	Block.Guid.AppendText(out);
@@ -546,7 +547,8 @@ bool IsLegacyRuntimeMaterial (const std::filesystem::path& File)
 	return version >= 1 && version <= 3;
 }
 
-bool ToMountTextures (graphics::SMaterial& Material, const assets::CMountTable& Mounts, FString& Error)
+bool ToMountTextures (graphics::SMaterialFields& Material, const std::filesystem::path& MaterialFile, const assets::CMountTable& Mounts,
+	FString& Error)
 {
 	FString* const fields[] = { &Material.BaseColorTexturePath, &Material.EmissiveTexturePath, &Material.MetallicRoughnessTexturePath,
 		&Material.NormalTexturePath, &Material.OcclusionTexturePath };
@@ -556,7 +558,7 @@ bool ToMountTextures (graphics::SMaterial& Material, const assets::CMountTable& 
 		{
 			continue;
 		}
-		const std::filesystem::path file = Material.ResolveTexturePath(field->View());
+		const std::filesystem::path file = assets::ResolveLegacyTexturePath(MaterialFile, field->View());
 		const std::optional<FString> mountPath = Mounts.ToMountPath(file);
 		if (!mountPath)
 		{

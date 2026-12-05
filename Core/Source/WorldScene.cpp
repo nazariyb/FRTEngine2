@@ -153,7 +153,8 @@ std::unique_ptr<frt::CWorldScene> frt::CWorldScene::Clone () const
 		entity->RotationSpeed = source->RotationSpeed;
 		entity->bRayTraced = source->bRayTraced;
 		// A component of the copy's own (extraction writes bVisible and creates portal quads)
-		// around the same, immutable model: no re-upload, no new BLAS.
+		// around the same, immutable model: its TAssetPtr shares the slot (one AddRef, M9a
+		// decision 45), so no slot is made, no load issued, no re-upload and no new BLAS.
 		if (source->RenderModel)
 		{
 			entity->RenderModel = memory::NewShared<graphics::Comp_RenderModel>(*source->RenderModel);

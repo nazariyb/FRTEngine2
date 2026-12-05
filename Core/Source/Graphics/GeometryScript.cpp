@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <vector>
 
 #include "Graphics/Mesh.h"
@@ -49,12 +50,26 @@ namespace
 		v.Color = { 1.0f, 1.0f, 1.0f, 1.0f };
 		return v;
 	}
+
+	// A script's streams while it builds them; MakeMesh makes the mesh of them (M9a decision 3: every generator returns
+	// through it).
+	struct SMeshStreams
+	{
+		TArray<SVertex> Vertices;
+		TArray<uint32> Indices;
+	};
+
+	SMesh Finish (const SMeshStreams& Streams)
+	{
+		return MakeMesh(std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
+			std::span<const uint32>(Streams.Indices.GetData(), Streams.Indices.Count()));
+	}
 }
 
 
 SMesh BuildFromScript (const SGeometryScript& Script)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	// 1. Find outer rect (first AddBase op of shape Rect). Without it, return empty mesh.
 	const SGeometryScript::SOp* outerOp = nullptr;
@@ -69,7 +84,7 @@ SMesh BuildFromScript (const SGeometryScript& Script)
 	}
 	if (!outerOp)
 	{
-		return result;
+		return Finish(result);
 	}
 
 	const SAabb2 outer = OpAabb(*outerOp);
@@ -176,13 +191,13 @@ SMesh BuildFromScript (const SGeometryScript& Script)
 	}
 
 
-	return result;
+	return Finish(result);
 }
 
 
 SMesh BuildPortalQuad (const Vector3f& Edge1, const Vector3f& Edge2, const Vector3f& Normal)
 {
-	SMesh result;
+	SMeshStreams result;
 	auto& V = result.Vertices;
 	auto& I = result.Indices;
 
@@ -210,6 +225,6 @@ SMesh BuildPortalQuad (const Vector3f& Edge1, const Vector3f& Edge2, const Vecto
 	I.Add(0u); I.Add(2u); I.Add(3u);
 
 
-	return result;
+	return Finish(result);
 }
 }
