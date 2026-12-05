@@ -16,11 +16,12 @@
 // the new one publishes, then the old resource released; a malformed rewrite keeps the published texture and logs LOAD001
 // once. (The other half of decision 10's retry, an image added after a default string failed to resolve, went with module
 // ABI 10: a material names its textures by id, M9a decision 4, and the GPU scene claims an id however late it appears.)
-// Models reload the same way (M9a decisions 12, 16, 17, 33; piece R9b): a glTF's buffer rewritten runs Translate once more,
-// the mesh reloads in its slot and the GpuGeometry pool replaces it, the model's scene entry following the published
-// version; a malformed buffer keeps the published mesh and logs LOAD001 once; a glTF material factor edited in the JSON
-// reloads the remapped document whose base: is that material (a payload swap) and replaces no mesh, and a document edit is
-// a payload swap too.
+// Models reload the same way (M9a decisions 12, 16, 17, 33; piece R9b; the tip's amendments G3 and G4): a glTF's buffer
+// rewritten runs Translate once more, the mesh alone reloads in its slot and the GpuGeometry pool replaces it, the model's
+// scene entry following the published version; a malformed buffer keeps the published mesh and logs LOAD001 once per slot
+// of the model's loaded closure; a glTF material factor edited in the JSON reloads the remapped document whose base: is
+// that material (a payload swap) and replaces no mesh, and a document edit is a payload swap too; a mesh replacement whose
+// write failed is retried by a save of the same buffer, and the next equal save is cut off.
 // Everything runs in directories with non-ASCII names, on the real Windows watcher; the material and texture cases need
 // the dev pipeline (the registry and the build service), so Release skips them; the texture cases need the pool, which
 // Headless does not compile.
@@ -29,6 +30,7 @@
 #include "TestCommon.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -285,6 +287,21 @@ uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
 {
 	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
 		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
+}
+
+// The captured lines that contain Text, one per line: what a count's failure shows.
+FString LinesWith (const test::CLogCapture& Capture, FStringView Text)
+{
+	FString lines;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		if (entry.Line.Contains(Text))
+		{
+			lines += entry.Line;
+			lines += '\n';
+		}
+	}
+	return lines;
 }
 
 // The stage with the watcher, Brick and Stone loaded through the façade in a loading phase, as BuildWorld loads them.
@@ -640,11 +657,10 @@ TEST_F(WatchedReloadTest, AMalformedImageRewriteKeepsThePublishedTextureAndLogsL
 // a GPU scene whose GpuGeometry pool is on the fake device (CGpuSceneTestAccess's model Update: the geometry-use pass, the
 // GPU tick, EnsureModel), read through the fake I/O backend wrapping the blocking one so the pool's writes land in the fake
 // buffers. They load the Duck through the tip's fd2d9499 and b5666db4 (the model's own mesh and materials resolved and
-// pinned) and stay DISABLED_ where the pipeline's reload falls short of decisions 12 and 33 (R9b's part-3 findings G3 and
-// G4, outside R9b's files and routed to the orchestrator): a rewritten buffer (a glTF's companion) starts no rebuild - no
-// Translate, no reload, no LOAD001 within 60 s: the dev catalog's reload filter hashes the owner file's stat, never its
-// companions' - and a material factor edit reloads the remapped document as it should but also reloads and replaces the
-// mesh, whose bytes did not change (no early cutoff: the mesh sub-entry changes with its owner file).
+// pinned). A rewritten buffer, the glTF's declared companion, lists every loaded sub-entry of its owner (amendment G3,
+// ea4a0e4f), and a reload whose rebuild makes the payload its slot already holds is dropped before it reads (amendment G4,
+// da02e62a), unless the slot's GPU copy is not that payload's (IResidencyPool::IsCopyCurrent, e41e89eb): so only the slots
+// whose built bytes changed reload, and a failed rebuild fails each listed slot's reload once.
 
 #include "Assets/Pipeline/BuildService.h"
 #include "Graphics/FakeGeometryDevice.h"
@@ -664,7 +680,9 @@ constexpr size_t DuckFirstPositionByte = 28788u;
 
 /**
  * The stage with the watcher over a scratch project holding Demo's Duck - with bRemap, its material `blinn3-fx` remapped to
- * a document whose `base:` names that imported material and which overrides its roughness - and the GPU scene's GpuGeometry
+ * a document whose `base:` names that imported material and which overrides its roughness; without, a meta that remaps
+ * nothing, so the model imports its own blinn3-fx and #default (Demo's meta remaps both to Demo's documents since C9's
+ * content commit 2ce29430, and the scratch project holds neither) - and the GPU scene's GpuGeometry
  * pool on the fake device registered, attached and installed as CRenderer::AttachAssets does. Start loads the Duck and draws
  * it until it is a TLAS instance. Frame() is one engine frame: the stage's Pump, then the scene's model and material work
  * with the GPU tick inside (CGpuSceneTestAccess), the Reloaded changes counted per slot. The destructor is the scene's and
@@ -732,6 +750,11 @@ struct SModelReloadWorld
 				return ::testing::AssertionFailure() << "the remapped meta or the document was not written";
 			}
 		}
+		else if (const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", GuidDuck);
+			!platform::WriteFileBytes(DuckDir / "Duck.gltf.meta", meta.View().AsBytes()))
+		{
+			return ::testing::AssertionFailure() << "the meta was not written";
+		}
 		CMaterialStage::SOptions options;
 		options.bWatcher = true;
 		options.Backend = &Fake;
@@ -752,6 +775,13 @@ struct SModelReloadWorld
 			return ::testing::AssertionFailure() << "the Duck did not load";
 		}
 		Model = Request.Get<graphics::SRenderModel>(0u);
+		for (const auto& material : Model->Materials)
+		{
+			if (material.IsNull())
+			{
+				return ::testing::AssertionFailure() << "a material import of the Duck names no asset of the scratch project";
+			}
+		}
 		if (!FramesUntil([&] { return Last.TlasInstances == 1u; }))
 		{
 			return ::testing::AssertionFailure() << "the Duck was not drawn";
@@ -844,8 +874,10 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& File)
 
 // Decisions 12 and 33 through the watcher: the Duck's buffer rewritten (its first vertex moved) runs Translate once more, the
 // mesh reloads in its slot (ContentVersion + 1) and the pool publishes it as the owner's replacement, and the model's scene
-// entry refreshes from the new published version; the model stays drawn throughout.
-TEST_F(WatchedReloadTest, DISABLED_ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTheModelsEntryRefreshes)
+// entry refreshes from the new published version (GpuScene.cpp's MeshContentVersion check, decision 31), not from a model
+// reload: the model and its materials rebuild to the bytes they hold and do not reload (amendment G4). The model stays drawn
+// throughout.
+TEST_F(WatchedReloadTest, ARewrittenGltfBufferTranslatesOnceReplacesTheMeshAndTheModelsEntryRefreshes)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 модель");
@@ -873,28 +905,42 @@ TEST_F(WatchedReloadTest, DISABLED_ARewrittenGltfBufferTranslatesOnceReplacesThe
 	EXPECT_EQ(world.ReloadsOf(mesh), 1u);
 	EXPECT_EQ(test::CGpuSceneTestAccess::ModelEntry(world.Scene, world.Model.GetSlot()).MeshContentVersion, meshVersion + 1u)
 		<< "the model's entry follows the published version";
+	EXPECT_EQ(world.ReloadsOf(world.Model.GetSlot()), 0u) << "the model's bytes did not change";
+	for (const auto& material : world.Model->Materials)
+	{
+		EXPECT_EQ(world.ReloadsOf(material.Handle), 0u) << "nor its materials'";
+	}
 	EXPECT_EQ(world.Last.TlasInstances, 1u) << "drawn throughout";
 	EXPECT_EQ(world.Device.Violations, 0u);
 }
 
-// A malformed buffer (a few bytes) fails the Translate: LOAD001 once, and the published mesh stays - its slot's ContentVersion,
-// nothing replaced, the model still drawn.
-TEST_F(WatchedReloadTest, DISABLED_AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
+// A malformed buffer (a few bytes) fails the Translate, and with it the rebuild of every slot the companion's change listed
+// (amendment G3): each of the Duck's loaded closure - the model, its mesh and its two materials - logs LOAD001 once, its
+// reload failed, the mesh's line among them once; and the published mesh stays - its slot's ContentVersion, nothing
+// replaced, the model still drawn.
+TEST_F(WatchedReloadTest, AMalformedGltfBufferRewriteKeepsThePublishedMeshAndLogsLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 зламана модель");
 	ASSERT_TRUE(world.Start(false));
 	const assets::HAsset mesh = world.MeshSlot();
 	const uint32 meshVersion = assets::CSlotTable::GetCurrent()->GetContentVersion(mesh);
+	ASSERT_EQ(world.Model->Materials.size(), 2u) << "blinn3-fx and Assimp's #default";
+	constexpr uint32 Closure = 4u;   // the model, its mesh and its two materials
 
 	test::CLogCapture capture;
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", "not a buffer"));
-	EXPECT_TRUE(world.FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; })) << "the failed reload is logged";
+	EXPECT_TRUE(world.FramesUntil([&] { return CountLines(capture, "LOAD001") >= Closure && world.World.Manager().IsIdle(); }))
+		<< "every failed reload is logged";
 	for (uint32 i = 0u; i < 30u; ++i)
 	{
 		world.Frame();
 	}
-	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "once";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), Closure) << "once per failed slot:\n" << LinesWith(capture, "LOAD001").CStr();
+	EXPECT_EQ(std::count_if(capture.GetEntries().begin(), capture.GetEntries().end(), [] (const test::CLogCapture::SEntry& Entry)
+		{
+			return Entry.Line.Contains("LOAD001") && Entry.Line.Contains("mesh:#flat");
+		}), 1) << "the mesh's once";
 	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion) << "the published mesh stays";
 	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u);
 	EXPECT_EQ(world.Last.TlasInstances, 1u) << "still drawn";
@@ -904,7 +950,7 @@ TEST_F(WatchedReloadTest, DISABLED_AMalformedGltfBufferRewriteKeepsThePublishedM
 // and the remapped document whose base: is that imported material reloads - a payload swap, ContentVersion + 1, the new
 // factor through its base, its own override kept, HasMaterialVersionChanged - while no mesh is replaced (its bytes did not
 // change: early cutoff). An edit of the document itself is a payload swap too.
-TEST_F(WatchedReloadTest, DISABLED_AGltfMaterialFactorEditReloadsTheRemappedDocumentReplacesNoMeshAndADocumentEditIsAPayloadSwap)
+TEST_F(WatchedReloadTest, AGltfMaterialFactorEditReloadsTheRemappedDocumentReplacesNoMeshAndADocumentEditIsAPayloadSwap)
 {
 	FRT_TEST_MEMORY_POOL();
 	SModelReloadWorld world("Перезавантаження 重载 матеріал моделі");
@@ -940,6 +986,7 @@ TEST_F(WatchedReloadTest, DISABLED_AGltfMaterialFactorEditReloadsTheRemappedDocu
 	EXPECT_TRUE(world.bMaterialVersionChanged) << "the scene's entry saw the swap";
 	EXPECT_EQ(assets::CSlotTable::GetCurrent()->GetContentVersion(mesh), meshVersion) << "no mesh reloaded: its bytes did not change";
 	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u) << "no mesh replaced";
+	EXPECT_EQ(world.ReloadsOf(world.Model.GetSlot()), 0u) << "nor the model: its import table did not change";
 
 	// The document edited itself: a payload swap.
 	ASSERT_TRUE(RewriteAndFlush(world.World, world.DocumentFile, SModelReloadWorld::DocumentText(0.75f).View()));
@@ -947,6 +994,91 @@ TEST_F(WatchedReloadTest, DISABLED_AGltfMaterialFactorEditReloadsTheRemappedDocu
 	EXPECT_FLOAT_EQ(payload()->Roughness, 0.75f);
 	EXPECT_FLOAT_EQ(payload()->Metallic, 0.5f);
 	EXPECT_EQ(world.Model->Materials[0].Handle, document);
+}
+
+// Amendment G4's cutoff over a GPU copy (IResidencyPool::IsCopyCurrent, e41e89eb): the Duck's buffer rewritten while the fake
+// backend fails every GPU write reloads the mesh (ContentVersion + 1), but its replacement's write fails - the pool's one
+// "the mesh loaded before stays" line, nothing replaced, the version published before still drawn. The same buffer saved
+// again, the writes landing now, makes the payload the slot holds; it is still no unchanged reload, since the pool's copy is
+// not that payload: the mesh reloads and its replacement publishes. The next save of the same bytes is cut off - no reload,
+// nothing replaced. Translate runs once (the later saves key the first one's intermediate), and the model reloads at no step.
+TEST_F(WatchedReloadTest, ASaveOfTheSameBufferRetriesAMeshReplacementWhoseWriteFailedAndTheNextEqualSaveIsCutOff)
+{
+	FRT_TEST_MEMORY_POOL();
+	SModelReloadWorld world("Перезавантаження 重载 повтор моделі");
+	auto bFail = std::make_shared<std::atomic<bool>>(false);
+	world.Fake.SetFaultHook([bFail] (const test::CFakeIoBackend::SReadInfo& Read)
+	{
+		test::CFakeIoBackend::SReadFault fault;
+		fault.bFail = bFail->load() && Read.Path.IsEmpty();   // a GPU write (its source is memory, no file), while armed
+		return fault;
+	});
+	ASSERT_TRUE(world.Start(false));
+	const assets::HAsset model = world.Model.GetSlot();
+	const assets::HAsset mesh = world.MeshSlot();
+	const auto meshVersion = [&] { return assets::CSlotTable::GetCurrent()->GetContentVersion(mesh); };
+	const auto entryVersion = [&] { return test::CGpuSceneTestAccess::ModelEntry(world.Scene, model).MeshContentVersion; };
+	const uint32 version = meshVersion();
+	const uint64 translated = world.Translated();
+	ASSERT_EQ(world.Scene.GetGeometry().GetStats().Failed, 0u);
+
+	std::vector<uint8> buffer = ReadBytes(world.DuckDir / "Duck0.bin");
+	ASSERT_GT(buffer.size(), DuckFirstPositionByte + 4u);
+	float x = 0.0f;
+	std::memcpy(&x, buffer.data() + DuckFirstPositionByte, 4u);
+	x *= 0.5f;
+	std::memcpy(buffer.data() + DuckFirstPositionByte, &x, 4u);
+	const FStringView bytes(reinterpret_cast<const char*>(buffer.data()), static_cast<uint32>(buffer.size()));
+	test::CLogCapture capture;
+
+	// The reload whose replacement's write fails: the payload is the new buffer's, the mesh drawn the one published before.
+	bFail->store(true);
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", bytes));
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Scene.GetGeometry().GetStats().Failed == 1u; })) << "the replacement's write failed";
+	bFail->store(false);
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(meshVersion(), version + 1u) << "the mesh reloaded once";
+	EXPECT_EQ(CountLines(capture, "the mesh loaded before stays"), 1u);
+	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 0u);
+	EXPECT_EQ(entryVersion(), version) << "the scene draws the version published before";
+	EXPECT_FALSE(world.Scene.GetGeometry().IsCopyCurrent(mesh));
+
+	// The same buffer saved again: the pool's copy is not the payload's, so the reload is not cut off; it publishes now.
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", bytes));
+	ASSERT_TRUE(world.FramesUntil([&] { return world.Scene.GetGeometry().GetStats().Replaced == 1u; })) << "retried and published";
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(meshVersion(), version + 2u) << "reloaded again";
+	EXPECT_EQ(world.ReloadsOf(mesh), 2u);
+	EXPECT_EQ(entryVersion(), version + 2u) << "the model's entry follows the published version";
+	EXPECT_TRUE(world.Scene.GetGeometry().IsCopyCurrent(mesh));
+
+	// Once more: the pool's copy is the payload's, so the reload is cut off once the build service has judged the save.
+	const auto judged = [&]
+	{
+		const assets::SBuildServiceCounters counters = world.World.Stage->GetBuildService()->GetCounters();
+		return counters.StateHits + counters.WorkerStateHits + counters.DdcHits;
+	};
+	const uint64 before = judged();
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.DuckDir / "Duck0.bin", bytes));
+	ASSERT_TRUE(world.FramesUntil([&] { return judged() > before && world.World.Manager().IsIdle(); })) << "the save was judged";
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Frame();
+	}
+	EXPECT_EQ(meshVersion(), version + 2u) << "cut off";
+	EXPECT_EQ(world.ReloadsOf(mesh), 2u);
+	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Replaced, 1u) << "nothing replaced";
+	EXPECT_EQ(world.Scene.GetGeometry().GetStats().Failed, 1u);
+	EXPECT_EQ(world.Translated(), translated + 1u) << "the later saves key the first one's intermediate";
+	EXPECT_EQ(world.ReloadsOf(model), 0u) << "the model reloads at no step";
+	EXPECT_EQ(world.Last.TlasInstances, 1u) << "drawn throughout";
+	EXPECT_EQ(world.Device.Violations, 0u);
 }
 
 #endif
