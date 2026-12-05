@@ -219,6 +219,13 @@ public:
 	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const = 0;
 	// Main thread: builds the payload into InOutPayload (or adopts In's worker-built one), resolving imports through Ctx.
 	// Called again after Continue with the same In (moved back by the pipeline) and the InOutPayload it left.
+	// The reload cutoff rests on it (M9a amendment G4): Finalize builds its payload from In's bytes and what Ctx answers
+	// alone (ResolveId, FindSlot, the fixed columns of a slot FindSlot gave). So the manager drops a reload whose values
+	// (by raw hash), hard closure, ResolveId answers, type and worker-pool epoch are all unchanged before it reads anything
+	// - an equal-bytes rebuild of a sub-asset reaches no Finalize and no replacement - unless the type's pool answers that
+	// its copy of the payload is not current (IResidencyPool::IsCopyCurrent: a failed GPU write is retried). Anything else
+	// that should shape a payload (a setting, a cvar, game state) reaches it as a build input, so its bytes change; a type
+	// whose payload copies data out of its dependencies declares EReloadPolicy::RefinalizeDependents.
 	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const = 0;
 	// Main thread: destroys a payload Finalize made (with the type's code: a module's payloads unload before its image
 	// goes, §6.7). A type with GPU objects never touches a device here: it tells its pool (the texture type:
