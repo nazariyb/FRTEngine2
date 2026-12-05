@@ -1397,6 +1397,12 @@ uint32 CIoDispatcher::GetChunkCount (SAssetId64 Asset) const
 	return Impl->Source->GetChunkCount(Asset);
 }
 
+bool CIoDispatcher::ResolveChunk (const SIoChunkId& Id, SIoChunkLocation& Out) const
+{
+	frt_assert(Impl->IsOwnerThread());
+	return Impl->Source->Resolve(Id, Out);
+}
+
 void CIoDispatcher::CancelSlot (HAsset Slot, uint32 LoadEpoch)
 {
 	frt_assert(Impl->IsOwnerThread());

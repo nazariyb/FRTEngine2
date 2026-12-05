@@ -1,2 +1,6 @@
 FormatVersion: 1
 Guid: 38cc1301eff24814951eedafd5800f8d
+SubAssets:
+  Remap:
+    "material:blinn3-fx": { $asset: a5737728d59f41aa91114cc08654f84b, path: /Project/Models/Duck/Duck_mat0.frt }
+    "material:#default": { $asset: 835eb0dbdb1045eb90a47e76cbc6a92f, path: /Project/Models/Duck/Duck_mat1.frt }

@@ -10,7 +10,9 @@
 // - a transient build (an unsaved edit) and a CRLF source (VCS001) build in memory, publish blocks, and write nothing to
 //   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored; the CRLF source's build
 //   is journaled (B and E), the unsaved edit's is not; the unsaved build serves until its own file changes, and
-//   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild;
+//   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild; an unsaved edit's build that a
+//   registry commit overlapped (an upstream saved, its own file saved) publishes nothing and builds again, so the edit is
+//   published once, over what the registry holds (§7.9);
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log; beside a live owner it takes the owner's
 //   running step (a B line since the owner started, no E yet) for running, not crashed, and an earlier crash for one;
 // - a text reference in a §4.4 name form (`DataTable:Table#Row`) resolves through the primary directory as a recorded
@@ -59,6 +61,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
@@ -116,16 +119,155 @@ constexpr FStringLiteral CountingExtensions[] = { ".counting", ".counting.yml" }
 constexpr FStringLiteral RhiExtensions[] = { ".rhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".upstream" };
 constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
+constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
+constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
+constexpr FStringLiteral FlakyExtensions[] = { ".flaky" };
+
+// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
+// builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
+// source. Header = "reader:" + the source + "|" + the meta's bytes + "|" + the side file's ("-" for one it cannot read).
+// Reading the files before the source puts them before the ReadSource hook, so a held step has read them.
+class CReaderTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CReaderTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Reader", "c5e8a1f3b7d24c69a0e4b2d6f8a1c3e5"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		const FString path(Context.GetAsset().MountPath);
+		std::vector<uint8> files[2];
+		const FString names[2] = { GetMetaPath(path.View()), FString::Format("{}.side", path) };
+		bool bRead[2] = {};
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			bRead[i] = Context.ReadInputFile(names[i].View(), files[i]) == EInputResult::Ok;
+		}
+		const std::span<const uint8> source = Context.ReadSource();
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "reader:");
+		test::detail::AppendBytes(header, source);
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			test::detail::AppendText(header, "|");
+			if (bRead[i])
+			{
+				test::detail::AppendBytes(header, files[i]);
+			}
+			else
+			{
+				test::detail::AppendText(header, "-");
+			}
+		}
+		return EBuildResult::Ok;
+	}
+};
+
+const CReaderTestBuilder GReaderTestBuilder;
+
+// "Test.Document" (this suite's own): Test.Upstream for a document. Its source - a file's, or an unsaved edit's tree as
+// RunTransient writes it, which can hold no "upstream <guid>" line - names an upstream asset (SubId 0) on every line
+// "Upstream: <32 hex digits>", whose "Header" value it reads through GetUpstream (NotReady: NeedInputs; Missing or Failed: a
+// reported error). Header = "document:" + the source, then each upstream's hash in source order.
+class CDocumentTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CDocumentTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Document", "e4f5a6b7c8d94e0fa1b2c3d4e5f6a7b8"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		const std::span<const uint8> source = Context.ReadSource();
+		std::vector<hash::SContentHash> hashes;
+		FStringView rest(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		while (!rest.IsEmpty())
+		{
+			FStringView line = rest.ConsumeToken('\n');
+			const std::optional<SGuid> guid = line.RemoveFromStart("Upstream: ") ? SGuid::Parse(line) : std::nullopt;
+			if (!guid)
+			{
+				continue;
+			}
+			SBlobView blob;
+			switch (Context.GetUpstream(SAssetId { *guid, 0u }, "Header", blob))
+			{
+				case EInputResult::Ok:
+					hashes.push_back(blob.Hash);
+					break;
+				case EInputResult::NotReady:
+					return EBuildResult::NeedInputs;
+				case EInputResult::Missing:
+				case EInputResult::Failed:
+				{
+					SDiagnostic diagnostic;
+					diagnostic.Severity = ESeverity::Error;
+					diagnostic.Message = FString::Format("Test.Document: the upstream {} has no Header value", guid->ToString());
+					Context.Report(diagnostic);
+					return EBuildResult::Failed;
+				}
+			}
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "document:");
+		test::detail::AppendBytes(header, source);
+		for (const hash::SContentHash& upstream : hashes)
+		{
+			header.insert(header.end(), std::begin(upstream.Bytes), std::end(upstream.Bytes));
+		}
+		return EBuildResult::Ok;
+	}
+};
+
+const CDocumentTestBuilder GDocumentTestBuilder;
+
+// "Test.Flaky" (this suite's own): Header = "flaky:" + the source, unless GFlakyFails is set, when its build fails (a
+// builder's failure, recorded with no input: a later plan finds it again unless it carries a Retry).
+std::atomic<bool> GFlakyFails { false };
+
+class CFlakyTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CFlakyTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Flaky", "f5a6b7c8d9e04f1ab2c3d4e5f6a7b8c9"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		if (GFlakyFails.load(std::memory_order_acquire))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.Flaky: asked to fail (GFlakyFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "flaky:");
+		test::detail::AppendBytes(header, Context.ReadSource());
+		return EBuildResult::Ok;
+	}
+};
+
+const CFlakyTestBuilder GFlakyTestBuilder;
 
 const CTestImporter GCountingImporter("Test.CountingImporter", CountingExtensions, "Test.Counting", "1d7e5f0a3b2c4d6e8f9a0b1c2d3e4f50");
 const CTestImporter GRhiImporter("Test.RhiImporter", RhiExtensions, "Test.Rhi", "2e8f6a1b4c3d4e7f9a0b1c2d3e4f5061");
 const CTestImporter GUpstreamImporter("Test.UpstreamImporter", UpstreamExtensions, "Test.Upstream", "3f9a7b2c5d4e4f80ab1c2d3e4f506172");
 const CTestImporter GNondeterministicImporter("Test.NondeterministicImporter", NondeterministicExtensions, "Test.Nondeterministic",
 	"4a0b8c3d6e5f4091bc2d3e4f50617283");
+const CTestImporter GReaderImporter("Test.ReaderImporter", ReaderExtensions, "Test.Reader", "6b1d9e4f2a3c4b5d8e7f0a1b2c3d4e5f");
+const CTestImporter GDocumentImporter("Test.DocumentImporter", DocumentExtensions, "Test.Document", "7c2e0f5a3b4d4c6e9f8a1b2c3d4e5f60");
+const CTestImporter GFlakyImporter("Test.FlakyImporter", FlakyExtensions, "Test.Flaky", "8d3f1a6b4c5e4d7f0a9b2c3d4e5f6071");
 
-const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter };
+const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter,
+	&GDocumentImporter, &GFlakyImporter };
 const test::CTestBuilderBase* const TestBuilderList[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&test::GNondeterministicTestBuilder };
+	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder, &GFlakyTestBuilder };
 
 // The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
 reflect::SRegisterContext MakeTestRegisterContext ()
@@ -334,6 +476,7 @@ protected:
 		bool bState = true;               // false: no StateRoot, every entry in memory
 		ETarget Target = ETarget::Win64_D3D12;
 		float VerifyPercent = 0.0f;
+		std::optional<jobs::ECommitOrder> CommitOrder;   // the scheduler's commit order (none: the pool's)
 	};
 
 	CBuildService& MakeService (const SServiceOptions& Options)
@@ -349,6 +492,7 @@ protected:
 		desc.bWriter = Options.bWriter;
 		desc.Target = Options.Target;
 		desc.VerifyPercent = Options.VerifyPercent;
+		desc.CommitOrder = Options.CommitOrder;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
 		EXPECT_NE(service, nullptr) << error.CStr();
@@ -439,6 +583,108 @@ void HoldUntilReleased (const SBuildStepId& /*Step*/)
 	}
 	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
 }
+
+// HoldUntilReleased for the step of one asset only (its Step.Asset, a GUID's text, in GHeldAsset), from its GHoldFromRead-th
+// ReadSource call on (counted in GChosenReads; 1: every call): every other step and call passes. GHeldAsset is written before
+// the hook is installed (SetReadSourceHookForTest publishes it to the workers).
+FString GHeldAsset;
+std::atomic<uint32> GHoldFromRead { 1u };
+std::atomic<uint32> GChosenReads { 0u };
+
+void HoldOnlyTheChosenAsset (const SBuildStepId& Step)
+{
+	if (Step.Asset == GHeldAsset && GChosenReads.fetch_add(1u, std::memory_order_acq_rel) + 1u >= GHoldFromRead.load(std::memory_order_acquire))
+	{
+		HoldUntilReleased(Step);
+	}
+}
+
+// The chosen asset's runs one after another, each let go on its own: its n-th ReadSource call (counted in GChosenReads) waits
+// until GReadsLetGo reaches n, or until GReleaseHeld (10 s at most); every other step passes.
+std::atomic<uint32> GReadsLetGo { 0u };
+
+void HoldEachReadOfTheChosenAsset (const SBuildStepId& Step)
+{
+	if (Step.Asset != GHeldAsset)
+	{
+		return;
+	}
+	const uint32 read = GChosenReads.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+	GHeldEntered.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (GReadsLetGo.load(std::memory_order_acquire) < read && !GReleaseHeld.load(std::memory_order_acquire)
+		&& std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+// HoldOnlyTheChosenAsset, and beside it a second asset (GSecondAsset) let go on its own: its step from its GSecondFromRead-th
+// ReadSource call on (counted in GSecondReads) waits until GReleaseSecond (10 s at most), counted in GSecondEntered.
+FString GSecondAsset;
+std::atomic<uint32> GSecondFromRead { 1u };
+std::atomic<uint32> GSecondReads { 0u };
+std::atomic<uint32> GSecondEntered { 0u };
+std::atomic<bool> GReleaseSecond { true };
+
+void HoldTheChosenAssetAndASecond (const SBuildStepId& Step)
+{
+	HoldOnlyTheChosenAsset(Step);
+	if (Step.Asset != GSecondAsset || GSecondReads.fetch_add(1u, std::memory_order_acq_rel) + 1u < GSecondFromRead.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	GSecondEntered.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!GReleaseSecond.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+// A case's hold of the second asset (written before the hook is installed), released however the case ends.
+struct SHoldASecondAsset
+{
+	SHoldASecondAsset (const SGuid& Asset, uint32 FromRead)
+	{
+		GSecondAsset = Asset.ToString();
+		GSecondReads.store(0u, std::memory_order_release);
+		GSecondEntered.store(0u, std::memory_order_release);
+		GSecondFromRead.store(FromRead, std::memory_order_release);
+		GReleaseSecond.store(false, std::memory_order_release);
+	}
+
+	~SHoldASecondAsset () { GReleaseSecond.store(true, std::memory_order_release); }
+
+	SHoldASecondAsset (const SHoldASecondAsset&) = delete;
+	SHoldASecondAsset& operator= (const SHoldASecondAsset&) = delete;
+};
+
+// Holds the chosen asset's step again (from its FromRead-th ReadSource call after this) until released.
+void HoldTheChosenAssetAgain (uint32 FromRead = 1u)
+{
+	ResetHeld();
+	GChosenReads.store(0u, std::memory_order_release);
+	GHoldFromRead.store(FromRead, std::memory_order_release);
+	GReadsLetGo.store(0u, std::memory_order_release);
+	GReleaseHeld.store(false, std::memory_order_release);
+}
+
+// A case's hold of one asset's step: counters reset, nothing released until the case lets go, and released however it ends.
+struct SHoldTheChosenAsset
+{
+	explicit SHoldTheChosenAsset (const SGuid& Asset, uint32 FromRead = 1u)
+	{
+		GHeldAsset = Asset.ToString();
+		HoldTheChosenAssetAgain(FromRead);
+	}
+
+	~SHoldTheChosenAsset () { GReleaseHeld.store(true, std::memory_order_release); }
+
+	SHoldTheChosenAsset (const SHoldTheChosenAsset&) = delete;
+	SHoldTheChosenAsset& operator= (const SHoldTheChosenAsset&) = delete;
+};
 
 // "Core-Test --frt-test-child=build-service-crash <engine> <engine content> <engine config> <project> <ddc> <mount path>":
 // builds the asset at <mount path> through an owner's build service whose test builder dies inside its Build.
@@ -653,6 +899,694 @@ TEST_F(BuildServiceTest, ASourceEditRebuildsExactlyThatAsset)
 	EXPECT_TRUE(changed.empty()) << "a source edit reaches the manager through the catalog, not DrainChanged (BuildProvider.h)";
 }
 
+// §7.9 "Cancellation": a file saved again while its build runs is a newer request, and the newer one wins. The step that
+// read the earlier bytes commits after the registry committed the later ones; its output serves until then, but the next
+// Ensure plans again (the commit decided as of the revision its plan was made at) and builds the bytes the registry holds,
+// instead of answering Ready over the earlier bytes until some later commit happens to move the registry again. Without a
+// commit in between, an Ensure after the build answers at once (no plan, no state hit).
+TEST_F(BuildServiceTest, ASourceSavedAgainWhileItsBuildRunsIsBuiltAgainAtTheNextEnsureNotServedFromTheEarlierBytes)
+{
+	WriteContent("Data/A.counting", "first");
+	WriteContent("Data/B.counting", "untouched");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	struct SReleaseOnExit
+	{
+		~SReleaseOnExit () { GReleaseHeld.store(true, std::memory_order_release); }
+	} releaseOnExit;
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(b), EEnsureResult::Ready);
+	service.SetReadSourceHookForTest(&HoldUntilReleased);
+	ASSERT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(WaitUntilHeld()) << "the step read the first bytes and waits inside its builder";
+
+	// Saved again and committed while the step runs; then the step ends and commits what it built from the first bytes.
+	WriteContent("Data/A.counting", "second, saved mid-build");
+	Rescan("/Project/Data/A.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise: "
+		"the step published what it read";
+
+	service.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: the registry moved while "
+		"its step ran";
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:second, saved mid-build")));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_EQ(service.GetCounters().StateHits, 0u);
+
+	// B's decision predates the save too: planned again, its entry is found current on the main thread, nothing built.
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	// With no commit since, the next Ensure answers from the decision: no plan, no state hit, no build.
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+}
+
+// The same through a join (§7.9; the scheduler keys a step by its asset, not by what its plan read): D's step needs X, whose
+// step is planned for it as an upstream and reads X's first bytes; X is saved; X's own Ensure finds X not current and joins
+// that running step (one run of a key at once). Its commit is decided as of the plan that step ran, not the Ensure's, so the
+// next Ensure plans again and builds the saved bytes, instead of answering Ready over the first.
+TEST_F(BuildServiceTest, AnEnsureThatJoinsAStepPlannedBeforeASaveIsDecidedAsOfThatPlanAndBuildsTheSavedBytesNext)
+{
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.counting");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 x = IdOf("/Project/Data/X.counting");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(xGuid);
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "X's step, planned as D's "
+		"upstream, read the first bytes and waits inside its builder";
+
+	WriteContent("Data/X.counting", "second, saved mid-build");
+	Rescan("/Project/Data/X.counting");
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "X's own request joins the running step";
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise: the "
+		"joined step published what it read";
+	ASSERT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: decided as of the joined plan";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:second, saved mid-build")));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u);
+}
+
+// The same through a finished step a dependent still holds: D needs X, then Y; Y's step waits inside its builder while D
+// holds X's finished step. X is saved, and X's Ensure must not take that finished step, planned before the save, but build
+// the saved bytes. D, decided as of the plans it rests on, then builds again over them.
+TEST_F(BuildServiceTest, AnEnsureAfterASaveNeverTakesAFinishedStepADependentStillHolds)
+{
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/Y.counting", "why");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.counting");
+	const SGuid yGuid = GuidOf("/Project/Data/Y.counting");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\nupstream {}\n", xGuid.ToString(), yGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 x = IdOf("/Project/Data/X.counting");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(yGuid);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first")));
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "Y's step waits inside "
+		"its builder, D holding X's finished step";
+
+	const FStringView saved = "second, saved while D holds X";
+	WriteContent("Data/X.counting", saved);
+	Rescan("/Project/Data/X.counting");
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	const FString expected = FString::Format("counting:{}", saved);
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes(expected.View()))) << "not the finished step D "
+		"holds";
+	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), 0u) << "built while D still held the finished step, not once it let go";
+
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	service.SetReadSourceHookForTest(nullptr);
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(expected.View()));
+	ASSERT_GE(header->size(), 2u * sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - 2 * static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "D read the saved X";
+}
+
+// The failure flavour: X's step, planned as D's upstream while X names an asset no record has, fails; X is fixed and saved
+// while it runs, and X's own Ensure joined it. That failure is decided as of the plan it ran, so the next Ensure plans again
+// and builds the fixed X, instead of answering Failed until the registry moves.
+TEST_F(BuildServiceTest, AFailureOfAJoinedStepPlannedBeforeItsSourceWasFixedIsPlannedAgainAndBuildsTheFix)
+{
+	constexpr FStringView missingGuid = "fedcba9876543210fedcba9876543210";
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", missingGuid).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(xGuid);
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+
+	WriteContent("Data/X.upstream", "fixed: no upstream any more\n");
+	Rescan("/Project/Data/X.upstream");
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "X's own request joins the running step";
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_TRUE(Failure(service, x).Contains("has no Header value")) << "the premise: the joined step failed: " << Failure(service, x).CStr();
+
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: decided as of the joined plan";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("upstream:fixed: no upstream any more\n")));
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+}
+
+// A Retry is served only by a run planned with it: X's step, planned as D's upstream before the Retry, waits inside its
+// builder; X is retried and its Ensure joins that step, which then fails. Its failure does not answer the Retry: the next
+// Ensure plans with the Retry and builds X again (its recorded failure is not taken as current), once.
+TEST_F(BuildServiceTest, ARetryWhoseEnsureJoinedAStepPlannedWithoutItBuildsTheStepAgainOnce)
+{
+	constexpr FStringView missingGuid = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", missingGuid).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(xGuid);
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	ASSERT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 2u) << "D's first run (X not ready), then X's, waiting";
+
+	service.Retry(x);
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "X's own request joins the running step";
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 2u) << "the premise: D failed on its input without running again";
+
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "the Retry is not served yet: planned with it";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, x).Contains("has no Header value")) << Failure(service, x).CStr();
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 3u) << "X built again for the Retry, once";
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 3u);
+}
+
+// An armed Retry rides every run of the asset's step planned until its own request or fast path answers it, a run planned
+// only for a step that needs the asset included: X's builder failure is recorded; X is retried (its cause gone); D, which
+// needs X, is ensured before X is. X's run, planned for D, carries the Retry and builds X again instead of finding the
+// recorded failure, so D is Ready. (Seen failing on the previous commit: X's run for D found the failure again, D Failed.)
+TEST_F(BuildServiceTest, AnUpstreamRunOfARetriedAssetPlannedForADependentCarriesTheRetry)
+{
+	struct SFlakyOff
+	{
+		~SFlakyOff () { GFlakyFails.store(false, std::memory_order_release); }
+	} flakyOff;
+	WriteContent("Data/X.flaky", "flaky");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.flaky");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 x = IdOf("/Project/Data/X.flaky");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	CBuildService& service = MakeService();
+	GFlakyFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(x), EEnsureResult::Failed);
+	ASSERT_EQ(GFlakyTestBuilder.GetBuildCount(), 1u) << "the premise: X's failure recorded";
+	GFlakyFails.store(false, std::memory_order_release);
+
+	service.Retry(x);
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	EXPECT_EQ(GFlakyTestBuilder.GetBuildCount(), 2u) << "X built once more, for D, with the Retry";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("flaky:flaky")));
+	EXPECT_EQ(GFlakyTestBuilder.GetBuildCount(), 2u) << "X's own Ensure answers its Retry from the entry its run for D recorded";
+}
+
+// A step with no main-thread fast path (-Ddc:Verify=100 selects every entry, so each plan goes to a worker) whose commits
+// see the registry move during each step: a file it never read is saved while each of its steps runs. Its commit is decided
+// as of the oldest plan it rests on, so each Ensure after such a save plans it again - on a worker - and the load stays
+// Building while the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready.
+TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhileFilesItNeverReadAreSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/A.counting"));
+	CBuildService& service = MakeService(SServiceOptions { .VerifyPercent = 100.0f });
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+
+	uint32 steps = 0u;
+	EEnsureResult result = service.Ensure(a, EBuildPriority::Visible);
+	while (result == EEnsureResult::Building && steps < 3u)
+	{
+		++steps;
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << steps;
+		WriteContent("Data/Unrelated.counting", FString::Format("unrelated, saved during step {}", steps).View());
+		Rescan("/Project/Data/Unrelated.counting");
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0)) << steps;
+		HoldTheChosenAssetAgain();
+		result = service.Ensure(a, EBuildPriority::Visible);
+	}
+	EXPECT_EQ(result, EEnsureResult::Building) << "a registry commit overlapped each step: planned again on a worker";
+	EXPECT_EQ(steps, 3u);
+
+	// A step no save overlaps: Ready, after exactly one more step.
+	const uint64 before = service.GetCounters().Steps;
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, before + 1u);
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha")));
+}
+
+// The same step's own source saved while it runs: its commit is decided as of its plan, and the next Ensure builds the saved
+// bytes, never Ready over the first (decided as of the registry's revision now, it would be).
+TEST_F(BuildServiceTest, AStepWithNoMainThreadPathWhoseSourceIsSavedWhileItRunsBuildsAgain)
+{
+	WriteContent("Data/A.counting", "first");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/A.counting"));
+	CBuildService& service = MakeService(SServiceOptions { .VerifyPercent = 100.0f });
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	WriteContent("Data/A.counting", "second, saved mid-build");
+	Rescan("/Project/Data/A.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise";
+
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Building) << "what it read changed: planned again";
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:second, saved mid-build")));
+}
+
+// And down an upstream chain: D (no fast path, -Ddc:Verify=100) reads X's Header through X's step; while D's step runs with
+// that value in hand, a file neither read is saved: D is decided as of its plan, so it is planned again and, on a worker,
+// Ready over the same X; then X's own source is saved while D's next step runs: what D consumed rests on it, so D is planned
+// again and builds over the saved X.
+TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpstreamReadIsSavedWhileItRuns)
+{
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/D.upstream", "placeholder");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.counting");
+	const SGuid dGuid = GuidOf("/Project/Data/D.upstream");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	CBuildService& service = MakeService(SServiceOptions { .VerifyPercent = 100.0f });
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	// D's next step: its first run finds X's value not handed yet and needs X's step; its second, holding X's value, waits.
+	const SHoldTheChosenAsset hold(dGuid, 2u);
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	const auto runD = [&] (FStringView SavedPath, FStringView SavedText)
+	{
+		WriteContent("Data/Unrelated.counting", "unrelated, moved before the step");   // the registry moves: D is planned again
+		Rescan("/Project/Data/Unrelated.counting");
+		ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+		WriteContent(SavedPath, SavedText);
+		Rescan(FString::Format("/Project/{}", SavedPath).View());
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	};
+
+	runD("Data/Unrelated.counting", "unrelated, saved during D's step");
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "a registry commit overlapped D's step: planned "
+		"again on a worker";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	{
+		const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+		ASSERT_TRUE(header.has_value());
+		const hash::SContentHash firstHash = hash::HashContent(ToBytes("counting:first"));
+		ASSERT_GE(header->size(), sizeof(firstHash.Bytes));
+		EXPECT_TRUE(std::equal(std::begin(firstHash.Bytes), std::end(firstHash.Bytes),
+			header->end() - static_cast<ptrdiff_t>(sizeof(firstHash.Bytes)))) << "over the same X";
+	}
+
+	HoldTheChosenAssetAgain(2u);
+	runD("Data/X.counting", "second, saved during D's step");
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "X's source, which D's input rests on, changed";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	service.SetReadSourceHookForTest(nullptr);
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes("counting:second, saved during D's step"));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "D read the saved X";
+}
+
+// An upstream whose rebuild fails while its dependent runs: D (no fast path, -Ddc:Verify=100) reads X's Header, built while
+// X's upstream B was there; while D's step runs with that value in hand, B goes and X's own rebuild fails on it, its last
+// good Header kept in service. D's commit is decided as of the oldest plan it rests on - its own and X's, both made before
+// B went - so it is not current now: the next Ensure plans D again, and it fails on X's failure (its own last good output
+// kept), instead of answering Ready over the Header of an X that no longer builds.
+TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRanIsPlannedAgainAndFailsOnIt)
+{
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	const SGuid dGuid = GuidOf("/Project/Data/D.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	CBuildService& service = MakeService(SServiceOptions { .VerifyPercent = 100.0f });
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+
+	// D's next step (the registry moved: planned again): its first run needs X's step; its second, holding X's value, waits.
+	WriteContent("Data/Unrelated.counting", "unrelated, moved before D's step");
+	Rescan("/Project/Data/Unrelated.counting");
+	const SHoldTheChosenAsset hold(dGuid, 2u);
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+
+	// B goes; X's own request (its upstream changed) rebuilds X, which fails on it and keeps its last good Header in service.
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+	Rescan("/Project/Data");
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	ASSERT_TRUE(Failure(service, x).Contains("has no Header value")) << "the premise: X's rebuild failed: " << Failure(service, x).CStr();
+
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "decided as of D's plan, made before B went: "
+		"planned again";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	EXPECT_TRUE(Failure(service, d).Contains(FString::Format("its input 'A:{:016x}' failed", x.Value).View())) << "D fails on X, its "
+		"last good output kept: " << Failure(service, d).CStr();
+}
+
+// The same on the in-memory path (its source has CRLF, VCS001: no main-thread fast path), for a step that reads files that
+// have neither a record nor a companion row - its own meta, as the DataTable builder reads its row renames, and a file no
+// importer claims: another file saved during each of its steps plans it again, in memory again, so it stays Building while
+// the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready over the same bytes.
+TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsIsPlannedAgainWhileAnotherFileIsSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
+{
+	constexpr FStringView guid = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";
+	const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid);
+	WriteContent("Data/T.reader.yml", "a table\r\n");
+	WriteContent("Data/T.reader.yml.meta", meta.View());
+	WriteContent("Data/T.reader.yml.side", "side");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SAssetId64 t = IdOf("/Project/Data/T.reader.yml");
+	for (const FStringView path : { FStringView("/Project/Data/T.reader.yml.meta"), FStringView("/Project/Data/T.reader.yml.side") })
+	{
+		const std::optional<uint32> row = Registry->Live().FindFileExact(path);
+		SFileData file;
+		ASSERT_TRUE(row && Registry->Live().GetFile(*row, file)) << "the premise: the registry has a row of " << FString(path).CStr();
+		ASSERT_FALSE(file.Record.IsValid()) << FString(path).CStr();
+		ASSERT_NE(file.Class, EFileClass::Companion) << FString(path).CStr();
+	}
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/T.reader.yml"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+
+	uint32 steps = 0u;
+	EEnsureResult result = service.Ensure(t, EBuildPriority::Visible);
+	while (result == EEnsureResult::Building && steps < 3u)
+	{
+		++steps;
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << steps;
+		WriteContent("Data/Unrelated.counting", FString::Format("unrelated, saved during step {}", steps).View());
+		Rescan("/Project/Data/Unrelated.counting");
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0)) << steps;
+		HoldTheChosenAssetAgain();
+		result = service.Ensure(t, EBuildPriority::Visible);
+	}
+	EXPECT_EQ(result, EEnsureResult::Building) << "a registry commit overlapped each step: planned again, in memory";
+	EXPECT_EQ(steps, 3u);
+
+	// A step no save overlaps: Ready, after exactly one more step.
+	const uint64 before = service.GetCounters().Steps;
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, before + 1u);
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(t, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory()) << "VCS001: in memory";
+	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("reader:a table\r\n|{}|side", meta).View())));
+}
+
+// The file no importer claims, saved while the step runs with what it read of it: the commit is decided as of its plan, and
+// the next Ensure builds the saved bytes, never Ready over the first (decided as of the registry's revision now, it would be).
+TEST_F(BuildServiceTest, AStepThatReadsAFileNoImporterClaimsIsPlannedAgainWhenThatFileIsSavedDuringItsStep)
+{
+	WriteContent("Data/T.reader.yml", "a table\r\n");
+	WriteContent("Data/T.reader.yml.side", "side, first");
+	StartRegistry();
+	const SAssetId64 t = IdOf("/Project/Data/T.reader.yml");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/T.reader.yml"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the step read the side "
+		"file and waits";
+	WriteContent("Data/T.reader.yml.side", "side, saved mid-build");
+	Rescan("/Project/Data/T.reader.yml.side");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes("reader:a table\r\n|-|side, first"))) << "the premise";
+
+	EXPECT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Building) << "what it read changed: planned again";
+	EXPECT_EQ(service.EnsureNow(t), EEnsureResult::Ready) << Failure(service, t).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes("reader:a table\r\n|-|side, saved mid-build")));
+}
+
+// In the deterministic commit order a request commits only once every earlier one has: X's own request rides a step that
+// finished and waits behind E's; X is saved; D, planned after the save, needs X: the finished step is older than D's plan,
+// so X runs anew for D, and that run's upstream commit records the saved bytes. X's request then commits what it rode, the
+// first bytes, and records that entry after the newer run's: the latest entry is the one recorded last (§7.5's known
+// limit). It is keyed by what its run read, so it is never taken as current for the saved bytes: the next Ensure of X
+// plans again and finds the newer run's output in the DDC - no builder, one DDC hit - and records it again as the latest.
+// (Seen failing with the commit decided as of now: Ready over the first bytes.)
+TEST_F(BuildServiceTest, ARequestCommittingAfterANewerRunOfItsStepRecordedIsNeverTakenAsCurrentForTheNewerBytes)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.counting");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.counting");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+	CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	Ddc.ResetCounters();
+	ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 1u; }, 10.0)) << "X's step built the first bytes";
+	(void)service.PumpUntil([] { return false; }, 0.5);   // its run's end is handled; its request waits behind E's
+
+	const FStringView saved = "second, saved before X's request committed";
+	WriteContent("Data/X.counting", saved);
+	Rescan("/Project/Data/X.counting");
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 3u; }, 10.0)) << "X ran anew for D, which built "
+		"over it";
+	(void)service.PumpUntil([] { return false; }, 0.5);   // X's new run's upstream commit is recorded
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise: X's request "
+		"committed what it rode";
+	ASSERT_EQ(test::GCountingTestBuilder.GetBuildCount(), 3u) << "E, X, and X again for D";
+
+	const std::optional<SBuildStepId> step = service.FindStep(x);
+	ASSERT_TRUE(step.has_value());
+	const auto lastLineOfX = [this, &step]
+	{
+		std::optional<SBuildStateEntry> last;
+		for (const SBuildStateEntry& entry : ReadEntries(ProjectDir()))
+		{
+			if (entry.Step == *step)
+			{
+				last = entry;
+			}
+		}
+		return last;
+	};
+	const std::optional<SBuildStateEntry> before = lastLineOfX();
+	ASSERT_TRUE(before.has_value());
+	ASSERT_EQ(before->Source.Hash, hash::HashContent(ToBytes("first"))) << "the premise: the request's older entry was recorded last";
+
+	service.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+	Ddc.ResetCounters();
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "decided as of its plan: planned again, and the "
+		"latest entry, the first bytes', is not current";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("counting:{}", saved).View())));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u) << "the newer run's output, from the DDC";
+	EXPECT_EQ(service.GetCounters().DdcHits, 1u);
+	const std::optional<SBuildStateEntry> after = lastLineOfX();
+	ASSERT_TRUE(after.has_value());
+	EXPECT_EQ(after->Source.Hash, hash::HashContent(ToBytes(saved))) << "BuildState.log's last line for X is the saved bytes' again";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", saved).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "D over the saved X";
+}
+
+// The deterministic commit order again: X's own request rides a step that built X over its upstream B and waits behind E's;
+// B goes, so X now fails in its builder; D, planned after that, needs X, runs it anew and records that failure - with no
+// last good output, as X's success is not recorded yet. X's request then records its success after the failure: the
+// latest entry, so X's next failure keeps that success's output as its last good one (§7.9), in this service and the next.
+// (Seen failing on 85547b83, which left the older success out: Failed, with nothing to serve.)
+TEST_F(BuildServiceTest, ANewerFailureRecordedBeforeAnOlderRequestsSuccessKeepsThatSuccessAsLastGood)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	std::vector<uint8> first = ToBytes(FString::Format("upstream:upstream {}\n", bGuid.ToString()).View());
+	const hash::SContentHash bHash = hash::HashContent(ToBytes("counting:bee"));
+	first.insert(first.end(), std::begin(bHash.Bytes), std::end(bHash.Bytes));
+	{
+		const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+		CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+		service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+		Ddc.ResetCounters();
+		ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+		ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 2u; }, 10.0)) << "B, then X over it";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // X's run's end is handled; its request waits behind E's
+
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+		Rescan("/Project/Data");
+		ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+		// X's request's run built twice (before and after B was built), D once (it needs X), and X's run for D once.
+		ASSERT_TRUE(service.PumpUntil([] { return test::GUpstreamTestBuilder.GetBuildCount() >= 4u; }, 10.0)) << "X ran anew for D";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // its failure is recorded
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+		service.SetReadSourceHookForTest(nullptr);
+		ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "the premise: X's request committed what "
+			"it rode";
+
+		EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+		EXPECT_TRUE(Failure(service, x).Contains("has no Header value")) << Failure(service, x).CStr();
+		EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "its last good output serves";
+		Services.clear();
+	}
+	CBuildService& warm = MakeService();
+	EXPECT_EQ(warm.EnsureNow(x), EEnsureResult::Ready) << Failure(warm, x).CStr();
+	EXPECT_TRUE(Failure(warm, x).Contains("has no Header value")) << Failure(warm, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "and in the next service";
+}
+
+// The mirror: X's run planned anew for D (with no last good output: X's success is not recorded yet) is held until X's
+// request has recorded its success, then fails. The failure, recorded after the success, keeps it as its last good output -
+// the newest good output recorded for the step, not the entry its plan saw (FindLastGood) - in this service and the next.
+// (Seen failing with the fallback taken from the run's plan only, and on 85547b83: Failed, with nothing to serve.)
+TEST_F(BuildServiceTest, AFailurePlannedBeforeTheSuccessItFollowsKeepsThatSuccessAsLastGood)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	std::vector<uint8> first = ToBytes(FString::Format("upstream:upstream {}\n", bGuid.ToString()).View());
+	const hash::SContentHash bHash = hash::HashContent(ToBytes("counting:bee"));
+	first.insert(first.end(), std::begin(bHash.Bytes), std::end(bHash.Bytes));
+	{
+		const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+		// X's third read: its run for D (its own request's run reads twice, before and after B is built).
+		const SHoldASecondAsset holdX(xGuid, 3u);
+		CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+		service.SetReadSourceHookForTest(&HoldTheChosenAssetAndASecond);
+		Ddc.ResetCounters();
+		ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+		ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 2u; }, 10.0)) << "B, then X over it";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // X's run's end is handled; its request waits behind E's
+
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+		Rescan("/Project/Data");
+		ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GSecondEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "X's run for D, planned "
+			"before X's success was recorded, waits";
+		GReleaseHeld.store(true, std::memory_order_release);   // E's request, then X's, commit
+		ASSERT_TRUE(service.PumpUntil([this, x] { return ReadChunk(LastChunks(), x, 0u).has_value(); }, 10.0)) << "X's request recorded "
+			"and published its success";
+		GReleaseSecond.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+		service.SetReadSourceHookForTest(nullptr);
+		ASSERT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 4u) << "the premise: X's request's run twice, D once, X's run for D once";
+
+		EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+		EXPECT_TRUE(Failure(service, x).Contains("has no Header value")) << Failure(service, x).CStr();
+		EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "its last good output serves";
+		Services.clear();
+	}
+	CBuildService& warm = MakeService();
+	EXPECT_EQ(warm.EnsureNow(x), EEnsureResult::Ready) << Failure(warm, x).CStr();
+	EXPECT_TRUE(Failure(warm, x).Contains("has no Header value")) << Failure(warm, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "and in the next service";
+}
+
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
 {
 	WriteContent("Data/B.counting", "base");
@@ -782,6 +1716,131 @@ TEST_F(BuildServiceTest, AnUnsavedBuildServesUntilItsFileChangesAndOnlyTransient
 	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
 	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, edited")));
 	EXPECT_TRUE(drain().empty());
+}
+
+// §7.9 for an unsaved edit (decision 25), without a join: D's edit builds in memory, and X's step, planned for it at the
+// edit's own revision, reads X's first bytes and waits; X is saved. The edit's build rests on that plan and a registry commit
+// landed since, so it publishes nothing and the same edit builds again at once, over the saved X: one publication, never one
+// over the first X. (Seen failing under "rebuild only when the outcome's stamp is older than the edit's own plan": published
+// over the first X; and on 85547b83, which published first and then rebuilt: 2 publications.)
+TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringItsBuildIsPublishedOnlyOverTheSavedUpstream)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "X's step, planned for "
+		"the edit, read the first bytes and waits";
+
+	const FStringView saved = "second, saved during the edit's build";
+	WriteContent("Data/X.counting", saved);
+	Rescan("/Project/Data/X.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once: the build over the first X never was";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u) << "X for the edit's first build, then over its saved bytes";
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	EXPECT_TRUE(Contains(*header, "Value: 7")) << "the edit's build";
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", saved).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "over the saved X";
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready) << "the unsaved edit serves";
+}
+
+// The same with X saved again while the edit builds again: each build that a registry commit overlapped publishes nothing,
+// and the edit is published once, over the last save, when a build ends with no commit since its oldest plan. (Seen failing
+// on 85547b83, which published each build and armed its rebuild again: 3 publications.)
+TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringEachOfTwoBuildsPublishesOnceOverTheLastSave)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.DrainChanged([] (SAssetId64) {});
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 1u; }, 10.0));
+	WriteContent("Data/X.counting", "second, saved during the edit's first build");
+	Rescan("/Project/Data/X.counting");
+	GReadsLetGo.store(1u, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 2u; }, 10.0)) << "the edit builds again: "
+		"X's step, planned anew, read the second bytes and waits";
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 0u) << "the first build published nothing";
+
+	const FStringView last = "third, saved during the edit's second build";
+	WriteContent("Data/X.counting", last);
+	Rescan("/Project/Data/X.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once, over the last save";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 3u);
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", last).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "over the last save of X";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ d }));
+}
+
+// An unsaved document's own file saved while its edit builds (an external save of a dirty document) is a registry commit
+// too: the build publishes nothing and the edit builds again, then publishes once, with the stamp its file has at that
+// publication, so the edit stays in service over the save (decision 25). (Seen failing on 85547b83, which published and
+// then rebuilt for a change of a file the edit's build never reads: 2 publications.)
+TEST_F(BuildServiceTest, AnUnsavedDocumentSavedWhileItsEditBuildsIsPublishedOnceAndStaysInService)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.DrainChanged([] (SAssetId64) {});
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\nSaved: 1\n", xGuid).View());
+	Rescan("/Project/Data/D.tdoc");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ d }));
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready) << "the edit serves over the save";
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(d, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory()) << "the edit's build, in memory";
+	EXPECT_TRUE(Contains(ReadChunk(LastChunks(), d, 0u).value_or(std::vector<uint8>()), "Value: 7"));
+	changed.clear();
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.empty()) << "nothing more";
 }
 
 TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)

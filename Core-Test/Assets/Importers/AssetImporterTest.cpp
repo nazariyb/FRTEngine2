@@ -381,14 +381,22 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	// The image's edge and the three to what the model imports (M9a decision 21: its mesh:#flat, its material, the default),
 	// which resolve to its own sub-entries.
 	EXPECT_EQ(countUnresolved(Model), std::pair(4u, 0u));
-	EXPECT_EQ(countUnresolved(Material), std::pair(1u, 0u));
-	// The material's one edge is its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
+	EXPECT_EQ(countUnresolved(Material), std::pair(2u, 0u));
+	// The material's two edges: its `base:`, the model's imported material it overrides since M9a's model-materials
+	// content (decision 39: declared by GUID with the label's sub-asset, a build input, resolved to the model's
+	// sub-entry), and its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
+	bool bMaterialBase = false;
 	bool bMaterialTexture = false;
 	view.ForEachDependency(*view.FindByPath(Material), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
-		bMaterialTexture = Edge.bGuidTarget && Edge.TargetPath == Texture && Edge.FieldPath == FStringView("albedo.texture")
-			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {};
+		bMaterialBase = bMaterialBase || (Edge.bGuidTarget && Edge.TargetPath == Model && Edge.FieldPath == FStringView("base")
+			&& Edge.TargetSub == MakeSubId("material:blinn3-fx")
+			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags::Build);
+		bMaterialTexture = bMaterialTexture || (Edge.bGuidTarget && Edge.TargetPath == Texture
+			&& Edge.FieldPath == FStringView("albedo.texture")
+			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {});
 	});
+	EXPECT_TRUE(bMaterialBase);
 	EXPECT_TRUE(bMaterialTexture);
 	// Only IA_MoveUp's file is registered here: three of the map's four edges wait for theirs.
 	EXPECT_EQ(countUnresolved(InputMap), std::pair(4u, 3u));

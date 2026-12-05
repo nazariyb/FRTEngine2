@@ -87,6 +87,21 @@
  * went or names another type fails before anything is built or read (EFailCause::Changed), so no asset is ever decoded by
  * a type it no longer has, and the slot is freed once released and made again by the next request.
  *
+ * The reload cutoff (§7.4's early cutoff carried to the slot: §9.1's chaining "stops at every mesh and material whose
+ * intermediate bytes did not change"; M9a amendment G4): every slot records what its published payload was made from
+ * (SLoadedFrom). Once the provider has the shadow's values (Ensure Ready, no failure behind a last good output), a reload
+ * that would make the same payload is dropped before it reads anything: the provider publishes, value for value, the raw
+ * bytes the payload was decoded from (hash and size; a value's location may differ), its type swaps payloads
+ * (EReloadPolicy::SwapPayload), no module barrier moved the worker pool's epoch since its decode (the type's code is the
+ * code that decoded it), its hard closure is the same slots, every id its Finalize resolved resolves to the same id now,
+ * and its type's pool says its copy of the slot's payload is current or on its way (IResidencyPool::IsCopyCurrent: after a
+ * failed GPU write, or a pending copy superseded and then dropped unpublished, the GPU shows another payload, and the
+ * reload is its upload's retry). The shadow goes (no read, decode, Finalize or swap; no ContentVersion + 1, no Reloaded change, nothing admitted to a
+ * pool) and the slot is current again (bChanged cleared). A payload whose values are not all file values with a raw hash -
+ * a transient build's blocks, a build that wrote no value - always reloads, as does everything over a cooked catalog (no
+ * provider: nothing changes there). A type's Finalize therefore builds its payload from its decoded bytes and what its
+ * context answers (ResolveId, FindSlot) alone.
+ *
  * Waits (decision 53, §8.11): a Wait-scope PumpUntil runs rounds that publish, swap and evict nothing; a Frame-scope one
  * (outside every Pump only) runs full Pumps, so what only a full Pump drains - undelivered changes, queued reloads,
  * finalized shadows - drains there, and PumpUntil(IsIdle, T, Frame) can hold (decision 6's exit wait).
@@ -208,6 +223,38 @@ struct SRequest
 	[[nodiscard]] bool IsComplete () const noexcept { return (Flags.load(std::memory_order_acquire) & FlagComplete) != 0u; }
 };
 
+/**
+ * What a load's payload is made from (the reload cutoff, M9a amendment G4; see the header comment): each value it read, in
+ * chunk-index order, by its raw bytes' hash and size (CDdcChunkSource's locations); each id its Finalize resolved and what
+ * it resolved to (sorted, each once); the worker pool's epoch its decode was submitted in. Collected while the slot loads
+ * (OnGroup, ResolveId, Publish), kept while its payload is published, moved to the slot with a shadow's payload at the swap
+ * and cleared when a load starts or fails. Recorded only over a provider; bKnown only when the load read at least one value
+ * and every value read was a file value with a raw hash.
+ */
+struct SLoadedFrom
+{
+	struct SValue
+	{
+		hash::SContentHash RawHash;
+		uint32 RawSize = 0u;
+
+		[[nodiscard]] bool operator== (const SValue&) const = default;
+	};
+
+	struct SResolved
+	{
+		SAssetId Authored;
+		SAssetId64 Canonical;
+
+		constexpr auto operator<=> (const SResolved&) const = default;
+	};
+
+	std::vector<SValue> Values;
+	std::vector<SResolved> Resolved;
+	uint64 TypeEpoch = 0u;
+	bool bKnown = false;
+};
+
 // The manager's record of a slot's load, indexed by slot index; valid while Generation equals the slot's.
 struct SSlotLoad
 {
@@ -234,6 +281,7 @@ struct SSlotLoad
 	                                         // fails: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
 	std::vector<HAsset> NamedSlots;          // the slots its Finalize took through FindSlot (its payload names them: M9a
 	                                         // decision 2's revive rule), cleared when a load starts
+	SLoadedFrom From;                        // what its payload is made from: the reload cutoff's baseline (M9a amendment G4)
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
@@ -621,6 +669,14 @@ struct CStreamableManager::SImpl
 	void FinishShadow (HAsset Shadow, SSlotLoad& Load);
 	void FailShadow (HAsset Shadow, SSlotLoad& Load);
 	void FreeShadow (HAsset Shadow);
+	/**
+	 * The reload cutoff (M9a amendment G4; the header comment): Shadow (Load) would make exactly the payload its slot holds -
+	 * the slot Ready and holding this shadow with no newer change queued, its payload's values known, the provider publishing
+	 * the same raw values now, the same type object and worker-pool epoch, EReloadPolicy::SwapPayload, its type's pool's copy
+	 * current (IResidencyPool::IsCopyCurrent), the same hard closure slot for slot, and every id its Finalize resolved
+	 * resolving the same. Main thread, once Ensure answered Ready with no failure; reads only (the caller drops the shadow).
+	 */
+	[[nodiscard]] bool IsUnchangedReload (HAsset Shadow, const SSlotLoad& Load) const;
 	void ApplySwaps ();
 	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again).
 	void RestartInPlace (HAsset Slot, ELoadPriority Priority);

@@ -1,8 +1,8 @@
 """Unit tests of Tools/Verify/Verify.py's own checks, where they can run without a build: the material-uses step re-scoped
 by M9a decision 40 (every live use one of the frozen golden's by GUID, caller kind and default hash; no live count fixed), the
 refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
-failed, the steps --steps selects (a pattern that names none fails the run) and FRT.bat verify's forwarding of --steps (M9a
-decision 56). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+failed, the steps --steps selects (a pattern that names none fails the run), FRT.bat verify's forwarding of --steps (M9a
+decision 56) and the owner restart's builds lines (M8 decision 25). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -483,6 +483,111 @@ class FrtBatForwardsSteps(unittest.TestCase):
         code, output = self.frt_verify('--update-material-uses')
         self.assertNotEqual(code, 0)
         self.assertIn('frozen migration input since M9a: record into another file', output)
+
+
+class OwnerRestart(unittest.TestCase):
+    """Gate.owner_restart (M8 decision 25) over the two owner starts' builds lines, the editor's runs replaced: start 1,
+    its BuildState.log deleted, finds every step it serves in the DDC once, exactly the served count of DDC hits, and
+    appends an entry for each and for each step built only as their upstream (TEMPLATE_UPSTREAM_STEPS); a state hit there
+    is only a second serving, on the main thread, of an entry start 1 appended itself (a step planned before one of the
+    run's registry commits is planned again at its next Ensure: M9a's oldest-plan rule), never a hit on state that survived
+    the deletion, which takes a served step's DDC hit away (and no DDC hit of a step outside the count stands in for it) or
+    an upstream's append. The builds lines carry the Translate counts R9b's switch adds (M9a decision 44), which the
+    pattern before it does not read."""
+
+    SERVED = verify.Gate.template_builds(verify.SCRATCH_TEMPLATE) + verify.ENGINE_FONTS
+    UPSTREAMS = verify.TEMPLATE_UPSTREAM_STEPS[verify.SCRATCH_TEMPLATE]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project_dir = Path(folder.name) / verify.SCRATCH_NAME
+        self.state_log = self.project_dir / verify.BUILD_STATE_LOG
+        self.state_log.parent.mkdir(parents=True)
+        self.state_log.write_bytes(b'')
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.log = Path(folder.name) / 'smoke.log'
+
+    def restart(self, start_1, start_2):
+        """owner_restart with each start's builds line (run, DDC hits, state hits, main-thread state hits, appends, images
+        decoded; 0 translated and 0 imports) as given, each start closing through its window (start 1 writing the log
+        again); returns the detail text or the StepFailed."""
+        starts = iter((start_1, start_2))
+
+        def fake_run(command, log, **_):
+            run_count, ddc_hits, state_hits, main_thread, appends, decoded = next(starts)
+            with open(log, 'a', encoding='utf-8') as out:
+                out.write(f"[game] module '{verify.SCRATCH_NAME}' loaded\n"
+                          '[smoke]   ok    owner restart: idle at frame 22; closing through its window (WM_CLOSE)\n'
+                          f'[assets] builds: {run_count} run, {ddc_hits} ddc hits, {state_hits} state hits ({main_thread} main thread), '
+                          f'{appends} state appends, {decoded} images decoded, 0 translated, 0 imports\n')
+            self.state_log.write_bytes(b'')
+            return 0, 1.6
+        with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'engine_startup', lambda: None):
+            try:
+                return self.gate.owner_restart(self.log, {}, 'Development', self.project_dir / f'{verify.SCRATCH_NAME}.frtproject',
+                                               self.project_dir, self.project_dir.parent / 'Shaders', self.project_dir.parent)
+            except verify.StepFailed as failure:
+                return failure
+
+    def warm(self):
+        """Start 2 over the entries start 1 appended: every one a main-thread state hit."""
+        return 0, 0, self.SERVED + self.UPSTREAMS, self.SERVED + self.UPSTREAMS, 0, 0
+
+    def test_a_start_1_with_no_state_hit_passes(self):
+        result = self.restart((0, self.SERVED, 0, 0, self.SERVED + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn(f'0 run, {self.SERVED} DDC hits, 0 state hits on entries it appended, {self.SERVED + self.UPSTREAMS} state appends',
+                      result)
+
+    def test_a_second_serving_of_an_entry_start_1_appended_passes(self):
+        # The stage-3 gate's start 1 (2ce29430): an engine font planned before the initial scan's registry commit and
+        # committed after it, planned again and found current on the main thread; every served step still a DDC hit.
+        result = self.restart((0, self.SERVED, 1, 1, self.SERVED + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn(f'0 run, {self.SERVED} DDC hits, 1 state hits on entries it appended, {self.SERVED + self.UPSTREAMS} state appends',
+                      result)
+
+    def test_an_upstream_run_anew_after_a_registry_commit_passes(self):
+        # An upstream needed by a step planned after the scan's commit runs anew instead of riding the run planned before
+        # it: one more append, in no counter (f69b95f0).
+        result = self.restart((0, self.SERVED, 0, 0, self.SERVED + self.UPSTREAMS + 1, 0), self.warm())
+        self.assertIsInstance(result, str, str(result))
+
+    def test_a_hit_on_an_entry_start_1_did_not_append_fails(self):
+        # A step served from state that survived the deletion has no DDC hit and no append of start 1's.
+        result = self.restart((0, self.SERVED - 1, 1, 1, self.SERVED - 1 + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'owner start 1 without a BuildState.log: 0 run, {self.SERVED - 1} DDC hits, 1 state hits (1 on the main thread)',
+                      str(result))
+        self.assertIn(f'exactly {self.SERVED} DDC hits', str(result))
+
+    def test_surplus_ddc_hits_do_not_stand_in_for_a_hit_on_surviving_state(self):
+        # The review of C9's fix: three more requested steps served from the DDC (R9b's models, say) and a font served from
+        # state that survived the deletion still come to at least the count; the exact count fails them.
+        result = self.restart((0, self.SERVED - 1 + 3, 1, 1, self.SERVED - 1 + 3 + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'{self.SERVED + 2} DDC hits, 1 state hits (1 on the main thread)', str(result))
+        self.assertIn(f'exactly {self.SERVED} DDC hits', str(result))
+
+    def test_a_requested_step_beyond_the_count_fails(self):
+        # A step the template loads that the count leaves out fails the run until it joins the count, derived.
+        result = self.restart((0, self.SERVED + 1, 0, 0, self.SERVED + 1 + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'exactly {self.SERVED} DDC hits', str(result))
+
+    def test_an_upstream_served_from_surviving_state_fails(self):
+        # Its dependent's worker finds the surviving entry current, which no counter counts, and start 1 appends nothing
+        # for it: one append short.
+        result = self.restart((0, self.SERVED, 0, 0, self.SERVED + self.UPSTREAMS - 1, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'{self.SERVED + self.UPSTREAMS - 1} state appends', str(result))
+        self.assertIn(f'at least {self.SERVED + self.UPSTREAMS} appends', str(result))
+
+    def test_a_worker_state_hit_in_start_1_fails(self):
+        result = self.restart((0, self.SERVED, 1, 0, self.SERVED + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn('1 state hits (0 on the main thread)', str(result))
 
 
 if __name__ == '__main__':
