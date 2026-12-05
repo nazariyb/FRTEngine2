@@ -617,13 +617,24 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		{
 			return;
 		}
+		// A key it named in an earlier Need is answered by the step it holds for it, whichever step answers the key now: a
+		// newer asker may have detached the one it holds (see Stamps; DetachFinished), and the step already has that output.
+		const auto holdsKey = [this, &key] (uint64 Held)
+		{
+			const SNode* held = FindNode(Held);
+			return held != nullptr && held->Key == key;
+		};
+		if (std::any_of(waiter->Needs.begin(), waiter->Needs.end(), holdsKey))
+		{
+			continue;
+		}
 		uint64 need = 0u;
 		if (const auto existing = NodesByKey.find(key); existing != NodesByKey.end())
 		{
 			need = existing->second;
-			// A step that finished older than this one's plan stops answering the key (see Stamps), unless this one holds it
-			// already (named in an earlier Need): the key is resolved anew, as a missing one is.
-			if (IsOlderFinished(Nodes.at(need), waiter->Stamp) && std::find(waiter->Needs.begin(), waiter->Needs.end(), need) == waiter->Needs.end())
+			// A step that finished older than this one's plan stops answering the key (see Stamps): the key is resolved anew,
+			// as a missing one is.
+			if (IsOlderFinished(Nodes.at(need), waiter->Stamp))
 			{
 				NodesByKey.erase(existing);
 				need = 0u;

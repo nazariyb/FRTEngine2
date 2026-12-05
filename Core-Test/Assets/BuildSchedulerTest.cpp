@@ -611,6 +611,81 @@ TEST(BuildSchedulerTest, AnOutcomeCarriesTheOldestStampOfItsStepAndOfEveryStepIt
 	EXPECT_TRUE(scheduler.IsIdle());
 }
 
+// A key a step holds is answered by the step it holds, even once a newer asker has detached that one and another answers
+// the key: a step that names it again in a later Need (with another key) neither waits for the newer step nor fails with it.
+TEST(BuildSchedulerTest, AStepThatNamesAKeyItHoldsAgainKeepsTheStepItHoldsThoughANewerOneAnswersTheKey)
+{
+	SGate waiterGate;
+	SGate secondUpGate;
+	CRunLog log;
+	std::atomic<uint32> upRuns = 0u;
+	CFakeSteps steps;
+	// Up's first run succeeds; its second waits for secondUpGate, then fails.
+	steps.Add("Up", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		if (upRuns.fetch_add(1u) + 1u == 2u)
+		{
+			secondUpGate.Wait();
+			return SBuildStepResult::Failure("the newer Up fails");
+		}
+		return SBuildStepResult::Success(Bytes("up1"));
+	});
+	steps.Add("Y", QuickStep(log));
+	// Waiter needs Up; holding it, waits for waiterGate, then names Up again with Y; with both, it succeeds with Up's output.
+	std::atomic<uint32> waiterRuns = 0u;
+	steps.Add("Waiter", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		const uint32 run = waiterRuns.fetch_add(1u) + 1u;
+		const std::vector<uint8>* up = Context.FindInput("Up");
+		if (up == nullptr)
+		{
+			return SBuildStepResult::Need({ "Up" });
+		}
+		if (Context.FindInput("Y") == nullptr)
+		{
+			if (run == 2u)
+			{
+				waiterGate.Wait();
+			}
+			return SBuildStepResult::Need({ "Up", "Y" });
+		}
+		return SBuildStepResult::Success(*up);
+	});
+	steps.SetStamp("Up", 1u);
+	steps.SetStamp("Y", 1u);
+	steps.SetStamp("Waiter", 1u);
+	jobs::CWorkerPool pool(Threads(3));
+	CBuildScheduler scheduler(pool, steps.MakeResolver());
+	SOutcomes outcomes;
+
+	const uint64 waiter = scheduler.Request("Waiter", EBuildPriority::Visible, outcomes.Collect(), 1u);
+	ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return waiterGate.bReached.load(); }));
+	ASSERT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Succeeded) << "held by Waiter's needs";
+
+	// A newer asker detaches the finished Up from its key and gets a new step, which waits (and will fail).
+	steps.SetStamp("Up", 2u);
+	const uint64 newer = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect(), 2u);
+	ASSERT_TRUE(test::WaitUntil([&] { return secondUpGate.bReached.load(); }, WorkerTimeout));
+	ASSERT_EQ(steps.GetResolveCount("Up"), 2u);
+
+	// Waiter names Up again, with Y: it keeps the Up it holds, so it runs again once Y is built, before the newer Up ends.
+	waiterGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(waiter) != nullptr; }, TestTimeoutSeconds)) << "Waiter waits for the newer Up";
+	ASSERT_EQ(outcomes.Find(waiter)->Outcome, EBuildOutcome::Succeeded) << Join(outcomes.Find(waiter)->Diagnostics).CStr();
+	EXPECT_EQ(*outcomes.Find(waiter)->Output, Bytes("up1")) << "the Up it held";
+	EXPECT_EQ(outcomes.Find(waiter)->Stamp, 1u);
+	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Running) << "the newer Up still runs";
+
+	secondUpGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(newer) != nullptr; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.Find(newer)->Outcome, EBuildOutcome::Failed);
+	EXPECT_EQ(log.Count("Up"), 2u);
+	EXPECT_EQ(log.Count("Waiter"), 3u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
 TEST(BuildSchedulerTest, AStepThatNeedsInputsRunsAgainWithTheirOutputs)
 {
 	CRunLog log;
