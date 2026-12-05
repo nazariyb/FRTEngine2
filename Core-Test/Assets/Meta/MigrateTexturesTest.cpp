@@ -1000,8 +1000,9 @@ TEST(MigrateTextures, ADryRunWritesNothingAndPrintsThePlan)
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
 }
 
-// Through the dispatcher, with the step made available as C8's build has it: `migrate --all` runs it and the ledger records
-// texture-colorspaces; a second `--all` runs no step, the named step changes nothing, and no byte or time moves.
+// Through the dispatcher, with the step made available as C8's build has it: `migrate --all` runs it, then model-materials
+// (available since C9; the project has no model), and the ledger records both; a second `--all` runs no step, the named
+// step changes nothing, and no byte or time moves.
 TEST(MigrateTextures, TheLedgerRecordsTheStepAndASecondRunChangesNothing)
 {
 	std::vector<SMigrationStep> table(GetMigrationSteps().begin(), GetMigrationSteps().end());
@@ -1030,10 +1031,12 @@ TEST(MigrateTextures, TheLedgerRecordsTheStepAndASecondRunChangesNothing)
 	};
 	std::vector<SMigrateResult> first;
 	ASSERT_TRUE(runAll(first));
-	ASSERT_EQ(first.size(), 1u);
+	ASSERT_EQ(first.size(), 2u);
 	EXPECT_EQ(first[0].Changed, 2u) << Describe(first[0]).CStr();
+	EXPECT_EQ(first[1].Changed, 0u) << Describe(first[1]).CStr();
 	FString ledger;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
+		FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, ledger));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), ledger);
 
@@ -1059,8 +1062,9 @@ TEST(MigrateTextures, TheLedgerRecordsTheStepAndASecondRunChangesNothing)
 // project without a `.frtmat.yml`: material-refs and documents would change nothing and would record themselves, so
 // texture-colorspaces is previewed over the ledger as they would leave it, not refused for the material-refs record the run
 // writes before it. The preview is the run's: the --all that follows gives each step the same files and completeness and
-// records all four, while the dry run wrote nothing (bytes, times, the ledger). A dry run of the step alone, where no earlier
-// step would record material-refs, still refuses, as its run would.
+// records them, while the dry run wrote nothing (bytes, times, the ledger). model-materials (available since C9) comes after
+// texture-colorspaces, which would write, so the preview waits for it there; the run finds no model and records it too. A
+// dry run of the step alone, where no earlier step would record material-refs, still refuses, as its run would.
 TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWouldRecord)
 {
 	CTextureProject project("Пробний ланцюг");
@@ -1088,8 +1092,8 @@ TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWou
 	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
 	std::vector<SStepRun> preview;
 	EXPECT_TRUE(run({}, true, preview)) << "every step previews complete";
-	ASSERT_EQ(preview.size(), pending.size());
-	for (size_t i = 0u; i < preview.size(); ++i)
+	ASSERT_EQ(preview.size(), pending.size() + 1u);
+	for (size_t i = 0u; i < pending.size(); ++i)
 	{
 		EXPECT_EQ(preview[i].Step, pending[i]);
 		EXPECT_TRUE(preview[i].WaitsFor.IsEmpty()) << preview[i].Step.CStr() << " waits for " << preview[i].WaitsFor.CStr();
@@ -1098,6 +1102,10 @@ TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWou
 	}
 	EXPECT_EQ(preview[0].Result.Changed + preview[1].Result.Changed, 0u) << "no legacy material to convert";
 	EXPECT_EQ(preview[2].Result.Changed, 2u) << "the two metas the run writes";
+	// A dry run previews no step after one that would write: model-materials waits for texture-colorspaces' two metas.
+	EXPECT_EQ(preview[3].Step, "model-materials");
+	EXPECT_EQ(preview[3].WaitsFor, "texture-colorspaces");
+	EXPECT_FALSE(preview[3].Result.bRecorded);
 	EXPECT_EQ(SnapshotFiles(project.Root()), before) << "a dry run writes nothing, the ledger included";
 
 	std::vector<SStepRun> alone;
@@ -1110,16 +1118,22 @@ TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWou
 	std::vector<SStepRun> applied;
 	EXPECT_TRUE(run({}, false, applied));
 	ASSERT_EQ(applied.size(), preview.size());
-	for (size_t i = 0u; i < applied.size(); ++i)
+	for (size_t i = 0u; i < pending.size(); ++i)
 	{
 		EXPECT_EQ(applied[i].Step, preview[i].Step);
 		EXPECT_EQ(applied[i].Result.Changed, preview[i].Result.Changed) << applied[i].Step.CStr();
 		EXPECT_EQ(applied[i].Result.bComplete, preview[i].Result.bComplete) << applied[i].Step.CStr() << ": " << Describe(applied[i].Result).CStr();
 		EXPECT_TRUE(applied[i].Result.bRecorded) << applied[i].Step.CStr();
 	}
+	EXPECT_EQ(applied[3].Step, "model-materials");
+	EXPECT_TRUE(applied[3].WaitsFor.IsEmpty()) << applied[3].WaitsFor.CStr();
+	EXPECT_EQ(applied[3].Result.Changed, 0u) << Describe(applied[3].Result).CStr();
+	EXPECT_TRUE(applied[3].Result.bComplete) << Describe(applied[3].Result).CStr();
+	EXPECT_TRUE(applied[3].Result.bRecorded);
 	EXPECT_EQ(project.ReadMeta("Textures/Нормаль.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
 	FString ledger;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
+		FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, ledger));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), ledger);
 }

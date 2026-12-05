@@ -6,14 +6,14 @@
 // a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
 // modification time stay), previews no step after one that would write, and tells each step the names its earlier
 // complete steps and parts would have recorded (a run that writes, none); a step this engine cannot run is refused
-// naming its milestone (model-materials names M9a, though T9 gave it its function, until C9's availability commit;
-// texture-colorspaces is planned since C8 made it available), an unknown
+// naming its milestone (a test table's: since C9's availability commit every step of the engine's is planned by name,
+// texture-colorspaces since C8 and model-materials since C9), an unknown
 // one naming the steps, and a runnable step, or an available part of one, without a function is an internal error; a
 // part-split step is recorded once under each available part's Recorded name, never under its own, each part that
 // completes on its own; a root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a
 // recorded step this engine marks unavailable is kept and is not behind; the engine's documents entry records
-// documents.material (not documents.input), so a root with no material records both M7 steps (and texture-colorspaces by
-// its name); with the M7 steps made available WriteCurrentMigrations gives a root that is not
+// documents.material (not documents.input), so a root with no material records both M7 steps (and texture-colorspaces and
+// model-materials by their names); with the M7 steps made available WriteCurrentMigrations gives a root that is not
 // behind, under that table and under today's ("content first, then availability"); the metas step's entry reports what
 // MigrateMetas creates and leaves; --material-uses resolves against the working directory, refuses an empty name or a
 // missing file, and reaches the steps' context. Each tree holds at most four files.
@@ -92,6 +92,7 @@ SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last
 SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
 SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
 SMigrateResult RunNoTexture (const SMigrateContext& Context) { return RecordRun("no texture", Context); }
+SMigrateResult RunNoModel (const SMigrateContext& Context) { return RecordRun("no model", Context); }
 
 // Writes two files (a dry run: would), and is complete.
 SMigrateResult RunPlans (const SMigrateContext& Context)
@@ -613,16 +614,14 @@ TEST_F(MigrationsTest, ADryRunTellsEachStepWhatItsEarlierCompleteStepsWouldRecor
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.z", "done", "first" }));
 }
 
-// The engine's table: a step it cannot run yet names the milestone that brings it and the steps it has; an unknown step
-// names every step. A fake table: a step whose parts are all unavailable is refused alike, and a runnable step with no
-// function is an internal error that runs nothing.
+// The engine's table: an unknown step names every step, and every step is runnable since C9's availability commit (only
+// documents' input part, M10's, is not). A fake table: a step it cannot run yet names the milestone that brings it and the
+// steps it has, a step whose parts are all unavailable is refused alike, and a runnable step with no function is an
+// internal error that runs nothing.
 TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 {
 	CRulesTree tree("Пізніший крок");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
-	const SMigratePlan models = PlanMigrations("model-materials", root);
-	EXPECT_TRUE(models.Steps.empty());
-	EXPECT_EQ(models.UsageError, "migrate model-materials: arrives with M9a; this engine has metas, material-refs, documents, texture-colorspaces");
 	EXPECT_EQ(PlanMigrations("ніщо", root).UsageError, "migrate: no step 'ніщо' (metas, material-refs, documents, texture-colorspaces, model-materials)");
 	// The functions only where the migrations are built: a build without dev tools keeps the material migrations' entries,
 	// which the hosts' gate reads, with none (Migrations.cpp), and has no AssetTool to run them.
@@ -655,25 +654,36 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 	ASSERT_EQ(colours.Steps.size(), 1u);
 	EXPECT_EQ(colours.Steps[0], textures);
 #endif
-	// M9a: model-materials has its function (T9) and stays unavailable until C9's availability commit, which follows the
-	// content commit its run wrote (M7 decision 19's order): a named run still names its milestone (above).
+	// M9a: model-materials (its function T9's) is available since C9's availability commit, which followed the content
+	// commit its run wrote (M7 decision 19's order), so a named run plans it, as texture-colorspaces'.
 	const SMigrationStep* modelStep = FindMigrationStep("model-materials");
 	ASSERT_NE(modelStep, nullptr);
-	EXPECT_FALSE(modelStep->bAvailable);
+	EXPECT_TRUE(modelStep->bAvailable);
 	EXPECT_TRUE(modelStep->Parts.empty());
 #if FRT_WITH_DEV_TOOLS
 	EXPECT_EQ(modelStep->Run, &MigrateModelMaterials);
+	const SMigratePlan models = PlanMigrations("model-materials", root);
+	EXPECT_TRUE(models.UsageError.IsEmpty() && models.InternalError.IsEmpty() && models.Error.IsEmpty())
+		<< models.UsageError.CStr() << models.InternalError.CStr() << models.Error.CStr();
+	ASSERT_EQ(models.Steps.size(), 1u);
+	EXPECT_EQ(models.Steps[0], modelStep);
 #else
 	EXPECT_EQ(modelStep->Run, nullptr);
 #endif
 
+	// A step this engine cannot run yet, now a test table's (model-materials was the engine's until C9): its milestone and
+	// the runnable steps are named, and nothing is planned.
 	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };
 	static constexpr SMigrationStep table[] =
 	{
 		{ "docs", "M7", true, laterParts },
 		{ "bare", "M7", true },
+		{ "later", "M10", false },
 	};
 	SetMigrationStepsForTest(table);
+	const SMigratePlan later = PlanMigrations("later", root);
+	EXPECT_TRUE(later.Steps.empty());
+	EXPECT_EQ(later.UsageError, "migrate later: arrives with M10; this engine has bare");
 	EXPECT_EQ(PlanMigrations("docs", root).UsageError, "migrate docs: arrives with M7; this engine has bare");
 	const SMigratePlan bare = PlanMigrations({}, root);
 	EXPECT_TRUE(bare.Steps.empty());
@@ -816,8 +826,9 @@ TEST_F(MigrationsTest, ARecordedStepThisEngineMarksUnavailableIsKeptAndIsNotBehi
 // The engine's own entries for the M7 steps, made available as C7 makes them, with their functions replaced by ones that
 // find no material (the engine root has none): --all over a root that records metas runs material-refs then documents, and
 // records material-refs and documents.material - not documents, not documents.input (M10's). texture-colorspaces, the
-// engine's since C8's availability commit, runs after them, its function replaced by one that finds no texture, and is
-// recorded by its own name.
+// engine's since C8's availability commit, runs after them, its function replaced by one that finds no texture, then
+// model-materials, the engine's since C9's, its function replaced by one that finds no model; each is recorded by its own
+// name.
 TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 {
 	std::vector<SMigrationStep> table = MakeM7Available();
@@ -827,6 +838,11 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 		if (FStringView(step.Name) == "texture-colorspaces")
 		{
 			step.Run = &RunNoTexture;
+			continue;
+		}
+		if (FStringView(step.Name) == "model-materials")
+		{
+			step.Run = &RunNoModel;
 			continue;
 		}
 		if (FStringView(step.Milestone) != "M7")
@@ -855,20 +871,21 @@ TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 	context.bEngine = true;
 	std::vector<SMigrateResult> results;
 	ASSERT_TRUE(PlanAndRun({}, context, &results));
-	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no material", "no material", "no texture" })) << "material-refs, documents, then texture-colorspaces";
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "no material", "no material", "no texture", "no model" }))
+		<< "material-refs, documents, texture-colorspaces, then model-materials";
 	for (const SMigrateResult& result : results)
 	{
 		EXPECT_EQ(result.Changed, 0u);
 		EXPECT_TRUE(result.bRecorded);
 	}
-	EXPECT_EQ(ReadText(GetMigrationsPath(engine)), Ledger({ "documents.material", "material-refs", "metas", "texture-colorspaces" }));
+	EXPECT_EQ(ReadText(GetMigrationsPath(engine)), Ledger({ "documents.material", "material-refs", "metas", "model-materials", "texture-colorspaces" }));
 	EXPECT_FALSE(FindMigrationGap(engine, "/Engine", true).has_value());
 }
 
 // Content first, then availability (decision 19): with the M7 steps made available, the up-to-date ledger the fixtures
-// write records them (documents by its part) and texture-colorspaces (available since C8's availability commit), the root
-// is not behind under that table, and it is not behind under the engine's table either, which keeps the steps it marks
-// unavailable.
+// write records them (documents by its part), texture-colorspaces (available since C8's availability commit) and
+// model-materials (since C9's), the root is not behind under that table, and it is not behind under the engine's table
+// either, which keeps the steps it marks unavailable.
 TEST_F(MigrationsTest, WithTheM7StepsAvailableWriteCurrentMigrationsGivesARootThatIsNotBehind)
 {
 	const std::vector<SMigrationStep> table = MakeM7Available();
@@ -877,7 +894,7 @@ TEST_F(MigrationsTest, WithTheM7StepsAvailableWriteCurrentMigrationsGivesARootTh
 	SetMigrationStepsForTest(table);
 	test::meta::WriteCurrentMigrations(root);
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n"
-		"  - texture-colorspaces\n");
+		"  - model-materials\n  - texture-colorspaces\n");
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 	SetMigrationStepsForTest({});
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value()) << "the engine's table, whichever M7 steps it has made available";

@@ -832,7 +832,8 @@ TEST(MigrateMaterials, BothStepsRunUnderTheNoneProvider)
 
 // A second `migrate --all` (both steps available, as C7's builds have them) changes no byte or modification time, the
 // ledger's included, and reports 0 files; the first recorded both names, and texture-colorspaces' (available since C8;
-// --all runs it last, and it finds Rock.png already in the Srgb space the albedo slot needs).
+// it finds Rock.png already in the Srgb space the albedo slot needs) and model-materials' (available since C9; --all
+// runs it last, and the project has no model).
 TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 {
 	std::vector<SMigrationStep> table(GetMigrationSteps().begin(), GetMigrationSteps().end());
@@ -866,13 +867,15 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 	};
 	std::vector<SMigrateResult> first;
 	ASSERT_TRUE(runAll(first));
-	ASSERT_EQ(first.size(), 3u);
+	ASSERT_EQ(first.size(), 4u);
 	EXPECT_EQ(first[0].Changed, 1u) << Describe(first[0]).CStr();
 	EXPECT_EQ(first[1].Changed, 1u) << Describe(first[1]).CStr();
 	EXPECT_EQ(first[2].Changed, 0u) << Describe(first[2]).CStr();
+	EXPECT_EQ(first[3].Changed, 0u) << Describe(first[3]).CStr();
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	FString after;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
+		FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, after));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), after);
 
