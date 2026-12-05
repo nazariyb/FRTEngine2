@@ -13,7 +13,9 @@
 //   a material count the payload's size does not hold, a bulk chunk - is refused by Decode naming what is wrong;
 // - the placeholders are a model with no mesh and no material, Loading and Failed alike; the type has no pool (CpuData);
 // - in a streamable manager: a model whose record lists its mesh and materials as hard dependencies finalizes after them,
-//   its handles resolve (TAssetHandle::Resolve) to the mesh's payload and the materials' slots, a material whose load failed
+//   its mesh named by a zero GUID ("this asset", as the Model builder writes it) resolving to its own mesh:#flat through the
+//   SAssetId the catalog hands out for its slot (the tip's S0 amendment O20, fd2d9499), its handles resolve
+//   (TAssetHandle::Resolve) to the mesh's payload and the materials' slots, a material whose load failed
 //   serving its Failed placeholder; and decision 2's revive rule with a real frt.Mesh: a Cached model whose mesh its pool
 //   evicted is not revived in place but loads again in its own slot, Ready only once its new Finalize names the mesh's new
 //   slot, ContentVersion + 1, the new mesh admitted to the pool;
@@ -21,7 +23,9 @@
 //   its mesh:#flat and its two materials (blinn3-fx, then Assimp's appended #default), each the slot of its label's id.
 // How each was seen to fail: mutations of ModelType.cpp (the self GUID ignored, so a zero-GUID import resolves through
 // ResolveId alone; a mesh naming no slot left null instead of failing; the handles written in reverse) each failed its case;
-// without the type check the wrong-type case finalized a model whose material handle names the mesh's slot.
+// without the type check the wrong-type case finalized a model whose material handle names the mesh's slot; the manager case
+// with its model's record added by its id64 alone (no SAssetId for the slot to carry) failed the model ("its mesh (import 0:
+// this asset ...) is no asset this load holds").
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -428,25 +432,44 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	ASSERT_NE(modelType, EAssetTypeIndex::Invalid);
 	world.Engine().RegisterPool(pool);
 
-	// The world's slots are made from catalog records, which hand out no GUID, so this model names its mesh by the mesh's id
-	// in full (the manager's ResolveId answers it through the catalog) rather than by a zero GUID.
+	// The model names its mesh as the Model builder does, by a zero GUID ("this asset") and its label's sub-id. The catalog
+	// hands out the model's and the mesh's SAssetIds (the SAssetId form of CFakeCatalog::Add, as CRegistryCatalog's
+	// FindAssetId does, M9a's S0 amendment O20), so the model's slot carries its GUID and Finalize resolves the import to
+	// its own mesh:#flat - through that GUID, or the manager's ResolveId({SGuid{}, SubId}), which answers it the same way.
 	const SAssetId64 modelId = IdOfLabel(ModelGuid, {});
 	const SAssetId64 meshId = IdOfLabel(ModelGuid, FlatMeshLabel);
 	const SAssetId64 good = test::TestId(31u);
 	const SAssetId64 broken = test::TestId(32u);
 	SCookedModel model;
-	model.Imports = { { ModelGuid, MakeSubId(FlatMeshLabel) }, { test::TestGuid(31u), 0u }, { test::TestGuid(32u), 0u } };
+	model.Imports = { { SGuid {}, MakeSubId(FlatMeshLabel) }, { test::TestGuid(31u), 0u }, { test::TestGuid(32u), 0u } };
 	model.MaterialImports = { 1u, 2u };
 	std::vector<uint8> header;
 	ASSERT_TRUE(WriteCookedModel(model, header));
 	const reflect::TypeId materialType = assets::detail::FindRefTypeId("frt.Material");
-	world.AddAsset(meshId, meshType, QuadMeshChunks(), EChunkCodec::None, assets::detail::FindRefTypeId(MeshTypeName));
+	world.Catalog.Add(SAssetId { ModelGuid, MakeSubId(FlatMeshLabel) }, meshType, assets::detail::FindRefTypeId(MeshTypeName),
+		"/Project/Test/Model.gltf#mesh:#flat");
+	world.AddChunks(meshId, QuadMeshChunks());
 	world.AddAsset(good, test::STestAssetTypes::BlobIndex, { "a material" }, EChunkCodec::None, materialType);
 	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "fail-decode: a material that does not load" }, EChunkCodec::None, materialType);
-	world.AddAsset(modelId, modelType, { ChunkText(header) }, EChunkCodec::None, assets::detail::FindRefTypeId(ModelTypeName));
+	world.Catalog.Add(SAssetId { ModelGuid, 0u }, modelType, assets::detail::FindRefTypeId(ModelTypeName), "/Project/Test/Model.gltf");
+	world.AddChunks(modelId, { ChunkText(header) });
 	world.Catalog.AddHardDependency(modelId, meshId);
 	world.Catalog.AddHardDependency(modelId, good);
 	world.Catalog.AddHardDependency(modelId, broken);
+	// On every exit, a failed ASSERT's early return included: the pool leaves the world before the world shuts down (else
+	// the world's teardown unloads into a pool still registered and the run stops there), and the streams the pool kept,
+	// blocks of the world's heap, go with the world.
+	struct SShutDownOnExit
+	{
+		test::CStreamableTestWorld& World;
+		CRecordingGeometryPool& Pool;
+		~SShutDownOnExit ()
+		{
+			World.Engine().UnregisterPool(Pool);
+			World.ShutDown();
+			Pool.Admits.clear();
+		}
+	} const shutDownOnExit { world, pool };
 
 	HAsset modelSlot;
 	HAsset oldMesh;
@@ -457,8 +480,9 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 		oldMesh = world.Table.Find(meshId);
 		ASSERT_EQ(world.StateOf(modelSlot), EAssetState::Ready);
 		ASSERT_EQ(world.StateOf(oldMesh), EAssetState::Ready);
+		ASSERT_EQ(world.Table.GetAssetId(modelSlot).Guid, ModelGuid) << "the slot carries the GUID the catalog hands out";
 		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(modelSlot));
-		EXPECT_EQ(payload.Mesh.Handle, oldMesh);
+		EXPECT_EQ(payload.Mesh.Handle, oldMesh) << "the zero GUID names the model's own mesh:#flat";
 		{
 			const TAssetPtr<graphics::SMesh> mesh = payload.Mesh.Resolve();
 			ASSERT_TRUE(mesh.IsReady());
@@ -502,9 +526,6 @@ TEST(ModelTypeTest, InAManagerItsHandlesResolveAFailedMaterialServesItsPlacehold
 	EXPECT_EQ(pool.Admits[1].Owner, newMesh) << "the mesh made again was admitted again";
 	world.Handles.push_back(std::move(again));
 	world.Pump();
-	world.Engine().UnregisterPool(pool);
-	world.ShutDown();
-	pool.Admits.clear();   // the streams it kept are blocks of the world's heap, which goes with the world
 }
 
 
