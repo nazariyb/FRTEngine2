@@ -1204,9 +1204,10 @@ TEST_F(BuildServiceTranslateTest, ARetryWhoseStepJoinedATranslatePlannedWithoutI
 
 // §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the
 // source is saved; an inspector edit of the main asset builds in memory, its step joining that Translate while it runs. The
-// edit's publication rests on the Translate's older plan and on what it read, which the save changed, and nothing else
-// builds the edit again while it stays unsaved (Ensure keeps it until the document's own file changes): so the same edit
-// builds again at once, over a Translate of the saved source, and that publication replaces the first.
+// edit's build rests on the Translate's older plan, and a registry commit (the save) landed since; nothing else builds the
+// edit again while it stays unsaved (Ensure keeps it until the document's own file changes). So that build publishes
+// nothing, and the same edit builds again at once, over a Translate of the saved source: published once. (Seen failing
+// with no rule: the header is the first source's; and on 85547b83's publish-then-rebuild: 2 publications.)
 TEST_F(BuildServiceTranslateTest, AnUnsavedEditBuiltOverATranslateThatReadTheSourceBeforeASaveBuildsAgainOverTheSavedSource)
 {
 	StartRegistry();
@@ -1234,12 +1235,15 @@ TEST_F(BuildServiceTranslateTest, AnUnsavedEditBuiltOverATranslateThatReadTheSou
 	const std::span<const uint8> bytes = location.Memory.GetBytes();
 	const FString header(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
 	EXPECT_TRUE(header.Contains("\npart alpha, saved mid-translate\n")) << "built again over the saved source: " << header.CStr();
-	EXPECT_EQ(service.GetCounters().TransientBuilds, 2u) << "the edit published over the earlier Translate, then again";
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once: the build over the earlier Translate never was";
 	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for it, once";
 	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "the unsaved edit serves";
 	std::set<SAssetId64> changed;
 	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
 	EXPECT_TRUE(changed.contains(Ship)) << "its publication listed";
+	changed.clear();
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.empty()) << "and nothing after it";
 }
 
 // Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own

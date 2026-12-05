@@ -10,7 +10,9 @@
 // - a transient build (an unsaved edit) and a CRLF source (VCS001) build in memory, publish blocks, and write nothing to
 //   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored; the CRLF source's build
 //   is journaled (B and E), the unsaved edit's is not; the unsaved build serves until its own file changes, and
-//   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild;
+//   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild; an unsaved edit's build that a
+//   registry commit overlapped (an upstream saved, its own file saved) publishes nothing and builds again, so the edit is
+//   published once, over what the registry holds (§7.9);
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log; beside a live owner it takes the owner's
 //   running step (a B line since the owner started, no E yet) for running, not crashed, and an earlier crash for one;
 // - a text reference in a §4.4 name form (`DataTable:Table#Row`) resolves through the primary directory as a recorded
@@ -118,6 +120,7 @@ constexpr FStringLiteral RhiExtensions[] = { ".rhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".upstream" };
 constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
 constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
+constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
 
 // "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
 // builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
@@ -163,16 +166,75 @@ public:
 
 const CReaderTestBuilder GReaderTestBuilder;
 
+// "Test.Document" (this suite's own): Test.Upstream for a document. Its source - a file's, or an unsaved edit's tree as
+// RunTransient writes it, which can hold no "upstream <guid>" line - names an upstream asset (SubId 0) on every line
+// "Upstream: <32 hex digits>", whose "Header" value it reads through GetUpstream (NotReady: NeedInputs; Missing or Failed: a
+// reported error). Header = "document:" + the source, then each upstream's hash in source order.
+class CDocumentTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CDocumentTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Document", "e4f5a6b7c8d94e0fa1b2c3d4e5f6a7b8"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		const std::span<const uint8> source = Context.ReadSource();
+		std::vector<hash::SContentHash> hashes;
+		FStringView rest(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		while (!rest.IsEmpty())
+		{
+			FStringView line = rest.ConsumeToken('\n');
+			const std::optional<SGuid> guid = line.RemoveFromStart("Upstream: ") ? SGuid::Parse(line) : std::nullopt;
+			if (!guid)
+			{
+				continue;
+			}
+			SBlobView blob;
+			switch (Context.GetUpstream(SAssetId { *guid, 0u }, "Header", blob))
+			{
+				case EInputResult::Ok:
+					hashes.push_back(blob.Hash);
+					break;
+				case EInputResult::NotReady:
+					return EBuildResult::NeedInputs;
+				case EInputResult::Missing:
+				case EInputResult::Failed:
+				{
+					SDiagnostic diagnostic;
+					diagnostic.Severity = ESeverity::Error;
+					diagnostic.Message = FString::Format("Test.Document: the upstream {} has no Header value", guid->ToString());
+					Context.Report(diagnostic);
+					return EBuildResult::Failed;
+				}
+			}
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "document:");
+		test::detail::AppendBytes(header, source);
+		for (const hash::SContentHash& upstream : hashes)
+		{
+			header.insert(header.end(), std::begin(upstream.Bytes), std::end(upstream.Bytes));
+		}
+		return EBuildResult::Ok;
+	}
+};
+
+const CDocumentTestBuilder GDocumentTestBuilder;
+
 const CTestImporter GCountingImporter("Test.CountingImporter", CountingExtensions, "Test.Counting", "1d7e5f0a3b2c4d6e8f9a0b1c2d3e4f50");
 const CTestImporter GRhiImporter("Test.RhiImporter", RhiExtensions, "Test.Rhi", "2e8f6a1b4c3d4e7f9a0b1c2d3e4f5061");
 const CTestImporter GUpstreamImporter("Test.UpstreamImporter", UpstreamExtensions, "Test.Upstream", "3f9a7b2c5d4e4f80ab1c2d3e4f506172");
 const CTestImporter GNondeterministicImporter("Test.NondeterministicImporter", NondeterministicExtensions, "Test.Nondeterministic",
 	"4a0b8c3d6e5f4091bc2d3e4f50617283");
 const CTestImporter GReaderImporter("Test.ReaderImporter", ReaderExtensions, "Test.Reader", "6b1d9e4f2a3c4b5d8e7f0a1b2c3d4e5f");
+const CTestImporter GDocumentImporter("Test.DocumentImporter", DocumentExtensions, "Test.Document", "7c2e0f5a3b4d4c6e9f8a1b2c3d4e5f60");
 
-const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter };
+const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter,
+	&GDocumentImporter };
 const test::CTestBuilderBase* const TestBuilderList[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&test::GNondeterministicTestBuilder, &GReaderTestBuilder };
+	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder };
 
 // The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
 reflect::SRegisterContext MakeTestRegisterContext ()
@@ -504,12 +566,34 @@ void HoldOnlyTheChosenAsset (const SBuildStepId& Step)
 	}
 }
 
+// The chosen asset's runs one after another, each let go on its own: its n-th ReadSource call (counted in GChosenReads) waits
+// until GReadsLetGo reaches n, or until GReleaseHeld (10 s at most); every other step passes.
+std::atomic<uint32> GReadsLetGo { 0u };
+
+void HoldEachReadOfTheChosenAsset (const SBuildStepId& Step)
+{
+	if (Step.Asset != GHeldAsset)
+	{
+		return;
+	}
+	const uint32 read = GChosenReads.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+	GHeldEntered.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (GReadsLetGo.load(std::memory_order_acquire) < read && !GReleaseHeld.load(std::memory_order_acquire)
+		&& std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
+}
+
 // Holds the chosen asset's step again (from its FromRead-th ReadSource call after this) until released.
 void HoldTheChosenAssetAgain (uint32 FromRead = 1u)
 {
 	ResetHeld();
 	GChosenReads.store(0u, std::memory_order_release);
 	GHoldFromRead.store(FromRead, std::memory_order_release);
+	GReadsLetGo.store(0u, std::memory_order_release);
 	GReleaseHeld.store(false, std::memory_order_release);
 }
 
@@ -1364,6 +1448,131 @@ TEST_F(BuildServiceTest, AnUnsavedBuildServesUntilItsFileChangesAndOnlyTransient
 	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
 	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, edited")));
 	EXPECT_TRUE(drain().empty());
+}
+
+// §7.9 for an unsaved edit (decision 25), without a join: D's edit builds in memory, and X's step, planned for it at the
+// edit's own revision, reads X's first bytes and waits; X is saved. The edit's build rests on that plan and a registry commit
+// landed since, so it publishes nothing and the same edit builds again at once, over the saved X: one publication, never one
+// over the first X. (Seen failing under "rebuild only when the outcome's stamp is older than the edit's own plan": published
+// over the first X; and on 85547b83, which published first and then rebuilt: 2 publications.)
+TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringItsBuildIsPublishedOnlyOverTheSavedUpstream)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "X's step, planned for "
+		"the edit, read the first bytes and waits";
+
+	const FStringView saved = "second, saved during the edit's build";
+	WriteContent("Data/X.counting", saved);
+	Rescan("/Project/Data/X.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once: the build over the first X never was";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u) << "X for the edit's first build, then over its saved bytes";
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	EXPECT_TRUE(Contains(*header, "Value: 7")) << "the edit's build";
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", saved).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "over the saved X";
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready) << "the unsaved edit serves";
+}
+
+// The same with X saved again while the edit builds again: each build that a registry commit overlapped publishes nothing,
+// and the edit is published once, over the last save, when a build ends with no commit since its oldest plan. (Seen failing
+// on 85547b83, which published each build and armed its rebuild again: 3 publications.)
+TEST_F(BuildServiceTest, AnUnsavedEditWhoseUpstreamIsSavedDuringEachOfTwoBuildsPublishesOnceOverTheLastSave)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.DrainChanged([] (SAssetId64) {});
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 1u; }, 10.0));
+	WriteContent("Data/X.counting", "second, saved during the edit's first build");
+	Rescan("/Project/Data/X.counting");
+	GReadsLetGo.store(1u, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) >= 2u; }, 10.0)) << "the edit builds again: "
+		"X's step, planned anew, read the second bytes and waits";
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 0u) << "the first build published nothing";
+
+	const FStringView last = "third, saved during the edit's second build";
+	WriteContent("Data/X.counting", last);
+	Rescan("/Project/Data/X.counting");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once, over the last save";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 3u);
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", last).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "over the last save of X";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ d }));
+}
+
+// An unsaved document's own file saved while its edit builds (an external save of a dirty document) is a registry commit
+// too: the build publishes nothing and the edit builds again, then publishes once, with the stamp its file has at that
+// publication, so the edit stays in service over the save (decision 25). (Seen failing on 85547b83, which published and
+// then rebuilt for a change of a file the edit's build never reads: 2 publications.)
+TEST_F(BuildServiceTest, AnUnsavedDocumentSavedWhileItsEditBuildsIsPublishedOnceAndStaysInService)
+{
+	constexpr FStringView xGuid = "c3d4e5f6a7b84c9d8e0f1a2b3c4d5e6f";
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/X.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", xGuid).View());
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\n", xGuid).View());
+	StartRegistry();
+	const SAssetId64 d = IdOf("/Project/Data/D.tdoc");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/X.counting"));
+	CBuildService& service = MakeService();
+	service.DrainChanged([] (SAssetId64) {});
+	service.SetReadSourceHookForTest(&HoldEachReadOfTheChosenAsset);
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml(FString::Format("Upstream: {}\nValue: 7\n", xGuid).View(), edit));
+	service.RunTransient(d, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+
+	WriteContent("Data/D.tdoc", FString::Format("Upstream: {}\nSaved: 1\n", xGuid).View());
+	Rescan("/Project/Data/D.tdoc");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ d }));
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready) << "the edit serves over the save";
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(d, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory()) << "the edit's build, in memory";
+	EXPECT_TRUE(Contains(ReadChunk(LastChunks(), d, 0u).value_or(std::vector<uint8>()), "Value: 7"));
+	changed.clear();
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.empty()) << "nothing more";
 }
 
 TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)

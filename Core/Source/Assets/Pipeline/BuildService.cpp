@@ -2207,9 +2207,6 @@ struct CBuildService::SImpl
 		uint64 PublishedRevision = 0u;
 		std::shared_ptr<const reflect::CDataTree> PendingTree;
 		uint64 PendingRevision = 0u;
-		// The published edit's build run again (CommitTransient): what it rested on - an upstream step planned before a save it
-		// joined - changed. Its revision may publish over itself once; 0: none.
-		uint64 RebuildRevision = 0u;
 		FString Failure;                        // the latest build's failure (DescribeFailure), until a later one publishes
 	};
 
@@ -4019,19 +4016,30 @@ struct CBuildService::SImpl
 			transient.InFlightRevision = 0u;
 			transient.InFlightRequest = 0u;
 		}
-		const bool bRebuild = transient.RebuildRevision != 0u && transient.RebuildRevision == Revision;
-		if (bRebuild)
-		{
-			transient.RebuildRevision = 0u;
-		}
-		std::shared_ptr<const reflect::CDataTree> rebuildTree;
+		std::shared_ptr<const reflect::CDataTree> again;
 		const auto runIt = Runs.find(Key);
 		if (runIt != Runs.end())
 		{
 			SStepOutcome& out = runIt->second->Outcome;
 			Counters.Builds += out.BuildCount;
-			if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded
-				&& (Revision > transient.PublishedRevision || (bRebuild && Revision == transient.PublishedRevision)))
+			// §7.9 for an unsaved edit: its build rests on the oldest plan it consumed - its own, a `base:` or a Translate step
+			// planned before a registry commit that it joined while it ran (the outcome's stamp). Its publication serves until
+			// the document's own file changes (decision 25), so nothing else would build the edit again over what that commit
+			// changed. So when any registry commit landed since that plan, the build publishes nothing and records no failure,
+			// and the same edit builds again now, its upstreams planned anew (the scheduler's Stamps); a newer pending edit goes
+			// first (below). Only a build no commit overlapped publishes: never one over older inputs, and once per edit.
+			const bool bOlder = Outcome.Outcome != EBuildOutcome::Cancelled && Outcome.Stamp != 0u && Outcome.Stamp < Desc.Registry->GetRevision()
+				&& Revision > transient.PublishedRevision;
+			if (bOlder)
+			{
+				out.Blocks.clear();
+				if (Outcome.Outcome == EBuildOutcome::Failed)
+				{
+					ApplyUpstreamRepairs();   // an upstream it found unreadable is rebuilt for the build again (M8 decision 2)
+				}
+				again = runIt->second->Plan.TransientTree;
+			}
+			else if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded && Revision > transient.PublishedRevision)
 			{
 				// The file's stamp now, not at the request: a save the registry committed meanwhile is already in it. The schema
 				// is the plan's, which the builder ran with.
@@ -4041,15 +4049,6 @@ struct CBuildService::SImpl
 				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
 				transient.Failure.Clear();
-				// §7.9 for an unsaved edit: its build rests on the oldest plan it consumed - a `base:` or a Translate step planned
-				// before a save that it joined while it ran (the outcome's stamp). Its publication serves until the document's
-				// own file changes (decision 25), so nothing else would build the edit again over the saved upstream: when the
-				// registry's change history shows a change it rests on since that plan (RestsOnNothingChanged, as a stored
-				// step's commit judges), the same edit builds again now, its upstream planned anew (the scheduler's Stamps).
-				if (RestsOnAChangeSince(*runIt->second, Outcome.Stamp))
-				{
-					rebuildTree = plan.TransientTree;
-				}
 			}
 			else if (Outcome.Outcome == EBuildOutcome::Failed)
 			{
@@ -4065,7 +4064,7 @@ struct CBuildService::SImpl
 				ApplyUpstreamRepairs();
 			}
 		}
-		// The latest pending edit builds next; else the published edit again, when what it rests on changed.
+		// The latest pending edit builds next; else this edit again, when a registry commit overlapped its build.
 		if (transient.PendingTree && transient.InFlightRevision == 0u)
 		{
 			std::shared_ptr<const reflect::CDataTree> tree = std::move(transient.PendingTree);
@@ -4073,10 +4072,9 @@ struct CBuildService::SImpl
 			transient.PendingTree.reset();
 			StartTransient(Id, std::move(tree), revision);
 		}
-		else if (rebuildTree && transient.InFlightRevision == 0u)
+		else if (again && transient.InFlightRevision == 0u)
 		{
-			transient.RebuildRevision = Revision;
-			StartTransient(Id, std::move(rebuildTree), Revision);
+			StartTransient(Id, std::move(again), Revision);
 		}
 	}
 
