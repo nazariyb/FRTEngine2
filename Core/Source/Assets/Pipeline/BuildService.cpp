@@ -2194,9 +2194,6 @@ struct CBuildService::SImpl
 	bool bLogsOpen = false;                     // the owner's logs are open for appending (until Quiesce closes them)
 	bool bQuiesced = false;                     // the gate: no step starts (Quiesce's first act); finished ones still commit
 	std::map<FString, SBuildStateEntry> Entries;   // by step text: the latest of each step, the log's and this run's
-	// By step text: the plan stamp (SStepPlan::Stamp) of the run whose entry Entries holds, for those this run appended; none
-	// (0) for the log's. An entry never replaces one a newer plan's run appended (AppendState).
-	std::map<FString, uint64> EntryPlanStamps;
 	std::map<FString, std::optional<hash::SContentHash>> Crashed;   // by step text
 	std::map<SAssetId64, SAssetState> Assets;
 	std::map<SAssetId64, STransientState> Transients;
@@ -2989,7 +2986,10 @@ struct CBuildService::SImpl
 		}
 		else if (const std::optional<SAssetId64> id = ParseStoreKey(Key); id && !bQuiesced)
 		{
-			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then).
+			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then), from
+			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
+			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
+			CommitUpstreamRuns();
 			SPlanResult plan = MakePlan(*id, EStepKind::Store);
 			if (!plan.Run)
 			{
@@ -3014,7 +3014,9 @@ struct CBuildService::SImpl
 		else if (const std::optional<SAssetId64> record = ParseTranslateKey(Key); record && !bQuiesced)
 		{
 			// A record's Translate step its steps need (GetIntermediate, M9a decision 12), planned now with what its state arms
-			// (a repair, a Retry), which it takes. Never requested: its run commits its entry itself.
+			// (a repair, a Retry), which it takes. Never requested: its run commits its entry itself - and the commit of its last
+			// run may still be queued, which goes into Entries first, as for a Store step above.
+			CommitUpstreamRuns();
 			SPlanResult plan = MakeTranslatePlan(*record);
 			if (!plan.Run)
 			{
@@ -3120,7 +3122,8 @@ struct CBuildService::SImpl
 	 * DeterminismMismatches, as EnsureCheck does, and its result is kept for the service (CheckedTranslates). A request that
 	 * joined such a run (an Ensure of a `base:`) appends nothing more for it (SStepRun::bEntryCommitted). A cancelled run
 	 * commits nothing else: its result is discarded, as a cancelled request's is, and the next run of the step records what
-	 * it finds. Owner thread: before every commit round's commits and every Ensure.
+	 * it finds. Owner thread: before every commit round's commits and every Ensure, and in Resolve before an upstream is
+	 * planned - inside the scheduler's HandleNeed, so it calls nothing of the scheduler.
 	 */
 	void CommitUpstreamRuns ()
 	{
@@ -3181,7 +3184,7 @@ struct CBuildService::SImpl
 				if (!commit.bStateHit || previous == nullptr || !(commit.Entry.Source == previous->Source)
 					|| commit.Entry.AnalyzeStamp != previous->AnalyzeStamp || plan.bRecordKeyBlob || commit.Entry.FileStamps != previous->FileStamps)
 				{
-					AppendState(commit.Entry, plan.Stamp);
+					AppendState(commit.Entry);
 					run.bEntryCommitted = true;
 				}
 				if (commit.Entry.Status == EBuildStatus::Ok)
@@ -3203,10 +3206,12 @@ struct CBuildService::SImpl
 				{
 					entry.Diagnostics = commit.Diagnostics;
 				}
-				entry.Key = previous != nullptr ? previous->Key : hash::SContentHash {};
-				entry.Locations = previous != nullptr ? previous->Locations : std::vector<SDdcValueLocation> {};
-				entry.ValueNames = previous != nullptr ? previous->ValueNames : std::vector<FString> {};
-				AppendState(entry, plan.Stamp);
+				// Beside the newest good output recorded for the step (FindLastGood), taken before this failure is.
+				const SBuildStateEntry* const lastGood = FindLastGood(plan);
+				entry.Key = lastGood != nullptr ? lastGood->Key : hash::SContentHash {};
+				entry.Locations = lastGood != nullptr ? lastGood->Locations : std::vector<SDdcValueLocation> {};
+				entry.ValueNames = lastGood != nullptr ? lastGood->ValueNames : std::vector<FString> {};
+				AppendState(entry);
 				run.bEntryCommitted = true;
 			}
 		}
@@ -3326,25 +3331,18 @@ struct CBuildService::SImpl
 	}
 
 	/**
-	 * Records Entry, a run's, as its step's latest (Entries, BuildState.log), unless a run of the step planned at a newer
-	 * revision recorded one already (PlanStamp, the run's SStepPlan::Stamp, older than EntryPlanStamps'): a request that rode
-	 * a finished step commits only at the next Tick (or, in the deterministic commit order, once every earlier request has),
-	 * and meanwhile a step that needs it, planned after a registry commit, may have had the key run anew and its upstream
-	 * commit record what that newer run found (the scheduler's Stamps). The older entry is left out, so the newest stays the
-	 * step's latest here and the log's last; the request still commits what it rode. Runs of one key never overlap, so with
-	 * equal stamps the order they end in is the order they record in.
+	 * Records Entry, a run's, as its step's latest (Entries, BuildState.log): a step's latest entry is the one recorded last.
+	 * A request that rode a finished step commits only at the next Tick (or, in the deterministic commit order, once every
+	 * earlier request has), and meanwhile a step that needs it, planned after a registry commit, may have had the key run
+	 * anew and its upstream commit recorded what that newer run found (the scheduler's Stamps): the request's older entry is
+	 * then recorded after it and stays the latest until the step is planned again, at the cost of one worker DDC hit, here or
+	 * at the next start (§7.5's known limit). Entries are keyed by what their run read, so an older one is never judged
+	 * current for newer inputs; a failure keeps the newest good output recorded as its last good one (FindLastGood).
 	 */
-	void AppendState (const SBuildStateEntry& Entry, uint64 PlanStamp)
+	void AppendState (const SBuildStateEntry& Entry)
 	{
-		const FString step = Entry.Step.ToString();
-		uint64& newest = EntryPlanStamps[step];
-		if (PlanStamp != 0u && newest > PlanStamp)
-		{
-			return;
-		}
-		newest = std::max(newest, PlanStamp);
 		InvalidateJudgements();   // they may point at the entry this replaces
-		Entries[step] = Entry;
+		Entries[Entry.Step.ToString()] = Entry;
 		if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
 		{
 			FString error;
@@ -3357,6 +3355,24 @@ struct CBuildService::SImpl
 				log::Warning(log::Assets, "build step {}: BuildState.log refused its record: {}", Entry.Step.ToString(), error);
 			}
 		}
+	}
+
+	/**
+	 * The last good output a failure of Plan's step keeps beside it (§7.9), taken before that failure is recorded: the step's
+	 * latest entry (Entries) when it is no crash's and has locations - the newest good output recorded for the step, a
+	 * success's or a failure's last good one - else the entry the run was planned with (Plan.Previous, whatever it holds),
+	 * else none. With no other run of the step recorded while this one ran, both are the same entry. They differ when one
+	 * was: a request's success that committed after a run of the step was planned anew for a dependent (the scheduler's
+	 * Stamps), whose plan never saw it.
+	 */
+	[[nodiscard]] const SBuildStateEntry* FindLastGood (const SStepPlan& Plan) const
+	{
+		if (const auto entry = Entries.find(Plan.StepText);
+			entry != Entries.end() && entry->second.Status != EBuildStatus::Crashed && !entry->second.Locations.empty())
+		{
+			return &entry->second;
+		}
+		return Plan.Previous ? &*Plan.Previous : nullptr;
 	}
 
 	void MarkDecided (SAssetState& State, EAssetStatus Status)
@@ -3631,7 +3647,7 @@ struct CBuildService::SImpl
 				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp || run->Plan.bRecordKeyBlob
 				|| out.Entry.FileStamps != run->Plan.Previous->FileStamps))
 			{
-				AppendState(out.Entry, run->Plan.Stamp);
+				AppendState(out.Entry);
 			}
 			if (out.Entry.Status == EBuildStatus::Ok)
 			{
@@ -3722,6 +3738,10 @@ struct CBuildService::SImpl
 		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source
 			&& out.Entry.AnalyzeStamp == run->Plan.Previous->AnalyzeStamp && !run->Plan.bRecordKeyBlob
 			&& out.Entry.FileStamps == run->Plan.Previous->FileStamps;
+		// The newest good output recorded for the step (FindLastGood), taken before this failure is recorded: what the failure
+		// keeps beside it, and what stays in service.
+		const SBuildStateEntry* const found = FindLastGood(run->Plan);
+		const std::optional<SBuildStateEntry> lastGood = found != nullptr ? std::optional<SBuildStateEntry>(*found) : std::nullopt;
 		if (out.bCrashRefused)
 		{
 			++Counters.CrashedRefusals;
@@ -3743,11 +3763,11 @@ struct CBuildService::SImpl
 					entry.Diagnostics.push_back(line);
 				}
 			}
-			if (run->Plan.Previous)
+			if (lastGood)
 			{
-				entry.Key = run->Plan.Previous->Key;
-				entry.Locations = run->Plan.Previous->Locations;
-				entry.ValueNames = run->Plan.Previous->ValueNames;
+				entry.Key = lastGood->Key;
+				entry.Locations = lastGood->Locations;
+				entry.ValueNames = lastGood->ValueNames;
 			}
 			else
 			{
@@ -3755,20 +3775,20 @@ struct CBuildService::SImpl
 				entry.Locations.clear();
 				entry.ValueNames.clear();
 			}
-			AppendState(entry, run->Plan.Stamp);
+			AppendState(entry);
 		}
 		log::Error(log::Assets, "{}: {}", run->Plan.AssetMountPath, why);
 		// A failed step keeps its last good output in service; a crashed one does not (decision 54: Ensure answers Failed,
 		// naming the step, until a Retry or a source change), so nothing older is published for it.
-		const std::vector<SDdcValueLocation>* lastGood = !out.bCrashRefused && run->Plan.Previous && run->Plan.Previous->Status != EBuildStatus::Crashed
-			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
+		const std::vector<SDdcValueLocation>* published = !out.bCrashRefused && lastGood && lastGood->Status != EBuildStatus::Crashed
+			&& !lastGood->Locations.empty() ? &lastGood->Locations : nullptr;
 		if (bKeepUnsaved && !out.bCrashRefused)
 		{
 			MarkCommitted(state, EAssetStatus::Ready, Outcome);   // the unsaved transient still serves
 		}
-		else if (lastGood != nullptr)
+		else if (published != nullptr)
 		{
-			Publish(Id, *lastGood);
+			Publish(Id, *published);
 			MarkCommitted(state, EAssetStatus::Ready, Outcome);
 		}
 		else

@@ -108,6 +108,10 @@ std::atomic<uint32> GBarrierArrived { 0u };
 // How long the importer's Translate takes, in ms: long enough, where a case sets it, that Translate steps made at once
 // for one record would all run before any stored its value (so sharing one step is what keeps the count at 1).
 std::atomic<uint32> GTranslateDelayMs { 0u };
+// While set when a Translate call starts, it fails that call (BUILD001) after it reads the source - so a held Translate
+// fails as it was asked when it started, whatever the toggle says when it is let go - recording no input: a failure a later
+// plan finds again unless that plan carries a Retry.
+std::atomic<bool> GTranslateFails { false };
 
 void ResetCounts ()
 {
@@ -116,6 +120,7 @@ void ResetCounts ()
 	{
 		count->store(0u, std::memory_order_release);
 	}
+	GTranslateFails.store(false, std::memory_order_release);
 }
 
 void CountSourceRead (const SBuildStepId& /*Step*/)
@@ -261,13 +266,24 @@ public:
 	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
 	{
 		GTranslateRuns.fetch_add(1u, std::memory_order_acq_rel);
+		const bool bFail = GTranslateFails.load(std::memory_order_acquire);
 		static std::atomic<uint32> runs { 0u };   // never reset: no two runs in the process write the same "run" line
 		const uint32 run = runs.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 		std::this_thread::sleep_for(std::chrono::milliseconds(GTranslateDelayMs.load(std::memory_order_acquire)));
 		const FStringView folder = GetMountPathParent(Context.GetAsset().MountPath);
+		const std::span<const uint8> source = Context.ReadSource();
+		if (bFail)
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.TranslatingImporter: asked to fail (GTranslateFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
-		for (FStringView line : SplitLines(AsText(Context.ReadSource())))
+		for (FStringView line : SplitLines(AsText(source)))
 		{
 			if (line.StartsWith('#'))
 			{
@@ -634,7 +650,8 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr, float VerifyPercent = 0.0f)
+	// MaxInFlight: steps on workers at once (0: the pool's eight).
+	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr, float VerifyPercent = 0.0f, uint32 MaxInFlight = 0u)
 	{
 		CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
 		Chunks.push_back(std::make_unique<CDdcChunkSource>(ddc.GetRoot()));
@@ -648,6 +665,7 @@ protected:
 		desc.bWriter = bWriter;
 		desc.Target = ETarget::Win64_D3D12;
 		desc.VerifyPercent = VerifyPercent;
+		desc.MaxInFlight = MaxInFlight;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
 		EXPECT_NE(service, nullptr) << error.CStr();
@@ -1200,6 +1218,41 @@ TEST_F(BuildServiceTranslateTest, ARetryWhoseStepJoinedATranslatePlannedWithoutI
 	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
 	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
 	EXPECT_EQ(GTranslateRuns.load(), 2u);
+}
+
+// The record's Translate step planned anew after its last run finished, while that run's commit still waits: the
+// Translate failed (F0, recorded); the main asset is retried, and a part's step plans the Translate again with the Retry
+// (T2), which succeeds - and nothing commits it yet (only the pool's completions are pumped, never a service call that
+// commits). The main asset's step, requested while T2 ran (after an unrelated save) and held in the queue by one step at a
+// time, needs the Translate step once T2's node is gone; the one planned for it first records what T2's run found, so it
+// is a state hit of T2's entry, not F0 found again. (Seen failing with neither of Resolve's two drains: the main asset
+// Failed, its Translate step finding F0 again.)
+TEST_F(BuildServiceTranslateTest, ATranslatePlannedAnewAfterItsLastRunFinishedPlansFromWhatThatRunRecorded)
+{
+	StartRegistry();
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: F0 recorded";
+	GTranslateFails.store(false, std::memory_order_release);
+	service.Retry(Ship);
+
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "T2, planned with the "
+		"Retry for the part, waits";
+	WriteContent("Цілі/Інше.notl", "an unrelated file");
+	Rescan({ "/Project/Цілі/Інше.notl" });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "requested while T2 runs: queued behind it";
+	GTranslateRelease.store(true, std::memory_order_release);
+	// T2 ends (its commit queued), the part builds and lets T2's node go, then the main asset's step needs the Translate step.
+	(void)test::WaitUntil([this] { Pool->PumpCompletions(); return GMainBuilds.load(std::memory_order_acquire) > 0u; }, std::chrono::seconds(5));
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(GPartBuilds.load(), 1u) << "the premise: the part built over T2";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "F0's and T2's: the Translate step planned anew found T2's entry current";
 }
 
 // §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the

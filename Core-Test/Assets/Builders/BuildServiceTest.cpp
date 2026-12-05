@@ -587,6 +587,47 @@ void HoldEachReadOfTheChosenAsset (const SBuildStepId& Step)
 	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
 }
 
+// HoldOnlyTheChosenAsset, and beside it a second asset (GSecondAsset) let go on its own: its step from its GSecondFromRead-th
+// ReadSource call on (counted in GSecondReads) waits until GReleaseSecond (10 s at most), counted in GSecondEntered.
+FString GSecondAsset;
+std::atomic<uint32> GSecondFromRead { 1u };
+std::atomic<uint32> GSecondReads { 0u };
+std::atomic<uint32> GSecondEntered { 0u };
+std::atomic<bool> GReleaseSecond { true };
+
+void HoldTheChosenAssetAndASecond (const SBuildStepId& Step)
+{
+	HoldOnlyTheChosenAsset(Step);
+	if (Step.Asset != GSecondAsset || GSecondReads.fetch_add(1u, std::memory_order_acq_rel) + 1u < GSecondFromRead.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	GSecondEntered.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!GReleaseSecond.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+// A case's hold of the second asset (written before the hook is installed), released however the case ends.
+struct SHoldASecondAsset
+{
+	SHoldASecondAsset (const SGuid& Asset, uint32 FromRead)
+	{
+		GSecondAsset = Asset.ToString();
+		GSecondReads.store(0u, std::memory_order_release);
+		GSecondEntered.store(0u, std::memory_order_release);
+		GSecondFromRead.store(FromRead, std::memory_order_release);
+		GReleaseSecond.store(false, std::memory_order_release);
+	}
+
+	~SHoldASecondAsset () { GReleaseSecond.store(true, std::memory_order_release); }
+
+	SHoldASecondAsset (const SHoldASecondAsset&) = delete;
+	SHoldASecondAsset& operator= (const SHoldASecondAsset&) = delete;
+};
+
 // Holds the chosen asset's step again (from its FromRead-th ReadSource call after this) until released.
 void HoldTheChosenAssetAgain (uint32 FromRead = 1u)
 {
@@ -1284,9 +1325,11 @@ TEST_F(BuildServiceTest, AStepThatReadsAFileNoImporterClaimsIsPlannedAgainWhenTh
 // In the deterministic commit order a request commits only once every earlier one has: X's own request rides a step that
 // finished and waits behind E's; X is saved; D, planned after the save, needs X: the finished step is older than D's plan,
 // so X runs anew for D, and that run's upstream commit records the saved bytes. X's request then commits what it rode, the
-// first bytes, but records nothing over the newer run's entry: that stays X's latest, here and as BuildState.log's last line
-// for X, so the next Ensure of X finds it current on the main thread instead of building again.
-TEST_F(BuildServiceTest, ARequestCommittingAfterANewerRunOfItsStepRecordedLeavesThatRunsEntryTheLatest)
+// first bytes, and records that entry after the newer run's: the latest entry is the one recorded last (§7.5's known
+// limit). It is keyed by what its run read, so it is never taken as current for the saved bytes: the next Ensure of X
+// plans again and finds the newer run's output in the DDC - no builder, one DDC hit - and records it again as the latest.
+// (Seen failing with the commit decided as of now: Ready over the first bytes.)
+TEST_F(BuildServiceTest, ARequestCommittingAfterANewerRunOfItsStepRecordedIsNeverTakenAsCurrentForTheNewerBytes)
 {
 	WriteContent("Data/E.counting", "earlier");
 	WriteContent("Data/X.counting", "first");
@@ -1324,24 +1367,159 @@ TEST_F(BuildServiceTest, ARequestCommittingAfterANewerRunOfItsStepRecordedLeaves
 
 	const std::optional<SBuildStepId> step = service.FindStep(x);
 	ASSERT_TRUE(step.has_value());
-	std::optional<SBuildStateEntry> last;
-	for (const SBuildStateEntry& entry : ReadEntries(ProjectDir()))
+	const auto lastLineOfX = [this, &step]
 	{
-		if (entry.Step == *step)
+		std::optional<SBuildStateEntry> last;
+		for (const SBuildStateEntry& entry : ReadEntries(ProjectDir()))
 		{
-			last = entry;
+			if (entry.Step == *step)
+			{
+				last = entry;
+			}
 		}
-	}
-	ASSERT_TRUE(last.has_value());
-	EXPECT_EQ(last->Source.Hash, hash::HashContent(ToBytes(saved))) << "BuildState.log's last line for X is the newer run's";
+		return last;
+	};
+	const std::optional<SBuildStateEntry> before = lastLineOfX();
+	ASSERT_TRUE(before.has_value());
+	ASSERT_EQ(before->Source.Hash, hash::HashContent(ToBytes("first"))) << "the premise: the request's older entry was recorded last";
 
 	service.ResetCounters();
 	test::GCountingTestBuilder.ResetBuildCount();
-	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Ready) << "its latest entry is current on the main thread";
+	Ddc.ResetCounters();
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building) << "decided as of its plan: planned again, and the "
+		"latest entry, the first bytes', is not current";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
 	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("counting:{}", saved).View())));
-	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
-	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u) << "the newer run's output, from the DDC";
+	EXPECT_EQ(service.GetCounters().DdcHits, 1u);
+	const std::optional<SBuildStateEntry> after = lastLineOfX();
+	ASSERT_TRUE(after.has_value());
+	EXPECT_EQ(after->Source.Hash, hash::HashContent(ToBytes(saved))) << "BuildState.log's last line for X is the saved bytes' again";
 	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+	ASSERT_TRUE(header.has_value());
+	const hash::SContentHash xHash = hash::HashContent(ToBytes(FString::Format("counting:{}", saved).View()));
+	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
+	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
+		<< "D over the saved X";
+}
+
+// The deterministic commit order again: X's own request rides a step that built X over its upstream B and waits behind E's;
+// B goes, so X now fails in its builder; D, planned after that, needs X, runs it anew and records that failure - with no
+// last good output, as X's success is not recorded yet. X's request then records its success after the failure: the
+// latest entry, so X's next failure keeps that success's output as its last good one (§7.9), in this service and the next.
+// (Seen failing on 85547b83, which left the older success out: Failed, with nothing to serve.)
+TEST_F(BuildServiceTest, ANewerFailureRecordedBeforeAnOlderRequestsSuccessKeepsThatSuccessAsLastGood)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	std::vector<uint8> first = ToBytes(FString::Format("upstream:upstream {}\n", bGuid.ToString()).View());
+	const hash::SContentHash bHash = hash::HashContent(ToBytes("counting:bee"));
+	first.insert(first.end(), std::begin(bHash.Bytes), std::end(bHash.Bytes));
+	{
+		const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+		CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+		service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+		Ddc.ResetCounters();
+		ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+		ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 2u; }, 10.0)) << "B, then X over it";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // X's run's end is handled; its request waits behind E's
+
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+		Rescan("/Project/Data");
+		ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+		// X's request's run built twice (before and after B was built), D once (it needs X), and X's run for D once.
+		ASSERT_TRUE(service.PumpUntil([] { return test::GUpstreamTestBuilder.GetBuildCount() >= 4u; }, 10.0)) << "X ran anew for D";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // its failure is recorded
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+		service.SetReadSourceHookForTest(nullptr);
+		ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "the premise: X's request committed what "
+			"it rode";
+
+		EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+		EXPECT_TRUE(Failure(service, x).Contains("has no Header value")) << Failure(service, x).CStr();
+		EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "its last good output serves";
+		Services.clear();
+	}
+	CBuildService& warm = MakeService();
+	EXPECT_EQ(warm.EnsureNow(x), EEnsureResult::Ready) << Failure(warm, x).CStr();
+	EXPECT_TRUE(Failure(warm, x).Contains("has no Header value")) << Failure(warm, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "and in the next service";
+}
+
+// The mirror: X's run planned anew for D (with no last good output: X's success is not recorded yet) is held until X's
+// request has recorded its success, then fails. The failure, recorded after the success, keeps it as its last good output -
+// the newest good output recorded for the step, not the entry its plan saw (FindLastGood) - in this service and the next.
+// (Seen failing with the fallback taken from the run's plan only, and on 85547b83: Failed, with nothing to serve.)
+TEST_F(BuildServiceTest, AFailurePlannedBeforeTheSuccessItFollowsKeepsThatSuccessAsLastGood)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	std::vector<uint8> first = ToBytes(FString::Format("upstream:upstream {}\n", bGuid.ToString()).View());
+	const hash::SContentHash bHash = hash::HashContent(ToBytes("counting:bee"));
+	first.insert(first.end(), std::begin(bHash.Bytes), std::end(bHash.Bytes));
+	{
+		const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+		// X's third read: its run for D (its own request's run reads twice, before and after B is built).
+		const SHoldASecondAsset holdX(xGuid, 3u);
+		CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+		service.SetReadSourceHookForTest(&HoldTheChosenAssetAndASecond);
+		Ddc.ResetCounters();
+		ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+		ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 2u; }, 10.0)) << "B, then X over it";
+		(void)service.PumpUntil([] { return false; }, 0.5);   // X's run's end is handled; its request waits behind E's
+
+		std::error_code ec;
+		ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+		Rescan("/Project/Data");
+		ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GSecondEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "X's run for D, planned "
+			"before X's success was recorded, waits";
+		GReleaseHeld.store(true, std::memory_order_release);   // E's request, then X's, commit
+		ASSERT_TRUE(service.PumpUntil([this, x] { return ReadChunk(LastChunks(), x, 0u).has_value(); }, 10.0)) << "X's request recorded "
+			"and published its success";
+		GReleaseSecond.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+		service.SetReadSourceHookForTest(nullptr);
+		ASSERT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 4u) << "the premise: X's request's run twice, D once, X's run for D once";
+
+		EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+		EXPECT_TRUE(Failure(service, x).Contains("has no Header value")) << Failure(service, x).CStr();
+		EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "its last good output serves";
+		Services.clear();
+	}
+	CBuildService& warm = MakeService();
+	EXPECT_EQ(warm.EnsureNow(x), EEnsureResult::Ready) << Failure(warm, x).CStr();
+	EXPECT_TRUE(Failure(warm, x).Contains("has no Header value")) << Failure(warm, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(first)) << "and in the next service";
 }
 
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
