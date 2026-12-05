@@ -247,8 +247,6 @@ struct SDeclaredValue
 	FString Name;
 	hash::SContentHash Hash;
 	uint64 Size = 0u;
-
-	[[nodiscard]] bool operator== (const SDeclaredValue&) const = default;
 };
 
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
@@ -790,13 +788,6 @@ struct SStepOutcome
 	// The stored upstream outputs this run found unreadable (GetUpstream; also in the service's CDamagedUpstreams, which any
 	// failed commit may take first): its failed request runs again for them (CommitStore, M8 decision 2).
 	std::vector<SDamagedUpstream> DamagedUpstreams;
-	// A step fed by its record's Translate step: the values it keyed, from the summary it was handed (ReadDeclared), so its
-	// commit can tell whether the Translate step's current entry still holds them (RestsOnNothingChanged).
-	std::vector<SDeclaredValue> Declared;
-	// The stamps of the File inputs in Entry this run read whole between two equal stats (built, or judged current for a
-	// hit), every step's: never recorded (Entry.FileStamps keeps a Translate step's only). Its commit judges by them a file
-	// the registry's change history lists no change of - a meta, a file no importer claims (RestsOnNothingChanged).
-	std::vector<SBuildFileStamp> ReadStamps;
 };
 
 struct SStepRun
@@ -1307,19 +1298,13 @@ public:
 		return Out.IsValid();
 	}
 
-	// A File input's stamp: recorded for a Translate step only (RecordsFileStamps), kept for its commit's judgement for every
-	// step (SStepOutcome::ReadStamps).
+	// A File input's stamp, kept for a Translate step only (RecordsFileStamps).
 	void NoteStamp (std::optional<SBuildFileStamp>& Stamp)
 	{
-		if (!Stamp)
+		if (Stamp && RecordsFileStamps(Plan))
 		{
-			return;
+			NoteFileStamp(FileStamps, std::move(*Stamp));
 		}
-		if (RecordsFileStamps(Plan))
-		{
-			NoteFileStamp(FileStamps, *Stamp);
-		}
-		NoteFileStamp(ReadStamps, std::move(*Stamp));
 	}
 
 	static hash::SContentHash HashPathResolution (const SAssetId& Id) noexcept
@@ -1341,8 +1326,7 @@ public:
 	std::vector<uint8> LazySource;
 	STargetView Target;
 	std::vector<SDdcInput> Inputs;
-	std::vector<SBuildFileStamp> FileStamps;   // of the File inputs read whole between two equal stats (a Translate step's)
-	std::vector<SBuildFileStamp> ReadStamps;   // the same, every step's (SStepOutcome::ReadStamps)
+	std::vector<SBuildFileStamp> FileStamps;   // of the File inputs read whole between two equal stats
 	std::vector<FString> Needed;
 	std::vector<SAssetId> References;
 	std::vector<SDiagnostic> Diagnostics;
@@ -1543,7 +1527,6 @@ public:
 			{
 				return std::move(*failed);
 			}
-			Out.Declared = declared;
 		}
 
 		// 1. The source: read whole, hashed, and stamped with the registry's stat when the file still has it. A step whose key
@@ -1629,13 +1612,12 @@ public:
 		}
 
 		// 4. BuildState: the recorded entry is still current. A Translate step's File inputs' stamps are taken anew as they are
-		// judged (RecordsFileStamps); every step's are kept for its commit (ReadStamps).
+		// judged (RecordsFileStamps).
 		std::vector<SBuildFileStamp> stamps;
 		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey
-			&& AreInputsCurrent(Plan.Previous->Inputs, &stamps))
+			&& AreInputsCurrent(Plan.Previous->Inputs, RecordsFileStamps(Plan) ? &stamps : nullptr))
 		{
-			Out.ReadStamps = stamps;
-			Out.Entry.FileStamps = RecordsFileStamps(Plan) ? std::move(stamps) : std::vector<SBuildFileStamp> {};
+			Out.Entry.FileStamps = std::move(stamps);
 			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty())
 			{
 				Out.Entry.Key = Plan.Previous->Key;
@@ -1682,9 +1664,9 @@ public:
 		if (!Plan.bBypass)
 		{
 			SDdcManifestMatch match;
-			// The stamps of every input set the manifest tried: kept for the matched set's files (recorded for a Translate step).
+			// The stamps of every input set the manifest tried, a Translate step's: kept for the matched set's files.
 			std::vector<SBuildFileStamp> judged;
-			std::vector<SBuildFileStamp>* const judging = &judged;
+			std::vector<SBuildFileStamp>* const judging = RecordsFileStamps(Plan) ? &judged : nullptr;
 			const auto isCurrent = [this, judging] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, Input, judging); };
 			std::optional<SDdcRecord> record = Plan.Ddc->Get(Plan.Bucket, Out.Entry.StaticKey, isCurrent, EDdcRead::MetadataOnly, &match);
 			if (record)
@@ -1704,11 +1686,7 @@ public:
 							[&stamp] (const SDdcInput& Input) { return Input.Kind == "File" && Input.Name == stamp.Name; });
 						if (bMatched)
 						{
-							if (RecordsFileStamps(Plan))
-							{
-								NoteFileStamp(Out.Entry.FileStamps, stamp);
-							}
-							NoteFileStamp(Out.ReadStamps, std::move(stamp));
+							NoteFileStamp(Out.Entry.FileStamps, std::move(stamp));
 						}
 					}
 					Out.Entry.Status = EBuildStatus::Ok;
@@ -1746,14 +1724,12 @@ public:
 				// input file or upstream that appears), not only at a Retry or a change of the step's own key.
 				Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
 				Out.Entry.FileStamps = std::move(BuildFileStamps);
-				Out.ReadStamps = std::move(BuildReadStamps);
 				return Fail(FString::Format("the {} builder failed", Plan.BuilderName));
 		}
 		if (const FString why = CheckOutputs(outputs, Plan.Translator == nullptr); !why.IsEmpty())
 		{
 			Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
 			Out.Entry.FileStamps = std::move(BuildFileStamps);
-			Out.ReadStamps = std::move(BuildReadStamps);
 			return Fail(FString::Format("the {} builder's outputs cannot be stored: {}", Plan.BuilderName, why));
 		}
 
@@ -1792,7 +1768,6 @@ public:
 		Out.Entry.Locations = std::move(locations);
 		Out.Entry.ValueNames = std::move(names);
 		Out.Entry.FileStamps = std::move(BuildFileStamps);
-		Out.ReadStamps = std::move(BuildReadStamps);
 		Out.Entry.Status = EBuildStatus::Ok;
 		return Succeed();
 	}
@@ -1965,7 +1940,6 @@ private:
 		OutNeeded = std::move(context.Needed);
 		OutDiagnostics = std::move(context.Diagnostics);
 		BuildFileStamps = std::move(context.FileStamps);
-		BuildReadStamps = std::move(context.ReadStamps);
 		return result;
 	}
 
@@ -2059,10 +2033,6 @@ private:
 		{
 			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
 		}
-		// What it read, never recorded (an in-memory step writes no BuildState), for its commit's judgement of whether any of
-		// it changed while it ran (RestsOnNothingChanged).
-		Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
-		Out.ReadStamps = std::move(BuildReadStamps);
 		if (result == EBuildResult::NeedInputs)
 		{
 			Out.bRestarted = true;
@@ -2118,7 +2088,6 @@ private:
 	SStepOutcome& Out;
 	CBuildStepContext& Step;
 	std::vector<SBuildFileStamp> BuildFileStamps;   // the last Build's File inputs' stamps (CBuildContext::FileStamps)
-	std::vector<SBuildFileStamp> BuildReadStamps;   // ... every step's (CBuildContext::ReadStamps)
 };
 
 // One live step callable in the service's count (SImpl::LiveSteps): counted when made, uncounted when destroyed. Move-only,
@@ -2700,15 +2669,6 @@ struct CBuildService::SImpl
 	}
 
 	/**
-	 * Whether every input Entry recorded can be judged current with no I/O, and is: Schema, Path, Remap and absent-asset
-	 * inputs from the registry and the types; a File input by the registry's hash of it, else - the registry hashes no file
-	 * without a record - by the stamp Entry recorded it at while the registry's stat of the file is still that one; an
-	 * Upstream input by the Upstream rule (JudgeUpstream, M9a decision 12: its step's own entry current by this rule and
-	 * recording the input's hash for the named value). False also when one needs a read: the step runs on a worker then.
-	 * Depth: how many upstream judgements down this is (a guard; the memo already ends a recorded cycle). OutUpstreams gets
-	 * the scheduler keys of the upstream steps found current.
-	 */
-	/**
 	 * Whether a recorded input that names no file and no upstream is current on the main thread, now: a Schema input by the
 	 * types; a Path, Remap or absent-asset input by the registry's resolution, as the build recorded it (the one resolution
 	 * ResolvePathText, FindRemapTarget and GetUpstream make). False for any other kind.
@@ -2738,6 +2698,15 @@ struct CBuildService::SImpl
 		return false;
 	}
 
+	/**
+	 * Whether every input Entry recorded can be judged current with no I/O, and is: Schema, Path, Remap and absent-asset
+	 * inputs from the registry and the types; a File input by the registry's hash of it, else - the registry hashes no file
+	 * without a record - by the stamp Entry recorded it at while the registry's stat of the file is still that one; an
+	 * Upstream input by the Upstream rule (JudgeUpstream, M9a decision 12: its step's own entry current by this rule and
+	 * recording the input's hash for the named value). False also when one needs a read: the step runs on a worker then.
+	 * Depth: how many upstream judgements down this is (a guard; the memo already ends a recorded cycle). OutUpstreams gets
+	 * the scheduler keys of the upstream steps found current.
+	 */
 	bool AreInputsCurrentOnMainThread (const SStepPlan& Plan, const SBuildStateEntry& Entry, uint32 Depth, std::vector<FString>& OutUpstreams)
 	{
 		const CRegistryView& view = Desc.Registry->Live();
@@ -3412,192 +3381,19 @@ struct CBuildService::SImpl
 	 * stamp folds in. A registry commit after that plan - the source or a companion saved again, an upstream's file changed -
 	 * or a builder registered since the request leaves the decision older than now, so the next Ensure plans again and judges
 	 * the entry the step recorded against the registry now: a step that read the earlier bytes builds again, one the commit
-	 * did not touch is found current on the main thread. Without a commit in between, nothing changes: the next Ensure
-	 * answers at once. The builder registry needs no stamp: a barrier's Gate cancels every request and step before builders
-	 * change, and a first module load only adds builders no live plan used.
-	 *
-	 * When the registry's change history shows that nothing the result rests on changed since that plan, the decision is
-	 * as of now instead (DecideRegistryRevision): a commit that only unrelated saves landed during is current, so a step
-	 * with no main-thread fast path (an in-memory step, a Transient builder's, one -Ddc:Verify selects, one whose recorded
-	 * settings are gone) is not planned again on a worker after every such save, and under saves faster than its steps a
-	 * load still becomes Ready.
+	 * did not touch is found current on the main thread - or, with no main-thread fast path (an in-memory step, a Transient
+	 * builder's, one -Ddc:Verify selects, one whose recorded settings are gone, or one resting on such an upstream or a
+	 * failed one), runs again on a worker, so while commits land faster than it runs its load stays Building (a known
+	 * limit, §7.9). Without a commit in between, nothing changes: the next Ensure answers at once. The builder registry
+	 * needs no stamp: a barrier's Gate cancels every request and step before builders change, and a first module load only
+	 * adds builders no live plan used.
 	 */
-	void MarkCommitted (SAssetState& State, EAssetStatus Status, const SStepRun& Run, const SBuildOutcome& Outcome)
+	static void MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome)
 	{
 		State.Status = Status;
 		State.Request = 0u;
-		State.RegistryRevision = DecideRegistryRevision(State, Run, Outcome);
+		State.RegistryRevision = OlderRevision(State.RequestRegistryRevision, Outcome.Stamp);
 		State.BuilderRevision = State.RequestBuilderRevision;
-	}
-
-	/**
-	 * What the registry changed after revision Since, by its change history (CAssetRegistry::ForEachChangeSince and
-	 * ForEachCompanionChangeSince): the records a commit added, removed or changed, by id64, and the files they and the
-	 * changed companion rows name, by HashPortable of the mount path - a sub-entry's file part too, and the whole spelling
-	 * besides, in case a file's name holds a '#'. nullopt when either history cannot list the whole window (it dropped part
-	 * of it, or an image was adopted).
-	 */
-	struct SChangedSince
-	{
-		std::set<uint64> Records;
-		std::set<uint64> Files;
-	};
-
-	[[nodiscard]] std::optional<SChangedSince> ListChangedSince (uint64 Since) const
-	{
-		SChangedSince changed;
-		const auto addFile = [&changed] (FStringView MountPath)
-		{
-			changed.Files.insert(HashPortable(MountPath));
-			if (const uint32 label = MountPath.Find('#'); label != FStringView::NotFound)
-			{
-				changed.Files.insert(HashPortable(MountPath.Left(label)));
-			}
-		};
-		const bool bRecords = Desc.Registry->ForEachChangeSince(Since, [&] (const SRecordChange& Change)
-		{
-			changed.Records.insert(MakeAssetId64(Change.Id).Value);
-			addFile(Change.MountPath.View());
-		});
-		if (!bRecords || !Desc.Registry->ForEachCompanionChangeSince(Since, addFile))
-		{
-			return std::nullopt;
-		}
-		return changed;
-	}
-
-	/**
-	 * Whether nothing a step's result rests on is among Window's changes: its own file (its source, and its record's analysis
-	 * and settings - a meta or rule edit of an importer whose settings are all Analyze-relevant re-analyzes the record), each
-	 * File input (a record's file or a companion, which the history lists; any other file the registry has a row of - a meta,
-	 * a file no importer claims - by the stat it was read at, which that row must still hold: Stamps, the run's read stamps
-	 * or the entry's recorded ones; a file with neither cannot be told), each resolution it recorded (a Path, a Remap, an
-	 * absent asset, a schema: judged now, as the fast path judges them), and each upstream result it consumed - the upstream
-	 * step's current entry, a success's, holding the very value it read (or, for the step's record's Translate step, the very
-	 * values it keyed: Declared), and nothing that entry rests on changed in turn, down the chain. Entry is the run's (what
-	 * it read; a state hit's, what it found current). Judged holds the upstream steps found unchanged on this walk (by step
-	 * text): each is judged once.
-	 */
-	bool RestsOnNothingChanged (const SChangedSince& Window, const SStepPlan& Plan, const SBuildStateEntry& Entry,
-		std::span<const SBuildFileStamp> Stamps, const std::vector<SDeclaredValue>* Declared, uint32 Depth, std::set<FString>& Judged)
-	{
-		// Far deeper than any recorded chain (the scheduler refused cycles when it built them): a guard, not a rule.
-		constexpr uint32 MaxDepth = 64u;
-		if (Depth > MaxDepth || (Plan.bImporterHasSettings && !Plan.bAllAnalyzeRelevant))
-		{
-			return false;   // settings a rule edit could change without analyzing the record again: no history tells
-		}
-		if (Window.Files.contains(HashPortable(Plan.FileMountPath)) || Window.Records.contains(Plan.Id.Value)
-			|| Window.Records.contains(Plan.RecordId.Value))
-		{
-			return false;
-		}
-		const CRegistryView& view = Desc.Registry->Live();
-		for (const SDdcInput& input : Entry.Inputs)
-		{
-			if (input.Kind == "File")
-			{
-				if (Window.Files.contains(HashPortable(input.Name.View())))
-				{
-					return false;
-				}
-				const std::optional<uint32> fileRow = view.FindFileExact(input.Name);
-				SFileData file;
-				if (!fileRow || !view.GetFile(*fileRow, file))
-				{
-					if (input.Hash.IsValid())
-					{
-						return false;   // read then, gone now
-					}
-					continue;   // missing then, missing now
-				}
-				if (!file.Record.IsValid() && file.Class != EFileClass::Companion)
-				{
-					// The history lists a file's changes through its record or its companion row only: another is unchanged while
-					// the registry's row of it still has the stat the run read it at (the fast path's rule for a file it holds no
-					// hash of). A change the registry has not committed yet moves the revision when it does.
-					const auto stamp = std::find_if(Stamps.begin(), Stamps.end(),
-						[&input] (const SBuildFileStamp& Stamp) { return Stamp.Name == input.Name; });
-					if (!input.Hash.IsValid() || stamp == Stamps.end() || stamp->Size != input.Size || stamp->Size != file.Size
-						|| stamp->LastWriteTime != file.MTime || !file.Identity.IsValid() || !HasAllIdentity(stamp->Identity, file.Identity))
-					{
-						return false;
-					}
-				}
-			}
-			else if (input.Kind == "Upstream")
-			{
-				const std::optional<SUpstreamInputName> name = ParseUpstreamInputName(input.Name);
-				if (!name || !input.Hash.IsValid() || !IsUpstreamUnchanged(Window, *name, &input, nullptr, Depth, Judged))
-				{
-					return false;
-				}
-			}
-			else if (!IsResolutionCurrentOnMainThread(Plan, input))
-			{
-				return false;
-			}
-		}
-		// A step fed by its record's Translate step keys its values (and reads them as Upstream inputs, above).
-		return !IsFedByTranslate(Plan)
-			|| IsUpstreamUnchanged(Window, SUpstreamInputName { Plan.RecordId, true, FStringView() }, nullptr, Declared, Depth, Judged);
-	}
-
-	/**
-	 * RestsOnNothingChanged for the upstream step Name names: its current entry (in Entries, where CommitUpstreamRuns put what
-	 * its runs found) is a success's - a failure keeps the last good output's values beside the inputs of the run that failed,
-	 * which are not what those values rest on - that holds Input's value, when given, and Declared's values, when given - so
-	 * it is the result consumed, or one alike - and nothing it rests on changed.
-	 */
-	bool IsUpstreamUnchanged (const SChangedSince& Window, const SUpstreamInputName& Name, const SDdcInput* Input,
-		const std::vector<SDeclaredValue>* Declared, uint32 Depth, std::set<FString>& Judged)
-	{
-		const SPlanResult plan = Name.bTranslate ? MakeTranslatePlan(Name.Id) : MakePlan(Name.Id, EStepKind::Store);
-		if (!plan.Run)
-		{
-			return false;
-		}
-		const SStepPlan& upstream = plan.Run->Plan;
-		const auto entry = Entries.find(upstream.StepText);
-		if (entry == Entries.end() || entry->second.Status != EBuildStatus::Ok)
-		{
-			return false;
-		}
-		if (Input != nullptr)
-		{
-			const std::optional<size_t> index = FindValueIndex(entry->second, Name.Value, !Name.bTranslate);
-			if (!index || entry->second.Locations[*index].RawHash != Input->Hash || entry->second.Locations[*index].RawSize != Input->Size)
-			{
-				return false;
-			}
-		}
-		if (Declared != nullptr)
-		{
-			std::vector<SDeclaredValue> now;
-			if (!DeclaredFromEntry(entry->second, now) || now != *Declared)
-			{
-				return false;
-			}
-		}
-		if (!Judged.insert(upstream.StepText).second)
-		{
-			return true;   // found unchanged once on this walk already
-		}
-		return RestsOnNothingChanged(Window, upstream, entry->second, entry->second.FileStamps, nullptr, Depth + 1u, Judged);
-	}
-
-	/**
-	 * The registry revision a requested step's commit is decided at: as of the oldest plan it rests on - the request's own,
-	 * or the older one of a running step it joined, and every upstream's its result consumed (the outcome's stamp) - unless
-	 * the registry's change history since then shows nothing the result rests on changed (RestsOnNothingChanged): then as of
-	 * now, as if it had been planned now. A failure the scheduler gave it (an input failed, a cycle) records no reads to judge,
-	 * and a window the history cannot list is judged changed.
-	 */
-	uint64 DecideRegistryRevision (const SAssetState& State, const SStepRun& Run, const SBuildOutcome& Outcome)
-	{
-		const uint64 since = OlderRevision(State.RequestRegistryRevision, Outcome.Stamp);
-		const uint64 now = Desc.Registry->GetRevision();
-		return since != 0u && since < now && !RestsOnAChangeSince(Run, since) ? now : since;
 	}
 
 	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
@@ -3816,7 +3612,7 @@ struct CBuildService::SImpl
 				}
 				state.Failure.Clear();
 				state.bRetry = false;
-				MarkCommitted(state, EAssetStatus::Ready, *run, Outcome);
+				MarkCommitted(state, EAssetStatus::Ready, Outcome);
 				return;
 			}
 			Counters.DdcHits += out.bDdcHit ? 1u : 0u;
@@ -3848,7 +3644,7 @@ struct CBuildService::SImpl
 			}
 			state.Failure.Clear();
 			state.bRetry = false;
-			MarkCommitted(state, EAssetStatus::Ready, *run, Outcome);
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);
 			return;
 		}
 
@@ -3968,16 +3764,16 @@ struct CBuildService::SImpl
 			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
 		if (bKeepUnsaved && !out.bCrashRefused)
 		{
-			MarkCommitted(state, EAssetStatus::Ready, *run, Outcome);   // the unsaved transient still serves
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);   // the unsaved transient still serves
 		}
 		else if (lastGood != nullptr)
 		{
 			Publish(Id, *lastGood);
-			MarkCommitted(state, EAssetStatus::Ready, *run, Outcome);
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);
 		}
 		else
 		{
-			MarkCommitted(state, EAssetStatus::Failed, *run, Outcome);
+			MarkCommitted(state, EAssetStatus::Failed, Outcome);
 		}
 	}
 
@@ -4076,27 +3872,6 @@ struct CBuildService::SImpl
 		{
 			StartTransient(Id, std::move(again), Revision);
 		}
-	}
-
-	/**
-	 * Whether Run's result, resting on plans as old as Since (an outcome's stamp; 0: none), may rest on something the registry
-	 * changed since: the registry moved after Since, and its change history cannot list the window or lists a change of what
-	 * Run read (RestsOnNothingChanged), or Run records no reads to judge (a failure the scheduler gave it: an input failed, a
-	 * cycle). False when the registry has not moved since.
-	 */
-	bool RestsOnAChangeSince (const SStepRun& Run, uint64 Since)
-	{
-		if (Since == 0u || Since >= Desc.Registry->GetRevision())
-		{
-			return false;
-		}
-		if (Run.Outcome.bRestarted)
-		{
-			return true;
-		}
-		const std::optional<SChangedSince> changed = ListChangedSince(Since);
-		std::set<FString> judged;
-		return !changed || !RestsOnNothingChanged(*changed, Run.Plan, Run.Outcome.Entry, Run.Outcome.ReadStamps, &Run.Outcome.Declared, 0u, judged);
 	}
 
 	/**

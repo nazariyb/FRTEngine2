@@ -1032,9 +1032,9 @@ TEST_F(BuildServiceTest, ARetryWhoseEnsureJoinedAStepPlannedWithoutItBuildsTheSt
 
 // A step with no main-thread fast path (-Ddc:Verify=100 selects every entry, so each plan goes to a worker) whose commits
 // see the registry move during each step: a file it never read is saved while each of its steps runs. Its commit is decided
-// as of now when the registry's change history shows nothing it read changed, so the load becomes Ready after one step,
-// instead of being planned again - on a worker - after each such save, Building for as long as the saves keep coming.
-TEST_F(BuildServiceTest, AStepWithNoMainThreadPathBecomesReadyThoughAFileItNeverReadIsSavedDuringEachOfItsSteps)
+// as of the oldest plan it rests on, so each Ensure after such a save plans it again - on a worker - and the load stays
+// Building while the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready.
+TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhileFilesItNeverReadAreSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
 {
 	WriteContent("Data/A.counting", "alpha");
 	WriteContent("Data/Unrelated.counting", "unrelated");
@@ -1057,14 +1057,21 @@ TEST_F(BuildServiceTest, AStepWithNoMainThreadPathBecomesReadyThoughAFileItNever
 		HoldTheChosenAssetAgain();
 		result = service.Ensure(a, EBuildPriority::Visible);
 	}
+	EXPECT_EQ(result, EEnsureResult::Building) << "a registry commit overlapped each step: planned again on a worker";
+	EXPECT_EQ(steps, 3u);
+
+	// A step no save overlaps: Ready, after exactly one more step.
+	const uint64 before = service.GetCounters().Steps;
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
 	GReleaseHeld.store(true, std::memory_order_release);
-	EXPECT_EQ(result, EEnsureResult::Ready) << "nothing it read changed: decided as of the commit, though the registry moved";
-	EXPECT_EQ(steps, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, before + 1u);
 	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha")));
 }
 
-// The rule's other side: the same step's own source saved while it runs is a change it read, so its commit stays decided as
-// of its plan and the next Ensure builds the saved bytes.
+// The same step's own source saved while it runs: its commit is decided as of its plan, and the next Ensure builds the saved
+// bytes, never Ready over the first (decided as of the registry's revision now, it would be).
 TEST_F(BuildServiceTest, AStepWithNoMainThreadPathWhoseSourceIsSavedWhileItRunsBuildsAgain)
 {
 	WriteContent("Data/A.counting", "first");
@@ -1088,9 +1095,10 @@ TEST_F(BuildServiceTest, AStepWithNoMainThreadPathWhoseSourceIsSavedWhileItRunsB
 }
 
 // And down an upstream chain: D (no fast path, -Ddc:Verify=100) reads X's Header through X's step; while D's step runs with
-// that value in hand, a file neither read is saved, and D is decided as of now; then X's own source is saved while D's next
-// step runs: what D consumed rests on it, so D is planned again and builds over the saved X.
-TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpstreamReadIsSavedWhileItRunsAndNotForAnotherFile)
+// that value in hand, a file neither read is saved: D is decided as of its plan, so it is planned again and, on a worker,
+// Ready over the same X; then X's own source is saved while D's next step runs: what D consumed rests on it, so D is planned
+// again and builds over the saved X.
+TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpstreamReadIsSavedWhileItRuns)
 {
 	WriteContent("Data/X.counting", "first");
 	WriteContent("Data/D.upstream", "placeholder");
@@ -1119,7 +1127,17 @@ TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpst
 	};
 
 	runD("Data/Unrelated.counting", "unrelated, saved during D's step");
-	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Ready) << "nothing D or X read changed";
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "a registry commit overlapped D's step: planned "
+		"again on a worker";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	{
+		const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), d, 0u);
+		ASSERT_TRUE(header.has_value());
+		const hash::SContentHash firstHash = hash::HashContent(ToBytes("counting:first"));
+		ASSERT_GE(header->size(), sizeof(firstHash.Bytes));
+		EXPECT_TRUE(std::equal(std::begin(firstHash.Bytes), std::end(firstHash.Bytes),
+			header->end() - static_cast<ptrdiff_t>(sizeof(firstHash.Bytes)))) << "over the same X";
+	}
 
 	HoldTheChosenAssetAgain(2u);
 	runD("Data/X.counting", "second, saved during D's step");
@@ -1182,11 +1200,11 @@ TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRan
 		"last good output kept: " << Failure(service, d).CStr();
 }
 
-// A step with no main-thread fast path (in memory: its source has CRLF, VCS001) that reads files the registry's change
-// history lists no change of - its own meta, as the DataTable builder reads its row renames, and a file no importer claims -
-// judges each by the stat it read it at, which the registry's row of it still has: another file saved during its step leaves
-// it Ready after one step, instead of planned again (in memory again) after each such save, Building while they keep coming.
-TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsBecomesReadyThoughAnotherFileIsSavedDuringItsStep)
+// The same on the in-memory path (its source has CRLF, VCS001: no main-thread fast path), for a step that reads files that
+// have neither a record nor a companion row - its own meta, as the DataTable builder reads its row renames, and a file no
+// importer claims: another file saved during each of its steps plans it again, in memory again, so it stays Building while
+// the saves keep coming (§7.9's known limit); the first step no save overlaps makes it Ready over the same bytes.
+TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsIsPlannedAgainWhileAnotherFileIsSavedDuringItsStepsAndBecomesReadyOnceTheyStop)
 {
 	constexpr FStringView guid = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";
 	const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid);
@@ -1221,17 +1239,24 @@ TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsBecomesRea
 		HoldTheChosenAssetAgain();
 		result = service.Ensure(t, EBuildPriority::Visible);
 	}
+	EXPECT_EQ(result, EEnsureResult::Building) << "a registry commit overlapped each step: planned again, in memory";
+	EXPECT_EQ(steps, 3u);
+
+	// A step no save overlaps: Ready, after exactly one more step.
+	const uint64 before = service.GetCounters().Steps;
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
 	GReleaseHeld.store(true, std::memory_order_release);
-	EXPECT_EQ(result, EEnsureResult::Ready) << "nothing it read changed: decided as of the commit, though the registry moved";
-	EXPECT_EQ(steps, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, before + 1u);
 	SIoChunkLocation location;
 	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(t, 0u, EIoChunkKind::Header), location));
 	EXPECT_TRUE(location.IsMemory()) << "VCS001: in memory";
 	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("reader:a table\r\n|{}|side", meta).View())));
 }
 
-// The rule's other side: the file no importer claims, saved while the step runs with what it read of it, has a new stat in
-// the registry's row, so the commit stays decided as of its plan and the next Ensure builds the saved bytes.
+// The file no importer claims, saved while the step runs with what it read of it: the commit is decided as of its plan, and
+// the next Ensure builds the saved bytes, never Ready over the first (decided as of the registry's revision now, it would be).
 TEST_F(BuildServiceTest, AStepThatReadsAFileNoImporterClaimsIsPlannedAgainWhenThatFileIsSavedDuringItsStep)
 {
 	WriteContent("Data/T.reader.yml", "a table\r\n");
