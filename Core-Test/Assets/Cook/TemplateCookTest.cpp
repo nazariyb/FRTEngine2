@@ -12,7 +12,14 @@
 // has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
 // imports one), and the cooked registry names no raw mount path. From M9a's piece K9b the Demo cook translates every glTF
 // (Assimp, once each, on the build workers) and cooks each model's `material:` sub-assets (36), each listed in
-// CookedSources.txt through its file's main asset - not yet, since a model stays raw until piece I9.
+// CookedSources.txt through its file's main asset; from piece I9 (decision 38) it cooks the six models and their
+// `mesh:#flat` meshes too - so no model or mesh has a raw record either - and lists each .gltf with its .bin companion, so
+// the packager drops both; the first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the
+// second neither; and each cooked model's hard dependencies are its Header's imports, its mesh and materials (the G1
+// amendment: Demo's six models hold 42), so a package's request of a model pins them before its Finalize. Since C9's
+// content commit (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of their materials to the `_mat<N>` documents that
+// override them (each a `base:` over the label it replaces): those labels are still cooked (the 36), and in their places
+// the models import the documents, 30 imports of cooked material documents.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -20,7 +27,10 @@
 // about 0.57 GB besides its 70 MB copy. Measured by piece I8 on C8's metas, with no other build running (not quotable
 // figures): Demo 3.4 s in Development and 23.8 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug,
 // so it runs in every dev configuration. Under a full foreign load (other worktrees' builds and tests at 100% CPU) the
-// Debug case took 63.8 s once.
+// Debug case took 63.8 s once. M9a translates the six glTFs and cooks their models, meshes and materials besides: piece
+// K9b measured 4.05 s and 26.9 s, piece I9 (models and meshes cooked too, other worktrees building meanwhile) 4.0 s in
+// Development and 28.3 s in Debug; Blank 0.26 s and 0.87 s. After C9's content (I9's stage-4 merge, this suite alone while
+// other worktrees built): Demo 4.5 s in Development and 35.0 s in Debug, Blank 0.25 s and 1.07 s.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -33,6 +43,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <vector>
 
@@ -46,10 +57,12 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Targets.h"
+#include "Assets/Types/MeshTypes.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "EnginePaths.h"
+#include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -106,7 +119,7 @@ SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedData
 	if (OutTextures != nullptr)
 	{
 		// The textures the registry holds that the cook converts (M8 decision 29): every frt.Texture file and its sub-assets of
-		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds until M9a.
+		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds in M9a (decision 14).
 		*OutTextures = 0u;
 		const std::shared_ptr<const CRegistryView> view = registry.Acquire();
 		view->ForEachRecord([&] (SRecordId Record)
@@ -271,7 +284,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	// cooked kind's sub-asset with a build is a cook member, M8's generic sub-asset cook): Demo's 36, each glTF's Assimp
 	// materials with the appended default; Blank has no model. As a texture's variant is, a sub-asset is listed in
 	// CookedSources.txt by its file part, and a file only for its main asset: the .gltf is listed exactly when the cook
-	// converts the model itself (until piece I9 a model is copied raw, so the file stays out of the list and in the package).
+	// converts the model itself (from piece I9 it does, so every model material's file is listed).
 	uint32 modelMaterials = 0u;
 	for (const FString& material : cookedMaterials)
 	{
@@ -286,6 +299,54 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		modelMaterials += bSubAsset ? 1u : 0u;
 	}
 	EXPECT_EQ(modelMaterials, bTextured ? 36u : 0u) << FString(Template).CStr() << "'s models' imported materials";
+	// M9a (piece I9, decision 38): the models are cooked, each with its one built mesh `mesh:#flat`, in both cooks alike, and
+	// CookedSources.txt lists each model's .gltf and its .bin companion (each Demo glTF has one buffer, beside it), so the
+	// packager ships no model source; the first cook, over the empty DDC, translated and imported each glTF exactly once, the
+	// second neither.
+	const auto ofType = [] (const SCookResult& Result, FStringView AssetType)
+	{
+		std::vector<FString> paths;
+		for (const SCookReportAsset& asset : Result.Report.Assets)
+		{
+			if (asset.AssetType == AssetType)
+			{
+				paths.push_back(asset.Path);
+			}
+		}
+		return paths;
+	};
+	const std::vector<FString> models = ofType(first, "frt.Model");
+	const std::vector<FString> meshes = ofType(first, "frt.Mesh");
+	EXPECT_EQ(models, ofType(second, "frt.Model"));
+	EXPECT_EQ(meshes, ofType(second, "frt.Mesh"));
+	EXPECT_EQ(models.size(), bTextured ? 6u : 0u) << FString(Template).CStr() << "'s models";
+	EXPECT_EQ(meshes.size(), models.size()) << "one built mesh per model";
+	const auto listed = [&] (FStringView Path)
+	{
+		return std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(Path)) != first.CookedSources.end();
+	};
+	uint32 buffers = 0u;
+	for (const FString& source : first.CookedSources)
+	{
+		if (!source.View().EndsWith(".bin"))
+		{
+			continue;
+		}
+		++buffers;
+		const FStringView folder = source.View().Left(source.View().FindLast('/') + 1u);
+		EXPECT_TRUE(std::any_of(models.begin(), models.end(), [&] (const FString& Model) { return Model.View().StartsWith(folder); }))
+			<< source.CStr() << " is a cooked model's companion";
+	}
+	EXPECT_EQ(buffers, models.size()) << FString(Template).CStr() << ": each model's .bin is listed";
+	for (const FString& model : models)
+	{
+		EXPECT_TRUE(listed(model.View())) << model.CStr();
+		EXPECT_NE(std::find(meshes.begin(), meshes.end(), FString::Format("{}#mesh:#flat", model)), meshes.end()) << model.CStr();
+	}
+	EXPECT_EQ(first.Builds.Translated, models.size()) << "each glTF translated once";
+	EXPECT_EQ(first.Imports, models.size()) << "and imported by Assimp once";
+	EXPECT_EQ(second.Builds.Translated, 0u);
+	EXPECT_EQ(second.Imports, 0u);
 	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
 	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
 	const auto textures = [] (const SCookResult& Result)
@@ -316,7 +377,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
 	}
-	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture is cooked, and nothing cooked imports a raw-copied kind";
+	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture, model and mesh is cooked, and nothing cooked imports a "
+		"raw-copied kind";
 	EXPECT_EQ(second.RawRecords, 0u);
 	CCookedRegistry registry;
 	SDiagnostic mountError;
@@ -334,6 +396,66 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
 	}
 	EXPECT_EQ(raw, first.RawRecords) << "the cooked registry's raw records are the cook's";
+	// The G1 amendment (orchestrator decision O21): each cooked model's hard dependencies, the closure a package's request
+	// walks (§8.5 step 1), are its Header's imports - its mesh:#flat, then its materials in Assimp's order, a zero GUID the
+	// model's, each through the cooked aliases - from the Hard edges Model.Gltf's Analyze declares inside its file, which the
+	// cook keeps where their target is cooked. Demo's six models hold 42: Cube, Duck, Fox, Lantern and Skull 3 each (the
+	// mesh, their one glTF material, Assimp's default), Sponza 27 (its 25 materials); a SubAssets.Remap puts its target in
+	// a material's place, one for one. Since C9's content commit (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of
+	// those materials (Duck 2, Skull 2, Sponza 26) to the documents that override them, so 30 of the imports name another
+	// asset than the model, each a cooked material document (a main asset of the cook's frt.Material ones).
+	std::vector<uint64> documents;
+	for (const FString& material : cookedMaterials)
+	{
+		if (!material.View().Contains('#'))
+		{
+			const std::optional<SAssetId64> document = registry.ResolvePath(material.View());
+			ASSERT_TRUE(document.has_value()) << material.CStr();
+			documents.push_back(document->Value);
+		}
+	}
+	std::sort(documents.begin(), documents.end());
+	uint32 modelEdges = 0u;
+	uint32 remapped = 0u;
+	for (const FString& model : models)
+	{
+		const std::optional<SAssetId64> id = registry.ResolvePath(model.View());
+		ASSERT_TRUE(id.has_value()) << model.CStr();
+		const std::optional<uint32> record = registry.FindRecord(*id);
+		ASSERT_TRUE(record.has_value()) << model.CStr();
+		const auto [firstChunk, chunkCount] = registry.GetChunkRange(*record);
+		ASSERT_GE(chunkCount, 1u) << model.CStr();
+		const SCookedChunk& header = registry.GetChunks()[firstChunk];
+		const std::vector<uint8> file = ReadBytes(originalCook / "Content" / GetLooseChunkPath(*id).ToPath());
+		ASSERT_GE(file.size(), size_t(header.Offset) + header.StoredSize) << model.CStr();
+		const std::span<const uint8> stored(file.data() + header.Offset, header.StoredSize);
+		const std::optional<std::vector<uint8>> bytes = header.Codec == EChunkCodec::Zstd ? compression::DecompressZstd(stored, header.RawSize)
+			: std::optional<std::vector<uint8>>(std::vector<uint8>(stored.begin(), stored.end()));
+		SCookedModel cooked;
+		FString why;
+		ASSERT_TRUE(bytes && ReadCookedModel(*bytes, cooked, why)) << model.CStr() << ": " << why.CStr();
+		const SGuid owner = registry.GetAssetId(*record).Guid;
+		std::vector<uint64> imports;
+		for (const SCookedImport& import : cooked.Imports)
+		{
+			imports.push_back(registry.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })).Value);
+			if (import.Guid.IsValid() && import.Guid != owner)
+			{
+				++remapped;
+				EXPECT_TRUE(std::binary_search(documents.begin(), documents.end(), imports.back()))
+					<< model.CStr() << ": an import of another asset is a cooked material document";
+			}
+		}
+		std::sort(imports.begin(), imports.end());
+		imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
+		std::vector<uint64> closure;
+		registry.ForEachHardDependency(*id, [&] (SAssetId64 Target, bool /*bRow*/) { closure.push_back(Target.Value); });
+		std::sort(closure.begin(), closure.end());
+		EXPECT_EQ(closure, imports) << model.CStr() << ": its hard dependencies are its imports";
+		modelEdges += static_cast<uint32>(closure.size());
+	}
+	EXPECT_EQ(modelEdges, bTextured ? 42u : 0u) << FString(Template).CStr() << "'s models' hard dependencies";
+	EXPECT_EQ(remapped, bTextured ? 30u : 0u) << FString(Template).CStr() << "'s models' imports of the documents their metas remap to";
 }
 }
 #endif
