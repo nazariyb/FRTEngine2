@@ -166,7 +166,9 @@ public:
 		(void)Analysis;
 		(void)Out;
 	}
-	// Only importers that declare a Translate step override it (a step like a builder's, through the same context).
+	// Only importers that declare a Translate step override it (a step like a builder's, through the same context). It reads
+	// only its source and the files it names: GetUpstream and GetIntermediate answer it Missing, with BUILD001, so it never
+	// returns NeedInputs (one that does fails, with BUILD001).
 	virtual EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const
 	{
 		(void)Context;

@@ -1054,9 +1054,28 @@ public:
 		return EInputResult::Ok;
 	}
 
+	/**
+	 * The value named Value of the asset Id's step, by content, from the summary the scheduler hands the restarted step (NotReady
+	 * until then: the step needs "A:<id64>"), recorded as the Upstream input "<id64>/<Value>". Missing with BUILD001 for a
+	 * Translate step, as GetIntermediate answers it: a Translate step reads only its source and the files it names, never
+	 * another step's output, so it registers no need and never returns NeedInputs (CStepRunner::Build fails one that does) -
+	 * every Translate run that is not cancelled ends in a commit it hands on before the scheduler hears of it, which the
+	 * record's Translate-Retry state rests on (ETranslateRetry).
+	 */
 	EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
 	{
 		const SAssetId64 id64 = MakeAssetId64(Id);
+		if (Plan.Translator != nullptr)
+		{
+			Out = SBlobView {};
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("the {} step asked for an upstream ({}'s '{}' value): a Translate step reads none",
+				Plan.BuilderName, DescribeAsset(id64), Value);
+			Report(diagnostic);
+			return EInputResult::Missing;
+		}
 		const FString key = MakeStoreKey(id64);
 		const FString inputName = MakeUpstreamInputName(id64, false, Value);
 		const std::vector<uint8>* summary = StepContext.FindInput(key);
@@ -1086,16 +1105,10 @@ public:
 			// Built in memory only (decision 46): no record holds its outputs, and a stored build must not depend on bytes
 			// no DDC has. Failed, saying why; the input never reads as current, so the next build asks again once that is
 			// fixed.
-			FString name = ToHex64(id64.Value);
-			SAssetData data;
-			if (const std::optional<SRecordId> record = Plan.View ? Plan.View->Find(id64) : std::nullopt; record && Plan.View->GetRecord(*record, data))
-			{
-				name = data.MountPath;
-			}
 			SDiagnostic diagnostic;
 			diagnostic.Severity = ESeverity::Error;
 			diagnostic.Message = FString::Format("its upstream {} is built in memory only ({}), so no build can read its '{}' value; "
-				"fix that and this builds again", name, upstream.InMemory, Value);
+				"fix that and this builds again", DescribeAsset(id64), upstream.InMemory, Value);
 			Report(diagnostic);
 			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
 			return EInputResult::Failed;
@@ -1296,6 +1309,17 @@ public:
 		Out = remap.Target;
 		OutAssetType = remap.AssetType;
 		return Out.IsValid();
+	}
+
+	// The asset Id names, for a diagnostic: its record's mount path in the plan's registry view, else its id64 in hex.
+	FString DescribeAsset (SAssetId64 Id) const
+	{
+		SAssetData data;
+		if (const std::optional<SRecordId> record = Plan.View ? Plan.View->Find(Id) : std::nullopt; record && Plan.View->GetRecord(*record, data))
+		{
+			return FString(data.MountPath);
+		}
+		return ToHex64(Id.Value);
 	}
 
 	// A File input's stamp, kept for a Translate step only (RecordsFileStamps).
@@ -1919,8 +1943,20 @@ private:
 		++Out.BuildCount;
 		Out.bBuilt = true;
 		// A Translate step runs its importer's Translate through the same context (M9a decision 12).
-		const EBuildResult result = Plan.Translator != nullptr ? Plan.Translator->Translate(context, Settings, Outputs)
+		EBuildResult result = Plan.Translator != nullptr ? Plan.Translator->Translate(context, Settings, Outputs)
 			: Plan.Builder->Build(context, Settings, Outputs);
+		if (Plan.Translator != nullptr && result == EBuildResult::NeedInputs)
+		{
+			// A Translate step needs no input (GetUpstream and GetIntermediate refuse it): one that asks for a restart anyway
+			// fails here, with BUILD001, instead of naming no input to the scheduler - so its run ends in a commit like every
+			// other Translate run that is not cancelled (ETranslateRetry).
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("the {} step returned NeedInputs: a Translate step needs no input", Plan.BuilderName);
+			context.Report(diagnostic);
+			result = EBuildResult::Failed;
+		}
 		if (bJournal)
 		{
 			const EBuildStatus status = result == EBuildResult::Ok || result == EBuildResult::NeedInputs ? EBuildStatus::Ok : EBuildStatus::Failed;
@@ -2213,12 +2249,14 @@ struct CBuildService::SImpl
 	 * came (CBuildService::Retry, with any of the record's steps) and no Translate plan took it yet; Running - a Translate
 	 * plan took it (Resolve's "I:" branch) and none of the record's Translate runs has committed since; Succeeded or Failed -
 	 * how the latest of the record's Translate runs committed since one took it ended (CommitUpstreamRuns; a cancelled one
-	 * changes nothing). Every Translate plan carries the Retry while it is Armed or Running. One unfinished step per key, the
-	 * drain before every "I:" plan and a run handing its commit on before the scheduler sees it final make every Translate
-	 * commit after the take come from a run planned with the Retry or after it: so Failed means a plan now would find that
-	 * failure again (it answers the Retry of a step that failed on it), while Armed, Running or Succeeded means a plan now
-	 * would rebuild, ride a run with the Retry or use the success (it does not). A second Retry while Running arms it again:
-	 * one more Translate run, conservatively.
+	 * changes nothing). Every Translate plan carries the Retry while it is Armed or Running. A Translate run needs no input -
+	 * GetUpstream and GetIntermediate refuse a Translate step (BUILD001), and CStepRunner::Build fails one that returns
+	 * NeedInputs anyway - so every one that is not cancelled hands its commit on before the scheduler sees it final, a failure
+	 * included: the scheduler never fails one on its own. That, one unfinished step per key and the drain before every "I:"
+	 * plan make every Translate commit after the take come from a run planned with the Retry or after it: so Failed means a
+	 * plan now would find that failure again (it answers the Retry of a step that failed on it), while Armed, Running or
+	 * Succeeded means a plan now would rebuild, ride a run with the Retry or use the success (it does not). A second Retry
+	 * while Running arms it again: one more Translate run, conservatively.
 	 */
 	enum class ETranslateRetry : uint8
 	{
@@ -3108,9 +3146,10 @@ struct CBuildService::SImpl
 		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
 		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
 		// points at the service's journal and hook and the registry's rules). A step resolved only as an upstream hands each
-		// run that ends - not one that needs inputs - to UpstreamCommits from its worker, before the scheduler hears of it: so
-		// its entry is committed before any step that needs it runs again or fails on it. A cancelled one is handed on too,
-		// marked, so that the Translate runs it made are counted (its result is not committed).
+		// run that ends - not one that needs inputs, which a Translate step's never does - to UpstreamCommits from its worker,
+		// before the scheduler hears of it: so its entry is committed before any step that needs it runs again or fails on it.
+		// A cancelled one is handed on too, marked, so that the Translate runs it made are counted (its result is not
+		// committed).
 		step.Run = [run, token = CStepToken(LiveSteps)] (CBuildStepContext& Context) -> SBuildStepResult
 		{
 			CStepRunner runner(*run, Context);

@@ -34,7 +34,10 @@
 //   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
 //   the transient build's warning;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
-//   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
+//   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003;
+// - a Translate step needs no other step: its GetUpstream answers Missing with BUILD001, and one that returns NeedInputs
+//   anyway fails with BUILD001, so each of its runs ends in a commit, and a retried step that failed on it settles on the
+//   Translate run planned with the Retry (within a bounded pump).
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -208,7 +211,9 @@ constexpr FStringLiteral PlainExtensions[] = { ".notl" };
  * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
  * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
- * were (so no two runs write the same bytes); any other line it copies. Then the resolved ScaleFactor.
+ * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
+ * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; any other line it
+ * copies. Then the resolved ScaleFactor.
  */
 class CTranslatingImporter final : public IAssetImporter
 {
@@ -316,6 +321,30 @@ public:
 			{
 				test::detail::AppendText(value, FString::Format("run {}\n", run).View());
 				continue;
+			}
+			if (line.RemoveFromStart("upstream "))
+			{
+				SBlobView blob;
+				const EInputResult read = Context.GetUpstream(Context.ResolvePath(line, FStringView()), "Header", blob);
+				if (read == EInputResult::NotReady)
+				{
+					return EBuildResult::NeedInputs;
+				}
+				if (read != EInputResult::Ok)
+				{
+					SDiagnostic diagnostic;
+					diagnostic.Code = Build001;
+					diagnostic.Severity = ESeverity::Error;
+					diagnostic.Message = FString::Format("Test.TranslatingImporter: no upstream {}", line);
+					Context.Report(diagnostic);
+					return EBuildResult::Failed;
+				}
+				test::detail::AppendText(value, FString::Format("upstream {}: {}\n", line, blob.Hash.ToString()).View());
+				continue;
+			}
+			if (line == "needinputs")
+			{
+				return EBuildResult::NeedInputs;
 			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
 		}
@@ -770,6 +799,33 @@ protected:
 		FString why;
 		(void)Service.GetFailure(Id, why);
 		return why;
+	}
+
+	/**
+	 * The ship's Translate meets Line (the source's last), which no Translate run may end on but a failure: a part fails on its
+	 * Translate step; retried, its next Ensure settles within a bounded pump - Failed on the Translate run planned with the
+	 * Retry, with Expected among its lines - and that failure answers from then on. No builder runs: the part fails on its
+	 * Translate step before its own builder, and nothing else is built.
+	 */
+	void ExpectARetriedPartToSettleOnItsTranslatesFailure (FStringView Line, FStringView Expected)
+	{
+		WriteContent("Моделі/Корабель.tlate", FString::Format("{}{}\n", ShipSource, Line).View());
+		StartRegistry();
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed)
+			<< "the premise: " << Failure(service, Parts[0]).CStr();
+		ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+		service.Retry(Parts[0]);
+		EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed)
+			<< "settled within 10 s; translated " << GTranslateRuns.load() << " times: " << Failure(service, Parts[0]).CStr();
+		const FString why = Failure(service, Parts[0]);
+		EXPECT_TRUE(why.Contains("BUILD001 error: its Translate step")) << why.CStr();
+		EXPECT_TRUE(why.Contains(Expected)) << why.CStr();
+		EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+		EXPECT_EQ(GPartRuns.load(), 0u) << "no builder ran: nothing built an asset the Translate named";
+		EXPECT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
+		EXPECT_EQ(GTranslateRuns.load(), 2u);
 	}
 
 	std::unique_ptr<test::rules::CRulesTree> Tree;
@@ -1294,6 +1350,28 @@ TEST_F(BuildServiceTranslateTest, ARetriedStepThatFailedOnATranslatePlannedBefor
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 2u) << "T1 and T2: the main asset's step found T2's entry current";
 	EXPECT_EQ(GMainBuilds.load(), 1u);
+}
+
+// A Translate step reads only its source and the files it names: GetUpstream answers it Missing, with BUILD001, and asks the
+// scheduler for nothing, so no Translate run returns NeedInputs and every one that is not cancelled hands its commit on
+// before the scheduler hears of it - which the record's Translate-Retry state rests on. The ship's Translate asks for the
+// Header of a record whose own step fails (the remap target: its importer has no Translate step). (Seen failing without the
+// refusal: the Translate needed the target's step and the scheduler failed it when that failed, with no commit, so the
+// record's Retry stayed Running and the retried part was planned again and again - still Building at the 10 s bound, the
+// target's builder run, the Translate run many times.)
+TEST_F(BuildServiceTranslateTest, ATranslateThatAsksForAnUpstreamGetsMissingWithBuild001AndARetriedStepThatFailedOnItSettles)
+{
+	ExpectARetriedPartToSettleOnItsTranslatesFailure("upstream /Project/Цілі/Ціль.notl",
+		"asked for an upstream (/Project/Цілі/Ціль.notl's 'Header' value): a Translate step reads none");
+}
+
+// The same for a Translate that returns NeedInputs having asked for nothing (an importer outside the contract): it fails
+// with BUILD001 rather than name no input to the scheduler, so its failure is committed and answers the Retry. (Seen failing
+// without that check in CStepRunner::Build: the scheduler failed the run - "the step needs inputs but named none" - with no
+// commit, and the retried part stayed Building at the 10 s bound.)
+TEST_F(BuildServiceTranslateTest, ATranslateThatReturnsNeedInputsFailsWithBuild001AndARetriedStepThatFailedOnItSettles)
+{
+	ExpectARetriedPartToSettleOnItsTranslatesFailure("needinputs", "returned NeedInputs: a Translate step needs no input");
 }
 
 // §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the

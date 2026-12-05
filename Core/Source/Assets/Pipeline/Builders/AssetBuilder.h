@@ -55,7 +55,8 @@ enum class EBuildResult : uint8
 {
 	Ok,
 	Failed,       // with a diagnostic Reported; writes nothing to the DDC and keeps the last good output (decision 54)
-	NeedInputs,   // GetUpstream answered NotReady: the scheduler builds the needs first and restarts the step
+	NeedInputs,   // GetUpstream answered NotReady: the scheduler builds the needs first and restarts the step (never a
+	              // Translate step's, which needs nothing: one returned anyway fails it with BUILD001)
 	Cancelled,
 };
 
@@ -166,7 +167,8 @@ public:
 	// Build:File (a discovered input): another file by mount path. (§7.2's ReadFile: the platform lint reserves the
 	// Win32 name in asset code.)
 	virtual EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) = 0;
-	// Build:Upstream: another asset's output value by content (NotReady: return NeedInputs).
+	// Build:Upstream: another asset's output value by content (NotReady: return NeedInputs). An importer's Translate step
+	// (IAssetImporter::Translate) reads no other step's output: Missing, with BUILD001 reported, and nothing to wait for.
 	virtual EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) = 0;
 	// Build:Config.
 	virtual EInputResult GetConfig (FStringView Section, FStringView Key, FString& Out) = 0;
@@ -198,7 +200,7 @@ public:
 	 * Builders/ModelIntermediate.h) of the Translate step of the record this (sub)asset belongs to, by content, recorded as
 	 * an upstream input, so the importer's Translate runs once per source change for every step that reads it. NotReady
 	 * while that step is not current (return NeedInputs); Missing, with BUILD001 reported, for a record whose importer has
-	 * no Translate step.
+	 * no Translate step, and for a Translate step itself (it reads only its source and the files it names).
 	 */
 	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) = 0;
 	/**
