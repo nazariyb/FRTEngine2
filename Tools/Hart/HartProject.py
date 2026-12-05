@@ -17,6 +17,11 @@ one user's choice, not to be committed. Three things follow it:
 
 With nothing selected, the model's first configuration and the workspace's start target are used.
 
+`build` ends a debug session that is in its way: when the linker cannot write a program or a
+library because it is being debugged with Hart's adapter, that session is asked to end and the
+build runs again. So an editor's "run again" works while the program is still stopped at a
+breakpoint. A build that has nothing to write leaves a running program alone.
+
 `run --under renderdoc` starts the program from RenderDoc's window, hooked for frame captures
 (F12 in the program; the captures show up in RenderDoc). RenderDoc is found where its installer
 puts it, or through the environment variable HART_RENDERDOC (the path of qrenderdoc.exe).
@@ -35,13 +40,14 @@ code where there is one), 2 the request could not be understood or carried out.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MODEL_SUFFIX = ".ProjectModel.json"
 SELECTION_SUFFIX = ".Selection.json"
 
@@ -326,6 +332,90 @@ def run_command(argv, cwd, environment=None):
         return 130
 
 
+# What the MSVC linker says when it cannot write a program, a library or their symbols because
+# something has them open: a program that is running, most often.
+LINKER_COULD_NOT_WRITE = re.compile(rb"\bLNK(?:1104|1168|1201)\b")
+AN_ERROR = re.compile(rb":\s*(?:fatal\s+)?error\b")
+A_WARNING = re.compile(rb":\s*warning\b")
+
+
+def run_build(argv, cwd):
+    """Runs a build command and passes on what it says, line by line. Returns its exit code, and
+    whether the linker could not write a file."""
+    print("> " + subprocess.list2cmdline(argv), flush=True)
+    try:
+        process = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        raise Problem(f"Cannot start {argv[0]}: no such program. The project model may be out of date: generate the workspace again.")
+    # A build tool colours its errors only when it writes to a console itself. Here they come
+    # through a pipe, so the colour is put back for a person who is watching.
+    colours = sys.stdout.isatty()
+    if colours and os.name == "nt":
+        os.system("")  # turns on the console's handling of colour codes
+    out = sys.stdout.buffer
+    held = False
+    with process:
+        try:
+            for line in process.stdout:
+                held = held or bool(LINKER_COULD_NOT_WRITE.search(line))
+                colour = b"\x1b[91m" if AN_ERROR.search(line) else b"\x1b[93m" if A_WARNING.search(line) else b""
+                if colours and colour:
+                    text = line.rstrip(b"\r\n")
+                    line = colour + text + b"\x1b[0m" + line[len(text):]
+                out.write(line)
+                out.flush()
+            return process.wait(), held
+        except KeyboardInterrupt:
+            process.wait()
+            return 130, False
+
+
+def outputs(workspace, configuration):
+    """The programs and libraries a build of the configuration writes."""
+    files = []
+    for target in workspace.targets:
+        output = target.get("configurations", {}).get(configuration["id"], {}).get("output")
+        if isinstance(output, dict) and output.get("file"):
+            files.append(str(workspace.path(output["file"])))
+    return files
+
+
+def end_debug_sessions(files, why="build"):
+    """Asks every session of Hart's debug adapter on this machine to end its program if the
+    program, or a module it has loaded, is one of the files. Returns (program, process id) for
+    each that did; they are gone by then, and the files can be written.
+
+    A session listens on the pipe \\\\.\\pipe\\HartDbgEng-session-<its process id> for one line of
+    JSON and answers with one (the adapter's Control.h; `HartDbgEng --end-sessions` asks the same).
+    """
+    if os.name != "nt":
+        return []
+    folder = "\\\\.\\pipe\\"
+    try:
+        names = [name for name in os.listdir(folder) if name.startswith("HartDbgEng-session-")]
+    except OSError:
+        return []
+    request = (json.dumps({"op": "end", "files": [os.path.abspath(file) for file in files], "why": why}) + "\n").encode("utf-8")
+    ended = []
+    for name in names:
+        try:
+            # A session that ended since the list was made, or is busy with another question, is passed over.
+            with open(folder + name, "r+b", buffering=0) as pipe:
+                pipe.write(request)
+                line = b""
+                while not line.endswith(b"\n"):
+                    more = pipe.read(4096)
+                    if not more:
+                        break
+                    line += more
+            answer = json.loads(line.decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(answer, dict) and answer.get("ended"):
+            ended.append((answer.get("program", "?"), answer.get("processId", 0)))
+    return ended
+
+
 def command_build(workspace, arguments):
     configuration, _, _ = workspace.selection()
     build = workspace.model.get("workspace", {}).get("build")
@@ -336,7 +426,25 @@ def command_build(workspace, arguments):
     if not build.get(kind):
         raise Problem(f"The project model has no '{kind}' build command.")
     print(f"{'Cleaning' if kind == 'clean' else 'Building'} {target['name'] + ' in ' if target else ''}{configuration['id']}", flush=True)
-    return run_command(filled(build[kind], configuration, target), workspace.path(build.get("cwd", ".")))
+    argv, cwd = filled(build[kind], configuration, target), workspace.path(build.get("cwd", "."))
+    if kind == "clean":
+        return run_command(argv, cwd)
+
+    code, held = run_build(argv, cwd)
+    if code != 0 and held:
+        # A program that is being debugged cannot be written. Its session ends when asked, and
+        # only now that the build has shown it is in the way: a build that writes none of a
+        # running program's files leaves it running.
+        ended = end_debug_sessions(outputs(workspace, configuration))
+        if ended:
+            for program, process in ended:
+                print(f"{Path(program).name} was being debugged (process {process}), so its files could not be written. The debug session was ended.")
+            print("Building again.", flush=True)
+            code, _ = run_build(argv, cwd)
+        else:
+            print("The linker could not write a file that something has open, and no debug session of Hart's is holding it. "
+                  "Is the program still running?", flush=True)
+    return code
 
 
 def find_renderdoc():
