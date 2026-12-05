@@ -2430,9 +2430,18 @@ class Gate:
         second after the first closed. Each exits with 0 after its "owner restart: ... closing through its window (WM_CLOSE)"
         line. The copy's earlier runs (owners too, which quit through RequestQuit) left a BuildState entry for every step, so
         start 1 would have nothing to append: its BuildState.log (BUILD_STATE_LOG) is deleted first, which costs key
-        recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing, hits no state and appends an
-        entry for every step it serves - at least the template's materials, data and textures and the engine's fonts
-        (template_builds, ENGINE_FONTS) - and its close through the window leaves the log there; the second start's builds
+        recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing, finds every step it serves
+        in the DDC and appends an entry for each - at least the template's materials, data and textures and the engine's fonts
+        (template_builds, ENGINE_FONTS) as DDC hits and as appends: with the log gone, a step's first decision is a worker's
+        DDC hit - and its close through the window leaves the log there. A state hit in start 1 is a second serving, on the
+        main thread, of an entry start 1 appended itself: a step planned before one of the run's registry commits (the initial
+        scan's, for a file an earlier run changed) and committed after it is decided as of its plan (M9a's oldest-plan rule,
+        BuildService.cpp's MarkCommitted, fb417c72), so its next Ensure plans it again and finds that entry current - an engine
+        font, which loads while the scan runs, in about one start of three. A hit on an entry start 1 did not append (state
+        that survived the deletion) takes the place of a served step's DDC hit, so it fails the DDC count, and a worker's state
+        hit fails too. This holds while no step the template loads is first built as another's upstream (whose entry its own
+        first Ensure would find): Demo's model materials are only its documents' bases, never loaded themselves. The second
+        start's builds
         line shows the warm fast path over those entries: 0 run, 0 images decoded, 0 appends, and a state hit for each of
         those steps, every one of them on the main thread (P8's fast path, not a worker's source read), its TEMPLATE_TEXTURES
         textures among them. Returns a detail text, or raises StepFailed (the copy is kept)."""
@@ -2465,12 +2474,13 @@ class Gate:
             counts.append(self.build_counts(text, log))
             if start == 1:
                 run_count, ddc_hits, state_hits, appends, main_thread, decoded = counts[0]
-                if run_count or decoded or state_hits or appends < served or not state_log.is_file():
-                    raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits, '
-                                     f'{appends} state appends, {decoded} images decoded, {state_log.name} ' + ('written again' if state_log.is_file()
-                                     else 'not written') + f': not 0 run, 0 decoded, 0 state hits and at least {served} appends (the template\'s '
-                                     f'materials, data and textures and the engine\'s fonts) left in its log by the close through its window (M8 '
-                                     f'decision 25; the copy is kept: {root})')
+                if run_count or decoded or ddc_hits < served or main_thread != state_hits or appends < served or not state_log.is_file():
+                    raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits '
+                                     f'({main_thread} on the main thread), {appends} state appends, {decoded} images decoded, {state_log.name} '
+                                     + ('written again' if state_log.is_file() else 'not written') + f': not 0 run, 0 decoded, at least {served} '
+                                     f'DDC hits and {served} appends (the template\'s materials, data and textures and the engine\'s fonts) left in '
+                                     f'its log by the close through its window, and state hits only on the main thread, each a second serving of an '
+                                     f'entry it appended (M8 decision 25; the copy is kept: {root})')
         # Every step start 1 appended is a state hit on the main thread: SCRATCH_TEMPLATE's importers (materials, textures, raw
         # fonts) all take P8's fast path, so one step on a worker - a texture whose stamp did not match, say - fails, however many
         # of the non-texture steps fill the count. Nothing to append either: every entry start 1 wrote carries its stamp.
@@ -2481,7 +2491,7 @@ class Gate:
                              f'{served} state hits, every one on the main thread (the warm fast path for its {textures} textures among them, M8 '
                              f'decision 25; the copy is kept: {root})')
         return (f'owner restart: start 1 without a BuildState.log closed through its window ({counts[0][0]} run, {counts[0][1]} DDC hits, '
-                f'{counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
+                f'{counts[0][2]} state hits on entries it appended, {counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
 
     def smoke_scratch_data(self, log, config):
         """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch
