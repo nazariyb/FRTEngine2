@@ -1,7 +1,10 @@
 // assets::CBuildScheduler, the build scheduler skeleton (design §7.8, §7.3, §7.9), with fake steps: steps
 // run on the worker pool in (priority, sequence) order and Escalate moves a request ahead; two requests for
 // one key share one run, until a finished step is detached from its key (DetachFinished): then the next request runs a
-// new step while what holds the old one keeps its output; a step that returns Need runs again once the steps it named are built, and sees
+// new step while what holds the old one keeps its output; stamps (§7.9): a finished step whose stamp is older than its
+// asker's (a request's, or a step's that names it in a Need) stops answering its key and the asker gets a new step, while
+// a running one is joined, and an outcome carries the oldest stamp of its step and of every step it needed, a failed one
+// included; a step that returns Need runs again once the steps it named are built, and sees
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
@@ -50,13 +53,25 @@ SBuildStep MakeStep (FStringView Key, FFakeStep Step)
 	return SBuildStep{ FString(Key), [Step = std::move(Step)] (CBuildStepContext& Context) { return Step(Context); } };
 }
 
-// Fake steps by key, for the resolver; filled before the scheduler runs, read on the owner thread only.
+// Fake steps by key, for the resolver; filled before the scheduler runs, read on the owner thread only. A key's stamp
+// (SetStamp, 0 unless set) is the one the resolver's step for it carries from then on, as a plan made at that revision.
 class CFakeSteps
 {
 public:
 	void Add (FStringView Key, FFakeStep Step)
 	{
 		Steps[FString(Key)] = std::move(Step);
+	}
+
+	void SetStamp (FStringView Key, uint64 Stamp)
+	{
+		Stamps[FString(Key)] = Stamp;
+	}
+
+	[[nodiscard]] uint32 GetResolveCount (FStringView Key) const
+	{
+		const auto it = Resolves.find(FString(Key));
+		return it != Resolves.end() ? it->second : 0u;
 	}
 
 	FBuildStepResolver MakeResolver ()
@@ -68,12 +83,18 @@ public:
 			{
 				return std::nullopt;
 			}
-			return MakeStep(Key, it->second);
+			++Resolves[FString(Key)];
+			SBuildStep step = MakeStep(Key, it->second);
+			const auto stamp = Stamps.find(FString(Key));
+			step.Stamp = stamp != Stamps.end() ? stamp->second : 0u;
+			return step;
 		};
 	}
 
 private:
 	std::map<FString, FFakeStep> Steps;
+	std::map<FString, uint64> Stamps;
+	std::map<FString, uint32> Resolves;
 };
 
 // What ran, in the order it started, from any thread.
@@ -419,6 +440,174 @@ TEST(BuildSchedulerTest, AFinishedStepDetachedFromItsKeyRunsAnewForTheNextReques
 	EXPECT_EQ(*fresh->Output, Bytes("up2"));
 	EXPECT_EQ(joined->Output, fresh->Output) << "the third request shared the new step's run";
 	EXPECT_EQ(log.Count("Up"), 2u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+// §7.9 "Cancellation" through stamps: a key names a step, not what its plan read. A finished step a holder keeps answers a
+// request of its stamp (or of none), but one whose stamp is newer gets a new step from the resolver - the holder keeps the
+// old one's output - and a running step is joined whatever the asker's stamp, its outcome saying how old it is.
+TEST(BuildSchedulerTest, AFinishedStepOlderThanItsAskerStopsAnsweringItsKeyAndARunningOneIsJoined)
+{
+	SGate holderGate;
+	SGate secondUpGate;
+	CRunLog log;
+	std::atomic<uint32> upRuns = 0u;
+	CFakeSteps steps;
+	// Up answers with how often it ran; its second run waits for secondUpGate.
+	steps.Add("Up", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		const uint32 run = upRuns.fetch_add(1u) + 1u;
+		if (run == 2u)
+		{
+			secondUpGate.Wait();
+		}
+		return SBuildStepResult::Success(Bytes(FString::Format("up{}", run).View()));
+	});
+	// Holder needs Up, then waits for holderGate with Up's output in hand: its needs hold Up's finished step meanwhile.
+	steps.Add("Holder", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		const std::vector<uint8>* up = Context.FindInput("Up");
+		if (up == nullptr)
+		{
+			return SBuildStepResult::Need({ "Up" });
+		}
+		holderGate.Wait();
+		return SBuildStepResult::Success(*up);
+	});
+	steps.SetStamp("Up", 1u);
+	steps.SetStamp("Holder", 1u);
+	jobs::CWorkerPool pool(Threads(3));
+	CBuildScheduler scheduler(pool, steps.MakeResolver());
+	SOutcomes outcomes;
+
+	const uint64 holder = scheduler.Request("Holder", EBuildPriority::Visible, outcomes.Collect(), 1u);
+	ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return holderGate.bReached.load(); }));
+	ASSERT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Succeeded) << "held by the holder's needs";
+	ASSERT_EQ(steps.GetResolveCount("Up"), 1u);
+	const uint64 created = scheduler.GetStats().StepsCreated;
+
+	// Asked with its own stamp, or with none: the finished step answers.
+	const uint64 sameStamp = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect(), 1u);
+	const uint64 noStamp = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(sameStamp) != nullptr && outcomes.Find(noStamp) != nullptr; }, TestTimeoutSeconds));
+	EXPECT_EQ(steps.GetResolveCount("Up"), 1u);
+	EXPECT_EQ(scheduler.GetStats().StepsCreated, created);
+
+	// Asked with a newer stamp: a new step, resolved anew (its second run, held), not the finished step's output.
+	steps.SetStamp("Up", 2u);
+	const uint64 newer = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect(), 2u);
+	ASSERT_TRUE(test::WaitUntil([&] { return secondUpGate.bReached.load(); }, WorkerTimeout));
+	EXPECT_EQ(steps.GetResolveCount("Up"), 2u) << "the resolver was asked again";
+	EXPECT_EQ(scheduler.GetStats().StepsCreated, created + 1u);
+	EXPECT_EQ(scheduler.FindStepState("Up"), EBuildStepState::Running);
+
+	// A running step is joined whatever the asker's stamp: no second run of the key at once.
+	const uint64 newest = scheduler.Request("Up", EBuildPriority::Visible, outcomes.Collect(), 3u);
+	EXPECT_EQ(steps.GetResolveCount("Up"), 2u);
+	EXPECT_EQ(scheduler.GetStats().StepsCreated, created + 1u);
+	secondUpGate.Open();
+	holderGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 5u; }, TestTimeoutSeconds));
+
+	for (const uint64 request : { holder, sameStamp, noStamp, newer, newest })
+	{
+		const SBuildOutcome* outcome = outcomes.Find(request);
+		ASSERT_NE(outcome, nullptr) << request;
+		ASSERT_EQ(outcome->Outcome, EBuildOutcome::Succeeded) << Join(outcome->Diagnostics).CStr();
+	}
+	EXPECT_EQ(*outcomes.Find(holder)->Output, Bytes("up1")) << "the old step's output, which its holder kept";
+	EXPECT_EQ(*outcomes.Find(sameStamp)->Output, Bytes("up1"));
+	EXPECT_EQ(*outcomes.Find(noStamp)->Output, Bytes("up1"));
+	EXPECT_EQ(*outcomes.Find(newer)->Output, Bytes("up2"));
+	EXPECT_EQ(outcomes.Find(newest)->Output, outcomes.Find(newer)->Output) << "the newest request shared the new step's run";
+	EXPECT_EQ(outcomes.Find(holder)->Stamp, 1u);
+	EXPECT_EQ(outcomes.Find(sameStamp)->Stamp, 1u);
+	EXPECT_EQ(outcomes.Find(newer)->Stamp, 2u);
+	EXPECT_EQ(outcomes.Find(newest)->Stamp, 2u) << "older than its asker's 3: it says so";
+	EXPECT_EQ(log.Count("Up"), 2u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+// What an outcome rests on: its step's stamp and that of every step it needed, folded when it finishes, a failed input
+// included; and a step that names, in a Need, a finished step older than its own plan gets a new one from the resolver.
+TEST(BuildSchedulerTest, AnOutcomeCarriesTheOldestStampOfItsStepAndOfEveryStepItNeededFailuresIncluded)
+{
+	SGate aGate;
+	SGate holderGate;
+	CRunLog log;
+	CFakeSteps steps;
+	// A waits for aGate, then succeeds; F fails; B, C and E each need one of them; Holder needs A, then waits for holderGate.
+	steps.Add("A", GatedStep(aGate, log));
+	steps.Add("F", [&] (CBuildStepContext& Context)
+	{
+		log.Add(Context.GetKey());
+		return SBuildStepResult::Failure("F fails");
+	});
+	const auto needs = [&log] (FStringView Key, SGate* Gate)
+	{
+		return [&log, NeedKey = FString(Key), Gate] (CBuildStepContext& Context)
+		{
+			log.Add(Context.GetKey());
+			const std::vector<uint8>* input = Context.FindInput(NeedKey);
+			if (input == nullptr)
+			{
+				return SBuildStepResult::Need({ NeedKey });
+			}
+			if (Gate != nullptr)
+			{
+				Gate->Wait();
+			}
+			return SBuildStepResult::Success(*input);
+		};
+	};
+	steps.Add("B", needs("A", nullptr));
+	steps.Add("C", needs("F", nullptr));
+	steps.Add("E", needs("A", nullptr));
+	steps.Add("Holder", needs("A", &holderGate));
+	steps.SetStamp("A", 1u);
+	steps.SetStamp("F", 1u);
+	steps.SetStamp("B", 2u);
+	steps.SetStamp("C", 2u);
+	steps.SetStamp("E", 2u);
+	steps.SetStamp("Holder", 1u);
+	jobs::CWorkerPool pool(Threads(3));
+	CBuildScheduler scheduler(pool, steps.MakeResolver());
+	SOutcomes outcomes;
+
+	// B (2) needs A (1), running when B names it: B rests on A's older plan.
+	const uint64 b = scheduler.Request("B", EBuildPriority::Visible, outcomes.Collect(), 2u);
+	ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return aGate.bReached.load(); }));
+	aGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(b) != nullptr; }, TestTimeoutSeconds));
+	ASSERT_EQ(outcomes.Find(b)->Outcome, EBuildOutcome::Succeeded) << Join(outcomes.Find(b)->Diagnostics).CStr();
+	EXPECT_EQ(outcomes.Find(b)->Stamp, 1u) << "the oldest plan it rests on: A's";
+
+	// C (2) fails because F (1) failed: the failure rests on F's plan too.
+	const uint64 c = scheduler.Request("C", EBuildPriority::Visible, outcomes.Collect(), 2u);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(c) != nullptr; }, TestTimeoutSeconds));
+	ASSERT_EQ(outcomes.Find(c)->Outcome, EBuildOutcome::Failed);
+	EXPECT_TRUE(AnyContains(outcomes.Find(c)->Diagnostics, "its input 'F' failed")) << Join(outcomes.Find(c)->Diagnostics).CStr();
+	EXPECT_EQ(outcomes.Find(c)->Stamp, 1u) << "a failure through an input rests on that input's plan";
+
+	// Holder (1) needs A, resolved anew at 1, and holds it finished. E (2) names A in a Need: the finished step is older than
+	// E's plan, so A is resolved anew, now at 2, and E rests on its own plan alone.
+	const uint64 holder = scheduler.Request("Holder", EBuildPriority::Visible, outcomes.Collect(), 1u);
+	ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return holderGate.bReached.load(); }));
+	ASSERT_EQ(scheduler.FindStepState("A"), EBuildStepState::Succeeded) << "held by Holder's needs";
+	ASSERT_EQ(steps.GetResolveCount("A"), 2u);
+	steps.SetStamp("A", 2u);
+	const uint64 e = scheduler.Request("E", EBuildPriority::Visible, outcomes.Collect(), 2u);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(e) != nullptr; }, TestTimeoutSeconds));
+	ASSERT_EQ(outcomes.Find(e)->Outcome, EBuildOutcome::Succeeded) << Join(outcomes.Find(e)->Diagnostics).CStr();
+	EXPECT_EQ(steps.GetResolveCount("A"), 3u) << "the resolver was asked again for E";
+	EXPECT_EQ(outcomes.Find(e)->Stamp, 2u) << "not the older step Holder holds";
+	holderGate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(holder) != nullptr; }, TestTimeoutSeconds));
+	ASSERT_EQ(outcomes.Find(holder)->Outcome, EBuildOutcome::Succeeded);
+	EXPECT_EQ(outcomes.Find(holder)->Stamp, 1u);
+	EXPECT_EQ(log.Count("A"), 3u);
 	EXPECT_TRUE(scheduler.IsIdle());
 }
 

@@ -742,6 +742,10 @@ struct SStepPlan
 	const CRulesEngine* Rules = nullptr;
 	const CMountTable* Mounts = nullptr;
 	std::shared_ptr<const CRegistryView> View;
+	// The registry's revision when it was planned (its Live reads and View): its scheduler step's stamp (BuildScheduler.h,
+	// Stamps), so no request or need planned at a later revision takes this step's result once it finished, and a commit
+	// resting on it is decided as of it (MarkCommitted).
+	uint64 Stamp = 0u;
 	bool bScanComplete = true;           // the registry's initial scan had ended: an id View lacks is absent, not unknown yet
 	CDerivedDataCache* Ddc = nullptr;
 	CAssetHeap* Heap = nullptr;
@@ -2142,6 +2146,7 @@ struct CBuildService::SImpl
 		uint64 BuilderRevision = 0u;           // the builder registry's
 		uint64 RequestRegistryRevision = 0u;   // the registry's revision its step was planned and requested at (MarkCommitted)
 		uint64 RequestBuilderRevision = 0u;    // the builder registry's
+		std::shared_ptr<SStepRun> RequestRun;  // the run its open request rides (RequestStep): what its commit reads
 		// Decision 55: the module builder its latest plan keyed with (empty for a Core builder's), its version and its
 		// module's CodeStamp then; NoteModuleRebuilds compares them with the builder registered now.
 		FString ModuleBuilder;
@@ -2399,6 +2404,7 @@ struct CBuildService::SImpl
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
+		plan.Stamp = Desc.Registry->GetRevision();
 		plan.bScanComplete = Desc.Registry->IsInitialScanComplete();
 		plan.Ddc = Desc.Ddc;
 		plan.Heap = &GetHeap();
@@ -2545,6 +2551,7 @@ struct CBuildService::SImpl
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
+		plan.Stamp = Desc.Registry->GetRevision();
 		plan.bScanComplete = Desc.Registry->IsInitialScanComplete();
 		plan.Ddc = Desc.Ddc;
 		plan.Heap = &GetHeap();
@@ -3029,6 +3036,7 @@ struct CBuildService::SImpl
 				{
 					return bPassed ? SBuildStepResult::Success() : SBuildStepResult::Failure(why);
 				};
+				step.Stamp = Desc.Registry->GetRevision();
 				return step;
 			}
 			SPlanResult plan = MakeTranslatePlan(*checked);
@@ -3053,6 +3061,7 @@ struct CBuildService::SImpl
 		Runs[FString(Key)] = run;
 		SBuildStep step;
 		step.Key = Key;
+		step.Stamp = run->Plan.Stamp;
 		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
 		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
 		// points at the service's journal and hook and the registry's rules). A step resolved only as an upstream hands each
@@ -3209,14 +3218,29 @@ struct CBuildService::SImpl
 		return why;
 	}
 
-	uint64 RequestStep (const std::shared_ptr<SStepRun>& Run, EBuildPriority Priority, FBuildCompletion OnComplete)
+	/**
+	 * Requests Run's step, stamped with the revision its plan read (§7.9 "Cancellation", the scheduler's Stamps). Its plan is
+	 * always offered to the resolver (Pending): the scheduler takes it when it makes a new step for the key - none answers
+	 * the key, or the one that does finished at an older revision than this plan (so a request never takes a finished result
+	 * older than what it planned with, and its Retry and repair flags are its own) - and it is dropped when the request
+	 * joins the step that answers the key (an unfinished one, or one finished at this plan's revision). OutRun, when given,
+	 * gets the run the request rides - its own, or the joined step's - which its commit reads: never Runs[key] at commit
+	 * time, which a newer step of the key may hold by then (a need planned later that found this step finished and older
+	 * resolves a new one).
+	 */
+	uint64 RequestStep (const std::shared_ptr<SStepRun>& Run, EBuildPriority Priority, FBuildCompletion OnComplete,
+		std::shared_ptr<SStepRun>* OutRun = nullptr)
 	{
 		const FString key = Run->Plan.SchedulerKey;
-		if (!Scheduler->FindStepState(key))
+		Pending[key] = Run;
+		const uint64 request = Scheduler->Request(key.View(), Priority, std::move(OnComplete), Run->Plan.Stamp);
+		const bool bJoined = Pending.erase(key) > 0u;   // the resolver did not take the plan
+		if (OutRun != nullptr)
 		{
-			Pending[key] = Run;   // the resolver takes it
+			const auto joined = bJoined ? Runs.find(key) : Runs.end();
+			*OutRun = !bJoined ? Run : (joined != Runs.end() ? joined->second : nullptr);
 		}
-		return Scheduler->Request(key.View(), Priority, std::move(OnComplete));
+		return request;
 	}
 
 	// ---- Publications and DrainChanged (BuildProvider.h) ----
@@ -3317,19 +3341,29 @@ struct CBuildService::SImpl
 		State.BuilderRevision = CBuilderRegistry::Get().GetRevision();
 	}
 
+	// The older of two registry revisions, 0 being none.
+	[[nodiscard]] static uint64 OlderRevision (uint64 Revision, uint64 Other) noexcept
+	{
+		return Revision == 0u ? Other : (Other == 0u ? Revision : std::min(Revision, Other));
+	}
+
 	/**
-	 * A requested step's commit decides as of the revisions its plan was made at, not the ones now: what the step read is
-	 * what the registry said then (§7.9 "Cancellation": a file saved again mid-build is a newer request, and the newer one
-	 * wins). A registry commit while it ran - the source or a companion saved again, an upstream's file changed - or a
-	 * builder registered since leaves the decision older than now, so the next Ensure plans again and judges the entry the
-	 * step recorded against the registry now: a step that read the earlier bytes builds again, one the commit did not touch
-	 * is found current on the main thread. Without a commit in between, nothing changes: the next Ensure answers at once.
+	 * A requested step's commit decides as of the oldest plan it rests on, not the revisions now: what the step read is what
+	 * the registry said then (§7.9 "Cancellation": a file saved again mid-build is a newer request, and the newer one wins).
+	 * That is the request's own plan, or the older plan of a running step it joined (the outcome's stamp, BuildScheduler.h's
+	 * Stamps), and the plan of every upstream step its result consumed (a Translate step, a `base:`), which the outcome's
+	 * stamp folds in. A registry commit after that plan - the source or a companion saved again, an upstream's file changed -
+	 * or a builder registered since the request leaves the decision older than now, so the next Ensure plans again and judges
+	 * the entry the step recorded against the registry now: a step that read the earlier bytes builds again, one the commit
+	 * did not touch is found current on the main thread. Without a commit in between, nothing changes: the next Ensure
+	 * answers at once. The builder registry needs no stamp: a barrier's Gate cancels every request and step before builders
+	 * change, and a first module load only adds builders no live plan used.
 	 */
-	static void MarkCommitted (SAssetState& State, EAssetStatus Status)
+	static void MarkCommitted (SAssetState& State, EAssetStatus Status, const SBuildOutcome& Outcome)
 	{
 		State.Status = Status;
 		State.Request = 0u;
-		State.RegistryRevision = State.RequestRegistryRevision;
+		State.RegistryRevision = OlderRevision(State.RequestRegistryRevision, Outcome.Stamp);
 		State.BuilderRevision = State.RequestBuilderRevision;
 	}
 
@@ -3491,14 +3525,15 @@ struct CBuildService::SImpl
 	}
 
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
-	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
+	void CommitStore (SAssetId64 Id, const SBuildOutcome& Outcome)
 	{
 		// The upstreams this step needed are committed first (their entries before their dependent's, and the failure of a
 		// Translate step it failed on known).
 		CommitUpstreamRuns();
-		const auto runIt = Runs.find(Key);
-		const std::shared_ptr<SStepRun> run = runIt != Runs.end() ? runIt->second : nullptr;
 		SAssetState& state = Assets[Id];
+		// The run this request rode (RequestStep): its own plan's, or the step's it joined. Not Runs[key], which a newer step of
+		// the key may hold by now.
+		const std::shared_ptr<SStepRun> run = std::exchange(state.RequestRun, nullptr);
 		state.Request = 0u;
 		const uint32 repairRetries = std::exchange(state.RepairRetries, 0u);
 		if (Outcome.Outcome == EBuildOutcome::Cancelled || run == nullptr)
@@ -3513,8 +3548,14 @@ struct CBuildService::SImpl
 		Counters.JournalAppends += out.JournalLines;
 		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
 		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds.
-		state.bRetry = false;
+		// so the next plan still rebuilds. A Retry is served the same way: only by a run planned with it (a success serves it
+		// too, as the fast path's Ready does); a failure of a run planned without it - one this request joined, or one that ran
+		// when the Retry came - leaves the asset for a plan with it (below).
+		const bool bRetryUnserved = state.bRetry && !run->Plan.bRetry;
+		if (run->Plan.bRetry)
+		{
+			state.bRetry = false;
+		}
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
 		NoteBuilder(state, run->Plan.KeyParts);
@@ -3537,7 +3578,8 @@ struct CBuildService::SImpl
 					CommitTransientBlocks(Id, out, nullptr);
 				}
 				state.Failure.Clear();
-				MarkCommitted(state, EAssetStatus::Ready);
+				state.bRetry = false;
+				MarkCommitted(state, EAssetStatus::Ready, Outcome);
 				return;
 			}
 			Counters.DdcHits += out.bDdcHit ? 1u : 0u;
@@ -3568,7 +3610,8 @@ struct CBuildService::SImpl
 				Publish(Id, out.Entry.Locations);
 			}
 			state.Failure.Clear();
-			MarkCommitted(state, EAssetStatus::Ready);
+			state.bRetry = false;
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);
 			return;
 		}
 
@@ -3591,6 +3634,14 @@ struct CBuildService::SImpl
 			{
 				state.RepairRetries = repairRetries + 1u;
 			}
+			return;
+		}
+		if (bRetryUnserved)
+		{
+			// A Retry came for the asset, and the step that failed was planned without it: its recorded failure or crash refusal,
+			// found again, is what the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished
+			// step of the key, which was planned without it) instead of answering this failure.
+			state.Status = EAssetStatus::Unknown;
 			return;
 		}
 		EndRepair(state, *run);
@@ -3677,16 +3728,16 @@ struct CBuildService::SImpl
 			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
 		if (bKeepUnsaved && !out.bCrashRefused)
 		{
-			MarkCommitted(state, EAssetStatus::Ready);   // the unsaved transient still serves
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);   // the unsaved transient still serves
 		}
 		else if (lastGood != nullptr)
 		{
 			Publish(Id, *lastGood);
-			MarkCommitted(state, EAssetStatus::Ready);
+			MarkCommitted(state, EAssetStatus::Ready, Outcome);
 		}
 		else
 		{
-			MarkCommitted(state, EAssetStatus::Failed);
+			MarkCommitted(state, EAssetStatus::Failed, Outcome);
 		}
 	}
 
@@ -4000,19 +4051,21 @@ struct CBuildService::SImpl
 		}
 
 		// 2. A step. Decision 36's rebuild never joins a finished step of the asset that something still holds (a step that
-		// needs it, as its upstream): that step's output is what the rebuild distrusts (M8 decision 2).
+		// needs it, as its upstream): that step's output is what the rebuild distrusts (M8 decision 2). Nor does a Retry: that
+		// step was planned without it, and its recorded failure or crash refusal is what the Retry asks to build again. A
+		// finished step planned at an older registry revision than this plan stops answering the key by itself (RequestStep,
+		// the scheduler's Stamps); a running one is joined, and the commit is decided as of the plan it ran (MarkCommitted).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
-		if (p.bBypass)
+		if (p.bBypass || p.bRetry)
 		{
 			(void)Scheduler->DetachFinished(p.SchedulerKey);
 		}
 		state.Status = EAssetStatus::Building;
 		state.RequestPriority = Priority;
 		state.RepairsAtRequest = UpstreamRepairs;
-		state.RequestRegistryRevision = Desc.Registry->GetRevision();   // what the plan read: its commit decides as of these
+		state.RequestRegistryRevision = p.Stamp;   // what the plan read: its commit decides as of it, or of an older plan it rests on
 		state.RequestBuilderRevision = CBuilderRegistry::Get().GetRevision();
-		const FString key = p.SchedulerKey;
-		state.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome) { CommitStore(Id, key, Outcome); });
+		state.Request = RequestStep(plan.Run, Priority, [this, Id] (const SBuildOutcome& Outcome) { CommitStore(Id, Outcome); }, &state.RequestRun);
 		return EEnsureResult::Building;
 	}
 

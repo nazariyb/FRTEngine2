@@ -123,6 +123,28 @@ void CountSourceRead (const SBuildStepId& /*Step*/)
 	GSourceReads.fetch_add(1u, std::memory_order_acq_rel);
 }
 
+// CountSourceRead, and the record's Translate step held inside its Translate (its ReadSource call, after its plan read the
+// source) until GTranslateRelease (10 s at most, so a failed case never hangs).
+std::atomic<uint32> GTranslateHeld { 0u };
+std::atomic<bool> GTranslateRelease { true };
+
+void HoldTheTranslate (const SBuildStepId& Step);
+
+// A case's hold of Translate steps: nothing released until the case lets go, and released however it ends.
+struct SHoldTheTranslate
+{
+	SHoldTheTranslate ()
+	{
+		GTranslateHeld.store(0u, std::memory_order_release);
+		GTranslateRelease.store(false, std::memory_order_release);
+	}
+
+	~SHoldTheTranslate () { GTranslateRelease.store(true, std::memory_order_release); }
+
+	SHoldTheTranslate (const SHoldTheTranslate&) = delete;
+	SHoldTheTranslate& operator= (const SHoldTheTranslate&) = delete;
+};
+
 void MeetAtTheBarrier ()
 {
 	const uint32 expected = GBarrierExpected.load(std::memory_order_acquire);
@@ -475,6 +497,21 @@ constexpr FStringLiteral ShipPath = "/Project/Моделі/Корабель.tlat
 constexpr FStringLiteral DataPath = "/Project/Моделі/Корабель дані.tdat";
 constexpr FStringLiteral ProbePath = "/Project/Моделі/Зонд.png";
 constexpr FStringLiteral ShipSource = "part alpha\nbin Корабель дані.tdat\ntexture Зонд.png\n";
+
+void HoldTheTranslate (const SBuildStepId& Step)
+{
+	CountSourceRead(Step);
+	if (Step.Builder != FStringView(TranslateBuilderName))
+	{
+		return;
+	}
+	GTranslateHeld.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!GTranslateRelease.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
 
 
 // ---------------- The fixture ----------------
@@ -1072,6 +1109,66 @@ TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtA
 	const std::optional<SRecordId> record = Registry->Live().FindByPath(ProbePath);
 	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
 	EXPECT_TRUE(HeaderTextOf(Ship).Contains(FString::Format("texture Зонд.png: {}\n", data.Id.Guid.ToString()).View())) << HeaderTextOf(Ship).CStr();
+}
+
+// §7.9 through the record's one Translate step (M9a decision 12: every step of a record needs the same "I:<record>" step):
+// a part's step starts the Translate, which reads the first source and waits; the source is saved; the main asset's step,
+// requested after the save, needs the Translate step and joins it while it runs (one run of a key at once). Its commit rests
+// on the Translate's older plan (the outcome's stamp), so the next Ensure plans again and translates the saved source,
+// instead of answering Ready over an intermediate of the earlier bytes.
+TEST_F(BuildServiceTranslateTest, AStepRequestedAfterASaveIsNotServedFromATranslateThatReadTheSourceBefore)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate read the "
+		"first source and waits";
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	ASSERT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha\n")) << "the premise: the main asset's step joined the Translate that read the "
+		"first source: " << HeaderTextOf(Ship).CStr();
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: its commit rests on the "
+		"Translate's older plan";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha, saved mid-translate\n")) << HeaderTextOf(Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again, once";
+}
+
+// The same through a Translate step that finished and that another step of the record still holds: the part's builder waits
+// at the barrier with the first intermediate in hand. The main asset's step, planned after the save, needs the Translate
+// step: the finished one is older than its plan, so the record is translated anew for it and it builds the saved source.
+TEST_F(BuildServiceTranslateTest, AStepRequestedAfterASaveDoesNotTakeAFinishedTranslateAnotherStepStillHolds)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GBarrierExpected.store(2u, std::memory_order_release);   // the part's run waits there until the main asset's arrives
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GBarrierArrived.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the part's builder "
+		"holds the finished Translate step's output";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved while a part holds the intermediate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha, saved while a part holds the intermediate\n")) << "its first build, not one over "
+		"the intermediate the part held: " << HeaderTextOf(Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated anew for the main asset's step";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Ready) << "decided as of its own plan: nothing older";
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Parts[0]).CStr();
+	EXPECT_TRUE(HeaderTextOf(Parts[0]).Contains("\npart alpha, saved while a part holds the intermediate\n")) << "the part, decided as "
+		"of the older Translate, built again over the saved source: " << HeaderTextOf(Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
 }
 
 // Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own
