@@ -113,7 +113,7 @@ mount /Project
     tag Height = 512
     tag Width = 512
   file /Project/Models/Duck/Duck.gltf Asset size=4964 meta=Paired
-    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
+    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=e9f6606100859509 cook=Auto chunk=0 flags=-
     tag ImageCount = 1
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -126,13 +126,13 @@ mount /Project
     sub mesh:LOD3spShape type=frt.Mesh flags=-
       tag TriangleCount = 4212
       tag VertexCount = 2399
-    edge /Project/Models/Duck/Duck.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
-    edge /Project/Models/Duck/Duck.gltf#material:blinn3-fx sub=5997756dd82957d0 flags=Hard|Declared field=materials.0 Resolved
     edge /Project/Models/Duck/Duck.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Duck/DuckCM.png sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
+    edge {835eb0dbdb1045eb90a47e76cbc6a92f} /Project/Models/Duck/Duck_mat1.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#default from=material:#default Resolved
+    edge {a5737728d59f41aa91114cc08654f84b} /Project/Models/Duck/Duck_mat0.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:blinn3-fx from=material:blinn3-fx Resolved
     companion /Project/Models/Duck/Duck0.bin
   file /Project/Models/Duck/Duck0.bin Companion size=102040
-  file /Project/Models/Duck/Duck_mat0.frt Asset size=150 meta=Paired
+  file /Project/Models/Duck/Duck_mat0.frt Asset size=266 meta=Paired
     record guid=a5737728d59f41aa91114cc08654f84b type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 8815896d7db74bdb
     tag alpha.cutoff = 0.5
@@ -146,10 +146,12 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {38cc1301eff24814951eedafd5800f8d} /Project/Models/Duck/Duck.gltf sub=5997756dd82957d0 flags=Build|Declared field=base Resolved
     edge {66d6cc786ffc48999852aeab007e9eee} /Project/Models/Duck/DuckCM.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Duck/Duck_mat0.frtmat.yml
-  file /Project/Models/Duck/Duck_mat1.frt Asset size=89 meta=Paired
+  file /Project/Models/Duck/Duck_mat1.frt Asset size=299 meta=Paired
     record guid=835eb0dbdb1045eb90a47e76cbc6a92f type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
+    tag albedo.texture = 8815896d7db74bdb
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0
     tag doubleSided = false
@@ -161,6 +163,8 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {38cc1301eff24814951eedafd5800f8d} /Project/Models/Duck/Duck.gltf sub=98e441e6f8b78a01 flags=Build|Declared field=base Resolved
+    edge {66d6cc786ffc48999852aeab007e9eee} /Project/Models/Duck/DuckCM.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Duck/Duck_mat1.frtmat.yml
   file /Project/Models/Duck/DuckCM.png Asset size=16302 meta=Paired
     record guid=66d6cc786ffc48999852aeab007e9eee type=frt.Texture importer=Texture status=Analyzed stamp=d641afb50e2a282b cook=Auto chunk=0 flags=-
@@ -281,7 +285,7 @@ mount /Project
   file /Project/Models/Skull/license.txt Unclaimed size=704
   file /Project/Models/Skull/scene.bin Companion size=1205376
   file /Project/Models/Skull/scene.gltf Asset size=4187 meta=Paired
-    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
+    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=d51b054fdcde049c cook=Auto chunk=0 flags=-
     tag ImageCount = 2
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -295,13 +299,13 @@ mount /Project
     sub mesh:Object_0 type=frt.Mesh flags=-
       tag TriangleCount = 31016
       tag VertexCount = 17358
-    edge /Project/Models/Skull/scene.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
-    edge /Project/Models/Skull/scene.gltf#material:defaultMat sub=06b2742bedcb0af4 flags=Hard|Declared field=materials.0 Resolved
     edge /Project/Models/Skull/scene.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Skull/textures/defaultMat_baseColor.jpeg sub=0000000000000000 flags=Build|Declared|Path field=images.0.uri from=image:#0 Resolved
     edge /Project/Models/Skull/textures/defaultMat_normal.jpeg sub=0000000000000000 flags=Build|Declared|Path field=images.1.uri from=image:#1 Resolved
+    edge {7049c31edd834d6a9c76f2d6e00372c9} /Project/Models/Skull/scene_mat0.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:defaultMat from=material:defaultMat Resolved
+    edge {c81bcbbe276348d4bab36212bbb00b0b} /Project/Models/Skull/scene_mat1.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#default from=material:#default Resolved
     companion /Project/Models/Skull/scene.bin
-  file /Project/Models/Skull/scene_mat0.frt Asset size=213 meta=Paired
+  file /Project/Models/Skull/scene_mat0.frt Asset size=332 meta=Paired
     record guid=7049c31edd834d6a9c76f2d6e00372c9 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = cbf34c73117b2358
     tag alpha.cutoff = 0.5
@@ -316,9 +320,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {47897c1cfbed4d41bc5d912217b65b27} /Project/Models/Skull/textures/defaultMat_baseColor.jpeg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {b62e4a7261214016b78654921ddcafbf} /Project/Models/Skull/scene.gltf sub=06b2742bedcb0af4 flags=Build|Declared field=base Resolved
     formerpath /Project/Models/Skull/scene_mat0.frtmat.yml
-  file /Project/Models/Skull/scene_mat1.frt Asset size=32 meta=Paired
+  file /Project/Models/Skull/scene_mat1.frt Asset size=277 meta=Paired
     record guid=c81bcbbe276348d4bab36212bbb00b0b type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
+    tag albedo.texture = cbf34c73117b2358
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0
     tag doubleSided = false
@@ -330,6 +336,8 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {47897c1cfbed4d41bc5d912217b65b27} /Project/Models/Skull/textures/defaultMat_baseColor.jpeg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {b62e4a7261214016b78654921ddcafbf} /Project/Models/Skull/scene.gltf sub=98e441e6f8b78a01 flags=Build|Declared field=base Resolved
     formerpath /Project/Models/Skull/scene_mat1.frtmat.yml
   file /Project/Models/Skull/textures/defaultMat_baseColor.jpeg Asset size=885714 meta=Paired
     record guid=47897c1cfbed4d41bc5d912217b65b27 type=frt.Texture importer=Texture status=Analyzed stamp=d641afb50e2a282b cook=Auto chunk=0 flags=-
@@ -753,7 +761,7 @@ mount /Project
     tag Width = 1024
   file /Project/Models/Sponza/Sponza.bin Companion size=9528220
   file /Project/Models/Sponza/Sponza.gltf Asset size=167176 meta=Paired
-    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=ddc6f08bd2e075b8 cook=Auto chunk=0 flags=-
+    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=c33de30bc6f3dde1 cook=Auto chunk=0 flags=-
     tag ImageCount = 69
     tag MaterialCount = 25
     tag MeshCount = 1
@@ -926,36 +934,36 @@ mount /Project
     edge /Project/Models/Sponza/8783994986360286082.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.35.uri from=image:#35 Resolved
     edge /Project/Models/Sponza/9288698199695299068.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.52.uri from=image:#52 Resolved
     edge /Project/Models/Sponza/9916269861720640319.jpg sub=0000000000000000 flags=Build|Declared|Path field=images.20.uri from=image:#20 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#0 sub=369dee432da58fe5 flags=Hard|Declared field=materials.0 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#1 sub=1e3b0c8d35998645 flags=Hard|Declared field=materials.1 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#10 sub=2224edbe1bbaac84 flags=Hard|Declared field=materials.10 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#11 sub=78cd3a9d96403e5e flags=Hard|Declared field=materials.11 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#12 sub=d4de5bd70cae41aa flags=Hard|Declared field=materials.12 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#13 sub=2d0672917997d5be flags=Hard|Declared field=materials.13 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#14 sub=33aad578b16a8e65 flags=Hard|Declared field=materials.14 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#15 sub=fa8d5caf22ec6ad5 flags=Hard|Declared field=materials.15 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#16 sub=cbc7c03545b4bdd6 flags=Hard|Declared field=materials.16 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#17 sub=6229bf813b0c3184 flags=Hard|Declared field=materials.17 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#18 sub=0aab8c42d159d505 flags=Hard|Declared field=materials.18 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#19 sub=ec3adcd492144971 flags=Hard|Declared field=materials.19 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#2 sub=687f86e2298a6330 flags=Hard|Declared field=materials.2 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#20 sub=5076b419cc8ff4d9 flags=Hard|Declared field=materials.20 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#21 sub=a9bd432b2e9cb14b flags=Hard|Declared field=materials.21 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#22 sub=c61503d26f63474b flags=Hard|Declared field=materials.22 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#23 sub=ee474b5e992816f1 flags=Hard|Declared field=materials.23 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#24 sub=20441e2292daafdb flags=Hard|Declared field=materials.24 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#3 sub=84dd8aa3112f9d18 flags=Hard|Declared field=materials.3 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#4 sub=fe4eb832baea9500 flags=Hard|Declared field=materials.4 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#5 sub=fbf50b474d735628 flags=Hard|Declared field=materials.5 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#6 sub=81d900200e2d6228 flags=Hard|Declared field=materials.6 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#7 sub=ef5d71d1a529d313 flags=Hard|Declared field=materials.7 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#8 sub=5b71451b4c704810 flags=Hard|Declared field=materials.8 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#9 sub=616be008c69f140a flags=Hard|Declared field=materials.9 Resolved
-    edge /Project/Models/Sponza/Sponza.gltf#material:#default sub=98e441e6f8b78a01 flags=Hard|Declared field=materials Resolved
     edge /Project/Models/Sponza/Sponza.gltf#mesh:#flat sub=22a60bdc59b5861a flags=Hard|Declared field=meshes Resolved
     edge /Project/Models/Sponza/white.png sub=0000000000000000 flags=Build|Declared|Path field=images.68.uri from=image:#68 Resolved
+    edge {0174a075301c40e59e0251559ceca35f} /Project/Models/Sponza/Sponza_mat6.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#7 from=material:#7 Resolved
+    edge {0446ab9daffa4eb8a229e603c6ca8d2a} /Project/Models/Sponza/Sponza_mat18.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#18 from=material:#18 Resolved
+    edge {1999a56cc5354aedb44d6beab874d221} /Project/Models/Sponza/Sponza_mat25.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#default from=material:#default Resolved
+    edge {1ac316a0df8144e58f58093dbe8773d7} /Project/Models/Sponza/Sponza_mat20.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#20 from=material:#20 Resolved
+    edge {276e19ddc6dc4e10bed94a8909b243b6} /Project/Models/Sponza/Sponza_mat3.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#4 from=material:#4 Resolved
+    edge {31e0078183e2472e91a2fe47ee935e9b} /Project/Models/Sponza/Sponza_mat17.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#17 from=material:#17 Resolved
+    edge {5e99b80efaf84f508ffe9ccf0289fd3c} /Project/Models/Sponza/Sponza_mat13.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#13 from=material:#13 Resolved
+    edge {69936fee5b0d4214b86ff69898e602f4} /Project/Models/Sponza/Sponza_mat16.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#16 from=material:#16 Resolved
+    edge {6c11b3b161d4465b8aabd1ce0605f5b3} /Project/Models/Sponza/Sponza_mat14.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#14 from=material:#14 Resolved
+    edge {702d7e433d8a44c2919710ca2ab77747} /Project/Models/Sponza/Sponza_mat7.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#8 from=material:#8 Resolved
+    edge {7b653174beb846ec81253049f1a206a4} /Project/Models/Sponza/Sponza_mat15.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#15 from=material:#15 Resolved
+    edge {813e4e2b23784593b9a59519d9ec5502} /Project/Models/Sponza/Sponza_mat12.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#2 from=material:#2 Resolved
+    edge {972e141931c0417d9b72bc9c5a651cd4} /Project/Models/Sponza/Sponza_mat11.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#12 from=material:#12 Resolved
+    edge {a9b169d970484361a22a839263980f13} /Project/Models/Sponza/Sponza_mat22.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#22 from=material:#22 Resolved
+    edge {ab0ee79af9514b58bf577ddc36390e89} /Project/Models/Sponza/Sponza_mat9.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#10 from=material:#10 Resolved
+    edge {b620add87bc04d4980920177fc477f8b} /Project/Models/Sponza/Sponza_mat23.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#23 from=material:#23 Resolved
+    edge {bdb346ce1e0e42d894ae37a1faca3849} /Project/Models/Sponza/Sponza_mat24.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#24 from=material:#24 Resolved
+    edge {c2bc1aad67ca4fa9a47ae0635cf160bc} /Project/Models/Sponza/Sponza_mat21.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#21 from=material:#21 Resolved
+    edge {c5c49faccece454e861b2e9f7f3804a7} /Project/Models/Sponza/Sponza_mat0.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#0 from=material:#0 Resolved
+    edge {d1e2edc56c064675ba80fe4925d8d47a} /Project/Models/Sponza/Sponza_mat10.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#11 from=material:#11 Resolved
+    edge {d4e868b39a6a41da97b55926f67468b8} /Project/Models/Sponza/Sponza_mat1.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#3 from=material:#3 Resolved
+    edge {d63fc279277e4b8d8af8d9908259e8d4} /Project/Models/Sponza/Sponza_mat8.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#9 from=material:#9 Resolved
+    edge {e0dbc41a908c4a4f83bb004f66ed63e5} /Project/Models/Sponza/Sponza_mat4.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#5 from=material:#5 Resolved
+    edge {e1b3c6014508434ea54b292c01de33e9} /Project/Models/Sponza/Sponza_mat19.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#19 from=material:#19 Resolved
+    edge {f09b2480ae1c48129a572d564c085e3b} /Project/Models/Sponza/Sponza_mat5.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#6 from=material:#6 Resolved
+    edge {f5a1b757d6b047deb0b6696adeb8e6f3} /Project/Models/Sponza/Sponza_mat2.frt sub=0000000000000000 flags=Hard|Declared field=SubAssets.Remap.material:#1 from=material:#1 Resolved
     companion /Project/Models/Sponza/Sponza.bin
-  file /Project/Models/Sponza/Sponza_mat0.frt Asset size=675 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat0.frt Asset size=788 meta=Paired
     record guid=c5c49faccece454e861b2e9f7f3804a7 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 5f81b841b563cded
     tag alpha.cutoff = 0.5
@@ -973,9 +981,10 @@ mount /Project
     tag specular.transmission = 0
     edge {05205bb597564b90895e5c15b772b691} /Project/Models/Sponza/5061699253647017043.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {4926df172147416c89a769696b0333f4} /Project/Models/Sponza/11872827283454512094.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=369dee432da58fe5 flags=Build|Declared field=base Resolved
     edge {a7410b977f4d437f8619d3d91421fa2e} /Project/Models/Sponza/8773302468495022225.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat0.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat1.frt Asset size=674 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat1.frt Asset size=787 meta=Paired
     record guid=d4e868b39a6a41da97b55926f67468b8 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = ac47fe03f596f52d
     tag alpha.cutoff = 0.5
@@ -992,10 +1001,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {421bbe0a41ee40eebd4170f5608a576f} /Project/Models/Sponza/715093869573992647.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=84dd8aa3112f9d18 flags=Build|Declared field=base Resolved
     edge {c043ec0533194c63b914514ace4278a7} /Project/Models/Sponza/8006627369776289000.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {d87a419f8e4d4e3ea809d9f84d9924c9} /Project/Models/Sponza/12501374198249454378.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat1.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat10.frt Asset size=678 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat10.frt Asset size=792 meta=Paired
     record guid=d1e2edc56c064675ba80fe4925d8d47a type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 708b3df9851f5720
     tag alpha.cutoff = 0.5
@@ -1013,9 +1023,10 @@ mount /Project
     tag specular.transmission = 0
     edge {03c1bc74f2cb44f094752f7f82d6803b} /Project/Models/Sponza/3455394979645218238.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {353289b63ddf44139b00160dc962e7ad} /Project/Models/Sponza/11490520546946913238.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=78cd3a9d96403e5e flags=Build|Declared field=base Resolved
     edge {fc3b5a8d040346ceb8bff1561ae248cc} /Project/Models/Sponza/3628158980083700836.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat10.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat11.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat11.frt Asset size=791 meta=Paired
     record guid=972e141931c0417d9b72bc9c5a651cd4 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = d36014947ae43cc8
     tag alpha.cutoff = 0.5
@@ -1031,11 +1042,12 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=d4de5bd70cae41aa flags=Build|Declared field=base Resolved
     edge {80a7f78e2dc4459b90b927bda8f99875} /Project/Models/Sponza/7645212358685992005.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {8fe726ddbe2c45e59a97a67f5e908477} /Project/Models/Sponza/6151467286084645207.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {96b3a326423544008da6d8da7390758d} /Project/Models/Sponza/8783994986360286082.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat11.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat12.frt Asset size=475 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat12.frt Asset size=588 meta=Paired
     record guid=813e4e2b23784593b9a59519d9ec5502 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 47b3e889fe545776
     tag alpha.cutoff = 0.5
@@ -1050,8 +1062,9 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {52f940e0afd449159adf4ab26c3ee619} /Project/Models/Sponza/white.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=687f86e2298a6330 flags=Build|Declared field=base Resolved
     formerpath /Project/Models/Sponza/Sponza_mat12.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat13.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat13.frt Asset size=791 meta=Paired
     record guid=5e99b80efaf84f508ffe9ccf0289fd3c type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 0b5513f0be790619
     tag alpha.cutoff = 0.5
@@ -1067,11 +1080,12 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=2d0672917997d5be flags=Build|Declared field=base Resolved
     edge {bcde2ff77437431494549ffa85807cc4} /Project/Models/Sponza/4975155472559461469.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {c06f16de65fe45969a4d5681e4f89729} /Project/Models/Sponza/3371964815757888145.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {cc42f83f588e4157b8794b0331ed7198} /Project/Models/Sponza/2299742237651021498.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat13.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat14.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat14.frt Asset size=791 meta=Paired
     record guid=6c11b3b161d4465b8aabd1ce0605f5b3 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 9ba5b3edae7ab52a
     tag alpha.cutoff = 0.5
@@ -1088,10 +1102,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {3a01fbd5e8964a8ab84864e4eb975250} /Project/Models/Sponza/4675343432951571524.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=33aad578b16a8e65 flags=Build|Declared field=base Resolved
     edge {bdd8f560737041f5b078df246a234ecd} /Project/Models/Sponza/7056944414013900257.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {de3df539c7e1469b991547b561f26cd4} /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat14.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat15.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat15.frt Asset size=791 meta=Paired
     record guid=7b653174beb846ec81253049f1a206a4 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 0884aa0f73c38842
     tag alpha.cutoff = 0.5
@@ -1109,9 +1124,10 @@ mount /Project
     tag specular.transmission = 0
     edge {2699fe0d1bab4322a79717185388fc24} /Project/Models/Sponza/2775690330959970771.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {4ea8fe5e876f4876b6965f93b154fd26} /Project/Models/Sponza/2374361008830720677.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=fa8d5caf22ec6ad5 flags=Build|Declared field=base Resolved
     edge {de3df539c7e1469b991547b561f26cd4} /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat15.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat16.frt Asset size=676 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat16.frt Asset size=790 meta=Paired
     record guid=69936fee5b0d4214b86ff69898e602f4 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 925908b3b19ff282
     tag alpha.cutoff = 0.5
@@ -1128,10 +1144,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {4cbff8b5090b44409edde20a8387bbdc} /Project/Models/Sponza/2185409758123873465.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=cbc7c03545b4bdd6 flags=Build|Declared field=base Resolved
     edge {741ed7d7ca854e31a4776341e3c76665} /Project/Models/Sponza/332936164838540657.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {de3df539c7e1469b991547b561f26cd4} /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat16.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat17.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat17.frt Asset size=791 meta=Paired
     record guid=31e0078183e2472e91a2fe47ee935e9b type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 7717de8dffa5c021
     tag alpha.cutoff = 0.5
@@ -1149,9 +1166,10 @@ mount /Project
     tag specular.transmission = 0
     edge {3bd53339aaac468d810974914ac3a2b6} /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {404323349cf2489e8434dac751dceee5} /Project/Models/Sponza/6593109234861095314.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=6229bf813b0c3184 flags=Build|Declared field=base Resolved
     edge {bab328d948854547bf073616884ecb30} /Project/Models/Sponza/17876391417123941155.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat17.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat18.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat18.frt Asset size=791 meta=Paired
     record guid=0446ab9daffa4eb8a229e603c6ca8d2a type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 29d66009068792db
     tag alpha.cutoff = 0.5
@@ -1168,10 +1186,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {3bd53339aaac468d810974914ac3a2b6} /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=0aab8c42d159d505 flags=Build|Declared field=base Resolved
     edge {e72f6a8d033243e48680bdbe4e098a79} /Project/Models/Sponza/4601176305987539675.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {fa53e63146724324aae5f01d95f12e4c} /Project/Models/Sponza/11474523244911310074.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat18.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat19.frt Asset size=676 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat19.frt Asset size=790 meta=Paired
     record guid=e1b3c6014508434ea54b292c01de33e9 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 6716377d1d6ada89
     tag alpha.cutoff = 0.5
@@ -1189,9 +1208,10 @@ mount /Project
     tag specular.transmission = 0
     edge {04d2b09d20b548109c04b4c9a463e8ac} /Project/Models/Sponza/4910669866631290573.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {3bd53339aaac468d810974914ac3a2b6} /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=ec3adcd492144971 flags=Build|Declared field=base Resolved
     edge {b471fd6a0154467e8adf35f5f47fd8cf} /Project/Models/Sponza/9288698199695299068.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat19.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat2.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat2.frt Asset size=790 meta=Paired
     record guid=f5a1b757d6b047deb0b6696adeb8e6f3 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 18cf2a567e2532f7
     tag alpha.cutoff = 0.5
@@ -1207,11 +1227,12 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=1e3b0c8d35998645 flags=Build|Declared field=base Resolved
     edge {7fdc417ad631492c8a869fd695ed1681} /Project/Models/Sponza/4477655471536070370.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {c7fcdb89b0dc4c169e83060646735a4a} /Project/Models/Sponza/7268504077753552595.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {f305d9332ee64a7b95a708582a967027} /Project/Models/Sponza/8503262930880235456.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat2.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat20.frt Asset size=676 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat20.frt Asset size=790 meta=Paired
     record guid=1ac316a0df8144e58f58093dbe8773d7 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 789aee2cf175ec0d
     tag alpha.cutoff = 0.5
@@ -1228,10 +1249,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {3fe9795f17b6459d81671449883cbdf0} /Project/Models/Sponza/1219024358953944284.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=5076b419cc8ff4d9 flags=Build|Declared field=base Resolved
     edge {c15cbb80204f4621b31dea6361f38ba3} /Project/Models/Sponza/14170708867020035030.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {e3e6f863f7ec46888d0cd5a694d430bd} /Project/Models/Sponza/16275776544635328252.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat20.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat21.frt Asset size=676 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat21.frt Asset size=790 meta=Paired
     record guid=c2bc1aad67ca4fa9a47ae0635cf160bc type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = eb0ce080d2a9fbe0
     tag alpha.cutoff = 0.5
@@ -1247,11 +1269,12 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=a9bd432b2e9cb14b flags=Build|Declared field=base Resolved
     edge {8c0887485d684a28ac4e0dfe08c1923c} /Project/Models/Sponza/2411100444841994089.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {8fa48ea9efba4c40a3d84721c9e92c8e} /Project/Models/Sponza/3827035219084910048.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {e536793facc245bfb6261efd642cf7ad} /Project/Models/Sponza/755318871556304029.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat21.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat22.frt Asset size=679 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat22.frt Asset size=793 meta=Paired
     record guid=a9b169d970484361a22a839263980f13 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 863368955e8e5125
     tag alpha.cutoff = 0.5
@@ -1269,9 +1292,10 @@ mount /Project
     tag specular.transmission = 0
     edge {37845e1e37c0438ab3ba26cacce54d81} /Project/Models/Sponza/8481240838833932244.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {4c43479418824bd798b880ea4cc50d1b} /Project/Models/Sponza/10381718147657362067.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=c61503d26f63474b flags=Build|Declared field=base Resolved
     edge {b8a787eafb13439bb06800d0ef3f7531} /Project/Models/Sponza/17556969131407844942.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat22.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat23.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat23.frt Asset size=791 meta=Paired
     record guid=b620add87bc04d4980920177fc477f8b type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 2f53e54de7b6cd5e
     tag alpha.cutoff = 0.5
@@ -1288,10 +1312,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {0f4df7e5247d4558a5369a06e9a91987} /Project/Models/Sponza/6772804448157695701.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=ee474b5e992816f1 flags=Build|Declared field=base Resolved
     edge {82e15f0efe364192832a5d54372cee8f} /Project/Models/Sponza/13196865903111448057.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {8df35513ebfc49c1b5263fc0cc954f19} /Project/Models/Sponza/759203620573749278.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat23.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat24.frt Asset size=678 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat24.frt Asset size=792 meta=Paired
     record guid=bdb346ce1e0e42d894ae37a1faca3849 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 9b571f32e2e006a2
     tag alpha.cutoff = 0.5
@@ -1309,9 +1334,10 @@ mount /Project
     tag specular.transmission = 0
     edge {46c42cb815514bde996d2c9c8656f8b1} /Project/Models/Sponza/2969916736137545357.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {48595b0a63b94e3cbcdc54bed9586ea8} /Project/Models/Sponza/8747919177698443163.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=20441e2292daafdb flags=Build|Declared field=base Resolved
     edge {6db21d818387424ba1ce4ce57451feee} /Project/Models/Sponza/14118779221266351425.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat24.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat25.frt Asset size=383 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat25.frt Asset size=502 meta=Paired
     record guid=1999a56cc5354aedb44d6beab874d221 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0
@@ -1324,8 +1350,9 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=98e441e6f8b78a01 flags=Build|Declared field=base Resolved
     formerpath /Project/Models/Sponza/Sponza_mat25.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat3.frt Asset size=679 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat3.frt Asset size=792 meta=Paired
     record guid=276e19ddc6dc4e10bed94a8909b243b6 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 777200fed94c36ac
     tag alpha.cutoff = 0.5
@@ -1342,10 +1369,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {3700d2cae60d48deb910806ae28b320f} /Project/Models/Sponza/16885566240357350108.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=fe4eb832baea9500 flags=Build|Declared field=base Resolved
     edge {fae272afa5f548188abfb85d9e446475} /Project/Models/Sponza/13982482287905699490.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {fdd77f721b614f5db7440f2e03de9ef6} /Project/Models/Sponza/8750083169368950601.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat3.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat4.frt Asset size=679 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat4.frt Asset size=792 meta=Paired
     record guid=e0dbc41a908c4a4f83bb004f66ed63e5 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 31aeacc0e1b94ba1
     tag alpha.cutoff = 0.5
@@ -1362,10 +1390,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {49988cde336f42ba9b91a1155a8d1789} /Project/Models/Sponza/5792855332885324923.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=fbf50b474d735628 flags=Build|Declared field=base Resolved
     edge {be28758186f241efbfc77e214dc0f275} /Project/Models/Sponza/11968150294050148237.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     edge {ed4996948e874014b16f6638a2feac83} /Project/Models/Sponza/16299174074766089871.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat4.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat5.frt Asset size=678 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat5.frt Asset size=791 meta=Paired
     record guid=f09b2480ae1c48129a572d564c085e3b type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 1f6e72887c684c81
     tag alpha.cutoff = 0.5
@@ -1382,10 +1411,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {06e32bf5fe9241f0becf669699802b80} /Project/Models/Sponza/2051777328469649772.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=81d900200e2d6228 flags=Build|Declared field=base Resolved
     edge {884ec3e265d5402f82240f5a71c5d75a} /Project/Models/Sponza/14650633544276105767.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {98b1ae39088d456ea3ffdca564f854bd} /Project/Models/Sponza/4871783166746854860.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat5.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat6.frt Asset size=679 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat6.frt Asset size=792 meta=Paired
     record guid=0174a075301c40e59e0251559ceca35f type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = ee263c8fd5fbf367
     tag alpha.cutoff = 0.5
@@ -1402,10 +1432,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {1cf8249ea86a4aeab06fd612cd4c819b} /Project/Models/Sponza/9916269861720640319.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=ef5d71d1a529d313 flags=Build|Declared field=base Resolved
     edge {ea26eee92bc547949414c006705dd359} /Project/Models/Sponza/10388182081421875623.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {fe1e739704e3407aa5ff669f743f9a0c} /Project/Models/Sponza/15295713303328085182.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat6.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat7.frt Asset size=678 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat7.frt Asset size=791 meta=Paired
     record guid=702d7e433d8a44c2919710ca2ab77747 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 7a759aebb2b6c227
     tag alpha.cutoff = 0.5
@@ -1422,10 +1453,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {3ad8e6199d82432fb25ccd6e6c92b0e4} /Project/Models/Sponza/15722799267630235092.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=5b71451b4c704810 flags=Build|Declared field=base Resolved
     edge {8454ba37f2fc45edbd8bdd54af9af58e} /Project/Models/Sponza/6047387724914829168.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {ee4f73c9e0c2460187324255f0b13bd4} /Project/Models/Sponza/8051790464816141987.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat7.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat8.frt Asset size=679 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat8.frt Asset size=792 meta=Paired
     record guid=d63fc279277e4b8d8af8d9908259e8d4 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = be908bf508a7b629
     tag alpha.cutoff = 0.5
@@ -1442,10 +1474,11 @@ mount /Project
     tag specular.ior = 1.5
     tag specular.transmission = 0
     edge {4965143c5faa44f3ae28a2fe7efdb84d} /Project/Models/Sponza/14267839433702832875.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=616be008c69f140a flags=Build|Declared field=base Resolved
     edge {c509595a01724d78bdb7986d4f6a9200} /Project/Models/Sponza/5823059166183034438.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {d060d5681de0474b892ab412ef810026} /Project/Models/Sponza/13824894030729245199.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved
     formerpath /Project/Models/Sponza/Sponza_mat8.frtmat.yml
-  file /Project/Models/Sponza/Sponza_mat9.frt Asset size=677 meta=Paired
+  file /Project/Models/Sponza/Sponza_mat9.frt Asset size=791 meta=Paired
     record guid=ab0ee79af9514b58bf577ddc36390e89 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag albedo.texture = 72d1e25456c11094
     tag alpha.cutoff = 0.5
@@ -1461,6 +1494,7 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
+    edge {6a206175ca79435082bc96b57a22904d} /Project/Models/Sponza/Sponza.gltf sub=2224edbe1bbaac84 flags=Build|Declared field=base Resolved
     edge {971038a3c62f4aeca91ac3b7b12f012e} /Project/Models/Sponza/6667038893015345571.jpg sub=0000000000000000 flags=Declared field=normal.texture Resolved
     edge {aadb7cd601104126a40132370c47a7d1} /Project/Models/Sponza/7441062115984513793.jpg sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     edge {ca868d58105b4d0699cbca95e09c6b84} /Project/Models/Sponza/8114461559286000061.jpg sub=0000000000000000 flags=Declared field=metallicRoughnessTexture Resolved

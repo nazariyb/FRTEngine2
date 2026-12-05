@@ -34,13 +34,24 @@
  * waiting request - a load that has become blocking - and everything it needs with it.
  *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
- * §7.6 "build once"), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
+ * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never
  * blocks on another step (§7.3, HH 166): when it finds that it needs other steps' outputs, it returns
  * Need(keys). The scheduler builds those first - asking the resolver for any key it has no step for yet -
  * and then runs the step again, whose context now offers their outputs (FindInput). A step restarts at
  * most MaxBuildStepRestarts times; needing inputs once more after that, or needing a step that (through
  * its own needs) waits for this one, fails it with a cycle error instead of waiting forever. A step whose
  * input failed or was cancelled fails without running again.
+ *
+ * Stamps (§7.9 "Cancellation": a newer request is never answered by an older result). A key names a step, not what
+ * its plan read, so a step may carry the revision of what its plan read (SBuildStep::Stamp; the build service: the
+ * registry's revision when it planned the step; 0: none). When a step finishes, its stamp folds in the stamp of every
+ * step it needed, whatever their final state: the oldest of them is what its result rests on, and its outcome carries
+ * it (SBuildOutcome::Stamp), so whoever commits it can tell how old it is. A finished step whose stamp is older than
+ * the stamp of what asks for its key - a request (Request's Stamp, or its step's) or a step that names the key in a
+ * Need (that step's own stamp) - stops answering the key, as DetachFinished does (what holds it keeps it, by id), and
+ * the asker gets a new step: the one its request gives, or the resolver's. An unfinished step is joined whatever its
+ * stamp, so two runs of one key never run at once; its outcome's stamp says how old it is. A stamp of 0 on either side
+ * keeps the join, as without stamps.
  *
  * Cancellation. Cancel(request) ends the request (its outcome is Cancelled) and releases its step, which
  * is cancelled only when nothing else needs it - no other request, no step waiting for its output (§7.9:
@@ -145,6 +156,8 @@ struct SBuildStep
 {
 	FString Key;
 	FBuildStepFunction Run;
+	// The revision of what its plan read (see Stamps in the class comment); 0: none.
+	uint64 Stamp = 0u;
 };
 
 // The step for a key that a running step needs, or nullopt when there is none (the needing step fails).
@@ -166,6 +179,9 @@ struct SBuildOutcome
 	std::shared_ptr<const std::vector<uint8>> Output;   // Succeeded: the step's output, shared with other requests for it
 	std::vector<FString> Diagnostics;
 	uint32 Restarts = 0u;                               // how often the step ran again after needing inputs
+	// The oldest non-zero stamp of its step and of every step that step needed, failed and cancelled ones included (0: none,
+	// and for a request cancelled or with no step): the oldest plan the outcome rests on (see Stamps in the class comment).
+	uint64 Stamp = 0u;
 };
 
 using FBuildCompletion = TUniqueFunction<void (const SBuildOutcome& Outcome)>;
@@ -221,11 +237,12 @@ public:
 
 	/**
 	 * Requests a step's output and returns the request (its sequence number, from 1). The step joins
-	 * an existing one with the same key (Step.Run is then dropped unused); otherwise it is new. The
-	 * second form asks the resolver for the step (OnComplete gets Failed when there is none).
+	 * an existing one with the same key (Step.Run is then dropped unused), unless that one finished with
+	 * a stamp older than Step.Stamp (see Stamps); otherwise it is new. The second form asks the resolver
+	 * for the step (OnComplete gets Failed when there is none), Stamp being the asker's.
 	 */
 	uint64 Request (SBuildStep Step, EBuildPriority Priority, FBuildCompletion OnComplete = nullptr);
-	uint64 Request (FStringView Key, EBuildPriority Priority, FBuildCompletion OnComplete = nullptr);
+	uint64 Request (FStringView Key, EBuildPriority Priority, FBuildCompletion OnComplete = nullptr, uint64 Stamp = 0u);
 
 	// Ends the request with Cancelled (committed in the next Tick) and releases its step. False when
 	// it already finished or does not exist.
@@ -236,7 +253,8 @@ public:
 	// Cancels every open request, starting none of their steps: the workers it frees wait for the next Tick.
 	void CancelAll ();
 	// The finished step with Key stops answering it: the next Request or Need of Key gets a new step (the one Request is
-	// given, or the resolver's), while the requests and steps that hold this one keep it, and its output, until they let go.
+	// given, or the resolver's), while the requests and steps that hold this one keep it, and its output, until they let go
+	// (what a finished step older than its asker gets by itself: see Stamps).
 	// The build service's repair of an upstream whose stored output a step found unreadable (M8 decision 2): a finished step
 	// that handed that output on must not hand it to the steps that need the repair. False when no step has Key or its step
 	// has not finished.
@@ -290,6 +308,8 @@ private:
 		bool bRunStale = false;            // the epoch moved on while it ran: cancelled, a rerun waits for it
 		std::shared_ptr<const std::vector<uint8>> Output;
 		std::vector<FString> Diagnostics;
+		uint64 Stamp = 0u;                 // its step's (see Stamps)
+		uint64 OldestStamp = 0u;           // its own, and once it finished the oldest of its needs' too (MakeOutcome's)
 	};
 
 	struct SRequestRecord
@@ -310,8 +330,11 @@ private:
 	bool CancelRequest (uint64 RequestId);
 	SNode* FindNode (uint64 Id);
 	const SNode* FindNode (uint64 Id) const;
-	// The node for Step's key, created (queued) when there is none.
+	// The node for Step's key, created (queued) when there is none, or when the one there finished older than Step.Stamp
+	// (detached from the key: see Stamps).
 	uint64 GetOrCreateNode (SBuildStep&& Step, EBuildPriority Priority, uint64 Sequence);
+	// Node has finished, and with a stamp older than Stamp (both non-zero): it no longer answers an asker of that stamp.
+	[[nodiscard]] static bool IsOlderFinished (const SNode& Node, uint64 Stamp) noexcept;
 	void Pin (SNode& Node);
 	void Unpin (uint64 Id);
 	// Raises Node and what it needs to (Priority, Sequence) where that is more urgent.

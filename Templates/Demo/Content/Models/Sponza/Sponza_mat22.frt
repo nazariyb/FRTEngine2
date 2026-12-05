@@ -1,5 +1,6 @@
 $type: frt.Material
 $version: 4
+base: { $asset: 6a206175ca79435082bc96b57a22904d, sub: "material:#22", path: /Project/Models/Sponza/Sponza.gltf }
 albedo:
   color: [ 0.588, 0.588, 0.588, 1 ]
   texture: { $asset: 37845e1e37c0438ab3ba26cacce54d81, path: /Project/Models/Sponza/8481240838833932244.jpg }

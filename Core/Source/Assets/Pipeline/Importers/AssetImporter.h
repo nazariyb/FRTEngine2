@@ -166,7 +166,9 @@ public:
 		(void)Analysis;
 		(void)Out;
 	}
-	// Only importers that declare a Translate step override it (a step like a builder's, through the same context).
+	// Only importers that declare a Translate step override it (a step like a builder's, through the same context). It reads
+	// only its source and the files it names: GetUpstream and GetIntermediate answer it Missing, with BUILD001, so it never
+	// returns NeedInputs (one that does fails, with BUILD001).
 	virtual EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const
 	{
 		(void)Context;
@@ -221,10 +223,13 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * - Renamed (new label: old label): the sub-entry of the new label keeps the old label's id (MakeSubId of it), and
  *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped. A table
  *   row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
- * - Remap (label: external `$asset` reference): the sub-entry gains a Hard | Declared edge to that asset, FieldPath
- *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is), and the
- *   record's own edge to that sub-entry (an importer's AddOwnSubAssetEdge: a model's import of its material) goes, so
- *   the file's hard dependencies name the target in its place (M9a decisions 16, 21);
+ * - Remap (label: external `$asset` reference): the sub-entry gains an edge to that asset, FieldPath
+ *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is). For a
+ *   material the record imports - one its importer declared the record's own edge to (AddOwnSubAssetEdge: a model's
+ *   import of its material) - the edge is Hard | Declared and the record's own edge goes, so the file's hard
+ *   dependencies name the target in its place (M9a decisions 16, 21); for any other sub-asset (a material the record
+ *   does not import, a model's mesh, which its Model builder never remaps) the edge is Declared alone and replaces
+ *   nothing, so nothing loads the target for it;
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
  *   enter the AnalyzeStamp (Rules.h).
  * A label the file has no sub-entry for, and a malformed entry, is a warning (code 0) naming the meta (MetaFile, as

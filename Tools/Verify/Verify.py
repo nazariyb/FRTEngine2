@@ -353,6 +353,13 @@ SCRATCH_BUDGET_EVICTED = {'Demo': 69}
 # A project's build state (Core/Source/Assets/BuildState.h: <MountRoot>/Local/Assets/BuildState.log), which the owner restart
 # deletes on the scratch copy so that its first start has every step's entry to append (M8 decision 25).
 BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
+# M9a (C9's content commit, 2ce29430): the steps each template's world builds only as upstreams of the steps it loads, never
+# requested themselves. Each commits its BuildState entry as a requested step does, but counts in no step counter
+# (BuildService.h; BuildService.cpp's CommitUpstreamRuns), so the owner restart's first start appends them without a DDC hit
+# of theirs: Demo's 30 model materials, the material:<label> sub-assets its owned documents name with base: (Sponza 26, Duck
+# 2, Skull 2, each document a label of its own), and the Translate steps of their 3 models (Sponza.gltf, Duck.gltf and
+# Skull's scene.gltf), whose intermediates those read. Blank's documents name no base:.
+TEMPLATE_UPSTREAM_STEPS = {'Demo': 33, 'Blank': 0}
 # The template whose texture contents verify reads back from an empty and a warm DDC of their own in each of CAPTURE_CONFIGS
 # (texture_contents: the editor's smoke test with [Editor] SmokeTestTextures=1), so both configurations see both; the
 # in-place smokes add theirs.
@@ -2469,15 +2476,33 @@ class Gate:
         second after the first closed. Each exits with 0 after its "owner restart: ... closing through its window (WM_CLOSE)"
         line. The copy's earlier runs (owners too, which quit through RequestQuit) left a BuildState entry for every step, so
         start 1 would have nothing to append: its BuildState.log (BUILD_STATE_LOG) is deleted first, which costs key
-        recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing, hits no state and appends an
-        entry for every step it serves - at least the template's materials, data and textures and the engine's fonts
-        (template_builds, ENGINE_FONTS) - and its close through the window leaves the log there; the second start's builds
+        recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing and finds every step it
+        serves in the DDC once - the template's materials, data and textures and the engine's fonts (template_builds,
+        ENGINE_FONTS), every one of them requested, so exactly that many DDC hits: with the log gone, a step's first decision is
+        a worker's DDC hit, and the DDC hits count requested steps only - and appends an entry for each of them and for each step
+        built only as their upstream (TEMPLATE_UPSTREAM_STEPS, found in the DDC by the step that needs it and counted in no step
+        counter): at least that many appends, since an upstream needed by a step planned after one of the run's registry commits
+        runs anew rather than ride a run planned before it (f69b95f0; BuildService.cpp's AppendState) - and its close through the
+        window leaves the log there. A state hit in start 1 is a second serving, on the main thread, of an entry start 1
+        appended itself: a step planned before one of the run's registry commits (the initial scan's, for a file an earlier run
+        changed) and committed after it is decided as of its plan (M9a's oldest-plan rule, BuildService.cpp's MarkCommitted,
+        fb417c72), so its next Ensure plans it again and finds that entry current - an engine font, which loads while the scan
+        runs, in about one start of three. A hit on an entry start 1 did not append (state that survived the deletion) leaves a
+        served step without its DDC hit, and the count is exact, so no DDC hit of a step outside it stands in for the missing
+        one (a step the template loads beyond the count fails it as well: it joins the count, derived from the template's
+        sources, never recorded from a run); an upstream's surviving entry, which its dependent's worker finds current without
+        a counter, leaves its append out (short of the count unless another upstream ran anew in that start); and a worker's
+        state hit fails. This holds while no step the template loads is also another's upstream (its own first Ensure could
+        find the entry an upstream build of it appended, and a need planned after a registry commit could run it anew: one DDC
+        hit more, AppendState's known limit): Demo's model materials are only its documents' bases, never loaded themselves.
+        The second start's builds
         line shows the warm fast path over those entries: 0 run, 0 images decoded, 0 appends, and a state hit for each of
         those steps, every one of them on the main thread (P8's fast path, not a worker's source read), its TEMPLATE_TEXTURES
         textures among them. Returns a detail text, or raises StepFailed (the copy is kept)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         textures = TEMPLATE_TEXTURES.get(SCRATCH_TEMPLATE, 0)
         served = self.template_builds(SCRATCH_TEMPLATE) + ENGINE_FONTS
+        upstreams = TEMPLATE_UPSTREAM_STEPS.get(SCRATCH_TEMPLATE, 0)
         state_log = project_dir / BUILD_STATE_LOG
         if not state_log.is_file():
             raise StepFailed(f'no {state_log} after the copy\'s owner runs: they appended no BuildState entry (the copy is kept: {root})')
@@ -2504,12 +2529,15 @@ class Gate:
             counts.append(self.build_counts(text, log))
             if start == 1:
                 run_count, ddc_hits, state_hits, appends, main_thread, decoded = counts[0]
-                if run_count or decoded or state_hits or appends < served or not state_log.is_file():
-                    raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits, '
-                                     f'{appends} state appends, {decoded} images decoded, {state_log.name} ' + ('written again' if state_log.is_file()
-                                     else 'not written') + f': not 0 run, 0 decoded, 0 state hits and at least {served} appends (the template\'s '
-                                     f'materials, data and textures and the engine\'s fonts) left in its log by the close through its window (M8 '
-                                     f'decision 25; the copy is kept: {root})')
+                if (run_count or decoded or ddc_hits != served or main_thread != state_hits or appends < served + upstreams
+                        or not state_log.is_file()):
+                    raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits '
+                                     f'({main_thread} on the main thread), {appends} state appends, {decoded} images decoded, {state_log.name} '
+                                     + ('written again' if state_log.is_file() else 'not written') + f': not 0 run, 0 decoded, exactly {served} '
+                                     f'DDC hits (the template\'s materials, data and textures and the engine\'s fonts, each served from the DDC once) '
+                                     f'and at least {served + upstreams} appends (those and the {upstreams} steps built only as their upstreams) left '
+                                     f'in its log by the close through its window, and state hits only on the main thread, each a second serving of '
+                                     f'an entry it appended (M8 decision 25; the copy is kept: {root})')
         # Every step start 1 appended is a state hit on the main thread: SCRATCH_TEMPLATE's importers (materials, textures, raw
         # fonts) all take P8's fast path, so one step on a worker - a texture whose stamp did not match, say - fails, however many
         # of the non-texture steps fill the count. Nothing to append either: every entry start 1 wrote carries its stamp.
@@ -2520,7 +2548,7 @@ class Gate:
                              f'{served} state hits, every one on the main thread (the warm fast path for its {textures} textures among them, M8 '
                              f'decision 25; the copy is kept: {root})')
         return (f'owner restart: start 1 without a BuildState.log closed through its window ({counts[0][0]} run, {counts[0][1]} DDC hits, '
-                f'{counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
+                f'{counts[0][2]} state hits on entries it appended, {counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
 
     def smoke_scratch_data(self, log, config):
         """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch

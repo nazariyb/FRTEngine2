@@ -7,6 +7,7 @@
 // and Rules.cache behave as documented.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -1320,6 +1321,34 @@ TEST(RulesEngine, TheRulesBasisOfAProjectSnapshotFollowsTheEngineFile)
 	engine.LoadMountRules();
 	EXPECT_NE(engine.GetRulesBasis(true), projectBasis);
 	EXPECT_EQ(engine.GetRulesBasis(false), engineBasis);
+}
+
+TEST(RulesEngine, TheSemanticsHashCoversEachImportersAnalyzeVersion)
+{
+	// §5.3: each record's AnalyzeStamp decides whether "any record after an importer upgrade" is re-analyzed, and the warm
+	// scan compares an unchanged file's stamp only when its rule chain is re-evaluated: so an importer's new AnalyzeVersion
+	// alone changes the semantics hash, and with it both snapshots' RulesBasis, as a new extension claim does (the M9a G1
+	// amendment's Model.Gltf bump changed nothing else). AssetRegistryTest's importer-upgrade case runs the whole start.
+	SEngineFixture fixture("AnalyzeVersions");
+	fixture.Tree.WriteEngineRules(EngineDefaults);
+	CRulesEngine& engine = fixture.Start();
+	const std::vector<SImporterDesc> table(GetImporters().begin(), GetImporters().end());
+	const CRulesEngine same(fixture.Mounts, SRulesOptions { FString(), table });
+	EXPECT_EQ(same.GetSemanticsHash(), engine.GetSemanticsHash()) << "the table's own rows: the table's hash";
+	EXPECT_EQ(same.GetRulesBasis(true), engine.GetRulesBasis(true));
+	std::vector<uint64> hashes { engine.GetSemanticsHash() };
+	for (const FStringView name : { FStringView("Model.Gltf"), FStringView("Texture") })
+	{
+		std::vector<SImporterDesc> upgraded = table;
+		const auto row = std::find_if(upgraded.begin(), upgraded.end(), [&] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == name; });
+		ASSERT_NE(row, upgraded.end()) << FString(name).CStr();
+		row->AnalyzeVersion = SGuid::Parse("5a1e0c3d7b9f4e2a8c6d0b1f3e5a7c9d").value_or(SGuid {});
+		const CRulesEngine newer(fixture.Mounts, SRulesOptions { FString(), upgraded });
+		EXPECT_EQ(std::count(hashes.begin(), hashes.end(), newer.GetSemanticsHash()), 0) << "an upgraded " << FString(name).CStr();
+		EXPECT_NE(newer.GetRulesBasis(false), engine.GetRulesBasis(false)) << FString(name).CStr();
+		EXPECT_NE(newer.GetRulesBasis(true), engine.GetRulesBasis(true)) << FString(name).CStr();
+		hashes.push_back(newer.GetSemanticsHash());
+	}
 }
 
 namespace

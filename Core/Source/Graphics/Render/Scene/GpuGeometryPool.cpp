@@ -149,6 +149,7 @@ struct SVersion
 	bool bDropped = false;           // its owner let it go while a batch writes it: released when the batch reports
 	bool bReleaseOnReport = false;   // its uses went to zero while a batch writes it: its buffers go when the batch reports
 	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
+	bool bSupersedes = false;        // a replacement admitted while another was pending, which it dropped
 	uint32 AdmittedContentVersion = 0u;
 	uint64 PublishSerial = 0u;       // which publication it is (the BLAS's staleness check)
 	SGeometryBuffers Buffers;        // what GetBuffers answers once published
@@ -247,6 +248,10 @@ struct SMeshEntry
 	uint64 Charge = 0u;     // the published version's GpuGeometry charge
 	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
 	bool bTransient = false;
+	// The version the owner's payload describes is not the one its uses draw, nor on its way (IsCopyCurrent, M9a amendment
+	// G4): its write failed, or a replacement that superseded its pending one was cancelled. Cleared when a replacement
+	// publishes.
+	bool bCopyLost = false;
 };
 
 // One model's BLAS: what EnsureBlas answers, and what it was built from. After a failed build Entry.Gpu is invalid while
@@ -1053,6 +1058,7 @@ struct CGpuGeometryPool::SImpl
 			// at its use.
 			log::Error(log::Assets, "{} {}{}: {}; the mesh loaded before stays", FormatDiagnosticCode(code), Version->Name, users, detail);
 			entry->Replacement = nullptr;
+			entry->bCopyLost = true;   // the owner's payload (it was written after its swap) is not what its uses draw
 			DestroyVersion(Version);
 			if (entry->Uses > 0u)
 			{
@@ -1065,10 +1071,43 @@ struct CGpuGeometryPool::SImpl
 		{
 			DestroyVersion(Version);
 		}
+		else
+		{
+			entry->bCopyLost = true;
+		}
 		// The owner's current version stays its own, Failed, until a replacement publishes: its uses draw nothing.
 	}
 
 	// ---- Reports and publication ----
+
+	// Whether Version's write is issued and its batch already reported it failed (not a barrier's cancel): the next
+	// DrainReports (TickCpu, in a full Pump's step 8, or TickGpu) fails it, so its copy is as good as lost already
+	// (IsCopyCurrent).
+	[[nodiscard]] bool HasUntakenFailure (const SVersion* Version) const
+	{
+		if (Version == nullptr || Version->State != EVersionState::Writing)
+		{
+			return false;
+		}
+		for (const std::unique_ptr<SBatch>& owned : Batches)
+		{
+			const SBatch& batch = *owned;
+			if (batch.bProcessed)
+			{
+				continue;
+			}
+			for (size_t group = 0u; group < batch.Versions.size(); ++group)
+			{
+				if (batch.Versions[group] == Version)
+				{
+					const std::lock_guard lock(Shared->Mutex);
+					const platform::SIoGroupStatus& status = batch.Statuses[group];
+					return batch.Reported[group] != 0u && status.bFailed && !WasCancelled(status);
+				}
+			}
+		}
+		return false;
+	}
 
 	// Takes in every batch whose every group was reported since the last call (in any order).
 	void DrainReports ()
@@ -1176,6 +1215,7 @@ struct CGpuGeometryPool::SImpl
 			const bool bReplacedVisible = old != nullptr && old->IsVisible();
 			entry->Current = Version;
 			entry->Replacement = nullptr;
+			entry->bCopyLost = false;   // the newest version admitted for the owner is the one drawn
 			Uncharge(*entry);
 			DropVersion(old);
 			Stats.Replaced += bReplacedVisible ? 1u : 0u;
@@ -1691,6 +1731,7 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	{
 		entry.Current = version;
 		entry.bTransient = Streams.bTransient;
+		entry.bCopyLost = false;
 		if (entry.Uses > 0u)
 		{
 			impl.QueueNewest(entry);
@@ -1700,7 +1741,10 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	// Decision 33: a replacement, whatever the state of the owner's version (published, on its way, or failed). That version
 	// stays the owner's until the replacement publishes, so a reload's shadow unloaded unswapped (CancelReplacement) leaves the
 	// owner the version its payload describes. A replacement still pending is superseded: the newer one wins. It is written
-	// once its payload took the slot (AwaitsSwap), so it publishes under the ContentVersion its bytes are.
+	// once its payload took the slot (AwaitsSwap), so it publishes under the ContentVersion its bytes are. A superseded one was
+	// the copy of the payload the owner holds now (its shadow swapped in): if this one is cancelled unswapped, the owner's uses
+	// draw the version before it (IsCopyCurrent).
+	version->bSupersedes = entry.Replacement != nullptr;
 	impl.DropVersion(entry.Replacement);
 	entry.Replacement = version;
 	version->bAwaitsSwap = table != nullptr && table->IsLive(Owner);
@@ -1743,11 +1787,31 @@ void CGpuGeometryPool::CancelReplacement (assets::HAsset Owner)
 	}
 	SVersion* const replacement = entry->Replacement;
 	entry->Replacement = nullptr;
+	entry->bCopyLost = entry->bCopyLost || replacement->bSupersedes;   // the pending copy it dropped is gone with it
 	impl.DropVersion(replacement);
 	if (entry->Uses > 0u)
 	{
 		impl.QueueNewest(*entry);   // the current version, when the replacement stood in for its write
 	}
+}
+
+bool CGpuGeometryPool::IsCopyCurrent (assets::HAsset Owner) const
+{
+	// A replacement on its way is the owner's newest payload's (a shadow freed unswapped cancels its own); without one, the
+	// owner's version is current (drawn, or written at its next use) unless its copy was lost. A write whose failure its
+	// batch reported and the pool has not taken in yet (that happens in the next TickCpu or TickGpu) is lost already. An
+	// owner the pool holds nothing for has no copy to retry.
+	const SImpl& impl = *Impl;
+	const SMeshEntry* const entry = impl.FindEntry(Owner);
+	if (entry == nullptr)
+	{
+		return true;
+	}
+	if (entry->Replacement != nullptr)
+	{
+		return !impl.HasUntakenFailure(entry->Replacement);
+	}
+	return !entry->bCopyLost && !impl.HasUntakenFailure(entry->Current);
 }
 
 assets::SGeometryPoolSlotState CGpuGeometryPool::GetSlotState (assets::HAsset Owner) const

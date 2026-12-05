@@ -1467,6 +1467,148 @@ TEST(RegistryStoreTest, AnOverflowingChangeRingAsksForAFullRefresh)
 	EXPECT_EQ(count, 1u);
 }
 
+// The G3 amendment (§5.2's companion, §7.6's declared companion, §9.1): a commit that rewrites, removes or adds again a
+// companion's FILES row (a glTF's buffer, no record of its own) changes no record - ForEachChangeSince lists nothing for it
+// and RecordsChanged does not count it - while ForEachCompanionChangeSince lists its path as spelled on disk, once per
+// commit, alone or beside the records the commit changed, and an identity-only refresh too (what a build's stamp judges).
+// An unchanged re-upsert and another file's row list nothing; an adopted image lists nothing (its bound: false).
+TEST(RegistryStoreTest, ACompanionsFileRowChangeIsListedApartFromTheRecords)
+{
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
+	delta.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 10u, EFileClass::Unclaimed));
+	delta.FileUpserts.push_back(MakeFile("/Project/Loose.bin", 10u, EFileClass::Unclaimed));
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.Companions.push_back("/Project/hero.BIN");   // named under the portable fold
+	delta.RecordUpserts.push_back(std::move(model));
+	AddTexture(delta, "/Project/T/a.png");
+	store.Commit(std::move(delta));
+	const uint64 start = store.GetRevision();
+
+	struct SSince
+	{
+		std::vector<FString> Companions;
+		std::vector<FString> Records;
+	};
+	const auto since = [&] (uint64 Revision)
+	{
+		SSince out;
+		EXPECT_TRUE(store.ForEachCompanionChangeSince(Revision, [&] (FStringView Path) { out.Companions.emplace_back(Path); }));
+		EXPECT_TRUE(store.ForEachChangeSince(Revision, [&] (const SRecordChange& Change) { out.Records.push_back(Change.MountPath); }));
+		return out;
+	};
+	const auto commit = [&] (SRegistryDelta&& Delta)
+	{
+		const uint64 before = store.GetRevision();
+		store.Commit(std::move(Delta));
+		return since(before);
+	};
+	const std::vector<FString> hero { FString("/Project/Hero.bin") };
+
+	// Rewritten (another size): its path, no record.
+	SRegistryDelta rewrite;
+	rewrite.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 11u, EFileClass::Unclaimed));
+	SSince changes = commit(std::move(rewrite));
+	EXPECT_EQ(changes.Companions, hero);
+	EXPECT_TRUE(changes.Records.empty()) << "no record changed: its owner was not analyzed again";
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChanged, 0u);
+
+	// The same row again: nothing.
+	SRegistryDelta same;
+	same.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 11u, EFileClass::Unclaimed));
+	changes = commit(std::move(same));
+	EXPECT_TRUE(changes.Companions.empty());
+	EXPECT_TRUE(changes.Records.empty());
+
+	// Beside a record that changed and another file's row (no record names it): both lists, each with its own.
+	SRegistryDelta mixed;
+	mixed.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 11u, EFileClass::Unclaimed));
+	mixed.FileUpserts.back().MTime = 2000;
+	mixed.FileUpserts.push_back(MakeFile("/Project/Loose.bin", 12u, EFileClass::Unclaimed));
+	AddTexture(mixed, "/Project/T/a.png", 128, 128);
+	changes = commit(std::move(mixed));
+	EXPECT_EQ(changes.Companions, hero) << "once, whatever else the commit holds";
+	EXPECT_EQ(changes.Records, std::vector<FString> { FString("/Project/T/a.png") });
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChanged, 1u);
+
+	// An identity-only refresh (the hash kept): a build's stamp tells it apart, so it is listed too.
+	SRegistryDelta identity;
+	identity.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 11u, EFileClass::Unclaimed));
+	identity.FileUpserts.back().MTime = 2000;
+	identity.FileUpserts.back().Identity.Bytes[0] = 7u;
+	changes = commit(std::move(identity));
+	EXPECT_EQ(changes.Companions, hero);
+
+	// Gone, then there again.
+	SRegistryDelta remove;
+	remove.FileRemoves.push_back("/Project/Hero.bin");
+	changes = commit(std::move(remove));
+	EXPECT_EQ(changes.Companions, hero) << "gone";
+	EXPECT_TRUE(changes.Records.empty());
+	SRegistryDelta back;
+	back.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 11u, EFileClass::Unclaimed));
+	changes = commit(std::move(back));
+	EXPECT_EQ(changes.Companions, hero) << "there again";
+	EXPECT_TRUE(changes.Records.empty());
+
+	// The window is the commits after Revision, oldest first.
+	std::vector<FString> all;
+	EXPECT_TRUE(store.ForEachCompanionChangeSince(start, [&] (FStringView Path) { all.emplace_back(Path); }));
+	EXPECT_EQ(all.size(), 5u) << "the rewrite, the mixed commit, the identity, the removal and the return";
+
+	CRegistryStore adopted;
+	adopted.AdoptImage(store.Live().ExportImage({}), 42u);
+	EXPECT_FALSE(adopted.ForEachCompanionChangeSince(10u, [] (FStringView) {})) << "an image: refresh everything";
+}
+
+// The review fix of the G3 amendment: the companions' changes are kept apart from the record ring, in a history with its
+// own bound. A commit that rewrites more companions than that history holds drops companion entries only:
+// ForEachCompanionChangeSince answers false for the window and lists the next commit's, while the record ring still lists
+// the window's record change (ForEachChangeSince true: the catalog's and DATA007's windows stay listable).
+TEST(RegistryStoreTest, CompanionTrafficPastItsHistorysBoundDropsNoRecordChange)
+{
+	constexpr uint32 count = CRegistryStore::ChangeRingCapacity + 10u;
+	const auto companion = [] (uint32 I) { return FString::Format("/Project/B{}/c{}.bin", I % 64u, I); };
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeFile("/Project/Big.gltf"));
+	SRecordUpsert model = MakeRecord("/Project/Big.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		delta.FileUpserts.push_back(MakeFile(companion(i), 10u, EFileClass::Unclaimed));
+		model.Companions.push_back(companion(i));
+	}
+	delta.RecordUpserts.push_back(std::move(model));
+	store.Commit(std::move(delta));
+	const uint64 start = store.GetRevision();
+
+	SRegistryDelta record;
+	AddTexture(record, "/Project/T/a.png");
+	store.Commit(std::move(record));
+	SRegistryDelta rewrite;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		rewrite.FileUpserts.push_back(MakeFile(companion(i), 11u, EFileClass::Unclaimed));
+	}
+	store.Commit(std::move(rewrite));
+	EXPECT_EQ(store.GetLastCommitStats().RecordsChanged, 0u);
+
+	std::vector<FString> records;
+	EXPECT_TRUE(store.ForEachChangeSince(start, [&] (const SRecordChange& Change) { records.push_back(Change.MountPath); }))
+		<< "no record change was dropped for the companions";
+	EXPECT_EQ(records, std::vector<FString> { FString("/Project/T/a.png") });
+	EXPECT_FALSE(store.ForEachCompanionChangeSince(start, [] (FStringView) {})) << "the companion history dropped some of the window";
+
+	const uint64 after = store.GetRevision();
+	SRegistryDelta one;
+	one.FileUpserts.push_back(MakeFile(companion(0u), 12u, EFileClass::Unclaimed));
+	store.Commit(std::move(one));
+	std::vector<FString> companions;
+	EXPECT_TRUE(store.ForEachCompanionChangeSince(after, [&] (FStringView Path) { companions.emplace_back(Path); }));
+	EXPECT_EQ(companions, std::vector<FString> { companion(0u) });
+}
+
 
 // ---------------- Images ----------------
 

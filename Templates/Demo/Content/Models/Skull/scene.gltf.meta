@@ -1,2 +1,6 @@
 FormatVersion: 1
 Guid: b62e4a7261214016b78654921ddcafbf
+SubAssets:
+  Remap:
+    "material:defaultMat": { $asset: 7049c31edd834d6a9c76f2d6e00372c9, path: /Project/Models/Skull/scene_mat0.frt }
+    "material:#default": { $asset: c81bcbbe276348d4bab36212bbb00b0b, path: /Project/Models/Skull/scene_mat1.frt }

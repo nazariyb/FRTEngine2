@@ -1,2 +1,30 @@
 FormatVersion: 1
 Guid: 6a206175ca79435082bc96b57a22904d
+SubAssets:
+  Remap:
+    "material:#0": { $asset: c5c49faccece454e861b2e9f7f3804a7, path: /Project/Models/Sponza/Sponza_mat0.frt }
+    "material:#3": { $asset: d4e868b39a6a41da97b55926f67468b8, path: /Project/Models/Sponza/Sponza_mat1.frt }
+    "material:#1": { $asset: f5a1b757d6b047deb0b6696adeb8e6f3, path: /Project/Models/Sponza/Sponza_mat2.frt }
+    "material:#4": { $asset: 276e19ddc6dc4e10bed94a8909b243b6, path: /Project/Models/Sponza/Sponza_mat3.frt }
+    "material:#5": { $asset: e0dbc41a908c4a4f83bb004f66ed63e5, path: /Project/Models/Sponza/Sponza_mat4.frt }
+    "material:#6": { $asset: f09b2480ae1c48129a572d564c085e3b, path: /Project/Models/Sponza/Sponza_mat5.frt }
+    "material:#7": { $asset: 0174a075301c40e59e0251559ceca35f, path: /Project/Models/Sponza/Sponza_mat6.frt }
+    "material:#8": { $asset: 702d7e433d8a44c2919710ca2ab77747, path: /Project/Models/Sponza/Sponza_mat7.frt }
+    "material:#9": { $asset: d63fc279277e4b8d8af8d9908259e8d4, path: /Project/Models/Sponza/Sponza_mat8.frt }
+    "material:#10": { $asset: ab0ee79af9514b58bf577ddc36390e89, path: /Project/Models/Sponza/Sponza_mat9.frt }
+    "material:#11": { $asset: d1e2edc56c064675ba80fe4925d8d47a, path: /Project/Models/Sponza/Sponza_mat10.frt }
+    "material:#12": { $asset: 972e141931c0417d9b72bc9c5a651cd4, path: /Project/Models/Sponza/Sponza_mat11.frt }
+    "material:#2": { $asset: 813e4e2b23784593b9a59519d9ec5502, path: /Project/Models/Sponza/Sponza_mat12.frt }
+    "material:#13": { $asset: 5e99b80efaf84f508ffe9ccf0289fd3c, path: /Project/Models/Sponza/Sponza_mat13.frt }
+    "material:#14": { $asset: 6c11b3b161d4465b8aabd1ce0605f5b3, path: /Project/Models/Sponza/Sponza_mat14.frt }
+    "material:#15": { $asset: 7b653174beb846ec81253049f1a206a4, path: /Project/Models/Sponza/Sponza_mat15.frt }
+    "material:#16": { $asset: 69936fee5b0d4214b86ff69898e602f4, path: /Project/Models/Sponza/Sponza_mat16.frt }
+    "material:#17": { $asset: 31e0078183e2472e91a2fe47ee935e9b, path: /Project/Models/Sponza/Sponza_mat17.frt }
+    "material:#18": { $asset: 0446ab9daffa4eb8a229e603c6ca8d2a, path: /Project/Models/Sponza/Sponza_mat18.frt }
+    "material:#19": { $asset: e1b3c6014508434ea54b292c01de33e9, path: /Project/Models/Sponza/Sponza_mat19.frt }
+    "material:#20": { $asset: 1ac316a0df8144e58f58093dbe8773d7, path: /Project/Models/Sponza/Sponza_mat20.frt }
+    "material:#21": { $asset: c2bc1aad67ca4fa9a47ae0635cf160bc, path: /Project/Models/Sponza/Sponza_mat21.frt }
+    "material:#22": { $asset: a9b169d970484361a22a839263980f13, path: /Project/Models/Sponza/Sponza_mat22.frt }
+    "material:#23": { $asset: b620add87bc04d4980920177fc477f8b, path: /Project/Models/Sponza/Sponza_mat23.frt }
+    "material:#24": { $asset: bdb346ce1e0e42d894ae37a1faca3849, path: /Project/Models/Sponza/Sponza_mat24.frt }
+    "material:#default": { $asset: 1999a56cc5354aedb44d6beab874d221, path: /Project/Models/Sponza/Sponza_mat25.frt }

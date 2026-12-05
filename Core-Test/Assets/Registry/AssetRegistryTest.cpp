@@ -1,6 +1,7 @@
 // The registry service (Assets/AssetRegistry.h) over generated mounts, the M3 acceptance cases of design §16.2: a
 // restart after a Core.dll rebuild, a mount-rule edit, an engine-rule edit or another rules semantics hash analyzes and
-// hashes nothing on unchanged files; a folder Assets.yml edit re-analyzes exactly the files whose AnalyzeStamp changed
+// hashes nothing on unchanged files, and an importer's new AnalyzeVersion re-analyzes that importer's records alone, from
+// a warm snapshot or its journal (§5.3); a folder Assets.yml edit re-analyzes exactly the files whose AnalyzeStamp changed
 // and re-evaluates nothing outside its folder, offline and through the watcher; a plugin's rules never reach /Project
 // and back; a torn snapshot section or journal tail costs a rescan, never a wrong registry; a watcher sequence
 // (create, modify, rename, folder move, a VCS-sized burst) ends in the dump of a fresh scan; a process without the
@@ -34,6 +35,8 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/Journal.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -425,6 +428,120 @@ TEST(AssetRegistry, RuleEditsAndAnotherSemanticsHashReEvaluateWithoutAnalyzeOrHa
 	EXPECT_EQ(semantics.Counters.Hashed, 0u);
 	EXPECT_GT(semantics.Counters.ReEvaluated, 0u);
 	EXPECT_EQ(semantics.Dump, FreshDump(pool, tree.Project(), "Win64-Headless"));
+}
+
+TEST(AssetRegistry, AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFromItsJournal)
+{
+	// §5.3: each record's AnalyzeStamp decides whether "any record after an importer upgrade" is re-analyzed. An unchanged
+	// file takes the warm scan's early exit before its stamp is compared, so the upgrade reaches it through the RulesBasis:
+	// the semantics hash covers each importer's AnalyzeVersion (RulesTest). Here AssetRegistry.snapshot is what a build
+	// whose Model.Gltf had another AnalyzeVersion left - that build's basis, and Box.gltf's record with that build's stamp
+	// and without the edges to its own sub-assets the M9a G1 amendment's Analyze declares - first in the snapshot itself,
+	// then in its journal. Either start re-analyzes Box.gltf alone and ends where a fresh scan does.
+	const CServiceTree tree("Importer Upgrade");
+	jobs::CWorkerPool pool(MakePoolDesc(4u));
+	const SRun cold = WriteBothSnapshots(pool, tree);
+	const std::shared_ptr<const CMountTable> mounts = tree.Project();
+	constexpr FStringLiteral Box = "/Project/Models/Box/Box.gltf";
+	ASSERT_NE(cold.Dump.View().Find(FStringView("/Project/Models/Box/Box.gltf#mesh:#flat")), FStringView::NotFound)
+		<< "the premise: the record has its own edges now";
+
+	std::vector<SImporterDesc> older(GetImporters().begin(), GetImporters().end());
+	const auto gltf = std::find_if(older.begin(), older.end(), [] (const SImporterDesc& Importer) { return FStringView(Importer.Name) == "Model.Gltf"; });
+	ASSERT_NE(gltf, older.end());
+	gltf->AnalyzeVersion = SGuid::Parse("7c130ccd0c494b7fa1f6b5e7dacca7ba").value_or(SGuid {});   // M9a's before the G1 amendment
+	const uint64 olderBasis = CRulesEngine(*mounts, SRulesOptions { FString(), older }).GetRulesBasis(true);
+	EXPECT_NE(olderBasis, CRulesEngine(*mounts).GetRulesBasis(true)) << "the AnalyzeVersion is part of the basis";
+
+	const std::filesystem::path snapshot = GetRegistrySnapshotPath(tree.Tree.ProjectDir());
+	const std::optional<SGuid> projectId = ReadProjectId(tree.Tree.ProjectDir());
+	const std::optional<SGuid> engineId = ReadProjectId(tree.Tree.EngineDir());
+	ASSERT_TRUE(projectId.has_value() && engineId.has_value());
+	std::vector<SMountUpsert> mountUpserts;
+	std::vector<MountId> projectMounts;
+	for (const SMount& mount : mounts->GetMounts())
+	{
+		mountUpserts.push_back(SMountUpsert { mount.Name, mount.Volume.bCaseSensitive, mount.Id });
+		if (mount.Name != "Engine")
+		{
+			projectMounts.push_back(mount.Id);
+		}
+	}
+	// Both files as the start-up reads them (no basis checked), into a store of the test's own.
+	const auto load = [&] (CRegistryStore& Store)
+	{
+		const SSnapshotSource sources[] = { SSnapshotSource { GetEngineSnapshotPath(tree.Tree.EngineDir()), *engineId, false, 0u },
+			SSnapshotSource { snapshot, *projectId, false, 0u } };
+		return LoadSnapshots(Store, sources, mountUpserts).AnyLoaded();
+	};
+	// Box.gltf's record as the older build analyzed it.
+	const auto olderBox = [&] (const CRegistryView& View)
+	{
+		SRegistryDelta delta;
+		const std::optional<SRecordId> record = View.FindByPath(Box);
+		EXPECT_TRUE(record.has_value());
+		if (record.has_value())
+		{
+			SRecordUpsert upsert = MakeRecordUpsertFromView(View, *record);
+			upsert.AnalyzeStamp ^= 0x5eedu;
+			std::erase_if(upsert.Edges, [] (const SEdgeDecl& Edge) { return Edge.TargetPath.View().StartsWith("/Project/Models/Box/Box.gltf#"); });
+			delta.RecordUpserts.push_back(std::move(upsert));
+		}
+		return delta;
+	};
+	const auto expectUpgraded = [&] (const SRun& Run, bool bJournal)
+	{
+		EXPECT_EQ(Run.Counters.Analyzed, 1u) << "Box.gltf alone, the upgraded importer's record";
+		EXPECT_EQ(Run.Counters.Hashed, 1u) << "Box.gltf's, in its Analyze's one read; nothing else";
+		EXPECT_GT(Run.Counters.ReEvaluated, 0u);
+		const SSnapshotFileReport* report = FindReport(Run, "AssetRegistry.snapshot");
+		ASSERT_NE(report, nullptr);
+		EXPECT_TRUE(report->bRulesBasisChanged);
+		EXPECT_EQ(report->bJournalUsed, bJournal) << report->JournalMessage.CStr();
+		EXPECT_EQ(Run.Dump, cold.Dump) << "its stamp and its own edges, as a fresh scan gives them";
+	};
+	SOpen writer;
+	writer.bWriter = true;
+	FString error;
+
+	// The snapshot itself.
+	{
+		CRegistryStore store;
+		ASSERT_TRUE(load(store));
+		store.Commit(olderBox(store.Live()));
+		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error)) << error.CStr();
+		std::error_code ec;
+		std::filesystem::remove(GetJournalPath(snapshot), ec);
+	}
+	expectUpgraded(RunOnce(pool, mounts, writer), false);
+
+	// Its journal: the older build's snapshot of the current records, then its commit of Box.gltf's record.
+	{
+		CRegistryStore store;
+		ASSERT_TRUE(load(store));
+		ASSERT_TRUE(WriteSnapshot(store.Live(), projectMounts, snapshot, *projectId, olderBasis, &error)) << error.CStr();
+		std::vector<FString> names;
+		for (const SMount& mount : mounts->GetMounts())
+		{
+			if (mount.Name != "Engine")
+			{
+				names.push_back(mount.Name);
+			}
+		}
+		CRegistryJournal journal;
+		ASSERT_TRUE(journal.Open(GetJournalPath(snapshot), *projectId, store.GetRevision(), std::move(names), &error)) << error.CStr();
+		SRegistryDelta delta = olderBox(store.Live());
+		ASSERT_TRUE(journal.Append(delta, store.GetRevision() + 1u, &error)) << error.CStr();
+		store.Commit(std::move(delta));
+		journal.Close();
+	}
+	expectUpgraded(RunOnce(pool, mounts, writer), true);
+
+	// And the start after it analyzes nothing.
+	const SRun warm = RunOnce(pool, mounts, writer);
+	EXPECT_EQ(warm.Counters.Analyzed, 0u);
+	EXPECT_EQ(warm.Counters.ReEvaluated, 0u);
+	EXPECT_EQ(warm.Dump, cold.Dump);
 }
 
 TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnlyItsFolder)

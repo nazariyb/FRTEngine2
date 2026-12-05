@@ -76,9 +76,10 @@ enum class EReferenceProblem : uint8
  * re-evaluation without Analyze) nor a copy sharing the GUID can turn it to another record. The dev catalog follows it
  * (ForEachHardDependency: a Hard edge without Build), so a load of the record pins those sub-assets before its Finalize,
  * as the closure walk does for any hard dependency (§8.5 step 1); the cook's closure check reports no COOK001 for an edge
- * inside one file (Cooker.cpp step 4). ApplySubAssetOverrides drops one whose sub-asset the meta remaps (the record uses
- * the target, which the sub-entry's own Remap edge names) and RemoveSubEntries one whose sub-entry the Types filter
- * removed.
+ * inside one file (Cooker.cpp step 4). ApplySubAssetOverrides drops one to a material the meta remaps (the record uses
+ * the target, which the sub-entry's own Remap edge names, Hard then; a Remap of a sub-asset no such edge names, or of
+ * one that is no material, leaves the edges as they are and pins nothing) and RemoveSubEntries one whose sub-entry the
+ * Types filter removed.
  */
 void AddOwnSubAssetEdge (SAnalyzeResult& Out, FStringView FileMountPath, FStringView Label, FString FieldPath);
 // Whether Edge names the sub-entry Label of the file at FileMountPath by its path (AddOwnSubAssetEdge's target; the file

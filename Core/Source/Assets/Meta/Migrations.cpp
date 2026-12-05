@@ -59,9 +59,8 @@ constexpr SMigrationPart DocumentsParts[] =
 /**
  * §14.8's order, which `migrate --all` runs (Migrations.h). Each content migration runs from a build with its step's
  * availability changed but not committed, the content commit lands first, then the one-line commit that makes the step
- * available (M7 decision 19): texture-colorspaces (M8) became available after C8's content commit. model-materials (M9a)
- * has its function (T9) and stays unavailable, so `migrate model-materials` still names its milestone, until C9's
- * availability commit, which follows the content commit its run wrote, flips bAvailable.
+ * available (M7 decision 19): texture-colorspaces (M8) became available after C8's content commit, model-materials (M9a)
+ * after C9's (2ce29430, which recorded it in the engine's and both templates' Schemas/Migrations.yml).
  */
 constexpr SMigrationStep Steps[] =
 {
@@ -69,7 +68,7 @@ constexpr SMigrationStep Steps[] =
 	{ "material-refs", "M7", true, {}, MaterialRefsRun },
 	{ "documents", "M7", true, DocumentsParts },
 	{ "texture-colorspaces", "M8", true, {}, TextureColorSpacesRun },
-	{ "model-materials", "M9a", false, {}, ModelMaterialsRun },
+	{ "model-materials", "M9a", true, {}, ModelMaterialsRun },
 };
 
 // SetMigrationStepsForTest's table; empty: Steps.

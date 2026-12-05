@@ -34,7 +34,11 @@
 //   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
 //   the transient build's warning;
 // - a step whose record's importer has no Translate step gets Missing from GetIntermediate, with BUILD001 naming it; a
-//   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003.
+//   Translate name with neither a BuilderVersions.inl row nor a seam has no key version: BUILD003;
+// - a Translate step needs no other step: its GetUpstream answers Missing with BUILD001, and one that returns NeedInputs
+//   anyway fails with BUILD001, so each of its runs ends in a commit, and a retried step that failed on it settles on the
+//   Translate run planned with the Retry (within a bounded pump); the commit of a Translate run planned before a Retry, still
+//   queued when a sibling's need plans the next run with the Retry, is recorded before that plan and never answers it.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -108,20 +112,50 @@ std::atomic<uint32> GBarrierArrived { 0u };
 // How long the importer's Translate takes, in ms: long enough, where a case sets it, that Translate steps made at once
 // for one record would all run before any stored its value (so sharing one step is what keeps the count at 1).
 std::atomic<uint32> GTranslateDelayMs { 0u };
+// While set when a Translate call starts, it fails that call (BUILD001) after it reads the source - so a held Translate
+// fails as it was asked when it started, whatever the toggle says when it is let go - recording no input: a failure a later
+// plan finds again unless that plan carries a Retry.
+std::atomic<bool> GTranslateFails { false };
+// HoldTheTranslatesInTurn: the Translate run that came k-th waits until this reaches k (or GTranslateRelease).
+std::atomic<uint32> GTranslateTurns { 0u };
 
 void ResetCounts ()
 {
 	for (std::atomic<uint32>* count : { &GTranslateRuns, &GMainRuns, &GMainBuilds, &GPartRuns, &GPartBuilds, &GSourceReads, &GBarrierExpected,
-		&GBarrierArrived, &GTranslateDelayMs })
+		&GBarrierArrived, &GTranslateDelayMs, &GTranslateTurns })
 	{
 		count->store(0u, std::memory_order_release);
 	}
+	GTranslateFails.store(false, std::memory_order_release);
 }
 
 void CountSourceRead (const SBuildStepId& /*Step*/)
 {
 	GSourceReads.fetch_add(1u, std::memory_order_acq_rel);
 }
+
+// CountSourceRead, and the record's Translate step held inside its Translate (its ReadSource call, after its plan read the
+// source) until GTranslateRelease (10 s at most, so a failed case never hangs).
+std::atomic<uint32> GTranslateHeld { 0u };
+std::atomic<bool> GTranslateRelease { true };
+
+void HoldTheTranslate (const SBuildStepId& Step);
+void HoldTheTranslatesInTurn (const SBuildStepId& Step);
+
+// A case's hold of Translate steps: nothing released until the case lets go, and released however it ends.
+struct SHoldTheTranslate
+{
+	SHoldTheTranslate ()
+	{
+		GTranslateHeld.store(0u, std::memory_order_release);
+		GTranslateRelease.store(false, std::memory_order_release);
+	}
+
+	~SHoldTheTranslate () { GTranslateRelease.store(true, std::memory_order_release); }
+
+	SHoldTheTranslate (const SHoldTheTranslate&) = delete;
+	SHoldTheTranslate& operator= (const SHoldTheTranslate&) = delete;
+};
 
 void MeetAtTheBarrier ()
 {
@@ -181,7 +215,9 @@ constexpr FStringLiteral PlainExtensions[] = { ".notl" };
  * "bin <name>" line's file a companion. Translate reads the source and, line by line: "bin <name>" reads that file beside it
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
  * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
- * were (so no two runs write the same bytes); any other line it copies. Then the resolved ScaleFactor.
+ * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
+ * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; any other line it
+ * copies. Then the resolved ScaleFactor.
  */
 class CTranslatingImporter final : public IAssetImporter
 {
@@ -239,13 +275,24 @@ public:
 	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
 	{
 		GTranslateRuns.fetch_add(1u, std::memory_order_acq_rel);
+		const bool bFail = GTranslateFails.load(std::memory_order_acquire);
 		static std::atomic<uint32> runs { 0u };   // never reset: no two runs in the process write the same "run" line
 		const uint32 run = runs.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 		std::this_thread::sleep_for(std::chrono::milliseconds(GTranslateDelayMs.load(std::memory_order_acquire)));
 		const FStringView folder = GetMountPathParent(Context.GetAsset().MountPath);
+		const std::span<const uint8> source = Context.ReadSource();
+		if (bFail)
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.TranslatingImporter: asked to fail (GTranslateFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
-		for (FStringView line : SplitLines(AsText(Context.ReadSource())))
+		for (FStringView line : SplitLines(AsText(source)))
 		{
 			if (line.StartsWith('#'))
 			{
@@ -278,6 +325,30 @@ public:
 			{
 				test::detail::AppendText(value, FString::Format("run {}\n", run).View());
 				continue;
+			}
+			if (line.RemoveFromStart("upstream "))
+			{
+				SBlobView blob;
+				const EInputResult read = Context.GetUpstream(Context.ResolvePath(line, FStringView()), "Header", blob);
+				if (read == EInputResult::NotReady)
+				{
+					return EBuildResult::NeedInputs;
+				}
+				if (read != EInputResult::Ok)
+				{
+					SDiagnostic diagnostic;
+					diagnostic.Code = Build001;
+					diagnostic.Severity = ESeverity::Error;
+					diagnostic.Message = FString::Format("Test.TranslatingImporter: no upstream {}", line);
+					Context.Report(diagnostic);
+					return EBuildResult::Failed;
+				}
+				test::detail::AppendText(value, FString::Format("upstream {}: {}\n", line, blob.Hash.ToString()).View());
+				continue;
+			}
+			if (line == "needinputs")
+			{
+				return EBuildResult::NeedInputs;
 			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
 		}
@@ -476,6 +547,39 @@ constexpr FStringLiteral DataPath = "/Project/Моделі/Корабель да
 constexpr FStringLiteral ProbePath = "/Project/Моделі/Зонд.png";
 constexpr FStringLiteral ShipSource = "part alpha\nbin Корабель дані.tdat\ntexture Зонд.png\n";
 
+void HoldTheTranslate (const SBuildStepId& Step)
+{
+	CountSourceRead(Step);
+	if (Step.Builder != FStringView(TranslateBuilderName))
+	{
+		return;
+	}
+	GTranslateHeld.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!GTranslateRelease.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
+// CountSourceRead, and every Translate run held inside its Translate, each in the turn it came (GTranslateTurns): a case lets
+// them go one at a time, a held run of one record before a later one of another. 10 s at most, so a failed case never hangs.
+void HoldTheTranslatesInTurn (const SBuildStepId& Step)
+{
+	CountSourceRead(Step);
+	if (Step.Builder != FStringView(TranslateBuilderName))
+	{
+		return;
+	}
+	const uint32 turn = GTranslateHeld.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (GTranslateTurns.load(std::memory_order_acquire) < turn && !GTranslateRelease.load(std::memory_order_acquire)
+		&& std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+
 
 // ---------------- The fixture ----------------
 
@@ -597,7 +701,8 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr, float VerifyPercent = 0.0f)
+	// MaxInFlight: steps on workers at once (0: the pool's eight).
+	CBuildService& MakeService (bool bWriter = true, CDerivedDataCache* Cache = nullptr, float VerifyPercent = 0.0f, uint32 MaxInFlight = 0u)
 	{
 		CDerivedDataCache& ddc = Cache != nullptr ? *Cache : Ddc;
 		Chunks.push_back(std::make_unique<CDdcChunkSource>(ddc.GetRoot()));
@@ -611,6 +716,7 @@ protected:
 		desc.bWriter = bWriter;
 		desc.Target = ETarget::Win64_D3D12;
 		desc.VerifyPercent = VerifyPercent;
+		desc.MaxInFlight = MaxInFlight;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
 		EXPECT_NE(service, nullptr) << error.CStr();
@@ -715,6 +821,33 @@ protected:
 		FString why;
 		(void)Service.GetFailure(Id, why);
 		return why;
+	}
+
+	/**
+	 * The ship's Translate meets Line (the source's last), which no Translate run may end on but a failure: a part fails on its
+	 * Translate step; retried, its next Ensure settles within a bounded pump - Failed on the Translate run planned with the
+	 * Retry, with Expected among its lines - and that failure answers from then on. No builder runs: the part fails on its
+	 * Translate step before its own builder, and nothing else is built.
+	 */
+	void ExpectARetriedPartToSettleOnItsTranslatesFailure (FStringView Line, FStringView Expected)
+	{
+		WriteContent("Моделі/Корабель.tlate", FString::Format("{}{}\n", ShipSource, Line).View());
+		StartRegistry();
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed)
+			<< "the premise: " << Failure(service, Parts[0]).CStr();
+		ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+		service.Retry(Parts[0]);
+		EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed)
+			<< "settled within 10 s; translated " << GTranslateRuns.load() << " times: " << Failure(service, Parts[0]).CStr();
+		const FString why = Failure(service, Parts[0]);
+		EXPECT_TRUE(why.Contains("BUILD001 error: its Translate step")) << why.CStr();
+		EXPECT_TRUE(why.Contains(Expected)) << why.CStr();
+		EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+		EXPECT_EQ(GPartRuns.load(), 0u) << "no builder ran: nothing built an asset the Translate named";
+		EXPECT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
+		EXPECT_EQ(GTranslateRuns.load(), 2u);
 	}
 
 	std::unique_ptr<test::rules::CRulesTree> Tree;
@@ -1072,6 +1205,287 @@ TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtA
 	const std::optional<SRecordId> record = Registry->Live().FindByPath(ProbePath);
 	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
 	EXPECT_TRUE(HeaderTextOf(Ship).Contains(FString::Format("texture Зонд.png: {}\n", data.Id.Guid.ToString()).View())) << HeaderTextOf(Ship).CStr();
+}
+
+// §7.9 through the record's one Translate step (M9a decision 12: every step of a record needs the same "I:<record>" step):
+// a part's step starts the Translate, which reads the first source and waits; the source is saved; the main asset's step,
+// requested after the save, needs the Translate step and joins it while it runs (one run of a key at once). Its commit rests
+// on the Translate's older plan (the outcome's stamp), so the next Ensure plans again and translates the saved source,
+// instead of answering Ready over an intermediate of the earlier bytes.
+TEST_F(BuildServiceTranslateTest, AStepRequestedAfterASaveIsNotServedFromATranslateThatReadTheSourceBefore)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate read the "
+		"first source and waits";
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	ASSERT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha\n")) << "the premise: the main asset's step joined the Translate that read the "
+		"first source: " << HeaderTextOf(Ship).CStr();
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "planned again: its commit rests on the "
+		"Translate's older plan";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha, saved mid-translate\n")) << HeaderTextOf(Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again, once";
+}
+
+// The same through a Translate step that finished and that another step of the record still holds: the part's builder waits
+// at the barrier with the first intermediate in hand. The main asset's step, planned after the save, needs the Translate
+// step: the finished one is older than its plan, so the record is translated anew for it and it builds the saved source.
+TEST_F(BuildServiceTranslateTest, AStepRequestedAfterASaveDoesNotTakeAFinishedTranslateAnotherStepStillHolds)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GBarrierExpected.store(2u, std::memory_order_release);   // the part's run waits there until the main asset's arrives
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GBarrierArrived.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the part's builder "
+		"holds the finished Translate step's output";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved while a part holds the intermediate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_TRUE(HeaderTextOf(Ship).Contains("\npart alpha, saved while a part holds the intermediate\n")) << "its first build, not one over "
+		"the intermediate the part held: " << HeaderTextOf(Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated anew for the main asset's step";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Ready) << "decided as of its own plan: nothing older";
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Parts[0]).CStr();
+	EXPECT_TRUE(HeaderTextOf(Parts[0]).Contains("\npart alpha, saved while a part holds the intermediate\n")) << "the part, decided as "
+		"of the older Translate, built again over the saved source: " << HeaderTextOf(Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+}
+
+// A Retry is served only by runs planned with it, the record's Translate step's included (Retry arms it with any of the
+// record's steps): a part's step starts the Translate of a source that asks to fail, which waits; the main asset is retried,
+// and its step, planned with the Retry, needs the Translate step and joins it while it runs. That Translate failure does not
+// answer the Retry: the next Ensure plans again and translates again with the Retry, once.
+TEST_F(BuildServiceTranslateTest, ARetryWhoseStepJoinedATranslatePlannedWithoutItTranslatesAgainOnce)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate waits";
+
+	service.Retry(Ship);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: the main asset's step failed on the Translate planned before the Retry";
+
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "the Retry is not served yet: planned with it";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, Ship).Contains("BUILD001 error: its Translate step")) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+}
+
+// The record's Translate step planned anew after its last run finished, while that run's commit still waits: the
+// Translate failed (F0, recorded); the main asset is retried, and a part's step plans the Translate again with the Retry
+// (T2), which succeeds - and nothing commits it yet (only the pool's completions are pumped, never a service call that
+// commits). The main asset's step, requested while T2 ran (after an unrelated save) and held in the queue by one step at a
+// time, needs the Translate step once T2's node is gone; the one planned for it first records what T2's run found, so it
+// is a state hit of T2's entry, not F0 found again. (Seen failing with neither of Resolve's two drains: the main asset
+// Failed, its Translate step finding F0 again; and, once a Translate plan carries the Retry while it is Running, T3 then
+// found T2's output in the DDC instead: a manifest hit.)
+TEST_F(BuildServiceTranslateTest, ATranslatePlannedAnewAfterItsLastRunFinishedPlansFromWhatThatRunRecorded)
+{
+	StartRegistry();
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: F0 recorded";
+	GTranslateFails.store(false, std::memory_order_release);
+	service.Retry(Ship);
+
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "T2, planned with the "
+		"Retry for the part, waits";
+	Ddc.ResetCounters();   // T2 has looked in the DDC already: what follows is the part's, the main asset's and T3's
+	WriteContent("Цілі/Інше.notl", "an unrelated file");
+	Rescan({ "/Project/Цілі/Інше.notl" });
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "requested while T2 runs: queued behind it";
+	GTranslateRelease.store(true, std::memory_order_release);
+	// T2 ends (its commit queued), the part builds and lets T2's node go, then the main asset's step needs the Translate step.
+	(void)test::WaitUntil([this] { Pool->PumpCompletions(); return GMainBuilds.load(std::memory_order_acquire) > 0u; }, std::chrono::seconds(5));
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(GPartBuilds.load(), 1u) << "the premise: the part built over T2";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "F0's and T2's: the Translate step planned anew found T2's entry current";
+	EXPECT_EQ(Ddc.GetCounters().ManifestHits, 0u) << "a state hit of T2's entry: T3 read no DDC manifest (the part and the main asset "
+		"missed theirs)";
+}
+
+// A retried step that failed on a Translate step planned before its Retry is not settled by a Translate run a sibling
+// plans after it: a part's step starts T1, which will fail, and T1 is held; the main asset is retried, and its step joins
+// T1. T1 fails, and both steps with it (only the pool's completions are pumped: nothing commits yet); then the other part
+// plans T2, which takes the Retry and succeeds, before the main asset's request commits. That commit is not answered by
+// T1's failure: the latest Translate run since the Retry was taken succeeded, so a plan now would not fail - the main asset
+// plans again and is Ready, translated twice. (Seen failing on the previous commit, whose shared Retry flag T2's plan
+// cleared: Failed at once.)
+TEST_F(BuildServiceTranslateTest, ARetriedStepThatFailedOnATranslatePlannedBeforeItIsNotSettledByOneASiblingPlansAfter)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "T1, planned without the "
+		"Retry, waits";
+	service.Retry(Ship);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	// T1 fails, and the two steps that needed it; only the pool's completions: their requests do not commit.
+	(void)test::WaitUntil([this] { Pool->PumpCompletions(); return false; }, std::chrono::seconds(1));
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Parts[1], EBuildPriority::Visible), EEnsureResult::Building);
+	(void)test::WaitUntil([this] { Pool->PumpCompletions(); return GPartBuilds.load(std::memory_order_acquire) > 0u; }, std::chrono::seconds(10));
+	ASSERT_EQ(GPartBuilds.load(), 1u) << "the premise: the other part's T2, planned with the Retry, succeeded and the part built";
+	ASSERT_EQ(GTranslateRuns.load(), 2u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "T1 and T2: the main asset's step found T2's entry current";
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+}
+
+// A Translate step reads only its source and the files it names: GetUpstream answers it Missing, with BUILD001, and asks the
+// scheduler for nothing, so no Translate run returns NeedInputs and every one that is not cancelled hands its commit on
+// before the scheduler hears of it - which the record's Translate-Retry state rests on. The ship's Translate asks for the
+// Header of a record whose own step fails (the remap target: its importer has no Translate step). (Seen failing without the
+// refusal: the Translate needed the target's step and the scheduler failed it when that failed, with no commit, so the
+// record's Retry stayed Running and the retried part was planned again and again - still Building at the 10 s bound, the
+// target's builder run, the Translate run many times.)
+TEST_F(BuildServiceTranslateTest, ATranslateThatAsksForAnUpstreamGetsMissingWithBuild001AndARetriedStepThatFailedOnItSettles)
+{
+	ExpectARetriedPartToSettleOnItsTranslatesFailure("upstream /Project/Цілі/Ціль.notl",
+		"asked for an upstream (/Project/Цілі/Ціль.notl's 'Header' value): a Translate step reads none");
+}
+
+// The same for a Translate that returns NeedInputs having asked for nothing (an importer outside the contract): it fails
+// with BUILD001 rather than name no input to the scheduler, so its failure is committed and answers the Retry. (Seen failing
+// without that check in CStepRunner::Build: the scheduler failed the run - "the step needs inputs but named none" - with no
+// commit, and the retried part stayed Building at the 10 s bound.)
+TEST_F(BuildServiceTranslateTest, ATranslateThatReturnsNeedInputsFailsWithBuild001AndARetriedStepThatFailedOnItSettles)
+{
+	ExpectARetriedPartToSettleOnItsTranslatesFailure("needinputs", "returned NeedInputs: a Translate step needs no input");
+}
+
+// The drain at the head of Resolve's "I:" branch: a Translate run planned before a Retry, whose commit is still queued when
+// a sibling's need plans the next Translate run with the Retry, is recorded first, so its failure never counts as the run
+// that ended since the Retry was taken (ETranslateRetry). Two steps on workers at most: T1, planned for a part before the
+// main asset's Retry, will fail and is held; the main asset, retried, joins it; another record's Translate holds the second
+// worker, so the other part, requested now, waits in the queue. T1 fails, and the two steps that needed it with it (only the
+// pool's completions are pumped: no request commits, no service call drains), its node goes, and the other part, let onto a
+// worker, needs the Translate step: T2 is planned with the Retry and held. The main asset's request then commits while T2
+// runs - unanswered, as T2 has not ended - and its next Ensure is Ready over T2's output. (Seen failing with that drain
+// removed: T2 took the Retry first, T1's commit, recorded after, counted as the run since the take, and the main asset
+// settled Failed on T1's failure though T2 succeeded.)
+TEST_F(BuildServiceTranslateTest, ARetriedStepIsNotAnsweredByTheQueuedCommitOfATranslatePlannedBeforeTheRetryASiblingTook)
+{
+	WriteContent("Блок/Блок.tlate", "part block\n");
+	WriteMeta("Блок/Блок.tlate", "2c3d4e5f6a7b48c9a0e1f2a3b4c5d6e7");
+	StartRegistry();
+	const SAssetId64 blocker = IdOf("/Project/Блок/Блок.tlate");
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 2u);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslatesInTurn);
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) == 1u; }, 10.0)) << "T1, planned without the "
+		"Retry, waits";
+	GTranslateFails.store(false, std::memory_order_release);   // T1 read it as it started: it fails, and every later Translate succeeds
+	service.Retry(Ship);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	ASSERT_EQ(service.Ensure(blocker, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) == 2u; }, 10.0)) << "the other record's "
+		"Translate holds the second worker";
+	ASSERT_EQ(service.Ensure(Parts[1], EBuildPriority::Visible), EEnsureResult::Building) << "queued behind the two";
+
+	GTranslateTurns.store(1u, std::memory_order_release);   // T1 goes, and fails
+	ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); return GTranslateHeld.load(std::memory_order_acquire) == 3u; },
+		std::chrono::seconds(10))) << "T2, planned with the Retry for the other part once T1's node went, waits";
+	(void)service.PumpUntil([] { return false; }, 0.5);   // the requests that failed on T1 commit, T2 still running
+	GTranslateTurns.store(3u, std::memory_order_release);   // the other record's Translate and T2 go
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(GPartBuilds.load(), 1u) << "the premise: T2 succeeded and the other part built over it";
+	ASSERT_EQ(GTranslateRuns.load(), 3u) << "T1, the other record's and T2";
+
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "the main asset's step found T2's entry current";
+	EXPECT_EQ(GMainBuilds.load(), 2u) << "the other record's main asset and this one";
+}
+
+// §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the
+// source is saved; an inspector edit of the main asset builds in memory, its step joining that Translate while it runs. The
+// edit's build rests on the Translate's older plan, and a registry commit (the save) landed since; nothing else builds the
+// edit again while it stays unsaved (Ensure keeps it until the document's own file changes). So that build publishes
+// nothing, and the same edit builds again at once, over a Translate of the saved source: published once. (Seen failing
+// with no rule: the header is the first source's; and on 85547b83's publish-then-rebuild: 2 publications.)
+TEST_F(BuildServiceTranslateTest, AnUnsavedEditBuiltOverATranslateThatReadTheSourceBeforeASaveBuildsAgainOverTheSavedSource)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate read the "
+		"first source and waits";
+
+	WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+	Rescan({ ShipPath });
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	service.RunTransient(Ship, edit, 1u);
+	// The edit's step returns Need of the Translate step at once, and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+
+	SIoChunkLocation location;
+	ASSERT_TRUE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location));
+	ASSERT_TRUE(location.IsMemory()) << "the edit's build, in memory";
+	const std::span<const uint8> bytes = location.Memory.GetBytes();
+	const FString header(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
+	EXPECT_TRUE(header.Contains("\npart alpha, saved mid-translate\n")) << "built again over the saved source: " << header.CStr();
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u) << "published once: the build over the earlier Translate never was";
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for it, once";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "the unsaved edit serves";
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.contains(Ship)) << "its publication listed";
+	changed.clear();
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.empty()) << "and nothing after it";
 }
 
 // Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own
