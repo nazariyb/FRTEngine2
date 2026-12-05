@@ -2225,6 +2225,9 @@ struct CBuildService::SImpl
 	bool bLogsOpen = false;                     // the owner's logs are open for appending (until Quiesce closes them)
 	bool bQuiesced = false;                     // the gate: no step starts (Quiesce's first act); finished ones still commit
 	std::map<FString, SBuildStateEntry> Entries;   // by step text: the latest of each step, the log's and this run's
+	// By step text: the plan stamp (SStepPlan::Stamp) of the run whose entry Entries holds, for those this run appended; none
+	// (0) for the log's. An entry never replaces one a newer plan's run appended (AppendState).
+	std::map<FString, uint64> EntryPlanStamps;
 	std::map<FString, std::optional<hash::SContentHash>> Crashed;   // by step text
 	std::map<SAssetId64, SAssetState> Assets;
 	std::map<SAssetId64, STransientState> Transients;
@@ -3209,7 +3212,7 @@ struct CBuildService::SImpl
 				if (!commit.bStateHit || previous == nullptr || !(commit.Entry.Source == previous->Source)
 					|| commit.Entry.AnalyzeStamp != previous->AnalyzeStamp || plan.bRecordKeyBlob || commit.Entry.FileStamps != previous->FileStamps)
 				{
-					AppendState(commit.Entry);
+					AppendState(commit.Entry, plan.Stamp);
 					run.bEntryCommitted = true;
 				}
 				if (commit.Entry.Status == EBuildStatus::Ok)
@@ -3234,7 +3237,7 @@ struct CBuildService::SImpl
 				entry.Key = previous != nullptr ? previous->Key : hash::SContentHash {};
 				entry.Locations = previous != nullptr ? previous->Locations : std::vector<SDdcValueLocation> {};
 				entry.ValueNames = previous != nullptr ? previous->ValueNames : std::vector<FString> {};
-				AppendState(entry);
+				AppendState(entry, plan.Stamp);
 				run.bEntryCommitted = true;
 			}
 		}
@@ -3353,10 +3356,26 @@ struct CBuildService::SImpl
 		Published[Id] = Locations;
 	}
 
-	void AppendState (const SBuildStateEntry& Entry)
+	/**
+	 * Records Entry, a run's, as its step's latest (Entries, BuildState.log), unless a run of the step planned at a newer
+	 * revision recorded one already (PlanStamp, the run's SStepPlan::Stamp, older than EntryPlanStamps'): a request that rode
+	 * a finished step commits only at the next Tick (or, in the deterministic commit order, once every earlier request has),
+	 * and meanwhile a step that needs it, planned after a registry commit, may have had the key run anew and its upstream
+	 * commit record what that newer run found (the scheduler's Stamps). The older entry is left out, so the newest stays the
+	 * step's latest here and the log's last; the request still commits what it rode. Runs of one key never overlap, so with
+	 * equal stamps the order they end in is the order they record in.
+	 */
+	void AppendState (const SBuildStateEntry& Entry, uint64 PlanStamp)
 	{
+		const FString step = Entry.Step.ToString();
+		uint64& newest = EntryPlanStamps[step];
+		if (PlanStamp != 0u && newest > PlanStamp)
+		{
+			return;
+		}
+		newest = std::max(newest, PlanStamp);
 		InvalidateJudgements();   // they may point at the entry this replaces
-		Entries[Entry.Step.ToString()] = Entry;
+		Entries[step] = Entry;
 		if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
 		{
 			FString error;
@@ -3769,14 +3788,18 @@ struct CBuildService::SImpl
 		Counters.JournalAppends += out.JournalLines;
 		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
 		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds. A Retry is served the same way: only by a run planned with it (a success serves it
-		// too, as the fast path's Ready does); a failure of a run planned without it - one this request joined, or one that ran
-		// when the Retry came - leaves the asset for a plan with it (below).
-		const bool bRetryUnserved = state.bRetry && !run->Plan.bRetry;
-		if (run->Plan.bRetry)
-		{
-			state.bRetry = false;
-		}
+		// so the next plan still rebuilds. A Retry is served the same way: only by runs planned with it - the step's own, and
+		// for a step fed by its record's Translate step that step's too (Retry arms it as well, and the Translate plan made
+		// next takes it: still armed when this step failed on its Translate step, that step was planned before the Retry) -
+		// or by a success, as the fast path's Ready is. A failure otherwise - of a run this request joined, of one that ran
+		// when the Retry came, or on a Translate step planned before it - leaves the asset for a plan with it (below); so does
+		// the repair's run again, which plans with it too. Only a failure that answers it clears it.
+		const auto translate = IsFedByTranslate(run->Plan) ? Translates.find(run->Plan.RecordId) : Translates.end();
+		const FString translateFailed = FString::Format("its input '{}' failed", run->Plan.TranslateKey);
+		const auto saysTranslateFailed = [&translateFailed] (const FString& Line) { return Line.Contains(translateFailed.View()); };
+		const bool bTranslateRetryUnserved = translate != Translates.end() && translate->second.bRetry && Outcome.Outcome == EBuildOutcome::Failed
+			&& std::any_of(Outcome.Diagnostics.begin(), Outcome.Diagnostics.end(), saysTranslateFailed);
+		const bool bRetryUnserved = state.bRetry && (!run->Plan.bRetry || bTranslateRetryUnserved);
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
 		NoteBuilder(state, run->Plan.KeyParts);
@@ -3819,7 +3842,7 @@ struct CBuildService::SImpl
 				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp || run->Plan.bRecordKeyBlob
 				|| out.Entry.FileStamps != run->Plan.Previous->FileStamps))
 			{
-				AppendState(out.Entry);
+				AppendState(out.Entry, run->Plan.Stamp);
 			}
 			if (out.Entry.Status == EBuildStatus::Ok)
 			{
@@ -3859,12 +3882,15 @@ struct CBuildService::SImpl
 		}
 		if (bRetryUnserved)
 		{
-			// A Retry came for the asset, and the step that failed was planned without it: its recorded failure or crash refusal,
-			// found again, is what the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished
-			// step of the key, which was planned without it) instead of answering this failure.
+			// A Retry came for the asset, and the step that failed - or the Translate step it failed on - was planned without
+			// it: its recorded failure or crash refusal, found again, is what the Retry asks to build again. The next Ensure plans
+			// with the Retry (and detaches a finished step of the key, which was planned without it; a failed Translate step,
+			// never requested, answers its key no longer once the steps that needed it failed on it, so the step's need plans
+			// the Translate step anew, which takes the Retry) instead of answering this failure.
 			state.Status = EAssetStatus::Unknown;
 			return;
 		}
+		state.bRetry = false;   // a run planned with it failed: answered
 		EndRepair(state, *run);
 		++Counters.Failed;
 		FString why;
@@ -3940,7 +3966,7 @@ struct CBuildService::SImpl
 				entry.Locations.clear();
 				entry.ValueNames.clear();
 			}
-			AppendState(entry);
+			AppendState(entry, run->Plan.Stamp);
 		}
 		log::Error(log::Assets, "{}: {}", run->Plan.AssetMountPath, why);
 		// A failed step keeps its last good output in service; a crashed one does not (decision 54: Ensure answers Failed,

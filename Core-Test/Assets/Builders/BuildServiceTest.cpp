@@ -381,6 +381,7 @@ protected:
 		bool bState = true;               // false: no StateRoot, every entry in memory
 		ETarget Target = ETarget::Win64_D3D12;
 		float VerifyPercent = 0.0f;
+		std::optional<jobs::ECommitOrder> CommitOrder;   // the scheduler's commit order (none: the pool's)
 	};
 
 	CBuildService& MakeService (const SServiceOptions& Options)
@@ -396,6 +397,7 @@ protected:
 		desc.bWriter = Options.bWriter;
 		desc.Target = Options.Target;
 		desc.VerifyPercent = Options.VerifyPercent;
+		desc.CommitOrder = Options.CommitOrder;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
 		EXPECT_NE(service, nullptr) << error.CStr();
@@ -1168,6 +1170,69 @@ TEST_F(BuildServiceTest, AStepThatReadsAFileNoImporterClaimsIsPlannedAgainWhenTh
 	EXPECT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Building) << "what it read changed: planned again";
 	EXPECT_EQ(service.EnsureNow(t), EEnsureResult::Ready) << Failure(service, t).CStr();
 	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes("reader:a table\r\n|-|side, saved mid-build")));
+}
+
+// In the deterministic commit order a request commits only once every earlier one has: X's own request rides a step that
+// finished and waits behind E's; X is saved; D, planned after the save, needs X: the finished step is older than D's plan,
+// so X runs anew for D, and that run's upstream commit records the saved bytes. X's request then commits what it rode, the
+// first bytes, but records nothing over the newer run's entry: that stays X's latest, here and as BuildState.log's last line
+// for X, so the next Ensure of X finds it current on the main thread instead of building again.
+TEST_F(BuildServiceTest, ARequestCommittingAfterANewerRunOfItsStepRecordedLeavesThatRunsEntryTheLatest)
+{
+	WriteContent("Data/E.counting", "earlier");
+	WriteContent("Data/X.counting", "first");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.counting");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 e = IdOf("/Project/Data/E.counting");
+	const SAssetId64 x = IdOf("/Project/Data/X.counting");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/E.counting"));
+	CBuildService& service = MakeService(SServiceOptions { .CommitOrder = jobs::ECommitOrder::Sequence });
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	Ddc.ResetCounters();
+	ASSERT_EQ(service.Ensure(e, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+	ASSERT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 1u; }, 10.0)) << "X's step built the first bytes";
+	(void)service.PumpUntil([] { return false; }, 0.5);   // its run's end is handled; its request waits behind E's
+
+	const FStringView saved = "second, saved before X's request committed";
+	WriteContent("Data/X.counting", saved);
+	Rescan("/Project/Data/X.counting");
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([this] { return Ddc.GetCounters().RecordWrites == 3u; }, 10.0)) << "X ran anew for D, which built "
+		"over it";
+	(void)service.PumpUntil([] { return false; }, 0.5);   // X's new run's upstream commit is recorded
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first"))) << "the premise: X's request "
+		"committed what it rode";
+	ASSERT_EQ(test::GCountingTestBuilder.GetBuildCount(), 3u) << "E, X, and X again for D";
+
+	const std::optional<SBuildStepId> step = service.FindStep(x);
+	ASSERT_TRUE(step.has_value());
+	std::optional<SBuildStateEntry> last;
+	for (const SBuildStateEntry& entry : ReadEntries(ProjectDir()))
+	{
+		if (entry.Step == *step)
+		{
+			last = entry;
+		}
+	}
+	ASSERT_TRUE(last.has_value());
+	EXPECT_EQ(last->Source.Hash, hash::HashContent(ToBytes(saved))) << "BuildState.log's last line for X is the newer run's";
+
+	service.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Ready) << "its latest entry is current on the main thread";
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("counting:{}", saved).View())));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
+	EXPECT_EQ(service.GetCounters().StateHits, 1u);
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
 }
 
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)

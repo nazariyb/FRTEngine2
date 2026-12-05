@@ -1171,6 +1171,37 @@ TEST_F(BuildServiceTranslateTest, AStepRequestedAfterASaveDoesNotTakeAFinishedTr
 	EXPECT_EQ(GTranslateRuns.load(), 2u);
 }
 
+// A Retry is served only by runs planned with it, the record's Translate step's included (Retry arms it with any of the
+// record's steps): a part's step starts the Translate of a source that asks to fail, which waits; the main asset is retried,
+// and its step, planned with the Retry, needs the Translate step and joins it while it runs. That Translate failure does not
+// answer the Retry: the next Ensure plans again and translates again with the Retry, once.
+TEST_F(BuildServiceTranslateTest, ARetryWhoseStepJoinedATranslatePlannedWithoutItTranslatesAgainOnce)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate waits";
+
+	service.Retry(Ship);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	// The main asset's step returns Need of the Translate step at once (no builder runs for that), and this thread joins it.
+	(void)service.PumpUntil([] { return false; }, 1.0);
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: the main asset's step failed on the Translate planned before the Retry";
+
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "the Retry is not served yet: planned with it";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, Ship).Contains("BUILD001 error: its Translate step")) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
+	EXPECT_EQ(GTranslateRuns.load(), 2u);
+}
+
 // Five models (more than the 4 input sets a DDC manifest keeps), at default settings: their steps key their own
 // intermediates' values (Declared), so each step has a manifest of its own, and a start without BuildState over the same
 // DDC (a fresh worktree, a lost log) finds every step there: no builder runs and nothing is translated. (Seen failing
