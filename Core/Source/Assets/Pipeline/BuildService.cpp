@@ -3674,9 +3674,11 @@ struct CBuildService::SImpl
 		Counters.JournalAppends += out.JournalLines;
 		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
 		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds. A Retry is served the same way: by a run planned with it, or by a success, as the
-		// fast path's Ready is. A failure of a run planned without it - one this request joined, or one that ran when the
-		// Retry came - leaves the asset for a plan with it (below); so does the repair's run again, which plans with it too.
+		// so the next plan still rebuilds. A Retry is served the same way: by a run planned with it - this request's own, or
+		// one it joined that a need of the asset planned while the Retry was armed (Resolve's "A:" branch carries it) - or by a
+		// success, as the fast path's Ready is. A failure of a run planned without it - one this request joined that was
+		// planned before the Retry came, or its own that ran when the Retry came - leaves the asset for a plan with it (below);
+		// so does the repair's run again, which plans with it too.
 		// A step fed by its record's Translate step that failed on that step is served only when a plan now would find that
 		// failure again: when the latest of the record's Translate runs since one took the Retry failed (ETranslateRetry).
 		// Armed (no Translate plan took it: the one it failed on was planned before it), Running (one took it and has not
@@ -3774,10 +3776,10 @@ struct CBuildService::SImpl
 		{
 			// A Retry came for the asset, and the step that failed was planned without it - or it failed on a Translate step
 			// that a plan now would not find failed again (above): its recorded failure or crash refusal, found again, is what
-			// the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished step of the key, which
-			// was planned without it; a failed Translate step, never requested, answers its key no longer once the steps that
-			// needed it failed on it, so the step's need plans the Translate step anew, with the Retry while it is armed or
-			// running) instead of answering this failure.
+			// the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished step of the key, this
+			// one or one a need of the asset has planned since - with the Retry, which stays armed; a failed Translate step,
+			// never requested, answers its key no longer once the steps that needed it failed on it, so the step's need plans
+			// the Translate step anew, with the Retry while it is armed or running) instead of answering this failure.
 			state.Status = EAssetStatus::Unknown;
 			return;
 		}
@@ -4216,9 +4218,12 @@ struct CBuildService::SImpl
 
 		// 2. A step. Decision 36's rebuild never joins a finished step of the asset that something still holds (a step that
 		// needs it, as its upstream): that step's output is what the rebuild distrusts (M8 decision 2). Nor does a Retry: that
-		// step was planned without it, and its recorded failure or crash refusal is what the Retry asks to build again. A
-		// finished step planned at an older registry revision than this plan stops answering the key by itself (RequestStep,
-		// the scheduler's Stamps); a running one is joined, and the commit is decided as of the plan it ran (MarkCommitted).
+		// step may have been planned before the Retry came, and its recorded failure or crash refusal is what the Retry asks to
+		// build again. One planned with it - a need of the asset resolved while its Retry stayed armed (Resolve's "A:" branch
+		// carries it) - is let go all the same: this plan then finds a success it recorded current, or builds again past a
+		// failure it recorded (one more build for the one Retry). A finished step planned at an older registry revision than
+		// this plan stops answering the key by itself (RequestStep, the scheduler's Stamps); a running one is joined, and the
+		// commit is decided as of the plan it ran (MarkCommitted).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
 		if (p.bBypass || p.bRetry)
 		{

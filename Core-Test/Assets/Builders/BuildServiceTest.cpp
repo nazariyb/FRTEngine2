@@ -1258,11 +1258,11 @@ TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpst
 		<< "D read the saved X";
 }
 
-// An upstream's current entry that is a failure's (its rebuild failed) keeps the last good output's values beside the
-// inputs of the run that failed, which are not what those values rest on: D (no fast path, -Ddc:Verify=100) reads X's
-// Header, built while X's upstream B was there; while D's step runs with that value in hand, B goes and X's own rebuild
-// fails on it. D's commit stays decided as of its plan, so the next Ensure plans D again and it fails on X, instead of
-// answering Ready over the Header of an X that no longer builds.
+// An upstream whose rebuild fails while its dependent runs: D (no fast path, -Ddc:Verify=100) reads X's Header, built while
+// X's upstream B was there; while D's step runs with that value in hand, B goes and X's own rebuild fails on it, its last
+// good Header kept in service. D's commit is decided as of the oldest plan it rests on - its own and X's, both made before
+// B went - so it is not current now: the next Ensure plans D again, and it fails on X's failure (its own last good output
+// kept), instead of answering Ready over the Header of an X that no longer builds.
 TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRanIsPlannedAgainAndFailsOnIt)
 {
 	WriteContent("Data/B.counting", "bee");
@@ -1299,8 +1299,8 @@ TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRan
 	GReleaseHeld.store(true, std::memory_order_release);
 	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
 	service.SetReadSourceHookForTest(nullptr);
-	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "X's current entry is a failure's: not what D "
-		"consumed rests on";
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "decided as of D's plan, made before B went: "
+		"planned again";
 	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
 	EXPECT_TRUE(Failure(service, d).Contains(FString::Format("its input 'A:{:016x}' failed", x.Value).View())) << "D fails on X, its "
 		"last good output kept: " << Failure(service, d).CStr();
