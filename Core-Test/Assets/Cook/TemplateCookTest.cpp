@@ -16,7 +16,10 @@
 // `mesh:#flat` meshes too - so no model or mesh has a raw record either - and lists each .gltf with its .bin companion, so
 // the packager drops both; the first cook translates and imports each glTF exactly once (Builds.Translated, Imports), the
 // second neither; and each cooked model's hard dependencies are its Header's imports, its mesh and materials (the G1
-// amendment: Demo's six models hold 42), so a package's request of a model pins them before its Finalize.
+// amendment: Demo's six models hold 42), so a package's request of a model pins them before its Finalize. Since C9's
+// content commit (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of their materials to the `_mat<N>` documents that
+// override them (each a `base:` over the label it replaces): those labels are still cooked (the 36), and in their places
+// the models import the documents, 30 imports of cooked material documents.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
 // Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
@@ -26,7 +29,8 @@
 // so it runs in every dev configuration. Under a full foreign load (other worktrees' builds and tests at 100% CPU) the
 // Debug case took 63.8 s once. M9a translates the six glTFs and cooks their models, meshes and materials besides: piece
 // K9b measured 4.05 s and 26.9 s, piece I9 (models and meshes cooked too, other worktrees building meanwhile) 4.0 s in
-// Development and 28.3 s in Debug; Blank 0.26 s and 0.87 s.
+// Development and 28.3 s in Debug; Blank 0.26 s and 0.87 s. After C9's content (I9's stage-4 merge, this suite alone while
+// other worktrees built): Demo 4.5 s in Development and 35.0 s in Debug, Blank 0.25 s and 1.07 s.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -397,8 +401,22 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	// model's, each through the cooked aliases - from the Hard edges Model.Gltf's Analyze declares inside its file, which the
 	// cook keeps where their target is cooked. Demo's six models hold 42: Cube, Duck, Fox, Lantern and Skull 3 each (the
 	// mesh, their one glTF material, Assimp's default), Sponza 27 (its 25 materials); a SubAssets.Remap puts its target in
-	// a material's place, one for one.
+	// a material's place, one for one. Since C9's content commit (2ce29430) Duck's, Skull's and Sponza's metas remap 30 of
+	// those materials (Duck 2, Skull 2, Sponza 26) to the documents that override them, so 30 of the imports name another
+	// asset than the model, each a cooked material document (a main asset of the cook's frt.Material ones).
+	std::vector<uint64> documents;
+	for (const FString& material : cookedMaterials)
+	{
+		if (!material.View().Contains('#'))
+		{
+			const std::optional<SAssetId64> document = registry.ResolvePath(material.View());
+			ASSERT_TRUE(document.has_value()) << material.CStr();
+			documents.push_back(document->Value);
+		}
+	}
+	std::sort(documents.begin(), documents.end());
 	uint32 modelEdges = 0u;
+	uint32 remapped = 0u;
 	for (const FString& model : models)
 	{
 		const std::optional<SAssetId64> id = registry.ResolvePath(model.View());
@@ -421,6 +439,12 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		for (const SCookedImport& import : cooked.Imports)
 		{
 			imports.push_back(registry.ResolveAlias(MakeAssetId64(SAssetId { import.Guid.IsValid() ? import.Guid : owner, import.SubId })).Value);
+			if (import.Guid.IsValid() && import.Guid != owner)
+			{
+				++remapped;
+				EXPECT_TRUE(std::binary_search(documents.begin(), documents.end(), imports.back()))
+					<< model.CStr() << ": an import of another asset is a cooked material document";
+			}
 		}
 		std::sort(imports.begin(), imports.end());
 		imports.erase(std::unique(imports.begin(), imports.end()), imports.end());
@@ -431,6 +455,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		modelEdges += static_cast<uint32>(closure.size());
 	}
 	EXPECT_EQ(modelEdges, bTextured ? 42u : 0u) << FString(Template).CStr() << "'s models' hard dependencies";
+	EXPECT_EQ(remapped, bTextured ? 30u : 0u) << FString(Template).CStr() << "'s models' imports of the documents their metas remap to";
 }
 }
 #endif

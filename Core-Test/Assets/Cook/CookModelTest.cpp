@@ -1,14 +1,15 @@
 // Models in the cook (Assets/Cook/Cooker.h, AssetTool's cook, dump and size verbs; AssetManager-Design §5.10, §11.1, §11.3,
 // §11.5, §11.7; M9a decisions 9, 10, 14, 16, 20, 21, 38; piece I9), over scratch projects with non-ASCII paths, a DDC of their
-// own (never the machine's), the Demo template's Duck copied (its .gltf, .bin and image: about 120 KB) and synthetic glTFs
-// the tests write (ModelBuildTestSupport.h). Dev builds only: the cooker drives the build service, Translate and the
-// builders. Invariants:
+// own (never the machine's), the Demo template's Duck folder copied (its .gltf, .bin and image, and since C9 the two
+// documents that override its materials: about 120 KB) and synthetic glTFs the tests write (ModelBuildTestSupport.h). Dev
+// builds only: the cooker drives the build service, Translate and the builders. Invariants:
 // - a model, its mesh `mesh:#flat` and its materials are cooked (frt.Model and frt.Mesh moved from the raw-copied kinds to
 //   the cooked ones): one chunk file each, the Header at 0 and each bulk chunk at a 4 KiB boundary; the mesh's Header reads
 //   through ReadCookedMesh with its three streams' raw sizes as decision 20 lays them out (72, 4 and 28 bytes a record), and
 //   Duck's streams are the bytes MeshKernel-Demo.txt recorded from the runtime's code (vb, ib, rt, sec, stats); the model's
-//   Header imports its mesh, then its materials in Assimp's order, each this asset (zero GUID); nothing of it is a raw record;
-//   CookedSources.txt lists the .gltf, its .bin companion and its image, so a package ships no model source;
+//   Header imports its mesh, then its materials in Assimp's order, each this asset (zero GUID) or, for a label its meta
+//   remaps, the document's own GUID (Duck's two since C9); nothing of it is a raw record; CookedSources.txt lists the .gltf,
+//   its .bin companion and its image (and Duck's documents), so a package ships no model source;
 // - a cook from an empty DDC translates and imports each cooked glTF record exactly once (Builds.Translated and Imports, the
 //   cook summary's `translated` and `imports`), and a warm cook builds, translates and imports nothing;
 // - two byte-identical .gltf files in two folders, each beside a buffer of its own, are each translated from their own
@@ -25,7 +26,7 @@
 // - a package pins what dev pins (G1, orchestrator decision O21): a cooked model's hard dependencies (HARDDEPS, §8.5 step 1)
 //   are its mesh:#flat, the materials it builds and each remapped label's target - the Hard edges Model.Gltf's Analyze
 //   declares inside the model's file, kept where their target is cooked - equal to the dev catalog's closure and to its
-//   Header's imports resolved (Duck's: mesh:#flat, material:blinn3-fx, material:#default), never a remapped or a NoBuild
+//   Header's imports resolved (Duck's since C9: mesh:#flat and its two documents), never a remapped or a NoBuild
 //   material; every record of a cook has the dev catalog's closure; over the mounted cooked registry a manager request of
 //   the model alone finds every import Ready and pinned at its Finalize; a Remap of the mesh or of a NoBuild material,
 //   Declared alone (the tip's rule, cb455b2f), pins nothing in the package either, and a model with no material holds its
@@ -52,10 +53,11 @@
 //   its Translate step from the command line.
 // Every cook's waits are bounded (SCookOptions::BuildWaitSeconds, 60 s; decision 57); the AssetTool runs are child processes
 // with a 180 s timeout. Each in-process case scans a project of a few small files and cooks it once to three times (the
-// manager case then loads the cooked model over a fake chunk source): 0.04-0.16 s in Development, 0.06-0.64 s in Debug.
+// manager case then loads the cooked model over a fake chunk source): 0.04-0.18 s in Development, 0.06-0.64 s in Debug.
 // The AssetTool case runs nine AssetTool launches, each scanning /Engine, its cooks building the engine's fonts and Duck
 // into empty DDCs: 1.0-1.7 s in Development, 3.5-3.9 s in Debug (the Debug AssetTool, Assimp included), over the ~2 s rule
-// there for that reason alone. (Seconds of 2026-12-04, other worktrees building.)
+// there for that reason alone. (Seconds of 2026-12-04 and, with Duck's documents after C9, 2026-12-05: the Duck case
+// 0.15-0.18 s and 0.43 s, the AssetTool case 1.2-1.3 s and 3.8 s; other worktrees building.)
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -132,12 +134,22 @@ FRT_REFLECT_END()
 
 namespace
 {
-// Duck as the Demo template has it (its GUIDs from its metas), under a non-ASCII folder of the scratch project.
+// Duck as the Demo template has it (its GUIDs from its metas), under a non-ASCII folder of the scratch project. Since C9's
+// content commit (2ce29430) its folder holds two material documents too, each an override whose `base:` is the material it
+// replaces, and Duck's meta remaps both its materials to them (material:blinn3-fx to Duck_mat0.frt, material:#default to
+// Duck_mat1.frt); their references' path hints name Demo's folder, and each resolves by its GUID here.
 constexpr FStringLiteral DuckFolder = "Моделі/Качка 鸭";
 constexpr FStringLiteral DuckPath = "/Project/Моделі/Качка 鸭/Duck.gltf";
 constexpr FStringLiteral DuckBinPath = "/Project/Моделі/Качка 鸭/Duck0.bin";
 constexpr FStringLiteral DuckImagePath = "/Project/Моделі/Качка 鸭/DuckCM.png";
+constexpr FStringLiteral DuckDocumentPath = "/Project/Моделі/Качка 鸭/Duck_mat0.frt";
+constexpr FStringLiteral DuckDefaultDocumentPath = "/Project/Моделі/Качка 鸭/Duck_mat1.frt";
+constexpr FStringLiteral DuckDocumentGuid = "a5737728d59f41aa91114cc08654f84b";
+constexpr FStringLiteral DuckDefaultDocumentGuid = "835eb0dbdb1045eb90a47e76cbc6a92f";
 constexpr FStringLiteral DuckGoldenPath = "/Project/Models/Duck/Duck.gltf";   // its MeshKernel-Demo.txt line
+// The files of Demo's Models/Duck folder, every one copied.
+constexpr FStringView DuckFiles[] = { "Duck.gltf", "Duck.gltf.meta", "Duck0.bin", "DuckCM.png", "DuckCM.png.meta", "Duck_mat0.frt",
+	"Duck_mat0.frt.meta", "Duck_mat1.frt", "Duck_mat1.frt.meta" };
 
 // A synthetic model: materials A and B, B drawn first (Assimp's order [B, A], then its default), A with a base colour texture
 // (an image beside it, a texture record of its own), C drawn by nothing (Assimp does not import it: NoBuild).
@@ -440,8 +452,7 @@ class CookModelTest : public CModelProjectTest
 protected:
 	void CopyDuck ()
 	{
-		for (const FStringView file : { FStringView("Duck.gltf"), FStringView("Duck.gltf.meta"), FStringView("Duck0.bin"), FStringView("DuckCM.png"),
-			FStringView("DuckCM.png.meta") })
+		for (const FStringView file : DuckFiles)
 		{
 			CopyDemo(FString::Format("Models/Duck/{}", file).View(), FString::Format("{}/{}", DuckFolder, file).View());
 		}
@@ -495,10 +506,12 @@ protected:
 }
 
 
-// Duck cooked: the model, its mesh and its two materials (its glTF one and Assimp's default) are cooked chunks; the mesh's
-// streams are the golden's bytes; the model imports its mesh and materials; no raw record; CookedSources.txt lists the
-// .gltf, its .bin and its image; the empty-DDC cook translated and imported Duck once, a warm one nothing; every model step
-// builds twice to the same bytes.
+// Duck cooked as Demo has it since C9: the model, its mesh, its two materials (its glTF one and Assimp's default, each
+// remapped and cooked all the same, decision 38) and the two documents that replace them are cooked chunks; the mesh's
+// streams are the golden's bytes; the model imports its mesh, then the documents in its materials' places, and those are its
+// hard dependencies; no raw record; CookedSources.txt lists the .gltf, its .bin, its image and the documents; the empty-DDC
+// cook translated and imported Duck once, a warm one nothing; every model step and each document builds twice to the same
+// bytes.
 TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensBytesAndItsSourcesAreListed)
 {
 	const std::optional<SKernelGoldenLine> golden = FindDuckGolden();
@@ -525,19 +538,23 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	expectAsset(mesh.View(), "frt.Mesh", 4u);
 	expectAsset(material.View(), "frt.Material", 1u);
 	expectAsset(defaultMaterial.View(), "frt.Material", 1u);
+	expectAsset(DuckDocumentPath, "frt.Material", 1u);
+	expectAsset(DuckDefaultDocumentPath, "frt.Material", 1u);
 	EXPECT_NE(FindAsset(result, DuckImagePath), nullptr) << "its image's texture";
 	EXPECT_TRUE(result.Report.Raw.empty()) << "nothing copied raw: " << result.Report.Raw.front().Path.CStr();
 	EXPECT_EQ(result.RawRecords, 0u);
-	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath) }))
-		<< "the .gltf, its .bin companion and its image: the packager drops all three";
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(DuckPath), FString(DuckBinPath), FString(DuckImagePath), FString(DuckDocumentPath),
+		FString(DuckDefaultDocumentPath) })) << "the .gltf, its .bin companion, its image and the two documents: the packager drops all five";
 	const std::optional<FString> sources = platform::ReadFileText(OutputOf("Кук", ETarget::Win64_D3D12) / "Metadata" / CookedSourcesFileName.ToPath(),
 		ETextFileEncoding::Raw);
-	EXPECT_EQ(sources, std::optional<FString>(FString::Format("{}\n{}\n{}\n", DuckPath, DuckBinPath, DuckImagePath)));
+	EXPECT_EQ(sources, std::optional<FString>(FString::Format("{}\n{}\n{}\n{}\n{}\n", DuckPath, DuckBinPath, DuckImagePath, DuckDocumentPath,
+		DuckDefaultDocumentPath)));
 
 	CCookedRegistry registry;
 	ASSERT_TRUE(Mount(registry, "Кук", ETarget::Win64_D3D12));
 	const std::filesystem::path content = OutputOf("Кук", ETarget::Win64_D3D12) / "Content";
-	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View() })
+	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
+		FStringView(DuckDefaultDocumentPath) })
 	{
 		const std::optional<SAssetId64> id = registry.ResolvePath(path);
 		ASSERT_TRUE(id.has_value()) << FString(path).CStr() << " resolves in the cook";
@@ -547,11 +564,12 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 		EXPECT_EQ(registry.GetRecordFlags(*record) & cooked_registry::RecordFlagRaw, 0u) << "no raw record: " << FString(path).CStr();
 		EXPECT_FALSE(registry.FindRawMountPath(*id).has_value());
 	}
-	// Its hard dependencies (G1): its mesh and both materials, the Hard edges its record declares inside its file, as the dev
-	// catalog lists them, so a package's request of the model alone pins them before its Finalize.
+	// Its hard dependencies (G1): its mesh, the Hard edge its record declares inside its file, and each remapped label's
+	// document, the Hard edge its Remap declares, in that material's place, as the dev catalog lists them, so a package's
+	// request of the model alone pins them before its Finalize; a remapped material is none of them.
 	const std::vector<SAssetId64> closure = ClosureOf(registry, IdOf(DuckPath));
-	EXPECT_EQ(closure, SortedIds({ IdOf(mesh.View()), IdOf(material.View()), IdOf(defaultMaterial.View()) }))
-		<< "mesh:#flat, material:blinn3-fx, material:#default";
+	EXPECT_EQ(closure, SortedIds({ IdOf(mesh.View()), IdOfGuid(DuckDocumentGuid), IdOfGuid(DuckDefaultDocumentGuid) }))
+		<< "mesh:#flat, Duck_mat0.frt, Duck_mat1.frt";
 	EXPECT_EQ(closure, ClosureOf(CRegistryCatalog(*Registry), IdOf(DuckPath))) << "the dev catalog's closure";
 
 	// The mesh: Header, Vertices, Indices, RtVertices, each of decision 20's size, and the golden's bytes.
@@ -572,15 +590,17 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	EXPECT_EQ(MeshContentsOf(meshChunks, &counts), golden->Contents) << "the cooked streams are the runtime's bytes (MeshKernel-Demo.txt)";
 	EXPECT_TRUE(golden->Counts.View().StartsWith(counts.View())) << golden->Counts.CStr() << " / " << counts.CStr();
 
-	// The model: a Header importing its mesh, then its materials in Assimp's order, each this asset.
+	// The model: a Header importing its mesh (this asset), then its materials in Assimp's order, each remapped label's document
+	// (its own GUID, a main asset) in its place.
 	const std::vector<std::vector<uint8>> modelChunks = ReadCookedChunks(registry, content, IdOf(DuckPath));
 	ASSERT_EQ(modelChunks.size(), 1u);
 	SCookedModel model;
 	ASSERT_TRUE(ReadCookedModel(modelChunks[0], model, error)) << error.CStr();
-	EXPECT_EQ(model.Imports, (std::vector<SCookedImport> { Self(FlatMeshLabel), Self("material:blinn3-fx"), Self(DefaultMaterialLabel) }));
+	EXPECT_EQ(model.Imports, (std::vector<SCookedImport> { Self(FlatMeshLabel), SCookedImport { *SGuid::Parse(DuckDocumentGuid), 0u },
+		SCookedImport { *SGuid::Parse(DuckDefaultDocumentGuid), 0u } }));
 	EXPECT_EQ(model.MaterialImports, (std::vector<uint32> { 1u, 2u }));
-	// Each material a Header of its own (a container of frt.Material).
-	for (const FStringView path : { material.View(), defaultMaterial.View() })
+	// Each material and each document a Header of its own (a container of frt.Material).
+	for (const FStringView path : { material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath), FStringView(DuckDefaultDocumentPath) })
 	{
 		const std::vector<std::vector<uint8>> chunks = ReadCookedChunks(registry, content, IdOf(path));
 		ASSERT_EQ(chunks.size(), 1u) << FString(path).CStr();
@@ -597,16 +617,18 @@ TEST_F(CookModelTest, DucksModelMeshAndMaterialsAreCookedChunksWithTheGoldensByt
 	EXPECT_EQ(warm.Builds.Translated, 0u);
 	EXPECT_EQ(warm.Imports, 0u);
 
-	// `assets build --determinism-check` over the model's steps: each built twice without the DDC, the same bytes.
+	// `assets build --determinism-check` over the model's steps and the documents': each built twice without the DDC, the same
+	// bytes.
 	EndServices();
 	CBuildService& checker = MakeService();
-	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View() })
+	for (const FStringView path : { FStringView(DuckPath), mesh.View(), material.View(), defaultMaterial.View(), FStringView(DuckDocumentPath),
+		FStringView(DuckDefaultDocumentPath) })
 	{
 		FString failure;
 		EXPECT_EQ(Build(checker, IdOf(path), &failure, EBuildCheck::Determinism), EEnsureResult::Ready) << FString(path).CStr() << ": " << failure.CStr();
 	}
 	const SBuildServiceCounters counters = checker.GetCounters();
-	EXPECT_GE(counters.DeterminismChecks, 4u);
+	EXPECT_GE(counters.DeterminismChecks, 6u);
 	EXPECT_EQ(counters.DeterminismMismatches, 0u);
 	EXPECT_GE(counters.Translated, 2u) << "the Translate step checked too: Assimp ran twice";
 }
@@ -1176,8 +1198,7 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookModel\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
 	test::meta::WriteCurrentMigrations(project);
 	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\n"));
-	for (const FStringView file : { FStringView("Duck.gltf"), FStringView("Duck.gltf.meta"), FStringView("Duck0.bin"), FStringView("DuckCM.png"),
-		FStringView("DuckCM.png.meta") })
+	for (const FStringView file : DuckFiles)
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(paths::GetEngineDir() / "Templates" / "Demo" / "Content" / "Models" / "Duck"
 			/ file.ToPath());
@@ -1229,13 +1250,13 @@ TEST(CookModelVerbTest, CookDumpAndSizePrintAModelItsMeshAndTheTranslateStep)
 	EXPECT_EQ(mesh.Output.Contains(FString::Format(" 67172 raw, hash {} (matches)\n", ContentsHash(golden->Contents.View(), "rt")).View()), bRhi)
 		<< "the RtVertices chunk is the golden's rt: " << mesh.Output.CStr();
 
-	// dump asset of the model: its imports in order (one block: the mesh, then the materials in Assimp's order), each named by
-	// the registry.
+	// dump asset of the model: its imports in order (one block: the mesh, then the materials in Assimp's order, since C9 each
+	// remapped label's document in its place), each named by the registry.
 	const test::SProcessResult model = run({ "dump", "asset", FString(DuckPath) });
 	EXPECT_EQ(model.ExitCode, 0) << model.Output.CStr() << model.Errors.CStr();
 	EXPECT_TRUE(model.Output.Contains(FString::Format("\n    model: mesh import 0, 2 material(s), 0 node(s)\n    model mesh: import 0 = {}\n"
-		"    model material 0: import 1 = {}\n    model material 1: import 2 = {}\n", meshPath, SubPath(DuckPath, "material:blinn3-fx"),
-		SubPath(DuckPath, DefaultMaterialLabel)).View())) << model.Output.CStr();
+		"    model material 0: import 1 = {}\n    model material 1: import 2 = {}\n", meshPath, DuckDocumentPath, DuckDefaultDocumentPath).View()))
+		<< model.Output.CStr();
 
 	// size: the cook report's per-type totals hold the model and its mesh.
 	const FStringView targetName = GetTargetDesc(target).Name;
