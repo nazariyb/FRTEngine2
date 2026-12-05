@@ -2208,6 +2208,27 @@ struct CBuildService::SImpl
 	// Upstreams (scheduler keys, "A:" and "I:") whose repair was armed while a step of theirs planned without it still
 	// answered their key: DetachStaleUpstreams.
 	std::set<FString> StaleUpstreams;
+	/**
+	 * Where a Retry of a record's steps stands for the record's Translate step (STranslateState::Retry): None; Armed - a Retry
+	 * came (CBuildService::Retry, with any of the record's steps) and no Translate plan took it yet; Running - a Translate
+	 * plan took it (Resolve's "I:" branch) and none of the record's Translate runs has committed since; Succeeded or Failed -
+	 * how the latest of the record's Translate runs committed since one took it ended (CommitUpstreamRuns; a cancelled one
+	 * changes nothing). Every Translate plan carries the Retry while it is Armed or Running. One unfinished step per key, the
+	 * drain before every "I:" plan and a run handing its commit on before the scheduler sees it final make every Translate
+	 * commit after the take come from a run planned with the Retry or after it: so Failed means a plan now would find that
+	 * failure again (it answers the Retry of a step that failed on it), while Armed, Running or Succeeded means a plan now
+	 * would rebuild, ride a run with the Retry or use the success (it does not). A second Retry while Running arms it again:
+	 * one more Translate run, conservatively.
+	 */
+	enum class ETranslateRetry : uint8
+	{
+		None,
+		Armed,
+		Running,
+		Succeeded,
+		Failed,
+	};
+
 	// M9a decision 12: what a record's Translate step plans with next (it has no SAssetState: nothing requests it): a repair of
 	// its stored intermediate (M8 decision 2) and a Retry of the record's steps.
 	struct STranslateState
@@ -2216,7 +2237,7 @@ struct CBuildService::SImpl
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
 		hash::SContentHash DeleteKey;
-		bool bRetry = false;
+		ETranslateRetry Retry = ETranslateRetry::None;
 	};
 	std::map<SAssetId64, STranslateState> Translates;   // by record id
 	// The records whose Translate step -Ddc:Verify rebuilt in this service: planned without verification from then on. Each of
@@ -2608,7 +2629,7 @@ struct CBuildService::SImpl
 		}
 		if (const auto state = Translates.find(RecordId); state != Translates.end())
 		{
-			plan.bRetry = state->second.bRetry;
+			plan.bRetry = state->second.Retry == ETranslateRetry::Armed || state->second.Retry == ETranslateRetry::Running;
 			plan.bBypass = state->second.bBypass;
 			plan.bDeleteRecord = state->second.bDeleteRecord;
 			plan.DeleteBucket = state->second.DeleteBucket;
@@ -2995,17 +3016,24 @@ struct CBuildService::SImpl
 			{
 				return std::nullopt;
 			}
-			// An upstream whose stored output a step found unreadable takes its repair here (ApplyUpstreamRepairs): its own
-			// Ensure would, but a step that only needs it is resolved without one, and nothing commits it.
-			if (const auto state = Assets.find(*id); state != Assets.end() && state->second.bBypass)
+			if (const auto state = Assets.find(*id); state != Assets.end())
 			{
 				SStepPlan& p = plan.Run->Plan;
-				p.bBypass = true;
-				p.bDeleteRecord = state->second.bDeleteRecord;
-				p.DeleteBucket = state->second.DeleteBucket;
-				p.DeleteKey = state->second.DeleteKey;
-				state->second.bBypass = false;
-				state->second.bDeleteRecord = false;
+				// An armed Retry of the asset rides this run too, and stays armed: only the asset's own commit or fast path
+				// answers it (CommitStore, Ensure). Else a run planned only for a step that needs the asset would find the
+				// recorded failure the Retry asks to build again, and that step would settle on it.
+				p.bRetry = state->second.bRetry;
+				// An upstream whose stored output a step found unreadable takes its repair here (ApplyUpstreamRepairs): its own
+				// Ensure would, but a step that only needs it is resolved without one, and nothing commits it.
+				if (state->second.bBypass)
+				{
+					p.bBypass = true;
+					p.bDeleteRecord = state->second.bDeleteRecord;
+					p.DeleteBucket = state->second.DeleteBucket;
+					p.DeleteKey = state->second.DeleteKey;
+					state->second.bBypass = false;
+					state->second.bDeleteRecord = false;
+				}
 			}
 			run = std::move(plan.Run);
 			run->Plan.bCommitAsUpstream = true;   // nothing requested it: its run commits its entry itself (M9a decision 12)
@@ -3026,7 +3054,10 @@ struct CBuildService::SImpl
 			{
 				state->second.bBypass = false;
 				state->second.bDeleteRecord = false;
-				state->second.bRetry = false;
+				if (plan.Run->Plan.bRetry)
+				{
+					state->second.Retry = ETranslateRetry::Running;   // taken: carried by every plan until a run commits (ETranslateRetry)
+				}
 			}
 			run = std::move(plan.Run);
 			run->Plan.bCommitAsUpstream = true;
@@ -3162,6 +3193,17 @@ struct CBuildService::SImpl
 					UpstreamFailures[plan.SchedulerKey] = JoinLines(commit.Entry.Diagnostics, commit.Diagnostics);
 				}
 				continue;
+			}
+			// A Translate run that committed since a plan took the record's Retry: how it ended is what a plan now would find
+			// (ETranslateRetry).
+			if (plan.Translator != nullptr)
+			{
+				if (const auto state = Translates.find(plan.RecordId); state != Translates.end()
+					&& (state->second.Retry == ETranslateRetry::Running || state->second.Retry == ETranslateRetry::Succeeded
+						|| state->second.Retry == ETranslateRetry::Failed))
+				{
+					state->second.Retry = commit.bSucceeded ? ETranslateRetry::Succeeded : ETranslateRetry::Failed;
+				}
 			}
 			if (commit.bVerifyMismatch)
 			{
@@ -3593,17 +3635,21 @@ struct CBuildService::SImpl
 		Counters.JournalAppends += out.JournalLines;
 		// Only decision 36's rebuild ends a repair (EndRepair: once it built, or failed for good). A step planned without it -
 		// one this request joined, or one that ran while ApplyUpstreamRepairs armed it - handed on what the repair distrusts,
-		// so the next plan still rebuilds. A Retry is served the same way: only by runs planned with it - the step's own, and
-		// for a step fed by its record's Translate step that step's too (Retry arms it as well, and the Translate plan made
-		// next takes it: still armed when this step failed on its Translate step, that step was planned before the Retry) -
-		// or by a success, as the fast path's Ready is. A failure otherwise - of a run this request joined, of one that ran
-		// when the Retry came, or on a Translate step planned before it - leaves the asset for a plan with it (below); so does
-		// the repair's run again, which plans with it too. Only a failure that answers it clears it.
+		// so the next plan still rebuilds. A Retry is served the same way: by a run planned with it, or by a success, as the
+		// fast path's Ready is. A failure of a run planned without it - one this request joined, or one that ran when the
+		// Retry came - leaves the asset for a plan with it (below); so does the repair's run again, which plans with it too.
+		// A step fed by its record's Translate step that failed on that step is served only when a plan now would find that
+		// failure again: when the latest of the record's Translate runs since one took the Retry failed (ETranslateRetry).
+		// Armed (no Translate plan took it: the one it failed on was planned before it), Running (one took it and has not
+		// committed) or Succeeded leave the asset for a plan with it, whose need of the Translate step rebuilds, rides the
+		// run with the Retry or uses the success. Only a failure that answers it clears it.
 		const auto translate = IsFedByTranslate(run->Plan) ? Translates.find(run->Plan.RecordId) : Translates.end();
 		const FString translateFailed = FString::Format("its input '{}' failed", run->Plan.TranslateKey);
 		const auto saysTranslateFailed = [&translateFailed] (const FString& Line) { return Line.Contains(translateFailed.View()); };
-		const bool bTranslateRetryUnserved = translate != Translates.end() && translate->second.bRetry && Outcome.Outcome == EBuildOutcome::Failed
-			&& std::any_of(Outcome.Diagnostics.begin(), Outcome.Diagnostics.end(), saysTranslateFailed);
+		const bool bTranslateRetryUnserved = translate != Translates.end()
+			&& (translate->second.Retry == ETranslateRetry::Armed || translate->second.Retry == ETranslateRetry::Running
+				|| translate->second.Retry == ETranslateRetry::Succeeded)
+			&& Outcome.Outcome == EBuildOutcome::Failed && std::any_of(Outcome.Diagnostics.begin(), Outcome.Diagnostics.end(), saysTranslateFailed);
 		const bool bRetryUnserved = state.bRetry && (!run->Plan.bRetry || bTranslateRetryUnserved);
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
@@ -3687,11 +3733,12 @@ struct CBuildService::SImpl
 		}
 		if (bRetryUnserved)
 		{
-			// A Retry came for the asset, and the step that failed - or the Translate step it failed on - was planned without
-			// it: its recorded failure or crash refusal, found again, is what the Retry asks to build again. The next Ensure plans
-			// with the Retry (and detaches a finished step of the key, which was planned without it; a failed Translate step,
-			// never requested, answers its key no longer once the steps that needed it failed on it, so the step's need plans
-			// the Translate step anew, which takes the Retry) instead of answering this failure.
+			// A Retry came for the asset, and the step that failed was planned without it - or it failed on a Translate step
+			// that a plan now would not find failed again (above): its recorded failure or crash refusal, found again, is what
+			// the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished step of the key, which
+			// was planned without it; a failed Translate step, never requested, answers its key no longer once the steps that
+			// needed it failed on it, so the step's need plans the Translate step anew, with the Retry while it is armed or
+			// running) instead of answering this failure.
 			state.Status = EAssetStatus::Unknown;
 			return;
 		}
@@ -4328,7 +4375,7 @@ void CBuildService::Retry (SAssetId64 Id)
 				}
 			}
 		}
-		Impl->Translates[p.RecordId].bRetry = true;
+		Impl->Translates[p.RecordId].Retry = SImpl::ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
 	}
 	Impl->InvalidateJudgements();
 }

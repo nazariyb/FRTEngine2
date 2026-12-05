@@ -121,6 +121,7 @@ constexpr FStringLiteral UpstreamExtensions[] = { ".upstream" };
 constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
 constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
 constexpr FStringLiteral DocumentExtensions[] = { ".tdoc" };
+constexpr FStringLiteral FlakyExtensions[] = { ".flaky" };
 
 // "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
 // builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
@@ -223,6 +224,37 @@ public:
 
 const CDocumentTestBuilder GDocumentTestBuilder;
 
+// "Test.Flaky" (this suite's own): Header = "flaky:" + the source, unless GFlakyFails is set, when its build fails (a
+// builder's failure, recorded with no input: a later plan finds it again unless it carries a Retry).
+std::atomic<bool> GFlakyFails { false };
+
+class CFlakyTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CFlakyTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Flaky", "f5a6b7c8d9e04f1ab2c3d4e5f6a7b8c9"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		if (GFlakyFails.load(std::memory_order_acquire))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.Flaky: asked to fail (GFlakyFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "flaky:");
+		test::detail::AppendBytes(header, Context.ReadSource());
+		return EBuildResult::Ok;
+	}
+};
+
+const CFlakyTestBuilder GFlakyTestBuilder;
+
 const CTestImporter GCountingImporter("Test.CountingImporter", CountingExtensions, "Test.Counting", "1d7e5f0a3b2c4d6e8f9a0b1c2d3e4f50");
 const CTestImporter GRhiImporter("Test.RhiImporter", RhiExtensions, "Test.Rhi", "2e8f6a1b4c3d4e7f9a0b1c2d3e4f5061");
 const CTestImporter GUpstreamImporter("Test.UpstreamImporter", UpstreamExtensions, "Test.Upstream", "3f9a7b2c5d4e4f80ab1c2d3e4f506172");
@@ -230,11 +262,12 @@ const CTestImporter GNondeterministicImporter("Test.NondeterministicImporter", N
 	"4a0b8c3d6e5f4091bc2d3e4f50617283");
 const CTestImporter GReaderImporter("Test.ReaderImporter", ReaderExtensions, "Test.Reader", "6b1d9e4f2a3c4b5d8e7f0a1b2c3d4e5f");
 const CTestImporter GDocumentImporter("Test.DocumentImporter", DocumentExtensions, "Test.Document", "7c2e0f5a3b4d4c6e9f8a1b2c3d4e5f60");
+const CTestImporter GFlakyImporter("Test.FlakyImporter", FlakyExtensions, "Test.Flaky", "8d3f1a6b4c5e4d7f0a9b2c3d4e5f6071");
 
 const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter,
-	&GDocumentImporter };
+	&GDocumentImporter, &GFlakyImporter };
 const test::CTestBuilderBase* const TestBuilderList[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder };
+	&test::GNondeterministicTestBuilder, &GReaderTestBuilder, &GDocumentTestBuilder, &GFlakyTestBuilder };
 
 // The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
 reflect::SRegisterContext MakeTestRegisterContext ()
@@ -1069,6 +1102,38 @@ TEST_F(BuildServiceTest, ARetryWhoseEnsureJoinedAStepPlannedWithoutItBuildsTheSt
 	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 3u) << "X built again for the Retry, once";
 	EXPECT_EQ(service.Ensure(x, EBuildPriority::Visible), EEnsureResult::Failed) << "served: its failure answers from now on";
 	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 3u);
+}
+
+// An armed Retry rides every run of the asset's step planned until its own request or fast path answers it, a run planned
+// only for a step that needs the asset included: X's builder failure is recorded; X is retried (its cause gone); D, which
+// needs X, is ensured before X is. X's run, planned for D, carries the Retry and builds X again instead of finding the
+// recorded failure, so D is Ready. (Seen failing on the previous commit: X's run for D found the failure again, D Failed.)
+TEST_F(BuildServiceTest, AnUpstreamRunOfARetriedAssetPlannedForADependentCarriesTheRetry)
+{
+	struct SFlakyOff
+	{
+		~SFlakyOff () { GFlakyFails.store(false, std::memory_order_release); }
+	} flakyOff;
+	WriteContent("Data/X.flaky", "flaky");
+	WriteContent("Data/D.upstream", "placeholder");
+	StartRegistry();
+	const SGuid xGuid = GuidOf("/Project/Data/X.flaky");
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data/D.upstream");
+	const SAssetId64 x = IdOf("/Project/Data/X.flaky");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	CBuildService& service = MakeService();
+	GFlakyFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(x), EEnsureResult::Failed);
+	ASSERT_EQ(GFlakyTestBuilder.GetBuildCount(), 1u) << "the premise: X's failure recorded";
+	GFlakyFails.store(false, std::memory_order_release);
+
+	service.Retry(x);
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	EXPECT_EQ(GFlakyTestBuilder.GetBuildCount(), 2u) << "X built once more, for D, with the Retry";
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), x, 0u), std::optional<std::vector<uint8>>(ToBytes("flaky:flaky")));
+	EXPECT_EQ(GFlakyTestBuilder.GetBuildCount(), 2u) << "X's own Ensure answers its Retry from the entry its run for D recorded";
 }
 
 // A step with no main-thread fast path (-Ddc:Verify=100 selects every entry, so each plan goes to a worker) whose commits
