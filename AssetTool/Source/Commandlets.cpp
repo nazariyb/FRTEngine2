@@ -73,8 +73,9 @@ constexpr SCommandlet Commandlets[] =
 	{ "dump", &RunDump, "dump registry [--text|--json] [--mount=<name>,...]: the registry's deterministic dump, of every mount or of the "
 		"ones named (the golden files); dump asset <asset> [--target=<T>]: an asset's built chunks, its cooked header and, for a data asset, "
 		"its payload as a document, for a texture its format, size, colour space, mean colour and mip table (each mip's chunks, offset and "
-		"bands); dump chunk <file>: a loose cook's chunk file, each chunk checked against the cooked registry beside it; "
-		"dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
+		"bands), for a mesh its counts, layouts, bounds, section table and streams (each chunk's raw size and BLAKE3-160), for a model "
+		"its imports in order (the mesh, then the materials); dump chunk <file>: a loose cook's chunk file, each chunk checked against "
+		"the cooked registry beside it; dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,
@@ -122,22 +123,25 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6, materials from M7, textures from M8; CookCommandlets.cpp). It builds through the same service as build, so it
-	// takes the writer lock to append BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/,
-	// is the cook's own.
+	// Cook v0 (M6, materials from M7, textures from M8, models and meshes from M9a; CookCommandlets.cpp). It builds through
+	// the same service as build, so it takes the writer lock to append BuildState; a read-only or guest run keeps it in memory.
+	// Its output, Local/Cooked/<Target>/, is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables, materials, textures (with their variant: sub-assets; none for a target without a renderer) and raw files for each target (a "
+		"tables, materials, textures (with their variant: sub-assets; none for a target without a renderer), models (with their mesh:#flat "
+		"and material: sub-assets; a target without a renderer cooks meshes without their RT stream) and raw files for each target (a "
 		"target, or a platform: Win64 is every target of it; default this build's own) into Local/Cooked/<Target>/ (loose: Content/Chunks, "
-		"Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into place only when the whole cook succeeds; models "
-		"and input still ship raw, each one a cooked asset imports with a raw record in AssetRegistry.bin; --development-content cooks "
-		"DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, failed build steps as BUILD001) instead of the "
-		"first, --verify cooks twice from empty DDCs, compares the bytes and checks every chunk of the first against its DDC value's raw hash",
+		"Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into place only when the whole cook succeeds; "
+		"prints built, hit, translated and Assimp import counts; input maps and actions still ship raw, each one a cooked asset imports "
+		"with a raw record in AssetRegistry.bin; CookedSources.txt lists a cooked model's companions (its .bin buffers) too; "
+		"--development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, failed build "
+		"steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs, compares the bytes and checks every chunk of the "
+		"first against its DDC value's raw hash",
 		true, CookOptions },
 	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
 		"its first instigator chain in the last cook, or why that cook left it out", false },
 	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
 		"then the N largest assets (default 20); size --ddc: per asset type, the DDC values the mount's BuildState points at, each once by "
-		"its raw hash (count, stored and raw bytes)", false, SizeOptions },
+		"its raw hash (count, stored and raw bytes; a model's Translate step's intermediate under Intermediate)", false, SizeOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

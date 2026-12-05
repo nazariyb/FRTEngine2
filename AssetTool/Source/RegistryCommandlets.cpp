@@ -25,6 +25,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -53,6 +54,7 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Types/CookedLayout.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Hash/Compression.h"
@@ -1374,6 +1376,124 @@ void PrintTexturePayload (const CCommandletContext& Context, const assets::SCook
 	}
 }
 
+/**
+ * A cooked mesh's Header payload (M9a decision 20; Assets/Types/MeshTypes.h), read through ReadCookedMeshPayload, the one
+ * reader the mesh type's Decode uses too: its counts, vertex and RT layouts, flags, bounds (the floats and their bits), each
+ * section of its table (index and vertex ranges, material index, area, centroid, bounds), then each stream with its chunk
+ * index and raw size. The chunk lines PrintChunk prints for chunks 1-3 carry each stream's raw BLAKE3-160, the hashes the
+ * mesh-contents line (Assets/Types/MeshContentsLine.h) calls vb, ib and rt.
+ */
+void PrintMeshPayload (const CCommandletContext& Context, const assets::SCookedContainerView& Container)
+{
+	assets::SCookedMeshView mesh;
+	FString error;
+	if (!assets::ReadCookedMeshPayload(Container, mesh, error))
+	{
+		Context.Print(FString::Format("    mesh: no cooked mesh this build reads: {}", error));
+		return;
+	}
+
+	const FString vertexLayout = mesh.VertexLayout == assets::EVertexLayout::Vertex72
+		? FString("Vertex72") : FString::Format("?{}", static_cast<uint16>(mesh.VertexLayout));
+	const FString rtLayout = mesh.RtLayout == assets::ERtVertexLayout::Rt28 ? FString("Rt28")
+		: mesh.RtLayout == assets::ERtVertexLayout::None ? FString("None") : FString::Format("?{}", static_cast<uint16>(mesh.RtLayout));
+	const FString boundsMin = FString::Format("{} {} {}", mesh.BoundsMin[0], mesh.BoundsMin[1], mesh.BoundsMin[2]);
+	const FString boundsMax = FString::Format("{} {} {}", mesh.BoundsMax[0], mesh.BoundsMax[1], mesh.BoundsMax[2]);
+	Context.Print(FString::Format("    mesh: {} vertices, {} indices, {} section(s), vertex layout {}, RT layout {}, flags {:08x}",
+		mesh.VertexCount, mesh.IndexCount, mesh.SectionCount, vertexLayout, rtLayout, mesh.Flags));
+	Context.Print(FString::Format("    mesh bounds: min {}, max {} (bits {:08x} {:08x} {:08x} {:08x} {:08x} {:08x})", boundsMin, boundsMax,
+		std::bit_cast<uint32>(mesh.BoundsMin[0]), std::bit_cast<uint32>(mesh.BoundsMin[1]), std::bit_cast<uint32>(mesh.BoundsMin[2]),
+		std::bit_cast<uint32>(mesh.BoundsMax[0]), std::bit_cast<uint32>(mesh.BoundsMax[1]), std::bit_cast<uint32>(mesh.BoundsMax[2])));
+	Context.PrintJson(CJsonObject().AddString("kind", "mesh").AddUInt("vertices", mesh.VertexCount).AddUInt("indices", mesh.IndexCount)
+		.AddUInt("sections", mesh.SectionCount).AddString("vertexLayout", vertexLayout).AddString("rtLayout", rtLayout)
+		.AddUInt("flags", mesh.Flags).AddString("boundsMin", boundsMin).AddString("boundsMax", boundsMax));
+	for (uint32 i = 0u; i < mesh.SectionCount; ++i)
+	{
+		const graphics::SMeshSection section = mesh.GetSection(i);
+		const FString centroid = FString::Format("{} {} {}", section.Centroid.x, section.Centroid.y, section.Centroid.z);
+		const FString sectionMin = FString::Format("{} {} {}", section.BoundsMin.x, section.BoundsMin.y, section.BoundsMin.z);
+		const FString sectionMax = FString::Format("{} {} {}", section.BoundsMax.x, section.BoundsMax.y, section.BoundsMax.z);
+		const FString area = FString::Format("{}", section.Area);
+		Context.Print(FString::Format("    mesh section {}: indices {} +{}, vertices {} +{}, material {}, area {}, centroid {}, bounds {} .. {}",
+			i, section.IndexOffset, section.IndexCount, section.VertexOffset, section.VertexCount, section.MaterialIndex,
+			area, centroid, sectionMin, sectionMax));
+		Context.PrintJson(CJsonObject().AddString("kind", "meshSection").AddUInt("section", i).AddUInt("indexOffset", section.IndexOffset)
+			.AddUInt("indexCount", section.IndexCount).AddUInt("vertexOffset", section.VertexOffset).AddUInt("vertexCount", section.VertexCount)
+			.AddUInt("material", section.MaterialIndex).AddString("area", area).AddString("centroid", centroid)
+			.AddString("boundsMin", sectionMin).AddString("boundsMax", sectionMax));
+	}
+
+	const auto printStream = [&Context] (FStringView Name, uint32 Chunk, uint32 Count, uint32 RecordBytes)
+	{
+		const uint64 rawBytes = static_cast<uint64>(Count) * RecordBytes;
+		Context.Print(FString::Format("    mesh stream {}: chunk {}, {} raw bytes ({} x {})", Name, Chunk, rawBytes, Count, RecordBytes));
+		Context.PrintJson(CJsonObject().AddString("kind", "meshStream").AddString("name", Name).AddUInt("chunk", Chunk)
+			.AddUInt("rawBytes", rawBytes).AddUInt("count", Count).AddUInt("recordBytes", RecordBytes));
+	};
+	printStream(assets::MeshVerticesValue, 1u, mesh.VertexCount, assets::SVertexBytes);
+	printStream(assets::MeshIndicesValue, 2u, mesh.IndexCount, 4u);
+	if (mesh.HasRtStream())
+	{
+		printStream(assets::MeshRtVerticesValue, 3u, mesh.VertexCount, assets::SRtVertexBytes);
+	}
+	else
+	{
+		Context.Print(FString::Format("    mesh stream {}: none (no RT stream: its target has no RHI)", assets::MeshRtVerticesValue));
+	}
+}
+
+/**
+ * A cooked model's Header (M9a decision 21; Assets/Types/MeshTypes.h), read whole through ReadCookedModel: its mesh import,
+ * then its materials in Assimp's index order, each by the import it names - by the run's registry when it has one (a
+ * zero-GUID import names this asset itself, Self: "file#label"; a remapped material its document's path), else by id
+ * (dump chunk has no registry).
+ */
+void PrintModelPayload (const CCommandletContext& Context, std::span<const uint8> Header, const assets::CRegistryView* View,
+	const assets::SAssetId& Self)
+{
+	assets::SCookedModel model;
+	FString error;
+	if (!assets::ReadCookedModel(Header, model, error))
+	{
+		Context.Print(FString::Format("    model: no cooked model this build reads: {}", error));
+		return;
+	}
+
+	const auto importName = [View, &Self] (const assets::SCookedImport& Import) -> FString
+	{
+		const bool bSelf = !Import.Guid.IsValid();
+		const assets::SAssetId id { bSelf ? Self.Guid : Import.Guid, Import.SubId };
+		const std::optional<assets::SRecordId> record = View != nullptr ? View->Find(id) : std::nullopt;
+		assets::SAssetData data;
+		if (record && View->GetRecord(*record, data))
+		{
+			return std::move(data.MountPath);
+		}
+		return bSelf ? FString::Format("self#{:016x}", Import.SubId) : FString::Format("{{{}}}{}", Import.Guid.ToString(),
+			Import.SubId != 0u ? FString::Format("#{:016x}", Import.SubId) : FString());
+	};
+	const auto printImportJson = [&Context] (FStringView Role, uint32 Index, uint32 Import, FStringView Name)
+	{
+		Context.PrintJson(CJsonObject().AddString("kind", "modelImport").AddString("role", Role).AddUInt("index", Index)
+			.AddUInt("import", Import).AddString("name", Name));
+	};
+
+	Context.Print(FString::Format("    model: mesh import {}, {} material(s), {} node(s)",
+		model.MeshImport, model.MaterialImports.size(), model.NodeCount));
+	Context.PrintJson(CJsonObject().AddString("kind", "model").AddUInt("meshImport", model.MeshImport)
+		.AddUInt("materials", model.MaterialImports.size()).AddUInt("nodes", model.NodeCount));
+	const FString meshName = importName(model.Imports[model.MeshImport]);
+	Context.Print(FString::Format("    model mesh: import {} = {}", model.MeshImport, meshName));
+	printImportJson("mesh", 0u, model.MeshImport, meshName);
+	for (uint32 i = 0u; i < model.MaterialImports.size(); ++i)
+	{
+		const uint32 import = model.MaterialImports[i];
+		const FString name = importName(model.Imports[import]);
+		Context.Print(FString::Format("    model material {}: import {} = {}", i, import, name));
+		printImportJson("material", i, import, name);
+	}
+}
+
 // The stored bytes of one chunk as raw bytes (a zstd chunk decompressed), and whether they match their raw hash.
 struct SChunkBytes
 {
@@ -1578,6 +1698,16 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	if (container.TypeId == assets::GetTextureTypeId())
 	{
 		PrintTexturePayload(Context, container);
+		return;
+	}
+	if (container.TypeId == assets::GetMeshTypeId())
+	{
+		PrintMeshPayload(Context, container);
+		return;
+	}
+	if (container.TypeId == assets::GetModelTypeId())
+	{
+		PrintModelPayload(Context, *Bytes.Raw, View, Self);
 		return;
 	}
 	// A reflected struct's payload (a data asset; SchemaHash 0 marks a hand-written layout such as Raw's): read back into an
@@ -1817,7 +1947,9 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * row key, a chunk file's by its import table's GUID and row id) - a material's as its present mask, by the leaves' key
  * paths, and its stream as a document through ReadCookedTree (M7, piece I7); a texture's header (format, size, colour space,
  * mips, mean colour, tight and footprint bytes) and mip table, each mip with its chunks, offset and bands, through
- * ReadCookedTexturePayload (M8, piece I8) - a
+ * ReadCookedTexturePayload (M8, piece I8); from M9a (piece I9), a mesh's counts, layouts, bounds, section table and streams
+ * through ReadCookedMeshPayload (each chunk's raw size and BLAKE3-160 on its chunk line), and a model's imports in order
+ * (mesh, then materials in Assimp order, each named by the registry) through ReadCookedModel - a
  * loose cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
  * (CCookedRegistry::DumpText: raw records marked with their mount paths) with whether this executable would mount it.
  * Exit 1 when a chunk does not match its hash or the file is no cooked registry.

@@ -19,13 +19,15 @@
 //   target-excluded (§11.1, the builder needs an RHI), decodes no image, and the material's imports of them pass COOK001;
 //   CookedSources.txt lists the image anyway, so no Win64-Headless package ships it (decision 34);
 // - CookedSources.txt lists a file for its main asset alone: a file whose main asset the packager copies raw (an
-//   frt.Model, through a test importer) is listed neither for its cooked texture sub-asset (Win64-D3D12) nor for that
+//   frt.InputActionMap, through a test importer: M8 used an frt.Model, cooked from M9a) is listed neither for its cooked
+//   texture sub-asset (Win64-D3D12) nor for that
 //   sub-asset target-excluded (Win64-Headless);
 // - two cooks with textures and a variant, each from an empty DDC of its own and with no BuildState, are byte-identical
 //   (`cook --verify` at unit level);
 // - a texture whose build fails (an image that does not decode) fails the cook with BUILD001 and the builder's text, and
 //   nothing moves into place;
-// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:` until M9a) is COOK001;
+// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:`, which has no build in M9a) is
+//   COOK001 naming why (M9a decision 14: reference the image file);
 // - a material's Header import of a texture it inherits through `base:` (no registry edge of its own, so the closure never
 //   sees it) is judged as an edge is: COOK001 on the material when the texture is not cooked (its base and the texture under
 //   `Cook: Never`), passed when the texture is cooked or target-excluded (Win64-Headless); the base is no import.
@@ -245,8 +247,9 @@ std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registr
 
 
 /**
- * A game importer for `.cookrawtex` files (a TGA image inside): the file's main asset is an frt.Model (a kind the
- * packager copies raw until M9a), with one frt.Texture sub-asset, `variant:Linear`, that the Texture builder builds. Any
+ * A game importer for `.cookrawtex` files (a TGA image inside): the file's main asset is an frt.InputActionMap (a kind the
+ * packager copies raw until M10; M8 used frt.Model, which M9a cooks), with one frt.Texture sub-asset, `variant:Linear`, that
+ * the Texture builder builds. Any
  * game module may register such an importer. Registered for the test that uses it, and gone with it.
  */
 class CScopedRawFileWithTextureImporter final : public IAssetImporter
@@ -257,7 +260,7 @@ public:
 		Desc.Name = "Test.CookRawFileWithTexture";
 		Desc.Extensions = Extensions;
 		Desc.AnalyzeVersion = SGuid::Parse("9f0a1b2c3d4e4f5a8b6c7d8e9f0a1b2c").value_or(SGuid {});
-		Desc.MainType = EAssetTypeIndex::Model;
+		Desc.MainType = EAssetTypeIndex::InputActionMap;
 		Desc.bAvailable = true;
 		reflect::SRegisterContext context;
 		context.ModuleName = "Core-Test.CookTexture";
@@ -780,7 +783,9 @@ TEST_F(CookTextureTest, ATextureWhoseImageDoesNotDecodeFailsTheCookWithBuild001A
 }
 
 // Decision 29: a sub-asset of a cooked kind joins the cook set only when its importer names a build for it. A glTF's
-// `image:` sub-asset (an frt.Texture) has none until M9a, so a material that references it is COOK001 naming why, where
+// `image:` sub-asset (an frt.Texture) has none in M9a (decision 14: its image file has a texture record of its own, and a
+// reference names that), so a material that references it is COOK001 naming why (the glTF holds no scene, so from M9a,
+// which cooks models, its model's Translate fails too: a BUILD001 the case does not look at), where
 // a reference to a texture's variant is satisfied (the case above).
 TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCook001)
 {
@@ -800,7 +805,7 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 	ASSERT_NE(cook001, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001->Subject, MaterialPath);
 	EXPECT_EQ(cook001->FieldPath, "albedo.texture");
-	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: a sub-asset of a cooked kind that nothing builds", ModelPath).View()))
+	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: no build in M9a: reference the image file", ModelPath).View()))
 		<< cook001->Message.CStr();
 	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
@@ -808,7 +813,7 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 }
 
 // The packager drops every file CookedSources.txt names, so the cook lists a file for its main asset alone - cooked, or
-// target-excluded - never for a sub-asset's sake. A file whose main asset is copied raw (an frt.Model here, through a game
+// target-excluded - never for a sub-asset's sake. A file whose main asset is copied raw (an frt.InputActionMap here, through a game
 // importer) stays out of the list whether its built frt.Texture sub-asset is cooked (Win64-D3D12) or target-excluded
 // (Win64-Headless, the builder needs an RHI), while a texture's image is listed in both (decision 34: a Win64-Headless
 // package ships no image).
@@ -827,7 +832,7 @@ TEST_F(CookTextureTest, AFileWhoseMainAssetIsCopiedRawIsInCookedSourcesNeitherFo
 	SAssetData fileData;
 	SAssetData subData;
 	ASSERT_TRUE(file && view.GetRecord(*file, fileData) && sub && view.GetRecord(*sub, subData)) << "the premise: the file and its sub-entry";
-	ASSERT_EQ(fileData.AssetType, EAssetTypeIndex::Model);
+	ASSERT_EQ(fileData.AssetType, EAssetTypeIndex::InputActionMap);
 	ASSERT_EQ(subData.AssetType, EAssetTypeIndex::Texture);
 	const FString subPath = FString::Format("{}#{}", rawPath, CScopedRawFileWithTextureImporter::Label);
 
