@@ -59,6 +59,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
@@ -116,16 +117,62 @@ constexpr FStringLiteral CountingExtensions[] = { ".counting", ".counting.yml" }
 constexpr FStringLiteral RhiExtensions[] = { ".rhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".upstream" };
 constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
+constexpr FStringLiteral ReaderExtensions[] = { ".reader", ".reader.yml" };
+
+// "Test.Reader" (this suite's own): reads, through ReadInputFile (recorded File inputs), its own meta - as the DataTable
+// builder reads its row renames - and the file beside its source named "<source>.side", which no importer claims; then its
+// source. Header = "reader:" + the source + "|" + the meta's bytes + "|" + the side file's ("-" for one it cannot read).
+// Reading the files before the source puts them before the ReadSource hook, so a held step has read them.
+class CReaderTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CReaderTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.Reader", "c5e8a1f3b7d24c69a0e4b2d6f8a1c3e5"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		const FString path(Context.GetAsset().MountPath);
+		std::vector<uint8> files[2];
+		const FString names[2] = { GetMetaPath(path.View()), FString::Format("{}.side", path) };
+		bool bRead[2] = {};
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			bRead[i] = Context.ReadInputFile(names[i].View(), files[i]) == EInputResult::Ok;
+		}
+		const std::span<const uint8> source = Context.ReadSource();
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, "reader:");
+		test::detail::AppendBytes(header, source);
+		for (uint32 i = 0u; i < 2u; ++i)
+		{
+			test::detail::AppendText(header, "|");
+			if (bRead[i])
+			{
+				test::detail::AppendBytes(header, files[i]);
+			}
+			else
+			{
+				test::detail::AppendText(header, "-");
+			}
+		}
+		return EBuildResult::Ok;
+	}
+};
+
+const CReaderTestBuilder GReaderTestBuilder;
 
 const CTestImporter GCountingImporter("Test.CountingImporter", CountingExtensions, "Test.Counting", "1d7e5f0a3b2c4d6e8f9a0b1c2d3e4f50");
 const CTestImporter GRhiImporter("Test.RhiImporter", RhiExtensions, "Test.Rhi", "2e8f6a1b4c3d4e7f9a0b1c2d3e4f5061");
 const CTestImporter GUpstreamImporter("Test.UpstreamImporter", UpstreamExtensions, "Test.Upstream", "3f9a7b2c5d4e4f80ab1c2d3e4f506172");
 const CTestImporter GNondeterministicImporter("Test.NondeterministicImporter", NondeterministicExtensions, "Test.Nondeterministic",
 	"4a0b8c3d6e5f4091bc2d3e4f50617283");
+const CTestImporter GReaderImporter("Test.ReaderImporter", ReaderExtensions, "Test.Reader", "6b1d9e4f2a3c4b5d8e7f0a1b2c3d4e5f");
 
-const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter };
+const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter, &GReaderImporter };
 const test::CTestBuilderBase* const TestBuilderList[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
-	&test::GNondeterministicTestBuilder };
+	&test::GNondeterministicTestBuilder, &GReaderTestBuilder };
 
 // The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
 reflect::SRegisterContext MakeTestRegisterContext ()
@@ -999,6 +1046,128 @@ TEST_F(BuildServiceTest, AStepWithNoMainThreadPathIsPlannedAgainWhenAFileItsUpst
 	ASSERT_GE(header->size(), sizeof(xHash.Bytes));
 	EXPECT_TRUE(std::equal(std::begin(xHash.Bytes), std::end(xHash.Bytes), header->end() - static_cast<ptrdiff_t>(sizeof(xHash.Bytes))))
 		<< "D read the saved X";
+}
+
+// An upstream's current entry that is a failure's (its rebuild failed) keeps the last good output's values beside the
+// inputs of the run that failed, which are not what those values rest on: D (no fast path, -Ddc:Verify=100) reads X's
+// Header, built while X's upstream B was there; while D's step runs with that value in hand, B goes and X's own rebuild
+// fails on it. D's commit stays decided as of its plan, so the next Ensure plans D again and it fails on X, instead of
+// answering Ready over the Header of an X that no longer builds.
+TEST_F(BuildServiceTest, AStepThatConsumedAnUpstreamWhoseRebuildFailedWhileItRanIsPlannedAgainAndFailsOnIt)
+{
+	WriteContent("Data/B.counting", "bee");
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SGuid bGuid = GuidOf("/Project/Data/B.counting");
+	const SGuid xGuid = GuidOf("/Project/Data/X.upstream");
+	const SGuid dGuid = GuidOf("/Project/Data/D.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", bGuid.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", xGuid.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 d = IdOf("/Project/Data/D.upstream");
+	CBuildService& service = MakeService(SServiceOptions { .VerifyPercent = 100.0f });
+	ASSERT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+
+	// D's next step (the registry moved: planned again): its first run needs X's step; its second, holding X's value, waits.
+	WriteContent("Data/Unrelated.counting", "unrelated, moved before D's step");
+	Rescan("/Project/Data/Unrelated.counting");
+	const SHoldTheChosenAsset hold(dGuid, 2u);
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0));
+
+	// B goes; X's own request (its upstream changed) rebuilds X, which fails on it and keeps its last good Header in service.
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(ContentPath("Data/B.counting"), ec)) << ec.message();
+	Rescan("/Project/Data");
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	ASSERT_TRUE(Failure(service, x).Contains("has no Header value")) << "the premise: X's rebuild failed: " << Failure(service, x).CStr();
+
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(service.Ensure(d, EBuildPriority::Visible), EEnsureResult::Building) << "X's current entry is a failure's: not what D "
+		"consumed rests on";
+	EXPECT_EQ(service.EnsureNow(d), EEnsureResult::Ready) << Failure(service, d).CStr();
+	EXPECT_TRUE(Failure(service, d).Contains(FString::Format("its input 'A:{:016x}' failed", x.Value).View())) << "D fails on X, its "
+		"last good output kept: " << Failure(service, d).CStr();
+}
+
+// A step with no main-thread fast path (in memory: its source has CRLF, VCS001) that reads files the registry's change
+// history lists no change of - its own meta, as the DataTable builder reads its row renames, and a file no importer claims -
+// judges each by the stat it read it at, which the registry's row of it still has: another file saved during its step leaves
+// it Ready after one step, instead of planned again (in memory again) after each such save, Building while they keep coming.
+TEST_F(BuildServiceTest, AStepThatReadsItsMetaAndAFileNoImporterClaimsBecomesReadyThoughAnotherFileIsSavedDuringItsStep)
+{
+	constexpr FStringView guid = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";
+	const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid);
+	WriteContent("Data/T.reader.yml", "a table\r\n");
+	WriteContent("Data/T.reader.yml.meta", meta.View());
+	WriteContent("Data/T.reader.yml.side", "side");
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	StartRegistry();
+	const SAssetId64 t = IdOf("/Project/Data/T.reader.yml");
+	for (const FStringView path : { FStringView("/Project/Data/T.reader.yml.meta"), FStringView("/Project/Data/T.reader.yml.side") })
+	{
+		const std::optional<uint32> row = Registry->Live().FindFileExact(path);
+		SFileData file;
+		ASSERT_TRUE(row && Registry->Live().GetFile(*row, file)) << "the premise: the registry has a row of " << FString(path).CStr();
+		ASSERT_FALSE(file.Record.IsValid()) << FString(path).CStr();
+		ASSERT_NE(file.Class, EFileClass::Companion) << FString(path).CStr();
+	}
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/T.reader.yml"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+
+	uint32 steps = 0u;
+	EEnsureResult result = service.Ensure(t, EBuildPriority::Visible);
+	while (result == EEnsureResult::Building && steps < 3u)
+	{
+		++steps;
+		ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << steps;
+		WriteContent("Data/Unrelated.counting", FString::Format("unrelated, saved during step {}", steps).View());
+		Rescan("/Project/Data/Unrelated.counting");
+		GReleaseHeld.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0)) << steps;
+		HoldTheChosenAssetAgain();
+		result = service.Ensure(t, EBuildPriority::Visible);
+	}
+	GReleaseHeld.store(true, std::memory_order_release);
+	EXPECT_EQ(result, EEnsureResult::Ready) << "nothing it read changed: decided as of the commit, though the registry moved";
+	EXPECT_EQ(steps, 1u);
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(t, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory()) << "VCS001: in memory";
+	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes(FString::Format("reader:a table\r\n|{}|side", meta).View())));
+}
+
+// The rule's other side: the file no importer claims, saved while the step runs with what it read of it, has a new stat in
+// the registry's row, so the commit stays decided as of its plan and the next Ensure builds the saved bytes.
+TEST_F(BuildServiceTest, AStepThatReadsAFileNoImporterClaimsIsPlannedAgainWhenThatFileIsSavedDuringItsStep)
+{
+	WriteContent("Data/T.reader.yml", "a table\r\n");
+	WriteContent("Data/T.reader.yml.side", "side, first");
+	StartRegistry();
+	const SAssetId64 t = IdOf("/Project/Data/T.reader.yml");
+	const SHoldTheChosenAsset hold(GuidOf("/Project/Data/T.reader.yml"));
+	CBuildService& service = MakeService();
+	service.SetReadSourceHookForTest(&HoldOnlyTheChosenAsset);
+	ASSERT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the step read the side "
+		"file and waits";
+	WriteContent("Data/T.reader.yml.side", "side, saved mid-build");
+	Rescan("/Project/Data/T.reader.yml.side");
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes("reader:a table\r\n|-|side, first"))) << "the premise";
+
+	EXPECT_EQ(service.Ensure(t, EBuildPriority::Visible), EEnsureResult::Building) << "what it read changed: planned again";
+	EXPECT_EQ(service.EnsureNow(t), EEnsureResult::Ready) << Failure(service, t).CStr();
+	EXPECT_EQ(ReadChunk(LastChunks(), t, 0u), std::optional<std::vector<uint8>>(ToBytes("reader:a table\r\n|-|side, saved mid-build")));
 }
 
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
