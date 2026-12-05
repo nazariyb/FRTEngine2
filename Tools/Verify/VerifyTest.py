@@ -14,6 +14,7 @@ Standard library only.
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -493,7 +494,8 @@ class OwnerRestart(unittest.TestCase):
     run's registry commits is planned again at its next Ensure: M9a's oldest-plan rule), never a hit on state that survived
     the deletion, which takes a served step's DDC hit away (and no DDC hit of a step outside the count stands in for it) or
     an upstream's append. The builds lines carry the Translate counts R9b's switch adds (M9a decision 44), which the
-    pattern before it does not read."""
+    pattern before it does not read; since the switch the served steps hold the template's Model and Mesh steps
+    (TEMPLATE_MODEL_STEPS), and the counts are checked against the template's sources."""
 
     SERVED = verify.Gate.template_builds(verify.SCRATCH_TEMPLATE) + verify.ENGINE_FONTS
     UPSTREAMS = verify.TEMPLATE_UPSTREAM_STEPS[verify.SCRATCH_TEMPLATE]
@@ -588,6 +590,64 @@ class OwnerRestart(unittest.TestCase):
         result = self.restart((0, self.SERVED, 1, 0, self.SERVED + self.UPSTREAMS, 0), self.warm())
         self.assertIsInstance(result, verify.StepFailed)
         self.assertIn('1 state hits (0 on the main thread)', str(result))
+
+    def test_models_and_meshes_served_from_surviving_state_fail(self):
+        # R9b's switch (stage 4): the template's Model and Mesh steps are requested steps, each a DDC hit of start 1's. A start
+        # 1 with only the old runtime's DDC hits (its materials, data, textures and the fonts: Demo's 111) and the model and
+        # mesh steps found current on the main thread, from entries that survived the deletion, fails.
+        name = verify.SCRATCH_TEMPLATE
+        before = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_DATA[name] + verify.TEMPLATE_TEXTURES[name] + verify.ENGINE_FONTS
+        steps = verify.TEMPLATE_MODEL_STEPS[name]
+        self.assertGreater(steps, 0)
+        result = self.restart((0, before, steps, steps, before + self.UPSTREAMS, 0), self.warm())
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'{before} DDC hits, {steps} state hits ({steps} on the main thread)', str(result))
+        self.assertIn(f'exactly {before + steps} DDC hits', str(result))
+
+    def test_the_counts_follow_the_game_modules_and_the_registry_goldens(self):
+        """TEMPLATE_GLTF_MODELS, TEMPLATE_MODEL_STEPS and TEMPLATE_UPSTREAM_STEPS as each template's sources give them,
+        never a run: the FRT_ASSET constants its BuildWorld preloads (Templates/<T>/Source/<T>Game.cpp) and its records in
+        Core-Test/Assets/Golden/Registry-<T>.txt. A preloaded glTF is the Model step of its record, and each Hard own-file
+        edge of that record one more requested step (its mesh:#flat; a material: label no Remap replaces), while a Remap
+        edge's target is a document the model loads instead. The documents loaded (Remap targets, preloaded .frt files)
+        name their bases, each a step built only as an upstream, which must be no step the world loads (the owner
+        restart's exact count rests on it), and every glTF record whose intermediate is read - a loaded model's, a base's -
+        is one Translate step built only as an upstream."""
+        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
+        edge = re.compile(r'^    edge (?:\{[0-9a-f]{32}\} )?(\S+) sub=([0-9a-f]{16}) flags=(\S+) field=(\S+)')
+        for name in verify.TEMPLATES:
+            source = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
+            paths = dict(constant.findall(source))
+            preload = re.search(r'Preload\(\{([^}]*)\}\)', source)
+            self.assertIsNotNone(preload, name)
+            loaded = [paths[ref.strip()] for ref in preload.group(1).split(',') if ref.strip()]
+            edges = {}
+            current = None
+            for line in (verify.GOLDEN_DIR / f'Registry-{name}.txt').read_text(encoding='utf-8').splitlines():
+                if line.startswith('  file '):
+                    current = line.split()[1]
+                    edges[current] = []
+                elif current is not None and (match := edge.match(line)):
+                    edges[current].append(match.groups())
+            whole = '0' * 16
+            models = [path for path in loaded if path.endswith('.gltf')]
+            documents = {path for path in loaded if path.endswith('.frt')}
+            requested = {(model, whole) for model in models}
+            for model in models:
+                for target, sub, flags, field in edges[model]:
+                    if 'Hard' in flags.split('|'):
+                        if field.startswith('SubAssets.Remap.'):
+                            documents.add(target)
+                        else:
+                            requested.add((target.split('#')[0], sub))
+            steps = len(requested)
+            requested |= {(document, whole) for document in documents}
+            bases = {(target, sub) for document in documents for target, sub, _, field in edges[document] if field == 'base'}
+            self.assertFalse(bases & requested, f'{name}: a base is also a step the world loads')
+            translated = set(models) | {target for target, _ in bases if target.endswith('.gltf')}
+            self.assertEqual(verify.TEMPLATE_GLTF_MODELS[name], len(models), name)
+            self.assertEqual(verify.TEMPLATE_MODEL_STEPS[name], steps, name)
+            self.assertEqual(verify.TEMPLATE_UPSTREAM_STEPS[name], len(bases) + len(translated), name)
 
 
 if __name__ == '__main__':

@@ -308,6 +308,18 @@ MATERIAL_ENTRIES = {'Demo': 35, 'Blank': 3}
 # DemoGame.cpp's FRT_ASSET constants; Blank none), which a run from a DDC without them translates and imports exactly once
 # each ("[assets] builds: ... <t> translated, <im> imports") and a warm run never.
 TEMPLATE_GLTF_MODELS = {'Demo': 3, 'Blank': 0}
+# M9a (decisions 9, 16, 21; piece R9b): the Model and Mesh steps each template's world requests from the build service once
+# models are assets, derived from its game module and content, never recorded from a run. Each glTF model its world loads
+# (TEMPLATE_GLTF_MODELS) is the Model step of its record, and the model's hard closure holds that record's one Mesh step,
+# the flattened mesh:#flat (decision 9; the glTF-native mesh: entries build nothing): Demo 3 + 3 (DemoGame.cpp preloads
+# SkullModel, DuckModel and SponzaModel), Blank none (BlankGame.cpp loads no model). The closure requests no material: step
+# of the model's own: every material of the three import tables (Assimp's order, decision 21: Sponza #0-#24 and #default,
+# Duck blinn3-fx and #default, Skull defaultMat and #default) is a SubAssets.Remap target in its meta since C9's content
+# commit (2ce29430), so the model imports the document, one of TEMPLATE_MATERIALS, and the replaced material's own edge
+# is gone (Registry-Demo.txt: Sponza 27 Hard edges, Duck 3, Skull 3, i.e. 3 meshes and 30 documents). The transient meshes,
+# models and default materials FromMesh registers (decision 34: Demo's Floor, Pillar, Mirror, Cube, Sphere, Light 1 and
+# Ceiling, the portal quad) are no build-service steps.
+TEMPLATE_MODEL_STEPS = {'Demo': 6, 'Blank': 0}
 # M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
 # all `.frt` documents once its content is migrated (Demo has one more than its world loads) - which validate's step counts.
 # BASE_COOKED holds them since M8's BASE cooked them.
@@ -358,7 +370,9 @@ BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
 # (BuildService.h; BuildService.cpp's CommitUpstreamRuns), so the owner restart's first start appends them without a DDC hit
 # of theirs: Demo's 30 model materials, the material:<label> sub-assets its owned documents name with base: (Sponza 26, Duck
 # 2, Skull 2, each document a label of its own), and the Translate steps of their 3 models (Sponza.gltf, Duck.gltf and
-# Skull's scene.gltf), whose intermediates those read. Blank's documents name no base:.
+# Skull's scene.gltf), whose intermediates those read. Blank's documents name no base:. R9b's switch (stage 4) moves
+# neither: the 3 Model and 3 Mesh steps it requests (TEMPLATE_MODEL_STEPS) read the same 3 Translate steps
+# (GetIntermediate), which stay unrequested, and the model imports each Remap target instead of the material it replaces.
 TEMPLATE_UPSTREAM_STEPS = {'Demo': 33, 'Blank': 0}
 # The template whose texture contents verify reads back from an empty and a warm DDC of their own in each of CAPTURE_CONFIGS
 # (texture_contents: the editor's smoke test with [Editor] SmokeTestTextures=1), so both configurations see both; the
@@ -1919,15 +1933,17 @@ class Gate:
 
     @staticmethod
     def template_builds(name):
-        """What an editor or game run of Name loads that the build service builds: its materials, data and textures (the
-        engine's fonts come on top)."""
-        return TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0) + TEMPLATE_TEXTURES.get(name, 0)
+        """What an editor or game run of Name loads that the build service builds: its materials, data and textures, and
+        since M9a its glTF models' Model and Mesh steps (TEMPLATE_MODEL_STEPS); the engine's fonts come on top."""
+        return (TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0) + TEMPLATE_TEXTURES.get(name, 0)
+                + TEMPLATE_MODEL_STEPS.get(name, 0))
 
     def check_builds_from(self, warmth, name, text, log):
         """M8 (decisions 20, 25, 31; piece V8): the "[assets] builds:" line of a run of Name in place from a DDC Warmth
-        describes. 'empty' (nothing of Name in it yet): at least the template's materials, data and textures run
-        (template_builds) and at least its TEMPLATE_TEXTURES images decoded. 'warm' (a run of Name filled it): 0 run, 0 images
-        decoded (no image is decoded at run time on a warm start), and at least template_builds DDC and state hits together.
+        describes. 'empty' (nothing of Name in it yet): at least the template's materials, data and textures, and since M9a
+        its models and meshes, run (template_builds) and at least its TEMPLATE_TEXTURES images decoded. 'warm' (a run of
+        Name filled it): 0 run, 0 images decoded (no image is decoded at run time on a warm start), and at least
+        template_builds DDC and state hits together.
         None: unknown (an earlier run failed, or note_untracked_ddc_run), nothing checked. Returns a detail text, or raises
         StepFailed."""
         run_count, ddc_hits, state_hits, _, main_thread, decoded = self.build_counts(text, log)
@@ -1938,8 +1954,8 @@ class Gate:
         models = TEMPLATE_GLTF_MODELS.get(name, 0)
         if warmth == 'empty':
             if run_count < least or decoded < textures:
-                raise StepFailed(f'{line}: from a DDC without the values of {name}, fewer than its {least} materials, data and textures run or its '
-                                 f'{textures} images decoded (log: {log})')
+                raise StepFailed(f'{line}: from a DDC without the values of {name}, fewer than its {least} materials, data, textures, models '
+                                 f'and meshes run or its {textures} images decoded (log: {log})')
             if translated != models or imports != models:
                 raise StepFailed(f'{line}: from a DDC without the values of {name}, not {models} translated and {models} imports (its glTF '
                                  f'models, TEMPLATE_GLTF_MODELS: each translated once) (log: {log})')
@@ -1947,7 +1963,7 @@ class Gate:
         if warmth == 'warm':
             if run_count or decoded or translated or imports or ddc_hits + state_hits < least:
                 raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded, 0 translated, 0 imports and at least {least} DDC and '
-                                 f'state hits (the materials, data and textures of {name}) (log: {log})')
+                                 f'state hits (the materials, data, textures, models and meshes of {name}) (log: {log})')
             return f'warm: 0 run, 0 images decoded, 0 translated, 0 imports, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
         return ('the state of the DDC unknown (an earlier run of the template failed, or a scratch copy\'s, the headless host\'s or a cook\'s '
                 'run built into it first)')
@@ -2477,9 +2493,10 @@ class Gate:
         line. The copy's earlier runs (owners too, which quit through RequestQuit) left a BuildState entry for every step, so
         start 1 would have nothing to append: its BuildState.log (BUILD_STATE_LOG) is deleted first, which costs key
         recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing and finds every step it
-        serves in the DDC once - the template's materials, data and textures and the engine's fonts (template_builds,
-        ENGINE_FONTS), every one of them requested, so exactly that many DDC hits: with the log gone, a step's first decision is
-        a worker's DDC hit, and the DDC hits count requested steps only - and appends an entry for each of them and for each step
+        serves in the DDC once - the template's materials, data and textures, its glTF models' Model and Mesh steps
+        (TEMPLATE_MODEL_STEPS, since M9a's switch) and the engine's fonts (template_builds, ENGINE_FONTS), every one of them
+        requested, so exactly that many DDC hits: with the log gone, a step's first decision is a worker's DDC hit, and the
+        DDC hits count requested steps only - and appends an entry for each of them and for each step
         built only as their upstream (TEMPLATE_UPSTREAM_STEPS, found in the DDC by the step that needs it and counted in no step
         counter): at least that many appends, since an upstream needed by a step planned after one of the run's registry commits
         runs anew rather than ride a run planned before it (f69b95f0; BuildService.cpp's AppendState) - and its close through the
@@ -2494,8 +2511,10 @@ class Gate:
         a counter, leaves its append out (short of the count unless another upstream ran anew in that start); and a worker's
         state hit fails. This holds while no step the template loads is also another's upstream (its own first Ensure could
         find the entry an upstream build of it appended, and a need planned after a registry commit could run it anew: one DDC
-        hit more, AppendState's known limit): Demo's model materials are only its documents' bases, never loaded themselves.
-        The second start's builds
+        hit more, AppendState's known limit): Demo's model materials are only its documents' bases, never loaded themselves,
+        and its Model and Mesh steps read only their record's Translate step (GetIntermediate, itself never requested) and the
+        registry (the Model builder's GetSubAssetRemap; its AddReference is no input), so none of them is another step's
+        upstream either. The second start's builds
         line shows the warm fast path over those entries: 0 run, 0 images decoded, 0 appends, and a state hit for each of
         those steps, every one of them on the main thread (P8's fast path, not a worker's source read), its TEMPLATE_TEXTURES
         textures among them. Returns a detail text, or raises StepFailed (the copy is kept)."""
@@ -2534,8 +2553,8 @@ class Gate:
                     raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits '
                                      f'({main_thread} on the main thread), {appends} state appends, {decoded} images decoded, {state_log.name} '
                                      + ('written again' if state_log.is_file() else 'not written') + f': not 0 run, 0 decoded, exactly {served} '
-                                     f'DDC hits (the template\'s materials, data and textures and the engine\'s fonts, each served from the DDC once) '
-                                     f'and at least {served + upstreams} appends (those and the {upstreams} steps built only as their upstreams) left '
+                                     f'DDC hits (the template\'s materials, data, textures, models and meshes and the engine\'s fonts, each '
+                                     f'served from the DDC once) and at least {served + upstreams} appends (those and the {upstreams} steps built only as their upstreams) left '
                                      f'in its log by the close through its window, and state hits only on the main thread, each a second serving of '
                                      f'an entry it appended (M8 decision 25; the copy is kept: {root})')
         # Every step start 1 appended is a state hit on the main thread: SCRATCH_TEMPLATE's importers (materials, textures, raw
