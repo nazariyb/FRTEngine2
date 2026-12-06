@@ -35,8 +35,10 @@
 // The Loaded assets window (LoadedAssetsPanel.h; M6 decision 29, piece N6). The model reads the manager's insides
 // (Assets/Runtime/LoadPipeline.h: its slot table, catalog, asset-type registry, build provider and sync-load locations)
 // the way the manager's own DumpLoaded does, on the main thread, and keeps nothing of them past the call but slot handles,
-// which a later Refresh checks against the table before it uses them, and the manager's link, through which every call
-// reaches the manager only while it runs.
+// which a later Refresh checks against the table before it uses them, the manager's link, through which every call
+// reaches the manager only while it runs, and the payload view's cache keys: the addresses of the payloads it was built from,
+// compared with the next Refresh's and never read through (a payload a reload freed is told apart by its slot's
+// ContentVersion, which the keys hold too).
 //
 // A material slot (frt.Material, M7 decision 27; piece V7) has no data payload to draw: its payload is the
 // graphics::SMaterial the material asset type finalized (Assets/Types/MaterialType.h; M9a decision 4), which is no
@@ -465,6 +467,7 @@ struct CLoadedAssetsModel::SImpl
 	graphics::SMaterialData MaterialData;
 #endif
 	FString PayloadNote;
+	// The view's cache keys (the payload addresses among them are compared, never read through past the call that read them).
 	HAsset ViewSlot;
 	const void* ViewPayload = nullptr;
 	uint32 ViewVersion = 0u;
@@ -527,16 +530,23 @@ struct CLoadedAssetsModel::SImpl
 		Impl.Catalog.GetDebugName(Id, link.Name);
 		LinkHandles.push_back(Handle.IsValid());
 	}
-	// Each link's slot and state now (a model's mesh may load or go, a texture be claimed, after the view was built).
-	void RefreshLinks (const CStreamableManager::SImpl& Impl)
+	// Each link's slot, state and name now (a model's mesh may load or go, a texture be claimed or renamed, after the view was
+	// built). True when a name moved: the view's note names the links, so the caller builds the view again.
+	bool RefreshLinks (const CStreamableManager::SImpl& Impl)
 	{
+		bool bRenamed = false;
+		FString name;
 		for (size_t i = 0u; i < Links.size(); ++i)
 		{
 			SLoadedAssetLink& link = Links[i];
 			const HAsset slot = LinkHandles[i] ? link.Slot : link.Id.IsValid() ? Impl.Table.Find(link.Id) : HAsset {};
 			link.Slot = Impl.Table.IsLive(slot) ? slot : HAsset {};
 			link.State = link.Slot.IsValid() ? Impl.Table.GetState(link.Slot) : EAssetState::Registered;
+			name.Clear();
+			Impl.Catalog.GetDebugName(link.Id, name);
+			bRenamed = bRenamed || name != link.Name;
 		}
+		return bRenamed;
 	}
 
 	void UpdatePayloadView (const CStreamableManager::SImpl& Impl);
@@ -575,8 +585,11 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 		&& IsSameTextureState(ViewTextureState, textureState) && ViewTexturePayload == texturePayload
 		&& ViewGeometryPool == geometryPool && IsSameGeometryState(ViewGeometryState, geometryState) && ViewMeshPayload == meshPayload)
 	{
-		RefreshLinks(Impl);
-		return;
+		// A link renamed (a material's texture whose file moved while the material is shown): the note names it, so it is built again.
+		if (!RefreshLinks(Impl))
+		{
+			return;
+		}
 	}
 	ResetView();
 	bViewBuilt = true;

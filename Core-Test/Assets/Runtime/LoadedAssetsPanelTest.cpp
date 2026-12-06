@@ -646,6 +646,18 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	EXPECT_TRUE(text.Contains("alpha={ mode: mask, cutoff: 0.5 };")) << text.CStr();
 	EXPECT_TRUE(text.Contains("/Project/Panel/Камінь.png")) << "the texture as the catalog names it: " << text.CStr();
 
+	// The texture renamed (its record's mount path moved) while the material stays selected, the material's payload untouched: the
+	// note and the link name it as the catalog does now (piece V9's refix: a link's name is read again at every Refresh).
+	const FString renamedNote = FString(model.GetPayloadNote()).Replace("/Project/Panel/Камінь.png", "/Project/Panel/Moved.png");
+	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Moved.png");
+	model.Refresh(world.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), renamedNote);
+	ASSERT_EQ(model.GetPayloadLinks().size(), 1u);
+	EXPECT_EQ(model.GetPayloadLinks()[0].Name, "/Project/Panel/Moved.png");
+	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Камінь.png");
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetPayloadLinks()[0].Name, "/Project/Panel/Камінь.png");
+
 	// A material still building: its slot serves the placeholder, which the note says, with the placeholder's fields.
 	model.Select(waitingSlot);
 	model.Refresh(world.Get());
