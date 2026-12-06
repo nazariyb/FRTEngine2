@@ -421,6 +421,19 @@ class GateListWhenATestFailed(unittest.TestCase):
                                 str(result))
                 self.assertNotIn('missing or disabled', str(result))
 
+    def test_each_of_m9as_mesh_benchmarks_is_a_nightly_pattern_the_step_requires(self):
+        # M9a decision 46's figures (piece N9): a rename of any of the three fails every Debug and Development Core-Test
+        # step, as the texture pool's do, so the nightly that judges them never meets a missing name.
+        for name in ('SixtyFourCookedMeshesFinalizeThroughThePool', 'OneLargeCookedMeshFinalizesWithoutACopy',
+                     'IdlePumpWithTwoHundredResidentMeshes'):
+            pattern = 'MeshStreamingBenchmarkTest.' + name
+            with self.subTest(name=name):
+                self.assertIn(pattern, NIGHTLY_PATTERNS)
+                result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing_of(drop={pattern}))
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertTrue(str(result).endswith(f"; the nightly's benchmark patterns name no test: {pattern} "
+                                                     "(NIGHTLY_REGISTRY_FILTER)"), str(result))
+
     def test_a_disabled_nightly_benchmark_counts_as_named(self):
         # The nightly runs DISABLED_ benchmarks (--gtest_also_run_disabled_tests); only the gate's own tests must be enabled.
         result, _ = self.core_test(0, '[  PASSED  ] 10 tests.\n', listing_of(disable={'AnalyzeBenchmarkTest.*', 'RulesScan.*Budget*'}))
