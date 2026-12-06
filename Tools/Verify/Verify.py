@@ -3791,8 +3791,9 @@ class Gate:
                 raise StepFailed(f'{mesh.get("path")}\'s chunk file {file.relative_to(output)}: ' + ', '.join(wrong) + f' ({MESH_GOLDEN}\'s line of '
                                  f'{model}; log: {log})')
         streams = 'vb, ib and rt' if rhi else 'vb and ib, no RtVertices chunk (no RHI)'
-        return (f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk at its loose path; each mesh\'s {streams} equal to '
-                f'{MESH_GOLDEN} ({mesh_bytes / 1048576.0:.1f} MiB of mesh chunks); no .gltf, .glb or .bin source')
+        checked = (f'each mesh\'s {streams} equal to {MESH_GOLDEN} ({mesh_bytes / 1048576.0:.1f} MiB of mesh chunks)' if meshes
+                   else 'no mesh chunk to read')
+        return f'{len(models)} model(s) and {len(meshes)} mesh(es) cooked, each with its chunk at its loose path; {checked}; no .gltf, .glb or .bin source'
 
     def dump_chunk_hashes(self, log, file):
         """{chunk index: (raw hash, whether its bytes match it)} of a package's loose chunk file, as FRT.bat assets dump chunk

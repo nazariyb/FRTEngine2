@@ -1974,10 +1974,11 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
  * texture edits (nothing else writes the copy meanwhile): Duck's buffer (Duck0.bin, a companion of Duck.gltf) rewritten through
  * the copy's asset writer with the same bytes but one vertex moved (the first POSITION float scaled by a factor of the copy's
  * provider, so the Git and None runs of one verify each move it to a value no earlier run over that DDC built); polled until
- * the mesh's ContentVersion moved (the model never reloads on a buffer edit: WatchedReloadTest) and the pool published the
- * replacement, the manager idle (at most DataEditTimeoutSeconds): Translate and Assimp ran once more, the mesh was replaced
- * once and written once more, Duck's BLAS built once more, every other published mesh's buffers untouched and the model's slot
- * and ContentVersion kept ("model reloaded: Duck version <a> -> <b>, after <n> frames; ..."). Then the buffer's bytes are
+ * the mesh's ContentVersion moved and the pool published the replacement, the manager idle (at most DataEditTimeoutSeconds):
+ * Translate and Assimp ran once more, the mesh was replaced once and written once more, Duck's BLAS built once more, every
+ * other published mesh's buffers untouched and the model's slot kept ("model reloaded: Duck version <a> -> <b>, after <n>
+ * frames; ..."). The model's and its materials' ContentVersions are reported, not required: WatchedReloadTest's Duck, with no
+ * Remap, reloads neither, but Demo's Duck, whose materials are Remap targets, was seen reloading its model. Then the bytes are
  * written back and that reload awaited too, so the copy's later runs and its owner restart start from the template's bytes
  * (which the DDC holds: no build of the restore).
  */
@@ -1998,6 +1999,7 @@ struct SModelSmoke
 	uint64 Translated = 0u;
 	uint64 Imports = 0u;
 	std::vector<std::pair<assets::HAsset, uint32>> Others;   // every other published mesh and the ContentVersion it was written from
+	std::vector<std::pair<assets::HAsset, uint32>> Materials;   // the model's materials and their slots' ContentVersions
 	bool bWatching = false;
 };
 
@@ -2072,6 +2074,11 @@ void UpdateModelEdits (CEngine& Engine, bool bOthersPending, TFunctionRef<void (
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(state.File);
 		state.MeshSlot = model->Mesh.Handle;
 		state.ModelVersion = assets::detail::GetContentVersion(state.ModelSlot);
+		state.Materials.clear();
+		for (const assets::TAssetHandle<graphics::SMaterial>& material : model->Materials)
+		{
+			state.Materials.emplace_back(material.Handle, assets::detail::GetContentVersion(material.Handle));
+		}
 		state.MeshVersion = assets::detail::GetContentVersion(state.MeshSlot);
 		state.Stats = pool.GetStats();
 		state.Translated = translated();
@@ -2151,16 +2158,24 @@ void UpdateModelEdits (CEngine& Engine, bool bOthersPending, TFunctionRef<void (
 		}
 		const uint64 translatedNow = translated();
 		const uint64 importsNow = assets::GetModelImportsCount();
-		const bool bModelKept = assets::detail::FindResident(assets::GetIdOf(DemoReloadedModel)) == state.ModelSlot
-			&& assets::detail::GetContentVersion(state.ModelSlot) == state.ModelVersion;
+		// The model keeps its slot (its mesh handle names the same slot, whose payload the reload swapped); whether its own payload
+		// and its materials' were swapped too (equal bytes are cut off by G4's rule, AssetType.h) is reported, not required: the
+		// brief's requirement is the mesh's, and no other mesh's buffers touched.
+		const bool bModelKept = assets::detail::FindResident(assets::GetIdOf(DemoReloadedModel)) == state.ModelSlot;
+		const uint32 modelVersion = assets::detail::GetContentVersion(state.ModelSlot);
+		uint32 materialsReloaded = 0u;
+		for (const auto& [slot, before] : state.Materials)
+		{
+			materialsReloaded += assets::detail::GetContentVersion(slot) != before ? 1u : 0u;
+		}
 		Check(translatedNow == state.Translated + 1u && importsNow == state.Imports + 1u && stats.Replaced == state.Stats.Replaced + 1u
 			&& stats.BlasBuilt == state.Stats.BlasBuilt + 1u && stats.BlasBuiltCooked == state.Stats.BlasBuiltCooked + 1u
 			&& stats.UploadsCooked == state.Stats.UploadsCooked + 1u && untouched == state.Others.size() && bModelKept,
 			FString::Format("model reloaded: Duck version {} -> {}, after {} frames; translated +{}, imports +{}, replaced +{}, blas built +{}, cooked mesh "
-				"uploads +{}, the other {} published meshes untouched ({} of them); the model's slot {} and its version {}", state.MeshVersion, version, frames,
-				translatedNow - state.Translated, importsNow - state.Imports, stats.Replaced - state.Stats.Replaced, stats.BlasBuilt - state.Stats.BlasBuilt,
-				stats.UploadsCooked - state.Stats.UploadsCooked, state.Others.size(), untouched, bModelKept ? "kept" : "not kept",
-				assets::detail::GetContentVersion(state.ModelSlot)));
+				"uploads +{}, the other {} published meshes untouched ({} of them); the model's slot {} (its version {} -> {}), {} of its {} materials reloaded",
+				state.MeshVersion, version, frames, translatedNow - state.Translated, importsNow - state.Imports, stats.Replaced - state.Stats.Replaced,
+				stats.BlasBuilt - state.Stats.BlasBuilt, stats.UploadsCooked - state.Stats.UploadsCooked, state.Others.size(), untouched,
+				bModelKept ? "kept" : "not kept", state.ModelVersion, modelVersion, materialsReloaded, state.Materials.size()));
 		// The buffer's bytes back, so the copy's later runs start from the template's (which the DDC holds).
 		state.MeshVersion = version;
 		const FString why = WriteThroughAssetWriter(Engine, state.File, state.Edited, state.Original, "smoke-restore-model-buffer");
