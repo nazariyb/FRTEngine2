@@ -6,7 +6,9 @@ decision 56), the owner restart's builds lines (M8 decision 25) and the package 
 decision 38), and V9's M9a checks: the templates' model, mesh and transient counts against their sources, the smoke test's
 mesh contents against MeshKernel-Demo.txt, the GpuGeometry pool's exit and first-idle lines, the module reload lines (the
 smoke test's and the launcher step's), play shares handles, the inspector's base: line, the scratch copy's model lines, and
-the nightly's per-cook Translate counts and mesh determinism pass. No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+the nightly's per-cook Translate counts and mesh determinism pass (the mesh assets counted apart from their Translate steps);
+and V9's refix: a packaged capture's geometry line (exact, imports 0), the headless host's run over a warm DDC, the module
+reloads' builds, and the raw Content/ a package of the headless cook would copy. No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -832,6 +834,22 @@ class PackagedModels(unittest.TestCase):
         self.output = output
         for chunks in self.chunks.values():
             del chunks[3]
+        # The project's raw Content/ beside the cook (V9's refix): what FRT.bat package would copy of it is everything but the metas
+        # and the files the cook's CookedSources.txt lists (packaged_raw_content), and none of that may be a model source, a
+        # companion buffer, an image or a material source (check_raw_content).
+        content = root / 'Templates' / self.NAME / 'Content'
+        sources = {'Models/Duck/Duck.gltf': b'{}', 'Models/Duck/Duck0.bin': b'\0', 'Models/Duck/DuckCM.png': b'\0',
+                   'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept'}
+        for relative, data in sources.items():
+            (content / relative).parent.mkdir(parents=True, exist_ok=True)
+            (content / relative).write_bytes(data)
+        listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt']
+        cooked_sources = output / 'Metadata' / 'CookedSources.txt'
+        cooked_sources.parent.mkdir(parents=True, exist_ok=True)
+
+        def list_sources(lines):
+            cooked_sources.write_bytes(''.join(f'/Project/{line}\n' for line in lines).encode('utf-8'))
+        list_sources([line.lower() if 'Duck0' in line else line for line in listed])   # compared in lower case, as the packager does
         log = root / 'cook.log'
         report = {'assetList': self.assets}
         commands = []
@@ -865,6 +883,15 @@ class PackagedModels(unittest.TestCase):
         report['assetList'] = self.assets
         self.assertIn(f'printed no "cooked <n> asset(s) for {target}" line', str(check(cooked_for='Win64-D3D12')))
         self.assertIn(f'the cook for {target}', str(check(code=1)))
+        self.assertIn('its raw Content/ as a package copies it: 1 file(s), no model, image or material source', str(check()))
+        for unlisted in listed:
+            with self.subTest(unlisted=unlisted):
+                list_sources([line for line in listed if line != unlisted])
+                self.assertIn(f'would copy 1 source(s) from {content}, e.g. {unlisted}', str(check()))
+        list_sources(listed)
+        cooked_sources.unlink()
+        self.assertIn('CookedSources.txt cannot be read', str(check()))
+        list_sources(listed)
         self.assertNotIsInstance(check(), verify.StepFailed, 'the golden cook again')
 
     def test_a_texture_chunk_is_looked_for_at_its_loose_path(self):
@@ -1279,23 +1306,129 @@ class NightlyModels(unittest.TestCase):
         self.assertIsInstance(self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, 'Demo': no_counts}), verify.StepFailed)
 
     def test_the_determinism_checks_mesh_pass(self):
-        def summary(checked):
-            return [{'kind': 'summary', 'checked': checked, 'differed': 0, 'failed': 0}]
+        def summary(checked, assets=None):
+            return [{'kind': 'summary', 'checked': checked, 'differed': 0, 'failed': 0, **({} if assets is None else {'assets': assets})}]
 
-        def run(mesh_checked):
+        def run(mesh_checked, mesh_assets=verify.COOK_MESHES['Demo']):
             def fake(log, command, code, timeout=None):
                 query = str(command[-1])
-                return summary(mesh_checked if query == 'type:Mesh' else verify.COOK_TEXTURES['Demo'] if query == 'type:frt.Texture' else 300)
+                if query == 'type:Mesh':
+                    return summary(mesh_checked, mesh_assets)
+                return summary(verify.COOK_TEXTURES['Demo'] if query == 'type:frt.Texture' else 300)
             with mock.patch.object(verify.Gate, 'assets_json', lambda self, log, command, code, timeout=None: fake(log, command, code)):
                 try:
                     return self.gate.determinism_check('log')
                 except verify.StepFailed as failure:
                     return failure
         meshes = verify.COOK_MESHES['Demo']
-        self.assertIn(f'({2 * meshes} of its mesh and Translate steps)', run(2 * meshes))
-        failure = run(meshes - 1)
-        self.assertIsInstance(failure, verify.StepFailed)
-        self.assertIn(f'its meshes (COOK_MESHES {meshes})', str(failure))
+        self.assertIn(f'({2 * meshes} of its mesh and Translate steps, {meshes} meshes)', run(2 * meshes))
+        # The summary counts the mesh steps and their Translate steps together: half the meshes with their Translate steps reach
+        # COOK_MESHES checks, which must not pass (V9's refix: the requested mesh assets are counted apart).
+        for checked, assets in ((meshes - 1, meshes), (meshes, meshes), (2 * meshes - 1, meshes), (2 * meshes, meshes // 2), (2 * meshes, None)):
+            with self.subTest(checked=checked, assets=assets):
+                failure = run(checked, assets)
+                self.assertIsInstance(failure, verify.StepFailed)
+                self.assertIn(f'its meshes (COOK_MESHES {meshes} mesh assets', str(failure))
+
+
+class RefixRunChecks(unittest.TestCase):
+    """V9's refix of the review's verify findings, over runs this test writes, the processes replaced: a packaged Release capture's
+    GpuGeometry line exact for a world built once and with imports 0 (decision 52: every packaged smoke and capture run); the
+    headless host's run warm when the shared DDC is warm for its template (0 run, 0 images decoded, 0 translated, 0 imports);
+    and the editor smoke's module reloads building nothing but the one reload of a scratch copy of DATA_SMOKE_TEMPLATE with an
+    unsaved edit."""
+
+    def capture(self, name, geometry):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        baselines = root / 'Baselines'
+        (baselines / 'Release').mkdir(parents=True)
+        for extension in ('.png', '.pfm'):
+            (baselines / 'Release' / f'{name}-Raster{extension}').write_bytes(b'')
+        (root / 'Game.exe').write_bytes(b'')
+        gate = verify.Gate(verify.parse_options(['--quick', f'--baselines={baselines}']))
+        gate.run_dir = root / 'Last'
+        log = root / 'capture.log'
+        models = verify.TEMPLATE_MODELS[name]
+        log.write_text(f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+                       f'{verify.TEMPLATE_MATERIALS[name]}, texture {verify.TEMPLATE_TEXTURES[name]}, model {models}, mesh {models}), failed 0, sync '
+                       f'loads 0\n{geometry}[assets] exit: released 2 game payloads, 0 leaked\n', encoding='utf-8')
+        with mock.patch.object(verify.Gate, 'take_capture', lambda self, *args, **kwargs: ('GPU', str(log))), \
+                mock.patch.object(verify.Gate, 'agree', lambda self, a, b, exact: (True, '1902x1033, identical')):
+            try:
+                return gate.capture_step(None, 'Release', name, root / 'Game.exe', [], root, 'Raster', (), True)
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_a_packaged_capture_checks_its_geometry_line(self):
+        for name in verify.TEMPLATES:
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            with self.subTest(name=name):
+                result = self.capture(name, geometry_line(cooked + transients, cooked, transients))
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'geometry exact for 1 world build(s): used {cooked + transients}', result)
+                self.assertIn(f'(cooked {cooked}, transient {transients}), imports 0', result)
+                for what, geometry, expected in (('Assimp ran', geometry_line(cooked + transients, cooked, transients, imports=1), 'imports 1, not 0'),
+                                                 ('no geometry line', '', 'no "[assets] geometry:" line'),
+                                                 ('a mesh more', geometry_line(cooked + transients + 1, cooked, transients + 1), 'used')):
+                    with self.subTest(name=name, what=what):
+                        failure = self.capture(name, geometry)
+                        self.assertIsInstance(failure, verify.StepFailed)
+                        self.assertIn(expected, str(failure))
+
+    def headless(self, warmth, builds):
+        name = verify.HEADLESS_TEMPLATE
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        gate.ddc_warmth[name] = warmth
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+
+        def fake_run(command, log, **_):
+            with open(log, 'a', encoding='utf-8') as out:
+                out.write(f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target=Win64-Headless source=ddc\n'
+                          '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
+                          f'[assets] idle at frame 3: loaded 13 (data {verify.TEMPLATE_DATA[name]}, raw 0, material {verify.TEMPLATE_MATERIALS[name]}, '
+                          f'texture 0, model {verify.TEMPLATE_MODELS[name]}, mesh {verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
+                          + builds + '[assets] exit: released 2 game payloads, 0 leaked\n')
+            return 0, 1.0
+        with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'BINARIES', Path(folder.name)):
+            (Path(folder.name) / f'Launcher-{verify.HEADLESS_CONFIG}.exe').write_bytes(b'')
+            try:
+                return gate.headless_data_load(Path(folder.name) / 'headless.log', name, verify.HEADLESS_CONFIG)
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_a_headless_run_over_a_warm_ddc_builds_nothing(self):
+        name = verify.HEADLESS_TEMPLATE
+        least = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_DATA[name] + verify.TEMPLATE_MODEL_STEPS[name]
+
+        def builds(run=0, hits=least, decoded=0, translated=0, imports=0):
+            return (f'[assets] builds: {run} run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, {decoded} images decoded, '
+                    f'{translated} translated, {imports} imports\n')
+        warm = self.headless('warm', builds())
+        self.assertIsInstance(warm, str, str(warm))
+        self.assertIn(f'warm: 0 run, 0 images decoded, 0 translated, 0 imports, {least} hits', warm)
+        for field, value in (('run', 1), ('decoded', 1), ('translated', 1), ('imports', 1), ('hits', least - 1)):
+            with self.subTest(field=field):
+                failure = self.headless('warm', builds(**{field: value}))
+                self.assertIsInstance(failure, verify.StepFailed)
+                self.assertIn('from a warm DDC', str(failure))
+        for warmth in ('empty', None):
+            with self.subTest(warmth=warmth):
+                self.assertIn('the state of the DDC unknown', str(self.headless(warmth, builds(run=5, hits=0))))
+
+    def test_only_a_scratch_copy_of_the_data_template_has_a_reload_that_builds(self):
+        def reloads(*builds):
+            return list(verify.Gate.MODULE_RELOAD_FIGURES_LINE.finditer(''.join(reload_line(builds=count) for count in builds)))
+        data = verify.DATA_SMOKE_TEMPLATE
+        other = next(name for name in verify.TEMPLATES if name != data)
+        self.assertFalse(verify.Gate.check_reload_builds(other, reloads(0, 0), 'log', scratch=True))
+        self.assertFalse(verify.Gate.check_reload_builds(data, reloads(0, 0), 'log', scratch=False))
+        self.assertTrue(verify.Gate.check_reload_builds(data, reloads(0, 0, 2), 'log', scratch=True))
+        for name, scratch, counts in ((other, True, (0, 2)), (data, False, (0, 0, 2)), (data, True, (2, 0, 2)), (other, False, (1,))):
+            with self.subTest(name=name, scratch=scratch, counts=counts), self.assertRaises(verify.StepFailed):
+                verify.Gate.check_reload_builds(name, reloads(*counts), 'log', scratch=scratch)
 
 
 if __name__ == '__main__':
