@@ -585,10 +585,35 @@ SMOKE_TEXTURES = ('Demo',)
 # cases since module ABI 10, M9a piece R9b), WatchedReloadTest.*, CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's
 # claim, detach, reload, cook and window cases by suite. The
 # RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
-# M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) and M9a's record of a material's
-# fields for the migrations (MaterialFieldsTest, M9a decision 61) joined at M9a's stage 0. M9a's model goldens joined at
-# K9's merge: the model kernel's (ModelKernelGoldenTest), the Mesh builder's chunks against it (MeshBuilderGoldenTest) and
-# the model materials built through Translate (MaterialFromModelGoldenTest).
+# M8 XF2's consumers of one repaired upstream (BuildServiceDurabilityTwoConsumersTest) joined at M9a's stage 0. M9a adds
+# (piece N9, from the brief's N9 section and the pieces' requests) its models' tests. The formats and the kernel: the
+# asset span (AssetSpanTest), the cooked mesh and model formats (MeshTypesTest), the intermediate (ModelIntermediateTest),
+# the labels and Assimp's material order (GltfLabelsTest, and GltfImporterTest's cases for the vocabulary, the reserved
+# labels, a colliding or unimported material and the builds and own edges a glTF names), the kernel's rules
+# (ModelKernelTest) and its golden from the pre-M9a import (ModelKernelGoldenTest, joined at K9's merge), and the
+# migrations' record of a material's fields (MaterialFieldsTest, decision 61, joined at stage 0). The build side:
+# Translate (GltfTranslateTest, GltfTranslateDirectTest), the Translate step and the Upstream rule
+# (BuildServiceTranslateTest), the Mesh and Model builders (MeshBuilderTest, ModelBuilderTest) with the Mesh builder's
+# chunks against the golden (MeshBuilderGoldenTest, joined at K9's merge), model materials from the intermediate
+# (MaterialFromModelTest, and MaterialFromModelGoldenTest through Translate, joined at K9's merge), and the build
+# benchmark (ModelBuildBenchmarkTest, dev builds). GPU memory and writes: the range and heap allocators and placement on
+# WARP (GpuRangeAllocatorTest, GpuPlacementWarpTest), DirectStorage's and the fake backend's buffer writes (the exact
+# cases below; IoDispatcherGpuWriteTest.* holds the dispatcher's), the geometry pool on the fake device and on WARP
+# (GpuGeometryPoolTest, GpuGeometryPoolWarpTest) with its leak listener, and the mesh streaming benchmarks
+# (MeshStreamingBenchmarkTest, decision 46); the hardware GpuPlacementGpuTest and GpuGeometryPoolGpuTest are the
+# *GpuTest* step's (GPU_TESTS_FILTER). The runtime: the mesh and model types and the revive rule (MeshTypeTest,
+# ModelTypeTest, StreamableTransient), a model's closure and its zero-GUID imports (ModelClosure, StreamableSelfImport),
+# the transient meshes against the golden (TransientMeshGoldenTest), the facade (ModelFacadeTest), the GPU scene's
+# HAsset keys and decision 44's upload count after a rebuild (GpuSceneKeyTest), a companion's rewrite and the reload cutoff
+# (CompanionReload, StreamableReloadCutoff), a world clone sharing handles (the brief's WorldCloneTest is the suite
+# WorldClone) and module-owned game asset types (GameAssetTypeTest). The brief also names
+# GameModule.FrozenV9DemoBuildsTheSameWorld (the frozen v9 Demo through the facades): it is compiled into Development
+# alone (FRT_BUILD_DEVELOPMENT, not Headless), so this list, which every Debug and Development Core-Test step checks,
+# cannot name it; Development's step runs it like any test. Content and the cook: migrate model-materials (the brief's
+# MigrateModelsTest is the suite MigrateModels), MIG002's _mat<N> pattern, texture-colorspaces from a glTF's slots,
+# models and meshes in the cook (CookModelTest) and the verbs that read them (CookModelVerbTest: dump asset, size --ddc,
+# cook --verify). MaterialAbaTest.* (decision 33's ABA, re-expressed over HAsset keys), MaterialBuildServiceTest.* (P9's
+# warm base: chain) and MaterialTypeTest.* hold their M9a cases by suite.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -623,6 +648,22 @@ REGISTRY_GATE_TESTS = (
     'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*', 'BuildServiceDurabilityTwinTest.*',
     'BuildServiceDurabilityTwoConsumersTest.*',
     'ModelKernelGoldenTest.*', 'MeshBuilderGoldenTest.*', 'MaterialFromModelGoldenTest.*',
+    'AssetSpanTest.*', 'MeshTypesTest.*', 'ModelIntermediateTest.*', 'GltfLabelsTest.*', 'ModelKernelTest.*',
+    *('GltfImporterTest.' + name for name in (
+        'LabelsFollowTheVocabulary', 'AMeshNamedFlatAndAMaterialNamedDefaultCollideWithTheReservedLabels',
+        'AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild',
+        'AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAndHasNoBuild',
+        'TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImageOrNativeMesh',
+        'TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARemapOrTheTypesFilterDropsOne')),
+    'GltfTranslateTest.*', 'GltfTranslateDirectTest.*', 'BuildServiceTranslateTest.*', 'MeshBuilderTest.*',
+    'ModelBuilderTest.*', 'MaterialFromModelTest.*', 'ModelBuildBenchmarkTest.*',
+    'GpuRangeAllocatorTest.*', 'GpuPlacementWarpTest.*', 'GpuGeometryPoolTest.*', 'GpuGeometryPoolWarpTest.*',
+    'GeometryPoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone', 'MeshStreamingBenchmarkTest.*',
+    'MeshTypeTest.*', 'ModelTypeTest.*', 'StreamableTransient.*', 'ModelClosure.*', 'StreamableSelfImport.*',
+    'TransientMeshGoldenTest.*', 'ModelFacadeTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
+    'WorldClone.*', 'GameAssetTypeTest.*',
+    'MigrateModels.*', 'ProblemList.ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002OnceTheRootRecordsModelMaterials',
+    'MigrateTextures.AGltfRootWithoutRecordingsIsMigratedFromTheGltfsMaterialSlots', 'CookModelTest.*', 'CookModelVerbTest.*',
     *('DerivedDataCacheTest.' + name for name in (
         'AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain',
         'TwoProcessesStoringTheSameContentAddressedValueBothSucceed', 'OverwriteRewritesAValueFileOfTheExpectedSize',
@@ -654,14 +695,20 @@ REGISTRY_GATE_TESTS = (
         'TheFakeAndDirectStorageReportTheSameGroupsWithTheSameStatusesForTheSameGpuBatches',
         'ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead',
         'AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead',
-        'AnOpenThatADeleteAccessHandleRefusesIsTriedAgainForItsBudget')),
+        'AnOpenThatADeleteAccessHandleRefusesIsTriedAgainForItsBudget',
+        'BuffersWrittenFromMemoryInOneTwoAndFourWritesAtIncreasingOffsetsReadBackEqualOnceTheirFenceIsReached',
+        'ABatchMixingTextureMipsAndBufferWritesReportsWholeOnceItsFenceIsReachedAndEveryDestinationReadsBackEqual',
+        'BufferWritesItNeverTakesAreRefusedAtIssueAndAValidWriteAfterEachLandsOnTheSameFactory')),
     *('FakeIoBackend.' + name for name in (
         'AMemorySourceWriteOfAMipChainLandsInItsSubresourcesAndReportsAfterItsFence',
         'ABandWriteFillsItsRowsAloneAndAWrongSizeFailsWithoutTheRefusalFlag',
         'GpuBatchesCompleteWholeInGroupOrderAfterTheirFenceInASeededOrder',
         'AGpuWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused',
         'AGpuWritesSourceFreedBeforeItsReportIsAViolationAndACancelFailsItsGroup',
-        'AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothingInTheFake')),
+        'AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothingInTheFake',
+        'BufferWritesLandAtTheirOffsetsAndASplitStreamCoversItsBufferBeforeTheFence',
+        'ABufferWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused',
+        'MixedTextureAndBufferBatchesCompleteWholeInASeededOrderAndKeepTheirSourcesChecked')),
     'BlockingIoBackendTest.GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice',
     'StreamableStateTable.ARefusedReadFailsOnceWithLoad001AndIsNotRebuilt', 'StreamablePools.*',
     'StreamableReloadContexts.*',
@@ -695,7 +742,13 @@ REGISTRY_GATE_TESTS = (
 # step judges it by its guards), and TextureBuildBenchmarkTest is the same. And it adds decision 20's exhaustive proof,
 # TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat: every float of [0, 1] (1,065,353,217) through the
 # kernel's committed sRGB thresholds against the CRT's powf formula, 0 mismatches (about 0.7 s in Release over 32 threads
-# when K8a ran it); a mismatch fails the test, so the nightly fails.
+# when K8a ran it); a mismatch fails the test, so the nightly fails. M9a adds the GpuGeometry pool's three Release-capable
+# benchmarks (decision 46; pieces R9a and R9b): 64 small cooked meshes and one Sponza-sized one (192k vertices) decoded,
+# finalized and admitted through the pool on the fake device from loose chunks the test writes (FinalizeUsPerMesh,
+# FinalizeUsLargeMesh: design 8.5's 0.2 ms per mesh, a design target), and the idle Pump with 200 resident meshes. They
+# are new figures at M9a, reported against their targets and judged by RelativePerf from the next milestone.
+# ModelBuildBenchmarkTest (Translate and the Mesh builder at a fixed rate) is a dev tool path that Release skips:
+# Development's Core-Test step judges it by its guards.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -706,6 +759,9 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
     'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
     'TextureStreamingBenchmarkTest.SixtyFourCooked*', 'TextureStreamingBenchmarkTest.IdlePump*',
     'TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat',
+    'MeshStreamingBenchmarkTest.SixtyFourCookedMeshesFinalizeThroughThePool',
+    'MeshStreamingBenchmarkTest.OneLargeCookedMeshFinalizesWithoutACopy',
+    'MeshStreamingBenchmarkTest.IdlePumpWithTwoHundredResidentMeshes',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
