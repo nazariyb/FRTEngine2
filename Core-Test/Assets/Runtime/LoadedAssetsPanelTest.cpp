@@ -35,14 +35,24 @@
 //   configuration with editor data, Headless included) a texture's Finalize fails and its view says the host has no GPU
 //   pool;
 // - the window draws in an ImGui context of the test's own, frame after frame (ImGui's own checks of its stacks at
-//   every frame's end), with a manager and without one, and holds no request afterwards.
+//   every frame's end), with a manager and without one, and holds no request afterwards;
+// - M9a (piece V9): a material slot's view also lists its textures by id and mount path (links to their slots) and the leaves
+//   its payload holds away from SMaterial's defaults (the cooked present mask is Decode's and not kept); a texture finalized
+//   before the installed pool was installed has no entry in it; a mesh slot's view (the real frt.Mesh over an IGeometryPool
+//   whose state the test sets) is its payload - counts, sections (a large table cut after eight), bounds, layouts, its CPU
+//   bytes - and the installed pool's state for it, followed as that state moves, "no GPU pool" with none installed and "no
+//   entry" in a pool installed after its Finalize; a model slot's view (a cooked model, a transient one) names its mesh and its
+//   materials, each a link to its slot; the stats carry the CpuData pool's charge of every slot (decision 23).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <map>
+#include <optional>
 #include <vector>
 
 #include "TestCommon.h"
+#include "Graphics/ModelTestWorld.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
 #include "Assets/Types/DataTypesTestTypes.h"
@@ -57,8 +67,12 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/TextureType.h"
 #include "BuildConfig.h"
+#include "Graphics/Mesh.h"
+#include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
 #include "Reflect/TypeRegistry.h"
 #include "Reflect/TypeDesc.h"
@@ -616,8 +630,14 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	model.Select(rockSlot);
 	model.Refresh(world.Get());
 	EXPECT_EQ(model.DescribeSlot(rockSlot).AssetType, "frt.Material");
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}", rockPayload->Name,
-		world.Table.GetContentVersion(rockSlot)));
+	// M9a (piece V9): then its textures by id and mount path, and the leaves its payload holds away from SMaterial's defaults.
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}\ntextures: albedo.texture {:016x} "
+		"/Project/Panel/Камінь.png\nleaves away from SMaterial's defaults (0100a; the present mask is not kept past Decode): albedo.texture, roughness, "
+		"alpha.mode", rockPayload->Name, world.Table.GetContentVersion(rockSlot), texture.Value));
+	ASSERT_EQ(model.GetPayloadLinks().size(), 1u) << "its texture, linked";
+	EXPECT_EQ(model.GetPayloadLinks()[0].Role, "albedo.texture");
+	EXPECT_EQ(model.GetPayloadLinks()[0].Id, texture);
+	EXPECT_FALSE(model.GetPayloadLinks()[0].Slot.IsValid()) << "a texture no claim requested has no slot";
 	ASSERT_TRUE(model.DescribePayload(fields));
 	const FString text = Fields(fields);
 	std::printf("[loaded assets] material fields: %s\n", text.CStr());
@@ -625,6 +645,18 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	EXPECT_TRUE(text.Contains("metallic=0;")) << text.CStr();
 	EXPECT_TRUE(text.Contains("alpha={ mode: mask, cutoff: 0.5 };")) << text.CStr();
 	EXPECT_TRUE(text.Contains("/Project/Panel/Камінь.png")) << "the texture as the catalog names it: " << text.CStr();
+
+	// The texture renamed (its record's mount path moved) while the material stays selected, the material's payload untouched: the
+	// note and the link name it as the catalog does now (piece V9's refix: a link's name is read again at every Refresh).
+	const FString renamedNote = FString(model.GetPayloadNote()).Replace("/Project/Panel/Камінь.png", "/Project/Panel/Moved.png");
+	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Moved.png");
+	model.Refresh(world.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), renamedNote);
+	ASSERT_EQ(model.GetPayloadLinks().size(), 1u);
+	EXPECT_EQ(model.GetPayloadLinks()[0].Name, "/Project/Panel/Moved.png");
+	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Камінь.png");
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetPayloadLinks()[0].Name, "/Project/Panel/Камінь.png");
 
 	// A material still building: its slot serves the placeholder, which the note says, with the placeholder's fields.
 	model.Select(waitingSlot);
@@ -639,8 +671,9 @@ TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsPayloadsFieldsAndItsContentVers
 	model.Refresh(world.Get());
 	const auto* const waitingPayload = static_cast<const graphics::SMaterial*>(world.Table.GetPayload(waitingSlot));
 	ASSERT_NE(waitingPayload, nullptr);
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}", waitingPayload->Name,
-		world.Table.GetContentVersion(waitingSlot)));
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: payload '{}' at content version {}\ntextures: none\nleaves away from "
+		"SMaterial's defaults (00004; the present mask is not kept past Decode): metallic", waitingPayload->Name, world.Table.GetContentVersion(waitingSlot)));
+	EXPECT_TRUE(model.GetPayloadLinks().empty());
 	ASSERT_TRUE(model.DescribePayload(fields));
 	EXPECT_TRUE(Fields(fields).Contains("metallic=1;")) << Fields(fields).CStr();
 	EXPECT_EQ(waitingPayload->Metallic, 1.0f);
@@ -801,6 +834,24 @@ FString PoolLine (FStringView States, FStringView Srv, uint64 Bytes)
 {
 	return FString::Format("GpuTextures: {}; {}; {} bytes charged", States, Srv, Bytes);
 }
+
+// A GpuTextures pool installed after a texture finalized: it never admitted it, so it holds no entry for it.
+class CStubTexturePool final : public ITexturePool
+{
+public:
+	[[nodiscard]] FStringLiteral GetName () const override { return "GpuTextures"; }
+	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
+	void TickCpu (const SResidencyContext& /*Context*/) override {}
+	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] bool IsIdle () const override { return true; }
+	void Admit (HAsset /*Owner*/, SIssueOrder /*Order*/, const graphics::STexture& /*Desc*/, std::span<const SCookedTextureMip> /*Mips*/,
+		std::vector<SAssetHeapBlock>&& /*Bulk*/) override {}
+	void Remove (HAsset /*Owner*/) override {}
+	void CancelReplacement (HAsset /*Owner*/) override {}
+	[[nodiscard]] STexturePoolSlotState GetSlotState (HAsset /*Owner*/) const override { return {}; }
+	[[nodiscard]] STexturePoolStats GetStats () const override { return {}; }
+};
 }
 #endif
 
@@ -1018,5 +1069,215 @@ TEST(LoadedAssetsPanelTest, WithNoGpuPoolInstalledATextureSlotFailsAndItsViewSay
 	EXPECT_EQ(FString(model.GetPayloadNote()), "placeholder (Failed): frt.Texture's empty payload\nGpuTextures: no GPU pool is installed in this host");
 #else
 	EXPECT_EQ(model.GetPayloadNote(), FStringView("payloads are shown where editor data is compiled"));
+#endif
+}
+
+
+// M9a (piece V9): a texture finalized under one pool, shown while another pool - installed after its Finalize, so never told of it -
+// is the installed one: that pool holds no entry for it, and the view says so without the "admits a texture when it finalizes"
+// hint (it finalized); with its own pool installed again, its entry is back. Seen failing with UpdateTextureView's bAdmitted forced
+// false (the line then carried the hint).
+TEST(LoadedAssetsPanelTest, ATextureFinalizedBeforeTheInstalledPoolWasInstalledHasNoEntryInIt)
+{
+#if defined(FRT_HEADLESS)
+	GTEST_SKIP() << "Headless builds compile no GpuTextures pool";
+#elif !FRT_WITH_EDITOR_DATA
+	GTEST_SKIP() << "Release has no payload view";
+#else
+	FRT_TEST_MEMORY_POOL();
+	CPanelTextureWorld world;
+	const test::SSyntheticTexture texture = test::MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Linear, 5u);
+	const SAssetId64 id = TestId(63u);
+	world.World.AddAsset(id, world.TextureIndex, texture.GetChunkTexts());
+	world.World.Handles.push_back(world.World.Get().Request(std::span<const SAssetId64>(&id, 1u)));
+	ASSERT_TRUE(world.ReadUntil([&] { return world.World.Handles[0].IsComplete(); }));
+	const HAsset slot = world.World.Table.Find(id);
+	ASSERT_EQ(world.World.StateOf(slot), EAssetState::Ready);
+	ui::CLoadedAssetsModel model;
+	model.Select(slot);
+	model.Refresh(world.World.Get());
+	const FString note(model.GetPayloadNote());
+	const uint32 newline = note.View().Find('\n');
+	ASSERT_NE(newline, FStringView::NotFound);
+	const FString payloadLine(note.View().Left(newline));
+	EXPECT_EQ(note, FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
+	{
+		CStubTexturePool later;
+		world.Installed.reset();
+		CScopedTexturePool scoped(later);
+		model.Refresh(world.World.Get());
+		EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\nGpuTextures: no entry for it", payloadLine));
+	}
+	world.Installed.emplace(world.Pool);
+	model.Refresh(world.World.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("queued", "no SRV", texture.Plan.FootprintBytes)));
+#endif
+}
+
+
+// ---------------- Meshes and models (M9a; piece V9) ----------------
+
+namespace
+{
+/**
+ * An IGeometryPool whose state for each owner the test sets (assets::IGeometryPool::GetSlotState is all the window reads of the
+ * pool): Admit marks the owner admitted, Remove forgets it. No GPU, no renderer: Headless builds compile it too. Main thread.
+ */
+class CPanelGeometryPool final : public IGeometryPool
+{
+public:
+	[[nodiscard]] FStringLiteral GetName () const override { return "GpuGeometry"; }
+	[[nodiscard]] uint64 GetBudgetBytes () const override { return ~0ull; }
+	[[nodiscard]] uint64 GetResidentBytes () const override { return 0u; }
+	void TickCpu (const SResidencyContext& /*Context*/) override {}
+	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] bool IsIdle () const override { return true; }
+	void Admit (HAsset Owner, SIssueOrder /*Order*/, const SGeometryStreams& /*Streams*/) override { States[Key(Owner)].bAdmitted = true; }
+	void Remove (HAsset Owner) override { States.erase(Key(Owner)); }
+	void CancelReplacement (HAsset /*Owner*/) override {}
+	[[nodiscard]] SGeometryPoolSlotState GetSlotState (HAsset Owner) const override
+	{
+		const auto it = States.find(Key(Owner));
+		return it != States.end() ? it->second : SGeometryPoolSlotState {};
+	}
+	[[nodiscard]] SGeometryPoolStats GetStats () const override { return {}; }
+
+	[[nodiscard]] static uint64 Key (HAsset Owner) noexcept { return (static_cast<uint64>(Owner.Generation) << 32u) | Owner.Index; }
+
+	std::map<uint64, SGeometryPoolSlotState> States;
+};
+}
+
+// M9a (piece V9; decisions 3, 21-25, 36): a mesh slot's view is its payload - counts, sections, bounds, the vertex and RT layouts,
+// its CPU bytes - and, last, the installed GpuGeometry pool's state for it, followed as the pool's state moves (admitted, used,
+// published from a ContentVersion with its GPU bytes and SRVs; queued and failed), "no GPU pool" with none installed and "no
+// entry" in a pool installed after its Finalize; a model slot's view names its mesh and its materials, each a link to its slot
+// (a cooked model's mesh; a transient's mesh and default material); a large section table is cut after MaxListedSections lines;
+// the window's stats carry the CpuData pool's charge of every slot beside its resident bytes. How it was seen to fail: before
+// V9's views a mesh and a model slot said "no payload view for frt.Mesh" (and frt.Model), and with UpdateMeshView's pool line left
+// out the published state's line was missing.
+TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlotLinksItsMeshAndMaterials)
+{
+#if !FRT_WITH_EDITOR_DATA
+	GTEST_SKIP() << "Release has no payload view";
+#else
+	FRT_TEST_MEMORY_POOL();
+	CPanelGeometryPool pool;
+	std::optional<CScopedGeometryPool> installed(std::in_place, pool);
+	test::CModelTestWorld world;
+	world.World.Engine().RegisterPool(pool);
+	// On every exit, a failed ASSERT's early return included: the pool leaves the world before the world shuts down.
+	struct SShutDownOnExit
+	{
+		test::CModelTestWorld& World;
+		CPanelGeometryPool& Pool;
+		~SShutDownOnExit ()
+		{
+			World.World.Handles.clear();
+			World.World.Engine().UnregisterPool(Pool);
+			World.World.ShutDown();
+		}
+	} const shutDownOnExit { world, pool };
+
+	const SAssetId64 modelId = world.AddCookedModel(TestGuid(91u), 2u);
+	world.World.Handles.push_back(world.World.Get().Request(std::span<const SAssetId64>(&modelId, 1u)));
+	ASSERT_TRUE(world.World.Get().PumpUntil([&] { return world.World.Handles[0].IsComplete(); }, 10.0));
+	ASSERT_FALSE(world.World.Handles[0].HasFailures());
+	const HAsset modelSlot = world.World.Table.Find(modelId);
+	const auto* const model = static_cast<const graphics::SRenderModel*>(world.World.Table.GetPayload(modelSlot));
+	ASSERT_NE(model, nullptr);
+	const HAsset meshSlot = model->Mesh.Handle;
+	ASSERT_EQ(world.World.StateOf(meshSlot), EAssetState::Ready);
+	ASSERT_TRUE(pool.GetSlotState(meshSlot).bAdmitted) << "the mesh's Finalize admitted it to the installed pool";
+
+	// The mesh: its payload, then the pool's line - admitted, no use yet (decision 25: no buffer until a model that names it is drawn).
+	ui::CLoadedAssetsModel panel;
+	panel.Select(meshSlot);
+	panel.Refresh(world.World.Get());
+	const FString cpu = FString::Format("{} CPU bytes (vertices {}, indices {}, RT {}, sections {})", 8u * assets::SVertexBytes + 12u * 4u + 8u * assets::SRtVertexBytes
+		+ sizeof(graphics::SMeshSection), 8u * assets::SVertexBytes, 12u * 4u, 8u * assets::SRtVertexBytes, sizeof(graphics::SMeshSection));
+	const FString payloadLine = FString::Format("frt.Mesh: 8 vertices, 12 indices, 1 section(s), bounds (0.000, 0.000, 0.000) .. (0.000, 0.000, 0.000); vertex layout "
+		"Vertex72 (72 bytes), RT stream Rt28 (28 bytes); {}\nsection 0: indices 0 +12, vertices 0 +8, material 0, area 0", cpu);
+	std::printf("[loaded assets] mesh view:\n%s\n", FString(panel.GetPayloadNote()).CStr());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 0 GPU use(s), not published (no GPU use: it has no buffer until a "
+		"model that names it is drawn); 0 GPU bytes charged; no SRVs", payloadLine));
+	EXPECT_TRUE(panel.GetPayloadLinks().empty()) << "a mesh names no other slot";
+
+	// Used and published: the view follows the pool's state though the slot's payload, state and ContentVersion stay.
+	SGeometryPoolSlotState& state = pool.States[CPanelGeometryPool::Key(meshSlot)];
+	state.Uses = 1u;
+	state.bPublished = true;
+	state.PublishedContentVersion = world.World.Table.GetContentVersion(meshSlot);
+	state.Bytes = 196608u;
+	state.IndexSrv = 7u;
+	state.RtVertexSrv = 8u;
+	panel.Refresh(world.World.Get());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 1 GPU use(s), published from content version {}; 196608 GPU bytes "
+		"charged; index SRV 7, RT vertex SRV 8", payloadLine, state.PublishedContentVersion));
+	state = SGeometryPoolSlotState { .bAdmitted = true, .Uses = 1u, .bQueued = true, .bFailed = true };
+	panel.Refresh(world.World.Get());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 1 GPU use(s), queued, failed, not published; 0 GPU bytes charged; no "
+		"SRVs", payloadLine));
+
+	// No pool installed: the host has none; a pool installed after the mesh finalized: no entry for it.
+	installed.reset();
+	panel.Refresh(world.World.Get());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: no GPU pool is installed in this host", payloadLine));
+	{
+		CPanelGeometryPool later;
+		CScopedGeometryPool scoped(later);
+		panel.Refresh(world.World.Get());
+		EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: no entry for it", payloadLine));
+	}
+	installed.emplace(pool);
+
+	// The cooked model: its mesh, a link to its slot; no material.
+	FString meshName;
+	world.World.Catalog.GetDebugName(world.World.Table.GetId64(meshSlot), meshName);
+	panel.Select(modelSlot);
+	panel.Refresh(world.World.Get());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("frt.Model: mesh {}; 0 material(s)", meshName));
+	ASSERT_EQ(panel.GetPayloadLinks().size(), 1u);
+	EXPECT_EQ(panel.GetPayloadLinks()[0].Role, "mesh");
+	EXPECT_EQ(panel.GetPayloadLinks()[0].Slot, meshSlot);
+	EXPECT_EQ(panel.GetPayloadLinks()[0].State, EAssetState::Ready);
+
+	// A transient model (FromMesh, decision 34): its mesh and its default material, each linked; its ten sections cut after eight.
+	const TAssetPtr<graphics::SRenderModel> transient = world.MakeModel(10u);
+	ASSERT_TRUE(transient.IsReady());
+	panel.Select(transient.GetSlot());
+	panel.Refresh(world.World.Get());
+	std::printf("[loaded assets] transient model view:\n%s\n", FString(panel.GetPayloadNote()).CStr());
+	const std::span<const ui::SLoadedAssetLink> links = panel.GetPayloadLinks();
+	ASSERT_EQ(links.size(), 2u);
+	EXPECT_EQ(links[0].Slot, transient->Mesh.Handle);
+	EXPECT_EQ(links[1].Role, "material 0");
+	EXPECT_EQ(links[1].Slot, transient->Materials[0].Handle);
+	EXPECT_EQ(links[1].State, EAssetState::Ready);
+	EXPECT_TRUE(panel.GetPayloadNote().StartsWith("frt.Model: mesh ")) << FString(panel.GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetPayloadNote().Contains("; 1 material(s)\nmaterial 0: ")) << FString(panel.GetPayloadNote()).CStr();
+	panel.Select(transient->Mesh.Handle);
+	panel.Refresh(world.World.Get());
+	EXPECT_TRUE(panel.GetPayloadNote().Contains("\nsection 7: ")) << FString(panel.GetPayloadNote()).CStr();
+	EXPECT_FALSE(panel.GetPayloadNote().Contains("\nsection 8: ")) << FString(panel.GetPayloadNote()).CStr();
+	EXPECT_TRUE(panel.GetPayloadNote().Contains("\n... and 2 more section(s)\nGpuGeometry: ")) << FString(panel.GetPayloadNote()).CStr();
+
+	// The stats: every slot's CPU charge (decision 23), the mesh's among it, beside the CpuData pool's own slots' resident bytes.
+	EXPECT_EQ(panel.GetCpuDataChargedBytes(), GetCpuDataPool(world.World.Get()).GetChargedBytes());
+	EXPECT_GE(panel.GetCpuDataChargedBytes(), world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn) + panel.GetStats().CpuDataResidentBytes);
+	EXPECT_GT(world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn), 0u) << "the mesh's CPU bytes are charged though its pool is not CpuData";
+
+#if !defined(FRT_HEADLESS)
+	// The window draws a model's view with its links as buttons, and the pools' figures, frame after frame.
+	CImGuiFrames frames;
+	ui::CLoadedAssetsPanel window;
+	bool bOpen = true;
+	window.GetModel().Select(modelSlot);
+	for (uint32 frame = 0u; frame < 2u; ++frame)
+	{
+		EXPECT_GT(frames.DrawFrame(window, &world.World.Get(), bOpen), 0) << frame;
+	}
+	EXPECT_EQ(window.GetModel().GetPayloadLinks().size(), 1u);
+#endif
 #endif
 }

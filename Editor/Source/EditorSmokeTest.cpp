@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <optional>
 #include <span>
@@ -29,6 +30,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/DataView.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -42,6 +44,9 @@
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Containers/String.h"
+#include "ECS/CoreComponents.h"
+#include "ECS/World.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
@@ -79,6 +84,15 @@
 
 namespace frt::editor
 {
+// The inspector's line above a material document's fields when the document names a base: (asset-manager M9a decision 63),
+// defined in InspectorPanel.cpp beside the header that draws it; empty for any other document.
+FString DescribeMaterialBase (const assets::CDataDocument& Document, const assets::CRegistryView* View);
+// The same over a document's tree, from its Root.
+FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistryView* View);
+// The line the inspector's header last drew above Document's fields (InspectorPanel.cpp records it as it draws it); empty when it
+// drew none for Document, or drew another document last.
+FString GetDrawnMaterialBase (const assets::CDataDocument& Document);
+
 namespace
 {
 // Everything a play session could plausibly change: entities, camera, environment, clock.
@@ -721,10 +735,31 @@ constexpr FStringLiteral DemoLeakTextureRefs[] = {
 };
 // The leak step's edits (§16.2): alternating A and B, ending on A.
 constexpr uint32 LeakEdits = 10u;
+
+// ---- models (asset-manager M9a decisions 25, 33, 44, 45, 47, 63; piece V9) ----
+
+// The model the scratch copy's model reload edits (decision 33), by its meta's GUID, its buffer (a companion of the .gltf, no
+// asset of its own) and where the buffer's first POSITION float is (Duck.gltf: accessor 2, buffer view 1 at byte 0, its offset
+// 28788; WatchedReloadTest's edit). A project without it (Blank) skips the step.
+constexpr assets::SAssetRefConst DemoReloadedModel = FRT_ASSET("38cc1301eff24814951eedafd5800f8d", "/Project/Models/Duck/Duck.gltf");
+constexpr FStringLiteral DemoReloadedBuffer = "Duck0.bin";
+constexpr size_t DuckFirstPositionByte = 28788u;
+// The material document whose base: line the inspector shows in place (decision 63): C9's Duck_mat1.frt, whose base is the
+// material Assimp appends to Duck.gltf ("material:#default"). A project without it (Blank) skips the step.
+constexpr assets::SAssetRefConst DemoBaseMaterial = FRT_ASSET("835eb0dbdb1045eb90a47e76cbc6a92f", "/Project/Models/Duck/Duck_mat1.frt");
+// Decision 44: a module reload's line closes at the end of the rebuilt world's fourth rendered frame (its first CGpuScene Update
+// is frame 1; a compaction requested there runs at frame 4): the smoke test reads the reload's figures from then on.
+constexpr uint64 ModuleReloadFrames = 4u;
+// A drawn mesh's GPU buffers (CGpuGeometryPool's ops, S1-57: RT vertices, raster vertices, indices), for the first idle's line.
+constexpr uint32 BuffersPerMesh = 3u;
 // The entity the budget-pressure step destroys and brings back (decision 33 (b)): Demo's game code spawns it.
 constexpr FStringLiteral BudgetEntity = "Sponza";
 // Decision 12 (b): a material entry not drawn for 600 Updates releases its claims; the step waits one Update more.
 constexpr uint64 UndrawnReleaseUpdates = 601u;
+// The undrawn window's BLAS figures are taken this many Updates after the destroy (a compaction asked for before it runs within
+// MaxFramesInFlight + 1), and the mesh and BLAS must be seen held within BudgetHeldSlack Updates of the window's last one.
+constexpr uint64 BudgetBlasFrom = 10u;
+constexpr uint64 BudgetHeldSlack = 10u;
 // Readbacks per frame (decision 46): each holds a staging texture until its frame's fence, so a few at a time.
 constexpr uint32 ReadBacksPerFrame = 8u;
 // How long the first idle may take (Debug from an empty DDC builds every texture first), and each texture step's wait.
@@ -785,6 +820,22 @@ std::optional<uint32> ReadCountAfter (FStringView Text, FStringView Prefix)
 		++end;
 	}
 	return Text.Mid(start, end - start).ToUInt32();
+}
+
+// Whether ExplainResidency's text (Explained) names the load set Set as one holding the slot: a ref of the set's own ("  set
+// <Set>: holds it") or a request the set holds ("  request <n> (<where>, set <Set>), ...: holds it": a Preload).
+bool IsHeldBySet (FStringView Explained, FStringView Set)
+{
+	const FString own = FString::Format("  set {}: holds it", Set);
+	const FString request = FString::Format(", set {})", Set);
+	for (const FStringView line : Explained.Lines())
+	{
+		if (line.StartsWith(own.View()) || (line.StartsWith("  request ") && line.Contains(request.View()) && line.Contains(": holds it")))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -936,7 +987,7 @@ struct STextureSmoke
 		Idle, AwaitOthers,
 		Reload,
 		LeakEdit, LeakSettle, LeakTrim, LeakTrimmed,
-		BudgetUndrawn, BudgetEvicting, BudgetReloading,
+		BudgetUndrawn, BudgetEvicting, BudgetRestoring, BudgetReloading,
 		Done,
 	};
 	EEdit Edit = EEdit::Idle;
@@ -975,6 +1026,31 @@ struct STextureSmoke
 	uint64 BudgetResident = 0u;                // the pool's charge once the eviction is done
 	uint64 BudgetDecoded = 0u;
 	uint32 BudgetFailed = 0u;
+	// M9a (decisions 2, 25, 33 (b) with models as assets; piece V9): the destroyed entity's model by its id and slot, its component
+	// keeping no handle (a kept one would hold the model Ready), its mesh and that mesh's GPU state before the destroy, the
+	// counters its return must leave as they were (no load, no Translate, no import) or move by one (its buffers written again),
+	// and the request that brings the model back by its id.
+	assets::SAssetId64 BudgetModelId;
+	assets::HAsset BudgetModelSlot;
+	assets::HAsset BudgetMeshSlot;
+	uint32 BudgetModelPublic = 0u;             // the model slot's public refs before the destroy
+	FString BudgetModelAfter;                  // its state and public refs once the component let it go
+	assets::SGeometryPoolSlotState BudgetMesh; // the mesh's pool state before the destroy (published, its bytes)
+	assets::SGeometryPoolStats BudgetGeometry; // the pool's figures before the destroy
+	uint64 BudgetGeometryResident = 0u;        // the pool's published bytes once the undrawn model's buffers went
+	uint64 BudgetTranslated = 0u;
+	uint64 BudgetImports = 0u;
+	uint32 BudgetModelVersion = 0u;            // the model's and the mesh's slots' ContentVersions before the destroy: the return must
+	uint32 BudgetMeshVersion = 0u;             // leave both (no load into either slot)
+	bool bBudgetModelHeld = false;             // a load set still holds the model once its entity let it go (Demo's World set)
+	// The undrawn window (decision 25's 600 Updates): the pool's BLAS figures once nothing could still be compacting (BudgetBlasFrom
+	// Updates after the destroy), which must hold through the window's last Update and drop by the model's BLAS after it.
+	bool bBudgetBlasBase = false;
+	uint64 BudgetBlasBytes = 0u;
+	uint32 BudgetBlasBuilt = 0u;
+	uint32 BudgetBlasCompacted = 0u;
+	uint64 BudgetHeldUpdates = 0u;             // the last Update count after the destroy at which the mesh and BLAS were seen held
+	assets::CStreamableHandle BudgetRequest;
 	bool bWatching = false;                    // the steps turned the copy's file watcher on (off again at Done)
 };
 
@@ -982,6 +1058,88 @@ STextureSmoke& GetTextureSmoke ()
 {
 	static STextureSmoke state;
 	return state;
+}
+
+// The live slots of the manager, as the Loaded assets window counts them.
+uint32 CountLiveSlots (CEngine& Engine)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	return model.GetLiveCount();
+}
+
+/**
+ * What the play step keeps (M9a decision 45; piece V9): a world clone shares handles. The live slots at the edit world's first
+ * idle (the texture checks' first idle) and just before the first Play, and the edit world's model handles there - its legacy
+ * entities' (by index and name) and its ECS world's (the extraction's view, sorted) - and each model slot's public refs; the
+ * play step compares the play world after its first rendered frame with them.
+ */
+struct SPlaySmoke
+{
+	bool bIdleSeen = false;
+	uint32 IdleSlots = 0u;
+	uint64 IdleFrame = 0u;
+	bool bArmed = false;                       // the edit world was read before the first Play
+	uint64 PlayFrame = 0u;
+	uint64 PlayUpdates = 0u;                   // the GPU scene's Update count then (the play world's first frame is the second after)
+	uint32 PlaySlots = 0u;
+	std::vector<std::pair<FString, assets::HAsset>> Legacy;
+	std::vector<assets::HAsset> Ecs;
+	std::vector<std::pair<assets::HAsset, uint32>> PublicRefs;
+};
+
+SPlaySmoke& GetPlaySmoke ()
+{
+	static SPlaySmoke state;
+	return state;
+}
+
+/**
+ * What a module reload's check keeps (M9a decision 44; piece V9): armed by the step that makes the game module look rebuilt,
+ * with the asset stage's figures then (what the editor's reload block reads as its own Before a frame later); the reload seen
+ * (the editor's reload count rose) with the GPU scene's Update count at that frame, which the rebuilt world's rendered frames
+ * are counted from - as the stage counts them for its "[module] reload:" line, which it prints once the rebuilt world's fourth
+ * frame is done.
+ */
+struct SReloadSmoke
+{
+	bool bArmed = false;
+	bool bReloaded = false;
+	bool bBuildsAllowed = false;               // an unsaved edit rides the reload (V19's): its document builds again in memory
+	uint32 Reloads = 0u;                       // the editor's reload count when armed
+	SAssetStageFigures Before;
+	uint64 BaseUpdates = 0u;
+	uint64 Deadline = 0u;                      // platform::ReadTimestamp ticks
+};
+
+SReloadSmoke& GetReloadSmoke ()
+{
+	static SReloadSmoke state;
+	return state;
+}
+
+// World's model handles: its legacy entities' Comp_RenderModel (name, slot) in entity order, and its ECS world's, sorted.
+void CollectModelHandles (CWorldScene& World, std::vector<std::pair<FString, assets::HAsset>>& OutLegacy, std::vector<assets::HAsset>& OutEcs)
+{
+	OutLegacy.clear();
+	OutEcs.clear();
+	for (const memory::TRefShared<CEntity>& entity : World.GetEntities())
+	{
+		if (entity && entity->RenderModel && entity->RenderModel->Model)
+		{
+			OutLegacy.emplace_back(entity->Name, entity->RenderModel->Model.GetSlot());
+		}
+	}
+	for (auto [id, transform, source] : World.GetEcsWorld().View<const Comp_WorldTransform, const graphics::Comp_RenderModel>())
+	{
+		(void)id;
+		(void)transform;
+		if (source.Model)
+		{
+			OutEcs.push_back(source.Model.GetSlot());
+		}
+	}
+	std::sort(OutEcs.begin(), OutEcs.end());
 }
 
 // The texture claims, the Loaded assets window's view of one published texture and (read-only runs) the readback, once the
@@ -1019,6 +1177,14 @@ void UpdateTextureChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)
 		const graphics::CGpuScene::STextureClaimsCheck claims = scene.CheckTextureClaims();
 		Check(claims.Stale == 0u, FString::Format("texture claims: {} checked, {} stale{}{}", claims.Checked, claims.Stale,
 			claims.Stale != 0u ? "; first: " : "", claims.FirstStale));
+		// M9a decision 45: the edit world's first idle, against which the play step counts the play world's slots.
+		SPlaySmoke& play = GetPlaySmoke();
+		if (!play.bIdleSeen)
+		{
+			play.bIdleSeen = true;
+			play.IdleSlots = CountLiveSlots(Engine);
+			play.IdleFrame = Engine.GetFrameIndex();
+		}
 		// The Loaded assets window's texture view (V8's panel part) over a real pool: the first published texture's note.
 		std::vector<STextureSlot> published;
 		for (const STextureSlot& slot : ListTextureSlots(Engine))
@@ -1137,20 +1303,31 @@ void UpdateMeshChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)> C
 	{
 		return;
 	}
+	graphics::CGpuGeometryPool& pool = Engine.GetRenderer()->GetScene().GetGeometry();
 	if (state.Check == ECheck::AwaitTextures)
 	{
 		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 		state.bContents = registry == nullptr || !registry->IsWriter();
 		// The texture checks already report a failure if the first idle times out.
-		if (!state.bContents || GetTextureSmoke().IdleFrames < 2u)
+		if (GetTextureSmoke().IdleFrames < 2u)
 		{
 			state.Check = ECheck::Done;
 			return;
 		}
-	}
-	graphics::CGpuGeometryPool& pool = Engine.GetRenderer()->GetScene().GetGeometry();
-	if (state.Check == ECheck::AwaitTextures)
-	{
+		// Every run, once the world's first loads settled (V9; decisions 24, 25, 30): every mesh the world draws used, published,
+		// written into today's three buffers and given its one BLAS - what verify holds to the template's counts; the hidden
+		// portal quad, admitted and never drawn, has none.
+		const assets::SGeometryPoolStats stats = pool.GetStats();
+		Check(stats.BuffersCreated == BuffersPerMesh * stats.Used && stats.Published == stats.Used && stats.BlasBuilt == stats.Used && stats.Failed == 0u
+			&& stats.PendingCount == 0u, FString::Format("geometry at the first idle: used {} (cooked {}, transient {}), {} buffers, published {}, blas built "
+				"{} (cooked {}); compacted {}, failed {}, pending {}, {:.1f} MiB uploaded, {} heap(s) ({:.1f} MiB placed)", stats.Used, stats.UsedCooked,
+				stats.UsedTransient, stats.BuffersCreated, stats.Published, stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, stats.Failed,
+				stats.PendingCount, static_cast<double>(stats.UploadedBytes) / MiB, stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB));
+		if (!state.bContents)
+		{
+			state.Check = ECheck::Done;
+			return;
+		}
 		// The Loaded assets window lists admitted meshes too. Only the slots the pool published have streams to read.
 		ui::CLoadedAssetsModel model;
 		model.Refresh(Engine.GetAssets().GetStreamableManager());
@@ -1300,13 +1477,25 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		Check(false, What);
 		pool.SetBudgetBytesForTest(0u);
 		// The destroyed entity goes back where it was (its component holds engine memory, which must not outlive the engine in
-		// this file-scope state).
+		// this file-scope state), with its model handle again when the step had let it go (M9a), and the request that was
+		// bringing the model back is dropped (a handle of this file-scope state must not outlive the manager either).
 		if (state.BudgetKept)
 		{
+			if (state.BudgetKept->RenderModel && !state.BudgetKept->RenderModel->Model && state.BudgetModelId.IsValid())
+			{
+				state.BudgetKept->RenderModel->Model = assets::TAssetPtr<graphics::SRenderModel>::FromSlot(assets::detail::FindResident(state.BudgetModelId));
+			}
 			Editor.GetEditWorld().GetEntities().Insert(std::move(state.BudgetKept), state.BudgetIndex);
 		}
+		state.BudgetRequest.Release();
 		state.BudgetEvicted.clear();
 		state.Edit = EEdit::Done;
+	};
+	graphics::CGpuGeometryPool& geometry = scene.GetGeometry();
+	const auto translated = [&Engine] () -> uint64
+	{
+		const assets::CBuildService* const service = Engine.GetAssetStage() != nullptr ? Engine.GetAssetStage()->GetBuildService() : nullptr;
+		return service != nullptr ? service->GetCounters().Translated : 0u;
 	};
 
 	switch (state.Edit)
@@ -1587,16 +1776,65 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			return;
 		}
 		state.BudgetKept = entities[state.BudgetIndex];
+		// M9a (decisions 2, 25; piece V9): models are assets. The step records the model's id and slot, its mesh and that mesh's
+		// GPU state, and the component keeps no handle of it (a kept one would hold the model Ready): only what else holds it
+		// (the world's load set: its BuildWorld preloads it) keeps the slot, else it drops to the soft cache.
+		const assets::TAssetPtr<graphics::SRenderModel>& model = state.BudgetKept->RenderModel->Model;   // no copy: no ref of its own
+		state.BudgetModelId = model.GetId();
+		state.BudgetModelSlot = model.GetSlot();
+		state.BudgetMeshSlot = model.IsReady() ? model->Mesh.Handle : assets::HAsset {};
+		state.BudgetModelPublic = DescribeAsset(Engine, state.BudgetModelId).PublicRefs;
+		state.BudgetMesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		state.BudgetGeometry = geometry.GetStats();
+		state.BudgetTranslated = translated();
+		state.BudgetImports = assets::GetModelImportsCount();
+		state.BudgetModelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
+		state.BudgetMeshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
+		state.bBudgetBlasBase = false;
+		state.BudgetHeldUpdates = 0u;
+		Check(state.BudgetModelSlot.IsValid() && state.BudgetMesh.bPublished && state.BudgetMesh.Bytes > 0u && state.BudgetMesh.Uses == 1u,
+			FString::Format("geometry release: {}'s model (slot {}) draws its mesh (slot {}) from published buffers, {:.1f} MiB charged, {} GPU use(s)",
+				BudgetEntity, state.BudgetModelSlot.Index, state.BudgetMeshSlot.Index, state.BudgetMesh.Bytes / MiB, state.BudgetMesh.Uses));
 		entities.RemoveAt(state.BudgetIndex);
+		state.BudgetKept->RenderModel->Model.Reset();
 		state.BudgetUpdates = scene.GetUpdateCount();
-		Log(FString::Format("  texture budget: {} destroyed through the edit world (kept with its Comp_RenderModel); waiting {} Updates", BudgetEntity,
-			UndrawnReleaseUpdates));
+		Log(FString::Format("  texture budget: {} destroyed through the edit world (kept with a Comp_RenderModel that holds no handle; model {:016x} "
+			"slot {} recorded); waiting {} Updates", BudgetEntity, state.BudgetModelId.Value, state.BudgetModelSlot.Index, UndrawnReleaseUpdates));
 		next(EEdit::BudgetUndrawn);
 		state.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 3.0);
 		return;
 	}
 	case EEdit::BudgetUndrawn:
 	{
+		// Decision 25 (piece V9's refix): through the window's last Update (UndrawnReleaseUpdates - 1 after the destroy: the model was
+		// last drawn in the Update the destroy followed, and the rule releases in the 601st Update after it) the undrawn model keeps
+		// its mesh's GPU use and its BLAS - nothing released early - and nothing builds or compacts a BLAS meanwhile; checked every
+		// frame of the window, its figures taken once a compaction requested before the destroy has run.
+		{
+			const uint64 updates = scene.GetUpdateCount() - state.BudgetUpdates;
+			const assets::SGeometryPoolStats stats = geometry.GetStats();
+			if (!state.bBudgetBlasBase && updates >= BudgetBlasFrom && updates < UndrawnReleaseUpdates)
+			{
+				state.bBudgetBlasBase = true;
+				state.BudgetBlasBytes = stats.BlasBytes;
+				state.BudgetBlasBuilt = stats.BlasBuilt;
+				state.BudgetBlasCompacted = stats.Compacted;
+			}
+			if (state.bBudgetBlasBase && updates < UndrawnReleaseUpdates)
+			{
+				const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+				if (!mesh.bPublished || mesh.Uses != 1u || stats.BlasBytes != state.BudgetBlasBytes || stats.BlasBuilt != state.BudgetBlasBuilt
+					|| stats.Compacted != state.BudgetBlasCompacted)
+				{
+					fail(FString::Format("geometry release: {} Updates without {} (fewer than {}): its mesh {} with {} GPU use(s), the pool's BLASes {} -> {} "
+						"bytes, built {} -> {}, compacted {} -> {}: released or rebuilt before the 600-Update rule", updates, BudgetEntity,
+						UndrawnReleaseUpdates, mesh.bPublished ? "published" : "not published", mesh.Uses, state.BudgetBlasBytes, stats.BlasBytes,
+						state.BudgetBlasBuilt, stats.BlasBuilt, state.BudgetBlasCompacted, stats.Compacted));
+					return;
+				}
+				state.BudgetHeldUpdates = updates;
+			}
+		}
 		if (scene.GetUpdateCount() < state.BudgetUpdates + UndrawnReleaseUpdates + 1u || !scene.IsStreamingIdle())
 		{
 			if (bLate)
@@ -1645,6 +1883,46 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 				state.BudgetOnly.size(), held, state.BudgetDrawn.size(), apart, firstApart));
 			return;
 		}
+		// M9a decision 25 (piece V9): the model entry undrawn for 600 Updates released its BLAS and removed its mesh's GPU use, the
+		// last one, so the mesh's buffers went (S1-52: at the next GPU tick): the pool's published bytes down by exactly the mesh's,
+		// one buffer set released, nothing published for it, while its CPU payload stays (the slot is still the model's).
+		{
+			const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+			const assets::SGeometryPoolStats stats = geometry.GetStats();
+			const bool bReleased = !mesh.bPublished && mesh.Uses == 0u && mesh.Bytes == 0u && stats.ResidentBytes + state.BudgetMesh.Bytes == state.BudgetGeometry.ResidentBytes
+				&& stats.Released == state.BudgetGeometry.Released + 1u && IsResidentState(assets::detail::GetState(state.BudgetMeshSlot));
+			// Its BLAS went with the rule (the pool's BLAS bytes down, nothing built or compacted since the window's figures), seen held
+			// up to the window's last Update or within a few Updates of it.
+			const bool bBlasReleased = state.bBudgetBlasBase && stats.BlasBytes < state.BudgetBlasBytes && stats.BlasBuilt == state.BudgetBlasBuilt
+				&& stats.Compacted == state.BudgetBlasCompacted && state.BudgetHeldUpdates + BudgetHeldSlack >= UndrawnReleaseUpdates - 1u;
+			Check(bBlasReleased, FString::Format("geometry release: {}'s BLAS and mesh held through {} Updates without it (seen up to Update {}), then its BLAS "
+				"released by the 600-Update rule (the pool's BLASes {} -> {} bytes, built {} -> {}, compacted {} -> {})", BudgetEntity, UndrawnReleaseUpdates - 1u,
+				state.BudgetHeldUpdates, state.BudgetBlasBytes, stats.BlasBytes, state.BudgetBlasBuilt, stats.BlasBuilt, state.BudgetBlasCompacted, stats.Compacted));
+			// The model's slot once its entity let it go: Ready while a load set still holds it - Demo's World set, which its BuildWorld
+			// preloads it into (DemoGame.cpp), so on Demo the Cached revive of decision 2 is not reached - else Cached, which the return
+			// then revives in its slot.
+			FString residency;
+			Engine.GetAssets().ExplainResidency(state.BudgetModelId, residency);
+			state.bBudgetModelHeld = IsHeldBySet(residency.View(), "World");
+			const assets::EAssetState expected = state.bBudgetModelHeld ? assets::EAssetState::Ready : assets::EAssetState::Cached;
+			const ui::SLoadedAssetRow row = DescribeAsset(Engine, state.BudgetModelId);
+			state.BudgetModelAfter = FString::Format("{} with {} public ref(s), {} before{}", ui::GetAssetStateName(row.State), row.PublicRefs,
+				state.BudgetModelPublic, state.bBudgetModelHeld ? ", held by the World set" : "");
+			if (!bReleased || !bBlasReleased || row.Slot != state.BudgetModelSlot || row.PublicRefs + 1u != state.BudgetModelPublic || row.State != expected)
+			{
+				fail(FString::Format("geometry release: {} Updates without {}: its mesh {} ({} use(s), {} bytes charged), the pool's published bytes "
+					"{} -> {} (its {}), released {} -> {}, the mesh slot {}; its model's slot {} ({}): not the mesh's buffers and BLAS released and the "
+					"model's slot the same with one public ref less, {}", UndrawnReleaseUpdates, BudgetEntity, mesh.bPublished ? "still published" : "not published",
+					mesh.Uses, mesh.Bytes, state.BudgetGeometry.ResidentBytes, stats.ResidentBytes, state.BudgetMesh.Bytes, state.BudgetGeometry.Released,
+					stats.Released, ui::GetAssetStateName(assets::detail::GetState(state.BudgetMeshSlot)), row.Slot == state.BudgetModelSlot ? "the same"
+					: "another", state.BudgetModelAfter, state.bBudgetModelHeld ? "Ready (a load set holds it)" : "Cached (nothing holds it)"));
+				return;
+			}
+			state.BudgetGeometryResident = stats.ResidentBytes;
+			Log(FString::Format("  geometry release: {}'s mesh buffers released after {} Updates ({:.1f} MiB; the pool's published bytes {:.1f} -> {:.1f} MiB); "
+				"its model's slot {}: {}", BudgetEntity, UndrawnReleaseUpdates, state.BudgetMesh.Bytes / MiB, state.BudgetGeometry.ResidentBytes / MiB,
+				stats.ResidentBytes / MiB, state.BudgetModelSlot.Index, state.BudgetModelAfter));
+		}
 		state.BudgetDecoded = assets::GetImagesDecodedCount();
 		state.BudgetFailed = pool.GetStats().Failed;
 		// No slack: EvictCachedOf stops once the pool's charge is within its budget, so a budget above the held textures' bytes
@@ -1684,8 +1962,38 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		Check(state.BudgetResident <= state.BudgetBytes && held == state.BudgetDrawn.size(), FString::Format("texture budget: the manager evicted the {} "
 			"texture(s) only {}'s materials claimed; the pool's charge {:.1f} MiB <= its budget {:.1f} MiB; {} of the drawn materials' {} texture(s) "
 			"still published", evicted, BudgetEntity, state.BudgetResident / MiB, state.BudgetBytes / MiB, held, state.BudgetDrawn.size()));
-		// The budget restored first, then the undo: the entity back where it was, with the component it had.
+		// The budget restored first, then the undo (M9a, piece V9): the model requested again by the id the step recorded - its slot,
+		// Cached or still held by the world's load set, revives under the same HAsset with no load (decision 2's revive rule loads
+		// it again in its slot only when a dependency went, which the templates' budgets never cause) - and the entity back where
+		// it was, its component holding the model again.
 		pool.SetBudgetBytesForTest(0u);
+		state.BudgetRequest = manager.Request(std::span<const assets::SAssetId64>(&state.BudgetModelId, 1u), assets::ELoadPriority::High);
+		next(EEdit::BudgetRestoring);
+		return;
+	}
+	case EEdit::BudgetRestoring:
+	{
+		if (!state.BudgetRequest.IsComplete())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("geometry release: the request of {}'s model by its id completed within {} s", BudgetEntity, TextureStepTimeoutSeconds));
+			}
+			return;
+		}
+		const assets::HAsset slot = state.BudgetRequest.GetSlot();
+		assets::TAssetPtr<graphics::SRenderModel> model = state.BudgetRequest.Get<graphics::SRenderModel>();
+		state.BudgetRequest.Release();
+		const bool bSame = slot == state.BudgetModelSlot && model.IsReady() && model->Mesh.Handle == state.BudgetMeshSlot && !state.BudgetRequest.IsValid();
+		Check(bSame, FString::Format("geometry release: {}'s model requested by its id {:016x} is Ready in its slot (slot {}, {} before; its mesh slot {}, {} "
+			"before)", BudgetEntity, state.BudgetModelId.Value, slot.Index, state.BudgetModelSlot.Index, model.IsReady() ? model->Mesh.Handle.Index : ~0u,
+			state.BudgetMeshSlot.Index));
+		if (!bSame)
+		{
+			fail(FString::Format("geometry release: {}'s model came back in another slot or not at all", BudgetEntity));
+			return;
+		}
+		state.BudgetKept->RenderModel->Model = std::move(model);
 		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
 		entities.Insert(std::move(state.BudgetKept), state.BudgetIndex);
 		state.BudgetUpdates = scene.GetUpdateCount();
@@ -1700,22 +2008,48 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			const assets::HAsset resident = assets::detail::FindResident(slot.Id);
 			reloaded += resident.IsValid() && pool.GetSlotState(resident).bPublished ? 1u : 0u;
 		}
-		if (reloaded != state.BudgetEvicted.size() || scene.GetUpdateCount() < state.BudgetUpdates + 2u || !scene.IsStreamingIdle())
+		// Drawn again, the model entry adds a GPU use of its mesh, which the pool writes again from its CPU blocks (today's
+		// re-upload, decision 25) and publishes; then the model's BLAS is built again.
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		const bool bRewritten = mesh.bPublished && stats.UploadsCooked > state.BudgetGeometry.UploadsCooked && stats.BlasBuiltCooked > state.BudgetGeometry.BlasBuiltCooked;
+		if (reloaded != state.BudgetEvicted.size() || !bRewritten || scene.GetUpdateCount() < state.BudgetUpdates + 2u || !scene.IsStreamingIdle())
 		{
 			if (bLate)
 			{
-				fail(FString::Format("texture budget: {} of the {} evicted texture(s) published again within {} s of {}'s return", reloaded,
-					state.BudgetEvicted.size(), TextureStepTimeoutSeconds, BudgetEntity));
+				fail(FString::Format("texture budget: {} of the {} evicted texture(s) published again, its mesh {} within {} s of {}'s return", reloaded,
+					state.BudgetEvicted.size(), bRewritten ? "written again" : "not written again", TextureStepTimeoutSeconds, BudgetEntity));
 			}
 			return;
 		}
 		const uint64 decoded = assets::GetImagesDecodedCount();
-		const assets::STexturePoolStats stats = pool.GetStats();
-		Check(stats.Failed == state.BudgetFailed && decoded == state.BudgetDecoded && pool.GetResidentBytes() <= pool.GetBudgetBytes(),
+		const assets::STexturePoolStats textures = pool.GetStats();
+		Check(textures.Failed == state.BudgetFailed && decoded == state.BudgetDecoded && pool.GetResidentBytes() <= pool.GetBudgetBytes(),
 			FString::Format("texture budget: evicted {}, resident {:.1f} MiB <= budget {:.1f} MiB, reloaded {}; then {:.1f} MiB <= {:.1f} MiB, "
 				"failed {} -> {}, images decoded {} -> {} (the evicted textures came back from the DDC)", state.BudgetEvicted.size(),
 				state.BudgetResident / MiB, state.BudgetBytes / MiB, reloaded, pool.GetResidentBytes() / MiB, pool.GetBudgetBytes() / MiB,
-				state.BudgetFailed, stats.Failed, state.BudgetDecoded, decoded));
+				state.BudgetFailed, textures.Failed, state.BudgetDecoded, decoded));
+		// M9a decisions 2, 25 (piece V9): the mesh's buffers released after its model's 600 undrawn Updates and written again from
+		// its CPU blocks on the model's return - one cooked upload and one cooked BLAS build more, its bytes the same as before -
+		// with no load: the model's and the mesh's slots the same, nothing translated or imported.
+		const uint64 translatedNow = translated();
+		const uint64 importsNow = assets::GetModelImportsCount();
+		// No load either (piece V9's refix): a load into the same slot (decision 2's reload of an owner whose dependency went) would move
+		// its ContentVersion, which nothing translated or imported does not rule out - the model's and the mesh's are the destroy's.
+		const uint32 modelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
+		const uint32 meshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
+		const bool bKept = assets::detail::FindResident(state.BudgetModelId) == state.BudgetModelSlot && mesh.Bytes == state.BudgetMesh.Bytes
+			&& stats.UploadsCooked == state.BudgetGeometry.UploadsCooked + 1u && stats.BlasBuiltCooked == state.BudgetGeometry.BlasBuiltCooked + 1u
+			&& translatedNow == state.BudgetTranslated && importsNow == state.BudgetImports && stats.ResidentBytes == state.BudgetGeometry.ResidentBytes
+			&& modelVersion == state.BudgetModelVersion && meshVersion == state.BudgetMeshVersion;
+		Check(bKept, FString::Format("geometry release: {:.1f} MiB released after 600 frames, re-uploaded on respawn, model handle kept ({}'s model slot {}: {} "
+			"once its entity let it go{}; content versions: model {} -> {}, mesh {} -> {}; cooked mesh uploads +{}, cooked blas builds +{}, translated +{}, "
+			"imports +{}; the pool's published bytes {:.1f} -> {:.1f} -> {:.1f} MiB)", state.BudgetMesh.Bytes / MiB, BudgetEntity, state.BudgetModelSlot.Index,
+			state.BudgetModelAfter, state.bBudgetModelHeld ? " (Ready throughout: no Cached revive here)" : " (Cached, revived in its slot)",
+			state.BudgetModelVersion, modelVersion, state.BudgetMeshVersion, meshVersion,
+			stats.UploadsCooked - state.BudgetGeometry.UploadsCooked, stats.BlasBuiltCooked - state.BudgetGeometry.BlasBuiltCooked,
+			translatedNow - state.BudgetTranslated, importsNow - state.BudgetImports, state.BudgetGeometry.ResidentBytes / MiB,
+			state.BudgetGeometryResident / MiB, stats.ResidentBytes / MiB));
 		state.BudgetEvicted.clear();
 		state.Edit = EEdit::Done;
 		return;
@@ -1725,6 +2059,262 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		return;
 	}
 }
+
+/**
+ * The scratch copy's model reload (M9a decision 33; piece V9), one state a frame, after the other file edits and before the
+ * texture edits (nothing else writes the copy meanwhile): Duck's buffer (Duck0.bin, a companion of Duck.gltf) rewritten through
+ * the copy's asset writer with the same bytes but one vertex moved (the first POSITION float scaled by a factor of the copy's
+ * provider, so the Git and None runs of one verify each move it to a value no earlier run over that DDC built); polled until
+ * the mesh's ContentVersion moved and the pool published the replacement, the manager idle (at most DataEditTimeoutSeconds):
+ * Translate and Assimp ran once more, the mesh was replaced once and written once more, Duck's BLAS built once more, every
+ * other published mesh's buffers untouched and the model's slot kept ("model reloaded: Duck version <a> -> <b>, after <n>
+ * frames; ..."). The model's and its materials' ContentVersions are reported, not required: WatchedReloadTest's Duck, with no
+ * Remap, reloads neither, but Demo's Duck, whose materials are Remap targets, was seen reloading its model. Then the bytes are
+ * written back and that reload awaited too, so the copy's later runs and its owner restart start from the template's bytes
+ * (which the DDC holds: no build of the restore).
+ */
+struct SModelSmoke
+{
+	enum class EStep : uint8 { Idle, AwaitOthers, AwaitReload, AwaitRestore, Done };
+	EStep Step = EStep::Idle;
+	uint64 Deadline = 0u;
+	uint64 EditFrame = 0u;
+	std::filesystem::path File;                // the buffer
+	std::vector<uint8> Original;               // its bytes before the edit
+	std::vector<uint8> Edited;
+	assets::HAsset ModelSlot;
+	assets::HAsset MeshSlot;
+	uint32 ModelVersion = 0u;
+	uint32 MeshVersion = 0u;                   // the mesh slot's ContentVersion before the step's write
+	assets::SGeometryPoolStats Stats;          // the pool's figures before the edit
+	uint64 Translated = 0u;
+	uint64 Imports = 0u;
+	std::vector<std::pair<assets::HAsset, uint32>> Others;   // every other published mesh and the ContentVersion it was written from
+	std::vector<std::pair<assets::HAsset, uint32>> Materials;   // the model's materials and their slots' ContentVersions
+	bool bWatching = false;
+};
+
+SModelSmoke& GetModelSmoke ()
+{
+	static SModelSmoke state;
+	return state;
+}
+
+bool AreModelEditsPending ()
+{
+	const SModelSmoke& state = GetModelSmoke();
+	return state.Step != SModelSmoke::EStep::Idle && state.Step != SModelSmoke::EStep::Done;
+}
+
+void UpdateModelEdits (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bool, FStringView)> Check, TFunctionRef<void (FStringView)> Log,
+	TFunctionRef<void (const std::filesystem::path&, FStringView)> Flush, TFunctionRef<void (bool)> Watch)
+{
+	using EStep = SModelSmoke::EStep;
+	SModelSmoke& state = GetModelSmoke();
+	if (state.Step == EStep::Idle || state.Step == EStep::Done)
+	{
+		return;
+	}
+	graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	graphics::CGpuGeometryPool& pool = scene.GetGeometry();
+	const bool bLate = platform::ReadTimestamp() >= state.Deadline;
+	const uint64 frames = Engine.GetFrameIndex() - state.EditFrame;
+	const auto translated = [&Engine] () -> uint64
+	{
+		const assets::CBuildService* const service = Engine.GetAssetStage() != nullptr ? Engine.GetAssetStage()->GetBuildService() : nullptr;
+		return service != nullptr ? service->GetCounters().Translated : 0u;
+	};
+	const auto done = [&] ()
+	{
+		if (state.bWatching)
+		{
+			state.bWatching = false;
+			Watch(false);
+		}
+		state.Step = EStep::Done;
+	};
+	const auto fail = [&] (FStringView What)
+	{
+		Check(false, What);
+		done();
+	};
+
+	switch (state.Step)
+	{
+	case EStep::AwaitOthers:
+	{
+		if (bOthersPending || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail("the model reload starts once the other file edits are done and the asset manager is idle");
+			}
+			return;
+		}
+		FString path;
+		const std::optional<std::filesystem::path> gltf = FindAssetFile(Engine, DemoReloadedModel, path);
+		state.ModelSlot = assets::detail::FindResident(assets::GetIdOf(DemoReloadedModel));
+		const auto* const model = static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(state.ModelSlot));
+		if (!gltf.has_value() || !state.ModelSlot.IsValid() || model == nullptr || !model->Mesh.Handle.IsValid())
+		{
+			Log("  skip  model reload: this project has no resident Duck.gltf (Demo's) to reload");
+			done();
+			return;
+		}
+		state.File = gltf->parent_path() / DemoReloadedBuffer.ToPath();
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(state.File);
+		state.MeshSlot = model->Mesh.Handle;
+		state.ModelVersion = assets::detail::GetContentVersion(state.ModelSlot);
+		state.Materials.clear();
+		for (const assets::TAssetHandle<graphics::SMaterial>& material : model->Materials)
+		{
+			state.Materials.emplace_back(material.Handle, assets::detail::GetContentVersion(material.Handle));
+		}
+		state.MeshVersion = assets::detail::GetContentVersion(state.MeshSlot);
+		state.Stats = pool.GetStats();
+		state.Translated = translated();
+		state.Imports = assets::GetModelImportsCount();
+		state.Others.clear();
+		ui::CLoadedAssetsModel loaded;
+		loaded.Refresh(Engine.GetAssets().GetStreamableManager());
+		for (uint32 i = 0u; i < loaded.GetRowCount(); ++i)
+		{
+			const ui::SLoadedAssetRow row = loaded.DescribeRow(i);
+			const assets::SGeometryPoolSlotState slot = row.Slot.IsValid() && !row.bReload && row.AssetType == "frt.Mesh" && row.Slot != state.MeshSlot
+				? pool.GetSlotState(row.Slot) : assets::SGeometryPoolSlotState {};
+			if (slot.bPublished)
+			{
+				state.Others.emplace_back(row.Slot, slot.PublishedContentVersion);
+			}
+		}
+		const bool bPublished = pool.GetSlotState(state.MeshSlot).bPublished;
+		Check(bytes.has_value() && bytes->size() >= DuckFirstPositionByte + sizeof(float) && bPublished, FString::Format("model reload: {}'s mesh "
+			"(slot {}) is published and its buffer {} holds {} byte(s)", path, state.MeshSlot.Index, DemoReloadedBuffer, bytes.has_value() ? bytes->size() : 0u));
+		if (!bytes.has_value() || bytes->size() < DuckFirstPositionByte + sizeof(float) || !bPublished)
+		{
+			done();
+			return;
+		}
+		// The first vertex moved: its POSITION.x scaled, by a factor of the copy's provider.
+		assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+		const assets::IVcsProvider* const provider = registry != nullptr && registry->GetRepairs() != nullptr
+			? registry->GetRepairs()->GetProvider(assets::ProjectMountId) : nullptr;
+		const float factor = provider != nullptr && provider->GetName() == FStringView("Git") ? 0.5f : 0.25f;
+		state.Original = *bytes;
+		state.Edited = *bytes;
+		float x = 0.0f;
+		std::memcpy(&x, state.Edited.data() + DuckFirstPositionByte, sizeof(float));
+		const float moved = x * factor;
+		std::memcpy(state.Edited.data() + DuckFirstPositionByte, &moved, sizeof(float));
+		state.bWatching = true;
+		Watch(true);
+		const FString why = WriteThroughAssetWriter(Engine, state.File, state.Original, state.Edited, "smoke-reload-model-buffer");
+		Check(why.IsEmpty(), FString::Format("{}'s first vertex moved (x {} -> {}) through the copy's asset writer{}{}", DemoReloadedBuffer, x, moved,
+			why.IsEmpty() ? "" : ": ", why));
+		if (!why.IsEmpty())
+		{
+			done();
+			return;
+		}
+		Flush(state.File.parent_path(), "the model buffer's change");
+		state.Step = EStep::AwaitReload;
+		state.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+		state.EditFrame = Engine.GetFrameIndex();
+		return;
+	}
+	case EStep::AwaitReload:
+	{
+		// The mesh's shadow swaps into its slot (ContentVersion + 1) and the pool publishes the replacement it admitted from it in a
+		// later tick (S1-53); the scene's model entry then builds Duck's BLAS again. Polled until both happened and nothing loads.
+		const uint32 version = assets::detail::GetContentVersion(state.MeshSlot);
+		const assets::SGeometryPoolSlotState mesh = pool.GetSlotState(state.MeshSlot);
+		const assets::SGeometryPoolStats stats = pool.GetStats();
+		const bool bDone = version > state.MeshVersion && mesh.bPublished && mesh.PublishedContentVersion == version && stats.Replaced > state.Stats.Replaced
+			&& stats.BlasBuilt > state.Stats.BlasBuilt && scene.IsStreamingIdle() && Engine.GetAssets().GetStreamableManager().IsIdle();
+		if (!bDone)
+		{
+			if (bLate)
+			{
+				fail(FString::Format("model reloaded: Duck's mesh within {} s (version {} -> {}, published from {}, replaced {} -> {}, blas built {} -> {})",
+					DataEditTimeoutSeconds, state.MeshVersion, version, mesh.PublishedContentVersion, state.Stats.Replaced, stats.Replaced, state.Stats.BlasBuilt,
+					stats.BlasBuilt));
+			}
+			return;
+		}
+		uint32 untouched = 0u;
+		for (const auto& [slot, published] : state.Others)
+		{
+			const assets::SGeometryPoolSlotState other = pool.GetSlotState(slot);
+			untouched += other.bPublished && other.PublishedContentVersion == published ? 1u : 0u;
+		}
+		const uint64 translatedNow = translated();
+		const uint64 importsNow = assets::GetModelImportsCount();
+		// The model keeps its slot (its mesh handle names the same slot, whose payload the reload swapped); whether its own payload
+		// and its materials' were swapped too (equal bytes are cut off by G4's rule, AssetType.h) is reported, not required: the
+		// brief's requirement is the mesh's, and no other mesh's buffers touched.
+		const bool bModelKept = assets::detail::FindResident(assets::GetIdOf(DemoReloadedModel)) == state.ModelSlot;
+		const uint32 modelVersion = assets::detail::GetContentVersion(state.ModelSlot);
+		uint32 materialsReloaded = 0u;
+		for (const auto& [slot, before] : state.Materials)
+		{
+			materialsReloaded += assets::detail::GetContentVersion(slot) != before ? 1u : 0u;
+		}
+		Check(translatedNow == state.Translated + 1u && importsNow == state.Imports + 1u && stats.Replaced == state.Stats.Replaced + 1u
+			&& stats.BlasBuilt == state.Stats.BlasBuilt + 1u && stats.BlasBuiltCooked == state.Stats.BlasBuiltCooked + 1u
+			&& stats.UploadsCooked == state.Stats.UploadsCooked + 1u && untouched == state.Others.size() && bModelKept,
+			FString::Format("model reloaded: Duck version {} -> {}, after {} frames; translated +{}, imports +{}, replaced +{}, blas built +{}, cooked mesh "
+				"uploads +{}, the other {} published meshes untouched ({} of them); the model's slot {} (its version {} -> {}), {} of its {} materials reloaded",
+				state.MeshVersion, version, frames, translatedNow - state.Translated, importsNow - state.Imports, stats.Replaced - state.Stats.Replaced,
+				stats.BlasBuilt - state.Stats.BlasBuilt, stats.UploadsCooked - state.Stats.UploadsCooked, state.Others.size(), untouched,
+				bModelKept ? "kept" : "not kept", state.ModelVersion, modelVersion, materialsReloaded, state.Materials.size()));
+		// The buffer's bytes back, so the copy's later runs start from the template's (which the DDC holds).
+		state.MeshVersion = version;
+		const FString why = WriteThroughAssetWriter(Engine, state.File, state.Edited, state.Original, "smoke-restore-model-buffer");
+		if (!why.IsEmpty())
+		{
+			fail(FString::Format("model reload: {}'s bytes written back through the copy's asset writer: {}", DemoReloadedBuffer, why));
+			return;
+		}
+		Flush(state.File.parent_path(), "the model buffer's restore");
+		state.Step = EStep::AwaitRestore;
+		state.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+		state.EditFrame = Engine.GetFrameIndex();
+		return;
+	}
+	case EStep::AwaitRestore:
+	{
+		const uint32 version = assets::detail::GetContentVersion(state.MeshSlot);
+		const assets::SGeometryPoolSlotState mesh = pool.GetSlotState(state.MeshSlot);
+		if (version <= state.MeshVersion || !mesh.bPublished || mesh.PublishedContentVersion != version || !scene.IsStreamingIdle()
+			|| !Engine.GetAssets().GetStreamableManager().IsIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("model reload: Duck's mesh back to the template's bytes within {} s (version {} -> {}, published from {})",
+					DataEditTimeoutSeconds, state.MeshVersion, version, mesh.PublishedContentVersion));
+			}
+			return;
+		}
+		Log(FString::Format("  model reload: {}'s bytes written back, its mesh published again at version {} after {} frames", DemoReloadedBuffer, version,
+			frames));
+		done();
+		return;
+	}
+	case EStep::Idle:
+	case EStep::Done:
+		return;
+	}
+}
+}
+
+CEditorSmokeTest::~CEditorSmokeTest ()
+{
+	// A run closed in the middle of the texture budget step (a WM_CLOSE): its destroyed entity (engine memory) and the request that
+	// was bringing its model back (the manager's) go now, while the engine runs, not at static destruction after it.
+	STextureSmoke& texture = GetTextureSmoke();
+	texture.BudgetRequest.Release();
+	texture.BudgetKept.Reset();
+	texture.BudgetEvicted.clear();
 }
 
 CEditorSmokeTest::CEditorSmokeTest (const config::CConfig& Config)
@@ -1755,7 +2345,7 @@ void CEditorSmokeTest::WriteInputOverrides (FStringView Text)
 	platform::WriteFileText(OutputDir / "EditorInput.ini", Text);
 }
 
-void CEditorSmokeTest::TouchGameBuild (CEditor& Editor)
+void CEditorSmokeTest::TouchGameBuild (CEditor& Editor, CEngine& Engine, bool bUnsavedEdit)
 {
 	// What a build of the game module looks like to the editor, short of compiling one: a
 	// newer write time on the DLL it watches. The editor looks at it on the next frame.
@@ -1770,6 +2360,71 @@ void CEditorSmokeTest::TouchGameBuild (CEditor& Editor)
 	std::filesystem::last_write_time(build, std::filesystem::file_time_type::clock::now(), ec);
 	Check(!ec, "the game module's DLL takes a newer write time");
 	Editor.PollGameModuleNow();
+	// M9a decision 44: the reload's figures from here to the rebuilt world's fourth rendered frame (UpdateModuleReloadFigures).
+	if (const CAssetStage* const stage = Engine.GetAssetStage())
+	{
+		SReloadSmoke& reload = GetReloadSmoke();
+		reload.bArmed = true;
+		reload.bReloaded = false;
+		reload.bBuildsAllowed = bUnsavedEdit;
+		reload.Reloads = Editor.GetGameReloads();
+		reload.Before = stage->GetFigures();
+		reload.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+	}
+}
+
+void CEditorSmokeTest::UpdateModuleReloadFigures (CEditor& Editor, CEngine& Engine)
+{
+	SReloadSmoke& reload = GetReloadSmoke();
+	if (!reload.bArmed)
+	{
+		return;
+	}
+	const graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	const bool bLate = platform::ReadTimestamp() >= reload.Deadline;
+	if (!reload.bReloaded)
+	{
+		// The reload ran at this frame's start (CEditor::PollGameModule, before the commands and this Update), before any
+		// frame of the rebuilt world rendered: the frames are counted from the scene's Update count now.
+		if (Editor.GetGameReloads() > reload.Reloads)
+		{
+			reload.bReloaded = true;
+			reload.BaseUpdates = scene.GetUpdateCount();
+		}
+		else if (bLate)
+		{
+			Check(false, FString::Format("module reload: the editor reloaded the game module within {} s", DataEditTimeoutSeconds));
+			reload.bArmed = false;
+		}
+		return;
+	}
+	const uint64 frames = scene.GetUpdateCount() - reload.BaseUpdates;
+	if (frames < ModuleReloadFrames)
+	{
+		if (bLate)
+		{
+			Check(false, FString::Format("module reload: the rebuilt world rendered {} frames within {} s, not {}", frames, DataEditTimeoutSeconds,
+				ModuleReloadFrames));
+			reload.bArmed = false;
+		}
+		return;
+	}
+	// What the reload did by the end of the rebuilt world's fourth frame (decision 44, the stage's own line's span): no Assimp import,
+	// no cooked mesh written or given a BLAS again (their scene entries and buffers survived the world, decision 31), the world's
+	// transients drawn again (registered again by its BuildWorld, decision 34).
+	const SAssetStageFigures after = Engine.GetAssetStage()->GetFigures();
+	const auto delta = [] (auto After, auto Before) { return After - std::min(After, Before); };
+	const uint64 imports = delta(after.Imports, reload.Before.Imports);
+	const uint32 uploads = delta(after.CookedMeshUploads, reload.Before.CookedMeshUploads);
+	const uint32 blas = delta(after.CookedBlasBuilds, reload.Before.CookedBlasBuilds);
+	const uint32 transients = delta(after.TransientMeshes, reload.Before.TransientMeshes);
+	// Decision 44's builds 0 (piece V9's refix): nothing builds at the edit-mode and play-mode reloads; only V19's reload, whose unsaved
+	// edit's document builds again in memory for the new module, may.
+	const uint64 builds = delta(after.Builds, reload.Before.Builds);
+	Check(imports == 0u && uploads == 0u && blas == 0u && transients > 0u && (builds == 0u || reload.bBuildsAllowed), FString::Format("module reload: imports {}, "
+		"cooked mesh uploads {}, cooked blas builds {}, transient meshes {}, frames {} (resident {} -> {}, builds {}{})", imports, uploads, blas, transients, frames,
+		reload.Before.Resident, after.Resident, builds, reload.bBuildsAllowed ? ", an unsaved edit rides it" : ""));
+	reload.bArmed = false;
 }
 
 void CEditorSmokeTest::WatchFiles (CEngine& Engine, bool bOn, std::initializer_list<std::filesystem::path> OnlyUnder)
@@ -1883,6 +2538,7 @@ void CEditorSmokeTest::ArmMaterialEntriesCheck (CEngine& Engine, FStringView Aft
 	// entries and no Pump has run since: a Finalize in the next frame's Pump cannot make it see a material no Update has
 	// seen. One still pending waits for the newer event's Update too.
 	EntriesCheckAfter = EntriesCheckAfter.IsEmpty() ? FString(After) : FString::Format("{} and {}", EntriesCheckAfter, After);
+	EntriesCheckDeadline = platform::MakeDeadline(DataEditTimeoutSeconds);
 	Engine.GetRenderer()->GetScene().RequestMaterialEntriesCheck();
 }
 
@@ -1895,7 +2551,14 @@ void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
 	const std::optional<graphics::CGpuScene::SMaterialEntriesCheck>& check = Engine.GetRenderer()->GetScene().GetRequestedMaterialEntriesCheck();
 	if (!check.has_value())
 	{
-		return;   // no rendered Update since the event: the GPU scene has not seen it yet
+		// No Update ran it: the renderer stopped describing frames. The run fails and can still end (the exit waits for no armed check).
+		if (platform::ReadTimestamp() >= EntriesCheckDeadline)
+		{
+			Check(false, FString::Format("material entries: checked after {} within {} s (no GPU scene Update ran the check)", EntriesCheckAfter,
+				DataEditTimeoutSeconds));
+			EntriesCheckAfter.Clear();
+		}
+		return;
 	}
 	// "<n> checked after <what>, <u> undrawn": verify reads n per template (MATERIAL_ENTRIES) and requires the suffix.
 	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}, {} undrawn{}{}", check->Checked,
@@ -1966,6 +2629,146 @@ void CEditorSmokeTest::CheckFloorMaterial (CEditor& Editor, CEngine& Engine)
 		Log(FString::Format("  read-only because {}", document->GetReadOnlyReason()));
 	}
 	Capture(Engine, "23_inspector_material");
+}
+
+void CEditorSmokeTest::OpenBaseMaterial (CEditor& Editor, CEngine& Engine)
+{
+	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr)
+	{
+		return;   // the registry step logged the skip
+	}
+	const assets::CRegistryView& view = registry->Live();
+	const std::optional<assets::SRecordId> record = view.Find(assets::GetIdOf(DemoBaseMaterial));
+	assets::SAssetData data;
+	if (!record.has_value() || !view.GetRecord(*record, data))
+	{
+		Log("  skip  inspector over a material's base: this project has no Duck_mat1.frt (no record of its GUID)");
+		return;
+	}
+	BaseMaterial = data.Id;
+	BaseMaterialPath = data.MountPath;
+	const std::optional<SInspectorTarget> target = MakeInspectorTarget(view, *record);
+	Check(target.has_value() && target->Type == reflect::core_types::Get().Material, FString::Format("the inspector can show {} as frt.Material",
+		BaseMaterialPath));
+	if (target.has_value())
+	{
+		Editor.GetInspector().Open(*target);
+	}
+}
+
+void CEditorSmokeTest::CheckBaseMaterial (CEditor& Editor, CEngine& Engine)
+{
+	// The line's reader over documents the Material builder reads as having no base (piece V9's refix; reflect::ReadAssetRefNode, as
+	// the builder reads base:): no line for `base: null`, `base: { $asset: null }`, a text base (DATA009) or none; and for a base whose
+	// GUID no record has, its path hint and label. In every project (no record needed).
+	{
+		const FStringView noBase[] = { "$type: frt.Material\nbase: null\n", "$type: frt.Material\nbase: { $asset: null }\n",
+			"$type: frt.Material\nbase: /Project/Models/Duck/Duck.gltf\n", "$type: frt.Material\nroughness: 1\n" };
+		uint32 silent = 0u;
+		for (const FStringView text : noBase)
+		{
+			reflect::CDataTree tree;
+			silent += reflect::ParseYaml(text, tree) && DescribeMaterialBaseOf(tree.GetRoot(), nullptr).IsEmpty() ? 1u : 0u;
+		}
+		reflect::CDataTree unknown;
+		const bool bParsed = reflect::ParseYaml("$type: frt.Material\nbase: { $asset: 0123456789abcdef0123456789abcdef, sub: \"material:#default\", "
+			"path: /Project/Models/Duck/Duck.gltf }\n", unknown);
+		const FString named = bParsed ? DescribeMaterialBaseOf(unknown.GetRoot(), nullptr) : FString();
+		Check(silent == std::size(noBase) && named.View().StartsWith("values not set here come from /Project/Models/Duck/Duck.gltf#material:#default; "),
+			FString::Format("inspector: no base line over {} of the {} documents with no base (null, $asset: null, a text base, none); '{}' over a base no "
+				"record has", silent, std::size(noBase), named));
+	}
+	if (!BaseMaterial.IsValid())
+	{
+		return;
+	}
+	// M9a decision 63: a material document with a base: says above its fields where the values it leaves out come from - the
+	// line the inspector's header draws (DescribeMaterialBase), over the document the inspector has open, the base named as the
+	// registry names its GUID now.
+	CInspectorPanel& inspector = Editor.GetInspector();
+	assets::CDocumentAccess* access = inspector.GetAccess();
+	const assets::CDataDocument* document = access != nullptr && inspector.GetTarget().Id == BaseMaterial ? access->GetDocument() : nullptr;
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	const FString line = document != nullptr ? DescribeMaterialBase(*document, &registry->Live()) : FString();
+	// What the header drew for that document in its last Draw (piece V9's refix: the line on screen, not only the formatter's answer).
+	const FString drawn = document != nullptr ? GetDrawnMaterialBase(*document) : FString();
+	Check(inspector.bOpen && document != nullptr && line.View().StartsWith("values not set here come from /") && drawn == line, FString::Format("inspector: {} "
+		"shows '{}' above its fields{}", MountPathName(BaseMaterialPath), document != nullptr ? drawn : FString("no document"),
+		drawn == line ? FString() : FString::Format(" (the header drew '{}', the document's base gives '{}')", drawn, line)));
+	inspector.bOpen = false;
+}
+
+void CEditorSmokeTest::ReadEditWorldForPlay (CEditor& Editor, CEngine& Engine)
+{
+	SPlaySmoke& play = GetPlaySmoke();
+	play.bArmed = true;
+	play.PlayFrame = Engine.GetFrameIndex();
+	play.PlayUpdates = Engine.GetRenderer()->GetScene().GetUpdateCount();
+	play.PlaySlots = CountLiveSlots(Engine);
+	CollectModelHandles(Editor.GetEditWorld(), play.Legacy, play.Ecs);
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	play.PublicRefs.clear();
+	const auto note = [&] (assets::HAsset Slot)
+	{
+		if (std::none_of(play.PublicRefs.begin(), play.PublicRefs.end(), [Slot] (const auto& Entry) { return Entry.first == Slot; }))
+		{
+			play.PublicRefs.emplace_back(Slot, model.DescribeSlot(Slot).PublicRefs);
+		}
+	};
+	for (const auto& [name, slot] : play.Legacy)
+	{
+		note(slot);
+	}
+	for (const assets::HAsset slot : play.Ecs)
+	{
+		note(slot);
+	}
+}
+
+void CEditorSmokeTest::CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine)
+{
+	// M9a decision 45: the play world (CWorldScene::Clone) after its first rendered frame - its first extraction and GPU scene
+	// Update ran - against the edit world: every cloned Comp_RenderModel names the edit world's model slot (the portal quad too,
+	// which the edit world's first extraction stored in its entity's component and the clone copied), each model slot's public
+	// refs rose by exactly its copies, and the slots are those of the edit world's first idle (no load, no transient made).
+	SPlaySmoke& play = GetPlaySmoke();
+	const CPlaySession& session = Editor.GetPlaySession();
+	CWorldScene* const world = session.GetWorld();
+	// Rendered (piece V9's refix): since the edit world was read, frame 150's edit-world Update and the play world's first one, frame 151's.
+	const uint64 rendered = Engine.GetRenderer()->GetScene().GetUpdateCount() - play.PlayUpdates;
+	if (!play.bArmed || !session.IsPlaying() || world == nullptr || rendered < 2u)
+	{
+		Check(false, FString::Format("play shares handles: the play world runs after its first rendered frame, the edit world read before Play (GPU scene "
+			"Updates since: {}, not at least 2)", rendered));
+		return;
+	}
+	std::vector<std::pair<FString, assets::HAsset>> legacy;
+	std::vector<assets::HAsset> ecs;
+	CollectModelHandles(*world, legacy, ecs);
+	const bool bSameHandles = legacy == play.Legacy && ecs == play.Ecs;
+	const uint32 models = static_cast<uint32>(legacy.size() + ecs.size());
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	FString firstRefs;
+	for (const auto& [slot, before] : play.PublicRefs)
+	{
+		const uint32 copies = static_cast<uint32>(std::count_if(legacy.begin(), legacy.end(), [slot] (const auto& Entry) { return Entry.second == slot; })
+			+ std::count(ecs.begin(), ecs.end(), slot));
+		const uint32 now = model.DescribeSlot(slot).PublicRefs;
+		if (firstRefs.IsEmpty() && now != before + copies)
+		{
+			firstRefs = FString::Format("; {}: public refs {} -> {}, its copies {}", model.DescribeSlot(slot).Name, before, now, copies);
+		}
+	}
+	const uint32 slots = CountLiveSlots(Engine);
+	const bool bIdleBase = play.bIdleSeen && play.IdleFrame <= play.PlayFrame;
+	const uint32 base = bIdleBase ? play.IdleSlots : play.PlaySlots;
+	Check(bSameHandles && firstRefs.IsEmpty() && models > 0u && slots == base && slots == play.PlaySlots, FString::Format("play shares handles: models {}, "
+		"slots {}{}; the play world's {} entity model(s) and {} ECS model(s) {} the edit world's{}; {} slots {} (the edit world's {} {} slots, {} before Play)",
+		models, slots >= base ? "+" : "-", slots >= base ? slots - base : base - slots, legacy.size(), ecs.size(), bSameHandles ? "are" : "are not", firstRefs,
+		slots, slots == base ? "now" : "now, not", bIdleBase ? "first idle's" : "(not idle before Play)", base, play.PlaySlots));
 }
 
 void CEditorSmokeTest::BeginMaterialInspectorEdit ()
@@ -2680,6 +3483,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 				E.GetInspector().bOpen = false;
 			}
 		} },
+		// The inspector over a material document with a base: (M9a decision 63): Demo's Duck_mat1.frt, read-only in place, the line
+		// above its fields naming where the values it leaves out come from; a project without it skips these.
+		{ 26u, "inspector: a material with a base", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.OpenBaseMaterial(E, G); } },
+		{ 29u, "inspector names the material's base", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckBaseMaterial(E, G); } },
 		{ 30u, "docked", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			T.Check(E.GetViewport(EViewportTarget::Scene).GetFrame().bVisible, "the Scene view is visible");
@@ -2724,9 +3531,13 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.EditWorldHash = HashWorld(E.GetEditWorld());
 			// V22: every slot as the first Play finds it; each Stop must leave it so.
 			GetDataSmoke().BeforePlay = SnapshotSlots(G);
+			// M9a decision 45: the edit world's model handles and slots, which the clone must share.
+			T.ReadEditWorldForPlay(E, G);
 			E.Execute(EEditorCommand::Play);
 		} },
 		{ 151u, "play, first frame", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.Capture(G, "09_play_first_frame"); } },
+		// The play session started at frame 151's commands and its world rendered once that frame: the clone shares handles.
+		{ 152u, "play shares handles", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckPlaySharesHandles(E, G); } },
 		{ 190u, "playing", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			const CPlaySession& play = E.GetPlaySession();
@@ -2949,11 +3760,11 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(Distance(E.GetSceneCameraController().GetVelocity(), Vector3f(0.0f, 0.0f, 0.0f)) == 0.0f, "... and comes to a stop");
 		} },
 		// ---- game module hot reload: a build stood in for by a newer write time ----
-		{ 910u, "rebuild in edit mode", [] (CEditorSmokeTest& T, CEditor& E, CEngine&)
+		{ 910u, "rebuild in edit mode", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			T.GameReloads = E.GetGameReloads();
 			T.EditEntities = E.GetEditWorld().GetEntities().Count();
-			T.TouchGameBuild(E);
+			T.TouchGameBuild(E, G);
 		} },
 		{ 915u, "reloaded in edit mode", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
@@ -2967,7 +3778,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Capture(G, "15_reloaded");
 			E.Execute(EEditorCommand::Play);
 		} },
-		{ 945u, "rebuild while playing", [] (CEditorSmokeTest& T, CEditor& E, CEngine&)
+		{ 945u, "rebuild while playing", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			if (!T.bCanReload)
 			{
@@ -2976,7 +3787,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			const CPlaySession& play = E.GetPlaySession();
 			T.Check(play.IsPlaying() && play.GetWorld()->Clock.SimulatedFrames > 0u, "the reloaded game plays");
 			T.GameReloads = E.GetGameReloads();
-			T.TouchGameBuild(E);
+			T.TouchGameBuild(E, G);
 		} },
 		{ 950u, "reloaded while playing", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
@@ -3121,7 +3932,12 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			}
 			STextureSmoke& textures = GetTextureSmoke();
 			textures.Edit = STextureSmoke::EEdit::AwaitOthers;
-			textures.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 2.0);
+			// The other file edits and then the model reload (its two reloads) come first.
+			textures.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 3.0);
+			// M9a decision 33: the model reload first (UpdateModelEdits), which the texture edits wait for.
+			SModelSmoke& models = GetModelSmoke();
+			models.Step = SModelSmoke::EStep::AwaitOthers;
+			models.Deadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 2.0);
 		} },
 	};
 
@@ -3133,11 +3949,12 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	}
 	UpdateMaterialReload(Engine);
 	UpdateMaterialEntriesCheck(Engine);
+	UpdateModuleReloadFigures(Editor, Engine);
 	SDataSmoke& data = GetDataSmoke();
 	const bool bDataEdits = data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done;
 	if (bDataEdits)
 	{
-		UpdateDataEdits(Editor, Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [&] { TouchGameBuild(Editor); });
+		UpdateDataEdits(Editor, Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [&] { TouchGameBuild(Editor, Engine, true); });
 	}
 	UpdateMaterialInspectorEdit(Editor, Engine);
 	const auto check = [this] (bool bPassed, FStringView What) { Check(bPassed, What); };
@@ -3146,9 +3963,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	UpdateMeshChecks(Engine, check, log);
 	const bool bOtherEdits = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta || bDataEdits || bAwaitingMaterialReload
 		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty();
-	UpdateTextureEdits(Editor, Engine, bOtherEdits, check, log,
-		[this, &Engine] (const std::filesystem::path& Directory, FStringView What) { FlushWatcher(Engine, Directory, What); },
-		[this, &Engine] (bool bOn) { WatchFiles(Engine, bOn, { paths::GetProjectDir(), paths::GetShaderRootDir() }); });
+	const auto flush = [this, &Engine] (const std::filesystem::path& Directory, FStringView What) { FlushWatcher(Engine, Directory, What); };
+	const auto watch = [this, &Engine] (bool bOn) { WatchFiles(Engine, bOn, { paths::GetProjectDir(), paths::GetShaderRootDir() }); };
+	UpdateModelEdits(Engine, bOtherEdits, check, log, flush, watch);
+	UpdateTextureEdits(Editor, Engine, bOtherEdits || AreModelEditsPending(), check, log, flush, watch);
 	while (NextStep < std::size(steps) && frame >= steps[NextStep].Frame)
 	{
 		const SStep& step = steps[NextStep++];
@@ -3163,7 +3981,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty()
 		|| AreTextureChecksPending() || AreMeshChecksPending()
 		|| (GetTextureSmoke().Edit != STextureSmoke::EEdit::Idle && GetTextureSmoke().Edit != STextureSmoke::EEdit::Done)
-		|| GetTextureSmoke().bWatching;
+		|| GetTextureSmoke().bWatching || AreModelEditsPending() || GetReloadSmoke().bArmed;
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;

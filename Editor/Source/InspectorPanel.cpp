@@ -16,6 +16,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Engine/Engine.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/DataTreeArchive.h"
 #include "Reflect/TypeRegistry.h"
 #include "UI/ImGuiString.h"
 #include "Unicode/DisplayText.h"
@@ -422,8 +423,73 @@ void CInspectorPanel::RefreshProblems ()
 	}
 }
 
+/**
+ * What the inspector says above a material document's fields when the document names a base: (asset-manager M9a decision 63:
+ * C9's documents are the first with one) - "values not set here come from <base mount path>#<label>; greyed values show C++
+ * defaults, not the base's, until M11", the base's file as the registry's View names its GUID now (the reference's path hint
+ * without a record), its label the reference's sub. The inspector reads no base: layer before M11, so a value the document
+ * leaves out shows SMaterial's default greyed, not what the base gives it. Empty for any other document, and for a base: the
+ * Material builder reads as no base (`null`, `$asset: null`) or refuses (not a reference, a row: DATA009), read as the builder
+ * reads it (reflect::ReadAssetRefNode). DescribeMaterialBaseOf reads a document's tree from its Root. The editor's smoke test
+ * checks the line through these functions (EditorSmokeTest.cpp declares them) and GetDrawnMaterialBase.
+ */
+FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistryView* View)
+{
+	assets::SArchiveRef base;
+	if (Root.FindChild("$type").GetText() != FStringView("frt.Material") || !reflect::ReadAssetRefNode(Root.FindChild("base"), base) || base.IsNull()
+		|| base.IsRow())
+	{
+		return {};
+	}
+	FString path = base.Path;
+	assets::SAssetData data;
+	if (const std::optional<assets::SRecordId> record = View != nullptr ? View->Find(assets::SAssetId { base.Id.Guid, 0u }) : std::nullopt;
+		record.has_value() && View->GetRecord(*record, data))
+	{
+		path = data.MountPath;
+	}
+	if (!base.Sub.IsEmpty())
+	{
+		path = FString::Format("{}#{}", path, base.Sub);
+	}
+	else if (base.Id.SubId != 0u)
+	{
+		path = FString::Format("{}#${:016x}", path, base.Id.SubId);   // a sub-asset by its native id
+	}
+	return FString::Format("values not set here come from {}; greyed values show C++ defaults, not the base's, until M11", path);
+}
+
+FString DescribeMaterialBase (const assets::CDataDocument& Document, const assets::CRegistryView* View)
+{
+	return DescribeMaterialBaseOf(Document.GetTree().GetRoot(), View);
+}
+
+namespace
+{
+// What DrawHeader last drew above a document's fields (M9a decision 63's line; empty: none), and for which document: what the
+// smoke test reads (GetDrawnMaterialBase), so the line on screen is checked, not only DescribeMaterialBase's answer.
+const assets::CDataDocument* GDrawnBaseDocument = nullptr;
+FString GDrawnBase;
+}
+
+FString GetDrawnMaterialBase (const assets::CDataDocument& Document)
+{
+	return &Document == GDrawnBaseDocument ? GDrawnBase : FString();
+}
+
 void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document)
 {
+	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+	const FString base = DescribeMaterialBase(Document, registry != nullptr && registry->IsInitialScanComplete() ? &registry->Live() : nullptr);
+	GDrawnBaseDocument = &Document;
+	GDrawnBase.Clear();
+	if (!base.IsEmpty())
+	{
+		ImGui::PushTextWrapPos(0.0f);
+		ImGui::TextDisabled("%s", unicode::ToDisplayText(base).CStr());
+		ImGui::PopTextWrapPos();
+		GDrawnBase = base;
+	}
 	const reflect::HDataNode root = Document.GetTree().GetRoot();
 	const FStringView type = root.FindChild("$type").GetText();
 	ImGui::TextDisabled("$type");
