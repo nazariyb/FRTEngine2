@@ -1764,6 +1764,7 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   build and edge cases, `GltfTranslateTest`, `GltfTranslateDirectTest`, `BuildServiceTranslateTest`, `MeshBuilderTest`,
   `MeshBuilderGoldenTest`, `ModelBuilderTest`, `MaterialFromModelTest`, `MaterialFromModelGoldenTest`, `AssetSpanTest`,
   `MeshTypesTest`, `ModelIntermediateTest`, `MeshTypeTest`, `ModelTypeTest`, `ModelClosure`, `StreamableSelfImport`,
+  `AssetRegistry`'s and `RulesEngine`'s importer-upgrade cases, `RegistryCatalog`'s former-GUID case,
   `StreamableTransient`, `TransientMeshGoldenTest`, `GpuRangeAllocatorTest`, `GpuPlacementWarpTest`, `GpuGeometryPoolTest`
   (over `Core-Test/Graphics/FakeGeometryDevice.h`, no GPU), `GpuGeometryPoolWarpTest`, the hardware `GpuPlacementGpuTest`
   and `GpuGeometryPoolGpuTest` (`FRT_GPU_TESTS=1`), `GpuSceneKeyTest`, `ModelFacadeTest`, `WorldClone`,
@@ -3010,9 +3011,11 @@ folders only. Invalid patterns are reported, never guessed at.
   golden's and no `RtVertices` chunk, no source image or model source in its raw `Content/`) and the mesh streaming
   benchmarks in its filter. The gate's own tests gain M9a's (`REGISTRY_GATE_TESTS`: the formats and the kernel, the
   labels, Translate and the build service's step, the builders and their goldens, placement, buffer writes, the
-  geometry pool, the mesh and model types and the revive rule, closures and zero-GUID imports, transients, the façade,
-  the GPU scene's keys, companion reloads and the cutoff, world clones, game asset types, the migration and models in
-  the cook; the hardware placement and pool tests are the GPU step's). Since M9a's S0a (decision 56) `FRT.bat verify
+  geometry pool, the mesh and model types and the revive rule, closures and zero-GUID imports, an importer's new
+  `AnalyzeVersion` reaching a warm registry, a `Remap` that replaces no edge, a former GUID handed to another record,
+  transients, the façade, the GPU scene's keys, companion reloads and the cutoff, world clones, game asset types, the
+  migration and models in the cook; the hardware placement and pool tests are the GPU step's). Since M9a's S0a
+  (decision 56) `FRT.bat verify
   --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option again or commas for several; a
   comma in a step's name is matched by `*`; a pattern that names no step of the mode fails the run, so `--steps` with
   `--quick` names quick steps), the docs step also fails on an unfilled placeholder in this file (two opening square

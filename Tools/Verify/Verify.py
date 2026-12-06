@@ -589,8 +589,9 @@ SMOKE_TEXTURES = ('Demo',)
 # (piece N9, from the brief's N9 section and the pieces' requests) its models' tests. The formats and the kernel: the
 # asset span (AssetSpanTest), the cooked mesh and model formats (MeshTypesTest), the intermediate (ModelIntermediateTest),
 # the labels and Assimp's material order (GltfLabelsTest, and GltfImporterTest's cases for the vocabulary, the reserved
-# labels, a colliding or unimported material and the builds and own edges a glTF names), the kernel's rules
-# (ModelKernelTest) and its golden from the pre-M9a import (ModelKernelGoldenTest, joined at K9's merge), and the
+# labels, a colliding or unimported material, the builds and own edges a glTF names and a Remap of its mesh or of a
+# material Assimp does not import, which replaces no edge), the kernel's rules (ModelKernelTest) and its golden from
+# the pre-M9a import (ModelKernelGoldenTest, joined at K9's merge), and the
 # migrations' record of a material's fields (MaterialFieldsTest, decision 61, joined at stage 0). The build side:
 # Translate (GltfTranslateTest, GltfTranslateDirectTest), the Translate step and the Upstream rule
 # (BuildServiceTranslateTest), the Mesh and Model builders (MeshBuilderTest, ModelBuilderTest) with the Mesh builder's
@@ -603,7 +604,11 @@ SMOKE_TEXTURES = ('Demo',)
 # (MeshStreamingBenchmarkTest, decision 46); the hardware GpuPlacementGpuTest and GpuGeometryPoolGpuTest are the
 # *GpuTest* step's (GPU_TESTS_FILTER). The runtime: the mesh and model types and the revive rule (MeshTypeTest,
 # ModelTypeTest, StreamableTransient), a model's closure and its zero-GUID imports (ModelClosure, StreamableSelfImport),
-# the transient meshes against the golden (TransientMeshGoldenTest), the facade (ModelFacadeTest), the GPU scene's
+# an importer's new AnalyzeVersion reaching a warm registry (AssetRegistry's case from a warm snapshot and from its
+# journal, RulesEngine's semantics hash over each importer's AnalyzeVersion: decision 51's first start), a former GUID
+# handed to another record listing what resolves through it (RegistryCatalog's case; these three and GltfImporterTest's
+# Remap case came with the S1 amendments' review round g12 and are named exactly, as their suites hold much else), the
+# transient meshes against the golden (TransientMeshGoldenTest), the facade (ModelFacadeTest), the GPU scene's
 # HAsset keys and decision 44's upload count after a rebuild (GpuSceneKeyTest), a companion's rewrite and the reload cutoff
 # (CompanionReload, StreamableReloadCutoff), a world clone sharing handles (the brief's WorldCloneTest is the suite
 # WorldClone) and module-owned game asset types (GameAssetTypeTest). The brief also names
@@ -654,12 +659,16 @@ REGISTRY_GATE_TESTS = (
         'AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild',
         'AMaterialAssimpDoesNotImportKeepsItsEntryFlaggedNoBuildAndHasNoBuild',
         'TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImageOrNativeMesh',
-        'TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARemapOrTheTypesFilterDropsOne')),
+        'TheRecordsEdgesToItsOwnSubAssetsAreItsModelsImportsAndARemapOrTheTypesFilterDropsOne',
+        'ARemapOfItsMeshOrOfAMaterialAssimpDoesNotImportReplacesNoEdgeAndPinsNothing')),
     'GltfTranslateTest.*', 'GltfTranslateDirectTest.*', 'BuildServiceTranslateTest.*', 'MeshBuilderTest.*',
     'ModelBuilderTest.*', 'MaterialFromModelTest.*', 'ModelBuildBenchmarkTest.*',
     'GpuRangeAllocatorTest.*', 'GpuPlacementWarpTest.*', 'GpuGeometryPoolTest.*', 'GpuGeometryPoolWarpTest.*',
     'GeometryPoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone', 'MeshStreamingBenchmarkTest.*',
     'MeshTypeTest.*', 'ModelTypeTest.*', 'StreamableTransient.*', 'ModelClosure.*', 'StreamableSelfImport.*',
+    'AssetRegistry.AnImporterUpgradeReAnalyzesItsRecordsFromAWarmSnapshotAndFromItsJournal',
+    'RulesEngine.TheSemanticsHashCoversEachImportersAnalyzeVersion',
+    'RegistryCatalog.AFormerGuidHandedToAnotherRecordInOneCommitListsWhatResolvesThroughIt',
     'TransientMeshGoldenTest.*', 'ModelFacadeTest.*', 'GpuSceneKeyTest.*', 'CompanionReload.*', 'StreamableReloadCutoff.*',
     'WorldClone.*', 'GameAssetTypeTest.*',
     'MigrateModels.*', 'ProblemList.ALeftoverModelMaterialDocumentBesideARemappedModelIsMig002OnceTheRootRecordsModelMaterials',
