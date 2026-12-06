@@ -1695,7 +1695,8 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   `Initialize`), which places them in 64 MiB heaps (`GpuHeapBlockBytes`; a larger resource gets a heap of its own),
   buffers at 64 KiB (`GpuBufferPlacementAlignment`); a placed resource leaves through `CDevice::Destroy` (the public
   `DeferRelease` logs an `[rhi]` error for one), its range returning with the frame's release fence, and
-  `CDevice::GetHeapAllocatorStats()` sums every allocator (the exit line's `heaps`). Placed memory is not zeroed:
+  `CDevice::GetHeapAllocatorStats()` sums every allocator (the geometry exit line's `heaps` counts the geometry pool's
+  own). Placed memory is not zeroed:
   every write covers its resource whole, and a range is placed again only after its previous resource's fence was
   reached on the CPU, so no aliasing barrier is needed. Acceleration structures and engine targets stay committed. A
   device of resource-heap tier 1 refuses placement with one `[rhi]` line, and every resource asked to be placed is then
@@ -1838,7 +1839,9 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   it only in case, each `FormerPath` only where dev resolves it to that record, and `path#key` through the table's path
   and its row key. `ALIASES`: live aliases, the id ledger's entries when `Safety.IdLedger` is on (a consolidated GUID's
   also for each cooked sub-asset, `{A, s}` → `{B, s}`), then each table's
-  row-key aliases (a pinned or renamed row's derived id → its id). Debug names are always written. The mount checks
+  row-key aliases (a pinned or renamed row's derived id → its id). A known limit (M9a): a ledger-retired id resolves in
+  a package, through those entries, but to nothing in a dev host, whose catalog rebuilds its aliases from the records' own redirects
+  alone (dev is the stricter; nothing ships broken). Debug names are always written. The mount checks
   every hash, the target, the `CookId` and every `TYPES` entry by name (`TypeVersion`, the cook `SchemaHash` and
   `DefaultsHash`; `LayoutHash` only for rows that load in place, none in M6), and refuses with `LOAD005`. Until M10's
   `ROWTABLES` a cooked `ResolveRow` or `path#key` answers the derived id of a key the table lacks, where dev answers
