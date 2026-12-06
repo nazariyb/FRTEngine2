@@ -123,9 +123,10 @@ class CEditor;
  * mesh's ContentVersion moved and the pool published the replacement ("[smoke] ok model reloaded: Duck version <a> -> <b>, after
  * <n> frames; translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1, the other <k> published meshes
  * untouched ..."), then its bytes written back; and in the texture budget step, Sponza's model let go by its entity (its id and
- * slot recorded, no handle kept), its mesh's buffers released after the 600 undrawn Updates and written again when the model,
- * requested by its id, is back in its slot ("[smoke] ok geometry release: <m> MiB released after 600 frames, re-uploaded on
- * respawn, model handle kept ...").
+ * slot recorded, no handle kept), its mesh's GPU use and its BLAS held through the 600 undrawn Updates and released after them,
+ * the model Ready while a load set holds it (Demo's World set) or else Cached, and its mesh's buffers written again when the
+ * model, requested by its id, is back in its slot with its and its mesh's ContentVersions unchanged ("[smoke] ok geometry
+ * release: <m> MiB released after 600 frames, re-uploaded on respawn, model handle kept ...").
  */
 class CEditorSmokeTest
 {
@@ -134,6 +135,11 @@ public:
 	static constexpr FStringLiteral AssetsPanelQuery = "type:Texture";
 
 	explicit CEditorSmokeTest (const config::CConfig& Config);
+	// Drops the engine memory the steps' file-scope state still holds (a run closed in the middle of a step: the texture budget's
+	// destroyed entity and its model request), while the engine runs (CEditor::ShutDown), not at static destruction.
+	~CEditorSmokeTest ();
+	CEditorSmokeTest (const CEditorSmokeTest&) = delete;
+	CEditorSmokeTest& operator= (const CEditorSmokeTest&) = delete;
 
 	// Every frame, after the editor applied its commands.
 	void Update (CEditor& Editor, CEngine& Engine);
@@ -156,7 +162,8 @@ private:
 	void CheckProblemsGoTo (CEditor& Editor, CEngine& Engine);
 	void CheckCameraController ();
 	// Makes the game module look rebuilt (the editor reloads it on the next frame) and arms the reload's figures (M9a decision 44).
-	void TouchGameBuild (CEditor& Editor, CEngine& Engine);
+	// bUnsavedEdit: a document the reload must build again is dirty (V19's reload), so its figures may count builds.
+	void TouchGameBuild (CEditor& Editor, CEngine& Engine, bool bUnsavedEdit = false);
 	// Each frame while armed: once the rebuilt world rendered its fourth frame, what the reload imported, uploaded and drew again.
 	void UpdateModuleReloadFigures (CEditor& Editor, CEngine& Engine);
 	// M9a decision 45: the edit world read just before the first Play; the play world checked after its first rendered frame.
@@ -237,6 +244,7 @@ private:
 	uint64 MaterialDeadline = 0u;              // platform::ReadTimestamp ticks
 	// ---- the material entries' check (CGpuScene::CheckMaterialEntries) ----
 	FString EntriesCheckAfter;                 // what it follows ("the world was built"); empty: none armed
+	uint64 EntriesCheckDeadline = 0u;          // platform::ReadTimestamp ticks: no GPU scene Update ran it by then
 	// ---- the inspector over materials (M7 decision 26) ----
 	assets::SAssetId FloorMaterial;            // Blank's Floor, while the inspector shows it in place
 	FString FloorMaterialPath;                 // its mount path
