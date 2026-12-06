@@ -13,7 +13,7 @@
  * label by GltfLabels' functions over the glTF's JSON, M9a decision 10), and the model's meta lists it in
  * `SubAssets.Remap` (`"<label>": { $asset: <document>, path: <document> }`), which the Model builder alone applies (decision
  * 16). One step of the migrate table (Migrations.h: the `model-materials` step's Run), run per repository root, dev only.
- * The step is unavailable until C9's availability commit, which follows its content commit (M7 decision 19).
+ * The step is available since C9's availability commit, which followed its content commit (M7 decision 19).
  *
  * Per root, nothing is written while:
  * - the root's Schemas/Migrations.yml does not record `material-refs` and `documents.material` (the legacy materials go
