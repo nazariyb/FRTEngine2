@@ -8,11 +8,6 @@ Types:
     Fields:
       CameraTranslation: { Kind: Custom, Type: frt.Vector3f }
       Shapes: { Kind: Array, Elements: [ RowRef ], Type: Array<RowRef<Blank.ShapeRow>> }
-  Blank.ShapeMaterial:
-    Kind: Enum
-    Role: Plain
-    Version: 1
-    Entries: [ Floor, Light, Shape ]
   Blank.ShapeMesh:
     Kind: Enum
     Role: Plain
@@ -21,13 +16,13 @@ Types:
   Blank.ShapeRow:
     Kind: Struct
     Role: TableRow
-    Version: 1
+    Version: 2
     Fields:
       CellsDeep: { Kind: UInt32, Type: uint32 }
       CellsWide: { Kind: UInt32, Type: uint32 }
       Depth: { Kind: Float, Type: float }
       Extent: { Kind: Custom, Type: frt.Vector3f }
-      Material: { Kind: Enum, Type: Blank.ShapeMaterial }
+      Material: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Material> }
       Mesh: { Kind: Enum, Type: Blank.ShapeMesh }
       Radius: { Kind: Float, Type: float }
       Slices: { Kind: UInt32, Type: uint32 }

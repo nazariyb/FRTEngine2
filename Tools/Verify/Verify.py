@@ -307,7 +307,7 @@ HEADLESS_CONFIG = 'Development-Headless'
 # The data assets and tables each template's world loads (M6 decision 42: Blank's scene and its shapes' table; Demo
 # builds its world in code), which its game runs must report loaded ("[assets] idle at frame ... (data <n>, ...").
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
-# The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
+# The materials each template's world loads (M7: through the material facade, frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
 # M9a (piece R9b, re-derived after C9's content commit 2ce29430, with the switch and I9's cook merged): Demo loads no
 # material through the facade any more; its 34 are the 4 standalone documents DemoGame.cpp preloads by FRT_ASSET (floor,
@@ -315,10 +315,16 @@ TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # Duck 2, Skull 2: every material of the three import tables), loaded through each model's hard closure where the deleted
 # _mat<N> loop requested them before. The material: sub-assets they replace are never loaded (each is a document's base:,
 # built only as an upstream, TEMPLATE_UPSTREAM_STEPS); the default material FromMesh gives a mesh made without one is not
-# in the count (MATERIAL_ENTRIES counts it). Blank's 3 still load through the facade (its BlankShapes.frt names paths; R9c
-# moves them). Seen as "material 34" and "material 3" in every run R9b made at 226f9484: the in-place smokes and
-# texture-contents runs (Debug, Development, empty and warm DDC), the capture A/Bs, the launcher module reloads and the
-# packaged smoke runs.
+# in the count (MATERIAL_ENTRIES counts it). Blank's 3 are its shapes' materials (Floor, Shape, Light), which no longer go
+# through the facade either (piece R9c, decision 43): a Blank.ShapeRow (version 2) names its material by a soft reference
+# (TSoftAssetRef: a table row holds no hard one, REF009), so BuildWorld, once the scene's wait has loaded the table,
+# preloads the materials of the rows it spawns into the world's load set, in spawn order and without repeats, and waits
+# again inside its loading phase (BlankGame.cpp:62-75); its four rows name three (Cube and Sphere both Shape). Seen as
+# "material 34" and "material 3" in every run R9b made at 226f9484: the in-place smokes and texture-contents runs (Debug,
+# Development, empty and warm DDC), the capture A/Bs, the launcher module reloads and the packaged smoke runs; and
+# "material 3" in every Blank run R9c made at 0747a149 (V9's steps merged): the in-place smokes (Debug, Development), the
+# scratch-copy smokes, the empty- and warm-DDC captures, the launcher module reloads, the headless load and the packaged
+# smoke run.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # M8 (decisions 10, 31; piece R8b): the textures each template's world claims through its materials (the GPU scene's claims,
 # frt.Texture assets), which its game and editor runs with a renderer must report loaded ("[assets] idle at frame ...
@@ -358,7 +364,7 @@ TEMPLATE_MODEL_STEPS = {'Demo': 6, 'Blank': 0}
 # call its BuildWorld makes (decision 34: never deduplicated, so Demo's Sphere and Light 1 are two slots of one call), derived
 # from its game module and content, never recorded from a run: Demo 7 - the ECS Floor (DemoGame.cpp:65, GenerateGrid), Pillar
 # (:71), Mirror (:80), Cube (:88), Sphere (:97, no material: a transient default material of its own), Light 1 (:117) and
-# Ceiling (:137, BuildFromScript); Blank 4, one per BlankShapes.frt row (Cube, Floor, Light, Sphere: BlankGame.cpp:99). Demo's
+# Ceiling (:137, BuildFromScript); Blank 4, one per BlankShapes.frt row (Cube, Floor, Light, Sphere: BlankGame.cpp:97). Demo's
 # portal quad (WorldExtraction.cpp:147-153, registered by frame 1's extraction) is a transient too, but hidden
 # (Options.bShowPortalMeshes false): no GPU use, no buffer, no BLAS (decision 25), so it is not among them. Each is drawn from
 # frame 1, so every run with a renderer gives each a GPU use: the geometry line's "transient" count once per build of the

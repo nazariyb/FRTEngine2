@@ -19,16 +19,6 @@ enum class EBlankShapeMesh : uint8
 	Sphere,
 };
 
-// A shape's material: one of the template's three material files (Content/Materials), which BuildWorld names. An enum, so
-// a typo cannot name a file the material library would create; a reference to the material asset replaces it once
-// materials are assets.
-enum class EBlankShapeMaterial : uint8
-{
-	Floor,
-	Shape,
-	Light,
-};
-
 // The divisions the engine's generators take (Graphics/MeshGeneration.cpp): a grid divides by CellsWide - 1 and
 // CellsDeep - 1, and a sphere asserts more than one slice and stack, so each needs at least 2; at most 1024 keeps every
 // vertex and index count far inside uint32. The fields' meta::Range (BlankData.cpp) holds a document to them where it is
@@ -54,7 +44,11 @@ struct SBlankShapeRow
 	float Radius = .5f;
 	uint32 Slices = 16u;
 	uint32 Stacks = 16u;
-	EBlankShapeMaterial Material = EBlankShapeMaterial::Shape;
+	// The material asset it is drawn with (the template's are Content/Materials' Floor, Shape and Light). A soft reference,
+	// as a table row's are (a hard one would load the whole table's closure with it: REF009), so BuildWorld preloads the
+	// rows' materials once the table is loaded. Null: FromMesh's default material. Until version 2 an enum of those three
+	// names, which Upgrade(1) turns into references (BlankData.cpp).
+	frt::assets::TSoftAssetRef<frt::graphics::SMaterial> Material;
 	Vector3f Translation = Vector3f(0.f);
 	bool bRayTraced = true;
 };
@@ -89,12 +83,6 @@ FRT_DECLARE_ENUM_REFLECTION(EBlankShapeMesh,
 	FRT_ENUM_ENTRY(EBlankShapeMesh, Cube),
 	FRT_ENUM_ENTRY(EBlankShapeMesh, Sphere));
 FRT_DECLARE_TYPE(EBlankShapeMesh, "Blank.ShapeMesh");
-
-FRT_DECLARE_ENUM_REFLECTION(EBlankShapeMaterial,
-	FRT_ENUM_ENTRY(EBlankShapeMaterial, Floor),
-	FRT_ENUM_ENTRY(EBlankShapeMaterial, Shape),
-	FRT_ENUM_ENTRY(EBlankShapeMaterial, Light));
-FRT_DECLARE_TYPE(EBlankShapeMaterial, "Blank.ShapeMaterial");
 
 FRT_DECLARE_TYPE(SBlankShapeRow, "Blank.ShapeRow");
 FRT_DECLARE_TYPE(SBlankSceneData, "Blank.SceneData");

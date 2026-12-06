@@ -12,14 +12,14 @@ mount /Project
     edge {f76cdedce397466ea378aca646519fc1} sub=6281acb4c96b0a1e flags=Hard|Row|Declared field=Shapes.0 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9445ecffd5fe5eda flags=Hard|Row|Declared field=Shapes.2 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9e5734eebaf62b99 flags=Hard|Row|Declared field=Shapes.3 Resolved
-  file /Project/Data/BlankShapes.frt Asset size=531 meta=Paired
+  file /Project/Data/BlankShapes.frt Asset size=846 meta=Paired
     record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary primary=BlankShapes
     sub Cube type=Blank.ShapeRow flags=-
       tag bRayTraced = true
       tag CellsDeep = 2
       tag CellsWide = 2
       tag Depth = 1
-      tag Material = 1
+      tag Material = e4816119c6a421d3
       tag Mesh = 1
       tag Radius = 0.5
       tag Slices = 16
@@ -31,7 +31,7 @@ mount /Project
       tag CellsDeep = 16
       tag CellsWide = 16
       tag Depth = 12
-      tag Material = 0
+      tag Material = 2b3a7051921a75a5
       tag Mesh = 0
       tag Radius = 0.5
       tag Slices = 16
@@ -43,7 +43,7 @@ mount /Project
       tag CellsDeep = 2
       tag CellsWide = 2
       tag Depth = 1
-      tag Material = 2
+      tag Material = ac27b2c9e27bc0cf
       tag Mesh = 2
       tag Radius = 0.20000000298023224
       tag Slices = 24
@@ -55,13 +55,17 @@ mount /Project
       tag CellsDeep = 2
       tag CellsWide = 2
       tag Depth = 1
-      tag Material = 1
+      tag Material = e4816119c6a421d3
       tag Mesh = 2
       tag Radius = 0.6000000238418579
       tag Slices = 32
       tag Stacks = 32
       tag Subdivisions = 0
       tag Width = 1
+    edge {0830f233234c412ea36211829c6e3fb1} /Project/Materials/Light.frt sub=0000000000000000 flags=Declared field=Rows.Light.Material from=Light Resolved
+    edge {38b60dc10f7b44c4a521f8867f856994} /Project/Materials/Shape.frt sub=0000000000000000 flags=Declared field=Rows.Cube.Material from=Cube Resolved
+    edge {38b60dc10f7b44c4a521f8867f856994} /Project/Materials/Shape.frt sub=0000000000000000 flags=Declared field=Rows.Sphere.Material from=Sphere Resolved
+    edge {55f7bd0fe90549b99f3a850eed11b1b9} /Project/Materials/Floor.frt sub=0000000000000000 flags=Declared field=Rows.Floor.Material from=Floor Resolved
   file /Project/Materials/Floor.frt Asset size=73 meta=Paired
     record guid=55f7bd0fe90549b99f3a850eed11b1b9 type=frt.Material importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag alpha.cutoff = 0.5
