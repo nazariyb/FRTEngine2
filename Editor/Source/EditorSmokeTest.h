@@ -106,6 +106,26 @@ class CEditor;
  * [Editor] SmokeTestTextures runs the texture checks alone and quits (verify's texture contents from an empty and a warm
  * DDC); [Editor] SmokeTestOwnerRestart, on a scratch copy with SmokeTestEdits (the copy's owner), runs no step and closes
  * through its window once idle (decision 25's owner restart: verify starts the copy so twice).
+ *
+ * And the models (asset-manager M9a decisions 25, 33, 44, 45, 47, 63; pieces R9b and V9). In every run, once the texture checks
+ * are done: the GpuGeometry pool's figures ("[smoke] ok geometry at the first idle: used <u> (cooked <k>, transient <t>), <b>
+ * buffers, published <p>, blas built <bb> (cooked <bk>); ...": every drawn mesh used, published, in three buffers, with one
+ * BLAS), and - read-only runs only - every published mesh read back from the GPU ("[smoke] mesh contents: <model mount path> vb
+ * <h> ib <h> rt <h> sec <h> stats <h>", "transient" for a transient), which verify compares with
+ * Core-Test/Assets/Golden/MeshKernel-Demo.txt. After each module reload, once the rebuilt world's fourth frame rendered (decision
+ * 44's line closed): "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes <t>,
+ * frames <f>". At the first Play: the play world after its first rendered frame against the edit world - every cloned
+ * component's model handle the edit world's, each model's public refs up by its copies, no slot more than at the edit world's
+ * first idle ("[smoke] ok play shares handles: models <n>, slots +0"). In a project with Demo's Duck_mat1.frt the inspector's
+ * line above a material document with a base: ("[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from
+ * /Project/Models/Duck/Duck.gltf#material:#default; ...' above its fields"). With [Editor] SmokeTestEdits on a scratch copy of
+ * Demo, after the other file edits and before the texture edits: Duck's buffer rewritten with one vertex moved, polled until its
+ * mesh's ContentVersion moved and the pool published the replacement ("[smoke] ok model reloaded: Duck version <a> -> <b>, after
+ * <n> frames; translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1, the other <k> published meshes
+ * untouched ..."), then its bytes written back; and in the texture budget step, Sponza's model let go by its entity (its id and
+ * slot recorded, no handle kept), its mesh's buffers released after the 600 undrawn Updates and written again when the model,
+ * requested by its id, is back in its slot ("[smoke] ok geometry release: <m> MiB released after 600 frames, re-uploaded on
+ * respawn, model handle kept ...").
  */
 class CEditorSmokeTest
 {
@@ -135,7 +155,16 @@ private:
 	void CheckProblemsDrawn (CEditor& Editor);
 	void CheckProblemsGoTo (CEditor& Editor, CEngine& Engine);
 	void CheckCameraController ();
-	void TouchGameBuild (CEditor& Editor);
+	// Makes the game module look rebuilt (the editor reloads it on the next frame) and arms the reload's figures (M9a decision 44).
+	void TouchGameBuild (CEditor& Editor, CEngine& Engine);
+	// Each frame while armed: once the rebuilt world rendered its fourth frame, what the reload imported, uploaded and drew again.
+	void UpdateModuleReloadFigures (CEditor& Editor, CEngine& Engine);
+	// M9a decision 45: the edit world read just before the first Play; the play world checked after its first rendered frame.
+	void ReadEditWorldForPlay (CEditor& Editor, CEngine& Engine);
+	void CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine);
+	// M9a decision 63: the inspector over Demo's Duck_mat1.frt (a document with a base:), opened, then its base line checked.
+	void OpenBaseMaterial (CEditor& Editor, CEngine& Engine);
+	void CheckBaseMaterial (CEditor& Editor, CEngine& Engine);
 	void WriteInputOverrides (FStringView Text);
 	// The file watcher on or off for the steps that need it ([Assets] Watch is off in scripted runs),
 	// on for the roots in or above OnlyUnder only (CFileWatcherService::SetEnabled): a step watches
@@ -211,6 +240,8 @@ private:
 	// ---- the inspector over materials (M7 decision 26) ----
 	assets::SAssetId FloorMaterial;            // Blank's Floor, while the inspector shows it in place
 	FString FloorMaterialPath;                 // its mount path
+	assets::SAssetId BaseMaterial;             // Demo's Duck_mat1.frt, while the inspector shows its base: line in place (M9a)
+	FString BaseMaterialPath;
 	enum class EInspectorEditStep : uint8 { Idle, AwaitTurn, AwaitDocument, AwaitEdit, AwaitUndo, AwaitSave, Done };
 	EInspectorEditStep InspectorEditStep = EInspectorEditStep::Idle;
 	uint64 InspectorEditDeadline = 0u;          // platform::ReadTimestamp ticks

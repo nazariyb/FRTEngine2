@@ -422,8 +422,47 @@ void CInspectorPanel::RefreshProblems ()
 	}
 }
 
+/**
+ * What the inspector says above a material document's fields when the document names a base: (asset-manager M9a decision 63:
+ * C9's documents are the first with one) - "values not set here come from <base mount path>#<label>; greyed values show C++
+ * defaults, not the base's, until M11", the base's file as the registry's View names its GUID now (the reference's path hint
+ * without a record), its label the reference's sub. The inspector reads no base: layer before M11, so a value the document
+ * leaves out shows SMaterial's default greyed, not what the base gives it. Empty for any other document. The editor's smoke
+ * test checks the line through this function (EditorSmokeTest.cpp declares it).
+ */
+FString DescribeMaterialBase (const assets::CDataDocument& Document, const assets::CRegistryView* View)
+{
+	const reflect::HDataNode root = Document.GetTree().GetRoot();
+	const reflect::HDataNode base = root.FindChild("base");
+	if (root.FindChild("$type").GetText() != FStringView("frt.Material") || !base.IsValid())
+	{
+		return {};
+	}
+	FString path = FString(base.IsScalar() ? base.GetText() : base.FindChild("path").GetText());
+	const std::optional<assets::SGuid> guid = assets::SGuid::Parse(base.FindChild("$asset").GetText());
+	assets::SAssetData data;
+	if (const std::optional<assets::SRecordId> record = View != nullptr && guid.has_value() ? View->Find(assets::SAssetId { *guid, 0u }) : std::nullopt;
+		record.has_value() && View->GetRecord(*record, data))
+	{
+		path = data.MountPath;
+	}
+	if (const FStringView label = base.FindChild("sub").GetText(); !label.IsEmpty())
+	{
+		path = FString::Format("{}#{}", path, label);
+	}
+	return FString::Format("values not set here come from {}; greyed values show C++ defaults, not the base's, until M11", path);
+}
+
 void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document)
 {
+	const assets::CAssetRegistry* const registry = Engine.GetAssetRegistry();
+	if (const FString base = DescribeMaterialBase(Document, registry != nullptr && registry->IsInitialScanComplete() ? &registry->Live() : nullptr);
+		!base.IsEmpty())
+	{
+		ImGui::PushTextWrapPos(0.0f);
+		ImGui::TextDisabled("%s", unicode::ToDisplayText(base).CStr());
+		ImGui::PopTextWrapPos();
+	}
 	const reflect::HDataNode root = Document.GetTree().GetRoot();
 	const FStringView type = root.FindChild("$type").GetText();
 	ImGui::TextDisabled("$type");
