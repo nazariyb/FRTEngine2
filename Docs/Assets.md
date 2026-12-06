@@ -1147,7 +1147,12 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   appended (verify's owner restart allows it). A failure keeps, as its last good output, the newest good output
   recorded for its step. `assets build --retry --determinism-check` arms the Retry of the checked assets in the checks'
   upstream plans too, so a retried upstream is rebuilt past its recorded failure (a change from 85547b83's bytes,
-  kept as serving `--retry` better). Known limits (M9a, O31): **K1** after a registry commit lands while a step runs,
+  kept as serving `--retry` better). Before it plans an upstream (an `I:` Translate step, or an `A:` step only
+  another step needs) the service records the ended upstream runs whose commits are still queued, so a step
+  planned after a failed run released its key, but before that run's commit was taken, finds the failure recorded
+  and runs nothing: no second failure entry in `BuildState.log` and no second `BuildJournal.log` pair, which
+  85547b83 wrote when its plan came first (timing-dependent there, now always the common case; a change from
+  85547b83's bytes too, kept, O32). Known limits (M9a, O31): **K1** after a registry commit lands while a step runs,
   a step with a main-thread fast path is judged at once, one without (VCS001 in memory, a Transient builder, an entry
   `-Ddc:Verify` selects, recorded settings gone, or resting on such an upstream or a failed one) runs again on a
   worker, so while commits land faster than such a step runs (the initial scan, a long copy into the project, a tool
@@ -1514,15 +1519,17 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   counts these timeouts alone, never a detach's drain, and starts at 0 at each attach).
   The wait depends only on the I/O thread, which waits only on DirectStorage. In interactive mode the tick publishes at
   its start every reported batch in issue order and stops at the first that is not.
-- **Claims** (`CGpuScene::EnsureMaterial`; decisions 10-13): when a material entry is new, its `Version` moved or its
-  claims were released, the scene claims its textures in slot order and space - base colour `Srgb`, normal `Normal`,
-  metallic-roughness `Linear`, emissive `Srgb`; occlusion has no slot - each a `CStreamableHandle` of
+- **Claims** (`CGpuScene::EnsureMaterial`; decisions 10-13): when a material entry is new, its slot's `ContentVersion`
+  moved (in M8 its `Version`) or its claims were released, the scene claims its textures in slot order and space -
+  base colour `Srgb`, normal `Normal`, metallic-roughness `Linear`, emissive `Srgb`; occlusion has no slot - each a
+  `CStreamableHandle` of
   `Request(id, Normal)` the entry holds: since M9a (decision 32) the id the material payload holds in that field (in M8,
   for a field the material asset decided, the bridge entry's id, `CMaterialBridge::FindByLive`, and otherwise the
   field's default string, resolved as a mount path with `#variant:<slot space>` first, then without, and tried again in
   every Update while it resolved to nothing: the strings, their resolver and that retry went with the bridge). A null
-  reference is no claim (no SRV and a white mean colour: the factors render). After a `Version` change the new handles
-  are taken before the old ones go (an unchanged id stays
+  reference is no claim (no SRV and a white mean colour: the factors render). After a `ContentVersion` change (a
+  reload's payload swap; in M8 a `Version` change) the new handles are taken before the old ones go (an unchanged
+  id stays
   resident; a superseded texture is Cached), and an entry not drawn for 600 Updates releases its claims and takes the
   same ids again silently when drawn: so the textures of the scene's unused models become evictable. A claim the budget
   holds has no slot until admitted, and its row follows. Rows follow the pool's residency epoch, which moves with every
@@ -1933,8 +1940,10 @@ row (a data asset or a `.frt` table row) or the Asset problems panel's Go to ope
   materials) it shows one line above the fields, "values not set here come from <base mount path>#<label>; greyed
   values show C++ defaults, not the base's, until M11", the label read as the builder reads it; a document with no
   `base:`, a null one or one that is no reference shows no line. The smoke test checks the line over `Duck_mat1.frt`
-  and its absence over the four standalone documents (`[smoke] ok inspector: Duck_mat1.frt shows 'values not set here
-  come from ...' above its fields`).
+  (`[smoke] ok inspector: Duck_mat1.frt shows 'values not set here come from ...' above its fields`) and, in every
+  project, the line's reader over four in-memory documents the Material builder reads as having no base (`base: null`,
+  `base: { $asset: null }`, a text base, none: no line) and over a base whose GUID no record has (the line names its
+  path hint and label): `[smoke] ok inspector: no base line over 4 of the 4 documents with no base ...`.
 
 ## The Loaded assets window
 
@@ -2409,8 +2418,8 @@ meta.
   `MIG001`, and so do the hosts' gate below.
 - **The step table** (M7; `Migrations.h`, Core's `PlanMigrations` and `RunMigrations` in `MetaVerbs.h`; decision 19).
   `migrate` runs the table's steps, each a function: `metas` (M4), `material-refs` and `documents` (M7),
-  `texture-colorspaces` (M8), `model-materials` (M9a, available since its content commit: `--all` runs it last). A step
-  that migrates per kind is recorded by its parts,
+  `texture-colorspaces` (M8), `model-materials` (M9a, available since its availability commit, which followed its
+  content commit, M7 decision 19: `--all` runs it last). A step that migrates per kind is recorded by its parts,
   `documents.material` (M7) and `documents.input` (M10), each on its own, so a part left for a person holds no other
   back; a part counts only while its step is available. The gate and `validate`'s `MIG001` ask for each available
   step's name, or for its available parts' names; a recorded step this engine marks unavailable is kept and is not
@@ -2629,7 +2638,8 @@ outside the engine checkout, which is that copy's writer. A
 smoke step that needs the watcher turns it on for its own directories only (the input overrides' `Local/SmokeTest`; the
 scratch copy and its shader copy) and flushes it after writing, so its result never depends on timing and nothing of the
 checkout it runs in reloads behind its back. With `-Editor:SmokeTestEdits=1` the smoke test also edits files - a
-material, which must reload (since M7 through the pipeline, polled every frame until its `Version` rises:
+material, which must reload (since M7 through the pipeline, polled every frame until its `Version`, since M9a its
+slot's `ContentVersion`, rises:
 `[smoke] ok <file> reloaded: version <a> -> <b>, roughness <r>, after <n> frames`), and a shader include, which must
 rebuild exactly the programs that read it - and adds a
 metaless 1x1 PNG, `Content/SmokeTest<Provider>.png`, whose meta the lifecycle must create through the copy's provider
@@ -2992,7 +3002,8 @@ folders only. Invalid patterns are reported, never guessed at.
   reload line (`imports 0, cooked mesh uploads 0, cooked blas builds 0`, the drawn transients again, `frames` 4 or more,
   resident before = after, no build but a scratch copy's reload with an unsaved edit; `RELOAD_TEMPLATES` is Blank and
   Demo, whose launcher runs' exit lines show `published` exactly cooked + transients × 2: Demo 17, Blank 8) and the
-  inspector's `base:` line over `Duck_mat1.frt` and none over the standalone documents; the scratch copy's smoke reloads
+  inspector's `base:` line over `Duck_mat1.frt` (the smoke itself checks the line's absence over four in-memory
+  documents with no base); the scratch copy's smoke reloads
   Duck through a `.bin` edit (`translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1`, the
   other published meshes untouched, both its materials reloaded) and, with Sponza's entity gone, holds its BLAS and
   buffers through 600 Updates, releases them and uploads them again on respawn (its model held by the World set, its
