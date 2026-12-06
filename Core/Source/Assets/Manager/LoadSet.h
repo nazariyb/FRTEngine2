@@ -65,7 +65,9 @@ public:
 	[[nodiscard]] bool IsComplete () const;
 	// Bytes-weighted over the set's requests, 0 to 1.
 	[[nodiscard]] float GetProgress () const;
-	// What the set's slots hold in the CpuData pool (the Loaded assets window's memory tag).
+	// The CPU bytes the set's slots are charged (the Loaded assets window's memory tag): each slot's charge in the CpuData column,
+	// which since M9a (decision 23) every slot carries whatever its pool - a texture's or a mesh's CPU copy too, not only the
+	// slots the CpuData pool's budget acts on.
 	[[nodiscard]] uint64 GetResidentBytes () const;
 	// Drops every ref and request; zeros go to the soft caches.
 	void Clear ();

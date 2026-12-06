@@ -3,7 +3,12 @@ by M9a decision 40 (every live use one of the frozen golden's by GUID, caller ki
 refusal of --update-material-uses, the docs step's [[ placeholder check, the Core-Test step's gate-list check when a test
 failed, the steps --steps selects (a pattern that names none fails the run), FRT.bat verify's forwarding of --steps (M9a
 decision 56), the owner restart's builds lines (M8 decision 25) and the package step's cooked models and meshes (M9a
-decision 38). No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+decision 38), and V9's M9a checks: the templates' model, mesh and transient counts against their sources, the smoke test's
+mesh contents against MeshKernel-Demo.txt, the GpuGeometry pool's exit and first-idle lines, the module reload lines (the
+smoke test's and the launcher step's), play shares handles, the inspector's base: line, the scratch copy's model lines, and
+the nightly's per-cook Translate counts and mesh determinism pass (the mesh assets counted apart from their Translate steps);
+and V9's refix: a packaged capture's geometry line (exact, imports 0), the headless host's run over a warm DDC, the module
+reloads' builds, and the raw Content/ a package of the headless cook would copy. No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -511,19 +516,19 @@ class OwnerRestart(unittest.TestCase):
         self.gate = verify.Gate(verify.parse_options(['--quick']))
         self.log = Path(folder.name) / 'smoke.log'
 
-    def restart(self, start_1, start_2):
+    def restart(self, start_1, start_2, translations=((0, 0), (0, 0))):
         """owner_restart with each start's builds line (run, DDC hits, state hits, main-thread state hits, appends, images
-        decoded; 0 translated and 0 imports) as given, each start closing through its window (start 1 writing the log
-        again); returns the detail text or the StepFailed."""
-        starts = iter((start_1, start_2))
+        decoded; translated and imports from Translations, 0 and 0 by default) as given, each start closing through its window
+        (start 1 writing the log again); returns the detail text or the StepFailed."""
+        starts = iter(zip((start_1, start_2), translations))
 
         def fake_run(command, log, **_):
-            run_count, ddc_hits, state_hits, main_thread, appends, decoded = next(starts)
+            (run_count, ddc_hits, state_hits, main_thread, appends, decoded), (translated, imports) = next(starts)
             with open(log, 'a', encoding='utf-8') as out:
                 out.write(f"[game] module '{verify.SCRATCH_NAME}' loaded\n"
                           '[smoke]   ok    owner restart: idle at frame 22; closing through its window (WM_CLOSE)\n'
                           f'[assets] builds: {run_count} run, {ddc_hits} ddc hits, {state_hits} state hits ({main_thread} main thread), '
-                          f'{appends} state appends, {decoded} images decoded, 0 translated, 0 imports\n')
+                          f'{appends} state appends, {decoded} images decoded, {translated} translated, {imports} imports\n')
             self.state_log.write_bytes(b'')
             return 0, 1.6
         with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'engine_startup', lambda: None):
@@ -586,6 +591,17 @@ class OwnerRestart(unittest.TestCase):
         self.assertIsInstance(result, verify.StepFailed)
         self.assertIn(f'{self.SERVED + self.UPSTREAMS - 1} state appends', str(result))
         self.assertIn(f'at least {self.SERVED + self.UPSTREAMS} appends', str(result))
+
+    def test_a_start_that_translates_or_imports_fails(self):
+        # M9a (piece V9): neither start runs Translate or Assimp - start 2 serves the Model and Mesh steps from start 1's entries,
+        # start 1 finds them in the DDC.
+        start_1 = (0, self.SERVED, 0, 0, self.SERVED + self.UPSTREAMS, 0)
+        self.assertIn('0 translated and 0 imports in both', self.restart(start_1, self.warm()))
+        for translations, start in ((((0, 0), (1, 1)), 2), (((0, 0), (0, 3)), 2), (((3, 3), (0, 0)), 1)):
+            with self.subTest(translations=translations):
+                result = self.restart(start_1, self.warm(), translations)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertIn(f'owner start {start}: {translations[start - 1][0]} translated, {translations[start - 1][1]} imports', str(result))
 
     def test_a_worker_state_hit_in_start_1_fails(self):
         result = self.restart((0, self.SERVED, 1, 0, self.SERVED + self.UPSTREAMS, 0), self.warm())
@@ -652,12 +668,15 @@ class OwnerRestart(unittest.TestCase):
 
 
 class PackagedModels(unittest.TestCase):
-    """The package step's M9a checks (decision 38, piece R9b) over a package directory this test writes and a cook report
-    it gives, FRT.bat package replaced: the cook converted BASE_COOKED, COOK_TEXTURES for a target with a renderer and the
-    template's COOK_MODELS_AND_MESHES (check_package_materials), no .gltf, .glb or .bin is in the package but the cooked
-    registry, and the report lists as many cooked models as meshes, COOK_MODELS_AND_MESHES in all, each with its chunk at its
-    loose path (check_package_models); a packaged run's geometry line shows imports 0 and, with a renderer, one cooked mesh per glTF
-    model the world loads (check_packaged_geometry); and COOK_MODELS_AND_MESHES is each template's registry golden's count."""
+    """The package step's M9a checks (decision 38, pieces R9b and V9) over a package directory this test writes and a cook
+    report it gives, FRT.bat package and assets dump chunk replaced: the cook converted BASE_COOKED, COOK_TEXTURES for a target
+    with a renderer and the template's COOK_MODELS and COOK_MESHES (check_package_materials), no .gltf, .glb or .bin is in the
+    package but the cooked registry, and the report lists COOK_MODELS cooked models and COOK_MESHES meshes, each with its chunk
+    at its loose path, and each mesh's chunk file holds its model's MESH_GOLDEN bytes - its Vertices, Indices and (with an RHI)
+    RtVertices chunks' raw hashes the golden's vb, ib and rt, each matching its bytes, no RtVertices chunk without an RHI
+    (check_package_models); a texture chunk is looked for at its loose path too (check_package_textures); a packaged run's
+    geometry line shows imports 0 and, with a renderer, one cooked mesh per glTF model the world loads
+    (check_packaged_geometry); and COOK_MODELS and COOK_MESHES are each template's registry golden's counts."""
 
     NAME = 'Demo'
     TARGET = 'Win64-D3D12'
@@ -667,14 +686,21 @@ class PackagedModels(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.output = Path(folder.name) / self.NAME
         self.gate = verify.Gate(verify.parse_options(['--quick']))
-        self.pairs = verify.COOK_MODELS_AND_MESHES[self.NAME] // 2
+        golden, _ = verify.Gate.mesh_golden()
+        self.pairs = verify.COOK_MODELS[self.NAME]
+        self.assertEqual(self.pairs, verify.COOK_MESHES[self.NAME])
         self.assertGreater(self.pairs, 0)
+        self.assertLessEqual(self.pairs, len(golden))
         self.assets = []
-        for index in range(self.pairs):
+        self.chunks = {}   # chunk file stem: {chunk index: (raw hash, matches)}, what dump chunk reads of it
+        for model in sorted(golden)[:self.pairs]:
             for kind, label in (('frt.Model', ''), ('frt.Mesh', '#mesh:#flat')):
                 asset_id = f'{len(self.assets) + 1:016x}'
-                self.assets.append({'assetType': kind, 'id': asset_id, 'path': f'/Project/Models/M{index}/M{index}.gltf{label}'})
+                self.assets.append({'assetType': kind, 'id': asset_id, 'path': f'{model}{label}'})
                 self.write(f'Content/Chunks/{asset_id[:2]}/{asset_id}.chunk')
+                if kind == 'frt.Mesh':
+                    hashes = dict(zip(verify.Gate.MESH_CONTENTS_KEYS, golden[model]))
+                    self.chunks[asset_id] = {0: ('0' * 40, True), **{index: (hashes[key], True) for key, index in verify.MESH_STREAM_CHUNKS}}
         self.write(str(verify.COOKED_REGISTRY_FILE))
 
     def write(self, relative):
@@ -685,18 +711,31 @@ class PackagedModels(unittest.TestCase):
     def cook(self, count, target=TARGET):
         return verify.Gate.COOK_LINE.search(f'cooked {count} asset(s) for {target} into X in 1.25 s: 1 chunk-file bytes; built {count}, hit 0')
 
-    def models(self, assets=None):
+    def models(self, assets=None, target=TARGET):
         report = {'assetList': self.assets if assets is None else assets}
-        with mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))):
+        dumped = []
+
+        def dump(_, log, file):
+            dumped.append(Path(file).stem)
+            return self.chunks[Path(file).stem]
+        with mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))), \
+                mock.patch.object(verify.Gate, 'dump_chunk_hashes', dump):
             try:
-                return self.gate.check_package_models(self.output, self.NAME, self.cook(len(self.assets)))
+                return self.gate.check_package_models(self.output, self.NAME, self.cook(len(self.assets), target), 'log')
             except verify.StepFailed as failure:
                 return failure
+            finally:
+                self.dumped = dumped
+
+    def mesh_ids(self):
+        return [asset['id'] for asset in self.assets if asset['assetType'] == 'frt.Mesh']
 
     def test_cooked_models_and_meshes_with_their_chunks_and_only_the_cooked_registry_pass(self):
         result = self.models()
         self.assertNotIsInstance(result, verify.StepFailed, result)
         self.assertIn(f'{self.pairs} model(s) and {self.pairs} mesh(es) cooked', result)
+        self.assertIn(f'each mesh\'s vb, ib and rt equal to {verify.MESH_GOLDEN}', result)
+        self.assertEqual(sorted(self.dumped), sorted(self.mesh_ids()), 'every mesh\'s chunk file read, and no model\'s')
 
     def test_a_model_source_or_companion_buffer_anywhere_in_the_package_fails(self):
         for stray in ('Content/Models/Duck/Duck.gltf', 'Content/Models/Duck/Duck0.bin', 'Content/Models/Fox/Fox.GLB', 'AssetRegistry.bin',
@@ -709,13 +748,15 @@ class PackagedModels(unittest.TestCase):
                 self.assertIn('model source(s) or companion buffer(s) in the package', str(result))
                 self.assertIn(str(Path(stray)), str(result))
 
-    def test_a_report_other_than_one_mesh_per_model_or_a_model_without_its_chunk_fails(self):
+    def test_a_report_other_than_the_cooked_models_and_meshes_or_a_model_without_its_chunk_fails(self):
         meshes = [asset for asset in self.assets if asset['assetType'] == 'frt.Mesh']
         models = [asset for asset in self.assets if asset['assetType'] == 'frt.Model']
         for what, assets in (('a mesh missing', self.assets[:-1]), ('a mesh for a model', models + meshes[:-1] + models[:1]),
-                             ('no model or mesh', [])):
+                             ('a model for a mesh', models[:-1] + meshes + meshes[:1]), ('no model or mesh', [])):
             with self.subTest(what=what):
-                self.assertIsInstance(self.models(assets), verify.StepFailed)
+                result = self.models(assets)
+                self.assertIsInstance(result, verify.StepFailed)
+                self.assertIn('(COOK_MODELS) and', str(result))
         chunk = next((self.output / 'Content' / 'Chunks').rglob(f'{models[0]["id"]}.chunk'))
         chunk.unlink()
         result = self.models()
@@ -742,6 +783,135 @@ class PackagedModels(unittest.TestCase):
                 self.assertIn(f'without its chunk file in the package, e.g. {mesh["path"]} (no {loose})', str(result))
         self.assertNotIsInstance(self.models(), verify.StepFailed, 'back at its loose path')
 
+    def test_a_meshs_chunk_other_than_its_goldens_bytes_fails_naming_the_stream(self):
+        """Each mesh's Vertices, Indices and RtVertices chunks against its model's MESH_GOLDEN line: a chunk with another hash,
+        one whose bytes do not match its hash (dump chunk's MISMATCH), a missing stream and a mesh with no golden line fail."""
+        mesh = self.mesh_ids()[0]
+        for key, index in verify.MESH_STREAM_CHUNKS:
+            for what, value in (('another hash', ('f' * 40, True)), ('bytes not matching', (self.chunks[mesh][index][0], False)), ('missing', None)):
+                with self.subTest(stream=key, what=what):
+                    kept = dict(self.chunks[mesh])
+                    if value is None:
+                        del self.chunks[mesh][index]
+                    else:
+                        self.chunks[mesh][index] = value
+                    result = self.models()
+                    self.chunks[mesh] = kept
+                    self.assertIsInstance(result, verify.StepFailed)
+                    self.assertIn(f'chunk {index} ({key})', str(result))
+        stranger = [dict(asset) for asset in self.assets]
+        next(asset for asset in stranger if asset['id'] == mesh)['path'] = '/Project/Models/Other/Other.gltf#mesh:#flat'
+        result = self.models(stranger)
+        self.assertIsInstance(result, verify.StepFailed)
+        self.assertIn(f'has no line in {verify.MESH_GOLDEN}', str(result))
+        self.assertNotIsInstance(self.models(), verify.StepFailed, 'the golden bytes again')
+
+    def test_a_target_without_an_rhi_has_meshes_without_an_rt_vertices_chunk(self):
+        """Decision 20: a Win64-Headless cook's meshes have no RtVertices stream - Vertices and Indices still the golden's, and an
+        RtVertices chunk there fails."""
+        target = next(target for target in verify.COOK_TARGETS if target not in verify.TEXTURE_COOK_TARGETS)
+        with_rt = self.models(target=target)
+        self.assertIsInstance(with_rt, verify.StepFailed)
+        self.assertIn(f'an RtVertices chunk (3) for {target}', str(with_rt))
+        for chunks in self.chunks.values():
+            del chunks[3]
+        result = self.models(target=target)
+        self.assertNotIsInstance(result, verify.StepFailed, result)
+        self.assertIn('vb and ib, no RtVertices chunk (no RHI)', result)
+        self.assertIsInstance(self.models(), verify.StepFailed, 'a renderer\'s target needs its RtVertices')
+
+    def test_a_plain_headless_cook_is_read_as_a_package(self):
+        """check_headless_cook (the nightly's one headless cook of a template with meshes, the Release-Headless package being
+        Blank's): FRT.bat assets cook --target=Win64-Headless of the template by its absolute path, then the project's
+        Local/Cooked/Win64-Headless read as a package - its meshes' vb and ib the golden's with no RtVertices chunk, no texture
+        chunk. An RtVertices chunk, a texture in the cook's report, a cook line of another target and a failed cook fail it."""
+        target = verify.Gate.HEADLESS_COOK_TARGET
+        self.assertNotIn(target, verify.TEXTURE_COOK_TARGETS)
+        root = self.output.parent / 'Root'
+        output = root / 'Templates' / self.NAME / 'Local' / 'Cooked' / target
+        output.parent.mkdir(parents=True)
+        self.output.rename(output)
+        self.output = output
+        for chunks in self.chunks.values():
+            del chunks[3]
+        # The project's raw Content/ beside the cook (V9's refix): what FRT.bat package would copy of it is everything but the metas
+        # and the files the cook's CookedSources.txt lists (packaged_raw_content), and none of that may be a model source, a
+        # companion buffer, an image or a material source (check_raw_content).
+        content = root / 'Templates' / self.NAME / 'Content'
+        sources = {'Models/Duck/Duck.gltf': b'{}', 'Models/Duck/Duck0.bin': b'\0', 'Models/Duck/DuckCM.png': b'\0',
+                   'Materials/floor_mat0.frt': b'$type: frt.Material\n', 'Models/Duck/Duck.gltf.meta': b'{}', 'Data/Notes.txt': b'kept'}
+        for relative, data in sources.items():
+            (content / relative).parent.mkdir(parents=True, exist_ok=True)
+            (content / relative).write_bytes(data)
+        listed = ['Models/Duck/Duck.gltf', 'Models/Duck/Duck0.bin', 'Models/Duck/DuckCM.png', 'Materials/floor_mat0.frt']
+        cooked_sources = output / 'Metadata' / 'CookedSources.txt'
+        cooked_sources.parent.mkdir(parents=True, exist_ok=True)
+
+        def list_sources(lines):
+            cooked_sources.write_bytes(''.join(f'/Project/{line}\n' for line in lines).encode('utf-8'))
+        list_sources([line.lower() if 'Duck0' in line else line for line in listed])   # compared in lower case, as the packager does
+        log = root / 'cook.log'
+        report = {'assetList': self.assets}
+        commands = []
+
+        def check(cooked_for=target, code=0):
+            def run(command, log, **_):
+                commands.append([str(part) for part in command])
+                with open(log, 'a', encoding='utf-8') as out:
+                    out.write(f'cooked {len(self.assets)} asset(s) for {cooked_for} into X in 0.50 s: 1 chunk-file bytes, registry 1 bytes, '
+                              f'cook id 1; built 0, hit {len(self.assets)}\n')
+                return code, 0.5
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'run', run), \
+                    mock.patch.object(verify.Gate, 'env_for', lambda self, log: {}), \
+                    mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))), \
+                    mock.patch.object(verify.Gate, 'dump_chunk_hashes', lambda _, log, file: self.chunks[Path(file).stem]):
+                try:
+                    return self.gate.check_headless_cook(log, self.NAME)
+                except verify.StepFailed as failure:
+                    return failure
+        result = check()
+        self.assertNotIsInstance(result, verify.StepFailed, result)
+        self.assertIn('vb and ib, no RtVertices chunk (no RHI)', result)
+        self.assertIn('0 texture chunk(s)', result)
+        self.assertEqual(commands[-1][1:], ['assets', f'-Project={root / "Templates" / self.NAME}', 'cook', f'--target={target}'])
+        mesh = self.mesh_ids()[0]
+        self.chunks[mesh][3] = ('f' * 40, True)
+        self.assertIn(f'an RtVertices chunk (3) for {target}', str(check()))
+        del self.chunks[mesh][3]
+        report['assetList'] = self.assets + [{'assetType': 'frt.Texture', 'id': 'ab' + '0' * 14, 'path': '/Project/T.png'}]
+        self.assertIn(f'lists 1 frt.Texture asset(s) for {target}, not 0', str(check()))
+        report['assetList'] = self.assets
+        self.assertIn(f'printed no "cooked <n> asset(s) for {target}" line', str(check(cooked_for='Win64-D3D12')))
+        self.assertIn(f'the cook for {target}', str(check(code=1)))
+        self.assertIn('its raw Content/ as a package copies it: 1 file(s), no model, image or material source', str(check()))
+        for unlisted in listed:
+            with self.subTest(unlisted=unlisted):
+                list_sources([line for line in listed if line != unlisted])
+                self.assertIn(f'would copy 1 source(s) from {content}, e.g. {unlisted}', str(check()))
+        list_sources(listed)
+        cooked_sources.unlink()
+        self.assertIn('CookedSources.txt cannot be read', str(check()))
+        list_sources(listed)
+        self.assertNotIsInstance(check(), verify.StepFailed, 'the golden cook again')
+
+    def test_a_texture_chunk_is_looked_for_at_its_loose_path(self):
+        """check_package_textures finds a texture's chunk at its loose path alone, as check_package_models a model's (R9b's note):
+        moved elsewhere under Content/, the count of chunk files holds and the step still fails."""
+        output = self.output.parent / 'Textures'
+        texture_id = 'ab' + '0' * 13 + '1'
+        report = {'assetList': [{'assetType': 'frt.Texture', 'id': texture_id, 'path': '/Project/T.png'}]}
+        loose = output / verify.Gate.loose_chunk_path(texture_id)
+        loose.parent.mkdir(parents=True)
+        loose.write_bytes(b'\0' * 7)
+        with mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))), \
+                mock.patch.dict(verify.COOK_TEXTURES, {self.NAME: 1}):
+            self.assertIn('1 texture chunk(s)', self.gate.check_package_textures(output, self.NAME, self.cook(1)))
+            moved = output / 'Content' / loose.name
+            loose.replace(moved)
+            with self.assertRaises(verify.StepFailed) as failure:
+                self.gate.check_package_textures(output, self.NAME, self.cook(1))
+        self.assertIn(f'(no {verify.Gate.loose_chunk_path(texture_id)})', str(failure.exception))
+
     def test_the_cooks_count_holds_the_models_and_meshes_for_both_targets(self):
         self.output.mkdir(parents=True, exist_ok=True)
         for target in verify.COOK_TARGETS:
@@ -749,10 +919,11 @@ class PackagedModels(unittest.TestCase):
             base = verify.BASE_COOKED[(self.NAME, target)] + textures
             with self.subTest(target=target):
                 detail = self.gate.check_package_materials(self.output, self.NAME, self.cook(base + 2 * self.pairs, target))
-                self.assertIn(f'{2 * self.pairs} models and meshes', detail)
-                with self.assertRaises(verify.StepFailed) as failure:
-                    self.gate.check_package_materials(self.output, self.NAME, self.cook(base, target))
-                self.assertIn('(COOK_MODELS_AND_MESHES)', str(failure.exception))
+                self.assertIn(f'{self.pairs} models and {self.pairs} meshes', detail)
+                for short, named in ((2 * self.pairs, 'COOK_MODELS'), (1, 'COOK_MESHES')):
+                    with self.assertRaises(verify.StepFailed) as failure:
+                        self.gate.check_package_materials(self.output, self.NAME, self.cook(base + 2 * self.pairs - short, target))
+                    self.assertIn(f'({named})', str(failure.exception))
 
     def test_a_packaged_run_that_imported_or_used_another_count_of_cooked_meshes_fails(self):
         def line(cooked, imports):
@@ -771,21 +942,493 @@ class PackagedModels(unittest.TestCase):
         with self.assertRaises(verify.StepFailed):
             self.gate.check_packaged_geometry('[assets] exit: released 0 game payloads, 0 leaked\n', 'log', self.NAME, renderer=True)
 
-    def test_the_count_follows_the_registry_goldens(self):
-        """COOK_MODELS_AND_MESHES from each template's Core-Test/Assets/Golden/Registry-<T>.txt, never a run: every frt.Model
-        record the cook converts (cook=Auto) and its mesh:#flat sub-entry, the one mesh the Mesh builder makes of it."""
+    def test_the_counts_follow_the_registry_goldens(self):
+        """COOK_MODELS and COOK_MESHES from each template's Core-Test/Assets/Golden/Registry-<T>.txt, never a run: every frt.Model
+        record the cook converts (cook=Auto), and its mesh:#flat sub-entry, the one mesh the Mesh builder makes of it."""
         record = re.compile(r'^    record guid=[0-9a-f]{32} type=(\S+) importer=\S+ status=\S+ stamp=[0-9a-f]+ cook=(\S+)')
         for name in verify.TEMPLATES:
-            count, kind = 0, None
+            models, meshes, kind = 0, 0, None
             for line in (verify.GOLDEN_DIR / f'Registry-{name}.txt').read_text(encoding='utf-8').splitlines():
                 if match := record.match(line):
                     kind = match.group(1) if match.group(2) == 'Auto' else None
-                    count += kind == 'frt.Model'
+                    models += kind == 'frt.Model'
                 elif line.startswith('    sub mesh:#flat ') and kind == 'frt.Model':
-                    count += 1
+                    meshes += 1
                 elif line.startswith('  file '):
                     kind = None
-            self.assertEqual(verify.COOK_MODELS_AND_MESHES[name], count, name)
+            self.assertEqual(verify.COOK_MODELS[name], models, name)
+            self.assertEqual(verify.COOK_MESHES[name], meshes, name)
+
+
+def geometry_line(used, cooked, transient, published=None, replaced=0, released=0, blas=None, blas_cooked=None, imports=0):
+    """An "[assets] geometry:" exit line (CAssetStage, M9a decision 44) with the counts given."""
+    published = used if published is None else published
+    blas = used if blas is None else blas
+    blas_cooked = cooked if blas_cooked is None else blas_cooked
+    return (f'[assets] geometry: used {used} (cooked {cooked}, transient {transient}), published {published}, replaced {replaced}, released '
+            f'{released}, uploaded 23.9 MiB, wait 35.5 ms total, 35.5 ms max, blas built {blas} (cooked {blas_cooked}), compacted {blas}, blas '
+            f'9.5 MiB, imports {imports}, heaps 1 (25.3 MiB placed)\n')
+
+
+def reload_line(before=135, after=135, builds=0, reads=0, imports=0, uploads=0, blas=0, transient=7, revived=117, frames=4):
+    """A "[module] reload:" line (CAssetStage::LogModuleReload, M9a decision 44) with the figures given."""
+    return (f'[module] reload: resident {before} -> {after}, builds {builds}, reads {reads}, imports {imports}, cooked mesh uploads {uploads}, '
+            f'cooked blas builds {blas}, transient meshes {transient}, slots revived {revived}, frames {frames}\n')
+
+
+class TemplateCounts(unittest.TestCase):
+    """The M9a counts V9 checks runs against, as the templates' sources give them, never a run: TEMPLATE_DRAWN_TRANSIENTS (one
+    slot per SRenderModel::FromMesh call each BuildWorld makes: Demo's calls in DemoGame.cpp outside comments, Blank's one per
+    BlankShapes.frt row), TEMPLATE_PORTAL_QUADS (the portals each BuildWorld spawns), TEMPLATE_MODELS and TEMPLATE_MESHES (the idle
+    line's: cooked + drawn transients + portal quads), and MESH_CONTENTS (the cooked meshes drawn: the preloaded glTFs; the
+    transients' generator calls, as many as TEMPLATE_DRAWN_TRANSIENTS, each a "transient <call>" line of MESH_GOLDEN)."""
+
+    def source(self, name):
+        text = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
+        return '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//'))
+
+    def test_the_drawn_transients_and_portal_quads_follow_the_game_modules(self):
+        demo = self.source('Demo')
+        self.assertEqual(verify.TEMPLATE_DRAWN_TRANSIENTS['Demo'], demo.count('FromMesh('))
+        self.assertEqual(verify.TEMPLATE_PORTAL_QUADS['Demo'], len(re.findall(r'->Portal = ', demo)))
+        blank = self.source('Blank')
+        self.assertEqual(blank.count('FromMesh('), 1, 'Blank spawns one model per row of its shapes table, in one loop')
+        rows = re.findall(r'^  (\w+):$', (verify.ROOT / 'Templates' / 'Blank' / 'Content' / 'Data' / 'BlankShapes.frt').read_text(encoding='utf-8'),
+                          re.MULTILINE)
+        self.assertEqual(verify.TEMPLATE_DRAWN_TRANSIENTS['Blank'], len(rows), rows)
+        self.assertEqual(verify.TEMPLATE_PORTAL_QUADS['Blank'], len(re.findall(r'->Portal = ', blank)))
+        for name in verify.TEMPLATES:
+            self.assertEqual(verify.TEMPLATE_MODELS[name], verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+                             + verify.TEMPLATE_PORTAL_QUADS[name], name)
+            self.assertEqual(verify.TEMPLATE_MESHES[name], verify.TEMPLATE_MODELS[name], name)
+
+    def test_the_mesh_contents_follow_the_game_modules_and_the_golden(self):
+        models, transients = verify.Gate.mesh_golden()
+        constant = re.compile(r'constexpr assets::SAssetRefConst (\w+) = FRT_ASSET\("[0-9a-f]{32}", "([^"]+)"\);')
+        for name in verify.TEMPLATES:
+            cooked, calls = verify.MESH_CONTENTS[name]
+            paths = dict(constant.findall(self.source(name)))
+            preload = re.search(r'Preload\(\{([^}]*)\}\)', self.source(name))
+            gltfs = sorted(paths[ref.strip()] for ref in preload.group(1).split(',') if paths.get(ref.strip(), '').endswith('.gltf'))
+            self.assertEqual(sorted(cooked), gltfs, name)
+            self.assertEqual(len(cooked), verify.TEMPLATE_GLTF_MODELS[name], name)
+            self.assertEqual(len(calls), verify.TEMPLATE_DRAWN_TRANSIENTS[name], name)
+            for path in cooked:
+                self.assertIn(path, models, f'{name}: {path} has a golden line')
+            for call in calls:
+                self.assertIn(call, transients.values(), f'{name}: {call} has a golden transient line')
+
+
+class MeshContents(unittest.TestCase):
+    """check_smoke_meshes (M9a decision 47) over smoke output this test writes from MESH_GOLDEN itself: a run that read back
+    exactly the template's MESH_CONTENTS - each cooked mesh's line its model's golden line, the transients' lines the golden's
+    transient lines of the calls the world makes, as many of each - passes; a hash moved, a mesh missing or one too many (the
+    hidden portal quad, say), another call in a transient's place and a count line that disagrees fail."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        self.models, self.transients = verify.Gate.mesh_golden()
+        self.calls = {call: hashes for hashes, call in self.transients.items()}
+
+    def line(self, what, hashes):
+        return f'[smoke] mesh contents: {what} ' + ' '.join(f'{key} {value}' for key, value in zip(verify.Gate.MESH_CONTENTS_KEYS, hashes)) + '\n'
+
+    def output(self, name, cooked=None, calls=None, done=None):
+        expected_cooked, expected_calls = verify.MESH_CONTENTS[name]
+        cooked = expected_cooked if cooked is None else cooked
+        calls = expected_calls if calls is None else calls
+        text = ''.join(self.line(path, self.models[path]) for path in cooked) + ''.join(self.line('transient', self.calls[call]) for call in calls)
+        count = len(cooked) + len(calls) if done is None else done
+        return text + (f'[smoke]   ok    mesh contents: {count} of {count} published mesh(es) read back from the GPU ({len(cooked)} cooked, '
+                       f'{count - len(cooked)} transient)\n')
+
+    def check(self, name, text):
+        try:
+            return self.gate.check_smoke_meshes(name, text, 'log')
+        except verify.StepFailed as failure:
+            return failure
+
+    def test_each_templates_meshes_equal_to_the_golden_pass(self):
+        for name in verify.TEMPLATES:
+            with self.subTest(name=name):
+                cooked, calls = verify.MESH_CONTENTS[name]
+                result = self.check(name, self.output(name))
+                self.assertNotIsInstance(result, verify.StepFailed, result)
+                self.assertIn(f'mesh contents: {len(cooked) + len(calls)} checked against {verify.MESH_GOLDEN} ({len(cooked)} cooked, {len(calls)} '
+                              f'transient), 0 differ', result)
+
+    def test_a_moved_hash_a_missing_or_extra_mesh_another_call_or_a_wrong_count_fails(self):
+        name = 'Demo'
+        cooked, calls = verify.MESH_CONTENTS[name]
+        text = self.output(name)
+        portal = next(call for call in self.calls if call.startswith('BuildPortalQuad'))
+        other = next(call for call in self.calls if call not in calls)
+        for what, broken in (('a cooked vb moved', text.replace(f'vb {self.models[cooked[0]][0]}', f'vb {"0" * 40}', 1)),
+                             ('a transient sec moved', text.replace(f'sec {self.calls[calls[0]][3]}', f'sec {"0" * 40}', 1)),
+                             ('a cooked mesh missing', self.output(name, cooked=cooked[1:])),
+                             ('a transient missing', self.output(name, calls=calls[1:])),
+                             ('the hidden portal quad read back', self.output(name, calls=calls + (portal,))),
+                             ('another call in a transient\'s place', self.output(name, calls=calls[:-1] + (other,))),
+                             ('one sphere for two', self.output(name, calls=tuple(call for call in calls if 'Sphere' not in call) + (calls[4],),
+                                                                done=len(cooked) + len(calls))),
+                             ('a count line that disagrees', self.output(name, done=len(cooked) + len(calls) + 1)),
+                             ('no count line', text.split('[smoke]   ok')[0])):
+            with self.subTest(what=what):
+                self.assertIsInstance(self.check(name, broken), verify.StepFailed)
+
+
+class GeometryLines(unittest.TestCase):
+    """The GpuGeometry pool's counts in place (M9a decisions 25, 44): check_geometry_line - a run that edits nothing has used =
+    published = blas built = the world's cooked meshes once plus its drawn transients once per build, replaced 0 and the reloads'
+    transients released - check_smoke_geometry (the smoke test's first-idle line: 3 buffers and one BLAS per drawn mesh), the idle
+    line's model and mesh counts (check_asset_loads) and the module reload line (check_module_reload_figures)."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+
+    def test_an_exact_line_passes_and_every_count_off_by_one_fails(self):
+        for name in verify.TEMPLATES:
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            for reloads in (0, 1, 2):
+                transient = transients * (1 + reloads)
+                used = cooked + transient
+                with self.subTest(name=name, reloads=reloads):
+                    good = dict(used=used, cooked=cooked, transient=transient, released=transients * reloads)
+                    self.assertIn(f'used {used} (cooked {cooked}, transient {transient})',
+                                  self.gate.check_geometry_line(geometry_line(**good), 'log', name, reloads))
+                    for field in ('used', 'cooked', 'transient', 'published', 'replaced', 'released', 'blas', 'blas_cooked'):
+                        broken = dict(good)
+                        broken[field] = {'published': used, 'replaced': 0, 'blas': used, 'blas_cooked': cooked}.get(field, broken.get(field, 0)) + 1
+                        with self.assertRaises(verify.StepFailed, msg=f'{field} off by one'):
+                            self.gate.check_geometry_line(geometry_line(**broken), 'log', name, reloads)
+        with self.assertRaises(verify.StepFailed):
+            self.gate.check_geometry_line('[assets] exit: released 0 game payloads, 0 leaked\n', 'log', 'Demo', 0)
+
+    def test_the_smoke_tests_first_idle_line(self):
+        for name in verify.TEMPLATES:
+            drawn = verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+
+            def line(used=drawn, cooked=verify.TEMPLATE_GLTF_MODELS[name], transient=verify.TEMPLATE_DRAWN_TRANSIENTS[name],
+                     buffers=verify.GEOMETRY_BUFFERS_PER_MESH * drawn, published=drawn, blas=drawn, blas_cooked=verify.TEMPLATE_GLTF_MODELS[name]):
+                return (f'[smoke]   ok    geometry at the first idle: used {used} (cooked {cooked}, transient {transient}), {buffers} buffers, '
+                        f'published {published}, blas built {blas} (cooked {blas_cooked}); compacted 0\n')
+            with self.subTest(name=name):
+                self.assertIn(f'{verify.GEOMETRY_BUFFERS_PER_MESH * drawn} buffers', self.gate.check_smoke_geometry(name, line(), 'log'))
+                for field in ('used', 'cooked', 'transient', 'buffers', 'published', 'blas', 'blas_cooked'):
+                    defaults = line.__defaults__
+                    index = line.__code__.co_varnames.index(field)
+                    arguments = list(defaults)
+                    arguments[index] += 1
+                    with self.assertRaises(verify.StepFailed, msg=field):
+                        self.gate.check_smoke_geometry(name, line(*arguments), 'log')
+                with self.assertRaises(verify.StepFailed):
+                    self.gate.check_smoke_geometry(name, '', 'log')
+
+    def test_the_idle_lines_models_and_meshes(self):
+        def run_text(models, meshes):
+            return (f'[assets] idle at frame 7: loaded 133 (data 0, raw 4, material 34, texture 73, model {models}, mesh {meshes}), failed 0, sync loads 0\n'
+                    '[assets] exit: released 0 game payloads, 0 leaked\n')
+        expected = verify.TEMPLATE_MODELS['Demo']
+        self.assertIn(f'model {expected}, mesh {expected}', self.gate.check_asset_loads(run_text(expected, expected), 'log', models=expected,
+                                                                                         meshes=expected))
+        for models, meshes in ((expected - 1, expected), (expected, expected + 1)):
+            with self.subTest(models=models, meshes=meshes), self.assertRaises(verify.StepFailed):
+                self.gate.check_asset_loads(run_text(models, meshes), 'log', models=expected, meshes=expected)
+
+    def test_a_module_reload_line_with_any_cooked_work_or_another_transient_count_fails(self):
+        for name in verify.TEMPLATES:
+            transients = verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            good = dict(transient=transients)
+            match = verify.Gate.MODULE_RELOAD_FIGURES_LINE.search(reload_line(**good))
+            self.assertEqual(self.gate.check_module_reload_figures(name, match, 'log')[7], transients)
+            for field, value in (('imports', 1), ('uploads', 1), ('blas', 1), ('transient', transients + 1), ('frames', 3), ('builds', 1),
+                                 ('after', 134)):
+                with self.subTest(name=name, field=field), self.assertRaises(verify.StepFailed):
+                    self.gate.check_module_reload_figures(name, verify.Gate.MODULE_RELOAD_FIGURES_LINE.search(reload_line(**dict(good, **{field: value}))),
+                                                          'log')
+            scratch = verify.Gate.MODULE_RELOAD_FIGURES_LINE.search(reload_line(builds=2, transient=transients))
+            self.assertEqual(self.gate.check_module_reload_figures(name, scratch, 'log', scratch=True)[2], 2, 'a scratch copy\'s unsaved edit builds')
+
+
+class ModuleReloadStep(unittest.TestCase):
+    """Gate.module_reload (M6 V21, M9a decision 44) over a launcher run this test writes, the launcher replaced: one reload line
+    with no cooked work and the world's transients drawn again, and the run's exit geometry line exact for a world built twice -
+    published = cooked + 2 x transients (Demo 17, Blank 8), the counters seen to count."""
+
+    def run_step(self, name, reload, geometry):
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        gate.ddc_warmth[name] = 'warm'
+        textures = verify.TEMPLATE_TEXTURES[name]
+        models = verify.TEMPLATE_MODELS[name]
+        hits = verify.Gate.template_builds(name) + verify.ENGINE_FONTS
+
+        def fake_run(command, log, **_):
+            with open(log, 'a', encoding='utf-8') as out:
+                out.write(f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target=Win64-D3D12 source=ddc\n'
+                          '[assets] gpu device: attached\n'
+                          '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
+                          f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw 4, material {verify.TEMPLATE_MATERIALS[name]}, '
+                          f'texture {textures}, model {models}, mesh {models}), failed 0, sync loads 0\n'
+                          f"[launcher] reloading game module '{name}' at frame 60 ([Automation] ReloadGameModuleAtFrame)\n"
+                          + reload +
+                          f"[launcher] game module '{name}' reloaded\n"
+                          f'[assets] textures: claimed {textures} (distinct), published {textures} (distinct), replaced 0, failed 0, issue-order breaks 0, '
+                          'claim-order breaks 0, uploaded 1.0 MiB, peak staging 1.0 MiB\n'
+                          + geometry +
+                          f'[assets] builds: 0 run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, 0 images decoded, 0 '
+                          'translated, 0 imports\n[assets] exit: released 2 game payloads, 0 leaked\n')
+            return 0, 2.0
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'engine_startup', lambda: None), \
+                mock.patch.object(verify, 'BINARIES', Path(folder.name)):
+            (Path(folder.name) / 'Launcher-Development-Default.exe').write_bytes(b'')
+            try:
+                return gate.module_reload(Path(folder.name) / 'reload.log', name, 'Development')
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_a_reload_with_no_cooked_work_and_an_exact_geometry_line_passes_and_each_slip_fails(self):
+        for name in verify.TEMPLATES:
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            resident = 135 if name == 'Demo' else 17
+            reload = reload_line(before=resident, after=resident, transient=transients)
+            geometry = geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients)
+            with self.subTest(name=name):
+                result = self.run_step(name, reload, geometry)
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'transient meshes {transients}', result)
+                self.assertIn(f'used {cooked + 2 * transients}', result)
+                for what, (bad_reload, bad_geometry) in (
+                        ('a cooked upload at the reload', (reload_line(before=resident, after=resident, transient=transients, uploads=1), geometry)),
+                        ('the line closed before the fourth frame', (reload_line(before=resident, after=resident, transient=transients, frames=2), geometry)),
+                        ('no reload line', ('', geometry)),
+                        ('two reload lines', (reload + reload, geometry)),
+                        ('the transients not drawn again', (reload, geometry_line(cooked + transients, cooked, transients))),
+                        ('a cooked mesh uploaded twice', (reload, geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients,
+                                                                                 blas=cooked + 2 * transients + 1, blas_cooked=cooked + 1)))):
+                    with self.subTest(name=name, what=what):
+                        self.assertIsInstance(self.run_step(name, bad_reload, bad_geometry), verify.StepFailed)
+
+
+class SmokeLines(unittest.TestCase):
+    """The smoke test's M9a lines V9's steps read: play shares handles (decision 45: models TEMPLATE_MODELS, slots +0), the
+    inspector's base: line over INSPECTOR_BASES' document (decision 63), and the model and module reload lines on a scratch
+    copy and in place (SCRATCH_MODEL_CHECKS, SMOKE_MODULE_RELOAD_LINE)."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+
+    def test_play_shares_handles(self):
+        for name in verify.TEMPLATES:
+            models = verify.TEMPLATE_MODELS[name]
+            with self.subTest(name=name):
+                self.assertIn(f'{models} models', self.gate.check_play_shares_handles(
+                    name, f'[smoke]   ok    play shares handles: models {models}, slots +0; the edit world idle at frame 7\n', 'log'))
+                for text in (f'[smoke]   ok    play shares handles: models {models - 1}, slots +0\n', f'[smoke]   ok    play shares handles: models {models}, slots +1\n',
+                             f'[smoke]   FAIL  play shares handles: models {models}, slots +3\n', ''):
+                    with self.assertRaises(verify.StepFailed):
+                        self.gate.check_play_shares_handles(name, text, 'log')
+
+    def test_the_inspectors_base_line(self):
+        document, base = verify.Gate.INSPECTOR_BASES['Demo']
+        line = (f"[smoke]   ok    inspector: {document} shows 'values not set here come from {base}; greyed values show C++ defaults, not the base's, "
+                f"until M11' above its fields\n")
+        self.assertIn(base, self.gate.check_inspector_base('Demo', line, 'log'))
+        self.assertEqual(self.gate.check_inspector_base('Blank', '', 'log'), '', 'Blank\'s documents name no base')
+        for broken in (line.replace(base, '/Project/Models/Duck/Duck.gltf#material:blinn3-fx'), line.replace(document, 'Duck_mat0.frt'),
+                       line.replace('ok   ', 'FAIL '), ''):
+            with self.subTest(broken=broken[:60]), self.assertRaises(verify.StepFailed):
+                self.gate.check_inspector_base('Demo', broken, 'log')
+
+    def test_the_model_and_geometry_lines_on_a_scratch_copy(self):
+        reload_text = ('[smoke]   ok    model reloaded: Duck version 1 -> 2, after 9 frames; translated +1, imports +1, replaced +1, blas built +1, '
+                       'cooked mesh uploads +1, the other 2 published meshes untouched\n')
+        release_text = '[smoke]   ok    geometry release: 21.9 MiB released after 600 frames, re-uploaded on respawn, model handle kept (slot 12)\n'
+        model, release = (pattern for _, pattern in verify.Gate.SCRATCH_MODEL_CHECKS)
+        self.assertTrue(model.search(reload_text))
+        self.assertTrue(release.search(release_text))
+        for broken in (reload_text.replace('translated +1', 'translated +0'), reload_text.replace('replaced +1', 'replaced +2'),
+                       reload_text.replace('ok   ', 'FAIL ')):
+            self.assertFalse(model.search(broken), broken)
+        self.assertFalse(release.search(release_text.replace('model handle kept', 'model handle lost')))
+
+    def test_the_smoke_tests_module_reload_lines(self):
+        line = '[smoke]   ok    module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes 7, frames 4 (in edit mode)\n'
+        self.assertEqual([m.groups() for m in verify.Gate.SMOKE_MODULE_RELOAD_LINE.finditer(line)], [('7', '4')])
+        for broken in (line.replace('imports 0', 'imports 1'), line.replace('uploads 0', 'uploads 3'), line.replace('ok   ', 'FAIL ')):
+            self.assertFalse(verify.Gate.SMOKE_MODULE_RELOAD_LINE.search(broken), broken)
+
+
+class NightlyModels(unittest.TestCase):
+    """The nightly's M9a halves over FRT.bat assets' JSON this test gives, AssetTool replaced: cook --verify's two cooks each
+    translating and importing COOK_MODELS (each cooked glTF record once) beside BASE_COOKED, COOK_TEXTURES, COOK_MODELS and
+    COOK_MESHES checked against the DDC (cook_verify); and the determinism check's type:Mesh pass, at least COOK_MESHES steps
+    checked, none differing (determinism_check, I9's request c2)."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+
+    def cook_lines(self, name, translated=None):
+        lines = []
+        for target in verify.COOK_TARGETS:
+            count = verify.COOK_MODELS[name] if translated is None else translated
+            checked = (verify.BASE_COOKED[(name, target)] + verify.COOK_MODELS[name] + verify.COOK_MESHES[name]
+                       + (verify.COOK_TEXTURES[name] if target in verify.TEXTURE_COOK_TARGETS else 0))
+            lines.append({'kind': 'verify', 'target': target, 'files': 3, 'differences': 0, 'assetsChecked': checked, 'chunksChecked': checked,
+                          'milliseconds': 10, 'cooks': [{'translated': count, 'imports': count}, {'translated': count, 'imports': verify.COOK_MODELS[name]}]})
+        return lines
+
+    def run_cook_verify(self, by_template):
+        def fake(log, command, code, timeout=None):
+            name = next(arg.split('/')[-1] for arg in map(str, command) if arg.startswith('-Project='))
+            return by_template[name]
+        with mock.patch.object(verify.Gate, 'assets_json', lambda self, log, command, code, timeout=None: fake(log, command, code)), \
+                mock.patch.object(verify.Gate, 'check_headless_cook', lambda self, log, name: f'{name}\'s headless cook read'):
+            try:
+                return self.gate.cook_verify('log')
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_each_cook_translates_each_gltf_record_once(self):
+        result = self.run_cook_verify({name: self.cook_lines(name) for name in verify.TEMPLATES})
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn(f'{verify.COOK_MODELS["Demo"]} translated and imported in each cook', result)
+        # check_headless_cook (PackagedModels) for each template with meshes alone: Demo, not Blank.
+        self.assertEqual([name for name in verify.TEMPLATES if f'{name}\'s headless cook read' in result],
+                         [name for name in verify.TEMPLATES if verify.COOK_MESHES[name]])
+        broken = self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, 'Demo': self.cook_lines('Demo', translated=5)})
+        self.assertIsInstance(broken, verify.StepFailed)
+        self.assertIn('translated 5', str(broken))
+        no_counts = self.cook_lines('Demo')
+        for line in no_counts:
+            del line['cooks']
+        self.assertIsInstance(self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, 'Demo': no_counts}), verify.StepFailed)
+
+    def test_the_determinism_checks_mesh_pass(self):
+        def summary(checked, assets=None):
+            return [{'kind': 'summary', 'checked': checked, 'differed': 0, 'failed': 0, **({} if assets is None else {'assets': assets})}]
+
+        def run(mesh_checked, mesh_assets=verify.COOK_MESHES['Demo']):
+            def fake(log, command, code, timeout=None):
+                query = str(command[-1])
+                if query == 'type:Mesh':
+                    return summary(mesh_checked, mesh_assets)
+                return summary(verify.COOK_TEXTURES['Demo'] if query == 'type:frt.Texture' else 300)
+            with mock.patch.object(verify.Gate, 'assets_json', lambda self, log, command, code, timeout=None: fake(log, command, code)):
+                try:
+                    return self.gate.determinism_check('log')
+                except verify.StepFailed as failure:
+                    return failure
+        meshes = verify.COOK_MESHES['Demo']
+        self.assertIn(f'({2 * meshes} of its mesh and Translate steps, {meshes} meshes)', run(2 * meshes))
+        # The summary counts the mesh steps and their Translate steps together: half the meshes with their Translate steps reach
+        # COOK_MESHES checks, which must not pass (V9's refix: the requested mesh assets are counted apart).
+        for checked, assets in ((meshes - 1, meshes), (meshes, meshes), (2 * meshes - 1, meshes), (2 * meshes, meshes // 2), (2 * meshes, None)):
+            with self.subTest(checked=checked, assets=assets):
+                failure = run(checked, assets)
+                self.assertIsInstance(failure, verify.StepFailed)
+                self.assertIn(f'its meshes (COOK_MESHES {meshes} mesh assets', str(failure))
+
+
+class RefixRunChecks(unittest.TestCase):
+    """V9's refix of the review's verify findings, over runs this test writes, the processes replaced: a packaged Release capture's
+    GpuGeometry line exact for a world built once and with imports 0 (decision 52: every packaged smoke and capture run); the
+    headless host's run warm when the shared DDC is warm for its template (0 run, 0 images decoded, 0 translated, 0 imports);
+    and the editor smoke's module reloads building nothing but the one reload of a scratch copy of DATA_SMOKE_TEMPLATE with an
+    unsaved edit."""
+
+    def capture(self, name, geometry):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        baselines = root / 'Baselines'
+        (baselines / 'Release').mkdir(parents=True)
+        for extension in ('.png', '.pfm'):
+            (baselines / 'Release' / f'{name}-Raster{extension}').write_bytes(b'')
+        (root / 'Game.exe').write_bytes(b'')
+        gate = verify.Gate(verify.parse_options(['--quick', f'--baselines={baselines}']))
+        gate.run_dir = root / 'Last'
+        log = root / 'capture.log'
+        models = verify.TEMPLATE_MODELS[name]
+        log.write_text(f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+                       f'{verify.TEMPLATE_MATERIALS[name]}, texture {verify.TEMPLATE_TEXTURES[name]}, model {models}, mesh {models}), failed 0, sync '
+                       f'loads 0\n{geometry}[assets] exit: released 2 game payloads, 0 leaked\n', encoding='utf-8')
+        with mock.patch.object(verify.Gate, 'take_capture', lambda self, *args, **kwargs: ('GPU', str(log))), \
+                mock.patch.object(verify.Gate, 'agree', lambda self, a, b, exact: (True, '1902x1033, identical')):
+            try:
+                return gate.capture_step(None, 'Release', name, root / 'Game.exe', [], root, 'Raster', (), True)
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_a_packaged_capture_checks_its_geometry_line(self):
+        for name in verify.TEMPLATES:
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            with self.subTest(name=name):
+                result = self.capture(name, geometry_line(cooked + transients, cooked, transients))
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'geometry exact for 1 world build(s): used {cooked + transients}', result)
+                self.assertIn(f'(cooked {cooked}, transient {transients}), imports 0', result)
+                for what, geometry, expected in (('Assimp ran', geometry_line(cooked + transients, cooked, transients, imports=1), 'imports 1, not 0'),
+                                                 ('no geometry line', '', 'no "[assets] geometry:" line'),
+                                                 ('a mesh more', geometry_line(cooked + transients + 1, cooked, transients + 1), 'used')):
+                    with self.subTest(name=name, what=what):
+                        failure = self.capture(name, geometry)
+                        self.assertIsInstance(failure, verify.StepFailed)
+                        self.assertIn(expected, str(failure))
+
+    def headless(self, warmth, builds):
+        name = verify.HEADLESS_TEMPLATE
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        gate.ddc_warmth[name] = warmth
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+
+        def fake_run(command, log, **_):
+            with open(log, 'a', encoding='utf-8') as out:
+                out.write(f'[assets] stage: backend={verify.Gate.expected_backend()[0]} target=Win64-Headless source=ddc\n'
+                          '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
+                          f'[assets] idle at frame 3: loaded 13 (data {verify.TEMPLATE_DATA[name]}, raw 0, material {verify.TEMPLATE_MATERIALS[name]}, '
+                          f'texture 0, model {verify.TEMPLATE_MODELS[name]}, mesh {verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
+                          + builds + '[assets] exit: released 2 game payloads, 0 leaked\n')
+            return 0, 1.0
+        with mock.patch.object(verify, 'run', fake_run), mock.patch.object(verify, 'BINARIES', Path(folder.name)):
+            (Path(folder.name) / f'Launcher-{verify.HEADLESS_CONFIG}.exe').write_bytes(b'')
+            try:
+                return gate.headless_data_load(Path(folder.name) / 'headless.log', name, verify.HEADLESS_CONFIG)
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_a_headless_run_over_a_warm_ddc_builds_nothing(self):
+        name = verify.HEADLESS_TEMPLATE
+        least = verify.TEMPLATE_MATERIALS[name] + verify.TEMPLATE_DATA[name] + verify.TEMPLATE_MODEL_STEPS[name]
+
+        def builds(run=0, hits=least, decoded=0, translated=0, imports=0):
+            return (f'[assets] builds: {run} run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, {decoded} images decoded, '
+                    f'{translated} translated, {imports} imports\n')
+        warm = self.headless('warm', builds())
+        self.assertIsInstance(warm, str, str(warm))
+        self.assertIn(f'warm: 0 run, 0 images decoded, 0 translated, 0 imports, {least} hits', warm)
+        for field, value in (('run', 1), ('decoded', 1), ('translated', 1), ('imports', 1), ('hits', least - 1)):
+            with self.subTest(field=field):
+                failure = self.headless('warm', builds(**{field: value}))
+                self.assertIsInstance(failure, verify.StepFailed)
+                self.assertIn('from a warm DDC', str(failure))
+        for warmth in ('empty', None):
+            with self.subTest(warmth=warmth):
+                self.assertIn('the state of the DDC unknown', str(self.headless(warmth, builds(run=5, hits=0))))
+
+    def test_only_a_scratch_copy_of_the_data_template_has_a_reload_that_builds(self):
+        def reloads(*builds):
+            return list(verify.Gate.MODULE_RELOAD_FIGURES_LINE.finditer(''.join(reload_line(builds=count) for count in builds)))
+        data = verify.DATA_SMOKE_TEMPLATE
+        other = next(name for name in verify.TEMPLATES if name != data)
+        self.assertFalse(verify.Gate.check_reload_builds(other, reloads(0, 0), 'log', scratch=True))
+        self.assertFalse(verify.Gate.check_reload_builds(data, reloads(0, 0), 'log', scratch=False))
+        self.assertTrue(verify.Gate.check_reload_builds(data, reloads(0, 0, 2), 'log', scratch=True))
+        for name, scratch, counts in ((other, True, (0, 2)), (data, False, (0, 0, 2)), (data, True, (2, 0, 2)), (other, False, (1,))):
+            with self.subTest(name=name, scratch=scratch, counts=counts), self.assertRaises(verify.StepFailed):
+                verify.Gate.check_reload_builds(name, reloads(*counts), 'log', scratch=scratch)
 
 
 if __name__ == '__main__':
