@@ -12,8 +12,8 @@ mount /Project
     edge {f76cdedce397466ea378aca646519fc1} sub=6281acb4c96b0a1e flags=Hard|Row|Declared field=Shapes.0 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9445ecffd5fe5eda flags=Hard|Row|Declared field=Shapes.2 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9e5734eebaf62b99 flags=Hard|Row|Declared field=Shapes.3 Resolved
-  file /Project/Data/BlankShapes.frt Asset size=531 meta=Paired
-    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary|LoadedThroughRedirect primary=BlankShapes
+  file /Project/Data/BlankShapes.frt Asset size=846 meta=Paired
+    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary primary=BlankShapes
     sub Cube type=Blank.ShapeRow flags=-
       tag bRayTraced = true
       tag CellsDeep = 2
