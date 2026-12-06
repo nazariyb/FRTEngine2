@@ -818,6 +818,55 @@ class PackagedModels(unittest.TestCase):
         self.assertIn('vb and ib, no RtVertices chunk (no RHI)', result)
         self.assertIsInstance(self.models(), verify.StepFailed, 'a renderer\'s target needs its RtVertices')
 
+    def test_a_plain_headless_cook_is_read_as_a_package(self):
+        """check_headless_cook (the nightly's one headless cook of a template with meshes, the Release-Headless package being
+        Blank's): FRT.bat assets cook --target=Win64-Headless of the template by its absolute path, then the project's
+        Local/Cooked/Win64-Headless read as a package - its meshes' vb and ib the golden's with no RtVertices chunk, no texture
+        chunk. An RtVertices chunk, a texture in the cook's report, a cook line of another target and a failed cook fail it."""
+        target = verify.Gate.HEADLESS_COOK_TARGET
+        self.assertNotIn(target, verify.TEXTURE_COOK_TARGETS)
+        root = self.output.parent / 'Root'
+        output = root / 'Templates' / self.NAME / 'Local' / 'Cooked' / target
+        output.parent.mkdir(parents=True)
+        self.output.rename(output)
+        self.output = output
+        for chunks in self.chunks.values():
+            del chunks[3]
+        log = root / 'cook.log'
+        report = {'assetList': self.assets}
+        commands = []
+
+        def check(cooked_for=target, code=0):
+            def run(command, log, **_):
+                commands.append([str(part) for part in command])
+                with open(log, 'a', encoding='utf-8') as out:
+                    out.write(f'cooked {len(self.assets)} asset(s) for {cooked_for} into X in 0.50 s: 1 chunk-file bytes, registry 1 bytes, '
+                              f'cook id 1; built 0, hit {len(self.assets)}\n')
+                return code, 0.5
+            with mock.patch.object(verify, 'ROOT', root), mock.patch.object(verify, 'run', run), \
+                    mock.patch.object(verify.Gate, 'env_for', lambda self, log: {}), \
+                    mock.patch.object(verify.Gate, 'cook_report', staticmethod(lambda name, target: (Path('CookReport.json'), report))), \
+                    mock.patch.object(verify.Gate, 'dump_chunk_hashes', lambda _, log, file: self.chunks[Path(file).stem]):
+                try:
+                    return self.gate.check_headless_cook(log, self.NAME)
+                except verify.StepFailed as failure:
+                    return failure
+        result = check()
+        self.assertNotIsInstance(result, verify.StepFailed, result)
+        self.assertIn('vb and ib, no RtVertices chunk (no RHI)', result)
+        self.assertIn('0 texture chunk(s)', result)
+        self.assertEqual(commands[-1][1:], ['assets', f'-Project={root / "Templates" / self.NAME}', 'cook', f'--target={target}'])
+        mesh = self.mesh_ids()[0]
+        self.chunks[mesh][3] = ('f' * 40, True)
+        self.assertIn(f'an RtVertices chunk (3) for {target}', str(check()))
+        del self.chunks[mesh][3]
+        report['assetList'] = self.assets + [{'assetType': 'frt.Texture', 'id': 'ab' + '0' * 14, 'path': '/Project/T.png'}]
+        self.assertIn(f'lists 1 frt.Texture asset(s) for {target}, not 0', str(check()))
+        report['assetList'] = self.assets
+        self.assertIn(f'printed no "cooked <n> asset(s) for {target}" line', str(check(cooked_for='Win64-D3D12')))
+        self.assertIn(f'the cook for {target}', str(check(code=1)))
+        self.assertNotIsInstance(check(), verify.StepFailed, 'the golden cook again')
+
     def test_a_texture_chunk_is_looked_for_at_its_loose_path(self):
         """check_package_textures finds a texture's chunk at its loose path alone, as check_package_models a model's (R9b's note):
         moved elsewhere under Content/, the count of chunk files holds and the step still fails."""
@@ -1207,7 +1256,8 @@ class NightlyModels(unittest.TestCase):
         def fake(log, command, code, timeout=None):
             name = next(arg.split('/')[-1] for arg in map(str, command) if arg.startswith('-Project='))
             return by_template[name]
-        with mock.patch.object(verify.Gate, 'assets_json', lambda self, log, command, code, timeout=None: fake(log, command, code)):
+        with mock.patch.object(verify.Gate, 'assets_json', lambda self, log, command, code, timeout=None: fake(log, command, code)), \
+                mock.patch.object(verify.Gate, 'check_headless_cook', lambda self, log, name: f'{name}\'s headless cook read'):
             try:
                 return self.gate.cook_verify('log')
             except verify.StepFailed as failure:
@@ -1217,6 +1267,9 @@ class NightlyModels(unittest.TestCase):
         result = self.run_cook_verify({name: self.cook_lines(name) for name in verify.TEMPLATES})
         self.assertIsInstance(result, str, str(result))
         self.assertIn(f'{verify.COOK_MODELS["Demo"]} translated and imported in each cook', result)
+        # check_headless_cook (PackagedModels) for each template with meshes alone: Demo, not Blank.
+        self.assertEqual([name for name in verify.TEMPLATES if f'{name}\'s headless cook read' in result],
+                         [name for name in verify.TEMPLATES if verify.COOK_MESHES[name]])
         broken = self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, 'Demo': self.cook_lines('Demo', translated=5)})
         self.assertIsInstance(broken, verify.StepFailed)
         self.assertIn('translated 5', str(broken))

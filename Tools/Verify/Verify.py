@@ -165,7 +165,9 @@ with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: 
 ddc verify:" line checked at least the template's materials, textures and, M9a, its Model and Mesh steps) against their baselines, assets cook --verify of
 each template for both Win64 targets (two cooks from empty DDCs, byte-identical, the first's chunks read back against
 its DDC values: exactly BASE_COOKED, COOK_MODELS and COOK_MESHES assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
-headless target converts no texture; each cook translated and imported each glTF record once, COOK_MODELS), the determinism check once more over each template's
+headless target converts no texture; each cook translated and imported each glTF record once, COOK_MODELS; and, M9a, a
+template with meshes cooked once more for Win64-Headless and read as a package: no texture chunk, each mesh's vb and ib
+MESH_GOLDEN's and no RtVertices chunk, check_headless_cook), the determinism check once more over each template's
 textures alone and, M9a, its meshes alone (their counts printed), and HEADLESS_TEMPLATE packaged in
 Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running as step 7's
 packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
@@ -3948,12 +3950,46 @@ class Gate:
             for target, o in verified.items():
                 self.timings.append((f'cook --verify of {name} for {target} (two cooks from empty DDCs)',
                                      f'{o.get("milliseconds", 0) / 1000.0:.2f} s'))
+            # M9a (decision 20; piece V9): a Release-Headless package's meshes ship without their RT stream, but the nightly's
+            # Release-Headless package is HEADLESS_TEMPLATE's, Blank's, which has no model: a template with meshes is cooked
+            # once more for that target, plainly, and the output read as a package's (check_headless_cook).
+            headless = f'; {self.check_headless_cook(log, name)}' if COOK_MESHES.get(name) else ''
             found.append(f'{name} {"/".join(str(verified[target]["files"]) for target in COOK_TARGETS)} files, '
                          f'{"/".join(str(verified[target].get("assetsChecked")) for target in COOK_TARGETS)} assets and '
                          f'{"/".join(str(verified[target].get("chunksChecked")) for target in COOK_TARGETS)} chunks checked against the DDC '
                          f'({COOK_TEXTURES.get(name, 0)} textures for {"/".join(TEXTURE_COOK_TARGETS)}, {COOK_MODELS.get(name, 0)} models and '
-                         f'{COOK_MESHES.get(name, 0)} meshes for each; {COOK_MODELS.get(name, 0)} translated and imported in each cook)')
+                         f'{COOK_MESHES.get(name, 0)} meshes for each; {COOK_MODELS.get(name, 0)} translated and imported in each cook){headless}')
         return f'byte-identical cooks for {" and ".join(COOK_TARGETS)}: ' + ', '.join(found)
+
+    # The cook target of a Release-Headless package (Assets/Targets.inl: a game with no renderer), whose meshes have no RT stream.
+    HEADLESS_COOK_TARGET = 'Win64-Headless'
+
+    def check_headless_cook(self, log, name):
+        """M9a (decision 20; piece V9): FRT.bat assets cook --target=Win64-Headless of Name, a plain cook into the project's
+        Local/Cooked/Win64-Headless - the loose layout FRT.bat package's cook writes and a Release-Headless package copies -
+        read as a package is: one chunk file per converted asset and no texture chunk (check_package_textures), and the
+        template's COOK_MODELS and COOK_MESHES each at its loose path, every mesh's chunk file holding MESH_GOLDEN's vb and ib
+        and no RtVertices chunk (check_package_models). The nightly's Release-Headless package is HEADLESS_TEMPLATE's, which
+        has no model, so this is the gate's one look at a headless mesh chunk. Returns a detail text, or raises StepFailed."""
+        target = self.HEADLESS_COOK_TARGET
+        project = ROOT / 'Templates' / name
+        self.note_untracked_ddc_run(name)   # it builds into the shared DDC, as a package's cook does
+        code, _ = run([FRT, 'assets', f'-Project={project}', 'cook', f'--target={target}'], log, cwd=ROOT, env=self.env_for(log),
+                      timeout=PACKAGE_TIMEOUT)
+        if code != 0:
+            errors = tail(log, lines=4, pattern=r'\berror\b|failed|cannot')
+            raise StepFailed(f'{name}: the cook for {target}: ' + ('; '.join(errors) if errors else
+                                                                   'timed out' if code is None else f'exit code {code}'))
+        cooks = list(self.COOK_LINE.finditer(Path(log).read_bytes().decode('utf-8', errors='replace')))
+        cook = cooks[-1] if cooks else None
+        if cook is None or cook.group(2) != target:
+            raise StepFailed(f'{name}: the cook for {target} printed no "cooked <n> asset(s) for {target}" line (log: {log})')
+        self.timings.append((f'cook of {name} for {target} (plain, read as a Release-Headless package)',
+                             f'{float(cook.group(3)):.2f} s, {cook.group(1)} asset(s), built {cook.group(4)}, hit {cook.group(5)}'))
+        output = project / 'Local' / 'Cooked' / target
+        textures = self.check_package_textures(output, name, cook)
+        models = self.check_package_models(output, name, cook, log)
+        return f'{name}\'s plain {target} cook read as a package: {textures.split("; the package")[0]}; {models}'
 
     # The shader cache's count of -Ddc:Verify's compiles (Renderer.cpp: "<n> verified, <m> differed (BUILD002)"), and any
     # other BUILD002: a DDC value that differs from a fresh build, shader or asset (BuildService.cpp, ShaderCache.cpp).
