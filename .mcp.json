@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "hart": {
+      "command": "${LOCALAPPDATA}\\Hart\\Bin\\HartMcp.exe",
+      "args": []
+    }
+  }
+}
