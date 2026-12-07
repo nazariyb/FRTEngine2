@@ -536,7 +536,8 @@ static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(R
   `Schemas/frtmat.schema.json` covers `.frtmat.yml` until materials become documents (M7). `FRT.bat setup` (and `new`)
   writes the IDE hints: VS Code's `.vscode/settings.json` (`*.frt` as YAML, `yaml.schemas` to the schema) and JetBrains'
   `jsonSchemas.xml` under `.idea/`; a project's point at its `Local/Schemas/frt.schema.json`, copied from the engine's
-  until `assets schemas` writes its own. `.vscode/` is git-ignored.
+  until `assets schemas` writes its own. `.vscode/` is git-ignored. Zed needs no step: its hints are a committed file,
+  `.zed/settings.json` (the engine's, with `frtmat.schema.json` too, and `Templates/Common`'s, which every project gets).
 - **Archives** (C5): the remaining hand-written engine serializers use `Assets/Archive.h` (wide numbers, arrays,
   data-keyed maps, base64 blobs, raw subtrees, §4.4 references, diagnostics with field paths); `CTreeReadArchive` and
   `CTreeWriteArchive` (`Reflect/DataTreeArchive.h`) are its tree backends. Custom value types read and write trees

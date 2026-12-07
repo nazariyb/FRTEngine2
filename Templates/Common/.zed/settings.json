@@ -1,0 +1,24 @@
+// Zed settings of the project, for everyone who opens its folder in Zed.
+//
+// Asset documents: a .frt file is YAML, and what it may hold is in the project's JSON Schema,
+// Local/Schemas/frt.schema.json: the engine's types and the game module's. FRT.bat setup copies
+// the engine's schema there, and FRT.bat assets schemas (or the editor, after the game module
+// loads) writes the project's own. Zed's YAML language server checks a document against it as it
+// is typed, completes keys and enum values, and shows a key's description on hover. VS Code and
+// JetBrains get the same from FRT.bat setup.
+{
+  "file_types": {
+    "YAML": ["frt", "meta"]
+  },
+  "lsp": {
+    "yaml-language-server": {
+      "settings": {
+        "yaml": {
+          "schemas": {
+            "./Local/Schemas/frt.schema.json": ["*.frt"]
+          }
+        }
+      }
+    }
+  }
+}

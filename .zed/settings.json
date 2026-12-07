@@ -1,0 +1,29 @@
+// Zed settings for everyone who opens the engine's folder in Zed.
+//
+// Asset documents: a .frt file is YAML, and what it may hold is in the JSON Schemas the engine
+// generates from its reflected types (FRT.bat assets schemas; Docs/Assets.md). Zed's own YAML
+// language server checks a document against its schema as it is typed, completes keys and enum
+// values, and shows a key's description on hover. VS Code and JetBrains get the same from
+// FRT.bat setup.
+//
+// The schema here is the engine's own types. A template under Templates/ is a project, and a
+// document of one of its game types ("$type: Blank.SceneData") is marked as unknown when it is
+// opened from this folder. A project made from the template has settings of its own
+// (Templates/Common/.zed), which name the project's schema with its game types in it.
+{
+  "file_types": {
+    "YAML": ["frt", "meta"]
+  },
+  "lsp": {
+    "yaml-language-server": {
+      "settings": {
+        "yaml": {
+          "schemas": {
+            "./Schemas/frt.schema.json": ["*.frt"],
+            "./Schemas/frtmat.schema.json": ["*.frtmat.yml"]
+          }
+        }
+      }
+    }
+  }
+}
