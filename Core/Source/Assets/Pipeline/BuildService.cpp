@@ -2221,6 +2221,11 @@ struct CBuildService::SImpl
 		bool bDone = false;
 		bool bFailed = false;
 		FString Failure;
+		// The request while it runs: its priority, and UpstreamRepairs when it was made. A check that fails after an upstream
+		// repair is requested again, at most MaxUpstreamRepairRetries times in a row, as a Store step's request is (EnsureCheck).
+		EBuildPriority RequestPriority = EBuildPriority::Visible;
+		uint64 RepairsAtRequest = 0u;
+		uint32 RepairRetries = 0u;
 	};
 
 	SBuildServiceDesc Desc;
@@ -4271,17 +4276,44 @@ struct CBuildService::SImpl
 		plan.Run->Plan.SchedulerKey = MakeCheckKey(Id);
 		plan.Run->Plan.bCrashed = false;
 		const FString key = plan.Run->Plan.SchedulerKey;
+		check.RequestPriority = Priority;
+		check.RepairsAtRequest = UpstreamRepairs;
 		check.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome)
 		{
 			CommitUpstreamRuns();
 			SCheckState& done = Checks[Id];
-			done.bDone = true;
+			const uint32 repairRetries = std::exchange(done.RepairRetries, 0u);
 			const auto runIt = Runs.find(key);
 			SStepOutcome* out = runIt != Runs.end() ? &runIt->second->Outcome : nullptr;
 			if (out != nullptr)
 			{
 				Counters.Builds += out->BuildCount;
 			}
+			// A check reads what its upstreams stored - its record's Translate step's intermediate (ReadDeclared), an asset's
+			// output (GetUpstream) - from a step that may be a state hit of BuildState with no record behind it in this DDC (an
+			// empty or collected one). Such a stored output gets decision 36's rebuild, and a check that failed while one did
+			// is requested again - what it reported unlogged, and not counted as a check - as CommitStore runs a Store step's
+			// request again (M8 decision 2): its need of the upstream is planned anew, with the repair. "While one did": a repair
+			// armed since the request, or an upstream this run found damaged itself. Not a check whose two builds differed
+			// (BUILD002: its own verdict, never a damaged input's).
+			if (Outcome.Outcome == EBuildOutcome::Failed)
+			{
+				ApplyUpstreamRepairs();
+				const bool bUpstreamRepaired = done.RepairsAtRequest != UpstreamRepairs || (out != nullptr && !out->DamagedUpstreams.empty());
+				if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && (out == nullptr || !out->bDeterminismMismatch))
+				{
+					done.Request = 0u;
+					done.bDone = false;
+					done.bFailed = false;
+					done.Failure.Clear();
+					if (EnsureCheck(Id, done.RequestPriority) == EEnsureResult::Building)
+					{
+						done.RepairRetries = repairRetries + 1u;   // the same entry: EnsureCheck took it by Id
+					}
+					return;
+				}
+			}
+			done.bDone = true;
 			++Counters.DeterminismChecks;
 			done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
 			if (out != nullptr && out->bDeterminismMismatch)

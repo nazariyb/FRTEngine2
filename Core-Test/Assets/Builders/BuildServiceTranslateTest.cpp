@@ -28,7 +28,10 @@
 //   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
-//   the Translate step, one mismatch counted;
+//   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)
+//   the intermediate its checks read, and the main asset's output a ".tupl" record's check reads through GetUpstream (the
+//   test family's Test.Upstream), are state hits with no record behind them: each is repaired (decision 36) and the checks
+//   that failed on it run again, MaxUpstreamRepairRetries times at most, so every check passes;
 // - a Translate failure fails each of the three once, with BUILD001 naming the Translate step, and the recorded failure
 //   holds - no second translation - in this service and the next; a transient build of the record's main asset fails on
 //   it too, and says why: GetFailure answers the scheduler's line and the Translate step's own failure, and each line is
@@ -208,6 +211,7 @@ constexpr FStringLiteral PartBuilderName = "Test.TranslatedPart";
 constexpr FStringLiteral PartLabels[] = { "part:alpha", "part:beta" };
 constexpr FStringLiteral TranslatingExtensions[] = { ".tlate" };
 constexpr FStringLiteral PlainExtensions[] = { ".notl" };
+constexpr FStringLiteral UpstreamReaderExtensions[] = { ".tupl" };
 
 /**
  * ".tlate" files: an frt.Raw record with the sub-assets part:alpha and part:beta, the record built by the main builder and
@@ -381,8 +385,34 @@ private:
 	SImporterDesc Desc {};
 };
 
+// ".tupl" files: an frt.Raw record the test family's Test.Upstream builds (TestBuilders.h): each "upstream <GUID>" line reads
+// that asset's Header through GetUpstream - here the ship's main asset, a step fed by its record's Translate step.
+class CUpstreamReaderImporter final : public IAssetImporter
+{
+public:
+	CUpstreamReaderImporter ()
+	{
+		Desc.Name = "Test.UpstreamReaderImporter";
+		Desc.Extensions = UpstreamReaderExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("5e3f7a9b1c4d4e8fa0b2c3d4e5f60718").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { test::GUpstreamTestBuilder.GetInfo().Name, 0u });
+	}
+
+private:
+	SImporterDesc Desc {};
+};
+
 const CTranslatingImporter GTranslatingImporter;
 const CPlainImporter GPlainImporter;
+const CUpstreamReaderImporter GUpstreamReaderImporter;
 
 
 // ---------------- The builders ----------------
@@ -599,8 +629,10 @@ protected:
 		bRegistered = true;   // TearDown unregisters whatever did register (an unregistered one is refused harmlessly)
 		ASSERT_TRUE(RegisterGameImporter(GTranslatingImporter, context));
 		ASSERT_TRUE(RegisterGameImporter(GPlainImporter, context));
+		ASSERT_TRUE(RegisterGameImporter(GUpstreamReaderImporter, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GMainBuilder, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
+		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(test::GUpstreamTestBuilder, context));
 		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
 		ResetCounts();
 		WriteShipProject();
@@ -640,8 +672,10 @@ protected:
 		{
 			(void)UnregisterGameImporter(GTranslatingImporter);
 			(void)UnregisterGameImporter(GPlainImporter);
+			(void)UnregisterGameImporter(GUpstreamReaderImporter);
 			(void)CBuilderRegistry::Get().Unregister(GMainBuilder);
 			(void)CBuilderRegistry::Get().Unregister(GPartBuilder);
+			(void)CBuilderRegistry::Get().Unregister(test::GUpstreamTestBuilder);
 		}
 #if FRT_WITH_DEV_TOOLS
 		Seam.reset();
@@ -1871,4 +1905,58 @@ TEST_F(BuildServiceTranslateTest, ARebuildAfterAFailedReadThatFindsItsIntermedia
 	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << "rebuilt: " << Failure(service, Ship).CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "the main asset rebuilt once";
+}
+
+// G2-1 (the cross-piece review): a determinism check from an empty DDC over a kept BuildState - `assets build
+// --determinism-check --ci` with a fresh FRT_DDC_DIR, or after a DDC collection (V9's refix run). Each step's check reads
+// its record's Translate step, a state hit of BuildState with no record behind it in this DDC; the check of a step that
+// reads the main asset through GetUpstream (the Test.Upstream reader) reads a state hit of that asset's step, whose record
+// is not there either. Each check reports what it found unreadable, gets decision 36's repair of it (the intermediate, then
+// the main asset's output, built again into the DDC) and is requested again, at most MaxUpstreamRepairRetries times in a
+// row, as a Store step's request is (CommitStore): every check passes. The intermediate is built once more, beside its own
+// check's two runs, and only the checks that ended are counted. (Seen failing at 41658316: each of the record's three
+// checks Failed with "its Translate step's stored intermediate is not readable from the DDC: it is built again", and the
+// reader's on its input 'A:'; the repairs were armed but no check ran again.)
+TEST_F(BuildServiceTranslateTest, ADeterminismCheckFromAnEmptyDdcOverAKeptBuildStateRepairsWhatItReadsAndPasses)
+{
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	WriteMeta("Читачі/Читач.tupl", "3d4e5f6a7b8c49d0a1b2c3d4e5f6a7b8");
+	StartRegistry();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	std::vector<SAssetId64> checked = Steps();
+	checked.push_back(reader);
+	{
+		CBuildService& cold = MakeService();
+		for (const SAssetId64 id : checked)
+		{
+			ASSERT_EQ(cold.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(cold, id).CStr();
+		}
+		EndServices();
+	}
+	FString error;
+	ASSERT_TRUE(ExtraDdc.Open(Tree->Tree.Root / FStringView("Порожній DDC").ToPath(), &error)) << error.CStr();
+	test::CLogCapture capture;
+	CBuildService& service = MakeService(false, &ExtraDdc);
+	for (const SAssetId64 id : checked)
+	{
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
+	}
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.DeterminismChecks, 5u) << "the four steps' checks and the Translate step's, each once: a run requested again is not "
+		"counted";
+	EXPECT_EQ(counters.DeterminismMismatches, 0u);
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "the Translate step's check, twice, and its intermediate built again once, for the four";
+	EXPECT_EQ(counters.Translated, 3u);
+	uint32 intermediates = 0u;
+	uint32 outputs = 0u;
+	uint32 checkErrors = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		intermediates += entry.Line.Contains(FString::Format("build: the stored intermediate of {} is not readable", ShipPath).View()) ? 1u : 0u;
+		outputs += entry.Line.Contains(FString::Format("build: the stored output of {} is not readable", ShipPath).View()) ? 1u : 0u;
+		checkErrors += entry.Level == log::ELevel::Error && entry.Line.Contains("determinism check:") ? 1u : 0u;
+	}
+	EXPECT_EQ(intermediates, 1u) << "the intermediate repaired once";
+	EXPECT_EQ(outputs, 1u) << "the main asset's output repaired once, for the reader";
+	EXPECT_EQ(checkErrors, 0u) << "no check failed: a run requested again logs nothing";
 }
