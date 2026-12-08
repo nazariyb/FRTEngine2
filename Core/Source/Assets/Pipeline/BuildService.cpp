@@ -1228,7 +1228,9 @@ public:
 	 * GetUpstream reads an asset's (the step needs "I:<record id64>", whose summary the scheduler hands the restarted step:
 	 * since the step keys that step's values, CStepRunner::Execute needs it before the builder runs, so NotReady is only a
 	 * fallback), recorded as the Upstream input "I:<record id64>/<Value>". Missing with BUILD001 for a record whose importer
-	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes).
+	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes). Missing with nothing
+	 * reported when the Translate step's record holds no value named Value (that step wrote none): recorded as the Upstream
+	 * input with no hash, and the calling builder reports the consequence (one cause, one line).
 	 */
 	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{

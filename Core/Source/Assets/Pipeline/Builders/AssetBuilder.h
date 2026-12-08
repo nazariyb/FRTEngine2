@@ -200,7 +200,8 @@ public:
 	 * Builders/ModelIntermediate.h) of the Translate step of the record this (sub)asset belongs to, by content, recorded as
 	 * an upstream input, so the importer's Translate runs once per source change for every step that reads it. NotReady
 	 * while that step is not current (return NeedInputs); Missing, with BUILD001 reported, for a record whose importer has
-	 * no Translate step, and for a Translate step itself (it reads only its source and the files it names).
+	 * no Translate step, and for a Translate step itself (it reads only its source and the files it names); Missing with
+	 * nothing reported when that Translate step wrote no value named Value - the builder reports the consequence.
 	 */
 	virtual EInputResult GetIntermediate (FStringView Value, SBlobView& Out) = 0;
 	/**
