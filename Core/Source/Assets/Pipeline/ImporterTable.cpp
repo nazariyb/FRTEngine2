@@ -33,8 +33,9 @@
  * InputsOf, and the build service may take the steps of a Model.Gltf record on its main-thread fast path
  * (SSettingsSchema::bAllAnalyzeRelevant) instead of reading and hashing the source on a worker per step. Model.Gltf's
  * AnalyzeVersion is new with them and with Analyze's reserved labels (decisions 9, 10: mesh:#flat and material:#default,
- * declared first), again with the NoBuild flag (decision 10) and with the record's Hard edges to what the model imports
- * (decision 21; the G1 amendment), and its Translate step is keyed by the Translate:Model.Gltf row (decision 12;
+ * declared first), again with the NoBuild flag (decision 10), with the record's Hard edges to what the model imports
+ * (decision 21; the G1 amendment) and with both spellings of a URI whose escapes decode to another path declared as
+ * companions (the cross-piece review's G1-2), and its Translate step is keyed by the Translate:Model.Gltf row (decision 12;
  * ImporterRows below).
  *
  * frt.TextureSettings since M8 (decisions 21, 25, 26): ColorSpace is the one colour-space enum (assets::ETextureColorSpace,
@@ -194,7 +195,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("9b8d82fb33f94fbdab0494704f53953a"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("64427e8e1c1e4fe7b7e87b7096b78309"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },

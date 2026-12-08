@@ -421,6 +421,45 @@ TEST(GltfImporterTest, UrisResolveAsTranslateWillOpenThem)
 	EXPECT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 5u);
 }
 
+// M9a's cross-piece review, G1-2: Translate's I/O reads a buffer by its name as written, else decoded, at every Translate
+// (AssimpRecordingIo's Find), while Analyze runs again only when the glTF changes, so a file that appears or goes at either
+// spelling of a URI whose escapes decode to another path moves Translate to the other one. Such a companion is declared in
+// both spellings, the one ResolveUri picks first, so the cook lists and the companion watch sees whichever file Translate
+// reads; an image a record claims keeps its one edge, to the picked spelling, and its other spelling is no companion (that
+// file would lose its texture record). A URI with no escape, or whose decoded form is no path relative to the folder, has one.
+TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBothSpellings)
+{
+	const CImporterTree tree("Spellings");
+	tree.Write("M/Буфер 1.bin", "x");    // only the decoded spelling is there: it is picked
+	tree.Write("M/raw%41.bin", "x");     // only the name as written is there: it is picked
+	tree.Write("M/Brick Wall.png", "x");
+	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
+		"images":[{"uri":"Brick%20Wall.png"},{"uri":"albedo%20map.ktx2"}],
+		"buffers":[
+			{"uri":"%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin","byteLength":1},
+			{"uri":"raw%41.bin","byteLength":1},
+			{"uri":"not%20yet.bin","byteLength":1},
+			{"uri":"plain.bin","byteLength":1},
+			{"uri":"colon%3A.bin","byteLength":1}]})");
+	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+
+	EXPECT_EQ(result.Companions, (std::vector<FString> {
+		"/Project/M/albedo map.ktx2", "/Project/M/albedo%20map.ktx2",     // an unclaimed image, neither there: decoded first
+		"/Project/M/Буфер 1.bin", "/Project/M/%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin",
+		"/Project/M/raw%41.bin", "/Project/M/rawA.bin",
+		"/Project/M/not yet.bin", "/Project/M/not%20yet.bin",
+		"/Project/M/plain.bin",                                            // no escape: one spelling
+		"/Project/M/colon%3A.bin" }));                                     // "colon:.bin" is no relative path
+	const SEdgeDecl* brick = FindEdgeTo(result, "/Project/M/Brick Wall.png");
+	ASSERT_NE(brick, nullptr);
+	EXPECT_EQ(brick->FromSub, MakeSubId("image:#0"));
+	EXPECT_EQ(brick->Flags, UriEdgeFlags);
+	EXPECT_EQ(FindEdgeTo(result, "/Project/M/Brick%20Wall.png"), nullptr);
+	ASSERT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 1u) << "no edge to a companion";
+}
+
 TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 {
 	const CImporterTree tree("Glb");
@@ -559,7 +598,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("9b8d82fb33f94fbdab0494704f53953a").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("64427e8e1c1e4fe7b7e87b7096b78309").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();

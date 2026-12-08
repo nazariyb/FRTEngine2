@@ -87,54 +87,59 @@ bool FileExists (const std::filesystem::path& Path)
 	return stat.has_value() && !stat->bDirectory;
 }
 
-/**
- * The mount path a buffer or image URI names, resolved as CAssimpWideIOSystem opens it (Translate reads the same
- * file): the name as written when it names a file beside the model, else its URI escapes decoded when that names
- * one ("Brick%20Wall.png"). When neither exists the decoded form is recorded (a glTF URI is escaped by
- * definition), so the edge waits for the file the exporter meant. `data:` URIs are embedded bytes, no file;
- * anything else that is not a path relative to the model's folder is a warning and no edge.
- */
-std::optional<FString> ResolveUri (const SAnalyzeInput& In, FStringView Uri, FStringView FieldPath, SAnalyzeResult& Out)
+// The mount paths a buffer or image URI names (ResolveUri): the spelling Analyze picks, and the other one, if any.
+struct SUriPaths
 {
+	std::optional<FString> Picked;
+	std::optional<FString> Other;
+};
+
+/**
+ * The mount paths a buffer or image URI names. Picked is resolved as AssimpRecordingIo's Find reads a buffer (Translate reads
+ * the same file) and as ResolveSlotTexture probes an image: the name as written when it names a file beside the model, else
+ * its URI escapes decoded when that names one ("Brick%20Wall.png"). When neither exists the decoded form is picked (a glTF URI
+ * is escaped by definition), so the edge waits for the file the exporter meant. Other is the spelling not picked, when the URI
+ * holds an escape and both spellings are paths relative to the model's folder: Find tries the name as written, then the
+ * decoded one, at every Translate, while Analyze runs again only when the glTF or its settings change, so a file that appears
+ * or goes at either spelling moves Translate to the other one with no Analyze (M9a's cross-piece review, G1-2). `data:` URIs
+ * are embedded bytes, no file; anything else that is not a path relative to the model's folder is a warning and no edge.
+ */
+SUriPaths ResolveUri (const SAnalyzeInput& In, FStringView Uri, FStringView FieldPath, SAnalyzeResult& Out)
+{
+	SUriPaths paths;
 	if (Uri.StartsWith<ESearchCase::IgnoreCaseAscii>("data:"))
 	{
-		return std::nullopt;
+		return paths;
 	}
-	const auto warn = [&] (FStringView Reference, EReferenceProblem Problem)
-	{
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning,
-			FString::Format("the URI '{}' is not recorded: {}", Reference, DescribeReferenceProblem(Problem)));
-		diagnostic.FieldPath = FString(FieldPath);
-		Out.Diagnostics.push_back(std::move(diagnostic));
-	};
-
 	const std::filesystem::path folder = In.Path.parent_path();
 	EReferenceProblem problem = EReferenceProblem::None;
 	std::optional<FString> asWritten = ResolveRelativeReference(In.FileMountPath, Uri, &problem);
+	const std::optional<FString> decoded = text::DecodeUriEscapes(Uri);
+	EReferenceProblem decodedProblem = EReferenceProblem::None;
+	std::optional<FString> decodedPath = decoded ? ResolveRelativeReference(In.FileMountPath, *decoded, &decodedProblem) : std::nullopt;
 	if (asWritten && FileExists(folder / Uri.ToPath()))
 	{
-		return asWritten;
+		paths.Picked = std::move(asWritten);
+		paths.Other = std::move(decodedPath);
 	}
-	const std::optional<FString> decoded = text::DecodeUriEscapes(Uri);
-	if (!decoded)
+	else if (decodedPath)
 	{
-		if (!asWritten)
-		{
-			warn(Uri, problem);
-		}
-		return asWritten;
+		paths.Picked = std::move(decodedPath);
+		paths.Other = std::move(asWritten);
 	}
-	std::optional<FString> decodedPath = ResolveRelativeReference(In.FileMountPath, *decoded, &problem);
-	if (!decodedPath)
+	else if (asWritten)
 	{
-		if (asWritten)
-		{
-			return asWritten;
-		}
-		warn(Uri, problem);
-		return std::nullopt;
+		paths.Picked = std::move(asWritten);
 	}
-	return decodedPath;
+	else
+	{
+		// Neither spelling is a path relative to the model's folder: the decoded form's problem when there is one.
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Warning, FString::Format("the URI '{}' is not recorded: {}", Uri,
+			DescribeReferenceProblem(decoded ? decodedProblem : problem)));
+		diagnostic.FieldPath = FString(FieldPath);
+		Out.Diagnostics.push_back(std::move(diagnostic));
+	}
+	return paths;
 }
 
 void AddPathEdge (SAnalyzeResult& Out, uint64 FromSub, FString TargetPath, FString FieldPath)
@@ -410,7 +415,9 @@ FString ResolveSlotTexture (IBuildContext& Context, FStringView ModelPath, const
  * An external image URI whose file an importer claims is a Build | Path | Declared edge from the image's sub-entry
  * to that file's Texture record. A file with no record of its own - every buffer, and an image no available
  * importer claims (.ktx2, .webp, .dds) - is a Companion only, never an edge: the store gives a companion FILES row
- * no record (§5.2), so a path edge to it would name nothing, and the record names it through Companions. The
+ * no record (§5.2), so a path edge to it would name nothing, and the record names it through Companions. When a URI's
+ * escapes decode to another path, such a companion is declared in both spellings (ResolveUri: Translate reads whichever
+ * holds the file), and a claimed image's edge names the spelling ResolveUri picks. The
  * `<stem>_mat<N>.frtmat.yml` files beside a model follow Assimp's material index and are not linked here.
  * Last, what the model imports (M9a decision 21; the G1 amendment): Hard | Declared edges from the record to its own
  * mesh:#flat, to each material Assimp imports, in Assimp's order, and to material:#default (ImporterUtils.h's
@@ -539,6 +546,9 @@ public:
 				Out.Companions.push_back(Target);
 			}
 		};
+		// An image no available importer claims (.ktx2, .webp, .dds through extensions) has no record of its own: it is the
+		// model's companion, like a buffer, rather than an Unclaimed file.
+		const auto isUnclaimed = [] (const FString& Target) { return FindImporterForFile(GetMountPathLeaf(Target)) == nullptr; };
 		for (cgltf_size i = 0u; i < data.images_count; ++i)
 		{
 			cgltf_image& image = data.images[i];
@@ -549,18 +559,24 @@ public:
 				continue;   // embedded in a buffer
 			}
 			const FString fieldPath = FString::Format("images.{}.uri", i);
-			if (std::optional<FString> target = ResolveUri(In, DecodeJsonString(image.uri, In, fieldPath, Out), fieldPath, Out))
+			SUriPaths paths = ResolveUri(In, DecodeJsonString(image.uri, In, fieldPath, Out), fieldPath, Out);
+			if (paths.Picked)
 			{
-				// An image no available importer claims (.ktx2, .webp, .dds through extensions) has no record of
-				// its own: it is the model's companion, like a buffer, rather than an Unclaimed file.
-				if (FindImporterForFile(GetMountPathLeaf(*target)) == nullptr)
+				if (isUnclaimed(*paths.Picked))
 				{
-					addCompanion(*target);
+					addCompanion(*paths.Picked);
 				}
 				else
 				{
-					AddPathEdge(Out, sub != nullptr ? sub->SubId : 0u, std::move(*target), fieldPath);
+					AddPathEdge(Out, sub != nullptr ? sub->SubId : 0u, std::move(*paths.Picked), fieldPath);
 				}
+			}
+			// The spelling not picked: a companion too when it is one (whichever spelling holds the file, the cook lists it and
+			// the companion watch sees it); an image file that is a texture record of its own never is - it would lose its
+			// record - and Translate's probe of either spelling is a recorded Build:Path input of its own (ResolveSlotTexture).
+			if (paths.Other && isUnclaimed(*paths.Other))
+			{
+				addCompanion(*paths.Other);
 			}
 		}
 		for (cgltf_size i = 0u; i < data.buffers_count; ++i)
@@ -570,10 +586,17 @@ public:
 			{
 				continue;   // a GLB's BIN chunk
 			}
+			// Both spellings when the URI's escapes decode to another path: Translate reads whichever holds the file (ResolveUri),
+			// so the cook lists it with the model (CookedSources.txt, decision 38: a package ships no model source) and the
+			// companion watch sees its edits, whichever it is.
 			const FString fieldPath = FString::Format("buffers.{}.uri", i);
-			if (std::optional<FString> target = ResolveUri(In, DecodeJsonString(buffer.uri, In, fieldPath, Out), fieldPath, Out))
+			const SUriPaths paths = ResolveUri(In, DecodeJsonString(buffer.uri, In, fieldPath, Out), fieldPath, Out);
+			for (const std::optional<FString>* target : { &paths.Picked, &paths.Other })
 			{
-				addCompanion(*target);
+				if (*target)
+				{
+					addCompanion(**target);
+				}
 			}
 		}
 

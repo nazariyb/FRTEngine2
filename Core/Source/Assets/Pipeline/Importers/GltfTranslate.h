@@ -20,10 +20,11 @@ struct cgltf_data;
 
 /**
  * The one Assimp import of a glTF (AssetManager-Design §14.3, §7.3, §7.8; M9a decisions 10, 11, 18; piece K9b): every Assimp
- * ReadFile of the engine goes through ImportGltfScene - the `Model.Gltf` importer's Translate step (GltfImporter.cpp) and,
- * until R9b deletes it, the runtime's SRenderModel::LoadFromFile - so the flags, the primitive types removed and the count
- * of imports are decided here once. Its I/O is the caller's CAssimpRecordingIo (AssimpRecordingIo.h), the one Assimp I/O
- * system; its output goes to the model kernel (Builders/ModelKernel.h: ConvertModel, ConvertMaterial).
+ * ReadFile of the engine goes through ImportGltfScene - the `Model.Gltf` importer's Translate step (GltfImporter.cpp; the
+ * runtime's SRenderModel::LoadFromFile imported through it until R9b's switch, and no runtime path does now) - so the flags,
+ * the primitive types removed and the count of imports are decided here once. Its I/O is the caller's CAssimpRecordingIo
+ * (AssimpRecordingIo.h), the one Assimp I/O system; its output goes to the model kernel (Builders/ModelKernel.h:
+ * ConvertModel, ConvertMaterial).
  *
  * The flags are the runtime's before M9a (Graphics/Model.cpp at 636a397): Triangulate, SortByPType, OptimizeMeshes, FlipUVs,
  * PreTransformVertices, GenSmoothNormals and, unless `Tangents: Import` (decision 11), CalcTangentSpace (Assimp keeps a
