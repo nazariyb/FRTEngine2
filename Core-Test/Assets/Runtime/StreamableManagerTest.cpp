@@ -80,6 +80,7 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Memory/MemoryPool.h"
 #include "Platform/BlockingIoBackend.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -1452,6 +1453,90 @@ TEST(StreamableCallbacks, ALoadNowInsideFinalizeAssertsInAChildTheParentWaitsFor
 	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
 }
 #endif
+
+
+// ---------------- Slots made inside Finalize (M9a cross-piece review G4-1) ----------------
+
+namespace
+{
+/**
+ * A Continue-type load (ContinueSteps 1) whose first Finalize call makes 64 slots - one request of 64 other assets, so the
+ * closure walk makes a slot for each - and takes a 1 MiB TLSF block (inside the call, so its TLSF delta counts it), with
+ * the manager's finalize pass interactive or deterministic. Making slots past the manager's load records grows them,
+ * which moves every record; the load being finalized must come through whole.
+ */
+void RunSlotsMadeInsideFinalize (bool bDeterministic)
+{
+	FRT_TEST_MEMORY_POOL();
+	CStreamableTestWorld world;
+	const SAssetId64 table = TestId(1u);
+	world.AddAsset(table, test::STestAssetTypes::ContinueIndex, { "table bytes" });
+	std::vector<SAssetId64> others;
+	for (uint32 i = 0u; i < 64u; ++i)
+	{
+		others.push_back(TestId(100u + i));
+		world.AddAsset(others.back(), test::STestAssetTypes::BlobIndex, { "other" });
+	}
+	if (bDeterministic)
+	{
+		world.Engine().SetDeterministic(true, 0u);
+	}
+	world.Types.Continue.ContinueSteps = 1u;
+	constexpr uint64 BlockBytes = 1024u * 1024u;
+	memory::CMemoryPool* const tlsf = &testMemoryPool;
+	void* block = nullptr;
+	std::vector<CStreamableHandle> made;
+	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
+	{
+		if (Ctx.Step == 0u && block == nullptr)
+		{
+			block = tlsf->Allocate(BlockBytes);
+			made.push_back(world.Get().Request(std::span<const SAssetId64>(others)));
+		}
+	};
+
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+	const HAsset slot = handle.GetSlot();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	ASSERT_NE(block, nullptr) << "the first Finalize call made the slots";
+	ASSERT_EQ(made.size(), 1u);
+	for (const SAssetId64 id : others)
+	{
+		EXPECT_TRUE(world.Table.Find(id).IsValid()) << "a slot for each asset the request inside Finalize named";
+	}
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.Types.Continue.Finalizes, 2u) << "ContinueSteps + 1: the Continue step counted in its own record, not "
+		"in one the growth moved (which would run step 0 again and make a second partial payload)";
+	EXPECT_EQ(world.TextOf(slot), "table bytes") << "the last step read its decoded bytes whole";
+	const uint64 charge = world.Table.GetResidentBytes(slot, CpuDataPoolColumn);
+	EXPECT_GE(charge, BlockBytes + FStringView("table bytes").Len()) << "the first call's TLSF delta (the 1 MiB block) is in "
+		"the record that publishes, with the decoded bytes";
+	EXPECT_LT(charge, 2u * BlockBytes) << "and nothing counted twice";
+	ASSERT_TRUE(made[0].WaitUntilComplete(10.0));
+	EXPECT_FALSE(made[0].HasFailures());
+	made.clear();
+	handle.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "the one payload Finalize made, published and unloaded";
+	tlsf->Free(block);
+}
+}
+
+// G4-1 (S0 request 15): a Request, a non-waiting CLoadSet::Preload or a Pump-form RegisterTransient inside a type's Finalize
+// may make slots past the manager's load records, which grows and moves them. The manager keeps no reference into them
+// across the call - Finalize is handed its decoded input and payload as locals, and the record is looked up again after
+// it - so the load's Continue step, its TLSF delta (the CPU charge, §8.7) and its decoded input all reach the record that
+// publishes. Seen failing before the fix: the step counted in the moved-from record, Finalize ran three times and the
+// 1 MiB delta was lost (interactive), and the deterministic pass's pointer into the old records crashed.
+TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheInteractivePass)
+{
+	RunSlotsMadeInsideFinalize(false);
+}
+
+TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheDeterministicPass)
+{
+	RunSlotsMadeInsideFinalize(true);
+}
 
 
 // ---------------- Phases, sync loads, handles ----------------

@@ -438,6 +438,8 @@ struct CStreamableManager::SImpl
 	bool EndPhase (uint32 Phase, double TimeoutSeconds);
 
 	// ---- Slots and the pipeline (StreamableManager.cpp) ----
+	// By slot index. NewLoadRecord grows it, which moves every record: no reference into it is kept across anything that can
+	// make a slot (a closure walk, a type's Finalize).
 	std::vector<SSlotLoad> Loads;
 	std::vector<uint32> ActiveLoads;
 	std::vector<uint32> CachedSlots;
@@ -583,7 +585,9 @@ struct CStreamableManager::SImpl
 	// (UnloadRetiredPayloads) - at a barrier's Discard step with the old code still mapped, in UnloadAll and at the end.
 	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
-	bool FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds);
+	// One Finalize call of Slot's active load (false: none, or it published or failed). Looks the record up itself, before and
+	// after the call: a Finalize that makes slots may move Loads.
+	bool FinalizeOne (HAsset Slot, double DeadlineSeconds);
 	void Publish (HAsset Slot, SSlotLoad& Load);
 	void FailSlot (HAsset Slot, SSlotLoad& Load);
 	[[nodiscard]] bool AreDepsSettled (const SSlotLoad& Load) const noexcept;

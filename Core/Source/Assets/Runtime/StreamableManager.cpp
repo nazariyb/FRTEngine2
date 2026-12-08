@@ -1494,8 +1494,9 @@ void CStreamableManager::SImpl::PublishTransientNow (HAsset Slot)
 	else
 	{
 		// Every step at once (no deadline; a Continue type is called again until Done or Failed). Its imports are not waited
-		// for: FindSlot answers each with its slot, whatever its state.
-		while (load.bActive && FinalizeOne(Slot, load, 0.0))
+		// for: FindSlot answers each with its slot, whatever its state. FinalizeOne looks the record up itself: a Finalize that
+		// makes slots may move Loads, so load is not used past this.
+		while (FinalizeOne(Slot, 0.0))
 		{
 		}
 	}
@@ -1679,7 +1680,7 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				++finalized;
 				continue;
 			}
-			while (load->bActive && FinalizeOne(slot, *load, 0.0))
+			while (FinalizeOne(slot, 0.0))   // may move Loads: load is not used past this
 			{
 			}
 			++finalized;
@@ -1768,7 +1769,7 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				bAgain = true;   // an owner waiting for it may complete now
 				continue;
 			}
-			if (!FinalizeOne(slot, *load, deadline))
+			if (!FinalizeOne(slot, deadline))   // may move Loads: load is not used past this
 			{
 				bAgain = true;
 			}
@@ -1777,64 +1778,79 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 	return finalized;
 }
 
-bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds)
+bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds)
 {
-	// Returns true when the slot stays Finalizing (Continue).
+	// Returns true when the slot stays Finalizing (Continue); false once it published or failed, or when it has no active load.
+	// No reference into Loads is held across the type's Finalize (cross-piece review G4-1): a Request, a non-waiting
+	// CLoadSet::Preload or a Pump-form RegisterTransient made inside it may make a slot past Loads' size, and NewLoadRecord's
+	// resize moves every record. So the record is looked up by its slot before the call and again after it, and Finalize is
+	// handed its decoded input and its payload as locals, moved back into the record afterwards (AssetType.h: a Continue
+	// step is called again with the same In).
+	SSlotLoad* const active = LoadOf(Slot);
+	if (active == nullptr || !active->bActive)
+	{
+		return false;
+	}
 	Table.SetState(Slot, EAssetState::Finalizing);
 	SFinalizeContext context;
 	context.Slot = Slot;
 	context.Owner = OwnerOf(Slot);          // decision 19: a shadow finalizes for the slot it swaps into
-	context.IssueOrder = Load.OrderKey;     // decision 7: the load's place in issue order
+	context.IssueOrder = active->OrderKey;  // decision 7: the load's place in issue order
 	context.Id = Table.GetId64(Slot);
 	context.AssetType = Table.GetAssetType(Slot);
 	context.Type = Table.GetType(Slot);
-	context.RowType = Load.RowType;
-	context.Step = Load.FinalizeSteps;
+	context.RowType = active->RowType;
+	context.Step = active->FinalizeSteps;
 	context.bDeterministic = bDeterministic;
 	context.DeadlineSeconds = DeadlineSeconds;
 	context.Manager = this;
 	context.ResolveIdFn = &ResolveFinalizeId;
 	context.FindSlotFn = &FindFinalizeSlot;
-	if (!Load.Output.has_value())
-	{
-		Load.Output.emplace();
-	}
+	const IAssetType* const type = active->Type;
+	SDecodeOutput input = active->Output.has_value() ? std::move(*active->Output) : SDecodeOutput {};
+	void* payload = active->Payload;
 	const HAsset previous = std::exchange(Finalizing, Slot);
 	const uint64 tlsfBefore = ReadTlsfBytes();
 	++NoWaitDepth;
-	const EFinalizeResult result = Load.Type->Finalize(context, std::move(*Load.Output), Load.Payload);
+	const EFinalizeResult result = type->Finalize(context, std::move(input), payload);
 	--NoWaitDepth;
-	// The CpuData charge's TLSF part (§8.7): what this Finalize call allocated, over every Continue step.
-	Load.TlsfDelta += static_cast<int64>(ReadTlsfBytes()) - static_cast<int64>(tlsfBefore);
+	const int64 tlsfDelta = static_cast<int64>(ReadTlsfBytes()) - static_cast<int64>(tlsfBefore);
 	Finalizing = previous;
+	// Looked up again: Loads may have moved. Its slot is still this load's (the load holds it while it finalizes).
+	SSlotLoad& load = Loads[Slot.Index];
+	frt_assert(LoadOf(Slot) == &load && load.bActive);
+	load.Output = std::move(input);
+	load.Payload = payload;
+	// The CpuData charge's TLSF part (§8.7): what this Finalize call allocated, over every Continue step.
+	load.TlsfDelta += tlsfDelta;
 	switch (result)
 	{
 		case EFinalizeResult::Done:
-			Publish(Slot, Load);
+			Publish(Slot, load);
 			return false;
 		case EFinalizeResult::Continue:
-			++Load.FinalizeSteps;
+			++load.FinalizeSteps;
 			return true;
 		case EFinalizeResult::Failed:
 			break;
 	}
-	if (Load.Output.has_value() && Load.Output->WorkerPayload == Load.Payload)
+	if (load.Output.has_value() && load.Output->WorkerPayload == load.Payload)
 	{
-		Load.Output->WorkerPayload = nullptr;   // adopted before it failed: unloaded below as the Payload
+		load.Output->WorkerPayload = nullptr;   // adopted before it failed: unloaded below as the Payload
 	}
-	if (Load.Payload != nullptr)
+	if (load.Payload != nullptr)
 	{
 		SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false };
 		++NoWaitDepth;
-		Load.Type->Unload(Load.Payload, unload);
+		load.Type->Unload(load.Payload, unload);
 		--NoWaitDepth;
-		Load.Payload = nullptr;
+		load.Payload = nullptr;
 	}
-	Load.bPendingFailure = true;
-	Load.FailCode = context.ErrorCode != 0u ? context.ErrorCode : Load001;
-	Load.FailText = context.ErrorText.IsEmpty() ? FString("finalize failed") : FString::Format("finalize failed: {}", context.ErrorText);
-	Load.FailCause = EFailCause::Load;
-	FailSlot(Slot, Load);
+	load.bPendingFailure = true;
+	load.FailCode = context.ErrorCode != 0u ? context.ErrorCode : Load001;
+	load.FailText = context.ErrorText.IsEmpty() ? FString("finalize failed") : FString::Format("finalize failed: {}", context.ErrorText);
+	load.FailCause = EFailCause::Load;
+	FailSlot(Slot, load);
 	return false;
 }
 
