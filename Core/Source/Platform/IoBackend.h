@@ -35,8 +35,8 @@
  * Threads. OpenFile is synchronous and runs on workers (the dispatcher's open tasks), never on the main thread or the I/O
  * thread; Issue, Cancel and AttachGpuDevice run on the dispatcher's owner (the main thread); CloseFile on any thread once
  * no read of the file is in flight; GetStats, GetName and GetMaxReadBytes on any thread. The sink is called on the
- * backend's I/O thread (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts
- * (IIoCompletionSink).
+ * backend's I/O thread (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts, but for one
+ * exception (IIoCompletionSink).
  *
  * Read sizes. A read is at most the backend's GetMaxReadBytes(): MaxIoRequestBytes, or less where the backend holds less
  * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
@@ -165,7 +165,10 @@ struct SIoGroupStatus
  * Where a backend reports finished groups. Called on the backend's I/O thread (CBlockingIoBackend: the calling thread,
  * before Issue returns), one or more times per batch, each group exactly once. An implementation only posts - it copies
  * the statuses into its owner's queue and wakes the owner (CWorkerPool::NotifyExternal, decision 53) - and never
- * decodes, allocates payloads, issues I/O or waits.
+ * decodes, allocates payloads, issues I/O or waits. The one exception: a GPU pool's batch whose pool went with it in
+ * flight (the GpuGeometry and GpuTexture pools' LeakInFlight) owns the sources it writes from, and its sink frees them
+ * at its last report, on this thread - the backend touches nothing of a batch once it reported its last group, and an
+ * asset heap block may be freed on any thread.
  */
 class IIoCompletionSink
 {
