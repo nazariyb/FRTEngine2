@@ -139,8 +139,10 @@ public:
 };
 
 /**
- * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the owner's slot when it
- * published, and TAssetSpan copies of that version's sections and CPU streams and its bounds, which keep its blocks alive
+ * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the payload its bytes were
+ * admitted from (the owner slot's while that payload was the slot's: a version written again after a replacement's write
+ * failed keeps its own, not the slot's newer one; cross-piece finding G3-5), and TAssetSpan copies of that version's
+ * sections and CPU streams and its bounds, which keep its blocks alive
  * until the buffers are released. The GPU scene's EnsureModel, the BLAS, the geometry table, the stats and the emissive
  * extraction read only these, never the live payload, so a mesh whose payload swapped is drawn consistently from its old
  * version until the new one publishes.

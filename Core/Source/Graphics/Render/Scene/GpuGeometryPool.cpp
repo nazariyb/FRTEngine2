@@ -58,7 +58,9 @@
  *  4. in every mode, a wait on the CPU until that batch is reported (decision 26: 30 s, or the test seam's bound; past it
  *     one line, ReportTimeouts + 1, and the batch is published whenever it reports, at a later tick), timed into the wait
  *     figures; then publication in use order, of each version whose group reported written: IGeometryDeviceOps::Publish (the
- *     external wait on the batch's fence and the transitions), the slot's ContentVersion and TAssetSpan copies of the
+ *     external wait on the batch's fence and the transitions), the ContentVersion of the version's payload (the slot's,
+ *     recorded while that payload was the slot's: a version written again after a replacement's write failed keeps its own,
+ *     cross-piece finding G3-5) and TAssetSpan copies of the
  *     version's sections and streams recorded for GetBuffers (decision 33), the charge set (each buffer's size rounded up to
  *     GpuBufferPlacementAlignment, decision 23); a replacement becomes the owner's current version and the old one's buffers
  *     are released. The barriers Publish records are flushed at the tick's end.
@@ -154,6 +156,11 @@ struct SVersion
 	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
 	bool bSupersedes = false;        // a replacement admitted while another was pending, which it dropped
 	uint32 AdmittedContentVersion = 0u;
+	// The owner slot's ContentVersion while the payload it copies is the slot's, recorded once (NotePayloadVersion): what its
+	// publication stamps, so its buffers report their own bytes' version even when they are written after a later payload took
+	// the slot (cross-piece finding G3-5: a replacement whose write failed leaves this version to be written again).
+	uint32 PayloadContentVersion = 0u;
+	bool bPayloadVersionKnown = false;
 	uint64 PublishSerial = 0u;       // which publication it is (the BLAS's staleness check)
 	SGeometryBuffers Buffers;        // what GetBuffers answers once published
 
@@ -933,6 +940,23 @@ struct CGpuGeometryPool::SImpl
 		return Version.bAwaitsSwap;
 	}
 
+	// G3-5: Version's payload is its owner slot's now, so the slot's ContentVersion is that payload's; recorded once, and
+	// stamped at its publication whenever that comes. Called where that holds: a version about to be written (a replacement
+	// only once its swap was seen, AwaitsSwap; a current version only while no replacement is pending), and the current
+	// version when a replacement is admitted, before that replacement's payload can swap in (the first admit's payload takes
+	// the slot only as its Finalize returns, so it is never recorded at its Admit). No slot table current, or the slot no
+	// longer live: 0, as every version records then.
+	static void NotePayloadVersion (SVersion& Version)
+	{
+		if (Version.bPayloadVersionKnown)
+		{
+			return;
+		}
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		Version.PayloadContentVersion = table != nullptr ? table->GetContentVersion(Version.Owner) : 0u;
+		Version.bPayloadVersionKnown = true;
+	}
+
 	// The version goes: its buffers released, its CPU streams' references dropped. It must be in no queue or live batch.
 	void DestroyVersion (SVersion* Version)
 	{
@@ -1226,9 +1250,11 @@ struct CGpuGeometryPool::SImpl
 		Version->State = EVersionState::Published;
 		Version->QueueSequence = 0u;
 		Version->PublishSerial = ++NextPublish;
-		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		// The version of the bytes it holds (G3-5), recorded when its payload was the slot's; not the slot's live version, which
+		// a later payload may have moved (a replacement whose write failed, so this one was written again).
+		NotePayloadVersion(*Version);
 		Version->Buffers.Gpu = Version->Gpu;
-		Version->Buffers.ContentVersion = table != nullptr ? table->GetContentVersion(Version->Owner) : 0u;
+		Version->Buffers.ContentVersion = Version->PayloadContentVersion;
 		Version->Buffers.Sections = Version->Sections;
 		Version->Buffers.Vertices = Version->Vertices;
 		Version->Buffers.Indices = Version->Indices;
@@ -1363,6 +1389,8 @@ struct CGpuGeometryPool::SImpl
 				QueueVersion(version);   // its place kept for a later tick
 				continue;
 			}
+			// Its payload is the slot's: a replacement past its swap, or a current version with no replacement pending (G3-5).
+			NotePayloadVersion(*version);
 			if (version->IsEmpty())
 			{
 				// Only a replacement is queued empty: it replaces the owner's buffers with none, with no write.
@@ -1780,6 +1808,10 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	// once its payload took the slot (AwaitsSwap), so it publishes under the ContentVersion its bytes are. A superseded one was
 	// the copy of the payload the owner holds now (its shadow swapped in): if this one is cancelled unswapped, the owner's uses
 	// draw the version before it (IsCopyCurrent).
+	// The current version's payload is the slot's until this replacement's swaps in (or was, until a pending replacement's
+	// did, which recorded it then): its ContentVersion now is the one its bytes publish under, whenever they are written
+	// (G3-5: should this replacement's write fail, the current version is written again after the swap).
+	SImpl::NotePayloadVersion(*entry.Current);
 	version->bSupersedes = entry.Replacement != nullptr;
 	impl.DropVersion(entry.Replacement);
 	entry.Replacement = version;

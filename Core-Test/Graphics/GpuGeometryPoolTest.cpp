@@ -1545,6 +1545,51 @@ TEST(GpuGeometryPoolTest, AReplacementAdmittedBeforeItsPayloadSwapIsWrittenOnlyA
 	ExpectClean(world);
 }
 
+TEST(GpuGeometryPoolTest, AFailedFirstWriteOfAReplacementPublishesTheOldVersionUnderItsOwnContentVersion)
+{
+	// Cross-piece finding G3-5: a mesh admitted and not drawn (A, ContentVersion 1), reloaded (B admitted, then swapped in:
+	// 2) and then shown, whose replacement's first write is refused: the pool writes A again ("the mesh loaded before stays")
+	// and publishes A's buffers under A's version, the one its bytes were admitted under, not the slot's live one (B's), so
+	// GetBuffers, GetSlotState (the inspector) and the BLAS key all say 1 while A is drawn. A later replacement that publishes
+	// carries its own version again.
+	CGeometryWorld world;
+	const test::CLogCapture capture;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const SSyntheticMesh third = world.Mesh(30u, 90u, 2u, 3u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Replace(mesh, second);
+	ASSERT_EQ(world.Table.GetContentVersion(mesh), 2u);
+	world.Gate.RefuseGroup(0u, 0u);   // B's write: the first batch's only group
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(CountLines(capture, "the mesh loaded before stays"), 1u);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr) << "nothing published yet: A is written at the next tick";
+
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), first);
+	const SGeometryBuffers* const buffers = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(buffers, nullptr);
+	EXPECT_EQ(buffers->Sections.size(), 3u) << "A's sections";
+	EXPECT_EQ(buffers->ContentVersion, 1u) << "A's bytes are drawn: their version is A's, not the slot's live one";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, 1u);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(mesh)) << "the slot's payload (B) is not what is drawn";
+	const SBlasEntry* const blas = world.Blas(model, mesh);
+	ASSERT_NE(blas, nullptr);
+	EXPECT_EQ(blas->MeshContentVersion, 1u);
+
+	world.Replace(mesh, third);
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), third);
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->ContentVersion, 3u);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, world.Table.GetContentVersion(mesh));
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(mesh));
+	EXPECT_EQ(world.Blas(model, mesh)->MeshContentVersion, 3u);
+	ExpectClean(world);
+}
+
 TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedLeavesTheOldSectionsAndBuffersPublished)
 {
 	CGeometryWorld world(ReportsLaterThanTheSeam());
