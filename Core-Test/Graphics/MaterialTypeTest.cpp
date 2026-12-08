@@ -56,11 +56,13 @@
 #include "Assets/AssetRef.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/AssetType.h"
+#include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/MaterialType.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Memory/MemoryPool.h"
 #include "Reflect/CookedWriter.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -223,10 +225,11 @@ constexpr uint64 FactorsMask = (uint64 { 1u } << static_cast<uint32>(EMaterialLe
 class CMaterialWorld
 {
 public:
-	explicit CMaterialWorld (FStringView Name = "Materials")
+	// Material: the frt.Material type it registers (the engine's by default).
+	explicit CMaterialWorld (FStringView Name = "Materials", const assets::IAssetType& Material = assets::GetMaterialAssetType())
 		: World(MakeDesc(Name))
 	{
-		MaterialIndex = World.Types.Registry.Register(assets::GetMaterialAssetType().GetInfo());
+		MaterialIndex = World.Types.Registry.Register(Material.GetInfo());
 	}
 
 	~CMaterialWorld ()
@@ -322,6 +325,47 @@ public:
 	std::unordered_map<uint64, assets::SGuid> Guids;
 	std::unordered_map<uint64, assets::CStreamableHandle> Materials;
 };
+
+/**
+ * The engine's frt.Material type, measuring what each of its Finalize calls allocates on the TLSF pool - the window the
+ * streamable manager measures around the call for the CPU charge's TLSF part (§8.7) - and forwarding everything else.
+ */
+class CTlsfMeasuringMaterialType final : public assets::IAssetType
+{
+public:
+	CTlsfMeasuringMaterialType ()
+		: Inner(assets::GetMaterialAssetType()), Info(Inner.GetInfo())
+	{
+		Info.Runtime = this;
+	}
+
+	int64 TlsfDelta = 0;   // the last Finalize call's
+	uint32 Finalizes = 0u;
+
+	[[nodiscard]] const assets::SAssetTypeInfo& GetInfo () const override { return Info; }
+	assets::EDecodeResult Decode (const assets::SDecodeInput& In, assets::SDecodeOutput& Out) const override { return Inner.Decode(In, Out); }
+	assets::EFinalizeResult Finalize (assets::SFinalizeContext& Context, assets::SDecodeOutput&& In, void*& InOutPayload) const override
+	{
+		const memory::CMemoryPool& pool = *memory::CMemoryPool::GetPrimaryInstance();
+		const uint64 before = pool.GetAllocatedBytes();
+		const assets::EFinalizeResult result = Inner.Finalize(Context, std::move(In), InOutPayload);
+		auto& self = const_cast<CTlsfMeasuringMaterialType&>(*this);
+		self.TlsfDelta = static_cast<int64>(pool.GetAllocatedBytes()) - static_cast<int64>(before);
+		++self.Finalizes;
+		return result;
+	}
+	void Unload (void* Payload, assets::SUnloadContext& Context) const override { Inner.Unload(Payload, Context); }
+	[[nodiscard]] const void* GetPlaceholder (assets::EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const override
+	{
+		return Inner.GetPlaceholder(Kind, Type, RowType);
+	}
+	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return Inner.GetPool(); }
+	[[nodiscard]] uint64 GetReloadCost (const void* Payload) const override { return Inner.GetReloadCost(Payload); }
+
+private:
+	const assets::IAssetType& Inner;
+	assets::SAssetTypeInfo Info;
+};
 }
 
 
@@ -373,6 +417,27 @@ TEST(MaterialTypeTest, AReloadSwapsInAPayloadRecomputedFromScratch)
 	EXPECT_EQ(handle->Roughness, SMaterial {}.Roughness) << "a deleted key falls back to SMaterial{}'s value";
 	EXPECT_EQ(handle->Ior, 1.33f);
 	EXPECT_EQ(handle.GetSlot(), slot) << "a handle follows the swap";
+}
+
+// §8.7, AssetType.h's SDecodeOutput contract (cross-piece review G4-7): a slot's CPU charge is the TLSF delta its Finalize
+// calls allocate plus the CAssetHeap bytes its payload keeps. A material's payload is one TLSF allocation, and its Finalize
+// frees the decoded block, so its charge is its TLSF delta alone - after a load and after a reload's swap. Seen failing
+// before the fix: Decode's ResidentBytes charged sizeof(SMaterial) on top of the delta.
+TEST(MaterialTypeTest, AMaterialsCpuChargeIsItsTlsfDeltaAlone)
+{
+	FRT_TEST_MEMORY_POOL();
+	CTlsfMeasuringMaterialType measuring;
+	CMaterialWorld world("Матеріал 材质 заряд", measuring);
+	const assets::HAsset slot = world.SetMaterial(1u, FactorsOf(0.25f, 0.75f), FactorsMask);
+	ASSERT_TRUE(slot.IsValid());
+	ASSERT_EQ(measuring.Finalizes, 1u);
+	EXPECT_GE(measuring.TlsfDelta, static_cast<int64>(sizeof(SMaterial))) << "the payload is a TLSF allocation";
+	EXPECT_EQ(world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta));
+
+	ASSERT_EQ(world.SetMaterial(1u, FactorsOf(0.5f, 0.25f), FactorsMask), slot);
+	ASSERT_EQ(measuring.Finalizes, 2u);
+	EXPECT_EQ(world.World.Table.GetResidentBytes(slot, assets::CpuDataPoolColumn), static_cast<uint64>(measuring.TlsfDelta))
+		<< "the swapped-in payload's charge";
 }
 
 // M8 decision 11, M9a decision 4: a decided texture is the payload's canonical id - an alias's import resolves to the

@@ -222,8 +222,9 @@ public:
 			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
 				"bytes the type cannot take)", info->Name, view.ImportCount));
 		}
-		// What the slot keeps once Finalize has run: the payload.
-		Out.ResidentBytes = sizeof(graphics::SMaterial);
+		// No CAssetHeap bytes stay with the slot: Finalize frees the decoded block and makes the payload on the TLSF pool,
+		// which the manager's TLSF delta around Finalize charges (AssetType.h's SDecodeOutput, §8.7).
+		Out.ResidentBytes = 0u;
 		Out.Values[0] = view.ImportCount;
 		Out.Blocks.push_back(In.Chunks[0]);
 		Out.Blocks.push_back(std::move(block));
