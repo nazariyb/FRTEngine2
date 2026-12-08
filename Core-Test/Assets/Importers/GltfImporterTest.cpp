@@ -421,6 +421,82 @@ TEST(GltfImporterTest, UrisResolveAsTranslateWillOpenThem)
 	EXPECT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 5u);
 }
 
+// M9a's cross-piece review, G1-2: Translate's I/O reads a buffer by its name as written, else decoded, at every Translate
+// (AssimpRecordingIo's Find), while Analyze runs again only when the glTF changes, so a file that appears or goes at either
+// spelling of a URI whose escapes decode to another path moves Translate to the other one. Such a companion is declared in
+// both spellings, the one ResolveUri picks first, so the cook lists and the companion watch sees whichever file Translate
+// reads; an image a record claims keeps its one edge, to the picked spelling, and its other spelling is no companion (that
+// file would lose its texture record). A URI with no escape, or whose decoded form is no path relative to the folder, has one.
+TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBothSpellings)
+{
+	const CImporterTree tree("Spellings");
+	tree.Write("M/Буфер 1.bin", "x");    // only the decoded spelling is there: it is picked
+	tree.Write("M/raw%41.bin", "x");     // only the name as written is there: it is picked
+	tree.Write("M/Brick Wall.png", "x");
+	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
+		"images":[{"uri":"Brick%20Wall.png"},{"uri":"albedo%20map.ktx2"}],
+		"buffers":[
+			{"uri":"%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin","byteLength":1},
+			{"uri":"raw%41.bin","byteLength":1},
+			{"uri":"not%20yet.bin","byteLength":1},
+			{"uri":"plain.bin","byteLength":1},
+			{"uri":"colon%3A.bin","byteLength":1}]})");
+	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+
+	EXPECT_EQ(result.Companions, (std::vector<FString> {
+		"/Project/M/albedo map.ktx2", "/Project/M/albedo%20map.ktx2",     // an unclaimed image, neither there: decoded first
+		"/Project/M/Буфер 1.bin", "/Project/M/%D0%91%D1%83%D1%84%D0%B5%D1%80%201.bin",
+		"/Project/M/raw%41.bin", "/Project/M/rawA.bin",
+		"/Project/M/not yet.bin", "/Project/M/not%20yet.bin",
+		"/Project/M/plain.bin",                                            // no escape: one spelling
+		"/Project/M/colon%3A.bin" }));                                     // "colon:.bin" is no relative path
+	const SEdgeDecl* brick = FindEdgeTo(result, "/Project/M/Brick Wall.png");
+	ASSERT_NE(brick, nullptr);
+	EXPECT_EQ(brick->FromSub, MakeSubId("image:#0"));
+	EXPECT_EQ(brick->Flags, UriEdgeFlags);
+	EXPECT_EQ(FindEdgeTo(result, "/Project/M/Brick%20Wall.png"), nullptr);
+	ASSERT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 1u) << "no edge to a companion";
+}
+
+// The review of G1-2's fix: the spelling Analyze does not pick is no companion when an importer claims its file - the store
+// would class that file's row Companion, and the cook would list it for the packager to drop: here an input map of its own
+// that a buffer URI's escape spells ("Controls%2Efrtinputmap") - and a spelling that resolves to the model's
+// folder or one above it is neither spelling, since it names no file: "%2E" (the model's folder, or the mount root, which the
+// store refuses as a companion with an error on the model), "%2E%2E" (the mount root from M/; the name as written is picked
+// then, though no file is there yet), and "." (a warning, as for any URI that names no file). At 4b348ba1 the first three
+// declared "/Project/M/Controls.frtinputmap", "/Project/M" and "/Project", and "." declared "/Project/M" with no warning.
+TEST(GltfImporterTest, AUrisOtherSpellingIsNoCompanionWhenAnImporterClaimsItAndNeitherIsWhenItNamesTheModelsFolder)
+{
+	const CImporterTree tree("Spellings claimed");
+	tree.Write("M/Controls%2Efrtinputmap", "x");          // the buffer Translate reads: the name as written
+	tree.Write("M/Controls.frtinputmap", "version: 1\n");  // an input map, a record of its own
+	tree.Write("M/%2E", "x");
+	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
+		"buffers":[
+			{"uri":"Controls%2Efrtinputmap","byteLength":1},
+			{"uri":"%2E","byteLength":1},
+			{"uri":"%2E%2E","byteLength":1},
+			{"uri":".","byteLength":1}]})");
+	ASSERT_NE(FindImporterForFile("Controls.frtinputmap"), nullptr) << "the premise: an importer claims the decoded spelling";
+	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/Controls%2Efrtinputmap", "/Project/M/%2E", "/Project/M/%2E%2E" }));
+	EXPECT_EQ(CountDiagnostics(result, ESeverity::Warning, 0u), 1u) << DescribeDiagnostics(result).CStr();
+	const SDiagnostic* folder = FindDiagnostic(result, "the URI '.' is not recorded: it names no file");
+	EXPECT_NE(folder, nullptr) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(folder != nullptr ? folder->FieldPath : FString(), FString("buffers.3.uri"));
+
+	// A model at the mount root, its buffer at the name as written "%2E": decoded, "." is the mount root.
+	tree.Write("%2E", "x");
+	tree.Write("root.gltf", R"({"asset":{"version":"2.0"},"buffers":[{"uri":"%2E","byteLength":1}]})");
+	const SAnalyzeResult root = tree.Analyze("root.gltf");
+	ASSERT_EQ(root.Status, EImportStatus::Analyzed) << DescribeDiagnostics(root).CStr();
+	EXPECT_TRUE(root.Diagnostics.empty()) << DescribeDiagnostics(root).CStr();
+	EXPECT_EQ(root.Companions, (std::vector<FString> { "/Project/%2E" }));
+}
+
 TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 {
 	const CImporterTree tree("Glb");
@@ -559,7 +635,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("9b8d82fb33f94fbdab0494704f53953a").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("64427e8e1c1e4fe7b7e87b7096b78309").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();

@@ -9,8 +9,8 @@
 
 // Windows.h (the precompiled header) makes CreateDirectory and DeleteFile macros for their W forms, which would rename
 // IOSystem's two virtuals of those names here: the vtable this file emits for its IOSystem would then name functions
-// Assimp's DLL does not export (it exports them unrenamed; Graphics/AssimpWideIO.h overrode both instead). Their real names
-// are kept for Assimp's headers in this file, which calls neither Win32 function.
+// Assimp's DLL does not export (it exports them unrenamed; M8's Graphics/AssimpWideIO.h, deleted in M9a, overrode both
+// instead). Their real names are kept for Assimp's headers in this file, which calls neither Win32 function.
 #ifdef CreateDirectory
 #undef CreateDirectory
 #endif

@@ -137,7 +137,7 @@ FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 // intermediate's codec, the URI decoding, and the output-affecting third-party code - cgltf and the whole vendored Assimp
 // tree, its contrib headers included (rapidjson parses every number Assimp reads from the JSON), so an unannounced edit of
 // either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h).
-FRT_BUILDER("Translate:Model.Gltf", "d3bc7ee9fc49497fbb28c14f74a00493", "821db7167a7ba555",
+FRT_BUILDER("Translate:Model.Gltf", "9860cb79a1564886bd1bdf48489785cb", "ea9b54170ed850ce",
 	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
@@ -172,7 +172,7 @@ FRT_BUILDER("Mesh", "f2e300b6a33b4cdc965b0a7994efc6bd", "e5b4b3b90bc60e34",
 // are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
 // label, written into the import table).
-FRT_BUILDER("Model", "d5e68326d4084f6d9715665be4d7eb04", "59b73259935c10ee",
+FRT_BUILDER("Model", "d91645fa25444346b300e86575f7aa23", "23207666dca202b1",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
