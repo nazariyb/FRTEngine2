@@ -63,7 +63,9 @@
  *     CIoDispatcher::IssueGpuWrites;
  *  5. in deterministic mode, a wait on the CPU until that batch is reported (at most 30 s, then one line, and the batch is
  *     handled as in interactive mode from then on, decision 9), then publication as in 2.
- * The barriers that Publish records are flushed at the tick's end.
+ * The barriers that Publish records are flushed at the tick's end. A texture whose resource cannot be created fails in one
+ * line, its LOAD001 (LOAD003 in Release) line, which carries the device's reason: the nvrhi device side logs nothing of its
+ * own (cross-piece finding G3-2, as the GpuGeometry pool's buffers).
  *
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
@@ -182,6 +184,7 @@ public:
 		desc.debugName = name.CStr();
 		rhi::STextureViews views;
 		views.SrvFormat = Desc.ColorSpace == assets::ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		Failure.Clear();
 		rhi::SGpuTexture texture;
 		try
 		{
@@ -189,7 +192,8 @@ public:
 		}
 		catch (const std::exception& Error)
 		{
-			log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", Desc.DebugName, Error.what());
+			// The texture fails in one line: the pool's, which names it and carries why (TakeFailure), as a mesh's buffers do.
+			Failure = FString(Error.what());
 			return {};
 		}
 		STextureGpu gpu;
@@ -232,6 +236,11 @@ public:
 		Device.Destroy(Textures[Texture.Index]);
 		Free.push_back(Texture.Index);
 	}
+
+	// Why the last Create failed (a CDevice or nvrhi exception's text), once; empty when nothing said why. These ops log nothing
+	// of their own: a texture that cannot be created is one line (the conventions' "one failure, one line", cross-piece finding
+	// G3-2), the pool's, which names the texture and carries this.
+	[[nodiscard]] FString TakeFailure () { return std::exchange(Failure, FString()); }
 
 	// Decision 18: the generated checker's texels, uploaded on the frame's list through CDevice::UploadTexture (the CPU
 	// path, which never writes an asset texture).
@@ -343,6 +352,7 @@ private:
 	rhi::CGpuHeapAllocator& Allocator;
 	std::vector<rhi::SGpuTexture> Textures;
 	std::vector<uint32> Free;
+	FString Failure;   // TakeFailure's
 };
 
 enum class EJobState : uint8
@@ -490,6 +500,13 @@ struct CGpuTexturePool::SImpl
 	assets::STexturePoolStats Stats;
 	std::unordered_set<uint64> ClaimedIds;
 	std::unordered_set<uint64> PublishedIds;
+
+	// Why the device side's last Create failed, for the one line that failure logs (the nvrhi ops say; another device side
+	// says nothing).
+	[[nodiscard]] FString TakeDeviceFailure ()
+	{
+		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
+	}
 
 	// ---- Jobs ----
 
@@ -922,9 +939,12 @@ struct CGpuTexturePool::SImpl
 				job->Gpu = Ops->Create(create);
 				if (job->Gpu.NativeForIo == nullptr || job->Gpu.Srv == rhi::InvalidDescriptorIndex)
 				{
-					// A texture that cannot be created fails and is not charged; the walk goes on.
+					// A texture that cannot be created fails and is not charged; the walk goes on. Its one line carries the
+					// device's reason (G3-2).
 					it = Queue.erase(it);
-					FailJob(job, nullptr, nullptr, "its GPU texture could not be created");
+					const FString why = TakeDeviceFailure();
+					FailJob(job, nullptr, nullptr, why.IsEmpty() ? FString("its GPU texture could not be created")
+						: FString::Format("its GPU texture could not be created: {}", why));
 					continue;
 				}
 			}
@@ -1006,7 +1026,17 @@ struct CGpuTexturePool::SImpl
 		create.ColorSpace = assets::ETextureColorSpace::Srgb;
 		create.DebugName = "FRT failed texture";
 		Checker = Ops->Create(create);
-		if (HasGpu(Checker))
+		if (!HasGpu(Checker))
+		{
+			// No pool line names it: its own line, with the device's reason, as the device side's line said it before G3-2
+			// (tried again at the next tick).
+			const FString why = TakeDeviceFailure();
+			if (!why.IsEmpty())
+			{
+				log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", create.DebugName, why);
+			}
+		}
+		else
 		{
 			if (NvrhiOps != nullptr)
 			{
