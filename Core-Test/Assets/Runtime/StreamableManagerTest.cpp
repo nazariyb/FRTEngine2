@@ -31,6 +31,9 @@
 //   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
 //   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
 //   (a new pool epoch) decodes its own chunks again.
+// - A type's Finalize and Unload may make slots (a non-waiting Request): the load's record keeps its address, so its
+//   Continue step, TLSF delta, decoded input and failure all land in it (cross-piece review G4-1; xf4's review, finding
+//   1).
 // - M8 decision 49: the manager evicts every registered pool's Cached slots in step 8 while that pool is over budget, in
 //   §8.7's order, each a real slot unload (a re-request decodes and finalizes again), leaving other pools' slots alone; it
 //   holds a Normal request while the pool its asset loads into is over budget and admits it after the eviction, and a
@@ -1536,6 +1539,166 @@ TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheInteractiv
 TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheDeterministicPass)
 {
 	RunSlotsMadeInsideFinalize(true);
+}
+
+namespace
+{
+/**
+ * A type whose load fails with two payloads to unload: Decode builds one in its heap block (as Test.Worker's does) and
+ * Finalize makes a partial one of its own, then fails without adopting the first. Unload calls UnloadHook first, then
+ * destroys the payload (the worker-built one in place: its block goes with the discarded decode output).
+ */
+class CFailingWithPayloadsType final : public IAssetType
+{
+public:
+	std::function<void ()> UnloadHook;
+	mutable std::atomic<uint32> Unloads { 0u };
+	mutable std::atomic<uint32> Destroyed { 0u };
+
+	CFailingWithPayloadsType ()
+	{
+		Info.Name = "Test.FailingWithPayloads";
+		Info.Runtime = this;
+	}
+
+	[[nodiscard]] const SAssetTypeInfo& GetInfo () const override { return Info; }
+
+	EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const override
+	{
+		SAssetHeapBlock block = In.Heap->Allocate(sizeof(test::STestBlob), alignof(test::STestBlob), In.Tag);
+		if (!block)
+		{
+			Out.ErrorText = "no memory";
+			return EDecodeResult::Failed;
+		}
+		auto* payload = new (block.GetData()) test::STestBlob("worker-built", &Destroyed);
+		payload->Number = WorkerBuilt;
+		Out.WorkerPayload = payload;
+		Out.Blocks.push_back(std::move(block));
+		return EDecodeResult::Ok;
+	}
+
+	EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const override
+	{
+		(void)In;
+		InOutPayload = new test::STestBlob("partial", &Destroyed);
+		Ctx.ErrorText = "the test type fails after making a partial payload";
+		return EFinalizeResult::Failed;
+	}
+
+	void Unload (void* Payload, SUnloadContext&) const override
+	{
+		++Unloads;
+		if (UnloadHook)
+		{
+			UnloadHook();
+		}
+		auto* payload = static_cast<test::STestBlob*>(Payload);
+		if (payload->Number == WorkerBuilt)
+		{
+			payload->~STestBlob();
+		}
+		else
+		{
+			delete payload;
+		}
+	}
+
+	[[nodiscard]] const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId, reflect::TypeId) const override
+	{
+		return Kind == EPlaceholder::Loading ? &Loading : &Failed;
+	}
+
+	[[nodiscard]] IResidencyPool* GetPool () const override { return nullptr; }
+
+private:
+	static constexpr int32 WorkerBuilt = 1;
+	SAssetTypeInfo Info;
+	test::STestBlob Loading { "failing:loading" };
+	test::STestBlob Failed { "failing:failed" };
+};
+
+// The test family's Model and Blob at their indices (1, 2), the failing type at 3.
+struct SFailingWithPayloadsTypes
+{
+	test::CTestAssetType Model { test::CTestAssetType::EKind::Model, "Test.Model" };
+	test::CTestAssetType Blob { test::CTestAssetType::EKind::Blob, "Test.Blob" };
+	CFailingWithPayloadsType Failing;
+	CAssetTypeRegistry Registry;
+
+	static constexpr EAssetTypeIndex FailingIndex = static_cast<EAssetTypeIndex>(3u);
+
+	SFailingWithPayloadsTypes ()
+	{
+		SAssetTypeInfo unknown;
+		unknown.Name = "Test.Unknown";
+		(void)Registry.Register(unknown);
+		(void)Registry.Register(Model.GetInfoRef());
+		(void)Registry.Register(Blob.GetInfoRef());
+		(void)Registry.Register(Failing.GetInfo());
+	}
+};
+}
+
+// xf4's review, finding 1: a type's Unload may make slots too (nothing forbids a non-waiting Request in it), and the manager
+// holds the load's record across it - here a failed load's two: FinalizeOne's of the partial payload and FailSlot's
+// discard of the worker-built one, each of whose Unloads requests 64 other assets, a slot each, past the records there
+// were. The records never move (CLoadRecords), so the failure lands in the load's own record: Failed, each payload unloaded
+// and destroyed once, and the 128 other loads intact. Seen failing with the records in one growing array (41658316's and
+// f69ce4d5's): the writes after each Unload went to the moved-from records.
+TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
+{
+	SFailingWithPayloadsTypes types;
+	SStreamableWorldDesc desc;
+	desc.AssetTypes = &types.Registry;
+	CStreamableTestWorld world(desc);
+	const SAssetId64 failing = TestId(1u);
+	world.AddAsset(failing, SFailingWithPayloadsTypes::FailingIndex, { "failing bytes" });
+	std::vector<SAssetId64> others;
+	for (uint32 i = 0u; i < 128u; ++i)
+	{
+		others.push_back(TestId(100u + i));
+		world.AddAsset(others.back(), test::STestAssetTypes::BlobIndex, { "other" });
+	}
+	std::vector<CStreamableHandle> made;
+	types.Failing.UnloadHook = [&] ()
+	{
+		const size_t first = made.size() * 64u;
+		if (first < others.size())
+		{
+			made.push_back(world.Get().Request(std::span<const SAssetId64>(others).subspan(first, 64u)));
+		}
+	};
+
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&failing, 1u));
+	const HAsset slot = handle.GetSlot();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_TRUE(handle.HasFailures());
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	EXPECT_EQ(world.TextOf(slot), "failing:failed") << "its Failed placeholder";
+	EXPECT_EQ(types.Failing.Unloads, 2u) << "the partial payload (FinalizeOne), then the worker-built one (FailSlot's discard)";
+	EXPECT_EQ(types.Failing.Destroyed, 2u);
+	ASSERT_EQ(made.size(), 2u) << "each Unload made its 64 slots";
+	for (const SAssetId64 id : others)
+	{
+		EXPECT_TRUE(world.Table.Find(id).IsValid()) << "a slot for each asset a request inside Unload named";
+	}
+	for (CStreamableHandle& request : made)
+	{
+		ASSERT_TRUE(request.WaitUntilComplete(10.0));
+		EXPECT_FALSE(request.HasFailures());
+	}
+	for (const SAssetId64 id : others)
+	{
+		EXPECT_EQ(world.TextOf(world.Table.Find(id)), "other");
+	}
+	made.clear();
+	handle.Release();
+	world.ShutDown();
+	EXPECT_EQ(types.Failing.Unloads, 2u) << "nothing of the failed load unloaded again";
+	EXPECT_EQ(types.Failing.Destroyed, 2u);
+	EXPECT_EQ(world.LeakedSlots, 0u);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
 
 

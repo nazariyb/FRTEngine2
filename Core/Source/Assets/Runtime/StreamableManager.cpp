@@ -349,10 +349,7 @@ const SSlotLoad* CStreamableManager::SImpl::LoadOf (HAsset Slot) const noexcept
 
 SSlotLoad& CStreamableManager::SImpl::NewLoadRecord (HAsset Slot, const IAssetType* Type, reflect::TypeId RowType)
 {
-	if (Slot.Index >= Loads.size())
-	{
-		Loads.resize(std::max<size_t>(Slot.Index + 1u, Loads.size() * 2u));
-	}
+	Loads.MakeIndex(Slot.Index);   // no record moves (CLoadRecords): a caller's reference to another one stays valid
 	SSlotLoad& load = Loads[Slot.Index];
 	frt_assert(!load.bActive && load.CachedPos == ~0u);
 	load = SSlotLoad {};
@@ -1494,8 +1491,8 @@ void CStreamableManager::SImpl::PublishTransientNow (HAsset Slot)
 	else
 	{
 		// Every step at once (no deadline; a Continue type is called again until Done or Failed). Its imports are not waited
-		// for: FindSlot answers each with its slot, whatever its state. FinalizeOne looks the record up itself: a Finalize that
-		// makes slots may move Loads, so load is not used past this.
+		// for: FindSlot answers each with its slot, whatever its state. FinalizeOne looks the record up itself: the call may
+		// end the load, so load is not used past this.
 		while (FinalizeOne(Slot, 0.0))
 		{
 		}
@@ -1680,7 +1677,7 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				++finalized;
 				continue;
 			}
-			while (FinalizeOne(slot, 0.0))   // may move Loads: load is not used past this
+			while (FinalizeOne(slot, 0.0))   // it may end the load: load is not used past this
 			{
 			}
 			++finalized;
@@ -1769,7 +1766,7 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				bAgain = true;   // an owner waiting for it may complete now
 				continue;
 			}
-			if (!FinalizeOne(slot, deadline))   // may move Loads: load is not used past this
+			if (!FinalizeOne(slot, deadline))   // it may end the load: load is not used past this
 			{
 				bAgain = true;
 			}
@@ -1781,11 +1778,10 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds)
 {
 	// Returns true when the slot stays Finalizing (Continue); false once it published or failed, or when it has no active load.
-	// No reference into Loads is held across the type's Finalize (cross-piece review G4-1): a Request, a non-waiting
-	// CLoadSet::Preload or a Pump-form RegisterTransient made inside it may make a slot past Loads' size, and NewLoadRecord's
-	// resize moves every record. So the record is looked up by its slot before the call and again after it, and Finalize is
-	// handed its decoded input and its payload as locals, moved back into the record afterwards (AssetType.h: a Continue
-	// step is called again with the same In).
+	// A Request, a non-waiting CLoadSet::Preload or a Pump-form RegisterTransient made inside the type's Finalize, or inside
+	// the Unload of a failed load's payload, may make slots (cross-piece review G4-1): the record stays where it is
+	// (CLoadRecords). Finalize is handed its decoded input and its payload as locals, moved back into the record afterwards
+	// (AssetType.h: a Continue step is called again with the same In).
 	SSlotLoad* const active = LoadOf(Slot);
 	if (active == nullptr || !active->bActive)
 	{
@@ -1816,8 +1812,8 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	--NoWaitDepth;
 	const int64 tlsfDelta = static_cast<int64>(ReadTlsfBytes()) - static_cast<int64>(tlsfBefore);
 	Finalizing = previous;
-	// Looked up again: Loads may have moved. Its slot is still this load's (the load holds it while it finalizes).
-	SSlotLoad& load = Loads[Slot.Index];
+	// The same record (records never move); its slot is still this load's (the load holds it while it finalizes).
+	SSlotLoad& load = *active;
 	frt_assert(LoadOf(Slot) == &load && load.bActive);
 	load.Output = std::move(input);
 	load.Payload = payload;
@@ -2201,7 +2197,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 		log::Error(log::Assets, "the slot table refused a slot for the reload of {}: it is full ({} slots)", DebugNameOf(id), Table.GetCapacity());
 		return;
 	}
-	NewLoadRecord(shadow, type, rowType).ShadowOf = Slot;   // may move Loads: no reference into it is kept across this
+	NewLoadRecord(shadow, type, rowType).ShadowOf = Slot;
 	LoadOf(Slot)->Shadow = shadow;
 	const SSlotRequester requester = Table.GetFirstRequester(Slot);
 	Table.SetFirstRequester(shadow, requester.File, requester.Line);
@@ -3292,7 +3288,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 		const SAssetId64 depId = impl.Table.GetId64(dep);
 		if (Publish == ETransientPublish::Pump && !impl.bGated && impl.Table.Find(depId) == dep)
 		{
-			(void)impl.WalkClosure(*request, walked++, depId, started);   // may move Loads: nothing below keeps a reference across it
+			(void)impl.WalkClosure(*request, walked++, depId, started);
 			continue;
 		}
 		impl.Table.AddRef(dep, ESlotCount::InFlight);
