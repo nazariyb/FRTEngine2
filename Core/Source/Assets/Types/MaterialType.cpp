@@ -365,20 +365,22 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material,
 	data.Specular.Ior = Material.Ior;
 	data.Specular.Transmission = Material.Transmission;
 	// The textures (decision 5): each id the catalog names persistently, as an import of the chunk's table in first-use order;
-	// the writer's sink answers each reference with its import's index.
+	// the writer's sink answers each reference with its import's index. A retired id (an alias) resolves first, as a cooked
+	// document's import does (decision 22): FindAssetId takes canonical ids only, and the transient names the canonical one.
 	std::vector<SCookedImport> imports;
 	std::vector<SAssetId64> importIds;
 	const auto keep = [&] (const TSoftAssetRef<graphics::STexture>& From, TSoftAssetRef<graphics::STexture>& To)
 	{
-		const std::optional<SAssetId> persistent = From.Id.IsValid() && Catalog != nullptr ? Catalog->FindAssetId(From.Id) : std::nullopt;
+		const SAssetId64 canonical = From.Id.IsValid() && Catalog != nullptr ? Catalog->ResolveAlias(From.Id) : SAssetId64 {};
+		const std::optional<SAssetId> persistent = canonical.IsValid() ? Catalog->FindAssetId(canonical) : std::nullopt;
 		if (!persistent.has_value() || !persistent->Guid.IsValid())
 		{
 			return;   // no import to give: null, as a document's texture with no record would resolve to nothing
 		}
-		To.Id = From.Id;
-		if (std::find(importIds.begin(), importIds.end(), From.Id) == importIds.end())
+		To.Id = canonical;
+		if (std::find(importIds.begin(), importIds.end(), canonical) == importIds.end())
 		{
-			importIds.push_back(From.Id);
+			importIds.push_back(canonical);
 			imports.push_back(SCookedImport { persistent->Guid, persistent->SubId });
 		}
 	};

@@ -440,6 +440,38 @@ TEST(MaterialTypeTest, AMaterialsCpuChargeIsItsTlsfDeltaAlone)
 		<< "the swapped-in payload's charge";
 }
 
+// Decision 5 (cross-piece review G4-9): the transient a missing material renders (MakeTransientMaterialChunk) keeps a
+// default's texture named by a retired id - the id resolves through the catalog's alias index first, since
+// ICatalog::FindAssetId takes canonical ids only - and names the canonical one, as a cooked document's import resolves to it
+// (decision 22). Seen failing before the fix: the base colour texture was dropped.
+TEST(MaterialTypeTest, ATransientMaterialKeepsADefaultTextureNamedByARetiredId)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialWorld world("Матеріал 材质 псевдонім");
+	const assets::SAssetId64 canonical = test::TestId(201u);
+	world.World.Catalog.Add(assets::SAssetId { test::TestGuid(201u), 0u }, assets::EAssetTypeIndex::Raw);
+	const assets::SAssetId64 retired = test::TestId(202u);
+	world.World.Catalog.AddAlias(retired, canonical);
+	SMaterial fallback;
+	fallback.Roughness = 0.4f;
+	fallback.BaseColorTexture.Id = retired;
+	fallback.NormalTexture.Id = canonical;
+	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(fallback, &world.World.Catalog);
+	ASSERT_TRUE(chunk.IsValid());
+	assets::CStreamableHandle transient = world.World.Engine().RegisterTransient(assets::SDerivedIdentity { "Test.MaterialDefault", 1u },
+		world.MaterialIndex, reflect::core_types::Get().Material, std::span<const assets::SAssetHeapBlock>(&chunk, 1u), {},
+		assets::ETransientPublish::Now);
+	ASSERT_TRUE(transient.IsComplete());
+	const assets::HAsset slot = transient.GetSlot(0u);
+	ASSERT_EQ(world.World.StateOf(slot), assets::EAssetState::Ready);
+	const SMaterial& material = world.PayloadOf(slot);
+	EXPECT_EQ(material.Roughness, 0.4f);
+	EXPECT_EQ(material.BaseColorTexture.Id, canonical) << "the retired id's texture, named by its canonical id";
+	EXPECT_EQ(material.NormalTexture.Id, canonical);
+	EXPECT_TRUE(material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "the base colour id has a record";
+	transient.Release();
+}
+
 // M8 decision 11, M9a decision 4: a decided texture is the payload's canonical id - an alias's import resolves to the
 // canonical record, an id the catalog does not know keeps its authored id - a decided null names none, an undecided one is
 // null too (SMaterial{}'s), and the base colour flag asks whether the base colour id has a record.
