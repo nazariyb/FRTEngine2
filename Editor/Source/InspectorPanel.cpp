@@ -429,8 +429,9 @@ void CInspectorPanel::RefreshProblems ()
  * defaults, not the base's, until M11", the base's file as the registry's View names its GUID now (the reference's path hint
  * without a record), its label the reference's sub. The inspector reads no base: layer before M11, so a value the document
  * leaves out shows SMaterial's default greyed, not what the base gives it. Empty for any other document, and for a base: the
- * Material builder reads as no base (`null`, `$asset: null`) or refuses (not a reference, a row: DATA009), read as the builder
- * reads it (reflect::ReadAssetRefNode). DescribeMaterialBaseOf reads a document's tree from its Root. The editor's smoke test
+ * Material builder reads as no base (`null`, `$asset: null`) or refuses (not a reference, a row: DATA009; a sub-asset named by
+ * its native id or by a label other than a model's `material:` entry: BUILD001), read as the builder reads it
+ * (reflect::ReadAssetRefNode). DescribeMaterialBaseOf reads a document's tree from its Root. The editor's smoke test
  * checks the line through these functions (EditorSmokeTest.cpp declares them) and GetDrawnMaterialBase.
  */
 FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistryView* View)
@@ -439,6 +440,12 @@ FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistry
 	if (Root.FindChild("$type").GetText() != FStringView("frt.Material") || !reflect::ReadAssetRefNode(Root.FindChild("base"), base) || base.IsNull()
 		|| base.IsRow())
 	{
+		return {};
+	}
+	if (base.Id.SubId != 0u && !base.Sub.View().StartsWith(FStringView("material:")))
+	{
+		// BUILD001 (MaterialBuilder.cpp's ReadBaseReference, its MaterialSubPrefix rule): a sub-asset named by its native id, or by
+		// a label that is not a model's material: entry, is no base the builder takes (cross-piece review G5-1).
 		return {};
 	}
 	FString path = base.Path;
@@ -450,11 +457,7 @@ FString DescribeMaterialBaseOf (reflect::HDataNode Root, const assets::CRegistry
 	}
 	if (!base.Sub.IsEmpty())
 	{
-		path = FString::Format("{}#{}", path, base.Sub);
-	}
-	else if (base.Id.SubId != 0u)
-	{
-		path = FString::Format("{}#${:016x}", path, base.Id.SubId);   // a sub-asset by its native id
+		path = FString::Format("{}#{}", path, base.Sub);   // a model's material: entry
 	}
 	return FString::Format("values not set here come from {}; greyed values show C++ defaults, not the base's, until M11", path);
 }

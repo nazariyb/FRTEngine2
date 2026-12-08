@@ -382,6 +382,46 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertTrue(str(result).startswith('0 passed, 1 failed: '), str(result))
         self.assertNotIn(';', str(result))
 
+    def test_the_summarys_count_is_no_failed_name(self):
+        # GoogleTest's summary heads its list with "[  FAILED  ] <n> test(s), listed below:": only Suite.Test names are failed
+        # names, a parameterized one's prefix included (N9's request; S0-Handoff's note).
+        result, _ = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 2 tests, listed below:\n[  FAILED  ] A.B\n'
+                                      '[  FAILED  ] Checks/C.D/Inline\n')
+        self.assertEqual(str(result), '10 passed, 2 failed: A.B, Checks/C.D/Inline')
+
+    def test_a_brief_run_counts_and_names_its_failed_tests_each_once(self):
+        # --gtest_brief (both steps): no summary, one line per failed test, a typed one's comment after a comma; an unbriefed run
+        # names each twice (at its end and in the summary's list).
+        brief = ('[  FAILED  ] A.B (5 ms)\n[  FAILED  ] Typed/0.C, where TypeParam = int (1 ms)\n'
+                 '[==========] 12 tests from 3 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n')
+        result, _ = self.core_test(1, brief)
+        self.assertEqual(str(result), '10 passed, 2 failed: A.B, Typed/0.C')
+        unbriefed = '[  FAILED  ] A.B (5 ms)\n[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n'
+        result, _ = self.core_test(1, unbriefed)
+        self.assertEqual(str(result), '10 passed, 1 failed: A.B')
+
+    def test_the_gpu_steps_summary_count_is_no_failed_name(self):
+        with mock.patch.object(verify, 'BINARIES', self.binaries), \
+                mock.patch.object(verify, 'run', lambda command, log, **_: (Path(log).write_text(
+                    '[  PASSED  ] 0 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n', encoding='utf-8'), (1, 1.0))[1]), \
+                mock.patch.object(verify.Gate, 'env_for', lambda gate, log: {}), \
+                mock.patch.object(verify.Gate, 'list_tests', staticmethod(lambda exe, gtest_filter: ['A.B'])):
+            with self.assertRaises(verify.StepFailed) as failure:
+                self.gate.core_test_gpu(self.log, 'Development')
+        self.assertEqual(str(failure.exception), '0 of 1 GPU test(s) passed, 1 failed: A.B')
+
+    def test_the_gpu_steps_brief_run_counts_and_names_its_failed_tests(self):
+        # The step runs --gtest_brief=1 too: no summary, so its count and names come from the failed tests' own lines.
+        brief = ('[  FAILED  ] A.B (5 ms)\n[  FAILED  ] Checks/C.D/Inline (2 ms)\n'
+                 '[==========] 3 tests from 2 test suites ran. (9 ms total)\n[  PASSED  ] 1 test.\n')
+        with mock.patch.object(verify, 'BINARIES', self.binaries), \
+                mock.patch.object(verify, 'run', lambda command, log, **_: (Path(log).write_text(brief, encoding='utf-8'), (1, 1.0))[1]), \
+                mock.patch.object(verify.Gate, 'env_for', lambda gate, log: {}), \
+                mock.patch.object(verify.Gate, 'list_tests', staticmethod(lambda exe, gtest_filter: ['A.B', 'Checks/C.D/Inline', 'E.F'])):
+            with self.assertRaises(verify.StepFailed) as failure:
+                self.gate.core_test_gpu(self.log, 'Development')
+        self.assertEqual(str(failure.exception), '1 of 3 GPU test(s) passed, 2 failed: A.B, Checks/C.D/Inline')
+
     def test_a_passing_suite_fails_on_a_lost_or_disabled_gate_test_and_passes_without(self):
         gate = "; the gate's tests are missing or disabled: "
         nightly = "; the nightly's benchmark patterns name no test: {} (NIGHTLY_REGISTRY_FILTER)"

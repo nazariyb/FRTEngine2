@@ -1362,12 +1362,21 @@ class Gate:
         problems = self.gate_list_problems(exe, log)
         gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
-            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            names = self.failed_names(text)
+            count = failed[-1] if failed else str(len(names)) if names else None
             raise StepFailed(('timed out; ' if code is None else '') + counts +
-                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}') + gate)
+                             (f', {count} failed: ' + ', '.join(names[:5]) if count else f', exit code {code}') + gate)
         if problems:
             raise StepFailed(counts + gate)
         return counts
+
+    @staticmethod
+    def failed_names(text):
+        """The failed tests GoogleTest's output names, each once, in order: under --gtest_brief (both Core-Test steps) one
+        "[  FAILED  ] Suite.Test (<n> ms)" line per failed test and no summary; unbriefed, those lines and the summary's list
+        again under its "[  FAILED  ] <n> test(s), listed below:" (no name). A typed or parameterized test's name ends before
+        its ", where ..." comment."""
+        return list(dict.fromkeys(re.findall(r'\[  FAILED  \] ([A-Za-z_][^\s,]*\.[^\s,]+)', text)))
 
     def core_test_gpu(self, log, config):
         """M8 decision 40: Config's Core-Test over GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the caller's GPU lock. It
@@ -1396,9 +1405,10 @@ class Gate:
         ran = int(passed[-1]) if passed else 0
         counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
         if code != 0:
-            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            names = self.failed_names(text)
+            count = failed[-1] if failed else str(len(names)) if names else None
             raise StepFailed(('timed out; ' if code is None else '') + counts +
-                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}'))
+                             (f', {count} failed: ' + ', '.join(names[:5]) if count else f', exit code {code}'))
         if skipped and int(skipped[-1]) > 0:
             raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')
         if ran != len(enabled):

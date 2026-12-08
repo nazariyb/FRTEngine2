@@ -222,8 +222,9 @@ public:
 			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
 				"bytes the type cannot take)", info->Name, view.ImportCount));
 		}
-		// What the slot keeps once Finalize has run: the payload.
-		Out.ResidentBytes = sizeof(graphics::SMaterial);
+		// No CAssetHeap bytes stay with the slot: Finalize frees the decoded block and makes the payload on the TLSF pool,
+		// which the manager's TLSF delta around Finalize charges (AssetType.h's SDecodeOutput, §8.7).
+		Out.ResidentBytes = 0u;
 		Out.Values[0] = view.ImportCount;
 		Out.Blocks.push_back(In.Chunks[0]);
 		Out.Blocks.push_back(std::move(block));
@@ -364,20 +365,22 @@ SAssetHeapBlock MakeTransientMaterialChunk (const graphics::SMaterial& Material,
 	data.Specular.Ior = Material.Ior;
 	data.Specular.Transmission = Material.Transmission;
 	// The textures (decision 5): each id the catalog names persistently, as an import of the chunk's table in first-use order;
-	// the writer's sink answers each reference with its import's index.
+	// the writer's sink answers each reference with its import's index. A retired id (an alias) resolves first, as a cooked
+	// document's import does (decision 22): FindAssetId takes canonical ids only, and the transient names the canonical one.
 	std::vector<SCookedImport> imports;
 	std::vector<SAssetId64> importIds;
 	const auto keep = [&] (const TSoftAssetRef<graphics::STexture>& From, TSoftAssetRef<graphics::STexture>& To)
 	{
-		const std::optional<SAssetId> persistent = From.Id.IsValid() && Catalog != nullptr ? Catalog->FindAssetId(From.Id) : std::nullopt;
+		const SAssetId64 canonical = From.Id.IsValid() && Catalog != nullptr ? Catalog->ResolveAlias(From.Id) : SAssetId64 {};
+		const std::optional<SAssetId> persistent = canonical.IsValid() ? Catalog->FindAssetId(canonical) : std::nullopt;
 		if (!persistent.has_value() || !persistent->Guid.IsValid())
 		{
 			return;   // no import to give: null, as a document's texture with no record would resolve to nothing
 		}
-		To.Id = From.Id;
-		if (std::find(importIds.begin(), importIds.end(), From.Id) == importIds.end())
+		To.Id = canonical;
+		if (std::find(importIds.begin(), importIds.end(), canonical) == importIds.end())
 		{
-			importIds.push_back(From.Id);
+			importIds.push_back(canonical);
 			imports.push_back(SCookedImport { persistent->Guid, persistent->SubId });
 		}
 	};

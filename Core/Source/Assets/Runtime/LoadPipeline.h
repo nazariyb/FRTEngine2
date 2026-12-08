@@ -371,6 +371,36 @@ struct SLoadingPhase
 	std::vector<std::pair<uint32, uint32>> Requests;   // (index, generation) of the requests issued inside it
 };
 
+/**
+ * SImpl::Loads: the load records by slot index, in chunks of ChunkSize that never move once made (as the request table's),
+ * so a reference to a record stays valid while records are added. The manager holds one across a type's Finalize and
+ * Unload, and either may make slots (a non-waiting Request, CLoadSet::Preload, a Pump-form RegisterTransient): one growing
+ * array moved every record under the caller (cross-piece review G4-1 for Finalize; xf4's review, finding 1, for the
+ * Unload of a failed load's payloads, and every other Unload call alike). Records past the last slot made are default
+ * ones (Generation 0, which no live slot has); it never shrinks. size() and operator[] are spelled as a std container's,
+ * so the walks over every record read as they did.
+ */
+class CLoadRecords
+{
+public:
+	static constexpr size_t ChunkSize = 256u;
+
+	[[nodiscard]] size_t size () const noexcept { return Chunks.size() * ChunkSize; }
+	[[nodiscard]] SSlotLoad& operator[] (size_t Index) noexcept { return Chunks[Index / ChunkSize][Index % ChunkSize]; }
+	[[nodiscard]] const SSlotLoad& operator[] (size_t Index) const noexcept { return Chunks[Index / ChunkSize][Index % ChunkSize]; }
+	// Makes the chunks up to Index's; no record that exists moves.
+	void MakeIndex (size_t Index)
+	{
+		while (Index >= size())
+		{
+			Chunks.push_back(std::make_unique<SSlotLoad[]>(ChunkSize));
+		}
+	}
+
+private:
+	std::vector<std::unique_ptr<SSlotLoad[]>> Chunks;
+};
+
 struct CStreamableManager::SImpl
 {
 	explicit SImpl (const SStreamableDesc& InDesc);
@@ -438,7 +468,9 @@ struct CStreamableManager::SImpl
 	bool EndPhase (uint32 Phase, double TimeoutSeconds);
 
 	// ---- Slots and the pipeline (StreamableManager.cpp) ----
-	std::vector<SSlotLoad> Loads;
+	// By slot index; a record never moves (CLoadRecords), so a reference to one outlives the slots a type's Finalize or Unload
+	// makes. It is valid while its slot keeps that generation: what frees the slot (an abort, an eviction) ends it.
+	CLoadRecords Loads;
 	std::vector<uint32> ActiveLoads;
 	std::vector<uint32> CachedSlots;
 	std::vector<SDecodeDone> DecodeDone;
@@ -583,7 +615,9 @@ struct CStreamableManager::SImpl
 	// (UnloadRetiredPayloads) - at a barrier's Discard step with the old code still mapped, in UnloadAll and at the end.
 	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
-	bool FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds);
+	// One Finalize call of Slot's active load (false: none, or it published or failed). Looks the record up itself, before and
+	// after the call: a Finalize that makes slots may move Loads.
+	bool FinalizeOne (HAsset Slot, double DeadlineSeconds);
 	void Publish (HAsset Slot, SSlotLoad& Load);
 	void FailSlot (HAsset Slot, SSlotLoad& Load);
 	[[nodiscard]] bool AreDepsSettled (const SSlotLoad& Load) const noexcept;

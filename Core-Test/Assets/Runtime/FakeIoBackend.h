@@ -356,11 +356,12 @@ public:
 		return static_cast<uint32>(Pending.size());
 	}
 
-	// Until no group is pending; false at the timeout.
+	// Until no group is pending and every report has returned from its sink (a group leaves Pending before its sink call,
+	// which runs outside the lock); false at the timeout.
 	bool WaitUntilAllReported (double TimeoutSeconds = 10.0) const
 	{
 		std::unique_lock lock(Mutex);
-		return Changed.wait_for(lock, std::chrono::duration<double>(TimeoutSeconds), [this] () { return Pending.empty(); });
+		return Changed.wait_for(lock, std::chrono::duration<double>(TimeoutSeconds), [this] () { return Pending.empty() && SinkCallsInFlight == 0u; });
 	}
 
 	// ---- What happened ----
@@ -864,10 +865,12 @@ private:
 		Pending.erase(it);
 		const platform::SIoGroupStatus status = FinishLocked(group);
 		Reported.push_back(group.Sequence);
+		++SinkCallsInFlight;   // out of Pending, not yet reported: WaitUntilAllReported waits for it
 		Lock.unlock();
 		group.Sink->OnGroupsComplete(group.Batch, std::span<const platform::SIoGroupStatus>(&status, 1u));
-		Changed.notify_all();
 		Lock.lock();
+		--SinkCallsInFlight;
+		Changed.notify_all();
 		return true;
 	}
 
@@ -1031,13 +1034,15 @@ private:
 		{
 			fence->second->Completed.store(1u, std::memory_order_release);
 		}
+		++SinkCallsInFlight;   // the batch's reports, out of Pending: WaitUntilAllReported waits for them
 		Lock.unlock();
 		for (size_t i = 0u; i < groups.size(); ++i)
 		{
 			groups[i].Sink->OnGroupsComplete(Batch, std::span<const platform::SIoGroupStatus>(&statuses[i], 1u));
 		}
-		Changed.notify_all();
 		Lock.lock();
+		--SinkCallsInFlight;
+		Changed.notify_all();
 		return !groups.empty();
 	}
 
@@ -1093,6 +1098,7 @@ private:
 	uint64 IssuingBatch = 0u;
 	std::thread::id IssuingThread;
 	uint32 IssuesInFlight = 0u;                        // wrapped Issues whose inner batch id is not mapped yet
+	uint32 SinkCallsInFlight = 0u;                     // reports out of Pending whose sink call has not returned yet
 	std::unordered_map<uint64, uint64> InnerBatches;   // the inner backend's batch id -> this one's batch sequence
 	std::unordered_map<uint64, std::vector<platform::SIoGroupStatus>> OrphanStatuses;
 	std::unordered_map<uint64, std::vector<bool>> InnerReports;   // per wrapped batch: which groups the inner reported
