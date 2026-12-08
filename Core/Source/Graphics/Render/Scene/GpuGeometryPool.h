@@ -139,8 +139,10 @@ public:
 };
 
 /**
- * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the owner's slot when it
- * published, and TAssetSpan copies of that version's sections and CPU streams and its bounds, which keep its blocks alive
+ * The published version of a mesh (decision 33): its buffers, their SRVs, the ContentVersion of the payload its bytes were
+ * admitted from (the owner slot's while that payload was the slot's: a version written again after a replacement's write
+ * failed keeps its own, not the slot's newer one; cross-piece finding G3-5), and TAssetSpan copies of that version's
+ * sections and CPU streams and its bounds, which keep its blocks alive
  * until the buffers are released. The GPU scene's EnsureModel, the BLAS, the geometry table, the stats and the emissive
  * extraction read only these, never the live payload, so a mesh whose payload swapped is drawn consistently from its old
  * version until the new one publishes.
@@ -225,7 +227,9 @@ public:
 	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
 	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
 	// No used mesh waits to be issued, no batch is in flight and no drawn model lacks its BLAS; a pending compaction is not
-	// work (decision 26).
+	// work (decision 26). The drawn models are those of the latest Update (a use added since the GPU tick before, a model
+	// EnsureBlas named since the last one), not every GPU use: a hidden model keeps its use for 600 Updates and asks for no
+	// BLAS (cross-piece finding G4-6).
 	[[nodiscard]] bool IsIdle () const override;
 	// False from a failed write of Owner's version (from its batch's report on, before a tick takes it in), or the cancel of
 	// a replacement that had superseded its pending one, until another replacement is admitted (true while that one is on

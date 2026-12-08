@@ -63,12 +63,17 @@
  *     CIoDispatcher::IssueGpuWrites;
  *  5. in deterministic mode, a wait on the CPU until that batch is reported (at most 30 s, then one line, and the batch is
  *     handled as in interactive mode from then on, decision 9), then publication as in 2.
- * The barriers that Publish records are flushed at the tick's end.
+ * The barriers that Publish records are flushed at the tick's end. A texture whose resource cannot be created fails in one
+ * line, its LOAD001 (LOAD003 in Release) line, which carries the device's reason: the nvrhi device side logs nothing of its
+ * own (cross-piece finding G3-2, as the GpuGeometry pool's buffers).
  *
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
  * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
- * still writes, so their late report only releases them.
+ * still writes, so their late report only releases them; a pool destroyed with that batch still in flight keeps it for good
+ * and gives it the jobs it writes from, whose source bytes go at its last report (LeakInFlight, SBatch::Orphan), and abandons
+ * those textures (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame fence orders
+ * nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
  * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
@@ -144,12 +149,13 @@ public:
 		, Allocator(InAllocator)
 	{}
 
-	// A texture still held here when the ops go is one a GPU batch still wrote when the pool went: a detach whose drain gave
-	// up, and the backend's own detach too (an I/O thread that never reported), so LeakInFlight kept the batch and its source
-	// bytes. It goes through Destroy as every other texture does, before the device shuts down (the pool's Shutdown precedes
-	// the device's): its views and its placed range retire with the device's fence, at the latest in the device's Shutdown,
-	// after the queue flush. Dropped here, its range would never return to the device's allocator, which reports and asserts
-	// a range still placed as it goes.
+	// A texture a GPU batch still wrote when the pool went (a detach whose drain gave up, and the backend's own detach too: an
+	// I/O thread that never reported) is not here any more: LeakInFlight kept the batch (its source bytes until its last
+	// report) and abandoned the texture (Abandon below, cross-piece finding G3-1). A texture still held here was never
+	// released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing writes it: it goes through
+	// Destroy as every other texture does, before the device shuts down, its views and placed range retired with the
+	// device's fence. Dropped here, its range would never return to the device's allocator, which reports and asserts a
+	// range still placed as it goes.
 	~CNvrhiTextureDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -182,6 +188,7 @@ public:
 		desc.debugName = name.CStr();
 		rhi::STextureViews views;
 		views.SrvFormat = Desc.ColorSpace == assets::ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		Failure.Clear();
 		rhi::SGpuTexture texture;
 		try
 		{
@@ -189,7 +196,8 @@ public:
 		}
 		catch (const std::exception& Error)
 		{
-			log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", Desc.DebugName, Error.what());
+			// The texture fails in one line: the pool's, which names it and carries why (TakeFailure), as a mesh's buffers do.
+			Failure = FString(Error.what());
 			return {};
 		}
 		STextureGpu gpu;
@@ -232,6 +240,26 @@ public:
 		Device.Destroy(Textures[Texture.Index]);
 		Free.push_back(Texture.Index);
 	}
+
+	/**
+	 * Texture is the destination of a batch whose report never came when the pool went (LeakInFlight; cross-piece finding
+	 * G3-1): DirectStorage may still write it, and Release would retire it with the frame fence, which no DirectStorage write is
+	 * ordered against. So it is abandoned (CDevice::Abandon: kept for the process, its placed range never reused) and its index
+	 * is never handed out again. Before the device shuts down (the pool's Shutdown precedes it).
+	 */
+	void Abandon (STextureGpu Texture)
+	{
+		if (Texture.Index >= Textures.size() || !Textures[Texture.Index].IsValid() || Device.GetNvrhi() == nullptr)
+		{
+			return;
+		}
+		Device.Abandon(Textures[Texture.Index]);
+	}
+
+	// Why the last Create failed (a CDevice or nvrhi exception's text), once; empty when nothing said why. These ops log nothing
+	// of their own: a texture that cannot be created is one line (the conventions' "one failure, one line", cross-piece finding
+	// G3-2), the pool's, which names the texture and carries this.
+	[[nodiscard]] FString TakeFailure () { return std::exchange(Failure, FString()); }
 
 	// Decision 18: the generated checker's texels, uploaded on the frame's list through CDevice::UploadTexture (the CPU
 	// path, which never writes an asset texture).
@@ -343,6 +371,7 @@ private:
 	rhi::CGpuHeapAllocator& Allocator;
 	std::vector<rhi::SGpuTexture> Textures;
 	std::vector<uint32> Free;
+	FString Failure;   // TakeFailure's
 };
 
 enum class EJobState : uint8
@@ -394,6 +423,10 @@ struct SBatch final : public platform::IIoCompletionSink
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
 	uint32 ReportedCount = 0u;
+	// The jobs it writes from, once a pool destroyed with it in flight gave them to it (Orphan, from LeakInFlight); freed at
+	// its last report. Under Shared->Mutex.
+	std::vector<std::unique_ptr<SJob>> Orphans;
+	bool bOrphaned = false;
 	// The main thread's.
 	bool bProcessed = false;
 
@@ -411,6 +444,7 @@ struct SBatch final : public platform::IIoCompletionSink
 				++ReportedCount;
 			}
 		}
+		FreeOrphansIfReportedLocked();
 		Shared->Reported.notify_all();
 	}
 
@@ -418,6 +452,32 @@ struct SBatch final : public platform::IIoCompletionSink
 	{
 		const std::lock_guard lock(Shared->Mutex);
 		return ReportedCount == Statuses.size();
+	}
+
+	/**
+	 * Its pool goes with it in flight (LeakInFlight): InJobs, which it writes from, become its own. Their bulk blocks stay alive
+	 * while the backend may read them and go at its last report, on the thread reporting it (the one exception to "a sink only
+	 * posts", as no pool is left to take the report): the backend touches nothing of a batch once it reported its last group
+	 * (IoBackend.h), and a block may be freed on any thread (SAssetHeapBlock's rule), as a job's other members may (the CRT
+	 * heap). Every backend reports every batch before it goes (the DirectStorage one within GpuDrainTimeout of its shutdown,
+	 * CIoDispatcher's drain waits for every GPU group), so the asset heap is empty again by the process's end (cross-piece
+	 * review of xf3, finding 1). A batch already reported whole frees them at once.
+	 */
+	void Orphan (std::vector<std::unique_ptr<SJob>> InJobs)
+	{
+		const std::lock_guard lock(Shared->Mutex);
+		Orphans = std::move(InJobs);
+		bOrphaned = true;
+		FreeOrphansIfReportedLocked();
+	}
+
+private:
+	void FreeOrphansIfReportedLocked ()
+	{
+		if (bOrphaned && ReportedCount == Statuses.size())
+		{
+			Orphans.clear();
+		}
 	}
 };
 
@@ -490,6 +550,13 @@ struct CGpuTexturePool::SImpl
 	assets::STexturePoolStats Stats;
 	std::unordered_set<uint64> ClaimedIds;
 	std::unordered_set<uint64> PublishedIds;
+
+	// Why the device side's last Create failed, for the one line that failure logs (the nvrhi ops say; another device side
+	// says nothing).
+	[[nodiscard]] FString TakeDeviceFailure ()
+	{
+		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
+	}
 
 	// ---- Jobs ----
 
@@ -922,9 +989,12 @@ struct CGpuTexturePool::SImpl
 				job->Gpu = Ops->Create(create);
 				if (job->Gpu.NativeForIo == nullptr || job->Gpu.Srv == rhi::InvalidDescriptorIndex)
 				{
-					// A texture that cannot be created fails and is not charged; the walk goes on.
+					// A texture that cannot be created fails and is not charged; the walk goes on. Its one line carries the
+					// device's reason (G3-2).
 					it = Queue.erase(it);
-					FailJob(job, nullptr, nullptr, "its GPU texture could not be created");
+					const FString why = TakeDeviceFailure();
+					FailJob(job, nullptr, nullptr, why.IsEmpty() ? FString("its GPU texture could not be created")
+						: FString::Format("its GPU texture could not be created: {}", why));
 					continue;
 				}
 			}
@@ -1006,7 +1076,17 @@ struct CGpuTexturePool::SImpl
 		create.ColorSpace = assets::ETextureColorSpace::Srgb;
 		create.DebugName = "FRT failed texture";
 		Checker = Ops->Create(create);
-		if (HasGpu(Checker))
+		if (!HasGpu(Checker))
+		{
+			// No pool line names it: its own line, with the device's reason, as the device side's line said it before G3-2
+			// (tried again at the next tick).
+			const FString why = TakeDeviceFailure();
+			if (!why.IsEmpty())
+			{
+				log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", create.DebugName, why);
+			}
+		}
+		else
 		{
 			if (NvrhiOps != nullptr)
 			{
@@ -1148,26 +1228,41 @@ struct CGpuTexturePool::SImpl
 		}
 	}
 
-	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the jobs it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes.
+	// A pool destroyed with a batch in flight (a detach that timed out): the batch stays alive for good, so the backend never
+	// reports into freed memory; the jobs it writes from become the batch's, so their source bytes stay while the backend may
+	// read them and go at its last report (SBatch::Orphan; cross-piece review of xf3, finding 1); and the textures it writes
+	// into are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range). Each job's texture is abandoned before the batch takes it: from then on the
+	// reporting thread may free it.
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their source bytes are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their destination textures are "
+			"kept, their source bytes until their last report", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
+			std::vector<std::unique_ptr<SJob>> written;
 			for (SJob* const job : batch->Jobs)
 			{
+				if (job == nullptr)
+				{
+					continue;
+				}
+				if (HasGpu(job->Gpu) && NvrhiOps != nullptr)
+				{
+					NvrhiOps->Abandon(job->Gpu);
+				}
 				const auto it = std::find_if(Jobs.begin(), Jobs.end(), [job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
 				if (it != Jobs.end())
 				{
-					(void)it->release();
+					written.push_back(std::move(*it));
 					Jobs.erase(it);
 				}
 			}
+			batch->Orphan(std::move(written));
 			(void)batch.release();
 		}
 		Batches.clear();

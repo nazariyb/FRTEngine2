@@ -46,6 +46,9 @@ public:
 	// Sweeps, then logs one "[rhi] error: ..." line, in every configuration, naming the objects still alive, and
 	// returns how many there are. The list lets go of them either way.
 	uint32 ReportAndRelease ();
+	// Lets go of Object's entries without a report: an object kept for the process (CDevice::Abandon), whose caller holds a
+	// reference it never releases, so the object is never destroyed and never uses the device's state.
+	void Forget (nvrhi::IResource* Object);
 
 private:
 	struct SEntry
@@ -188,6 +191,24 @@ public:
 	void Destroy (SGpuBuffer& Buffer);
 	void Destroy (SGpuTexture& Texture);
 
+	// The release of a resource that a GPU write the engine can no longer wait for may still reach: the destination of a
+	// DirectStorage batch whose I/O thread never reported, which an asset pool destroyed with that batch in flight keeps
+	// (LeakInFlight; asset-manager M9a cross-piece finding G3-1). Destroy would retire it with the frame fence, which no
+	// DirectStorage write is ordered against, and Shutdown would then free it and its placement heap under a late write. So it
+	// is kept for the process: its nvrhi object keeps a reference that is never let go (the D3D12 resource, and a placed one's
+	// heap, which the object holds, outlive every write), the live-object guard forgets it (never destroyed, it never uses the
+	// device's state), and a placed one's range never returns to its allocator while the device lives (Shutdown gives it back
+	// to the allocator's bookkeeping as the allocator goes; the heap stays with the object). Its bindless slots go as Destroy's
+	// do: nothing reads them any more. Counted (GetAbandonedStats); Shutdown logs one [rhi] line when any was. Main thread.
+	void Abandon (SGpuBuffer& Buffer);
+	void Abandon (SGpuTexture& Texture);
+	struct SAbandonedStats
+	{
+		uint32 Resources = 0u;     // abandoned since Init
+		uint64 PlacedBytes = 0u;   // the ranges they keep in the device's placement heaps
+	};
+	[[nodiscard]] SAbandonedStats GetAbandonedStats () const { return Abandoned; }
+
 	// Creation through nvrhi, the one way in the end state (brief 2.4). Desc.keepInitialState must be false
 	// (asserted): the engine owns the states, and the texture starts in Desc.initialState. A texture that is a shader
 	// resource gets an SRV slot over every mip (in GetSrvFormat), isUAV one UAV slot per mip, and a render target no view
@@ -271,6 +292,9 @@ private:
 	// (bThroughDestroy false) DeferRelease's, which says that a placed resource should have gone through Destroy.
 	// Returns the range retired with it (invalid for an object that is not placed).
 	SGpuHeapRange Retire (nvrhi::IResource* Object, bool bThroughDestroy);
+	// Abandon's object: the process's reference taken, the guard's entry forgotten, a placed one's record moved to
+	// AbandonedRanges. Returns its range (invalid for an object that is not placed).
+	SGpuHeapRange Keep (nvrhi::IResource* Object);
 
 	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
@@ -295,6 +319,14 @@ private:
 	// Each live placed resource's record, by its nvrhi object, under ReleaseMutex (DeferRelease looks every object up):
 	// written once its creation completed, taken by Destroy or DeferRelease, which retire the range with the object.
 	std::unordered_map<const nvrhi::IResource*, SPlacedRecord> PlacedResources;
+	// The ranges of the placed resources Abandon kept, under ReleaseMutex: never returned while the device lives.
+	struct SAbandonedRange
+	{
+		CGpuHeapAllocator* Allocator = nullptr;
+		SGpuHeapRange Range;
+	};
+	std::vector<SAbandonedRange> AbandonedRanges;
+	SAbandonedStats Abandoned;        // main thread
 	bool bPlacementWorks = false;     // a placement (or the probe) has bound on this device
 	bool bPlacementRefused = false;   // neither its first placement nor the probe could bind: it cannot place
 

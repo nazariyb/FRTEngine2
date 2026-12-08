@@ -53,6 +53,14 @@
 //   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
 //   its SRV changes, so the rows that name it must follow); the mean colour is white until published, and a null HAsset
 //   answers no SRV and white.
+// - The nvrhi device side on WARP (the OnWarp cases, dev builds: CDevice over GpuTestSupport's WARP backend, which the fake
+//   device cannot stand in for): a texture whose placed creation throws (Device.cpp's dev seam) fails in exactly one error
+//   line, the pool's LOAD001 line, which names it and carries the device's reason (cross-piece finding G3-2, as the
+//   geometry pool's S1-58); a pool destroyed with a batch its I/O backend never reported does not release the texture it
+//   writes into (G3-1): it is abandoned (CDevice::Abandon), its placed range stays placed past every later frame fence, the
+//   device counts it, and its Shutdown says so in one line; the batch's bulk blocks stay until its late report and go then,
+//   so the heap they came from goes empty (finding 1 of xf3's review). An abandoned texture itself is held by the process
+//   past the device's Shutdown, one reference besides a probe's, its native resource intact (finding 4).
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -74,6 +82,7 @@
 #include "Graphics/FakeTextureDevice.h"
 #include "Log/LogCapture.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/SlotApi.h"
@@ -83,7 +92,20 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Jobs/WorkerPool.h"
 #include "Memory/MemoryPool.h"
+#include "Platform/IoBackend.h"
+
+#if FRT_WITH_DEV_TOOLS
+#include <cstring>
+
+#include <nvrhi/nvrhi.h>
+
+#include "Graphics/Render/RHI/Device.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
+#include "Graphics/Render/RHI/GpuTestSupport.h"
+#endif
 
 using namespace frt;
 using namespace frt::assets;
@@ -100,6 +122,13 @@ namespace frt::graphics
 // GpuTexturePool.cpp's dev test seam (not in the S0 header): the deterministic tick's wait for a batch's report gives up
 // after Seconds instead of decision 9's 30 s; returns the bound it replaced.
 FRT_CORE_API double SetDeterministicBatchTimeoutForTest (double Seconds);
+}
+
+namespace frt::graphics::rhi
+{
+// Device.cpp's dev test seam (Device.h is S0b's): the next Binds binds of placed resources fail as a bind nvrhi refused (the
+// placement probe's too when bProbe), and the next AfterBind creations of a placed resource throw right after their bind.
+FRT_CORE_API void SetPlacementFaultsForTest (uint32 Binds, bool bProbe, uint32 AfterBind);
 }
 #endif
 
@@ -2189,5 +2218,387 @@ TEST(GpuTexturePoolTest, TheBudgetIsComputeGpuPoolBudgetsTextureShareWithNoFigur
 		EXPECT_EQ(world.Pool.GetBudgetBytes(), m8) << "M8's figure moved, share " << gpu.GpuTextureShare;
 	}
 }
+
+// ---------------- The nvrhi device side, on WARP ----------------
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
+class CNoChunkSource final : public IChunkSource
+{
+public:
+	bool Resolve (const SIoChunkId& /*Id*/, SIoChunkLocation& /*Out*/) const override { return false; }
+	bool OpenFile (uint32 /*FileIndex*/, FString& /*OutPath*/) const override { return false; }
+	uint32 GetChunkCount (SAssetId64 /*Asset*/) const override { return 0u; }
+};
+
+/**
+ * An I/O backend that takes every batch and reports none until ReportAll (an I/O thread that never reported, made certain):
+ * it never touches a write's destination or source. ReportAll reports each batch's groups written, to the sink it was issued
+ * with, once.
+ */
+class CSilentIo final : public platform::IIoBackend
+{
+public:
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Silent"; }
+	platform::HIoFile OpenFile (FStringView /*Path*/, FString* OutError = nullptr) override
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString("the silent backend opens no file");
+		}
+		return {};
+	}
+	void CloseFile (platform::HIoFile /*File*/) override {}
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> /*Reads*/, std::span<const uint32> GroupEnds, platform::EIoPriority /*Priority*/,
+		platform::IIoCompletionSink& Sink) override
+	{
+		SHeld& held = Held.emplace_back();
+		held.Handle = platform::HIoBatch { ++NextBatch };
+		held.Sink = &Sink;
+		held.Groups = static_cast<uint32>(GroupEnds.size());
+		return held.Handle;
+	}
+
+	// Every batch held so far reports its groups written; returns how many batches reported.
+	uint32 ReportAll ()
+	{
+		std::vector<SHeld> held;
+		held.swap(Held);
+		for (const SHeld& batch : held)
+		{
+			for (uint32 group = 0u; group < batch.Groups; ++group)
+			{
+				const platform::SIoGroupStatus status { group, false, 0u };
+				batch.Sink->OnGroupsComplete(batch.Handle, std::span<const platform::SIoGroupStatus>(&status, 1u));
+			}
+		}
+		return static_cast<uint32>(held.size());
+	}
+
+	[[nodiscard]] uint32 GetHeldCount () const { return static_cast<uint32>(Held.size()); }
+
+private:
+	struct SHeld
+	{
+		platform::HIoBatch Handle;
+		platform::IIoCompletionSink* Sink = nullptr;
+		uint32 Groups = 0u;
+	};
+
+	std::vector<SHeld> Held;
+	uint64 NextBatch = 0u;
+};
+
+/**
+ * A CDevice over a WARP backend, driven as the renderer drives it: frames with a fence value each (BeginFrame, the frame's
+ * list on a render context, execute, signal, wait), the deferred releases processed with the completed value after each.
+ * Shut down before the backend goes.
+ */
+class CWarpRig
+{
+public:
+	explicit CWarpRig (graphics::rhi::IGpuBackend& InBackend)
+		: Backend(InBackend)
+	{
+		Device.Init(Backend.GetDevice(), Backend.GetCaps(), Backend.GetLiveObjects());
+		Device.BeginFrame(NextValue);
+	}
+
+	~CWarpRig ()
+	{
+		Shutdown();
+	}
+
+	CWarpRig (const CWarpRig&) = delete;
+	CWarpRig& operator= (const CWarpRig&) = delete;
+
+	void Shutdown ()
+	{
+		if (bShutDown)
+		{
+			return;
+		}
+		bShutDown = true;
+		Backend.Signal(NextValue);
+		Backend.WaitForValue(NextValue);
+		Device.Shutdown();
+		Backend.GetDevice()->runGarbageCollection();
+	}
+
+	// One frame: Record's commands on the frame's list, the barriers flushed, the list run after its external waits; the frame's
+	// fence waited for and the deferred releases processed.
+	template <typename TRecord>
+	void Frame (TRecord&& Record)
+	{
+		nvrhi::IDevice& nvrhiDevice = *Backend.GetDevice();
+		const uint64 value = NextValue;
+		{
+			nvrhi::CommandListHandle list = nvrhiDevice.createCommandList();
+			list->open();
+			list->setEnableAutomaticBarriers(false);
+			graphics::CRenderContext render;
+			render.Device = &Device;
+			render.CommandList = list.Get();
+			render.FrameNumber = ++FrameNumber;
+			render.ExternalWaits = &Waits;
+			Record(render);
+			render.FlushBarriers();
+			list->close();
+			for (const platform::SNativeFence& wait : Waits)
+			{
+				Backend.QueueWaitExternal(wait);
+			}
+			Waits.clear();
+			nvrhiDevice.executeCommandList(list);
+		}
+		Backend.Signal(value);
+		Backend.WaitForValue(value);
+		Device.ProcessDeferredReleases(Backend.GetCompletedValue());
+		nvrhiDevice.runGarbageCollection();
+		Device.BeginFrame(++NextValue);
+	}
+
+	graphics::rhi::IGpuBackend& Backend;
+	graphics::rhi::CDevice Device;
+	std::vector<platform::SNativeFence> Waits;
+	uint64 FrameNumber = 0u;
+	uint64 NextValue = 1u;
+	bool bShutDown = false;
+};
+
+// Texture as frt.Texture's Finalize admits it (TextureType.cpp): the payload's fields from its cooked header, its mip table,
+// its bulk chunks as blocks of Heap.
+void AdmitSynthetic (CGpuTexturePool& Pool, HAsset Owner, uint64 Order, const SSyntheticTexture& Texture, CAssetHeap& Heap)
+{
+	graphics::STexture desc;
+	desc.Width = Texture.Cooked.Width;
+	desc.Height = Texture.Cooked.Height;
+	desc.MipCount = Texture.Cooked.GetMipCount();
+	desc.ColorSpace = Texture.Cooked.ColorSpace;
+	desc.Format = Texture.Cooked.Format;
+	desc.TightBytes = Texture.Cooked.TightBytes;
+	desc.FootprintBytes = Texture.Cooked.FootprintBytes;
+	std::vector<SAssetHeapBlock> bulk;
+	for (size_t i = 1u; i < Texture.Chunks.size(); ++i)
+	{
+		SAssetHeapBlock block = Heap.Allocate(Texture.Chunks[i].size(), 64u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+		ASSERT_TRUE(block.IsValid());
+		std::memcpy(block.GetData(), Texture.Chunks[i].data(), Texture.Chunks[i].size());
+		bulk.push_back(std::move(block));
+	}
+	Pool.Admit(Owner, SIssueOrder { Order, 0u }, desc, Texture.Cooked.Mips, std::move(bulk));
+}
+
+// The error lines Capture holds.
+std::vector<FString> ErrorLines (const test::CLogCapture& Capture)
+{
+	std::vector<FString> errors;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		if (entry.Level == log::ELevel::Error)
+		{
+			errors.push_back(entry.Line);
+		}
+	}
+	return errors;
+}
+}
+
+TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSaysWhy)
+{
+	// The nvrhi device side's failure path, which the fake device cannot reach (cross-piece finding G3-2): a texture whose
+	// placed creation throws after its bind (Device.cpp's dev seam) fails in exactly one error line, the pool's LOAD001 line,
+	// which names it and carries the device's reason, as the geometry pool's failed buffers do (S1-58).
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		CWarpRig rig(*backend);
+		CSilentIo io;
+		{
+			CAssetHeap heap;
+			const SSyntheticTexture texture = MakeSyntheticTexture(8u, 8u, 1u, ETextureColorSpace::Srgb, 41u);
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT TexturePoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, &heap);
+			{
+				CGpuTexturePool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				const HAsset owner { 7u, 1u };
+				AdmitSynthetic(pool, owner, 1u, texture, heap);
+
+				test::CLogCapture capture;
+				graphics::rhi::SetPlacementFaultsForTest(0u, false, 1u);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, false, 120u }, Render);
+				});
+				graphics::rhi::SetPlacementFaultsForTest(0u, false, 0u);
+
+				const std::vector<FString> errors = ErrorLines(capture);
+				FString all;
+				for (const FString& line : errors)
+				{
+					all += line.View();
+				}
+				EXPECT_EQ(errors.size(), 1u) << "one failed texture, one line:\n" << all.CStr();
+				const FString line = !errors.empty() ? errors.back() : FString();
+				EXPECT_TRUE(line.View().StartsWith(FString::Format("[assets] {} texture ", FormatDiagnosticCode(Load001)).View())) << line.CStr();
+				EXPECT_TRUE(line.Contains("its GPU texture could not be created: a creation made to fail after its bind")) << "the device's reason: "
+					<< line.CStr();
+				EXPECT_TRUE(pool.GetSlotState(owner).bFailed);
+				EXPECT_EQ(pool.GetStats().Failed, 1u);
+				EXPECT_EQ(io.GetHeldCount(), 0u) << "no write for a texture never made";
+
+				// The renderer's detach: the drain, every texture (the dev checker included) released, their releases retired.
+				EXPECT_TRUE(pool.DrainForDetach(1.0));
+				pool.ReleaseAll();
+				rig.Frame([] (graphics::CRenderContext&) {});
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 0u) << "the failed texture's range came back as its creation threw";
+				pool.Shutdown();
+			}
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		rig.Shutdown();
+	}
+	backend.reset();
+}
+
+TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTextureForTheProcessInOneLine)
+{
+	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
+	// keeps the batch (LeakInFlight), and the texture that batch writes into must stay too: the frame fence a Destroy retires
+	// it with orders nothing against a DirectStorage write, and the device's Shutdown would free it and its placement heap
+	// under it. So its placed range stays placed past every later frame fence, the device counts one abandoned resource of that
+	// range's bytes, and its Shutdown says so in one line. Its bulk blocks stay while the backend may still read them and go at
+	// its late report (finding 1 of xf3's review), so the asset heap they came from goes empty, as the process's own heap must
+	// by the end (it asserts so).
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		test::CLogCapture capture;
+		CWarpRig rig(*backend);
+		CSilentIo io;
+		// The heap of the batch's bulk blocks: kept for the process (released, never destroyed) only if a block outlives the late
+		// report, so that failure is an expectation's, not the heap's assertion.
+		auto heap = std::make_unique<CAssetHeap>();
+		{
+			const SSyntheticTexture texture = MakeSyntheticTexture(64u, 64u, 1u, ETextureColorSpace::Srgb, 42u);
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT TexturePoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, heap.get());
+			uint64 placedBytes = 0u;
+			{
+				CGpuTexturePool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				AdmitSynthetic(pool, HAsset { 9u, 1u }, 1u, texture, *heap);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, false, 120u }, Render);
+				});
+				EXPECT_EQ(io.GetHeldCount(), 1u) << "one batch issued, never reported";
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u) << "the texture's placed range";
+				placedBytes = rig.Device.GetHeapAllocatorStats().UsedBytes;
+
+				// The renderer's detach gives up on the batch; ReleaseAll leaves its texture to it; then the pool goes.
+				EXPECT_FALSE(pool.DrainForDetach(0.05));
+				pool.ReleaseAll();
+			}
+			rig.Frame([] (graphics::CRenderContext&) {});
+			rig.Frame([] (graphics::CRenderContext&) {});
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u) << "the texture the leaked batch writes was released: its range came back";
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+			EXPECT_NE(heap->GetTotal().Blocks, 0u) << "the unreported batch's bulk blocks stay while the backend may read them";
+
+			// The I/O thread reports at last: into the batch the pool kept for it, which lets its bulk blocks go.
+			EXPECT_EQ(io.ReportAll(), 1u);
+			EXPECT_EQ(heap->GetTotal().Blocks, 0u) << "a bulk block outlived the leaked batch's last report";
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		if (heap->GetTotal().Blocks != 0u)
+		{
+			(void)heap.release();   // failed above: kept, as it may not go with a block
+		}
+		heap.reset();
+		rig.Shutdown();
+		uint32 lines = 0u;
+		FString line;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Line.Contains("[rhi]") && entry.Line.Contains("abandoned"))
+			{
+				++lines;
+				line = entry.Line;
+			}
+		}
+		EXPECT_EQ(lines, 1u) << "the abandoned texture, counted in one line";
+		EXPECT_TRUE(line.Contains("1 resource(s) a GPU write could still reach")) << line.CStr();
+	}
+	backend.reset();
+}
+
+TEST(GpuTexturePoolTest, OnWarpAnAbandonedTextureIsHeldForTheProcessPastTheDevicesShutdown)
+{
+	// Finding 4 of xf3's review: what CDevice::Abandon keeps for the process (the pool's LeakInFlight gives it a leaked batch's
+	// textures) is the destination itself, not only its range's bookkeeping, its count and its line, which the case above
+	// checks (its I/O backend never touches a destination, so a texture freed under it would pass). A placed texture made as
+	// the nvrhi texture ops make one is abandoned while the test holds a probe reference of its own, so nothing is freed under
+	// the test whatever Abandon does: past the device's Shutdown and nvrhi's garbage collection exactly one reference besides
+	// the probe's still holds it, the process's, and its native resource still describes it. Once the probe lets go, the
+	// texture stays alive for the process, as every abandoned resource does.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	constexpr uint32 Size = 64u;
+	nvrhi::TextureHandle probe;
+	void* native = nullptr;
+	{
+		test::CLogCapture capture;   // takes the Shutdown's abandoned line, which the case above checks
+		CWarpRig rig(*backend);
+		graphics::rhi::CGpuHeapAllocator& allocator = rig.Device.CreateHeapAllocator("AbandonProbe");
+		nvrhi::TextureDesc desc;
+		desc.setWidth(Size).setHeight(Size).setMipLevels(1u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("/WarpTest/Abandoned.texture");
+		desc.isShaderResource = true;
+		graphics::rhi::SGpuTexture texture = rig.Device.CreateTexture(desc, graphics::rhi::STextureViews { nvrhi::Format::SRGBA8_UNORM },
+			graphics::rhi::SGpuPlacement { &allocator });
+		ASSERT_TRUE(texture.IsValid());
+		ASSERT_TRUE(texture.Placed.IsValid());
+		probe = texture.Texture;
+		native = backend->GetNativeTextureForIo(*texture.Texture);
+		rig.Device.Abandon(texture);
+		EXPECT_FALSE(texture.IsValid());
+		EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Shutdown();
+	}
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(probe->GetRefCount(), 2u) << "the probe's reference and the process's: the abandoned texture would have gone without the probe";
+	uint32 width = 0u;
+	uint32 height = 0u;
+	uint32 mips = 0u;
+	EXPECT_TRUE(graphics::rhi::gputest::DescribeNativeTexture(native, width, height, mips));
+	EXPECT_EQ(width, Size);
+	EXPECT_EQ(height, Size);
+	EXPECT_EQ(mips, 1u);
+	probe = nullptr;   // before nvrhi's device; the process's reference stays
+	backend.reset();
+}
+#endif
 
 #endif

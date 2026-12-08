@@ -31,7 +31,12 @@
 // creation made to throw after its bind, through Device.cpp's dev seam) fails alone in exactly one error line, the pool's
 // LOAD001 line, which names the mesh and the model that uses it and carries the device's reason (the conventions: a mesh
 // failure logs once with its referrer chain); its placed range comes back at once, and the mesh used after it in the same tick
-// is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes.
+// is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes. And
+// (cross-piece finding G3-1) a pool destroyed with a batch its I/O backend never reported releases none of its buffers: they
+// are abandoned (CDevice::Abandon), so their placed ranges stay placed past every later frame fence, the device counts them,
+// and its Shutdown says so in one line; the batch's source blocks stay until its late report and go then, so the heap they
+// came from goes empty (finding 1 of xf3's review). An abandoned buffer itself is held by the process past the device's
+// Shutdown, one reference besides a probe's, its native resource intact (finding 4).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -740,6 +745,207 @@ TEST(GpuGeometryPoolWarpTest, BuffersTheDeviceCannotCreateFailTheirMeshInOneLine
 		rig.Frame([] (graphics::CRenderContext&) {});
 		rig.Shutdown();
 	}
+}
+
+namespace
+{
+/**
+ * An I/O backend that takes every batch and reports none until ReportAll (an I/O thread that never reported, made certain):
+ * it never touches a write's destination or source. ReportAll reports each batch's groups written, to the sink it was issued
+ * with, once.
+ */
+class CSilentIo final : public platform::IIoBackend
+{
+public:
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Silent"; }
+	platform::HIoFile OpenFile (FStringView /*Path*/, FString* OutError = nullptr) override
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString("the silent backend opens no file");
+		}
+		return {};
+	}
+	void CloseFile (platform::HIoFile /*File*/) override {}
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> /*Reads*/, std::span<const uint32> GroupEnds, platform::EIoPriority /*Priority*/,
+		platform::IIoCompletionSink& Sink) override
+	{
+		SHeld& held = Held.emplace_back();
+		held.Handle = platform::HIoBatch { ++NextBatch };
+		held.Sink = &Sink;
+		held.Groups = static_cast<uint32>(GroupEnds.size());
+		return held.Handle;
+	}
+
+	// Every batch held so far reports its groups written; returns how many batches reported.
+	uint32 ReportAll ()
+	{
+		std::vector<SHeld> held;
+		held.swap(Held);
+		for (const SHeld& batch : held)
+		{
+			for (uint32 group = 0u; group < batch.Groups; ++group)
+			{
+				const platform::SIoGroupStatus status { group, false, 0u };
+				batch.Sink->OnGroupsComplete(batch.Handle, std::span<const platform::SIoGroupStatus>(&status, 1u));
+			}
+		}
+		return static_cast<uint32>(held.size());
+	}
+
+	[[nodiscard]] uint32 GetHeldCount () const { return static_cast<uint32>(Held.size()); }
+
+private:
+	struct SHeld
+	{
+		platform::HIoBatch Handle;
+		platform::IIoCompletionSink* Sink = nullptr;
+		uint32 Groups = 0u;
+	};
+
+	std::vector<SHeld> Held;
+	uint64 NextBatch = 0u;
+};
+}
+
+TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuffersForTheProcessInOneLine)
+{
+	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
+	// keeps the batch (LeakInFlight), and the buffers that batch writes into must stay too: the frame fence a Destroy retires
+	// them with orders nothing against a DirectStorage write, and the device's Shutdown would free them and their placement
+	// heap under it. So nothing of the leaked batch's buffers is released: its three placed ranges stay placed past every
+	// later frame fence, the device counts three abandoned resources of those ranges' bytes, and its Shutdown says so in one
+	// line. Its source blocks stay while the backend may still read them and go at its late report (finding 1 of xf3's
+	// review), so the asset heap they came from goes empty, as the process's own heap must by the end (it asserts so).
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		test::CLogCapture capture;
+		CGeometryRig rig(*backend);
+		CSilentIo io;
+		// The heap of the batch's source blocks: kept for the process (released, never destroyed) only if a block outlives the
+		// late report, so that failure is an expectation's, not the heap's assertion.
+		auto heap = std::make_unique<CAssetHeap>();
+		{
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT GeometryPoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, heap.get());
+			CSlotTable table(64u);
+			table.StartUp();
+			uint64 placedBytes = 0u;
+			{
+				CGpuGeometryPool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				CScopedGeometryPool installed(pool);
+				pool.SetReportTimeoutForTest(0.05);
+				SSlotInit init;
+				init.Id64 = SAssetId64 { 1u };
+				init.DebugName = "/WarpTest/Leaked.mesh";
+				init.bMapId = false;
+				const HAsset mesh = table.CreateSlot(init);
+				(void)table.BumpContentVersion(mesh);
+				const SSyntheticMesh data = MakeSyntheticMesh(300u, 900u, 1u, 23u, true, heap.get());
+				SGeometryStreams streams = data.Streams;
+				streams.DebugName = "/WarpTest/Leaked.mesh";
+				pool.Admit(mesh, SIssueOrder { 1u, 0u }, streams);
+				pool.AddGpuUse(mesh);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, true, 120u }, Render);
+				});
+				EXPECT_EQ(io.GetHeldCount(), 1u) << "one batch issued, never reported";
+				EXPECT_EQ(pool.GetStats().ReportTimeouts, 1u);
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 3u) << "the mesh's three placed buffers";
+				placedBytes = rig.Device.GetHeapAllocatorStats().UsedBytes;
+
+				// The renderer's detach gives up on the batch; ReleaseAll leaves its version to it; then the pool goes.
+				EXPECT_FALSE(pool.DrainForDetach(0.05));
+				pool.ReleaseAll();
+			}
+			rig.Frame([] (graphics::CRenderContext&) {});
+			rig.Frame([] (graphics::CRenderContext&) {});
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 3u) << "a buffer the leaked batch writes was released: its range came back";
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 3u);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+			EXPECT_NE(heap->GetTotal().Blocks, 0u) << "the unreported batch's source blocks stay while the backend may read them";
+
+			// The I/O thread reports at last: into the batch the pool kept for it, which lets its source blocks go.
+			EXPECT_EQ(io.ReportAll(), 1u);
+			EXPECT_EQ(heap->GetTotal().Blocks, 0u) << "a source block outlived the leaked batch's last report";
+			(void)table.ShutDown();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		if (heap->GetTotal().Blocks != 0u)
+		{
+			(void)heap.release();   // failed above: kept, as it may not go with a block
+		}
+		heap.reset();
+		rig.Shutdown();
+		uint32 lines = 0u;
+		FString line;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Line.Contains("[rhi]") && entry.Line.Contains("abandoned"))
+			{
+				++lines;
+				line = entry.Line;
+			}
+		}
+		EXPECT_EQ(lines, 1u) << "the abandoned resources, counted in one line";
+		EXPECT_TRUE(line.Contains("3 resource(s) a GPU write could still reach")) << line.CStr();
+	}
+	backend.reset();
+}
+
+TEST(GpuGeometryPoolWarpTest, AnAbandonedBufferIsHeldForTheProcessPastTheDevicesShutdown)
+{
+	// Finding 4 of xf3's review: what CDevice::Abandon keeps for the process (the pool's LeakInFlight gives it a leaked batch's
+	// buffers) is the destination itself, not only its range's bookkeeping, its count and its line, which the case above
+	// checks (its I/O backend never touches a destination, so a buffer freed under it would pass). A placed buffer made as the
+	// nvrhi geometry ops make one is abandoned while the test holds a probe reference of its own, so nothing is freed under the
+	// test whatever Abandon does: past the device's Shutdown and nvrhi's garbage collection exactly one reference besides the
+	// probe's still holds it, the process's, and its native resource still describes it. Once the probe lets go, the buffer
+	// stays alive for the process, as every abandoned resource does.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	constexpr uint64 Bytes = 4096u;
+	nvrhi::BufferHandle probe;
+	void* native = nullptr;
+	{
+		test::CLogCapture capture;   // takes the Shutdown's abandoned line, which the case above checks
+		CGeometryRig rig(*backend);
+		graphics::rhi::CGpuHeapAllocator& allocator = rig.Device.CreateHeapAllocator("AbandonProbe");
+		graphics::rhi::SGpuBuffer buffer = rig.Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Bytes).setCanHaveRawViews(true)
+			.setIsAccelStructBuildInput(true).setDebugName("/WarpTest/Abandoned.mesh RtVertices"),
+			graphics::rhi::SBufferViews { .Srv = graphics::rhi::EBufferViewKind::Raw }, graphics::rhi::SGpuPlacement { &allocator });
+		ASSERT_TRUE(buffer.IsValid());
+		ASSERT_TRUE(buffer.Placed.IsValid());
+		probe = buffer.Buffer;
+		native = backend->GetNativeBufferForIo(*buffer.Buffer);
+		rig.Device.Abandon(buffer);
+		EXPECT_FALSE(buffer.IsValid());
+		EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Shutdown();
+	}
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(probe->GetRefCount(), 2u) << "the probe's reference and the process's: the abandoned buffer would have gone without the probe";
+	uint64 nativeBytes = 0u;
+	EXPECT_TRUE(graphics::rhi::gputest::DescribeNativeBuffer(native, nativeBytes));
+	EXPECT_EQ(nativeBytes, Bytes);
+	probe = nullptr;   // before nvrhi's device; the process's reference stays
+	backend.reset();
 }
 
 #endif

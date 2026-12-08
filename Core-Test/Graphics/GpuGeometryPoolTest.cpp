@@ -38,13 +38,17 @@
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
-//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; Remove(mesh) releases
-//   the BLAS built from it; a failed build logs once, is not built again for the same inputs and holds up no idle.
+//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; a hidden model's kept
+//   use asks for no BLAS, so a mesh published for it leaves the pool idle (G4-6); Remove(mesh) releases the BLAS built from
+//   it; a failed build logs once (saying its model is not drawn, G4-11), is not built again for the same inputs and holds up
+//   no idle.
+// - G3-5: a replacement whose first write fails leaves the version drawn reporting its own payload's ContentVersion.
 // - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
 //   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
 //   with one line after the seam's bound, publishes nothing, shows in the wait figures and publishes once it reports.
 // - Charges and stats follow every step (decision 23: each buffer's size rounded up to GpuBufferPlacementAlignment while
-//   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes().
+//   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes(). The charge is also the owner
+//   slot's GpuGeometry column while published, 0 again whenever it drops (G4-7).
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
 // into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
 #include <gtest/gtest.h>
@@ -1545,6 +1549,51 @@ TEST(GpuGeometryPoolTest, AReplacementAdmittedBeforeItsPayloadSwapIsWrittenOnlyA
 	ExpectClean(world);
 }
 
+TEST(GpuGeometryPoolTest, AFailedFirstWriteOfAReplacementPublishesTheOldVersionUnderItsOwnContentVersion)
+{
+	// Cross-piece finding G3-5: a mesh admitted and not drawn (A, ContentVersion 1), reloaded (B admitted, then swapped in:
+	// 2) and then shown, whose replacement's first write is refused: the pool writes A again ("the mesh loaded before stays")
+	// and publishes A's buffers under A's version, the one its bytes were admitted under, not the slot's live one (B's), so
+	// GetBuffers, GetSlotState (the inspector) and the BLAS key all say 1 while A is drawn. A later replacement that publishes
+	// carries its own version again.
+	CGeometryWorld world;
+	const test::CLogCapture capture;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const SSyntheticMesh third = world.Mesh(30u, 90u, 2u, 3u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Replace(mesh, second);
+	ASSERT_EQ(world.Table.GetContentVersion(mesh), 2u);
+	world.Gate.RefuseGroup(0u, 0u);   // B's write: the first batch's only group
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(CountLines(capture, "the mesh loaded before stays"), 1u);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr) << "nothing published yet: A is written at the next tick";
+
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), first);
+	const SGeometryBuffers* const buffers = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(buffers, nullptr);
+	EXPECT_EQ(buffers->Sections.size(), 3u) << "A's sections";
+	EXPECT_EQ(buffers->ContentVersion, 1u) << "A's bytes are drawn: their version is A's, not the slot's live one";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, 1u);
+	EXPECT_FALSE(world.Pool.IsCopyCurrent(mesh)) << "the slot's payload (B) is not what is drawn";
+	const SBlasEntry* const blas = world.Blas(model, mesh);
+	ASSERT_NE(blas, nullptr);
+	EXPECT_EQ(blas->MeshContentVersion, 1u);
+
+	world.Replace(mesh, third);
+	world.Tick();
+	ExpectSetHolds(world.PublishedSet(mesh), third);
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->ContentVersion, 3u);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, world.Table.GetContentVersion(mesh));
+	EXPECT_TRUE(world.Pool.IsCopyCurrent(mesh));
+	EXPECT_EQ(world.Blas(model, mesh)->MeshContentVersion, 3u);
+	ExpectClean(world);
+}
+
 TEST(GpuGeometryPoolTest, AReplacementWithAnotherSectionCountHeldAndThenRefusedLeavesTheOldSectionsAndBuffersPublished)
 {
 	CGeometryWorld world(ReportsLaterThanTheSeam());
@@ -1916,7 +1965,10 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	ASSERT_NE(world.Blas(modelB, meshB, 1u, "Model B"), nullptr) << "a neighbour's builds";
 	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
 	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains("Model A")) << FirstLineWith(capture, "could not be built").CStr();
-	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not ray traced";
+	// Decision 36: the GPU scene skips a model without its BLAS in raster too (no draw, no TLAS instance), so the line says so.
+	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains(": its model is not drawn (no raster draw, no TLAS instance)"))
+		<< FirstLineWith(capture, "could not be built").CStr();
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not drawn";
 
 	// The next frames ask for the same BLAS: nothing is built again (the device would fail it alike), nothing logged again.
 	for (uint32 frame = 0u; frame < 3u; ++frame)
@@ -1948,6 +2000,45 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	world.Pool.ReleaseBlas(modelA);
 	world.Pool.Remove(meshA);
 	world.Tick();
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, AHiddenModelsKeptUseAsksForNoBlasSoAMeshPublishedForItLeavesThePoolIdle)
+{
+	// Cross-piece finding G4-6: decision 26's idle counts the BLASes of the models drawn in the latest Update, not every GPU
+	// use. A model drawn once while its mesh had no published buffers (its write refused: no BLAS can be built) and hidden
+	// since keeps its use until today's 600-Update rule; its mesh published by a reload is used by no drawn model, so the pool
+	// is idle at once. Drawn again, the model gets its BLAS in that Update.
+	CGeometryWorld world;
+	const test::CLogCapture capture;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Gate.RefuseGroup(0u, 0u);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Blas(model, mesh), nullptr) << "no published buffers to build over";
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bFailed);
+	EXPECT_TRUE(world.Pool.IsIdle());
+
+	// Hidden from here on: no EnsureBlas, no new use; the reload publishes for its kept use.
+	world.Replace(mesh, second);
+	world.Tick();
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 1u);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "the only use is a hidden model's: no drawn model lacks its BLAS";
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Tick();
+		EXPECT_TRUE(world.Pool.IsIdle()) << "frame " << frame;
+	}
+
+	// Drawn again: its BLAS is built in that Update.
+	world.Tick();
+	ASSERT_NE(world.Blas(model, mesh), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	ExpectClean(world);
 }
@@ -2215,6 +2306,50 @@ TEST(GpuGeometryPoolTest, ChargesAndStatsFollowEveryStep)
 	EXPECT_EQ(stats.BlasBuiltCooked, 1u);
 	EXPECT_EQ(stats.Failed, 0u);
 	EXPECT_EQ(stats.ReportTimeouts, 0u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, APublishedMeshsChargeIsInItsSlotsGpuGeometryColumnWhilePublished)
+{
+	// Decision 23 (cross-piece finding G4-7): a mesh's GPU bytes are recorded in its owner slot's GpuGeometry column while
+	// published - the column the Loaded assets window's Bytes and sort add up with the CPU one - set as it publishes (a
+	// replacement's when it does), and back to 0 whenever the charge drops: the last use's release, Remove, the detach's
+	// ReleaseAll. Admitted or queued, nothing.
+	constexpr uint32 GpuGeometryColumn = 2u;   // SlotTable.h: CpuData 0, GpuTextures 1, GpuGeometry 2, Audio 3
+	const uint64 range = graphics::rhi::GpuBufferPlacementAlignment;
+	CGeometryWorld world;
+	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);      // three 64 KiB ranges
+	const SSyntheticMesh bigger = world.Mesh(1000u, 3000u, 2u, 2u);    // four
+	const SSyntheticMesh other = world.Mesh(50u, 150u, 1u, 3u);        // three
+	const HAsset mesh = world.AddMesh("A", little);
+	const HAsset kept = world.AddMesh("B", other);
+	const auto column = [&world, GpuGeometryColumn] (HAsset Slot) { return world.Table.GetResidentBytes(Slot, GpuGeometryColumn); };
+	world.Pool.AddGpuUse(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "queued: nothing published";
+	world.Tick();
+	EXPECT_EQ(column(mesh), 3u * range);
+	EXPECT_EQ(column(mesh), world.Pool.GetSlotState(mesh).Bytes);
+
+	world.Replace(mesh, bigger);
+	EXPECT_EQ(column(mesh), 3u * range) << "the published version's until the new one publishes";
+	world.Tick();
+	EXPECT_EQ(column(mesh), 4u * range);
+	EXPECT_EQ(column(mesh), world.Pool.GetSlotState(mesh).Bytes);
+
+	world.Pool.RemoveGpuUse(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "the last use's release drops the charge at once";
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(column(mesh), 4u * range) << "written again from the same blocks";
+	world.Pool.Remove(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "Remove drops the charge synchronously";
+
+	world.Pool.AddGpuUse(kept);
+	world.Tick();
+	EXPECT_EQ(column(kept), 3u * range);
+	EXPECT_EQ(world.Table.GetResidentBytes(kept, 0u), 0u) << "the CpuData column is the manager's, untouched";
+	world.Detach();
+	EXPECT_EQ(column(kept), 0u) << "the detach's ReleaseAll drops every charge";
 	ExpectClean(world);
 }
 

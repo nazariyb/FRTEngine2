@@ -58,10 +58,13 @@
  *  4. in every mode, a wait on the CPU until that batch is reported (decision 26: 30 s, or the test seam's bound; past it
  *     one line, ReportTimeouts + 1, and the batch is published whenever it reports, at a later tick), timed into the wait
  *     figures; then publication in use order, of each version whose group reported written: IGeometryDeviceOps::Publish (the
- *     external wait on the batch's fence and the transitions), the slot's ContentVersion and TAssetSpan copies of the
+ *     external wait on the batch's fence and the transitions), the ContentVersion of the version's payload (the slot's,
+ *     recorded while that payload was the slot's: a version written again after a replacement's write failed keeps its own,
+ *     cross-piece finding G3-5) and TAssetSpan copies of the
  *     version's sections and streams recorded for GetBuffers (decision 33), the charge set (each buffer's size rounded up to
- *     GpuBufferPlacementAlignment, decision 23); a replacement becomes the owner's current version and the old one's buffers
- *     are released. The barriers Publish records are flushed at the tick's end.
+ *     GpuBufferPlacementAlignment, decision 23), in the pool's total and in the owner slot's GpuGeometry column, which drops
+ *     to 0 with the charge (cross-piece finding G4-7); a replacement becomes the owner's current version and the old one's
+ *     buffers are released. The barriers Publish records are flushed at the tick's end.
  *
  * A failed or refused group, or buffers that cannot be created, fail that mesh alone: one LOAD001 line (LOAD003 in Release)
  * naming the mesh and the model that uses it (its referrer chain) and saying why (for buffers the device could not create, the
@@ -72,18 +75,25 @@
  * published version (one geometry per section, opaque unless the model's material is not), unlimited per frame, a new
  * object per build with the old one released; it builds again when the mesh, the published version (its ContentVersion,
  * or the publication itself, which also tells two publications apart where no slot table is current and every version
- * records 0) or the opacity signature changes. A build that failed (one line, its model not ray traced) is not tried again
- * until one of those changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
+ * records 0) or the opacity signature changes. A build that failed (one line: its model is not drawn, as the GPU scene emits
+ * no raster draw and no TLAS instance for a model without its BLAS, decision 36) is not tried again until one of those
+ * changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
  * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
- * it as it has GPU uses (one use per mesh per model entry, one BLAS per model: no drawn model lacks its BLAS; a build that
- * failed counts, settled as a failed write is); a pending compaction is not work (decision 26).
+ * it as models drawn in the latest Update ask of it (no drawn model lacks its BLAS; a build that failed counts, settled as a
+ * failed write is); a pending compaction is not work (decision 26). The models drawn are counted per GPU tick, not from the
+ * GPU uses, which a hidden model keeps for 600 Updates (cross-piece finding G4-6): a use added since the tick before (the GPU
+ * scene adds one only for a model it draws, in its geometry-use pass before the tick) and every model EnsureBlas names after
+ * the tick, at most as many as the mesh has uses.
  *
  * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
- * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch and its
- * source blocks for good (LeakInFlight), so the backend never reads freed memory or reports into a freed sink.
+ * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch for good
+ * and gives it the versions it writes from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the
+ * backend never reads freed memory or reports into a freed sink and the asset heap is empty again by the process's end, and
+ * abandons the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since
+ * their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
  * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
@@ -113,6 +123,10 @@ constexpr uint32 StreamCount = 3u;
 {
 	return (static_cast<uint64>(Owner.Generation) << 32u) | Owner.Index;
 }
+
+// The slot table's ResidentBytes column of the GpuGeometry pool (SlotTable.h: CpuData 0, GpuTextures 1, GpuGeometry 2,
+// Audio 3), where decision 23 records a mesh's charge while it is published (cross-piece finding G4-7).
+constexpr uint32 GpuGeometryPoolColumn = 2u;
 
 // Decision 23: a buffer's GpuGeometry charge, its size rounded up to the placement alignment (0 for no buffer).
 [[nodiscard]] constexpr uint64 PlacedSize (uint64 Bytes) noexcept
@@ -151,6 +165,11 @@ struct SVersion
 	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
 	bool bSupersedes = false;        // a replacement admitted while another was pending, which it dropped
 	uint32 AdmittedContentVersion = 0u;
+	// The owner slot's ContentVersion while the payload it copies is the slot's, recorded once (NotePayloadVersion): what its
+	// publication stamps, so its buffers report their own bytes' version even when they are written after a later payload took
+	// the slot (cross-piece finding G3-5: a replacement whose write failed leaves this version to be written again).
+	uint32 PayloadContentVersion = 0u;
+	bool bPayloadVersionKnown = false;
 	uint64 PublishSerial = 0u;       // which publication it is (the BLAS's staleness check)
 	SGeometryBuffers Buffers;        // what GetBuffers answers once published
 
@@ -213,6 +232,10 @@ struct SBatch final : public platform::IIoCompletionSink
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
 	uint32 ReportedCount = 0u;
+	// The versions it writes from, once a pool destroyed with it in flight gave them to it (Orphan, from LeakInFlight); freed
+	// at its last report. Under Shared->Mutex.
+	std::vector<std::unique_ptr<SVersion>> Orphans;
+	bool bOrphaned = false;
 	// The main thread's.
 	bool bProcessed = false;
 
@@ -230,6 +253,7 @@ struct SBatch final : public platform::IIoCompletionSink
 				++ReportedCount;
 			}
 		}
+		FreeOrphansIfReportedLocked();
 		Shared->Reported.notify_all();
 	}
 
@@ -238,15 +262,50 @@ struct SBatch final : public platform::IIoCompletionSink
 		const std::lock_guard lock(Shared->Mutex);
 		return ReportedCount == Statuses.size();
 	}
+
+	/**
+	 * Its pool goes with it in flight (LeakInFlight): InVersions, which it writes from, become its own. Their source blocks stay
+	 * alive while the backend may read them and go at its last report, on the thread reporting it (the one exception to "a
+	 * sink only posts", as no pool is left to take the report): the backend touches nothing of a batch once it reported its
+	 * last group (IoBackend.h), and a block may be freed on any thread (SAssetHeapBlock's rule), as a version's other members
+	 * may (the CRT heap). Every backend reports every batch before it goes (the DirectStorage one within GpuDrainTimeout of
+	 * its shutdown, CIoDispatcher's drain waits for every GPU group), so the asset heap is empty again by the process's end
+	 * (cross-piece review of xf3, finding 1). A batch already reported whole frees them at once.
+	 */
+	void Orphan (std::vector<std::unique_ptr<SVersion>> InVersions)
+	{
+		const std::lock_guard lock(Shared->Mutex);
+		Orphans = std::move(InVersions);
+		bOrphaned = true;
+		FreeOrphansIfReportedLocked();
+	}
+
+private:
+	void FreeOrphansIfReportedLocked ()
+	{
+		if (bOrphaned && ReportedCount == Statuses.size())
+		{
+			Orphans.clear();
+		}
+	}
 };
 
 struct SMeshEntry
 {
+	assets::HAsset Owner;   // its key's slot: the GpuGeometry column the charge is recorded in
 	SVersion* Current = nullptr;
 	SVersion* Replacement = nullptr;
 	uint32 Uses = 0u;
-	uint64 Charge = 0u;     // the published version's GpuGeometry charge
+	uint64 Charge = 0u;     // the published version's GpuGeometry charge, also its owner slot's GpuGeometry column
 	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
+	// The models drawn in the latest Update that ask for a BLAS of this mesh (IsIdle, G4-6), by the pool's TickSerial: the
+	// uses added at AddedSerial (AddedNow) and at the serial before it (AddedBefore, while AddedSerial is the pool's), and the
+	// models EnsureBlas named at DrawnSerial.
+	uint64 AddedSerial = 0u;
+	uint32 AddedNow = 0u;
+	uint32 AddedBefore = 0u;
+	uint64 DrawnSerial = 0u;
+	uint32 DrawnModels = 0u;
 	bool bTransient = false;
 	// The version the owner's payload describes is not the one its uses draw, nor on its way (IsCopyCurrent, M9a amendment
 	// G4): its write failed, or a replacement that superseded its pending one was cancelled. Cleared when a replacement
@@ -265,6 +324,8 @@ struct SBlasRecord
 	bool bAttempted = false;   // built, or failed, for those inputs: not built again until one of them changes
 	bool bCounted = false;     // counted in its mesh's BlasRefs (IsIdle): a failed build is settled too
 	bool bBuildFailureLogged = false;
+	uint64 DrawnSerial = 0u;   // the tick serial EnsureBlas last named it at, and the mesh it named (its mesh's DrawnModels)
+	uint64 DrawnMeshKey = 0u;
 };
 
 // Every BLAS's flags (brief 4.6; the GPU scene's kBlasBuildFlags before M9a, decision 30), in its description and so in its
@@ -333,11 +394,12 @@ public:
 		, Allocator(InAllocator)
 	{}
 
-	// A set still held here when the ops go is one a GPU batch still wrote when the pool went (a detach whose drain gave up:
-	// LeakInFlight kept the batch and its source bytes). It goes through Destroy as every other buffer does, before the device
-	// shuts down (the pool's Shutdown precedes the device's): its views and placed ranges retire with the device's fence, at
-	// the latest in the device's Shutdown, after the queue flush. Dropped here, its ranges would never return to the device's
-	// allocator, which reports and asserts a range still placed as it goes. So do the structures.
+	// A set a GPU batch still wrote when the pool went (a detach whose drain gave up) is not here any more: LeakInFlight kept
+	// the batch (its source bytes until its last report) and abandoned the set (Abandon below, cross-piece finding G3-1). A
+	// set still held here was never released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing
+	// writes it: it goes through Destroy as every other buffer does, before the device shuts down, its views and placed
+	// ranges retired with the device's fence. Dropped here, its ranges would never return to the device's allocator, which
+	// reports and asserts a range still placed as it goes. So do the structures.
 	~CNvrhiGeometryDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -454,6 +516,30 @@ public:
 		}
 		DestroySet(*set);
 		FreeSets.push_back(Geometry.Index);
+	}
+
+	/**
+	 * Geometry's buffers are the destinations of a batch whose report never came when the pool went (LeakInFlight; cross-piece
+	 * finding G3-1): DirectStorage may still write them, and Release would retire them with the frame fence, which no
+	 * DirectStorage write is ordered against. So each is abandoned (CDevice::Abandon: kept for the process, its placed range
+	 * never reused) and the set is never handed out again. Before the device shuts down (the pool's Shutdown precedes it).
+	 */
+	void Abandon (const SGeometryGpu& Geometry)
+	{
+		SBufferSet* const set = Find(Geometry);
+		if (set == nullptr || Device.GetNvrhi() == nullptr)
+		{
+			return;
+		}
+		for (rhi::SGpuBuffer& buffer : set->Buffers)
+		{
+			if (buffer.IsValid())
+			{
+				Device.Abandon(buffer);
+			}
+		}
+		set->Fence = {};
+		set->bLive = false;   // its index is not freed: the leaked version still names it
 	}
 
 	SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
@@ -824,7 +910,8 @@ private:
 
 struct CGpuGeometryPool::SImpl
 {
-	// Declared first, destroyed last: a set a leaked batch still writes goes through Destroy after the pool's state.
+	// Declared first, destroyed last: a set the pool never released goes through Destroy after the pool's state (a leaked
+	// batch's sets were abandoned by LeakInFlight before).
 	std::unique_ptr<CNvrhiGeometryDeviceOps> NvrhiOps;   // Initialize(CDevice&, IGpuBackend&)'s; null over another device side
 	IGeometryDeviceOps* Ops = nullptr;
 	assets::CIoDispatcher* Dispatcher = nullptr;
@@ -844,6 +931,7 @@ struct CGpuGeometryPool::SImpl
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
 	uint32 PublishedSinceTake = 0u;
+	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the Update the BLAS demand is counted in (IsIdle, G4-6)
 	uint64 NextQueue = 0u;
 	uint64 NextIssue = 0u;
 	uint64 NextPublish = 0u;
@@ -902,6 +990,23 @@ struct CGpuGeometryPool::SImpl
 		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
 		Version.bAwaitsSwap = table != nullptr && table->IsLive(Version.Owner) && table->GetContentVersion(Version.Owner) == Version.AdmittedContentVersion;
 		return Version.bAwaitsSwap;
+	}
+
+	// G3-5: Version's payload is its owner slot's now, so the slot's ContentVersion is that payload's; recorded once, and
+	// stamped at its publication whenever that comes. Called where that holds: a version about to be written (a replacement
+	// only once its swap was seen, AwaitsSwap; a current version only while no replacement is pending), and the current
+	// version when a replacement is admitted, before that replacement's payload can swap in (the first admit's payload takes
+	// the slot only as its Finalize returns, so it is never recorded at its Admit). No slot table current, or the slot no
+	// longer live: 0, as every version records then.
+	static void NotePayloadVersion (SVersion& Version)
+	{
+		if (Version.bPayloadVersionKnown)
+		{
+			return;
+		}
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		Version.PayloadContentVersion = table != nullptr ? table->GetContentVersion(Version.Owner) : 0u;
+		Version.bPayloadVersionKnown = true;
 	}
 
 	// The version goes: its buffers released, its CPU streams' references dropped. It must be in no queue or live batch.
@@ -985,9 +1090,31 @@ struct CGpuGeometryPool::SImpl
 		}
 	}
 
+	// Decision 23 (G4-7): the charge in Owner's GpuGeometry column, which the Loaded assets window adds to the slot's bytes.
+	// Nothing for a slot no longer live (it went, or was reused under another generation), or with no slot table current.
+	static void SetColumn (assets::HAsset Owner, uint64 Bytes)
+	{
+		assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		if (table != nullptr && table->IsLive(Owner))
+		{
+			table->SetResidentBytes(Owner, GpuGeometryPoolColumn, Bytes);
+		}
+	}
+
+	void Charge (SMeshEntry& Entry, uint64 Bytes)
+	{
+		Entry.Charge = Bytes;
+		ResidentBytes += Bytes;
+		SetColumn(Entry.Owner, Bytes);
+	}
+
 	void Uncharge (SMeshEntry& Entry)
 	{
 		ResidentBytes -= std::min(ResidentBytes, Entry.Charge);
+		if (Entry.Charge != 0u)
+		{
+			SetColumn(Entry.Owner, 0u);
+		}
 		Entry.Charge = 0u;
 	}
 
@@ -1197,9 +1324,11 @@ struct CGpuGeometryPool::SImpl
 		Version->State = EVersionState::Published;
 		Version->QueueSequence = 0u;
 		Version->PublishSerial = ++NextPublish;
-		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		// The version of the bytes it holds (G3-5), recorded when its payload was the slot's; not the slot's live version, which
+		// a later payload may have moved (a replacement whose write failed, so this one was written again).
+		NotePayloadVersion(*Version);
 		Version->Buffers.Gpu = Version->Gpu;
-		Version->Buffers.ContentVersion = table != nullptr ? table->GetContentVersion(Version->Owner) : 0u;
+		Version->Buffers.ContentVersion = Version->PayloadContentVersion;
 		Version->Buffers.Sections = Version->Sections;
 		Version->Buffers.Vertices = Version->Vertices;
 		Version->Buffers.Indices = Version->Indices;
@@ -1222,8 +1351,7 @@ struct CGpuGeometryPool::SImpl
 		}
 		if (Version->IsVisible())
 		{
-			entry->Charge = Version->GetCharge();
-			ResidentBytes += entry->Charge;
+			Charge(*entry, Version->GetCharge());   // the pool's total and the owner slot's GpuGeometry column (G4-7)
 			PublishedKeys.insert(KeyOf(Version->Owner));
 			Stats.Published = static_cast<uint32>(PublishedKeys.size());
 		}
@@ -1334,6 +1462,8 @@ struct CGpuGeometryPool::SImpl
 				QueueVersion(version);   // its place kept for a later tick
 				continue;
 			}
+			// Its payload is the slot's: a replacement past its swap, or a current version with no replacement pending (G3-5).
+			NotePayloadVersion(*version);
 			if (version->IsEmpty())
 			{
 				// Only a replacement is queued empty: it replaces the owner's buffers with none, with no write.
@@ -1416,6 +1546,48 @@ struct CGpuGeometryPool::SImpl
 	}
 
 	// ---- BLAS ----
+
+	// G4-6: a GPU use of Entry added now. The GPU scene adds one only for a model it draws in this Update, in its geometry-use
+	// pass before the GPU tick, so it counts as BLAS demand for that tick (and, made after it, for the next one too).
+	void NoteUseAdded (SMeshEntry& Entry) const
+	{
+		if (Entry.AddedSerial != TickSerial)
+		{
+			Entry.AddedBefore = Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
+			Entry.AddedNow = 0u;
+			Entry.AddedSerial = TickSerial;
+		}
+		++Entry.AddedNow;
+	}
+
+	// G4-6: EnsureBlas named Record's model over Mesh in this Update: a model drawn now that asks Mesh for a BLAS (each model
+	// once per tick and mesh).
+	void NoteDrawn (SBlasRecord& Record, SMeshEntry& Mesh, uint64 MeshKey) const
+	{
+		if (Record.DrawnSerial == TickSerial && Record.DrawnMeshKey == MeshKey)
+		{
+			return;
+		}
+		Record.DrawnSerial = TickSerial;
+		Record.DrawnMeshKey = MeshKey;
+		if (Mesh.DrawnSerial != TickSerial)
+		{
+			Mesh.DrawnSerial = TickSerial;
+			Mesh.DrawnModels = 0u;
+		}
+		++Mesh.DrawnModels;
+	}
+
+	// G4-6: how many models drawn in the latest Update ask Entry for a BLAS: the uses added for this tick or since it, or the
+	// models EnsureBlas named since it, whichever is more (a model whose use was added is named too once EnsureModel reaches
+	// it), and never more than its uses. A hidden model's kept use counts in neither.
+	[[nodiscard]] uint32 GetBlasDemand (const SMeshEntry& Entry) const
+	{
+		const uint32 added = Entry.AddedSerial == TickSerial ? Entry.AddedNow + Entry.AddedBefore
+			: Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
+		const uint32 drawn = Entry.DrawnSerial == TickSerial ? Entry.DrawnModels : 0u;
+		return std::min(Entry.Uses, std::max(added, drawn));
+	}
 
 	// Record's build (or its failure) counts for its mesh: one drawn model the less that lacks its BLAS (IsIdle).
 	void AttachBlasRef (SBlasRecord& Record)
@@ -1538,26 +1710,41 @@ struct CGpuGeometryPool::SImpl
 		DropQueue();   // what a cancel put back
 	}
 
-	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the versions it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes.
+	// A pool destroyed with a batch in flight (a detach that timed out): the batch stays alive for good, so the backend never
+	// reports into freed memory; the versions it writes from become the batch's, so their source bytes stay while the backend
+	// may read them and go at its last report (SBatch::Orphan; cross-piece review of xf3, finding 1); and the buffers it writes
+	// into are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range). Each version's buffers are abandoned before the batch takes it: from then on
+	// the reporting thread may free it.
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their source bytes are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their destination buffers are "
+			"kept, their source bytes until their last report", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
+			std::vector<std::unique_ptr<SVersion>> written;
 			for (SVersion* const version : batch->Versions)
 			{
+				if (version == nullptr)
+				{
+					continue;
+				}
+				if (version->Gpu.IsValid() && NvrhiOps != nullptr)
+				{
+					NvrhiOps->Abandon(version->Gpu);
+				}
 				const auto it = std::find_if(Versions.begin(), Versions.end(), [version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == version; });
 				if (it != Versions.end())
 				{
-					(void)it->release();
+					written.push_back(std::move(*it));
 					Versions.erase(it);
 				}
 			}
+			batch->Orphan(std::move(written));
 			(void)batch.release();
 		}
 		Batches.clear();
@@ -1647,6 +1834,7 @@ void CGpuGeometryPool::TickGpu (const assets::SResidencyContext& /*Context*/, CR
 	{
 		return;
 	}
+	++impl.TickSerial;   // a new Update's BLAS demand (G4-6)
 	const uint32 published = impl.PublishedSinceTake;
 	impl.PublishReported(Render);
 	impl.ReleasePending();
@@ -1680,8 +1868,9 @@ bool CGpuGeometryPool::IsIdle () const
 	}
 	for (const auto& [key, entry] : impl.Entries)
 	{
-		// A drawn model lacks its BLAS: a published mesh with an RT stream has fewer BLASes built from it than uses.
-		if (entry.Uses > entry.BlasRefs && entry.Current != nullptr && entry.Current->IsVisible() && !entry.Current->RtVertices.empty())
+		// A drawn model lacks its BLAS: a published mesh with an RT stream has fewer BLASes built from it than the models drawn
+		// in the latest Update ask of it (G4-6: not its uses, which a hidden model keeps).
+		if (entry.Current != nullptr && entry.Current->IsVisible() && !entry.Current->RtVertices.empty() && impl.GetBlasDemand(entry) > entry.BlasRefs)
 		{
 			return false;
 		}
@@ -1727,6 +1916,7 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 
 	auto [it, bNew] = impl.Entries.try_emplace(KeyOf(Owner));
 	SMeshEntry& entry = it->second;
+	entry.Owner = Owner;
 	if (bNew || entry.Current == nullptr)
 	{
 		entry.Current = version;
@@ -1744,6 +1934,10 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	// once its payload took the slot (AwaitsSwap), so it publishes under the ContentVersion its bytes are. A superseded one was
 	// the copy of the payload the owner holds now (its shadow swapped in): if this one is cancelled unswapped, the owner's uses
 	// draw the version before it (IsCopyCurrent).
+	// The current version's payload is the slot's until this replacement's swaps in (or was, until a pending replacement's
+	// did, which recorded it then): its ContentVersion now is the one its bytes publish under, whenever they are written
+	// (G3-5: should this replacement's write fail, the current version is written again after the swap).
+	SImpl::NotePayloadVersion(*entry.Current);
 	version->bSupersedes = entry.Replacement != nullptr;
 	impl.DropVersion(entry.Replacement);
 	entry.Replacement = version;
@@ -1770,9 +1964,9 @@ void CGpuGeometryPool::Remove (assets::HAsset Owner)
 	impl.EraseBlasesOf(it->first);
 	SMeshEntry entry = it->second;
 	impl.Entries.erase(it);
-	// The charge drops now (M8 decision 49's synchronous drop); the buffers go at the next tick, or once a write in flight
-	// reported.
-	impl.ResidentBytes -= std::min(impl.ResidentBytes, entry.Charge);
+	// The charge drops now (M8 decision 49's synchronous drop), the slot's GpuGeometry column with it; the buffers go at the
+	// next tick, or once a write in flight reported.
+	impl.Uncharge(entry);
 	impl.DropVersion(entry.Replacement);
 	impl.DropVersion(entry.Current);
 }
@@ -1892,6 +2086,7 @@ void CGpuGeometryPool::AddGpuUse (assets::HAsset Mesh)
 	{
 		return;   // decision 25: an unknown owner, or one under another generation
 	}
+	impl.NoteUseAdded(*entry);   // a model drawn in this Update (G4-6)
 	if (++entry->Uses > 1u)
 	{
 		return;
@@ -1965,6 +2160,7 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	}
 	SBlasRecord& record = *slot;
 	const uint64 meshKey = KeyOf(Inputs.Mesh);
+	impl.NoteDrawn(record, *mesh, meshKey);   // a model drawn in this Update asks for it (IsIdle, G4-6)
 	if (record.bAttempted && record.MeshKey == meshKey && record.PublishSerial == version.PublishSerial
 		&& record.Entry.MeshContentVersion == version.Buffers.ContentVersion && record.Entry.OpacitySignature == Inputs.OpacitySignature)
 	{
@@ -1994,8 +2190,9 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	record.Entry.MeshContentVersion = version.Buffers.ContentVersion;
 	record.Entry.OpacitySignature = Inputs.OpacitySignature;
 	record.bAttempted = true;
-	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not ray traced),
-	// and is tried again only when its inputs change.
+	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not drawn: the GPU
+	// scene skips a model without its BLAS, no raster draw and no TLAS instance), and is tried again only when its inputs
+	// change.
 	impl.AttachBlasRef(record);
 	if (!built.IsValid())
 	{
@@ -2004,8 +2201,8 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 		{
 			record.bBuildFailureLogged = true;
 			const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
-			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not ray traced", desc.DebugName, version.Name,
-				detail);
+			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not drawn (no raster draw, no TLAS instance)",
+				desc.DebugName, version.Name, detail);
 		}
 		return nullptr;
 	}
@@ -2140,6 +2337,10 @@ void CGpuGeometryPool::ReleaseAll ()
 	for (SVersion* const version : versions)
 	{
 		impl.DestroyVersion(version);
+	}
+	for (auto& [key, entry] : impl.Entries)
+	{
+		impl.Uncharge(entry);   // the slots' GpuGeometry columns too (G4-7)
 	}
 	impl.Entries.clear();
 	impl.ResidentBytes = 0u;
