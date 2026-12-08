@@ -39,7 +39,7 @@
  * (c) every texture slot of every material with a build (Assimp imports it and Analyze declares its label) in each
  *     Model.Gltf record of the root (M9a decision 41). ParseGltfJson reads the model's JSON through cgltf as Analyze does.
  *     Each slot's texture supplies an image URI, resolved to a texture record by M9a decision 15's registry probe: the URI
- *     as written, then with its URI escapes decoded. An unreadable model warns and contributes no uses.
+ *     as written, then with its URI escapes decoded. An unreadable model is refused, leaving the step unrecorded.
  * A use of a texture of another root is that root's (each root migrates with its own recordings).
  *
  * Per texture: one space - its meta's `Settings.ColorSpace` is written where the effective space (rules plus meta,

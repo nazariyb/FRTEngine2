@@ -96,7 +96,7 @@ GATES = [
      ['Containers/StringFwd.h', 'Containers/StringView.', 'Containers/String.', 'Containers/WideString.',
       'Platform/Platform.cpp', 'Platform/Platform.h', 'Platform/TextDecoding.cpp', 'Assets/Yaml/YamlString.h',
       'Reflect/DataTreeYaml.cpp',
-      'Graphics/AssimpWideIO.', 'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
+      'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
       'Core-Test/Assets/ArchiveTest.cpp']),
     # path.string() narrows through the code page: FString::FromPath(Path) instead.
     ('path-string', r'\.(u8|generic_|generic_u8)?w?string\(\)', []),
