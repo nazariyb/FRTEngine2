@@ -59,7 +59,8 @@
 //   geometry pool's S1-58); a pool destroyed with a batch its I/O backend never reported does not release the texture it
 //   writes into (G3-1): it is abandoned (CDevice::Abandon), its placed range stays placed past every later frame fence, the
 //   device counts it, and its Shutdown says so in one line; the batch's bulk blocks stay until its late report and go then,
-//   so the heap they came from goes empty (finding 1 of xf3's review).
+//   so the heap they came from goes empty (finding 1 of xf3's review). An abandoned texture itself is held by the process
+//   past the device's Shutdown, one reference besides a probe's, its native resource intact (finding 4).
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -2547,6 +2548,55 @@ TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTe
 		EXPECT_EQ(lines, 1u) << "the abandoned texture, counted in one line";
 		EXPECT_TRUE(line.Contains("1 resource(s) a GPU write could still reach")) << line.CStr();
 	}
+	backend.reset();
+}
+
+TEST(GpuTexturePoolTest, OnWarpAnAbandonedTextureIsHeldForTheProcessPastTheDevicesShutdown)
+{
+	// Finding 4 of xf3's review: what CDevice::Abandon keeps for the process (the pool's LeakInFlight gives it a leaked batch's
+	// textures) is the destination itself, not only its range's bookkeeping, its count and its line, which the case above
+	// checks (its I/O backend never touches a destination, so a texture freed under it would pass). A placed texture made as
+	// the nvrhi texture ops make one is abandoned while the test holds a probe reference of its own, so nothing is freed under
+	// the test whatever Abandon does: past the device's Shutdown and nvrhi's garbage collection exactly one reference besides
+	// the probe's still holds it, the process's, and its native resource still describes it. Once the probe lets go, the
+	// texture stays alive for the process, as every abandoned resource does.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	constexpr uint32 Size = 64u;
+	nvrhi::TextureHandle probe;
+	void* native = nullptr;
+	{
+		test::CLogCapture capture;   // takes the Shutdown's abandoned line, which the case above checks
+		CWarpRig rig(*backend);
+		graphics::rhi::CGpuHeapAllocator& allocator = rig.Device.CreateHeapAllocator("AbandonProbe");
+		nvrhi::TextureDesc desc;
+		desc.setWidth(Size).setHeight(Size).setMipLevels(1u).setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("/WarpTest/Abandoned.texture");
+		desc.isShaderResource = true;
+		graphics::rhi::SGpuTexture texture = rig.Device.CreateTexture(desc, graphics::rhi::STextureViews { nvrhi::Format::SRGBA8_UNORM },
+			graphics::rhi::SGpuPlacement { &allocator });
+		ASSERT_TRUE(texture.IsValid());
+		ASSERT_TRUE(texture.Placed.IsValid());
+		probe = texture.Texture;
+		native = backend->GetNativeTextureForIo(*texture.Texture);
+		rig.Device.Abandon(texture);
+		EXPECT_FALSE(texture.IsValid());
+		EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Shutdown();
+	}
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(probe->GetRefCount(), 2u) << "the probe's reference and the process's: the abandoned texture would have gone without the probe";
+	uint32 width = 0u;
+	uint32 height = 0u;
+	uint32 mips = 0u;
+	EXPECT_TRUE(graphics::rhi::gputest::DescribeNativeTexture(native, width, height, mips));
+	EXPECT_EQ(width, Size);
+	EXPECT_EQ(height, Size);
+	EXPECT_EQ(mips, 1u);
+	probe = nullptr;   // before nvrhi's device; the process's reference stays
 	backend.reset();
 }
 #endif

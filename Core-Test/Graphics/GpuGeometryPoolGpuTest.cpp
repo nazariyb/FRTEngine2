@@ -35,7 +35,8 @@
 // (cross-piece finding G3-1) a pool destroyed with a batch its I/O backend never reported releases none of its buffers: they
 // are abandoned (CDevice::Abandon), so their placed ranges stay placed past every later frame fence, the device counts them,
 // and its Shutdown says so in one line; the batch's source blocks stay until its late report and go then, so the heap they
-// came from goes empty (finding 1 of xf3's review).
+// came from goes empty (finding 1 of xf3's review). An abandoned buffer itself is held by the process past the device's
+// Shutdown, one reference besides a probe's, its native resource intact (finding 4).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -902,6 +903,48 @@ TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuf
 		EXPECT_EQ(lines, 1u) << "the abandoned resources, counted in one line";
 		EXPECT_TRUE(line.Contains("3 resource(s) a GPU write could still reach")) << line.CStr();
 	}
+	backend.reset();
+}
+
+TEST(GpuGeometryPoolWarpTest, AnAbandonedBufferIsHeldForTheProcessPastTheDevicesShutdown)
+{
+	// Finding 4 of xf3's review: what CDevice::Abandon keeps for the process (the pool's LeakInFlight gives it a leaked batch's
+	// buffers) is the destination itself, not only its range's bookkeeping, its count and its line, which the case above
+	// checks (its I/O backend never touches a destination, so a buffer freed under it would pass). A placed buffer made as the
+	// nvrhi geometry ops make one is abandoned while the test holds a probe reference of its own, so nothing is freed under the
+	// test whatever Abandon does: past the device's Shutdown and nvrhi's garbage collection exactly one reference besides the
+	// probe's still holds it, the process's, and its native resource still describes it. Once the probe lets go, the buffer
+	// stays alive for the process, as every abandoned resource does.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	constexpr uint64 Bytes = 4096u;
+	nvrhi::BufferHandle probe;
+	void* native = nullptr;
+	{
+		test::CLogCapture capture;   // takes the Shutdown's abandoned line, which the case above checks
+		CGeometryRig rig(*backend);
+		graphics::rhi::CGpuHeapAllocator& allocator = rig.Device.CreateHeapAllocator("AbandonProbe");
+		graphics::rhi::SGpuBuffer buffer = rig.Device.CreateBuffer(nvrhi::BufferDesc().setByteSize(Bytes).setCanHaveRawViews(true)
+			.setIsAccelStructBuildInput(true).setDebugName("/WarpTest/Abandoned.mesh RtVertices"),
+			graphics::rhi::SBufferViews { .Srv = graphics::rhi::EBufferViewKind::Raw }, graphics::rhi::SGpuPlacement { &allocator });
+		ASSERT_TRUE(buffer.IsValid());
+		ASSERT_TRUE(buffer.Placed.IsValid());
+		probe = buffer.Buffer;
+		native = backend->GetNativeBufferForIo(*buffer.Buffer);
+		rig.Device.Abandon(buffer);
+		EXPECT_FALSE(buffer.IsValid());
+		EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Frame([] (graphics::CRenderContext&) {});
+		rig.Shutdown();
+	}
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(probe->GetRefCount(), 2u) << "the probe's reference and the process's: the abandoned buffer would have gone without the probe";
+	uint64 nativeBytes = 0u;
+	EXPECT_TRUE(graphics::rhi::gputest::DescribeNativeBuffer(native, nativeBytes));
+	EXPECT_EQ(nativeBytes, Bytes);
+	probe = nullptr;   // before nvrhi's device; the process's reference stays
 	backend.reset();
 }
 
