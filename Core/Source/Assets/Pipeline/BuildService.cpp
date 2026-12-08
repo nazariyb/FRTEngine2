@@ -1228,7 +1228,9 @@ public:
 	 * GetUpstream reads an asset's (the step needs "I:<record id64>", whose summary the scheduler hands the restarted step:
 	 * since the step keys that step's values, CStepRunner::Execute needs it before the builder runs, so NotReady is only a
 	 * fallback), recorded as the Upstream input "I:<record id64>/<Value>". Missing with BUILD001 for a record whose importer
-	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes).
+	 * has no Translate step, and for a Translate step itself (its own intermediate is what it writes). Missing with nothing
+	 * reported when the Translate step's record holds no value named Value (that step wrote none): recorded as the Upstream
+	 * input with no hash, and the calling builder reports the consequence (one cause, one line).
 	 */
 	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
@@ -1583,7 +1585,8 @@ public:
 			Out.Entry.Source.Size = source.size();
 			const bool bRegistryStat = before && after && before->Size == Plan.FileSize && before->LastWriteTime == Plan.FileTime
 				&& HasAllIdentity(before->Identity, Plan.FileIdentity) && after->Size == before->Size
-				&& after->LastWriteTime == before->LastWriteTime && source.size() == before->Size;
+				&& after->LastWriteTime == before->LastWriteTime && HasAllIdentity(after->Identity, before->Identity)
+				&& source.size() == before->Size;
 			if (bRegistryStat)
 			{
 				Out.Entry.Source.LastWriteTime = Plan.FileTime;
@@ -2221,6 +2224,11 @@ struct CBuildService::SImpl
 		bool bDone = false;
 		bool bFailed = false;
 		FString Failure;
+		// The request while it runs: its priority, and UpstreamRepairs when it was made. A check that fails after an upstream
+		// repair is requested again, at most MaxUpstreamRepairRetries times in a row, as a Store step's request is (EnsureCheck).
+		EBuildPriority RequestPriority = EBuildPriority::Visible;
+		uint64 RepairsAtRequest = 0u;
+		uint32 RepairRetries = 0u;
 	};
 
 	SBuildServiceDesc Desc;
@@ -2254,9 +2262,10 @@ struct CBuildService::SImpl
 	 * NeedInputs anyway - so every one that is not cancelled hands its commit on before the scheduler sees it final, a failure
 	 * included: the scheduler never fails one on its own. That, one unfinished step per key and the drain before every "I:"
 	 * plan make every Translate commit after the take come from a run planned with the Retry or after it: so Failed means a
-	 * plan now would find that failure again (it answers the Retry of a step that failed on it), while Armed, Running or
-	 * Succeeded means a plan now would rebuild, ride a run with the Retry or use the success (it does not). A second Retry
-	 * while Running arms it again: one more Translate run, conservatively.
+	 * plan now would find that failure again (it answers the Retry of a step that failed on it, and a step of the record
+	 * settles on it), while Armed, Running or Succeeded means a plan now would rebuild, ride a run with the Retry or use the
+	 * success (it does not, and no step of the record settles on it: CommitStore). A second Retry while Running arms it
+	 * again: one more Translate run, conservatively.
 	 */
 	enum class ETranslateRetry : uint8
 	{
@@ -3537,6 +3546,44 @@ struct CBuildService::SImpl
 		}
 	}
 
+	/**
+	 * After a Retry of a step fed by its record's Translate step (CBuildService::Retry, M9a decision 12): the record's other
+	 * steps - its main asset's and its sub-assets', but the retried one - that settled Failed may have failed on that one
+	 * Translate step, which the Retry builds again (or uses the success of), and their Failed memo would answer until the
+	 * registry or the builders move. Each is planned anew at its next Ensure and listed for the manager (DrainChanged: a held
+	 * one loads again, NeedsRetry and RestartInPlace), as NoteModuleRebuilds lists a rebuilt module's steps. None is retried
+	 * itself: a failure of its own step, recorded and still current, answers it again from BuildState with no build; one
+	 * that failed on the Translate step (not recorded: the scheduler failed it) needs the Translate step anew, planned with
+	 * the record's Retry while that is Armed or Running. Only memos are dropped - each answer is judged again now (I1). A
+	 * step whose request is still open when the Retry comes is CommitStore's: one that fails on a Translate run a plan now
+	 * would not find failed is not settled on it (ETranslateRetry), and its load, still waiting, plans anew.
+	 */
+	void PlanFailedSiblingsAnew (SAssetId64 RecordId, SAssetId64 Retried)
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		std::vector<SAssetId64> steps { RecordId };
+		if (const std::optional<SRecordId> record = view.Find(RecordId))
+		{
+			view.ForEachSubEntry(*record, [&view, &steps] (SRecordId Sub)
+			{
+				SAssetData sub;
+				if (view.GetRecord(Sub, sub))
+				{
+					steps.push_back(sub.Id64);
+				}
+			});
+		}
+		for (const SAssetId64 id : steps)
+		{
+			const auto state = Assets.find(id);
+			if (id != Retried && state != Assets.end() && state->second.Status == EAssetStatus::Failed)
+			{
+				state->second.Status = EAssetStatus::Unknown;
+				Changed.insert(id);
+			}
+		}
+	}
+
 	// The step under Key ("A:" or "I:") is decision 36's rebuild (planned with the bypass), running or finished and still held.
 	[[nodiscard]] bool IsRepairUnderway (const FString& Key) const
 	{
@@ -3684,6 +3731,11 @@ struct CBuildService::SImpl
 		// Armed (no Translate plan took it: the one it failed on was planned before it), Running (one took it and has not
 		// committed) or Succeeded leave the asset for a plan with it, whose need of the Translate step rebuilds, rides the
 		// run with the Retry or uses the success. Only a failure that answers it clears it.
+		// The same holds for the record's other steps, which carry no Retry of their own: the record's Translate step is
+		// retried with any of its steps (M9a decision 12), so one whose request was open when the Retry came and failed on
+		// a Translate run that a plan now would not find failed is not settled on that failure either - its Failed answer
+		// would hold until the registry or the builders move, as PlanFailedSiblingsAnew's do for the steps already settled
+		// when the Retry came. Its next Ensure plans anew; once a Translate run since the take failed, it settles on that.
 		const auto translate = IsFedByTranslate(run->Plan) ? Translates.find(run->Plan.RecordId) : Translates.end();
 		const FString translateFailed = FString::Format("its input '{}' failed", run->Plan.TranslateKey);
 		const auto saysTranslateFailed = [&translateFailed] (const FString& Line) { return Line.Contains(translateFailed.View()); };
@@ -3691,7 +3743,7 @@ struct CBuildService::SImpl
 			&& (translate->second.Retry == ETranslateRetry::Armed || translate->second.Retry == ETranslateRetry::Running
 				|| translate->second.Retry == ETranslateRetry::Succeeded)
 			&& Outcome.Outcome == EBuildOutcome::Failed && std::any_of(Outcome.Diagnostics.begin(), Outcome.Diagnostics.end(), saysTranslateFailed);
-		const bool bRetryUnserved = state.bRetry && (!run->Plan.bRetry || bTranslateRetryUnserved);
+		const bool bRetryUnserved = (state.bRetry && !run->Plan.bRetry) || bTranslateRetryUnserved;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
 		NoteBuilder(state, run->Plan.KeyParts);
@@ -3775,11 +3827,12 @@ struct CBuildService::SImpl
 		if (bRetryUnserved)
 		{
 			// A Retry came for the asset, and the step that failed was planned without it - or it failed on a Translate step
-			// that a plan now would not find failed again (above): its recorded failure or crash refusal, found again, is what
-			// the Retry asks to build again. The next Ensure plans with the Retry (and detaches a finished step of the key, this
-			// one or one a need of the asset has planned since - with the Retry, which stays armed; a failed Translate step,
-			// never requested, answers its key no longer once the steps that needed it failed on it, so the step's need plans
-			// the Translate step anew, with the Retry while it is armed or running) instead of answering this failure.
+			// that a plan now would not find failed again (above; a Retry of another of the record's steps): its recorded
+			// failure or crash refusal, found again, is what the Retry asks to build again. The next Ensure plans with the
+			// asset's Retry, if it has one (and detaches a finished step of the key, this one or one a need of the asset has
+			// planned since - with the Retry, which stays armed; a failed Translate step, never requested, answers its key no
+			// longer once the steps that needed it failed on it, so the step's need plans the Translate step anew, with the
+			// record's Retry while it is armed or running) instead of answering this failure.
 			state.Status = EAssetStatus::Unknown;
 			return;
 		}
@@ -4271,17 +4324,44 @@ struct CBuildService::SImpl
 		plan.Run->Plan.SchedulerKey = MakeCheckKey(Id);
 		plan.Run->Plan.bCrashed = false;
 		const FString key = plan.Run->Plan.SchedulerKey;
+		check.RequestPriority = Priority;
+		check.RepairsAtRequest = UpstreamRepairs;
 		check.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome)
 		{
 			CommitUpstreamRuns();
 			SCheckState& done = Checks[Id];
-			done.bDone = true;
+			const uint32 repairRetries = std::exchange(done.RepairRetries, 0u);
 			const auto runIt = Runs.find(key);
 			SStepOutcome* out = runIt != Runs.end() ? &runIt->second->Outcome : nullptr;
 			if (out != nullptr)
 			{
 				Counters.Builds += out->BuildCount;
 			}
+			// A check reads what its upstreams stored - its record's Translate step's intermediate (ReadDeclared), an asset's
+			// output (GetUpstream) - from a step that may be a state hit of BuildState with no record behind it in this DDC (an
+			// empty or collected one). Such a stored output gets decision 36's rebuild, and a check that failed while one did
+			// is requested again - what it reported unlogged, and not counted as a check - as CommitStore runs a Store step's
+			// request again (M8 decision 2): its need of the upstream is planned anew, with the repair. "While one did": a repair
+			// armed since the request, or an upstream this run found damaged itself. Not a check whose two builds differed
+			// (BUILD002: its own verdict, never a damaged input's).
+			if (Outcome.Outcome == EBuildOutcome::Failed)
+			{
+				ApplyUpstreamRepairs();
+				const bool bUpstreamRepaired = done.RepairsAtRequest != UpstreamRepairs || (out != nullptr && !out->DamagedUpstreams.empty());
+				if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && (out == nullptr || !out->bDeterminismMismatch))
+				{
+					done.Request = 0u;
+					done.bDone = false;
+					done.bFailed = false;
+					done.Failure.Clear();
+					if (EnsureCheck(Id, done.RequestPriority) == EEnsureResult::Building)
+					{
+						done.RepairRetries = repairRetries + 1u;   // the same entry: EnsureCheck took it by Id
+					}
+					return;
+				}
+			}
+			done.bDone = true;
 			++Counters.DeterminismChecks;
 			done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
 			if (out != nullptr && out->bDeterminismMismatch)
@@ -4420,6 +4500,7 @@ void CBuildService::Retry (SAssetId64 Id)
 			}
 		}
 		Impl->Translates[p.RecordId].Retry = SImpl::ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		Impl->PlanFailedSiblingsAnew(p.RecordId, Id);
 	}
 	Impl->InvalidateJudgements();
 }
