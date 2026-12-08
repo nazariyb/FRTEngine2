@@ -2660,11 +2660,14 @@ void CEditorSmokeTest::OpenBaseMaterial (CEditor& Editor, CEngine& Engine)
 void CEditorSmokeTest::CheckBaseMaterial (CEditor& Editor, CEngine& Engine)
 {
 	// The line's reader over documents the Material builder reads as having no base (piece V9's refix; reflect::ReadAssetRefNode, as
-	// the builder reads base:): no line for `base: null`, `base: { $asset: null }`, a text base (DATA009) or none; and for a base whose
-	// GUID no record has, its path hint and label. In every project (no record needed).
+	// the builder reads base:) or refuses: no line for `base: null`, `base: { $asset: null }`, a text base (DATA009), none, a sub-asset
+	// named by its native id or by a label that is not a model's `material:` entry (BUILD001, the builder's MaterialSubPrefix rule;
+	// cross-piece review G5-1); and for a base whose GUID no record has, its path hint and label. In every project (no record needed).
 	{
 		const FStringView noBase[] = { "$type: frt.Material\nbase: null\n", "$type: frt.Material\nbase: { $asset: null }\n",
-			"$type: frt.Material\nbase: /Project/Models/Duck/Duck.gltf\n", "$type: frt.Material\nroughness: 1\n" };
+			"$type: frt.Material\nbase: /Project/Models/Duck/Duck.gltf\n", "$type: frt.Material\nroughness: 1\n",
+			"$type: frt.Material\nbase: { $asset: 0123456789abcdef0123456789abcdef, sub: \"$0123456789abcdef\" }\n",
+			"$type: frt.Material\nbase: { $asset: 0123456789abcdef0123456789abcdef, sub: \"mesh:#flat\", path: /Project/Models/Duck/Duck.gltf }\n" };
 		uint32 silent = 0u;
 		for (const FStringView text : noBase)
 		{
@@ -2676,8 +2679,8 @@ void CEditorSmokeTest::CheckBaseMaterial (CEditor& Editor, CEngine& Engine)
 			"path: /Project/Models/Duck/Duck.gltf }\n", unknown);
 		const FString named = bParsed ? DescribeMaterialBaseOf(unknown.GetRoot(), nullptr) : FString();
 		Check(silent == std::size(noBase) && named.View().StartsWith("values not set here come from /Project/Models/Duck/Duck.gltf#material:#default; "),
-			FString::Format("inspector: no base line over {} of the {} documents with no base (null, $asset: null, a text base, none); '{}' over a base no "
-				"record has", silent, std::size(noBase), named));
+			FString::Format("inspector: no base line over {} of the {} documents with no base the builder takes (null, $asset: null, a text base, none, "
+				"a native-id sub, a mesh: sub); '{}' over a base no record has", silent, std::size(noBase), named));
 	}
 	if (!BaseMaterial.IsValid())
 	{
