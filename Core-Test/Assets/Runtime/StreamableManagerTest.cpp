@@ -33,7 +33,7 @@
 //   (a new pool epoch) decodes its own chunks again.
 // - A type's Finalize and Unload may make slots (a non-waiting Request): the load's record keeps its address, so its
 //   Continue step, TLSF delta, decoded input and failure all land in it (cross-piece review G4-1; xf4's review, finding
-//   1).
+//   1); a Finalize that cancels its own load's last request ends that load only once the call returned (finding 2).
 // - M8 decision 49: the manager evicts every registered pool's Cached slots in step 8 while that pool is over budget, in
 //   §8.7's order, each a real slot unload (a re-request decodes and finalizes again), leaving other pools' slots alone; it
 //   holds a Normal request while the pool its asset loads into is over budget and admits it after the eviction, and a
@@ -1699,6 +1699,86 @@ TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
 	EXPECT_EQ(types.Failing.Destroyed, 2u);
 	EXPECT_EQ(world.LeakedSlots, 0u);
 	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+}
+
+namespace
+{
+/**
+ * A Continue-type load (ContinueSteps 1) whose first Finalize call cancels the request that is its only holder, then
+ * requests 64 other assets - so, were its slot freed by the cancel, the first of them would take its index - with the
+ * manager's finalize pass interactive or deterministic.
+ */
+void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 table = TestId(1u);
+	world.AddAsset(table, test::STestAssetTypes::ContinueIndex, { "table bytes" });
+	std::vector<SAssetId64> others;
+	for (uint32 i = 0u; i < 64u; ++i)
+	{
+		others.push_back(TestId(100u + i));
+		world.AddAsset(others.back(), test::STestAssetTypes::BlobIndex, { "other" });
+	}
+	if (bDeterministic)
+	{
+		world.Engine().SetDeterministic(true, 0u);
+	}
+	world.Types.Continue.ContinueSteps = 1u;
+	CStreamableHandle handle;
+	std::vector<CStreamableHandle> made;
+	uint32 countsInside = ~0u;
+	HAsset slot;
+	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
+	{
+		if (Ctx.Step == 0u && made.empty())
+		{
+			handle.Cancel();
+			countsInside = world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private);
+			made.push_back(world.Get().Request(std::span<const SAssetId64>(others)));
+		}
+	};
+
+	handle = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+	slot = handle.GetSlot();
+	ASSERT_TRUE(WaitFor(world, [&] { return !made.empty(); }));
+	EXPECT_EQ(countsInside, 0u) << "the cancel dropped the load's only holder inside its Finalize";
+	ASSERT_TRUE(made[0].WaitUntilComplete(10.0));
+	EXPECT_FALSE(made[0].HasFailures());
+	for (const SAssetId64 id : others)
+	{
+		const HAsset other = world.Table.Find(id);
+		EXPECT_NE(other.Index, slot.Index) << "no slot made inside the Finalize took the index of the slot it finalizes";
+		EXPECT_EQ(world.TextOf(other), "other") << "and none was handed its decoded input or partial payload";
+	}
+	// The cancel acts once the call returned: its zero refs are the next Pump's (step 1), which stops a load still
+	// finalizing and frees its slot, or makes one that published meanwhile Cached.
+	world.Pump();
+	world.Pump();
+	EXPECT_TRUE(!world.Table.IsLive(slot) || world.StateOf(slot) == EAssetState::Cached)
+		<< "state " << static_cast<int32>(world.StateOf(slot));
+	EXPECT_LE(world.Types.Continue.Finalizes, 2u);
+	made.clear();
+	world.ShutDown();
+	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "its one partial payload, destroyed once";
+	EXPECT_EQ(world.LeakedSlots, 0u);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+}
+}
+
+// xf4's review, finding 2: a Finalize may cancel the last request that holds its own load, and Cancel acts at once (§8.4) -
+// it freed the slot inside the call, and a slot the same Finalize made next took its index, so the manager's work after the
+// call (the decoded input and payload moved back, the step counted) went to that other load. The manager holds the slot
+// (one InFlight count) while its type runs: the cancel leaves it to the zero-ref drain of the next Pump, as a Release
+// would. Seen failing before the pin: FinalizeOne's check that the slot is still the load's asserted in Debug and
+// Development (Release has no such check: the input, payload and step would go to the other load's record).
+TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheInteractivePass)
+{
+	RunFinalizeCancelsItsOwnLoad(false);
+}
+
+TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheDeterministicPass)
+{
+	RunFinalizeCancelsItsOwnLoad(true);
 }
 
 

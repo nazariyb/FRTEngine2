@@ -1781,7 +1781,7 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	// A Request, a non-waiting CLoadSet::Preload or a Pump-form RegisterTransient made inside the type's Finalize, or inside
 	// the Unload of a failed load's payload, may make slots (cross-piece review G4-1): the record stays where it is
 	// (CLoadRecords). Finalize is handed its decoded input and its payload as locals, moved back into the record afterwards
-	// (AssetType.h: a Continue step is called again with the same In).
+	// (AssetType.h: a Continue step is called again with the same In); the record holds no moved-from output meanwhile.
 	SSlotLoad* const active = LoadOf(Slot);
 	if (active == nullptr || !active->bActive)
 	{
@@ -1804,7 +1804,20 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	context.FindSlotFn = &FindFinalizeSlot;
 	const IAssetType* const type = active->Type;
 	SDecodeOutput input = active->Output.has_value() ? std::move(*active->Output) : SDecodeOutput {};
+	active->Output.reset();
 	void* payload = active->Payload;
+	// Pinned while its type runs (xf4's review, finding 2): a Finalize may cancel the last request that holds its own load,
+	// and Cancel stops a load nobody holds at once (§8.4) - inside the call, where a slot the same Finalize makes next would
+	// take its index and its record. One InFlight count of the manager's makes the cancel pass it by; once the count goes
+	// (below, before the result is applied) the next Pump's zero-ref drain (step 1) stops the load, or makes it Cached if it
+	// published meanwhile, as for a Release inside the call. A slot nothing holds (a reload's shadow, which no request
+	// names) is not pinned: no cancel reaches it, and a count raised and dropped would queue a zero it never had.
+	const bool bPinned = Table.GetCount(Slot, ESlotCount::Public) != 0u || Table.GetCount(Slot, ESlotCount::Private) != 0u
+		|| Table.GetCount(Slot, ESlotCount::InFlight) != 0u;
+	if (bPinned)
+	{
+		Table.AddRef(Slot, ESlotCount::InFlight);
+	}
 	const HAsset previous = std::exchange(Finalizing, Slot);
 	const uint64 tlsfBefore = ReadTlsfBytes();
 	++NoWaitDepth;
@@ -1812,13 +1825,37 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	--NoWaitDepth;
 	const int64 tlsfDelta = static_cast<int64>(ReadTlsfBytes()) - static_cast<int64>(tlsfBefore);
 	Finalizing = previous;
-	// The same record (records never move); its slot is still this load's (the load holds it while it finalizes).
+	// The same record (records never move), still this load's: the pin kept its slot.
 	SSlotLoad& load = *active;
 	frt_assert(LoadOf(Slot) == &load && load.bActive);
 	load.Output = std::move(input);
 	load.Payload = payload;
 	// The CpuData charge's TLSF part (§8.7): what this Finalize call allocated, over every Continue step.
 	load.TlsfDelta += tlsfDelta;
+	if (result == EFinalizeResult::Failed)
+	{
+		if (load.Output->WorkerPayload == load.Payload)
+		{
+			load.Output->WorkerPayload = nullptr;   // adopted before it failed: unloaded below as the Payload
+		}
+		if (load.Payload != nullptr)
+		{
+			// Still pinned: a cancel inside this Unload passes the slot by as well.
+			SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false };
+			++NoWaitDepth;
+			load.Type->Unload(load.Payload, unload);
+			--NoWaitDepth;
+			load.Payload = nullptr;
+		}
+		load.bPendingFailure = true;
+		load.FailCode = context.ErrorCode != 0u ? context.ErrorCode : Load001;
+		load.FailText = context.ErrorText.IsEmpty() ? FString("finalize failed") : FString::Format("finalize failed: {}", context.ErrorText);
+		load.FailCause = EFailCause::Load;
+	}
+	if (bPinned)
+	{
+		Table.ReleaseRef(Slot, ESlotCount::InFlight);   // a zero it leaves is queued for the drain, never handled here
+	}
 	switch (result)
 	{
 		case EFinalizeResult::Done:
@@ -1830,22 +1867,6 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 		case EFinalizeResult::Failed:
 			break;
 	}
-	if (load.Output.has_value() && load.Output->WorkerPayload == load.Payload)
-	{
-		load.Output->WorkerPayload = nullptr;   // adopted before it failed: unloaded below as the Payload
-	}
-	if (load.Payload != nullptr)
-	{
-		SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false };
-		++NoWaitDepth;
-		load.Type->Unload(load.Payload, unload);
-		--NoWaitDepth;
-		load.Payload = nullptr;
-	}
-	load.bPendingFailure = true;
-	load.FailCode = context.ErrorCode != 0u ? context.ErrorCode : Load001;
-	load.FailText = context.ErrorText.IsEmpty() ? FString("finalize failed") : FString::Format("finalize failed: {}", context.ErrorText);
-	load.FailCause = EFailCause::Load;
 	FailSlot(Slot, load);
 	return false;
 }
