@@ -1362,7 +1362,7 @@ class Gate:
         problems = self.gate_list_problems(exe, log)
         gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
-            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            names = re.findall(r'\[  FAILED  \] ([A-Za-z_]\S*\.\S+)', text)
             raise StepFailed(('timed out; ' if code is None else '') + counts +
                              (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}') + gate)
         if problems:
@@ -1396,7 +1396,7 @@ class Gate:
         ran = int(passed[-1]) if passed else 0
         counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
         if code != 0:
-            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            names = re.findall(r'\[  FAILED  \] ([A-Za-z_]\S*\.\S+)', text)
             raise StepFailed(('timed out; ' if code is None else '') + counts +
                              (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}'))
         if skipped and int(skipped[-1]) > 0:
