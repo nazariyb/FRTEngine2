@@ -429,13 +429,13 @@ FString ResolveSlotTexture (IBuildContext& Context, FStringView ModelPath, const
  * (frt.Texture); on the record MeshCount, MaterialCount, ImageCount and the vertex and triangle counts -
  * vertices summed over distinct POSITION accessors, triangles over primitives.
  * An external image URI whose file an importer claims is a Build | Path | Declared edge from the image's sub-entry
- * to that file's Texture record. A file with no record of its own - every buffer, and an image no available
+ * to that file's Texture record. A file with no record of its own - a buffer, and an image no available
  * importer claims (.ktx2, .webp, .dds) - is a Companion only, never an edge: the store gives a companion FILES row
  * no record (§5.2), so a path edge to it would name nothing, and the record names it through Companions. When a URI's
  * escapes decode to another path, such a companion is declared in both spellings (ResolveUri: Translate reads whichever
- * holds the file), unless the spelling not picked is a file an importer claims (an asset of its own, whose FILES row a
- * companion would class Companion and the cook would list for the packager to drop), and a claimed image's edge names the
- * spelling ResolveUri picks. The
+ * holds the file). A spelling whose file an importer claims, picked or not, is never a companion (an asset of its own,
+ * whose FILES row a companion would class Companion and the cook would list for the packager to drop; a buffer URI that
+ * names one is no companion and no edge), and a claimed image's edge names the spelling ResolveUri picks. The
  * `<stem>_mat<N>.frtmat.yml` files beside a model follow Assimp's material index and are not linked here.
  * Last, what the model imports (M9a decision 21; the G1 amendment): Hard | Declared edges from the record to its own
  * mesh:#flat, to each material Assimp imports, in Assimp's order, and to material:#default (ImporterUtils.h's
@@ -568,11 +568,12 @@ public:
 		// model's companion, like a buffer, rather than an Unclaimed file.
 		const auto isUnclaimed = [] (const FString& Target) { return FindImporterForFile(GetMountPathLeaf(Target)) == nullptr; };
 		// The spelling ResolveUri did not pick, a companion too when no importer claims it: whichever spelling holds the file,
-		// the cook lists it and the companion watch sees it. A file an importer claims never is: it is an asset of its own (a
-		// texture, or an input map a buffer URI's escape happens to spell, "Controls%2Efrtinputmap"), which a companion is not
-		// (§5.2) - the store would class its FILES row Companion, and the cook would list it for the packager to drop. Translate's
-		// probe of a claimed image's other spelling is a recorded Build:Path input of its own (ResolveSlotTexture); a buffer read
-		// from one is a recorded Build:File input.
+		// the cook lists it and the companion watch sees it. A file an importer claims never is, at either spelling (a buffer's
+		// picked one goes through isUnclaimed too, an image's is an edge): it is an asset of its own (a texture, or an input map
+		// a buffer URI's escape happens to spell, "Controls%2Efrtinputmap"), which a companion is not (§5.2) - the store would
+		// class its FILES row Companion, and the cook would list it for the packager to drop. Translate's probe of a claimed
+		// image's other spelling is a recorded Build:Path input of its own (ResolveSlotTexture); a buffer read from one is a
+		// recorded Build:File input.
 		const auto addOther = [&] (const SUriPaths& Paths)
 		{
 			if (Paths.Other && isUnclaimed(*Paths.Other))
@@ -613,10 +614,14 @@ public:
 			}
 			// Both spellings when the URI's escapes decode to another path: Translate reads whichever holds the file (ResolveUri),
 			// so the cook lists it with the model (CookedSources.txt, decision 38: a package ships no model source) and the
-			// companion watch sees its edits, whichever it is - the one not picked unless an importer claims it (addOther).
+			// companion watch sees its edits, whichever it is - but a spelling whose file an importer claims, picked or not
+			// (addOther): ResolveUri picks the decoded spelling while no file is at the name as written, so a claimed file there
+			// would be a companion or not by the order the files arrived in, and nothing analyzes the model again when the
+			// buffer appears (a companion's change only notes its owner). Translate reads such a file as the buffer's bytes when
+			// it is the one there (AssimpRecordingIo's Find; a recorded Build:File input), as it did before.
 			const FString fieldPath = FString::Format("buffers.{}.uri", i);
 			const SUriPaths paths = ResolveUri(In, DecodeJsonString(buffer.uri, In, fieldPath, Out), fieldPath, Out);
-			if (paths.Picked)
+			if (paths.Picked && isUnclaimed(*paths.Picked))
 			{
 				addCompanion(*paths.Picked);
 			}

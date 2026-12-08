@@ -497,6 +497,35 @@ TEST(GltfImporterTest, AUrisOtherSpellingIsNoCompanionWhenAnImporterClaimsItAndN
 	EXPECT_EQ(root.Companions, (std::vector<FString> { "/Project/%2E" }));
 }
 
+// The review of that fix (xf1-refix-1): nor is the spelling Analyze picks a companion when an importer claims its file, so a
+// buffer URI names the same companions whichever of its files are there when Analyze runs. "Lone%2Efrtinputmap" with only the
+// input map at the decoded spelling (the buffer not there yet: ResolveUri picks the decoded one) names the as-written spelling
+// alone, as it does once the buffer is there; "Plain.frtinputmap", with no escape, names nothing. At 9d39aa49 the picked
+// spelling was declared with no claim check: "/Project/M/Lone.frtinputmap" and "/Project/M/Plain.frtinputmap" were companions.
+TEST(GltfImporterTest, ABufferUrisPickedSpellingIsNoCompanionWhenAnImporterClaimsItsFile)
+{
+	const CImporterTree tree("Spellings picked");
+	tree.Write("M/Lone.frtinputmap", "version: 1\n");    // an input map at the decoded spelling; no file at the name as written
+	tree.Write("M/Plain.frtinputmap", "version: 1\n");   // an input map a buffer URI names with no escape
+	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
+		"buffers":[
+			{"uri":"Lone%2Efrtinputmap","byteLength":1},
+			{"uri":"Plain.frtinputmap","byteLength":1}]})");
+	ASSERT_NE(FindImporterForFile("Lone.frtinputmap"), nullptr) << "the premise: an importer claims the decoded spelling";
+	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/Lone%2Efrtinputmap" }))
+		<< "the buffer's spelling no importer claims, as when the buffer is there: never an input map";
+	EXPECT_TRUE(GetFileEdges(result, "/Project/M/model.gltf").empty()) << "a buffer names no edge";
+
+	// The buffer at the name as written: ResolveUri picks it now, and the companions are the same.
+	tree.Write("M/Lone%2Efrtinputmap", "x");
+	const SAnalyzeResult later = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(later.Status, EImportStatus::Analyzed) << DescribeDiagnostics(later).CStr();
+	EXPECT_EQ(later.Companions, result.Companions);
+}
+
 TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 {
 	const CImporterTree tree("Glb");
@@ -635,7 +664,7 @@ TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("64427e8e1c1e4fe7b7e87b7096b78309").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("fbd29c61d9064828982ef5e8dd82105a").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();

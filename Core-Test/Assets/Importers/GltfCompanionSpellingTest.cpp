@@ -7,12 +7,13 @@
 // spelling it did not pick, which Translate then reads, that file's FILES row is a Companion (the companion watch's feed), the
 // cook's CookedSources.txt lists it with the model, and no .bin is left for a package's raw copy of Content/ (the packager
 // drops what CookedSources.txt lists, Premake/tools.lua): a package ships no model source. At 41658316 Analyze named the
-// decoded spelling alone, so the file Translate read was Unclaimed and a package shipped it raw. And the spelling not picked is
-// no companion when an importer claims its file (an input map of its own, say): its row stays an asset's, the cook does not
-// list it and a package ships it by its own record's rule. Both cases judge the raw copy by the CookedSources.txt the cook
-// wrote, which the packager reads.
-// Two cases, each a scan and a cook of a one-quad model (the first also two builds of its mesh): 0.20 s and 0.09 s in
-// Development, 0.16 s and 0.11 s in Debug (2026-12-08, other worktrees building); skipped in Release (dev tools).
+// decoded spelling alone, so the file Translate read was Unclaimed and a package shipped it raw. And neither spelling is a
+// companion when an importer claims its file (an input map of its own, say), whichever one Analyze picks - which the order the
+// files arrive in decides: its row stays an asset's, the cook does not list it and a package ships it by its own record's
+// rule. Every case judges the raw copy by the CookedSources.txt the cook wrote, which the packager reads.
+// Three cases, each a scan and a cook of a one-quad model (the first also two builds of its mesh, the third a second scan):
+// 0.09 s, 0.07 s and 0.07 s in Development, 0.13 s, 0.09 s and 0.09 s in Debug (2026-12-08, other worktrees building);
+// skipped in Release (dev tools).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -174,6 +175,47 @@ TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellin
 	EXPECT_EQ(ClassOf(BufferPath), EFileClass::Companion) << "the buffer Translate reads";
 	EXPECT_EQ(ClassOf(InputMapPath), EFileClass::Asset) << "an input map of its own, no companion of the model";
 	EXPECT_TRUE(IdOf(InputMapPath).IsValid()) << "it keeps its record";
+
+	std::vector<FString> manifest;
+	const SCookResult result = CookProject(manifest);
+	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
+	std::vector<FString> expected { FString(ModelPath), FString(BufferPath) };
+	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	EXPECT_EQ(result.CookedSources, expected) << "the model and the buffer Translate read, not the input map";
+	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
+	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(InputMapPath) }) << "a package ships the input map raw and no model source";
+}
+
+// The review of that fix (xf1-refix-1): the same files, arriving in the other order. The .gltf and the input map are there
+// at the first scan and the buffer is not yet (a copy or a sync that lands the .gltf first), so Analyze picks the decoded
+// spelling, the input map's; then the buffer appears at the name as written, which the registry sees with no new Analyze of
+// the model (a companion's change only notes its owner) and which Translate reads (its I/O's first try). A file an importer
+// claims is no companion whichever spelling Analyze picks, so the registry, the cook and a package's raw copy are what the
+// files on disk give in the case above: the input map keeps its row's class and its record, CookedSources.txt lists the model
+// and the buffer, and the input map ships by its own record's rule. At 9d39aa49 Analyze declared the picked spelling with no
+// claim check: the input map's row was a Companion until the .gltf changed, the cook listed it, and the packager dropped it.
+TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisPickedSpellingIsNoCompanionWhicheverOrderTheFilesArriveIn)
+{
+	constexpr FStringLiteral BufferRelative = "Моделі/Керування%2Efrtinputmap";
+	constexpr FStringLiteral BufferPath = "/Project/Моделі/Керування%2Efrtinputmap";
+	constexpr FStringLiteral InputMapPath = "/Project/Моделі/Керування.frtinputmap";
+	SGltfDesc exported;
+	exported.BufferUri = FString("Керування%2Efrtinputmap");
+	exported.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
+	std::vector<uint8> buffer;
+	const FString json = WriteGltfJson(exported, buffer);
+	WriteContent(ModelRelative, json.View());   // the .gltf, its buffer at neither spelling yet
+	WriteMeta(ModelRelative, ModelGuid);
+	WriteContent("Моделі/Керування.frtinputmap", "version: 1\n");
+	StartRegistry();
+	EXPECT_EQ(ClassOf(InputMapPath), EFileClass::Asset) << "the spelling Analyze picked is an input map of its own, no companion";
+	EXPECT_TRUE(IdOf(InputMapPath).IsValid()) << "it keeps its record";
+
+	// The buffer at the name as written: the registry sees it, and the model is not analyzed again.
+	WriteBytes(BufferRelative, buffer);
+	Rescan({ BufferPath });
+	EXPECT_EQ(ClassOf(BufferPath), EFileClass::Companion) << "the buffer Translate reads, a companion of the model";
+	EXPECT_EQ(ClassOf(InputMapPath), EFileClass::Asset) << "still an input map of its own";
 
 	std::vector<FString> manifest;
 	const SCookResult result = CookProject(manifest);
