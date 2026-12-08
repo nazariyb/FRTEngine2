@@ -1806,14 +1806,22 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, double DeadlineSeconds
 	SDecodeOutput input = active->Output.has_value() ? std::move(*active->Output) : SDecodeOutput {};
 	active->Output.reset();
 	void* payload = active->Payload;
-	// Pinned while its type runs (xf4's review, finding 2): a Finalize may cancel the last request that holds its own load,
-	// and Cancel stops a load nobody holds at once (§8.4) - inside the call, where a slot the same Finalize makes next would
-	// take its index and its record. One InFlight count of the manager's makes the cancel pass it by; once the count goes
-	// (below, before the result is applied) the next Pump's zero-ref drain (step 1) stops the load, or makes it Cached if it
-	// published meanwhile, as for a Release inside the call. A slot nothing holds (a reload's shadow, which no request
-	// names) is not pinned: no cancel reaches it, and a count raised and dropped would queue a zero it never had.
-	const bool bPinned = Table.GetCount(Slot, ESlotCount::Public) != 0u || Table.GetCount(Slot, ESlotCount::Private) != 0u
-		|| Table.GetCount(Slot, ESlotCount::InFlight) != 0u;
+	// Pinned while its type runs (xf4's review, finding 2): a Finalize may cancel the last request that holds its own
+	// load, and Cancel stops a load nobody holds at once (§8.4) - inside the call, where it would unload the partial
+	// payload the call holds and free the slot, whose index and record a slot the same Finalize makes next would take.
+	// One InFlight count of the manager's makes the cancel pass it by; once the count goes (below, before the result is
+	// applied) the next Pump's zero-ref drain (step 1) stops the load, or makes it Cached if it published meanwhile, as
+	// for a Release inside the call. Every slot but a reload's shadow is pinned, a held one or not (xf4's refix review,
+	// finding 1): a load reaches its Finalize with nothing holding it in a Continue step after an earlier step
+	// cancelled its last holder (the deterministic pass runs every step at once, and a wait's rounds run no zero-ref
+	// drain) or in a wait after a Release earlier in the frame, and a request made inside that Finalize pins and names
+	// the slot, so its cancel reaches it. The pin queues no zero of its own: every loading slot started with a count (a
+	// request's walk pins what it starts), and its counts' last drop queued its zero, which the drain has not handled
+	// yet - it would have stopped the load - so AddRef finds that zero Queued and leaves it so (ArmZero), and the
+	// release finds no Armed zero to push; the drain checks the counts again before it acts. A reload's shadow is never
+	// pinned: no request names it (its id finds the slot it swaps into), and it holds no count, so a count raised and
+	// dropped would queue a zero it never had, and the drain would stop the shadow as a load nobody wants.
+	const bool bPinned = !active->ShadowOf.IsValid();
 	if (bPinned)
 	{
 		Table.AddRef(Slot, ESlotCount::InFlight);

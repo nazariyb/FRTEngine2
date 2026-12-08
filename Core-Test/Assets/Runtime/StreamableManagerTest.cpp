@@ -1462,20 +1462,24 @@ TEST(StreamableCallbacks, ALoadNowInsideFinalizeAssertsInAChildTheParentWaitsFor
 
 namespace
 {
+// CLoadRecords::ChunkSize: the manager makes load records in chunks of this many, as a slot index first needs one.
+constexpr uint32 LoadRecordChunk = 256u;
+
 /**
- * A Continue-type load (ContinueSteps 1) whose first Finalize call makes 64 slots - one request of 64 other assets, so the
- * closure walk makes a slot for each - and takes a 1 MiB TLSF block (inside the call, so its TLSF delta counts it), with
- * the manager's finalize pass interactive or deterministic. Making slots past the manager's load records grows them,
- * which moves every record; the load being finalized must come through whole.
+ * A Continue-type load (ContinueSteps 1) whose first Finalize call makes OtherCount slots - one request of that many other
+ * assets, so the closure walk makes a slot for each - and takes a 1 MiB TLSF block (inside the call, so its TLSF delta
+ * counts it), with the manager's finalize pass interactive or deterministic. The manager holds the load's record across
+ * the call while the slots it makes add records (past the first chunk's 256 when OtherCount is past 255: new chunks under
+ * the held record); the load being finalized must come through whole.
  */
-void RunSlotsMadeInsideFinalize (bool bDeterministic)
+void RunSlotsMadeInsideFinalize (bool bDeterministic, uint32 OtherCount = 64u)
 {
 	FRT_TEST_MEMORY_POOL();
 	CStreamableTestWorld world;
 	const SAssetId64 table = TestId(1u);
 	world.AddAsset(table, test::STestAssetTypes::ContinueIndex, { "table bytes" });
 	std::vector<SAssetId64> others;
-	for (uint32 i = 0u; i < 64u; ++i)
+	for (uint32 i = 0u; i < OtherCount; ++i)
 	{
 		others.push_back(TestId(100u + i));
 		world.AddAsset(others.back(), test::STestAssetTypes::BlobIndex, { "other" });
@@ -1503,9 +1507,17 @@ void RunSlotsMadeInsideFinalize (bool bDeterministic)
 	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
 	ASSERT_NE(block, nullptr) << "the first Finalize call made the slots";
 	ASSERT_EQ(made.size(), 1u);
+	uint32 highest = 0u;
 	for (const SAssetId64 id : others)
 	{
 		EXPECT_TRUE(world.Table.Find(id).IsValid()) << "a slot for each asset the request inside Finalize named";
+		highest = std::max(highest, world.Table.Find(id).Index);
+	}
+	if (OtherCount >= 2u * LoadRecordChunk)
+	{
+		EXPECT_LT(slot.Index, LoadRecordChunk) << "the load's record is in the first chunk";
+		EXPECT_GE(highest, 2u * LoadRecordChunk) << "and the call made slots whose records are in a third: two chunks were "
+			"added while the manager held the load's record";
 	}
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
 	EXPECT_EQ(world.Types.Continue.Finalizes, 2u) << "ContinueSteps + 1: the Continue step counted in its own record, not "
@@ -1526,11 +1538,12 @@ void RunSlotsMadeInsideFinalize (bool bDeterministic)
 }
 
 // G4-1 (S0 request 15): a Request, a non-waiting CLoadSet::Preload or a Pump-form RegisterTransient inside a type's Finalize
-// may make slots past the manager's load records, which grows and moves them. The manager keeps no reference into them
-// across the call - Finalize is handed its decoded input and payload as locals, and the record is looked up again after
-// it - so the load's Continue step, its TLSF delta (the CPU charge, §8.7) and its decoded input all reach the record that
-// publishes. Seen failing before the fix: the step counted in the moved-from record, Finalize ran three times and the
-// 1 MiB delta was lost (interactive), and the deterministic pass's pointer into the old records crashed.
+// may make slots, and with them load records. Finalize is handed its decoded input and payload as locals, and the record
+// the manager holds across the call stays where it is (CLoadRecords: chunks that never move, xf4's review, finding 1),
+// so the load's Continue step, its TLSF delta (the CPU charge, §8.7) and its decoded input all reach the record that
+// publishes. Seen failing with the records in one growing array, before G4-1's fix: the step counted in the moved-from
+// record, Finalize ran three times and the 1 MiB delta was lost (interactive), and the deterministic pass's pointer into
+// the old records crashed.
 TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheInteractivePass)
 {
 	RunSlotsMadeInsideFinalize(false);
@@ -1539,6 +1552,21 @@ TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheInteractiv
 TEST(StreamableFinalize, SlotsMadeInsideFinalizeLeaveItsLoadWholeInTheDeterministicPass)
 {
 	RunSlotsMadeInsideFinalize(true);
+}
+
+// xf4's refix review, finding 2: the 64 slots above fit in the first chunk of 256 records, made with the load's own record,
+// so they never add a chunk under the record the manager holds. 600 do: the call adds the second chunk (index 256) and
+// the third (512) while FinalizeOne holds the load's record, which must stay where it is. Seen failing with the chunks
+// kept by value (std::vector<std::array<SSlotLoad, 256>>, which moves every record as it grows): FinalizeOne's check that
+// the slot's record is still the one it holds asserted in both passes (Debug, Development); the 64-slot cases passed.
+TEST(StreamableFinalize, SlotsMadeInsideFinalizePastTwoChunksOfRecordsLeaveItsLoadWholeInTheInteractivePass)
+{
+	RunSlotsMadeInsideFinalize(false, 600u);
+}
+
+TEST(StreamableFinalize, SlotsMadeInsideFinalizePastTwoChunksOfRecordsLeaveItsLoadWholeInTheDeterministicPass)
+{
+	RunSlotsMadeInsideFinalize(true, 600u);
 }
 
 namespace
@@ -1638,15 +1666,12 @@ struct SFailingWithPayloadsTypes
 		(void)Registry.Register(Failing.GetInfo());
 	}
 };
-}
 
-// xf4's review, finding 1: a type's Unload may make slots too (nothing forbids a non-waiting Request in it), and the manager
-// holds the load's record across it - here a failed load's two: FinalizeOne's of the partial payload and FailSlot's
-// discard of the worker-built one, each of whose Unloads requests 64 other assets, a slot each, past the records there
-// were. The records never move (CLoadRecords), so the failure lands in the load's own record: Failed, each payload unloaded
-// and destroyed once, and the 128 other loads intact. Seen failing with the records in one growing array (41658316's and
-// f69ce4d5's): the writes after each Unload went to the moved-from records.
-TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
+/**
+ * A failed load's two Unloads - FinalizeOne's of the partial payload, then FailSlot's discard of the worker-built one -
+ * each request PerUnload other assets, a slot each, while the manager holds the load's record.
+ */
+void RunSlotsMadeInsideAFailedLoadsUnloads (uint32 PerUnload)
 {
 	SFailingWithPayloadsTypes types;
 	SStreamableWorldDesc desc;
@@ -1655,7 +1680,7 @@ TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
 	const SAssetId64 failing = TestId(1u);
 	world.AddAsset(failing, SFailingWithPayloadsTypes::FailingIndex, { "failing bytes" });
 	std::vector<SAssetId64> others;
-	for (uint32 i = 0u; i < 128u; ++i)
+	for (uint32 i = 0u; i < 2u * PerUnload; ++i)
 	{
 		others.push_back(TestId(100u + i));
 		world.AddAsset(others.back(), test::STestAssetTypes::BlobIndex, { "other" });
@@ -1663,10 +1688,10 @@ TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
 	std::vector<CStreamableHandle> made;
 	types.Failing.UnloadHook = [&] ()
 	{
-		const size_t first = made.size() * 64u;
+		const size_t first = made.size() * PerUnload;
 		if (first < others.size())
 		{
-			made.push_back(world.Get().Request(std::span<const SAssetId64>(others).subspan(first, 64u)));
+			made.push_back(world.Get().Request(std::span<const SAssetId64>(others).subspan(first, PerUnload)));
 		}
 	};
 
@@ -1678,10 +1703,18 @@ TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
 	EXPECT_EQ(world.TextOf(slot), "failing:failed") << "its Failed placeholder";
 	EXPECT_EQ(types.Failing.Unloads, 2u) << "the partial payload (FinalizeOne), then the worker-built one (FailSlot's discard)";
 	EXPECT_EQ(types.Failing.Destroyed, 2u);
-	ASSERT_EQ(made.size(), 2u) << "each Unload made its 64 slots";
-	for (const SAssetId64 id : others)
+	ASSERT_EQ(made.size(), 2u) << "each Unload made its slots";
+	uint32 highest[2] = { 0u, 0u };
+	for (size_t i = 0u; i < others.size(); ++i)
 	{
-		EXPECT_TRUE(world.Table.Find(id).IsValid()) << "a slot for each asset a request inside Unload named";
+		EXPECT_TRUE(world.Table.Find(others[i]).IsValid()) << "a slot for each asset a request inside Unload named";
+		highest[i / PerUnload] = std::max(highest[i / PerUnload], world.Table.Find(others[i]).Index);
+	}
+	if (PerUnload >= LoadRecordChunk)
+	{
+		EXPECT_LT(slot.Index, LoadRecordChunk) << "the load's record is in the first chunk";
+		EXPECT_GE(highest[0], LoadRecordChunk) << "the first Unload added a chunk of records under the held record";
+		EXPECT_GE(highest[1], 2u * LoadRecordChunk) << "and the second another";
 	}
 	for (CStreamableHandle& request : made)
 	{
@@ -1700,15 +1733,38 @@ TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
 	EXPECT_EQ(world.LeakedSlots, 0u);
 	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
+}
+
+// xf4's review, finding 1: a type's Unload may make slots too (nothing forbids a non-waiting Request in it), and the manager
+// holds the load's record across it - here a failed load's two Unloads, each of which requests 64 other assets, a slot
+// each. The records never move (CLoadRecords), so the failure lands in the load's own record: Failed, each payload
+// unloaded and destroyed once, and the other loads intact. Seen failing with the records in one growing array (41658316's
+// and f69ce4d5's): the writes after each Unload went to the moved-from records.
+TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsLeaveItsRecordWhole)
+{
+	RunSlotsMadeInsideAFailedLoadsUnloads(64u);
+}
+
+// xf4's refix review, finding 2: the 128 slots above fit in the first chunk of records, made with the load's own; 300 per
+// Unload add the second chunk (index 256) in the first Unload and the third (512) in the second, each under the record
+// the manager holds. Seen failing with the chunks kept by value (std::vector<std::array<SSlotLoad, 256>>, which moves
+// every record as it grows): the writes after the Unloads went to freed records - an access violation in Debug, heap
+// corruption in Development; the 64-per-Unload case passed.
+TEST(StreamableFinalize, SlotsMadeInsideAFailedLoadsUnloadsPastTwoChunksOfRecordsLeaveItsRecordWhole)
+{
+	RunSlotsMadeInsideAFailedLoadsUnloads(300u);
+}
 
 namespace
 {
 /**
  * A Continue-type load (ContinueSteps 1) whose first Finalize call cancels the request that is its only holder, then
  * requests 64 other assets - so, were its slot freed by the cancel, the first of them would take its index - with the
- * manager's finalize pass interactive or deterministic.
+ * manager's finalize pass interactive or deterministic. With bCancelOwnIdInStep1 (ContinueSteps 2), its second call - with
+ * nothing holding the load any more, reached through a wait that runs no zero-ref drain - requests its own id and cancels
+ * that request too, while the load's partial payload exists.
  */
-void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
+void RunFinalizeCancelsItsOwnLoad (bool bDeterministic, bool bCancelOwnIdInStep1 = false)
 {
 	CStreamableTestWorld world;
 	const SAssetId64 table = TestId(1u);
@@ -1723,10 +1779,11 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 	{
 		world.Engine().SetDeterministic(true, 0u);
 	}
-	world.Types.Continue.ContinueSteps = 1u;
+	world.Types.Continue.ContinueSteps = bCancelOwnIdInStep1 ? 2u : 1u;
 	CStreamableHandle handle;
 	std::vector<CStreamableHandle> made;
 	uint32 countsInside = ~0u;
+	bool bOwnIdCancelled = false;
 	HAsset slot;
 	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
 	{
@@ -1736,11 +1793,24 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 			countsInside = world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private);
 			made.push_back(world.Get().Request(std::span<const SAssetId64>(others)));
 		}
+		else if (bCancelOwnIdInStep1 && Ctx.Step == 1u && !bOwnIdCancelled)
+		{
+			bOwnIdCancelled = true;
+			EXPECT_EQ(world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private), 0u)
+				<< "nothing holds the load in its second call: step 0's cancel dropped its only holder";
+			CStreamableHandle own = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+			own.Cancel();
+			EXPECT_TRUE(world.Table.IsLive(slot) && world.StateOf(slot) == EAssetState::Finalizing)
+				<< "a cancel of its own id inside its Finalize leaves its slot to the call";
+			EXPECT_EQ(world.Types.Continue.Destroyed, 0u)
+				<< "and does not unload the partial payload the running Finalize holds";
+		}
 	};
 
 	handle = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
 	slot = handle.GetSlot();
-	ASSERT_TRUE(WaitFor(world, [&] { return !made.empty(); }));
+	// A wait's rounds run no zero-ref drain (§8.11): the interactive pass's second call runs in the next round of this one.
+	ASSERT_TRUE(WaitFor(world, [&] { return bCancelOwnIdInStep1 ? bOwnIdCancelled : !made.empty(); }));
 	EXPECT_EQ(countsInside, 0u) << "the cancel dropped the load's only holder inside its Finalize";
 	ASSERT_TRUE(made[0].WaitUntilComplete(10.0));
 	EXPECT_FALSE(made[0].HasFailures());
@@ -1756,7 +1826,7 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 	world.Pump();
 	EXPECT_TRUE(!world.Table.IsLive(slot) || world.StateOf(slot) == EAssetState::Cached)
 		<< "state " << static_cast<int32>(world.StateOf(slot));
-	EXPECT_LE(world.Types.Continue.Finalizes, 2u);
+	EXPECT_LE(world.Types.Continue.Finalizes, world.Types.Continue.ContinueSteps + 1u);
 	made.clear();
 	world.ShutDown();
 	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "its one partial payload, destroyed once";
@@ -1779,6 +1849,76 @@ TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheIn
 TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheDeterministicPass)
 {
 	RunFinalizeCancelsItsOwnLoad(true);
+}
+
+// xf4's refix review, finding 1: a load can reach its Finalize with nothing holding it - a Continue step after an
+// earlier step cancelled its last holder (the deterministic pass runs every step in one pass; a wait's rounds run no
+// zero-ref drain, so the interactive pass's next step runs in the next round) - and that Finalize may still request its
+// own id and cancel the request. The manager pins every slot it finalizes but a reload's shadow, so the cancel leaves
+// the slot to the call. Seen failing at 9d39aa49, whose pin was only on a slot already holding a count: the cancel
+// aborted the load inside the call - its partial payload unloaded under the running Finalize - and freed its slot, and
+// FinalizeOne's check that the slot is still the load's asserted (Debug, Development; in Release the hook's checks
+// failed).
+TEST(StreamableFinalize, AStepThatCancelsItsOwnIdAfterItsLastHolderWentKeepsItsLoadInTheInteractivePass)
+{
+	RunFinalizeCancelsItsOwnLoad(false, true);
+}
+
+TEST(StreamableFinalize, AStepThatCancelsItsOwnIdAfterItsLastHolderWentKeepsItsLoadInTheDeterministicPass)
+{
+	RunFinalizeCancelsItsOwnLoad(true, true);
+}
+
+// xf4's refix review, finding 1 (the wait): a deterministic wait finalizes, in issue order, every load keyed up to the
+// newest request it waits for (§8.4) - a load whose request was Released earlier in the frame included, since a wait
+// runs no zero-ref drain - so that load's Finalize runs with nothing holding it. A cancel of its own id inside that
+// Finalize leaves the slot to the call (the manager's pin), and the load publishes whole; the next Pump's drain makes
+// it Cached, as for any load released before it published. Seen failing at 9d39aa49 as the case above: the partial
+// payload unloaded inside the call and the slot freed, then FinalizeOne's assert (Debug, Development).
+TEST(StreamableFinalize, ADeterministicWaitFinalizesALoadReleasedBeforeItWholeThoughItsFinalizeCancelsItsOwnId)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 table = TestId(1u);
+	const SAssetId64 later = TestId(2u);
+	world.AddAsset(table, test::STestAssetTypes::ContinueIndex, { "table bytes" });
+	world.AddAsset(later, test::STestAssetTypes::BlobIndex, { "later" });
+	world.Engine().SetDeterministic(true, 0u);
+	world.Types.Continue.ContinueSteps = 2u;
+	HAsset slot;
+	bool bOwnIdCancelled = false;
+	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
+	{
+		if (Ctx.Step == 1u && !bOwnIdCancelled)
+		{
+			bOwnIdCancelled = true;
+			EXPECT_EQ(world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private), 0u)
+				<< "nothing holds the load: its request was released before the wait";
+			CStreamableHandle own = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+			own.Cancel();
+			EXPECT_TRUE(world.Table.IsLive(slot) && world.StateOf(slot) == EAssetState::Finalizing)
+				<< "a cancel of its own id inside its Finalize leaves its slot to the call";
+			EXPECT_EQ(world.Types.Continue.Destroyed, 0u)
+				<< "and does not unload the partial payload the running Finalize holds";
+		}
+	};
+
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+	slot = first.GetSlot();
+	CStreamableHandle second = world.Get().Request(std::span<const SAssetId64>(&later, 1u));
+	first.Release();   // its zero is queued for the next Pump's drain, which the wait below does not run
+	ASSERT_TRUE(second.WaitUntilComplete(10.0));
+	EXPECT_TRUE(bOwnIdCancelled) << "the wait finalized the released load, keyed before the request it waits for";
+	EXPECT_EQ(world.Types.Continue.Finalizes, 3u) << "ContinueSteps + 1, each step counted in the load's own record";
+	ASSERT_TRUE(world.Table.IsLive(slot));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "table bytes") << "its last step read its decoded bytes whole";
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Cached) << "nothing holds it: the drain keeps it in the soft cache";
+	second.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "its one partial payload, published and unloaded once";
+	EXPECT_EQ(world.LeakedSlots, 0u);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
 
 

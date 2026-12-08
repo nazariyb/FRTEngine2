@@ -432,8 +432,10 @@ struct SBatch final : public platform::IIoCompletionSink
 
 	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
 	{
-		// Only posts. The lock is held while it notifies, so the pool, which frees this batch only after it saw every
-		// group under the same lock, never frees it under this call.
+		// Posts the statuses and wakes the pool; and at the last report of a batch whose pool went with it in flight,
+		// frees the jobs the batch was given (Orphan: the one exception to "a sink only posts", IoBackend.h). The lock
+		// is held while it notifies, so the pool, which frees this batch only after it saw every group under the same
+		// lock, never frees it under this call.
 		const std::lock_guard lock(Shared->Mutex);
 		for (const platform::SIoGroupStatus& status : Groups)
 		{
