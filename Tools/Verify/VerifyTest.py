@@ -383,12 +383,17 @@ CHILD_CORE_TEST_OUTPUT = (
 
 def fake_suite_run(code, output, report=None, commands=None):
     """Verify's run() for a Core-Test run that ends with Code after writing Output to its log and, when Report is not None,
-    Report to the file its --gtest_output=json: switch names (a run that completed); each command line into Commands."""
+    Report to the file its --gtest_output=json: switch names (a run that completed); each command line into Commands. As
+    the vendored GoogleTest does, a switch naming a path with a non-ASCII character gets no report and exit code 3 whatever
+    the run did: its posix::FOpen widens the path's UTF-8 bytes one by one, finds no such folder, logs FATAL "Unable to
+    open file" after the totals and aborts (seen with Core-Test Development at 6d930548 over a folder named Ігри游戏)."""
     def fake_run(command, log, **_):
         if commands is not None:
             commands.append(command)
         Path(log).write_text(output, encoding='utf-8')
         for part in map(str, command):
+            if part.startswith(REPORT_SWITCH) and not part.isascii():
+                return 3, 1.0
             if report is not None and part.startswith(REPORT_SWITCH):
                 Path(part[len(REPORT_SWITCH):]).write_text(report, encoding='utf-8')
         return code, 1.0
@@ -400,7 +405,8 @@ class GateListWhenATestFailed(unittest.TestCase):
     decision 56, N8's request; the brief's gate-list hygiene), against one listing of the executable's tests; a listing
     that fails is named once. And what both Core-Test steps say of a run that failed: a completed run's failed tests and
     their number are its JSON report's, never a child Core-Test's quoted in a failure message; one that ended without its
-    summary (no report) says so with its exit code and names what its own lines say failed before."""
+    summary (no report) says so with its exit code and names what its own lines say failed before. Where GoogleTest could
+    write no report (a log folder whose path is not ASCII) the step asks for none and the log's own lines say both."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -409,6 +415,13 @@ class GateListWhenATestFailed(unittest.TestCase):
         (self.binaries / 'Core-Test-Development-Default.exe').write_bytes(b'')
         self.gate = verify.Gate(verify.parse_options(['--quick']))
         self.log = self.binaries / 'core-test.log'
+
+    def needs_report(self):
+        """Skips a case that needs the steps to ask for GoogleTest's report when this machine's temporary folder, which holds
+        the case's log, has a path GoogleTest cannot write to (not ASCII): the steps ask for none there (Gate.gtest_report),
+        which test_a_log_folder_googletest_cannot_write_to_gets_no_report_switch covers on every machine."""
+        if not str(self.log).isascii():
+            self.skipTest(f'the temporary folder {self.log.parent} is not ASCII: GoogleTest could write no report there')
 
     def core_test(self, code, output, listing=None, listing_code=0, report=None, commands=None):
         """Core-Test's step with the suite's run answering Code and Output (and writing Report, when not None, as its JSON
@@ -444,6 +457,7 @@ class GateListWhenATestFailed(unittest.TestCase):
                 return failure
 
     def test_a_failing_suite_also_names_the_gate_tests_it_lost(self):
+        self.needs_report()
         result, listings = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n',
                                           listing_of(drop={'MaterialTypeTest.*'}), report=gtest_report(['A.B']))
         self.assertIsInstance(result, verify.StepFailed)
@@ -459,6 +473,7 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertIn('missing or disabled: CoreSchemaLockTest.*', str(result))
 
     def test_a_failing_suite_with_every_gate_test_says_only_what_failed(self):
+        self.needs_report()
         result, listings = self.core_test(1, '[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n', report=gtest_report(['A.B']))
         self.assertEqual(len(listings), 1)
         self.assertTrue(str(result).startswith('0 passed, 1 failed: '), str(result))
@@ -469,6 +484,7 @@ class GateListWhenATestFailed(unittest.TestCase):
         # names every failure: a typed test as its suite's Prefix/<n>, a parameterized one with its /<name>, and one outside
         # a suite's tests (a SetUpTestSuite's, which the brief log shows only as its message). More than five: the count is
         # all of them, the names the first five. A step that failed keeps the report beside its log.
+        self.needs_report()
         totals = '[==========] 14 tests from 5 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n'
         brief = ('[  FAILED  ] A.B (5 ms)\n[  FAILED  ] Typed/0.C, where TypeParam = int (1 ms)\n'
                  '[  FAILED  ] Checks/D.E/Inline, where GetParam() = false (2 ms)\n'
@@ -512,6 +528,7 @@ class GateListWhenATestFailed(unittest.TestCase):
         # the brief printer never prints the totals and GoogleTest never writes the report, so the step says the process
         # ended without its summary, keeps the exit code and names only what failed before it - no count, no "N passed".
         # A report an earlier run left beside the log is not this run's.
+        self.needs_report()
         crashed = ('[  FAILED  ] A.B (5 ms)\nP:\\Core-Test\\C.cpp(10): error: Expected equality\n'
                    'ASSERT FAILED: LoadOf(Slot) == &load && load.bActive\n')
         expected = 'ended without its summary (exit code 2147483651); 1 failed before that: A.B'
@@ -541,6 +558,7 @@ class GateListWhenATestFailed(unittest.TestCase):
 
     def test_a_green_run_says_its_totals_and_leaves_no_report(self):
         # Both steps ask GoogleTest for its report beside the log; a run that passed needs none and leaves none there.
+        self.needs_report()
         report = self.log.with_suffix('.json')
         totals = ('[==========] 15 tests from 4 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n'
                   '[  SKIPPED ] 3 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n')
@@ -556,6 +574,60 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertEqual(commands[1], [self.binaries / 'Core-Test-Development-Default.exe', '--gtest_brief=1',
                                        f'--gtest_filter={verify.GPU_TESTS_FILTER}', REPORT_SWITCH + str(report)])
         self.assertFalse(report.exists())
+
+    def test_a_log_folder_googletest_cannot_write_to_gets_no_report_switch(self):
+        # Review finding xf7-1: a checkout under a non-ASCII path (README: FRT.bat takes any path, D:\Ігри 游戏) puts the
+        # steps' logs there. GoogleTest cannot open a report at such a path (fake_suite_run: no report and exit code 3 after
+        # the totals), so a green suite would fail as "ended without its summary (exit code 3)". The steps ask for no
+        # report there, and a green run passes as it did before the report; one an earlier run left there is still removed.
+        self.log = self.binaries / 'Ігри 游戏 😀' / 'core-test.log'
+        self.log.parent.mkdir()
+        exe = self.binaries / 'Core-Test-Development-Default.exe'
+        commands = []
+        totals = ('[==========] 15 tests from 4 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n'
+                  '[  SKIPPED ] 3 tests.\n\n  YOU HAVE 2 DISABLED TESTS\n\n')
+        self.log.with_suffix('.json').write_text(gtest_report(['X.Y']), encoding='utf-8')
+        result, _ = self.core_test(0, totals, commands=commands)
+        self.assertEqual(result, '10 passed, 3 skipped, 2 disabled')
+        self.assertFalse(self.log.with_suffix('.json').exists())
+        result = self.core_test_gpu(0, '[==========] 1 test from 1 test suite ran. (9 ms total)\n[  PASSED  ] 1 test.\n',
+                                    ['A.BGpuTest'], commands=commands)
+        self.assertEqual(result, '1 of 1 GPU test(s) passed')
+        self.assertEqual(commands, [[exe, '--gtest_brief=1'], [exe, '--gtest_brief=1', f'--gtest_filter={verify.GPU_TESTS_FILTER}']])
+
+    def test_without_a_report_a_runs_own_lines_say_whether_it_completed_and_what_failed(self):
+        # Where the steps ask for no report (above), the log alone says it. The run completed when it holds the brief
+        # printer's totals, "[==========] <n> tests from <m> test suites ran.", that no "[==========] Running <n> tests from
+        # <m> test suites." of the same counts opens: the unbriefed printer starts every run with that line (a child
+        # Core-Test's output a failure message quotes), the brief one never. Its failed tests are its own lines'
+        # (own_failed_names). So a child's totals quoted by a test the run then crashed in are not the run's, and a crashed
+        # child's start, quoted with no totals, does not take the run's own.
+        self.log = self.binaries / 'Ігри 游戏 😀' / 'core-test.log'
+        self.log.parent.mkdir()
+        parent = 'GeometryPoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone'
+        message = ('P:\\Core-Test\\Assets\\Types\\GeometryPoolListenerTest.cpp(82): error: Value of: '
+                   'result.Output.Contains("[  FAILED  ] 2 tests,")\n  Actual: false\nExpected: true\n')
+        failing = message + CHILD_CORE_TEST_OUTPUT + f'[  FAILED  ] {parent} (41 ms)\n[  FAILED  ] X.Y (1 ms)\n'
+        totals = '[==========] 12 tests from 3 test suites ran. (90 ms total)\n[  PASSED  ] 10 tests.\n'
+        crashed_child = ('[==========] Running 2 tests from 1 test suite.\n[----------] 2 tests from GeometryPoolListener\n'
+                         '[ RUN      ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled\n')
+        listed = [parent, 'X.Y', *(f'P.Q{i}' for i in range(10))]
+        for step, counts in (('Core-Test', '10 passed'), ('GPU tests', '10 of 12 GPU test(s) passed')):
+            for code, output, says in (
+                    (1, failing + totals, f'{counts}, 2 failed: {parent}, X.Y'),
+                    (0xC0000005, failing + totals, f'{counts}, 2 failed: {parent}, X.Y; exit code 3221225477'),
+                    (1, message + crashed_child + f'[  FAILED  ] {parent} (41 ms)\n' + totals, f'{counts}, 1 failed: {parent}'),
+                    (0x80000003, failing + 'ASSERT FAILED: LoadOf(Slot) == &load && load.bActive\n',
+                     f'ended without its summary (exit code 2147483651); 2 failed before that: {parent}, X.Y'),
+                    (0xC00000FD, message + CHILD_CORE_TEST_OUTPUT, 'ended without its summary (exit code 3221225725)'),
+                    (None, '[  FAILED  ] X.Y (1 ms)\n', 'timed out; ended without its summary (killed); 1 failed before that: X.Y')):
+                with self.subTest(step=step, code=code, says=says):
+                    if step == 'Core-Test':
+                        result, _ = self.core_test(code, output)
+                    else:
+                        result = self.core_test_gpu(code, output, listed)
+                    self.assertIsInstance(result, verify.StepFailed)
+                    self.assertEqual(str(result), says)
 
     def test_a_passing_suite_fails_on_a_lost_or_disabled_gate_test_and_passes_without(self):
         gate = "; the gate's tests are missing or disabled: "
@@ -647,6 +719,24 @@ class GtestNames(unittest.TestCase):
                 '[  FAILED  ] P.Q (9 ms)\r\n[  FAILED  ] C.D (3 ms)\n[  FAILED  ] Typed/0.E, where TypeParam = int (1 ms)\n'
                 '[  FAILED  ] S.DISABLED_F (1 ms)\n[  FAILED  ] A.B (5 ms)\n')
         self.assertEqual(verify.Gate.own_failed_names(text), ['A.B', 'P.Q', 'C.D', 'Typed/0.E'])
+
+    def test_a_brief_runs_own_totals(self):
+        # Whether a run's own lines hold its totals (a run that completed, where no report was asked for): the brief
+        # printer's "ran." line, singular or plural, with or without its time; never one a quoted child's "Running" line of
+        # the same counts opens, nor one quoted inside an expression; a crashed child's start of other counts takes none.
+        own = '[==========] 12 tests from 3 test suites ran. (90 ms total)\n[  PASSED  ] 10 tests.\n'
+        child_start = '[==========] Running 2 tests from 1 test suite.\n'
+        child_totals = '[==========] 2 tests from 1 test suite ran. (0 ms total)\n[  PASSED  ] 1 test.\n'
+        for text, holds in ((own, True),
+                            ('[==========] 1 test from 1 test suite ran.\r\n[  PASSED  ] 1 test.\n', True),
+                            (child_start + child_totals, False),
+                            (child_start + '[ RUN      ] A.B\n', False),
+                            (child_start + '[ RUN      ] A.B\n[  FAILED  ] P.Q (1 ms)\n' + own, True),
+                            (child_start + child_totals + '[  FAILED  ] P.Q (1 ms)\n' + own, True),
+                            ('Value of: Contains("[==========] 2 tests from 1 test suite ran.")\n', False),
+                            ('', False)):
+            with self.subTest(text=text):
+                self.assertEqual(verify.Gate.own_totals(text), holds)
 
     def test_the_disabled_rule(self):
         for name, disabled in (('A.B', False), ('A.DISABLED_B', True), ('DISABLED_A.B', True), ('P/DISABLED_A.B/0', True),

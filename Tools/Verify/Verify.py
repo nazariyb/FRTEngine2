@@ -1346,7 +1346,7 @@ class Gate:
         if not exe.exists():
             raise StepFailed(f'no {exe.name}')
         report = self.gtest_report(log)
-        code, seconds = run([exe, '--gtest_brief=1', f'--gtest_output=json:{report}'], log, cwd=ROOT, env=self.env_for(log),
+        code, seconds = run([exe, '--gtest_brief=1', *self.gtest_output(report)], log, cwd=ROOT, env=self.env_for(log),
                             timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
@@ -1364,7 +1364,8 @@ class Gate:
         gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
             raise StepFailed(self.failed_run(code, counts, text, report) + gate)
-        report.unlink(missing_ok=True)
+        if report is not None:
+            report.unlink(missing_ok=True)
         if problems:
             raise StepFailed(counts + gate)
         return counts
@@ -1372,11 +1373,21 @@ class Gate:
     @staticmethod
     def gtest_report(log):
         """Where a Core-Test step's run writes GoogleTest's JSON report (--gtest_output=json:<file>): beside Log, as its test
-        listing is, kept when the step fails. Any earlier report there is removed first, so a report read after the run is
-        that run's own."""
+        listing is, kept when the step fails; None where GoogleTest cannot write it, and the step asks for none. Any earlier
+        report there is removed first, so a report read after the run is that run's own. GoogleTest's posix::FOpen
+        (gtest-port.h) widens the path's bytes one by one (a codecvt of the "C" locale) before _wfopen, and Core-Test's
+        argv is UTF-8 (Utf8CodePage.manifest): a path with any non-ASCII character - a checkout under D:\\Ігри, which
+        FRT.bat takes (README) - names a folder that does not exist, and GoogleTest logs FATAL "Unable to open file" after
+        the run's totals and aborts (exit code 3), failing a green suite. Without a report the log's own lines tell what
+        the report would (failed_run)."""
         report = Path(log).with_suffix('.json')
         report.unlink(missing_ok=True)
-        return report
+        return report if str(report).isascii() else None
+
+    @staticmethod
+    def gtest_output(report):
+        """The switch that asks GoogleTest for its JSON report at Report (gtest_report), none when Report is None."""
+        return [] if report is None else [f'--gtest_output=json:{report}']
 
     @staticmethod
     def gtest_report_document(report):
@@ -1391,8 +1402,9 @@ class Gate:
     @classmethod
     def failed_run(cls, code, counts, text, report):
         """What a Core-Test step says of its run that failed: exit code Code (None: it timed out and was killed), Counts its
-        totals as the log Text has them, Report its JSON report. Both steps run --gtest_brief=1 with --gtest_output=json:
-        GoogleTest writes the report at the end of the run, right after the brief printer's totals ("[==========] <n> tests
+        totals as the log Text has them, Report its JSON report. Both steps run --gtest_brief=1 with --gtest_output=json
+        wherever GoogleTest can write the report (gtest_report). GoogleTest writes it at the end of the run, right after
+        the brief printer's totals ("[==========] <n> tests
         from <m> test suites ran.", "[  PASSED  ] <n> tests."), so a report is the sign that the run completed, and the
         failed tests and their number are the report's (report_failed_names). A run that did not - an frt_assert's
         breakpoint or a stack overflow, which GoogleTest's SEH handler passes on, a fail-fast, an abort, the timeout's
@@ -1400,15 +1412,20 @@ class Gate:
         names the tests the run's own lines say failed before it (own_failed_names), with no count or totals from the log.
         The brief printer never prints a "[  FAILED  ] <n> test(s), listed below:" summary or a failed count: one in the
         log is a child Core-Test's that a failure message quotes, so none is ever read. A completed run's exit code other
-        than RUN_ALL_TESTS' 1 (a crash after the summary) is kept too."""
+        than RUN_ALL_TESTS' 1 (a crash after the summary) is kept too. Report None: the step asked for no report
+        (gtest_report: GoogleTest could not write it there), and the log's own lines say both whether the run completed
+        (own_totals) and what failed (own_failed_names; a failure outside a suite's tests, which the brief log shows only
+        as its message, goes unnamed there)."""
         exit_text = 'killed' if code is None else f'exit code {code}'
         timed_out = 'timed out; ' if code is None else ''
-        document = cls.gtest_report_document(report)
-        if document is None:
+        document = None if report is None else cls.gtest_report_document(report)
+        if document is not None:
+            names = cls.report_failed_names(document)
+        else:
             names = cls.own_failed_names(text)
-            return (timed_out + f'ended without its summary ({exit_text})' +
-                    (f'; {len(names)} failed before that: ' + ', '.join(names[:5]) if names else ''))
-        names = cls.report_failed_names(document)
+            if report is not None or not cls.own_totals(text):
+                return (timed_out + f'ended without its summary ({exit_text})' +
+                        (f'; {len(names)} failed before that: ' + ', '.join(names[:5]) if names else ''))
         if not names:
             return timed_out + counts + f', {exit_text}'
         return (timed_out + counts + f', {len(names)} failed: ' + ', '.join(names[:5]) +
@@ -1441,11 +1458,11 @@ class Gate:
     @classmethod
     def own_failed_names(cls, text):
         """The tests a brief run's own lines in Text say failed, each once, in order: its "[  FAILED  ] Suite.Test (<n> ms)"
-        lines, for a run that ended before its report. A failure message may quote a child Core-Test's whole unbriefed
-        output (GeometryPoolListenerTest and TexturePoolListenerTest stream it into theirs), whose test ends look the same;
-        but the unbriefed printer opens each test with "[ RUN      ] Suite.Test", which the brief one never prints, so an
-        end whose start the text holds is the child's. A DISABLED_ test is never the run's own either: Verify never asks
-        for those."""
+        lines, for a run that ended before its report or was asked for none. A failure message may quote a child
+        Core-Test's whole unbriefed output (GeometryPoolListenerTest and TexturePoolListenerTest stream it into theirs),
+        whose test ends look the same; but the unbriefed printer opens each test with "[ RUN      ] Suite.Test", which the
+        brief one never prints, so an end whose start the text holds is the child's. A DISABLED_ test is never the run's
+        own either: Verify never asks for those."""
         started, names = {}, []
         for line in text.splitlines():
             start = cls.GTEST_TEST_START.fullmatch(line)
@@ -1461,6 +1478,33 @@ class Gate:
             elif kind == '  FAILED  ' and not cls.gtest_disabled(name):
                 names.append(name)
         return list(dict.fromkeys(names))
+
+    # A run's start and its totals as GoogleTest's printers write them: "[==========] Running <n> tests from <m> test
+    # suites.", which only the unbriefed printer writes, and "[==========] <n> tests from <m> test suites ran." (both; the
+    # same counts, "1 test" and "1 test suite" singular), " (<t> ms total)" after it.
+    GTEST_RUN_START = re.compile(r'\[==========\] Running (\d+ tests? from \d+ test suites?)\.\s*')
+    GTEST_RUN_TOTALS = re.compile(r'\[==========\] (\d+ tests? from \d+ test suites?) ran\.(?: \(\d+ ms total\))?\s*')
+
+    @classmethod
+    def own_totals(cls, text):
+        """Whether a brief run's own lines in Text hold its totals, which GoogleTest prints when the run completed: for a run
+        asked for no report (gtest_report). A child Core-Test's unbriefed output that a failure message quotes holds totals
+        too, but the unbriefed printer opens each run with "[==========] Running <n> tests from <m> test suites.", which
+        the brief one never prints: totals that a start of the same counts opens are the child's, and a crashed child's
+        start, which has none, takes no others."""
+        started = {}
+        for line in text.splitlines():
+            start = cls.GTEST_RUN_START.fullmatch(line)
+            if start:
+                started[start.group(1)] = started.get(start.group(1), 0) + 1
+                continue
+            totals = cls.GTEST_RUN_TOTALS.fullmatch(line)
+            if not totals:
+                continue
+            if not started.get(totals.group(1)):
+                return True
+            started[totals.group(1)] -= 1
+        return False
 
     def core_test_gpu(self, log, config):
         """M8 decision 40: Config's Core-Test over GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the caller's GPU lock. It
@@ -1482,7 +1526,7 @@ class Gate:
             return f'0 GPU tests (none compiled){disabled}'
         env = dict(self.env_for(log), FRT_GPU_TESTS='1')
         report = self.gtest_report(log)
-        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}', f'--gtest_output=json:{report}'], log,
+        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}', *self.gtest_output(report)], log,
                       cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
@@ -1491,7 +1535,8 @@ class Gate:
         counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
         if code != 0:
             raise StepFailed(self.failed_run(code, counts, text, report))
-        report.unlink(missing_ok=True)
+        if report is not None:
+            report.unlink(missing_ok=True)
         if skipped and int(skipped[-1]) > 0:
             raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')
         if ran != len(enabled):
