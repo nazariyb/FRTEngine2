@@ -227,7 +227,9 @@ public:
 	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
 	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
 	// No used mesh waits to be issued, no batch is in flight and no drawn model lacks its BLAS; a pending compaction is not
-	// work (decision 26).
+	// work (decision 26). The drawn models are those of the latest Update (a use added since the GPU tick before, a model
+	// EnsureBlas named since the last one), not every GPU use: a hidden model keeps its use for 600 Updates and asks for no
+	// BLAS (cross-piece finding G4-6).
 	[[nodiscard]] bool IsIdle () const override;
 	// False from a failed write of Owner's version (from its batch's report on, before a tick takes it in), or the cancel of
 	// a replacement that had superseded its pending one, until another replacement is admitted (true while that one is on

@@ -38,8 +38,11 @@
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
 // - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
 //   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
-//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; Remove(mesh) releases
-//   the BLAS built from it; a failed build logs once, is not built again for the same inputs and holds up no idle.
+//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; a hidden model's kept
+//   use asks for no BLAS, so a mesh published for it leaves the pool idle (G4-6); Remove(mesh) releases the BLAS built from
+//   it; a failed build logs once (saying its model is not drawn, G4-11), is not built again for the same inputs and holds up
+//   no idle.
+// - G3-5: a replacement whose first write fails leaves the version drawn reporting its own payload's ContentVersion.
 // - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
 //   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
 //   with one line after the seam's bound, publishes nothing, shows in the wait figures and publishes once it reports.
@@ -1996,6 +1999,45 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	world.Pool.ReleaseBlas(modelA);
 	world.Pool.Remove(meshA);
 	world.Tick();
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, AHiddenModelsKeptUseAsksForNoBlasSoAMeshPublishedForItLeavesThePoolIdle)
+{
+	// Cross-piece finding G4-6: decision 26's idle counts the BLASes of the models drawn in the latest Update, not every GPU
+	// use. A model drawn once while its mesh had no published buffers (its write refused: no BLAS can be built) and hidden
+	// since keeps its use until today's 600-Update rule; its mesh published by a reload is used by no drawn model, so the pool
+	// is idle at once. Drawn again, the model gets its BLAS in that Update.
+	CGeometryWorld world;
+	const test::CLogCapture capture;
+	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
+	const SSyntheticMesh second = world.Mesh(80u, 300u, 5u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	const HAsset model = world.AddModel("Model A", mesh);
+	world.Gate.RefuseGroup(0u, 0u);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Blas(model, mesh), nullptr) << "no published buffers to build over";
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bFailed);
+	EXPECT_TRUE(world.Pool.IsIdle());
+
+	// Hidden from here on: no EnsureBlas, no new use; the reload publishes for its kept use.
+	world.Replace(mesh, second);
+	world.Tick();
+	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 1u);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "the only use is a hidden model's: no drawn model lacks its BLAS";
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Tick();
+		EXPECT_TRUE(world.Pool.IsIdle()) << "frame " << frame;
+	}
+
+	// Drawn again: its BLAS is built in that Update.
+	world.Tick();
+	ASSERT_NE(world.Blas(model, mesh), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	ExpectClean(world);
 }

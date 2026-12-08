@@ -80,8 +80,11 @@
  * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
- * it as it has GPU uses (one use per mesh per model entry, one BLAS per model: no drawn model lacks its BLAS; a build that
- * failed counts, settled as a failed write is); a pending compaction is not work (decision 26).
+ * it as models drawn in the latest Update ask of it (no drawn model lacks its BLAS; a build that failed counts, settled as a
+ * failed write is); a pending compaction is not work (decision 26). The models drawn are counted per GPU tick, not from the
+ * GPU uses, which a hidden model keeps for 600 Updates (cross-piece finding G4-6): a use added since the tick before (the GPU
+ * scene adds one only for a model it draws, in its geometry-use pass before the tick) and every model EnsureBlas names after
+ * the tick, at most as many as the mesh has uses.
  *
  * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
@@ -257,6 +260,14 @@ struct SMeshEntry
 	uint32 Uses = 0u;
 	uint64 Charge = 0u;     // the published version's GpuGeometry charge
 	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
+	// The models drawn in the latest Update that ask for a BLAS of this mesh (IsIdle, G4-6), by the pool's TickSerial: the
+	// uses added at AddedSerial (AddedNow) and at the serial before it (AddedBefore, while AddedSerial is the pool's), and the
+	// models EnsureBlas named at DrawnSerial.
+	uint64 AddedSerial = 0u;
+	uint32 AddedNow = 0u;
+	uint32 AddedBefore = 0u;
+	uint64 DrawnSerial = 0u;
+	uint32 DrawnModels = 0u;
 	bool bTransient = false;
 	// The version the owner's payload describes is not the one its uses draw, nor on its way (IsCopyCurrent, M9a amendment
 	// G4): its write failed, or a replacement that superseded its pending one was cancelled. Cleared when a replacement
@@ -275,6 +286,8 @@ struct SBlasRecord
 	bool bAttempted = false;   // built, or failed, for those inputs: not built again until one of them changes
 	bool bCounted = false;     // counted in its mesh's BlasRefs (IsIdle): a failed build is settled too
 	bool bBuildFailureLogged = false;
+	uint64 DrawnSerial = 0u;   // the tick serial EnsureBlas last named it at, and the mesh it named (its mesh's DrawnModels)
+	uint64 DrawnMeshKey = 0u;
 };
 
 // Every BLAS's flags (brief 4.6; the GPU scene's kBlasBuildFlags before M9a, decision 30), in its description and so in its
@@ -880,6 +893,7 @@ struct CGpuGeometryPool::SImpl
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
 	uint32 PublishedSinceTake = 0u;
+	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the Update the BLAS demand is counted in (IsIdle, G4-6)
 	uint64 NextQueue = 0u;
 	uint64 NextIssue = 0u;
 	uint64 NextPublish = 0u;
@@ -1474,6 +1488,48 @@ struct CGpuGeometryPool::SImpl
 
 	// ---- BLAS ----
 
+	// G4-6: a GPU use of Entry added now. The GPU scene adds one only for a model it draws in this Update, in its geometry-use
+	// pass before the GPU tick, so it counts as BLAS demand for that tick (and, made after it, for the next one too).
+	void NoteUseAdded (SMeshEntry& Entry) const
+	{
+		if (Entry.AddedSerial != TickSerial)
+		{
+			Entry.AddedBefore = Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
+			Entry.AddedNow = 0u;
+			Entry.AddedSerial = TickSerial;
+		}
+		++Entry.AddedNow;
+	}
+
+	// G4-6: EnsureBlas named Record's model over Mesh in this Update: a model drawn now that asks Mesh for a BLAS (each model
+	// once per tick and mesh).
+	void NoteDrawn (SBlasRecord& Record, SMeshEntry& Mesh, uint64 MeshKey) const
+	{
+		if (Record.DrawnSerial == TickSerial && Record.DrawnMeshKey == MeshKey)
+		{
+			return;
+		}
+		Record.DrawnSerial = TickSerial;
+		Record.DrawnMeshKey = MeshKey;
+		if (Mesh.DrawnSerial != TickSerial)
+		{
+			Mesh.DrawnSerial = TickSerial;
+			Mesh.DrawnModels = 0u;
+		}
+		++Mesh.DrawnModels;
+	}
+
+	// G4-6: how many models drawn in the latest Update ask Entry for a BLAS: the uses added for this tick or since it, or the
+	// models EnsureBlas named since it, whichever is more (a model whose use was added is named too once EnsureModel reaches
+	// it), and never more than its uses. A hidden model's kept use counts in neither.
+	[[nodiscard]] uint32 GetBlasDemand (const SMeshEntry& Entry) const
+	{
+		const uint32 added = Entry.AddedSerial == TickSerial ? Entry.AddedNow + Entry.AddedBefore
+			: Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
+		const uint32 drawn = Entry.DrawnSerial == TickSerial ? Entry.DrawnModels : 0u;
+		return std::min(Entry.Uses, std::max(added, drawn));
+	}
+
 	// Record's build (or its failure) counts for its mesh: one drawn model the less that lacks its BLAS (IsIdle).
 	void AttachBlasRef (SBlasRecord& Record)
 	{
@@ -1711,6 +1767,7 @@ void CGpuGeometryPool::TickGpu (const assets::SResidencyContext& /*Context*/, CR
 	{
 		return;
 	}
+	++impl.TickSerial;   // a new Update's BLAS demand (G4-6)
 	const uint32 published = impl.PublishedSinceTake;
 	impl.PublishReported(Render);
 	impl.ReleasePending();
@@ -1744,8 +1801,9 @@ bool CGpuGeometryPool::IsIdle () const
 	}
 	for (const auto& [key, entry] : impl.Entries)
 	{
-		// A drawn model lacks its BLAS: a published mesh with an RT stream has fewer BLASes built from it than uses.
-		if (entry.Uses > entry.BlasRefs && entry.Current != nullptr && entry.Current->IsVisible() && !entry.Current->RtVertices.empty())
+		// A drawn model lacks its BLAS: a published mesh with an RT stream has fewer BLASes built from it than the models drawn
+		// in the latest Update ask of it (G4-6: not its uses, which a hidden model keeps).
+		if (entry.Current != nullptr && entry.Current->IsVisible() && !entry.Current->RtVertices.empty() && impl.GetBlasDemand(entry) > entry.BlasRefs)
 		{
 			return false;
 		}
@@ -1960,6 +2018,7 @@ void CGpuGeometryPool::AddGpuUse (assets::HAsset Mesh)
 	{
 		return;   // decision 25: an unknown owner, or one under another generation
 	}
+	impl.NoteUseAdded(*entry);   // a model drawn in this Update (G4-6)
 	if (++entry->Uses > 1u)
 	{
 		return;
@@ -2033,6 +2092,7 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	}
 	SBlasRecord& record = *slot;
 	const uint64 meshKey = KeyOf(Inputs.Mesh);
+	impl.NoteDrawn(record, *mesh, meshKey);   // a model drawn in this Update asks for it (IsIdle, G4-6)
 	if (record.bAttempted && record.MeshKey == meshKey && record.PublishSerial == version.PublishSerial
 		&& record.Entry.MeshContentVersion == version.Buffers.ContentVersion && record.Entry.OpacitySignature == Inputs.OpacitySignature)
 	{
