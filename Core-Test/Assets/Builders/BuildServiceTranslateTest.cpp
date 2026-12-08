@@ -1380,8 +1380,9 @@ TEST_F(BuildServiceTranslateTest, ATranslatePlannedAnewAfterItsLastRunFinishedPl
 // T1. T1 fails, and both steps with it (only the pool's completions are pumped: nothing commits yet); then the other part
 // plans T2, which takes the Retry and succeeds, before the main asset's request commits. That commit is not answered by
 // T1's failure: the latest Translate run since the Retry was taken succeeded, so a plan now would not fail - the main asset
-// plans again and is Ready, translated twice. (Seen failing on the previous commit, whose shared Retry flag T2's plan
-// cleared: Failed at once.)
+// plans again and is Ready, translated twice. Nor is the first part, not retried itself, settled on T1's failure: it plans
+// again and is Ready over T2's entry. (Seen failing on the previous commit, whose shared Retry flag T2's plan cleared:
+// Failed at once; and, for the first part, at 9af89714: Failed on T1's failure.)
 TEST_F(BuildServiceTranslateTest, ARetriedStepThatFailedOnATranslatePlannedBeforeItIsNotSettledByOneASiblingPlansAfter)
 {
 	StartRegistry();
@@ -1410,6 +1411,9 @@ TEST_F(BuildServiceTranslateTest, ARetriedStepThatFailedOnATranslatePlannedBefor
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 2u) << "T1 and T2: the main asset's step found T2's entry current";
 	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the first part's step over T2's entry too";
+	EXPECT_EQ(GPartBuilds.load(), 2u) << "each part once";
 }
 
 // A Translate step reads only its source and the files it names: GetUpstream answers it Missing, with BUILD001, and asks the
@@ -1441,9 +1445,10 @@ TEST_F(BuildServiceTranslateTest, ATranslateThatReturnsNeedInputsFailsWithBuild0
 // worker, so the other part, requested now, waits in the queue. T1 fails, and the two steps that needed it with it (only the
 // pool's completions are pumped: no request commits, no service call drains), its node goes, and the other part, let onto a
 // worker, needs the Translate step: T2 is planned with the Retry and held. The main asset's request then commits while T2
-// runs - unanswered, as T2 has not ended - and its next Ensure is Ready over T2's output. (Seen failing with that drain
+// runs - unanswered, as T2 has not ended - and its next Ensure is Ready over T2's output; so is the first part's, whose
+// request committed with the main asset's and was not settled on T1's failure either. (Seen failing with that drain
 // removed: T2 took the Retry first, T1's commit, recorded after, counted as the run since the take, and the main asset
-// settled Failed on T1's failure though T2 succeeded.)
+// settled Failed on T1's failure though T2 succeeded; and, for the first part, at 9af89714: Failed on T1's failure.)
 TEST_F(BuildServiceTranslateTest, ARetriedStepIsNotAnsweredByTheQueuedCommitOfATranslatePlannedBeforeTheRetryASiblingTook)
 {
 	WriteContent("Блок/Блок.tlate", "part block\n");
@@ -1480,6 +1485,66 @@ TEST_F(BuildServiceTranslateTest, ARetriedStepIsNotAnsweredByTheQueuedCommitOfAT
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 3u) << "the main asset's step found T2's entry current";
 	EXPECT_EQ(GMainBuilds.load(), 2u) << "the other record's main asset and this one";
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "the first part's step over T2's entry too";
+	EXPECT_EQ(GPartBuilds.load(), 2u) << "each part once";
+}
+
+// A step of the record that is still building when another of its steps is retried, and fails on a Translate run planned
+// before that Retry, is not settled on the failure: the record's Translate step is retried with any of its steps, so a plan
+// now would not find it (ETranslateRetry), while a Failed answer would hold until the registry or the builders move - the
+// Retry drops only the answers settled before it came (PlanFailedSiblingsAnew). A part's step starts T1, which will fail,
+// and T1 is held; the main asset is retried while the part builds; T1 fails, and the part's request with it. The part's
+// next Ensure plans again: T2 takes the Retry and succeeds, the part builds over it, and the main asset is Ready over T2's
+// entry. (Seen failing at 9af89714: the part answered Failed on T1's failure, translated once - cross-piece review G2-2's
+// in-flight sibling.)
+TEST_F(BuildServiceTranslateTest, AStepBuildingWhenItsRecordIsRetriedIsNotSettledOnATranslateFailurePlannedBeforeTheRetry)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "T1, planned without the "
+		"Retry, waits";
+	GTranslateFails.store(false, std::memory_order_release);   // T1 read it as it started: it fails, and every later Translate succeeds
+	service.Retry(Ship);
+	GTranslateRelease.store(true, std::memory_order_release);
+
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "T1, and T2 planned with the Retry for the part";
+	EXPECT_EQ(GPartBuilds.load(), 1u);
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the main asset's step found T2's entry current";
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+}
+
+// The same with a source whose every Translate fails: the part, not settled on T1's failure, plans again and T2 takes the
+// Retry and fails - a failure a plan now finds again, so the part settles on it, translated twice, not again and again; and
+// the main asset's Retry is answered by that same failure with no third Translate run. (Seen failing at 9af89714: the part
+// settled on T1's failure, translated once; and, with the part not settled on T2's failure either, still Building at the
+// 30 s bound.)
+TEST_F(BuildServiceTranslateTest, AStepBuildingWhenItsRecordIsRetriedSettlesOnTheFailureOfTheTranslateRunPlannedWithTheRetry)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}fail\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "T1, planned without the "
+		"Retry, waits";
+	service.Retry(Ship);
+	GTranslateRelease.store(true, std::memory_order_release);
+
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << Failure(service, Parts[0]).CStr();
+	EXPECT_TRUE(Failure(service, Parts[0]).Contains("BUILD001 error: its Translate step")) << Failure(service, Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "T1, and T2 planned with the Retry for the part";
+	EXPECT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Failed) << "settled: its failure answers from now on";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the main asset's Retry answered by T2's failure";
+	EXPECT_EQ(GPartBuilds.load() + GMainBuilds.load(), 0u);
 }
 
 // §7.9 for an unsaved edit (decision 25): a part's step starts the Translate, which reads the first source and waits; the

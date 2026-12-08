@@ -106,8 +106,9 @@ class CWorkerPool;
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which
  * the next Ensure plans anew; and, after a Retry of a step fed by its record's Translate step (M9a decision 12), every
  * other failed step of that record (it may have failed on the Translate step the Retry builds again), which the next Ensure
- * plans anew too - not retried itself: a failure of its own that is still current answers it again. A stored output
- * replacing another (a source, settings or
+ * plans anew too - not retried itself: a failure of its own that is still current answers it again (one still building
+ * when the Retry comes is not listed: it is not settled on a failure of a Translate run planned before the Retry, and the
+ * load that waits on it plans anew). A stored output replacing another (a source, settings or
  * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
  * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
