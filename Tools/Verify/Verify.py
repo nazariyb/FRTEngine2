@@ -1345,7 +1345,9 @@ class Gate:
         exe = BINARIES / f'Core-Test-{config}-Default.exe'
         if not exe.exists():
             raise StepFailed(f'no {exe.name}')
-        code, seconds = run([exe, '--gtest_brief=1'], log, cwd=ROOT, env=self.env_for(log), timeout=TEST_TIMEOUT)
+        report = self.gtest_report(log)
+        code, seconds = run([exe, '--gtest_brief=1', f'--gtest_output=json:{report}'], log, cwd=ROOT, env=self.env_for(log),
+                            timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
         failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
@@ -1362,13 +1364,51 @@ class Gate:
         problems = self.gate_list_problems(exe, log)
         gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
-            names = self.failed_names(text)
-            count = failed[-1] if failed else str(len(names)) if names else None
-            raise StepFailed(('timed out; ' if code is None else '') + counts +
-                             (f', {count} failed: ' + ', '.join(names[:5]) if count else f', exit code {code}') + gate)
+            raise StepFailed(self.failed_run(code, counts, text, report, failed) + gate)
+        report.unlink(missing_ok=True)
         if problems:
             raise StepFailed(counts + gate)
         return counts
+
+    @staticmethod
+    def gtest_report(log):
+        """Where a Core-Test step's run writes GoogleTest's JSON report (--gtest_output=json:<file>): beside Log, as its test
+        listing is, kept when the step fails. Any earlier report there is removed first, so a report read after the run is
+        that run's own."""
+        report = Path(log).with_suffix('.json')
+        report.unlink(missing_ok=True)
+        return report
+
+    @staticmethod
+    def gtest_report_document(report):
+        """GoogleTest's JSON report at Report, parsed; None when there is none or it does not parse: the run ended before
+        GoogleTest wrote it, or while it did."""
+        try:
+            document = json.loads(Path(report).read_bytes().decode('utf-8', errors='replace'))
+        except (OSError, ValueError):
+            return None
+        return document if isinstance(document, dict) and isinstance(document.get('testsuites'), list) else None
+
+    @classmethod
+    def failed_run(cls, code, counts, text, report, failed):
+        """What a Core-Test step says of its run that failed: exit code Code (None: it timed out and was killed), Counts its
+        totals as the log Text has them, Report its JSON report. Both steps run --gtest_brief=1 with --gtest_output=json:
+        GoogleTest writes the report at the end of the run, right after the brief printer's totals ("[==========] <n> tests
+        from <m> test suites ran.", "[  PASSED  ] <n> tests."), so a report is the sign that the run completed. A run that
+        did not - an frt_assert's breakpoint or a stack overflow, which GoogleTest's SEH handler passes on, a fail-fast, an
+        abort, the timeout's kill - ended without its summary, and its exit code is the only sign of how: the step says so,
+        keeps the code and names the tests that failed before it, with no count from the log. A completed run's exit code
+        other than RUN_ALL_TESTS' 1 (a crash after the summary) is kept too."""
+        exit_text = 'killed' if code is None else f'exit code {code}'
+        timed_out = 'timed out; ' if code is None else ''
+        names = cls.failed_names(text)
+        if cls.gtest_report_document(report) is None:
+            return (timed_out + f'ended without its summary ({exit_text})' +
+                    (f'; {len(names)} failed before that: ' + ', '.join(names[:5]) if names else ''))
+        count = failed[-1] if failed else str(len(names)) if names else None
+        if not count:
+            return timed_out + counts + f', {exit_text}'
+        return timed_out + counts + f', {count} failed: ' + ', '.join(names[:5]) + ('' if code == 1 else f'; {exit_text}')
 
     @staticmethod
     def failed_names(text):
@@ -1397,7 +1437,9 @@ class Gate:
         if not enabled:
             return f'0 GPU tests (none compiled){disabled}'
         env = dict(self.env_for(log), FRT_GPU_TESTS='1')
-        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}'], log, cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
+        report = self.gtest_report(log)
+        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}', f'--gtest_output=json:{report}'], log,
+                      cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
         failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
@@ -1405,10 +1447,8 @@ class Gate:
         ran = int(passed[-1]) if passed else 0
         counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
         if code != 0:
-            names = self.failed_names(text)
-            count = failed[-1] if failed else str(len(names)) if names else None
-            raise StepFailed(('timed out; ' if code is None else '') + counts +
-                             (f', {count} failed: ' + ', '.join(names[:5]) if count else f', exit code {code}'))
+            raise StepFailed(self.failed_run(code, counts, text, report, failed))
+        report.unlink(missing_ok=True)
         if skipped and int(skipped[-1]) > 0:
             raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')
         if ran != len(enabled):
