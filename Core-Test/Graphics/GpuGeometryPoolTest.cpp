@@ -47,7 +47,8 @@
 //   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
 //   with one line after the seam's bound, publishes nothing, shows in the wait figures and publishes once it reports.
 // - Charges and stats follow every step (decision 23: each buffer's size rounded up to GpuBufferPlacementAlignment while
-//   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes().
+//   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes(). The charge is also the owner
+//   slot's GpuGeometry column while published, 0 again whenever it drops (G4-7).
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
 // into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
 #include <gtest/gtest.h>
@@ -2305,6 +2306,50 @@ TEST(GpuGeometryPoolTest, ChargesAndStatsFollowEveryStep)
 	EXPECT_EQ(stats.BlasBuiltCooked, 1u);
 	EXPECT_EQ(stats.Failed, 0u);
 	EXPECT_EQ(stats.ReportTimeouts, 0u);
+	ExpectClean(world);
+}
+
+TEST(GpuGeometryPoolTest, APublishedMeshsChargeIsInItsSlotsGpuGeometryColumnWhilePublished)
+{
+	// Decision 23 (cross-piece finding G4-7): a mesh's GPU bytes are recorded in its owner slot's GpuGeometry column while
+	// published - the column the Loaded assets window's Bytes and sort add up with the CPU one - set as it publishes (a
+	// replacement's when it does), and back to 0 whenever the charge drops: the last use's release, Remove, the detach's
+	// ReleaseAll. Admitted or queued, nothing.
+	constexpr uint32 GpuGeometryColumn = 2u;   // SlotTable.h: CpuData 0, GpuTextures 1, GpuGeometry 2, Audio 3
+	const uint64 range = graphics::rhi::GpuBufferPlacementAlignment;
+	CGeometryWorld world;
+	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);      // three 64 KiB ranges
+	const SSyntheticMesh bigger = world.Mesh(1000u, 3000u, 2u, 2u);    // four
+	const SSyntheticMesh other = world.Mesh(50u, 150u, 1u, 3u);        // three
+	const HAsset mesh = world.AddMesh("A", little);
+	const HAsset kept = world.AddMesh("B", other);
+	const auto column = [&world, GpuGeometryColumn] (HAsset Slot) { return world.Table.GetResidentBytes(Slot, GpuGeometryColumn); };
+	world.Pool.AddGpuUse(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "queued: nothing published";
+	world.Tick();
+	EXPECT_EQ(column(mesh), 3u * range);
+	EXPECT_EQ(column(mesh), world.Pool.GetSlotState(mesh).Bytes);
+
+	world.Replace(mesh, bigger);
+	EXPECT_EQ(column(mesh), 3u * range) << "the published version's until the new one publishes";
+	world.Tick();
+	EXPECT_EQ(column(mesh), 4u * range);
+	EXPECT_EQ(column(mesh), world.Pool.GetSlotState(mesh).Bytes);
+
+	world.Pool.RemoveGpuUse(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "the last use's release drops the charge at once";
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(column(mesh), 4u * range) << "written again from the same blocks";
+	world.Pool.Remove(mesh);
+	EXPECT_EQ(column(mesh), 0u) << "Remove drops the charge synchronously";
+
+	world.Pool.AddGpuUse(kept);
+	world.Tick();
+	EXPECT_EQ(column(kept), 3u * range);
+	EXPECT_EQ(world.Table.GetResidentBytes(kept, 0u), 0u) << "the CpuData column is the manager's, untouched";
+	world.Detach();
+	EXPECT_EQ(column(kept), 0u) << "the detach's ReleaseAll drops every charge";
 	ExpectClean(world);
 }
 

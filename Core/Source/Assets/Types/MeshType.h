@@ -72,7 +72,8 @@ struct SGeometryPoolSlotState
 	bool bFailed = false;             // its writes failed or were refused: its uses draw nothing until a replacement publishes
 	uint32 PublishedContentVersion = 0u;   // the slot's ContentVersion its published buffers were written from: their payload's,
 	                                       // which a newer payload that failed to upload leaves behind the slot's (G3-5)
-	uint64 Bytes = 0u;                // the GpuGeometry charge while published: each buffer's size rounded up to GpuBufferPlacementAlignment
+	uint64 Bytes = 0u;                // the GpuGeometry charge while published: each buffer's size rounded up to GpuBufferPlacementAlignment,
+	                                  // also the slot's GpuGeometry column (SlotTable.h), which the Loaded assets window adds up (G4-7)
 	uint32 IndexSrv = ~0u;            // the published buffers' raw SRVs' bindless indices (~0u: none)
 	uint32 RtVertexSrv = ~0u;
 };

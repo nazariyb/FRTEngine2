@@ -62,8 +62,9 @@
  *     recorded while that payload was the slot's: a version written again after a replacement's write failed keeps its own,
  *     cross-piece finding G3-5) and TAssetSpan copies of the
  *     version's sections and streams recorded for GetBuffers (decision 33), the charge set (each buffer's size rounded up to
- *     GpuBufferPlacementAlignment, decision 23); a replacement becomes the owner's current version and the old one's buffers
- *     are released. The barriers Publish records are flushed at the tick's end.
+ *     GpuBufferPlacementAlignment, decision 23), in the pool's total and in the owner slot's GpuGeometry column, which drops
+ *     to 0 with the charge (cross-piece finding G4-7); a replacement becomes the owner's current version and the old one's
+ *     buffers are released. The barriers Publish records are flushed at the tick's end.
  *
  * A failed or refused group, or buffers that cannot be created, fail that mesh alone: one LOAD001 line (LOAD003 in Release)
  * naming the mesh and the model that uses it (its referrer chain) and saying why (for buffers the device could not create, the
@@ -121,6 +122,10 @@ constexpr uint32 StreamCount = 3u;
 {
 	return (static_cast<uint64>(Owner.Generation) << 32u) | Owner.Index;
 }
+
+// The slot table's ResidentBytes column of the GpuGeometry pool (SlotTable.h: CpuData 0, GpuTextures 1, GpuGeometry 2,
+// Audio 3), where decision 23 records a mesh's charge while it is published (cross-piece finding G4-7).
+constexpr uint32 GpuGeometryPoolColumn = 2u;
 
 // Decision 23: a buffer's GpuGeometry charge, its size rounded up to the placement alignment (0 for no buffer).
 [[nodiscard]] constexpr uint64 PlacedSize (uint64 Bytes) noexcept
@@ -255,10 +260,11 @@ struct SBatch final : public platform::IIoCompletionSink
 
 struct SMeshEntry
 {
+	assets::HAsset Owner;   // its key's slot: the GpuGeometry column the charge is recorded in
 	SVersion* Current = nullptr;
 	SVersion* Replacement = nullptr;
 	uint32 Uses = 0u;
-	uint64 Charge = 0u;     // the published version's GpuGeometry charge
+	uint64 Charge = 0u;     // the published version's GpuGeometry charge, also its owner slot's GpuGeometry column
 	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
 	// The models drawn in the latest Update that ask for a BLAS of this mesh (IsIdle, G4-6), by the pool's TickSerial: the
 	// uses added at AddedSerial (AddedNow) and at the serial before it (AddedBefore, while AddedSerial is the pool's), and the
@@ -1052,9 +1058,31 @@ struct CGpuGeometryPool::SImpl
 		}
 	}
 
+	// Decision 23 (G4-7): the charge in Owner's GpuGeometry column, which the Loaded assets window adds to the slot's bytes.
+	// Nothing for a slot no longer live (it went, or was reused under another generation), or with no slot table current.
+	static void SetColumn (assets::HAsset Owner, uint64 Bytes)
+	{
+		assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		if (table != nullptr && table->IsLive(Owner))
+		{
+			table->SetResidentBytes(Owner, GpuGeometryPoolColumn, Bytes);
+		}
+	}
+
+	void Charge (SMeshEntry& Entry, uint64 Bytes)
+	{
+		Entry.Charge = Bytes;
+		ResidentBytes += Bytes;
+		SetColumn(Entry.Owner, Bytes);
+	}
+
 	void Uncharge (SMeshEntry& Entry)
 	{
 		ResidentBytes -= std::min(ResidentBytes, Entry.Charge);
+		if (Entry.Charge != 0u)
+		{
+			SetColumn(Entry.Owner, 0u);
+		}
 		Entry.Charge = 0u;
 	}
 
@@ -1291,8 +1319,7 @@ struct CGpuGeometryPool::SImpl
 		}
 		if (Version->IsVisible())
 		{
-			entry->Charge = Version->GetCharge();
-			ResidentBytes += entry->Charge;
+			Charge(*entry, Version->GetCharge());   // the pool's total and the owner slot's GpuGeometry column (G4-7)
 			PublishedKeys.insert(KeyOf(Version->Owner));
 			Stats.Published = static_cast<uint32>(PublishedKeys.size());
 		}
@@ -1849,6 +1876,7 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 
 	auto [it, bNew] = impl.Entries.try_emplace(KeyOf(Owner));
 	SMeshEntry& entry = it->second;
+	entry.Owner = Owner;
 	if (bNew || entry.Current == nullptr)
 	{
 		entry.Current = version;
@@ -1896,9 +1924,9 @@ void CGpuGeometryPool::Remove (assets::HAsset Owner)
 	impl.EraseBlasesOf(it->first);
 	SMeshEntry entry = it->second;
 	impl.Entries.erase(it);
-	// The charge drops now (M8 decision 49's synchronous drop); the buffers go at the next tick, or once a write in flight
-	// reported.
-	impl.ResidentBytes -= std::min(impl.ResidentBytes, entry.Charge);
+	// The charge drops now (M8 decision 49's synchronous drop), the slot's GpuGeometry column with it; the buffers go at the
+	// next tick, or once a write in flight reported.
+	impl.Uncharge(entry);
 	impl.DropVersion(entry.Replacement);
 	impl.DropVersion(entry.Current);
 }
@@ -2269,6 +2297,10 @@ void CGpuGeometryPool::ReleaseAll ()
 	for (SVersion* const version : versions)
 	{
 		impl.DestroyVersion(version);
+	}
+	for (auto& [key, entry] : impl.Entries)
+	{
+		impl.Uncharge(entry);   // the slots' GpuGeometry columns too (G4-7)
 	}
 	impl.Entries.clear();
 	impl.ResidentBytes = 0u;
