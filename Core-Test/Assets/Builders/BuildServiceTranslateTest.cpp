@@ -44,7 +44,8 @@
 //   queued when a sibling's need plans the next run with the Retry, is recorded before that plan and never answers it; a
 //   Retry of a step fed by its record's Translate step plans the record's other failed steps anew (DrainChanged lists them):
 //   a part that failed on the record's failed Translate step is Ready once the retried main asset's Translate succeeds,
-//   while a failed step of another record keeps its Failed memo.
+//   while a failed step of another record keeps its Failed memo; a Translate plan made after a run planned with the Retry was
+//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c).
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -2000,4 +2001,46 @@ TEST_F(BuildServiceTranslateTest, ARetryOfAStepFedByItsRecordsTranslateStepPlans
 	EXPECT_EQ(GPartBuilds.load(), 1u);
 	EXPECT_EQ(service.Ensure(other, EBuildPriority::Visible), EEnsureResult::Failed) << "another record's failure stays";
 	EXPECT_EQ(GTranslateRuns.load(), 3u) << "nothing of the other record built again";
+}
+
+// T4c (G2-9, the cross-piece review): the Running carry of a record's Translate-Retry state (ETranslateRetry). A Translate
+// plan that took a Retry and was let go before it committed (a load released, the panel's Retry timed out) leaves the
+// Retry with the record's next Translate plan. The ship's Translate step fails its own determinism check (its runs differ:
+// the result is kept for the service, CheckedTranslates), then, after a source edit, fails (F1, recorded). The ship is
+// retried; a part's check needs the Translate step and the Translate step's check: T2 is planned with the Retry, taking it
+// (Running), and held; the Translate step's check answers its kept failure at once, and the part's check fails on it, which
+// cancels T2 before it commits. The ship's next Ensure plans the Translate step again while the state is Running: that plan,
+// T3, carries the Retry and builds past F1, so the ship is Ready. (Seen failing under M4b - a Translate plan carries the
+// Retry only while it is Armed: T3 found F1 current and the ship settled Failed on it.)
+TEST_F(BuildServiceTranslateTest, ATranslatePlannedAfterARetriedTranslateWasCancelledStillCarriesTheRetry)
+{
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n", ShipSource).View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed)
+		<< "the premise: the Translate step's own check failed (BUILD002), kept for the service";
+	ASSERT_EQ(service.GetCounters().DeterminismMismatches, 1u);
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}nondeterministic\n# saved again\n", ShipSource).View());
+	Rescan({ ShipPath });
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << "F1 recorded";
+	GTranslateFails.store(false, std::memory_order_release);
+	const uint32 before = GTranslateRuns.load();
+	service.Retry(Ship);
+
+	{
+		const SHoldTheTranslate hold;
+		service.SetReadSourceHookForTest(&HoldTheTranslate);
+		ASSERT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::Determinism, 10.0), EEnsureResult::Failed)
+			<< "the part's check, on the Translate step's kept check failure, while T2 is held";
+		EXPECT_TRUE(Failure(service, Parts[0]).Contains("failed its determinism check")) << Failure(service, Parts[0]).CStr();
+	}
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	service.SetReadSourceHookForTest(nullptr);
+	ASSERT_LE(GTranslateRuns.load(), before + 1u) << "T2, cancelled: it ran at most up to its hold";
+	ASSERT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "each check failed on the Translate step's before its builder ran";
+
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(GMainBuilds.load(), 1u) << "built over T3's intermediate";
+	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << HeaderTextOf(Ship).CStr();
 }
