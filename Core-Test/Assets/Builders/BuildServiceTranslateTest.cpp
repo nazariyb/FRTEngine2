@@ -41,7 +41,10 @@
 // - a Translate step needs no other step: its GetUpstream answers Missing with BUILD001, and one that returns NeedInputs
 //   anyway fails with BUILD001, so each of its runs ends in a commit, and a retried step that failed on it settles on the
 //   Translate run planned with the Retry (within a bounded pump); the commit of a Translate run planned before a Retry, still
-//   queued when a sibling's need plans the next run with the Retry, is recorded before that plan and never answers it.
+//   queued when a sibling's need plans the next run with the Retry, is recorded before that plan and never answers it; a
+//   Retry of a step fed by its record's Translate step plans the record's other failed steps anew (DrainChanged lists them):
+//   a part that failed on the record's failed Translate step is Ready once the retried main asset's Translate succeeds,
+//   while a failed step of another record keeps its Failed memo.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -1959,4 +1962,42 @@ TEST_F(BuildServiceTranslateTest, ADeterminismCheckFromAnEmptyDdcOverAKeptBuildS
 	EXPECT_EQ(intermediates, 1u) << "the intermediate repaired once";
 	EXPECT_EQ(outputs, 1u) << "the main asset's output repaired once, for the reader";
 	EXPECT_EQ(checkErrors, 0u) << "no check failed: a run requested again logs nothing";
+}
+
+// G2-2 (the cross-piece review): a Retry of a step fed by its record's Translate step plans that record's other failed steps
+// anew - they may have failed on the one Translate step the Retry builds again (M9a decision 12). The ship's Translate
+// fails (recorded), failing the main asset and a part; once its cause is gone the main asset is retried: the part is listed
+// as changed (DrainChanged: the manager loads it again, NeedsRetry, RestartInPlace) and its next Ensure builds it over the
+// rebuilt intermediate - Ready, like the main asset, with one more Translate run. Only the record's failed steps: not the
+// retried one (its retrier loads it), not a part no Ensure asked for, and not another record's failed step, which keeps
+// its Failed memo. (Seen failing at 41658316: the part answered its Failed memo until the registry or the builders moved,
+// and DrainChanged listed nothing.)
+TEST_F(BuildServiceTranslateTest, ARetryOfAStepFedByItsRecordsTranslateStepPlansTheRecordsOtherFailedStepsAnew)
+{
+	WriteContent("Блок/Блок.tlate", "fail\n");
+	WriteMeta("Блок/Блок.tlate", "2c3d4e5f6a7b48c9a0e1f2a3b4c5d6e7");
+	StartRegistry();
+	const SAssetId64 other = IdOf("/Project/Блок/Блок.tlate");
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	ASSERT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(other, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << "its source asks to fail";
+	ASSERT_EQ(GTranslateRuns.load(), 2u) << "the premise: the ship's Translate failed once (recorded: the part failed on it too), and "
+		"the other record's";
+	service.DrainChanged([] (SAssetId64 /*Id*/) {});
+
+	service.Retry(Ship);
+	std::vector<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.push_back(Id); });
+	EXPECT_EQ(changed, std::vector<SAssetId64> { Parts[0] }) << "the record's other failed step, listed for the manager";
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
+	EXPECT_EQ(service.EnsureNow(Parts[0], EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready)
+		<< Failure(service, Parts[0]).CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "translated again for the Retry, once, for both";
+	EXPECT_EQ(GMainBuilds.load(), 1u);
+	EXPECT_EQ(GPartBuilds.load(), 1u);
+	EXPECT_EQ(service.Ensure(other, EBuildPriority::Visible), EEnsureResult::Failed) << "another record's failure stays";
+	EXPECT_EQ(GTranslateRuns.load(), 3u) << "nothing of the other record built again";
 }

@@ -104,7 +104,10 @@ class CWorkerPool;
  * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
  * build dropped for the output of its changed file or schema, and (decision 55) every Ready or failed asset whose step's
  * module builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which
- * the next Ensure plans anew. A stored output replacing another (a source, settings or
+ * the next Ensure plans anew; and, after a Retry of a step fed by its record's Translate step (M9a decision 12), every
+ * other failed step of that record (it may have failed on the Translate step the Retry builds again), which the next Ensure
+ * plans anew too - not retried itself: a failure of its own that is still current answers it again. A stored output
+ * replacing another (a source, settings or
  * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
  * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),

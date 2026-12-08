@@ -3542,6 +3542,42 @@ struct CBuildService::SImpl
 		}
 	}
 
+	/**
+	 * After a Retry of a step fed by its record's Translate step (CBuildService::Retry, M9a decision 12): the record's other
+	 * steps - its main asset's and its sub-assets', but the retried one - that settled Failed may have failed on that one
+	 * Translate step, which the Retry builds again (or uses the success of), and their Failed memo would answer until the
+	 * registry or the builders move. Each is planned anew at its next Ensure and listed for the manager (DrainChanged: a held
+	 * one loads again, NeedsRetry and RestartInPlace), as NoteModuleRebuilds lists a rebuilt module's steps. None is retried
+	 * itself: a failure of its own step, recorded and still current, answers it again from BuildState with no build; one
+	 * that failed on the Translate step (not recorded: the scheduler failed it) needs the Translate step anew, planned with
+	 * the record's Retry while that is Armed or Running. Only memos are dropped - each answer is judged again now (I1).
+	 */
+	void PlanFailedSiblingsAnew (SAssetId64 RecordId, SAssetId64 Retried)
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		std::vector<SAssetId64> steps { RecordId };
+		if (const std::optional<SRecordId> record = view.Find(RecordId))
+		{
+			view.ForEachSubEntry(*record, [&view, &steps] (SRecordId Sub)
+			{
+				SAssetData sub;
+				if (view.GetRecord(Sub, sub))
+				{
+					steps.push_back(sub.Id64);
+				}
+			});
+		}
+		for (const SAssetId64 id : steps)
+		{
+			const auto state = Assets.find(id);
+			if (id != Retried && state != Assets.end() && state->second.Status == EAssetStatus::Failed)
+			{
+				state->second.Status = EAssetStatus::Unknown;
+				Changed.insert(id);
+			}
+		}
+	}
+
 	// The step under Key ("A:" or "I:") is decision 36's rebuild (planned with the bypass), running or finished and still held.
 	[[nodiscard]] bool IsRepairUnderway (const FString& Key) const
 	{
@@ -4452,6 +4488,7 @@ void CBuildService::Retry (SAssetId64 Id)
 			}
 		}
 		Impl->Translates[p.RecordId].Retry = SImpl::ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		Impl->PlanFailedSiblingsAnew(p.RecordId, Id);
 	}
 	Impl->InvalidateJudgements();
 }
