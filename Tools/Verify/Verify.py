@@ -1350,7 +1350,6 @@ class Gate:
                             timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
-        failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
         skipped = re.findall(r'\[  SKIPPED \] (\d+) test', text)
         disabled = re.findall(r'YOU HAVE (\d+) DISABLED TEST', text)
         counts = f'{passed[-1] if passed else 0} passed'
@@ -1364,7 +1363,7 @@ class Gate:
         problems = self.gate_list_problems(exe, log)
         gate = ''.join('; ' + problem for problem in problems)
         if code != 0:
-            raise StepFailed(self.failed_run(code, counts, text, report, failed) + gate)
+            raise StepFailed(self.failed_run(code, counts, text, report) + gate)
         report.unlink(missing_ok=True)
         if problems:
             raise StepFailed(counts + gate)
@@ -1390,33 +1389,78 @@ class Gate:
         return document if isinstance(document, dict) and isinstance(document.get('testsuites'), list) else None
 
     @classmethod
-    def failed_run(cls, code, counts, text, report, failed):
+    def failed_run(cls, code, counts, text, report):
         """What a Core-Test step says of its run that failed: exit code Code (None: it timed out and was killed), Counts its
         totals as the log Text has them, Report its JSON report. Both steps run --gtest_brief=1 with --gtest_output=json:
         GoogleTest writes the report at the end of the run, right after the brief printer's totals ("[==========] <n> tests
-        from <m> test suites ran.", "[  PASSED  ] <n> tests."), so a report is the sign that the run completed. A run that
-        did not - an frt_assert's breakpoint or a stack overflow, which GoogleTest's SEH handler passes on, a fail-fast, an
-        abort, the timeout's kill - ended without its summary, and its exit code is the only sign of how: the step says so,
-        keeps the code and names the tests that failed before it, with no count from the log. A completed run's exit code
-        other than RUN_ALL_TESTS' 1 (a crash after the summary) is kept too."""
+        from <m> test suites ran.", "[  PASSED  ] <n> tests."), so a report is the sign that the run completed, and the
+        failed tests and their number are the report's (report_failed_names). A run that did not - an frt_assert's
+        breakpoint or a stack overflow, which GoogleTest's SEH handler passes on, a fail-fast, an abort, the timeout's
+        kill - ended without its summary, and its exit code is the only sign of how: the step says so, keeps the code and
+        names the tests the run's own lines say failed before it (own_failed_names), with no count or totals from the log.
+        The brief printer never prints a "[  FAILED  ] <n> test(s), listed below:" summary or a failed count: one in the
+        log is a child Core-Test's that a failure message quotes, so none is ever read. A completed run's exit code other
+        than RUN_ALL_TESTS' 1 (a crash after the summary) is kept too."""
         exit_text = 'killed' if code is None else f'exit code {code}'
         timed_out = 'timed out; ' if code is None else ''
-        names = cls.failed_names(text)
-        if cls.gtest_report_document(report) is None:
+        document = cls.gtest_report_document(report)
+        if document is None:
+            names = cls.own_failed_names(text)
             return (timed_out + f'ended without its summary ({exit_text})' +
                     (f'; {len(names)} failed before that: ' + ', '.join(names[:5]) if names else ''))
-        count = failed[-1] if failed else str(len(names)) if names else None
-        if not count:
+        names = cls.report_failed_names(document)
+        if not names:
             return timed_out + counts + f', {exit_text}'
-        return timed_out + counts + f', {count} failed: ' + ', '.join(names[:5]) + ('' if code == 1 else f'; {exit_text}')
+        return (timed_out + counts + f', {len(names)} failed: ' + ', '.join(names[:5]) +
+                ('' if code == 1 else f'; {exit_text}'))
 
     @staticmethod
-    def failed_names(text):
-        """The failed tests GoogleTest's output names, each once, in order: under --gtest_brief (both Core-Test steps) one
-        "[  FAILED  ] Suite.Test (<n> ms)" line per failed test and no summary; unbriefed, those lines and the summary's list
-        again under its "[  FAILED  ] <n> test(s), listed below:" (no name). A typed or parameterized test's name ends before
-        its ", where ..." comment."""
-        return list(dict.fromkeys(re.findall(r'\[  FAILED  \] ([A-Za-z_][^\s,]*\.[^\s,]+)', text)))
+    def report_failed_names(document):
+        """The failed tests GoogleTest's JSON report Document names, each once, in its order: Suite.Test, as --gtest_filter
+        names them (a typed suite's Prefix/<n> and a parameterized test's /<name> included); a failure outside a suite's
+        tests (its SetUpTestSuite or TearDownTestSuite, or the report's NonTestSuiteFailure for an environment's) as the
+        suite's name and "(outside its tests)". The report holds only the run's own tests: a child Core-Test's output that
+        a failure message quotes is text in that message there."""
+        names = []
+        for suite in document['testsuites']:
+            if not isinstance(suite, dict):
+                continue
+            for test in suite.get('testsuite') or []:
+                if isinstance(test, dict) and test.get('failures'):
+                    names.append(f"{suite.get('name')}.{test['name']}" if test.get('name') else
+                                 f"{suite.get('name')} (outside its tests)")
+        return list(dict.fromkeys(names))
+
+    # A test's start and end as GoogleTest's printers write them: "[ RUN      ] Suite.Test", which only the unbriefed
+    # printer writes, and "[  FAILED  ] Suite.Test (<n> ms)" (both printers; "[       OK ]" and "[  SKIPPED ]" ends only
+    # the unbriefed one), a typed or parameterized test's ", where ..." comment before the time. The summaries' lists
+    # ("[  FAILED  ] Suite.Test" under "listed below:") have no time.
+    GTEST_TEST_START = re.compile(r'\[ RUN      \] ([A-Za-z_][^\s,]*\.[^\s,]+)\s*')
+    GTEST_TEST_END = re.compile(r'\[(  FAILED  |       OK |  SKIPPED )\] ([A-Za-z_][^\s,]*\.[^\s,]+)(?:, where .*)? \(\d+ ms\)\s*')
+
+    @classmethod
+    def own_failed_names(cls, text):
+        """The tests a brief run's own lines in Text say failed, each once, in order: its "[  FAILED  ] Suite.Test (<n> ms)"
+        lines, for a run that ended before its report. A failure message may quote a child Core-Test's whole unbriefed
+        output (GeometryPoolListenerTest and TexturePoolListenerTest stream it into theirs), whose test ends look the same;
+        but the unbriefed printer opens each test with "[ RUN      ] Suite.Test", which the brief one never prints, so an
+        end whose start the text holds is the child's. A DISABLED_ test is never the run's own either: Verify never asks
+        for those."""
+        started, names = {}, []
+        for line in text.splitlines():
+            start = cls.GTEST_TEST_START.fullmatch(line)
+            if start:
+                started[start.group(1)] = started.get(start.group(1), 0) + 1
+                continue
+            end = cls.GTEST_TEST_END.fullmatch(line)
+            if not end:
+                continue
+            kind, name = end.groups()
+            if started.get(name):
+                started[name] -= 1
+            elif kind == '  FAILED  ' and not cls.gtest_disabled(name):
+                names.append(name)
+        return list(dict.fromkeys(names))
 
     def core_test_gpu(self, log, config):
         """M8 decision 40: Config's Core-Test over GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the caller's GPU lock. It
@@ -1442,12 +1486,11 @@ class Gate:
                       cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
-        failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
         skipped = re.findall(r'\[  SKIPPED \] (\d+) test', text)
         ran = int(passed[-1]) if passed else 0
         counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
         if code != 0:
-            raise StepFailed(self.failed_run(code, counts, text, report, failed))
+            raise StepFailed(self.failed_run(code, counts, text, report))
         report.unlink(missing_ok=True)
         if skipped and int(skipped[-1]) > 0:
             raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')

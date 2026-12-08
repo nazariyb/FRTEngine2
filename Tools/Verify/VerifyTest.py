@@ -332,12 +332,14 @@ def listing_of(patterns=LISTED_PATTERNS, drop=(), disable=()):
 REPORT_SWITCH = '--gtest_output=json:'
 
 
-def gtest_report(failed=(), passed=('Z.Passes',)):
+def gtest_report(failed=(), passed=('Z.Passes',), outside=()):
     """GoogleTest's JSON report (--gtest_output=json) of a run that completed, shaped as the vendored printer writes it
     (JsonUnitTestResultPrinter; a real one is Core-Test's own): the tests Passed and Failed, Suite.Test names (a typed
-    suite's Prefix/N, a parameterized test's /Name included), each failed one with one failure, in that order."""
+    suite's Prefix/N, a parameterized test's /Name included), each failed one with one failure, in that order; then for
+    each suite in Outside a failure outside its tests (a SetUpTestSuite's: an entry with no name)."""
     suites = {}
-    for name, failures in [(name, False) for name in passed] + [(name, True) for name in failed]:
+    for name, failures in [(name, False) for name in passed] + [(name, True) for name in failed] + \
+            [(suite + '.', True) for suite in outside]:
         suite, _, test = name.partition('.')
         entry = {'name': test, 'file': 'P:\\T.cpp', 'line': 1, 'status': 'RUN', 'result': 'COMPLETED',
                  'timestamp': '2026-12-08T20:00:00Z', 'time': '0s', 'classname': suite}
@@ -349,6 +351,34 @@ def gtest_report(failed=(), passed=('Z.Passes',)):
                        'testsuites': [{'name': suite, 'tests': len(tests), 'failures': sum('failures' in t for t in tests),
                                        'disabled': 0, 'errors': 0, 'timestamp': '2026-12-08T20:00:00Z', 'time': '0s',
                                        'testsuite': tests} for suite, tests in suites.items()]}, indent=2)
+
+
+# A child Core-Test's unbriefed output as GeometryPoolListenerTest's failure messages quote it (Core-Test Development at
+# 9d39aa49 with FRT_TEST_LEAK_GEOMETRY_POOL=1, its two DISABLED_ helpers under --gtest_also_run_disabled_tests; path
+# shortened): test starts and ends, a summary with a failed count and the list of a DISABLED_ helper.
+CHILD_CORE_TEST_OUTPUT = (
+    'Note: Google Test filter = GeometryPoolListener.DISABLED_LeavesAPoolInstalled:'
+    'GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn\n'
+    '[==========] Running 2 tests from 1 test suite.\n'
+    '[----------] Global test environment set-up.\n'
+    '[----------] 2 tests from GeometryPoolListener\n'
+    '[ RUN      ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled\n'
+    'P:\\Core-Test\\TestMain.cpp(71): error: Failed\n'
+    'GeometryPoolListener.DISABLED_LeavesAPoolInstalled left a geometry pool installed (assets::GetInstalledGeometryPool() '
+    '!= nullptr): install one with assets::CScopedGeometryPool\n'
+    '\n'
+    '[  FAILED  ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled (0 ms)\n'
+    '[ RUN      ] GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn\n'
+    '[       OK ] GeometryPoolListener.DISABLED_StartsWithNoneAndScopesItsOwn (0 ms)\n'
+    '[----------] 2 tests from GeometryPoolListener (0 ms total)\n'
+    '\n'
+    '[----------] Global test environment tear-down\n'
+    '[==========] 2 tests from 1 test suite ran. (0 ms total)\n'
+    '[  PASSED  ] 1 test.\n'
+    '[  FAILED  ] 1 test, listed below:\n'
+    '[  FAILED  ] GeometryPoolListener.DISABLED_LeavesAPoolInstalled\n'
+    '\n'
+    ' 1 FAILED TEST\n')
 
 
 def fake_suite_run(code, output, report=None, commands=None):
@@ -368,8 +398,9 @@ def fake_suite_run(code, output, report=None, commands=None):
 class GateListWhenATestFailed(unittest.TestCase):
     """The Core-Test step checks REGISTRY_GATE_TESTS and NIGHTLY_REGISTRY_FILTER whether or not the suite passed (M9a
     decision 56, N8's request; the brief's gate-list hygiene), against one listing of the executable's tests; a listing
-    that fails is named once. And what both Core-Test steps say of a run that failed: one that ended without its summary
-    (no JSON report) says so with its exit code."""
+    that fails is named once. And what both Core-Test steps say of a run that failed: a completed run's failed tests and
+    their number are its JSON report's, never a child Core-Test's quoted in a failure message; one that ended without its
+    summary (no report) says so with its exit code and names what its own lines say failed before."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -433,36 +464,48 @@ class GateListWhenATestFailed(unittest.TestCase):
         self.assertTrue(str(result).startswith('0 passed, 1 failed: '), str(result))
         self.assertNotIn(';', str(result))
 
-    def test_the_summarys_count_is_no_failed_name(self):
-        # GoogleTest's summary heads its list with "[  FAILED  ] <n> test(s), listed below:": only Suite.Test names are failed
-        # names, a parameterized one's prefix included (N9's request; S0-Handoff's note).
-        result, _ = self.core_test(1, '[  PASSED  ] 10 tests.\n[  FAILED  ] 2 tests, listed below:\n[  FAILED  ] A.B\n'
-                                      '[  FAILED  ] Checks/C.D/Inline\n', report=gtest_report(['A.B', 'Checks/C.D/Inline']))
-        self.assertEqual(str(result), '10 passed, 2 failed: A.B, Checks/C.D/Inline')
-
-    def test_a_brief_run_counts_and_names_its_failed_tests_each_once(self):
-        # --gtest_brief (both steps): no summary, one line per failed test, a typed one's comment after a comma; an unbriefed run
-        # names each twice (at its end and in the summary's list).
+    def test_a_completed_runs_failed_tests_and_their_number_are_its_reports(self):
+        # xf4-refix-4: the brief printer writes one line per failed test and no failed count or list; GoogleTest's report
+        # names every failure: a typed test as its suite's Prefix/<n>, a parameterized one with its /<name>, and one outside
+        # a suite's tests (a SetUpTestSuite's, which the brief log shows only as its message). More than five: the count is
+        # all of them, the names the first five. A step that failed keeps the report beside its log.
+        totals = '[==========] 14 tests from 5 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n'
         brief = ('[  FAILED  ] A.B (5 ms)\n[  FAILED  ] Typed/0.C, where TypeParam = int (1 ms)\n'
-                 '[==========] 12 tests from 3 test suites ran. (9 ms total)\n[  PASSED  ] 10 tests.\n')
-        result, _ = self.core_test(1, brief, report=gtest_report(['A.B', 'Typed/0.C'], passed=[f'P.Q{i}' for i in range(10)]))
-        self.assertEqual(str(result), '10 passed, 2 failed: A.B, Typed/0.C')
-        unbriefed = '[  FAILED  ] A.B (5 ms)\n[  PASSED  ] 10 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n'
-        result, _ = self.core_test(1, unbriefed, report=gtest_report(['A.B'], passed=[f'P.Q{i}' for i in range(10)]))
-        self.assertEqual(str(result), '10 passed, 1 failed: A.B')
+                 '[  FAILED  ] Checks/D.E/Inline, where GetParam() = false (2 ms)\n'
+                 "P:\\Core-Test\\S.cpp(3): error: Failed\nthe suite's set-up failed\n" + totals)
+        passed = [f'P.Q{i}' for i in range(10)]
+        result, _ = self.core_test(1, brief, report=gtest_report(['A.B', 'Typed/0.C', 'Checks/D.E/Inline'], passed, outside=['S']))
+        self.assertEqual(str(result), '10 passed, 4 failed: A.B, Typed/0.C, Checks/D.E/Inline, S (outside its tests)')
+        self.assertTrue(self.log.with_suffix('.json').exists())
+        many = [f'M.T{i}' for i in range(7)]
+        result, _ = self.core_test(1, ''.join(f'[  FAILED  ] {name} (1 ms)\n' for name in many) + totals,
+                                   report=gtest_report(many, passed))
+        self.assertEqual(str(result), '10 passed, 7 failed: M.T0, M.T1, M.T2, M.T3, M.T4')
 
-    def test_the_gpu_steps_summary_count_is_no_failed_name(self):
-        result = self.core_test_gpu(1, '[  PASSED  ] 0 tests.\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.B\n', ['A.B'],
-                                    report=gtest_report(['A.B'], passed=()))
-        self.assertEqual(str(result), '0 of 1 GPU test(s) passed, 1 failed: A.B')
-
-    def test_the_gpu_steps_brief_run_counts_and_names_its_failed_tests(self):
-        # The step runs --gtest_brief=1 too: no summary, so its count and names come from the failed tests' own lines.
-        brief = ('[  FAILED  ] A.B (5 ms)\n[  FAILED  ] Checks/C.D/Inline (2 ms)\n'
-                 '[==========] 3 tests from 2 test suites ran. (9 ms total)\n[  PASSED  ] 1 test.\n')
-        result = self.core_test_gpu(1, brief, ['A.B', 'Checks/C.D/Inline', 'E.F'],
-                                    report=gtest_report(['A.B', 'Checks/C.D/Inline'], passed=['E.F']))
-        self.assertEqual(str(result), '1 of 3 GPU test(s) passed, 2 failed: A.B, Checks/C.D/Inline')
+    def test_a_childs_output_in_a_failure_message_is_neither_counted_nor_named(self):
+        # xf4-refix-4: GeometryPoolListenerTest (TexturePoolListenerTest alike) streams its child Core-Test's unbriefed output
+        # into its failure messages: the child's test ends, its "[  FAILED  ] 1 test, listed below:" and its list name a
+        # DISABLED_ helper the run never ran. Neither the count nor any name comes from there, whether the run completed
+        # (the report's) or crashed later (its own lines: an end whose "[ RUN      ]" start the log holds is the child's).
+        parent = 'GeometryPoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone'
+        failing = ('P:\\Core-Test\\Assets\\Types\\GeometryPoolListenerTest.cpp(82): error: Value of: '
+                   'result.Output.Contains("[  FAILED  ] 2 tests,")\n  Actual: false\nExpected: true\n'
+                   + CHILD_CORE_TEST_OUTPUT + f'[  FAILED  ] {parent} (41 ms)\n[  FAILED  ] X.Y (1 ms)\n')
+        completed = failing + '[==========] 12 tests from 3 test suites ran. (90 ms total)\n[  PASSED  ] 10 tests.\n'
+        crashed = failing + 'ASSERT FAILED: LoadOf(Slot) == &load && load.bActive\n'
+        report = gtest_report([parent, 'X.Y'], [f'P.Q{i}' for i in range(10)])
+        listed = [parent, 'X.Y', *(f'P.Q{i}' for i in range(10))]
+        for step, completed_says in (('Core-Test', '10 passed'), ('GPU tests', '10 of 12 GPU test(s) passed')):
+            for code, output, run_report, says in (
+                    (1, completed, report, f'{completed_says}, 2 failed: {parent}, X.Y'),
+                    (0x80000003, crashed, None, f'ended without its summary (exit code 2147483651); 2 failed before that: '
+                                                f'{parent}, X.Y')):
+                with self.subTest(step=step, code=code):
+                    if step == 'Core-Test':
+                        result, _ = self.core_test(code, output, report=run_report)
+                    else:
+                        result = self.core_test_gpu(code, output, listed, report=run_report)
+                    self.assertEqual(str(result), says)
 
     def test_a_run_that_crashes_after_an_earlier_failure_ended_without_its_summary_and_keeps_its_exit_code(self):
         # xf4-refix-3: A.B fails an EXPECT, then C.D's frt_assert breaks into an unhandled EXCEPTION_BREAKPOINT (0x80000003):
@@ -591,6 +634,19 @@ class GtestNames(unittest.TestCase):
         self.assertFalse(match('A.[B]', 'A.B'))
         self.assertTrue(match('A.[B]', 'A.[B]'))
         self.assertFalse(match('A.B', 'AxB'))
+
+    def test_a_brief_runs_own_failed_tests(self):
+        # What a run that ended before its report names: its own test ends, each once, a typed or parameterized test's
+        # comment dropped; never a quoted child's end (its "[ RUN      ]" start precedes it: K.L is the child's alone, P.Q
+        # the run then fails itself), never a summary's list line or count, never a DISABLED_ test.
+        text = ('[  FAILED  ] A.B (5 ms)\n[ RUN      ] K.L\n[  FAILED  ] K.L (2 ms)\n'
+                '[ RUN      ] P.Q\n[  FAILED  ] P.Q (1 ms)\n[ RUN      ] C.D\n[       OK ] C.D (0 ms)\n'
+                '[ RUN      ] G.H\n[  SKIPPED ] G.H (0 ms)\n'
+                '[  FAILED  ] 2 tests, listed below:\n[  FAILED  ] P.Q\n[  FAILED  ] Typed/0.E, where TypeParam = int\n\n'
+                ' 2 FAILED TESTS\n'
+                '[  FAILED  ] P.Q (9 ms)\r\n[  FAILED  ] C.D (3 ms)\n[  FAILED  ] Typed/0.E, where TypeParam = int (1 ms)\n'
+                '[  FAILED  ] S.DISABLED_F (1 ms)\n[  FAILED  ] A.B (5 ms)\n')
+        self.assertEqual(verify.Gate.own_failed_names(text), ['A.B', 'P.Q', 'C.D', 'Typed/0.E'])
 
     def test_the_disabled_rule(self):
         for name, disabled in (('A.B', False), ('A.DISABLED_B', True), ('DISABLED_A.B', True), ('P/DISABLED_A.B/0', True),
