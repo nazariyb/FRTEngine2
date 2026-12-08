@@ -460,6 +460,43 @@ TEST(GltfImporterTest, AUriWhoseEscapesDecodeToAnotherPathNamesItsCompanionInBot
 	ASSERT_EQ(GetFileEdges(result, "/Project/M/model.gltf").size(), 1u) << "no edge to a companion";
 }
 
+// The review of G1-2's fix: the spelling Analyze does not pick is no companion when an importer claims its file - the store
+// would class that file's row Companion, and the cook would list it for the packager to drop: here an input map of its own
+// that a buffer URI's escape spells ("Controls%2Efrtinputmap") - and a spelling that resolves to the model's
+// folder or one above it is neither spelling, since it names no file: "%2E" (the model's folder, or the mount root, which the
+// store refuses as a companion with an error on the model), "%2E%2E" (the mount root from M/; the name as written is picked
+// then, though no file is there yet), and "." (a warning, as for any URI that names no file). At 4b348ba1 the first three
+// declared "/Project/M/Controls.frtinputmap", "/Project/M" and "/Project", and "." declared "/Project/M" with no warning.
+TEST(GltfImporterTest, AUrisOtherSpellingIsNoCompanionWhenAnImporterClaimsItAndNeitherIsWhenItNamesTheModelsFolder)
+{
+	const CImporterTree tree("Spellings claimed");
+	tree.Write("M/Controls%2Efrtinputmap", "x");          // the buffer Translate reads: the name as written
+	tree.Write("M/Controls.frtinputmap", "version: 1\n");  // an input map, a record of its own
+	tree.Write("M/%2E", "x");
+	tree.Write("M/model.gltf", R"({"asset":{"version":"2.0"},
+		"buffers":[
+			{"uri":"Controls%2Efrtinputmap","byteLength":1},
+			{"uri":"%2E","byteLength":1},
+			{"uri":"%2E%2E","byteLength":1},
+			{"uri":".","byteLength":1}]})");
+	ASSERT_NE(FindImporterForFile("Controls.frtinputmap"), nullptr) << "the premise: an importer claims the decoded spelling";
+	const SAnalyzeResult result = tree.Analyze("M/model.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Companions, (std::vector<FString> { "/Project/M/Controls%2Efrtinputmap", "/Project/M/%2E", "/Project/M/%2E%2E" }));
+	EXPECT_EQ(CountDiagnostics(result, ESeverity::Warning, 0u), 1u) << DescribeDiagnostics(result).CStr();
+	const SDiagnostic* folder = FindDiagnostic(result, "the URI '.' is not recorded: it names no file");
+	EXPECT_NE(folder, nullptr) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(folder != nullptr ? folder->FieldPath : FString(), FString("buffers.3.uri"));
+
+	// A model at the mount root, its buffer at the name as written "%2E": decoded, "." is the mount root.
+	tree.Write("%2E", "x");
+	tree.Write("root.gltf", R"({"asset":{"version":"2.0"},"buffers":[{"uri":"%2E","byteLength":1}]})");
+	const SAnalyzeResult root = tree.Analyze("root.gltf");
+	ASSERT_EQ(root.Status, EImportStatus::Analyzed) << DescribeDiagnostics(root).CStr();
+	EXPECT_TRUE(root.Diagnostics.empty()) << DescribeDiagnostics(root).CStr();
+	EXPECT_EQ(root.Companions, (std::vector<FString> { "/Project/%2E" }));
+}
+
 TEST(GltfImporterTest, GlbReadsOnlyTheJsonChunk)
 {
 	const CImporterTree tree("Glb");

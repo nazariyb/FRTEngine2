@@ -7,9 +7,12 @@
 // spelling it did not pick, which Translate then reads, that file's FILES row is a Companion (the companion watch's feed), the
 // cook's CookedSources.txt lists it with the model, and no .bin is left for a package's raw copy of Content/ (the packager
 // drops what CookedSources.txt lists, Premake/tools.lua): a package ships no model source. At 41658316 Analyze named the
-// decoded spelling alone, so the file Translate read was Unclaimed and a package shipped it raw.
-// One case: a scan, two builds of the mesh and a cook of a one-quad model, 0.13 s in Development and in Debug (2026-12-08,
-// other worktrees building).
+// decoded spelling alone, so the file Translate read was Unclaimed and a package shipped it raw. And the spelling not picked is
+// no companion when an importer claims its file (an input map of its own, say): its row stays an asset's, the cook does not
+// list it and a package ships it by its own record's rule. Both cases judge the raw copy by the CookedSources.txt the cook
+// wrote, which the packager reads.
+// Two cases, each a scan and a cook of a one-quad model (the first also two builds of its mesh): 0.20 s and 0.09 s in
+// Development, 0.16 s and 0.11 s in Debug (2026-12-08, other worktrees building); skipped in Release (dev tools).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -51,6 +54,29 @@ protected:
 		SFileData file;
 		const std::optional<uint32> row = Registry->Live().FindFile(MountPath);
 		return row && Registry->Live().GetFile(*row, file) ? std::optional<EFileClass>(file.Class) : std::nullopt;
+	}
+
+	// A cook of the project for Win64-D3D12 through a new service: its result, and in OutManifest the lines of the
+	// Metadata/CookedSources.txt it wrote, which the packager reads (Premake/tools.lua) - the manifest on disk, not the
+	// result's list in memory.
+	SCookResult CookProject (std::vector<FString>& OutManifest)
+	{
+		SCookDesc desc;
+		desc.Registry = Registry.get();
+		desc.Service = &MakeService();
+		desc.OutputDir = GetCookedDir(Tree->Tree.Root / FStringView("Кук").ToPath(), ETarget::Win64_D3D12);
+		desc.Options.BuildWaitSeconds = 60.0;
+		SCookResult result = RunCook(desc);
+		OutManifest.clear();
+		const std::optional<FString> text = platform::ReadFileText(desc.OutputDir / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
+		EXPECT_TRUE(text.has_value() || !result.bSucceeded) << "a cook that succeeded wrote no CookedSources.txt";
+		for (FStringView rest = text ? text->View() : FStringView(); !rest.IsEmpty();)
+		{
+			const SStringSplit split = rest.SplitFirst('\n');
+			OutManifest.emplace_back(split.Left);
+			rest = split.bFound ? split.Right : FStringView();
+		}
+		return result;
 	}
 
 	// The mount paths of every file under the project's Content/ that a package's raw copy would take: all but the metas and
@@ -118,15 +144,43 @@ TEST_F(GltfCompanionSpellingTest, ABufferThatAppearsAtTheOtherSpellingIsTheModel
 	EXPECT_EQ(service.GetCounters().Translated, 2u);
 	EndServices();
 
-	SCookDesc desc;
-	desc.Registry = Registry.get();
-	desc.Service = &MakeService();
-	desc.OutputDir = GetCookedDir(Tree->Tree.Root / FStringView("Кук").ToPath(), ETarget::Win64_D3D12);
-	desc.Options.BuildWaitSeconds = 60.0;
-	const SCookResult result = RunCook(desc);
+	std::vector<FString> manifest;
+	const SCookResult result = CookProject(manifest);
 	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
 	std::vector<FString> expected { FString(ModelPath), FString(DecodedPath), FString(WrittenPath) };
 	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
 	EXPECT_EQ(result.CookedSources, expected) << "the model and its buffer in both spellings, the one Translate read among them";
-	EXPECT_EQ(RawCopied(result.CookedSources), std::vector<FString> {}) << "a package's raw copy of Content/ takes no model source";
+	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
+	EXPECT_EQ(RawCopied(manifest), std::vector<FString> {}) << "a package's raw copy of Content/ takes no model source";
+}
+
+// The review of G1-2's fix: a buffer URI whose escape decodes to the name of a file an importer claims - here the buffer at
+// the name as written, "Керування%2Efrtinputmap", which Translate reads, and an input map of its own at the decoded
+// "Керування.frtinputmap" - does not name that file as a companion. The input map keeps its FILES row's class and its record,
+// the cook's CookedSources.txt lists the model and the buffer but not the input map, and a package's raw copy of Content/
+// ships the input map by its own record's rule (a raw kind until M12) and nothing of the model. At 4b348ba1 Analyze declared
+// both spellings: the input map's row was a Companion, the cook listed it, and the packager dropped it.
+TEST_F(GltfCompanionSpellingTest, AFileAnImporterClaimsAtABufferUrisOtherSpellingIsNoCompanionAndThePackageShipsItsOwnWay)
+{
+	constexpr FStringLiteral BufferPath = "/Project/Моделі/Керування%2Efrtinputmap";
+	constexpr FStringLiteral InputMapPath = "/Project/Моделі/Керування.frtinputmap";
+	SGltfDesc exported;
+	exported.BufferUri = FString("Керування%2Efrtinputmap");
+	exported.Meshes.push_back({ MakeQuad(0.0f, 1.0f, -1) });
+	WriteGltf(ModelRelative, exported);   // the buffer at the name as written
+	WriteMeta(ModelRelative, ModelGuid);
+	WriteContent("Моделі/Керування.frtinputmap", "version: 1\n");
+	StartRegistry();
+	EXPECT_EQ(ClassOf(BufferPath), EFileClass::Companion) << "the buffer Translate reads";
+	EXPECT_EQ(ClassOf(InputMapPath), EFileClass::Asset) << "an input map of its own, no companion of the model";
+	EXPECT_TRUE(IdOf(InputMapPath).IsValid()) << "it keeps its record";
+
+	std::vector<FString> manifest;
+	const SCookResult result = CookProject(manifest);
+	ASSERT_TRUE(result.bSucceeded) << (result.Problems.empty() ? FString() : result.Problems[0].Message).CStr();
+	std::vector<FString> expected { FString(ModelPath), FString(BufferPath) };
+	std::sort(expected.begin(), expected.end(), [] (const FString& A, const FString& B) { return binary::CompareBytes(A.View(), B.View()) < 0; });
+	EXPECT_EQ(result.CookedSources, expected) << "the model and the buffer Translate read, not the input map";
+	EXPECT_EQ(manifest, expected) << "CookedSources.txt, which the packager reads, lists the same";
+	EXPECT_EQ(RawCopied(manifest), std::vector<FString> { FString(InputMapPath) }) << "a package ships the input map raw and no model source";
 }
