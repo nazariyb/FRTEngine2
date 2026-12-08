@@ -1706,9 +1706,11 @@ namespace
 /**
  * A Continue-type load (ContinueSteps 1) whose first Finalize call cancels the request that is its only holder, then
  * requests 64 other assets - so, were its slot freed by the cancel, the first of them would take its index - with the
- * manager's finalize pass interactive or deterministic.
+ * manager's finalize pass interactive or deterministic. With bCancelOwnIdInStep1 (ContinueSteps 2), its second call - with
+ * nothing holding the load any more, reached through a wait that runs no zero-ref drain - requests its own id and cancels
+ * that request too, while the load's partial payload exists.
  */
-void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
+void RunFinalizeCancelsItsOwnLoad (bool bDeterministic, bool bCancelOwnIdInStep1 = false)
 {
 	CStreamableTestWorld world;
 	const SAssetId64 table = TestId(1u);
@@ -1723,10 +1725,11 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 	{
 		world.Engine().SetDeterministic(true, 0u);
 	}
-	world.Types.Continue.ContinueSteps = 1u;
+	world.Types.Continue.ContinueSteps = bCancelOwnIdInStep1 ? 2u : 1u;
 	CStreamableHandle handle;
 	std::vector<CStreamableHandle> made;
 	uint32 countsInside = ~0u;
+	bool bOwnIdCancelled = false;
 	HAsset slot;
 	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
 	{
@@ -1736,11 +1739,24 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 			countsInside = world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private);
 			made.push_back(world.Get().Request(std::span<const SAssetId64>(others)));
 		}
+		else if (bCancelOwnIdInStep1 && Ctx.Step == 1u && !bOwnIdCancelled)
+		{
+			bOwnIdCancelled = true;
+			EXPECT_EQ(world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private), 0u)
+				<< "nothing holds the load in its second call: step 0's cancel dropped its only holder";
+			CStreamableHandle own = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+			own.Cancel();
+			EXPECT_TRUE(world.Table.IsLive(slot) && world.StateOf(slot) == EAssetState::Finalizing)
+				<< "a cancel of its own id inside its Finalize leaves its slot to the call";
+			EXPECT_EQ(world.Types.Continue.Destroyed, 0u)
+				<< "and does not unload the partial payload the running Finalize holds";
+		}
 	};
 
 	handle = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
 	slot = handle.GetSlot();
-	ASSERT_TRUE(WaitFor(world, [&] { return !made.empty(); }));
+	// A wait's rounds run no zero-ref drain (§8.11): the interactive pass's second call runs in the next round of this one.
+	ASSERT_TRUE(WaitFor(world, [&] { return bCancelOwnIdInStep1 ? bOwnIdCancelled : !made.empty(); }));
 	EXPECT_EQ(countsInside, 0u) << "the cancel dropped the load's only holder inside its Finalize";
 	ASSERT_TRUE(made[0].WaitUntilComplete(10.0));
 	EXPECT_FALSE(made[0].HasFailures());
@@ -1756,7 +1772,7 @@ void RunFinalizeCancelsItsOwnLoad (bool bDeterministic)
 	world.Pump();
 	EXPECT_TRUE(!world.Table.IsLive(slot) || world.StateOf(slot) == EAssetState::Cached)
 		<< "state " << static_cast<int32>(world.StateOf(slot));
-	EXPECT_LE(world.Types.Continue.Finalizes, 2u);
+	EXPECT_LE(world.Types.Continue.Finalizes, world.Types.Continue.ContinueSteps + 1u);
 	made.clear();
 	world.ShutDown();
 	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "its one partial payload, destroyed once";
@@ -1779,6 +1795,76 @@ TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheIn
 TEST(StreamableFinalize, AFinalizeThatCancelsItsOwnLoadEndsItAfterTheCallInTheDeterministicPass)
 {
 	RunFinalizeCancelsItsOwnLoad(true);
+}
+
+// xf4's refix review, finding 1: a load can reach its Finalize with nothing holding it - a Continue step after an
+// earlier step cancelled its last holder (the deterministic pass runs every step in one pass; a wait's rounds run no
+// zero-ref drain, so the interactive pass's next step runs in the next round) - and that Finalize may still request its
+// own id and cancel the request. The manager pins every slot it finalizes but a reload's shadow, so the cancel leaves
+// the slot to the call. Seen failing at 9d39aa49, whose pin was only on a slot already holding a count: the cancel
+// aborted the load inside the call - its partial payload unloaded under the running Finalize - and freed its slot, and
+// FinalizeOne's check that the slot is still the load's asserted (Debug, Development; in Release the hook's checks
+// failed).
+TEST(StreamableFinalize, AStepThatCancelsItsOwnIdAfterItsLastHolderWentKeepsItsLoadInTheInteractivePass)
+{
+	RunFinalizeCancelsItsOwnLoad(false, true);
+}
+
+TEST(StreamableFinalize, AStepThatCancelsItsOwnIdAfterItsLastHolderWentKeepsItsLoadInTheDeterministicPass)
+{
+	RunFinalizeCancelsItsOwnLoad(true, true);
+}
+
+// xf4's refix review, finding 1 (the wait): a deterministic wait finalizes, in issue order, every load keyed up to the
+// newest request it waits for (§8.4) - a load whose request was Released earlier in the frame included, since a wait
+// runs no zero-ref drain - so that load's Finalize runs with nothing holding it. A cancel of its own id inside that
+// Finalize leaves the slot to the call (the manager's pin), and the load publishes whole; the next Pump's drain makes
+// it Cached, as for any load released before it published. Seen failing at 9d39aa49 as the case above: the partial
+// payload unloaded inside the call and the slot freed, then FinalizeOne's assert (Debug, Development).
+TEST(StreamableFinalize, ADeterministicWaitFinalizesALoadReleasedBeforeItWholeThoughItsFinalizeCancelsItsOwnId)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 table = TestId(1u);
+	const SAssetId64 later = TestId(2u);
+	world.AddAsset(table, test::STestAssetTypes::ContinueIndex, { "table bytes" });
+	world.AddAsset(later, test::STestAssetTypes::BlobIndex, { "later" });
+	world.Engine().SetDeterministic(true, 0u);
+	world.Types.Continue.ContinueSteps = 2u;
+	HAsset slot;
+	bool bOwnIdCancelled = false;
+	world.Types.Continue.FinalizeHook = [&] (const SFinalizeContext& Ctx)
+	{
+		if (Ctx.Step == 1u && !bOwnIdCancelled)
+		{
+			bOwnIdCancelled = true;
+			EXPECT_EQ(world.CountOf(slot, ESlotCount::Public) + world.CountOf(slot, ESlotCount::Private), 0u)
+				<< "nothing holds the load: its request was released before the wait";
+			CStreamableHandle own = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+			own.Cancel();
+			EXPECT_TRUE(world.Table.IsLive(slot) && world.StateOf(slot) == EAssetState::Finalizing)
+				<< "a cancel of its own id inside its Finalize leaves its slot to the call";
+			EXPECT_EQ(world.Types.Continue.Destroyed, 0u)
+				<< "and does not unload the partial payload the running Finalize holds";
+		}
+	};
+
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&table, 1u));
+	slot = first.GetSlot();
+	CStreamableHandle second = world.Get().Request(std::span<const SAssetId64>(&later, 1u));
+	first.Release();   // its zero is queued for the next Pump's drain, which the wait below does not run
+	ASSERT_TRUE(second.WaitUntilComplete(10.0));
+	EXPECT_TRUE(bOwnIdCancelled) << "the wait finalized the released load, keyed before the request it waits for";
+	EXPECT_EQ(world.Types.Continue.Finalizes, 3u) << "ContinueSteps + 1, each step counted in the load's own record";
+	ASSERT_TRUE(world.Table.IsLive(slot));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "table bytes") << "its last step read its decoded bytes whole";
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Cached) << "nothing holds it: the drain keeps it in the soft cache";
+	second.Release();
+	world.ShutDown();
+	EXPECT_EQ(world.Types.Continue.Destroyed, 1u) << "its one partial payload, published and unloaded once";
+	EXPECT_EQ(world.LeakedSlots, 0u);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 }
 
 
