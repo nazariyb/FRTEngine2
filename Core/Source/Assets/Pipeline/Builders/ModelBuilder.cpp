@@ -149,7 +149,10 @@ public:
 						DescribeAssetType(targetType)), FString::Format("SubAssets.Remap.{}", material.Label).View());
 					bFailed = true;
 				}
-				// Invalid: no record has it - the usual reference problem, which a load and the cook report; kept as written.
+				// Invalid: no record has it - the usual reference problem; kept as written. Its Remap edge stays unresolved: the
+				// cook reports it (COOK001, "resolves to nothing") and `assets query is:broken-ref` finds the material, while no
+				// build, validation or load reports it - a load keeps a null handle for the material, and the model draws the
+				// default material in its place (ModelType.cpp's Finalize).
 				import = SCookedImport { target.Guid, target.SubId };
 			}
 			model.MaterialImports.push_back(static_cast<uint32>(model.Imports.size()));
