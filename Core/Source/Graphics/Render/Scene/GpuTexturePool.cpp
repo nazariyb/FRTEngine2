@@ -70,9 +70,10 @@
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
  * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
- * still writes, so their late report only releases them; a pool destroyed with that batch still in flight keeps it and its
- * source bytes (LeakInFlight) and abandons those textures (CDevice::Abandon: kept for the process, their placed ranges never
- * reused), since their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
+ * still writes, so their late report only releases them; a pool destroyed with that batch still in flight keeps it for good
+ * and gives it the jobs it writes from, whose source bytes go at its last report (LeakInFlight, SBatch::Orphan), and abandons
+ * those textures (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame fence orders
+ * nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
  * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
@@ -149,11 +150,12 @@ public:
 	{}
 
 	// A texture a GPU batch still wrote when the pool went (a detach whose drain gave up, and the backend's own detach too: an
-	// I/O thread that never reported) is not here any more: LeakInFlight kept the batch and its source bytes and abandoned the
-	// texture (Abandon below, cross-piece finding G3-1). A texture still held here was never released by the pool (a pool
-	// destroyed without its Shutdown: no engine path), so nothing writes it: it goes through Destroy as every other texture
-	// does, before the device shuts down, its views and placed range retired with the device's fence. Dropped here, its range
-	// would never return to the device's allocator, which reports and asserts a range still placed as it goes.
+	// I/O thread that never reported) is not here any more: LeakInFlight kept the batch (its source bytes until its last
+	// report) and abandoned the texture (Abandon below, cross-piece finding G3-1). A texture still held here was never
+	// released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing writes it: it goes through
+	// Destroy as every other texture does, before the device shuts down, its views and placed range retired with the
+	// device's fence. Dropped here, its range would never return to the device's allocator, which reports and asserts a
+	// range still placed as it goes.
 	~CNvrhiTextureDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -421,6 +423,10 @@ struct SBatch final : public platform::IIoCompletionSink
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
 	uint32 ReportedCount = 0u;
+	// The jobs it writes from, once a pool destroyed with it in flight gave them to it (Orphan, from LeakInFlight); freed at
+	// its last report. Under Shared->Mutex.
+	std::vector<std::unique_ptr<SJob>> Orphans;
+	bool bOrphaned = false;
 	// The main thread's.
 	bool bProcessed = false;
 
@@ -438,6 +444,7 @@ struct SBatch final : public platform::IIoCompletionSink
 				++ReportedCount;
 			}
 		}
+		FreeOrphansIfReportedLocked();
 		Shared->Reported.notify_all();
 	}
 
@@ -445,6 +452,32 @@ struct SBatch final : public platform::IIoCompletionSink
 	{
 		const std::lock_guard lock(Shared->Mutex);
 		return ReportedCount == Statuses.size();
+	}
+
+	/**
+	 * Its pool goes with it in flight (LeakInFlight): InJobs, which it writes from, become its own. Their bulk blocks stay alive
+	 * while the backend may read them and go at its last report, on the thread reporting it (the one exception to "a sink only
+	 * posts", as no pool is left to take the report): the backend touches nothing of a batch once it reported its last group
+	 * (IoBackend.h), and a block may be freed on any thread (SAssetHeapBlock's rule), as a job's other members may (the CRT
+	 * heap). Every backend reports every batch before it goes (the DirectStorage one within GpuDrainTimeout of its shutdown,
+	 * CIoDispatcher's drain waits for every GPU group), so the asset heap is empty again by the process's end (cross-piece
+	 * review of xf3, finding 1). A batch already reported whole frees them at once.
+	 */
+	void Orphan (std::vector<std::unique_ptr<SJob>> InJobs)
+	{
+		const std::lock_guard lock(Shared->Mutex);
+		Orphans = std::move(InJobs);
+		bOrphaned = true;
+		FreeOrphansIfReportedLocked();
+	}
+
+private:
+	void FreeOrphansIfReportedLocked ()
+	{
+		if (bOrphaned && ReportedCount == Statuses.size())
+		{
+			Orphans.clear();
+		}
 	}
 };
 
@@ -1195,33 +1228,41 @@ struct CGpuTexturePool::SImpl
 		}
 	}
 
-	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the jobs it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes, and the textures it writes into
-	// are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
-	// resource or a reused or freed heap range).
+	// A pool destroyed with a batch in flight (a detach that timed out): the batch stays alive for good, so the backend never
+	// reports into freed memory; the jobs it writes from become the batch's, so their source bytes stay while the backend may
+	// read them and go at its last report (SBatch::Orphan; cross-piece review of xf3, finding 1); and the textures it writes
+	// into are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range). Each job's texture is abandoned before the batch takes it: from then on the
+	// reporting thread may free it.
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they, their source bytes and their "
-			"destination textures are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their destination textures are "
+			"kept, their source bytes until their last report", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
+			std::vector<std::unique_ptr<SJob>> written;
 			for (SJob* const job : batch->Jobs)
 			{
-				if (job != nullptr && HasGpu(job->Gpu) && NvrhiOps != nullptr)
+				if (job == nullptr)
+				{
+					continue;
+				}
+				if (HasGpu(job->Gpu) && NvrhiOps != nullptr)
 				{
 					NvrhiOps->Abandon(job->Gpu);
 				}
 				const auto it = std::find_if(Jobs.begin(), Jobs.end(), [job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
 				if (it != Jobs.end())
 				{
-					(void)it->release();
+					written.push_back(std::move(*it));
 					Jobs.erase(it);
 				}
 			}
+			batch->Orphan(std::move(written));
 			(void)batch.release();
 		}
 		Batches.clear();

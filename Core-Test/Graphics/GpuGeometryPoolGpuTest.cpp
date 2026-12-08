@@ -32,9 +32,10 @@
 // LOAD001 line, which names the mesh and the model that uses it and carries the device's reason (the conventions: a mesh
 // failure logs once with its referrer chain); its placed range comes back at once, and the mesh used after it in the same tick
 // is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes. And
-// (cross-piece finding G3-1) a pool destroyed with a batch its I/O backend never reported releases nothing of it: the buffers
-// it writes into are abandoned (CDevice::Abandon), so their placed ranges stay placed past every later frame fence, the device
-// counts them, and its Shutdown says so in one line.
+// (cross-piece finding G3-1) a pool destroyed with a batch its I/O backend never reported releases none of its buffers: they
+// are abandoned (CDevice::Abandon), so their placed ranges stay placed past every later frame fence, the device counts them,
+// and its Shutdown says so in one line; the batch's source blocks stay until its late report and go then, so the heap they
+// came from goes empty (finding 1 of xf3's review).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -814,11 +815,12 @@ private:
 TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuffersForTheProcessInOneLine)
 {
 	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
-	// keeps the batch and its source bytes (LeakInFlight), and the buffers that batch writes into must stay too: the frame
-	// fence a Destroy retires them with orders nothing against a DirectStorage write, and the device's Shutdown would free
-	// them and their placement heap under it. So nothing of the leaked batch is released: its three placed ranges stay placed
-	// past every later frame fence, the device counts three abandoned resources of those ranges' bytes, its Shutdown says so
-	// in one line, and the late report lands in the batch kept for it.
+	// keeps the batch (LeakInFlight), and the buffers that batch writes into must stay too: the frame fence a Destroy retires
+	// them with orders nothing against a DirectStorage write, and the device's Shutdown would free them and their placement
+	// heap under it. So nothing of the leaked batch's buffers is released: its three placed ranges stay placed past every
+	// later frame fence, the device counts three abandoned resources of those ranges' bytes, and its Shutdown says so in one
+	// line. Its source blocks stay while the backend may still read them and go at its late report (finding 1 of xf3's
+	// review), so the asset heap they came from goes empty, as the process's own heap must by the end (it asserts so).
 	FString error;
 	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
 	ASSERT_TRUE(backend) << error.CStr();
@@ -826,13 +828,13 @@ TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuf
 		test::CLogCapture capture;
 		CGeometryRig rig(*backend);
 		CSilentIo io;
+		// The heap of the batch's source blocks: kept for the process (released, never destroyed) only if a block outlives the
+		// late report, so that failure is an expectation's, not the heap's assertion.
+		auto heap = std::make_unique<CAssetHeap>();
 		{
-			// The batch's source blocks stay alive for the process with it (LeakInFlight): a heap of their own, never destroyed
-			// (a heap asserts that it goes empty).
-			CAssetHeap* const leakedHeap = new CAssetHeap();
 			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT GeometryPoolWarpTest" });
 			CNoChunkSource source;
-			CIoDispatcher dispatcher(io, source, workers, leakedHeap);
+			CIoDispatcher dispatcher(io, source, workers, heap.get());
 			CSlotTable table(64u);
 			table.StartUp();
 			uint64 placedBytes = 0u;
@@ -848,7 +850,7 @@ TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuf
 				init.bMapId = false;
 				const HAsset mesh = table.CreateSlot(init);
 				(void)table.BumpContentVersion(mesh);
-				const SSyntheticMesh data = MakeSyntheticMesh(300u, 900u, 1u, 23u, true, leakedHeap);
+				const SSyntheticMesh data = MakeSyntheticMesh(300u, 900u, 1u, 23u, true, heap.get());
 				SGeometryStreams streams = data.Streams;
 				streams.DebugName = "/WarpTest/Leaked.mesh";
 				pool.Admit(mesh, SIssueOrder { 1u, 0u }, streams);
@@ -872,13 +874,20 @@ TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuf
 			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 3u);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+			EXPECT_NE(heap->GetTotal().Blocks, 0u) << "the unreported batch's source blocks stay while the backend may read them";
 
-			// The I/O thread reports at last: into the batch the pool kept for it.
+			// The I/O thread reports at last: into the batch the pool kept for it, which lets its source blocks go.
 			EXPECT_EQ(io.ReportAll(), 1u);
+			EXPECT_EQ(heap->GetTotal().Blocks, 0u) << "a source block outlived the leaked batch's last report";
 			(void)table.ShutDown();
 			dispatcher.DrainForBarrier();
 			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
 		}
+		if (heap->GetTotal().Blocks != 0u)
+		{
+			(void)heap.release();   // failed above: kept, as it may not go with a block
+		}
+		heap.reset();
 		rig.Shutdown();
 		uint32 lines = 0u;
 		FString line;

@@ -56,9 +56,10 @@
 // - The nvrhi device side on WARP (the OnWarp cases, dev builds: CDevice over GpuTestSupport's WARP backend, which the fake
 //   device cannot stand in for): a texture whose placed creation throws (Device.cpp's dev seam) fails in exactly one error
 //   line, the pool's LOAD001 line, which names it and carries the device's reason (cross-piece finding G3-2, as the
-//   geometry pool's S1-58); a pool destroyed with a batch its I/O backend never reported releases nothing of it (G3-1):
-//   the texture it writes into is abandoned (CDevice::Abandon), its placed range stays placed past every later frame
-//   fence, the device counts it, and its Shutdown says so in one line.
+//   geometry pool's S1-58); a pool destroyed with a batch its I/O backend never reported does not release the texture it
+//   writes into (G3-1): it is abandoned (CDevice::Abandon), its placed range stays placed past every later frame fence, the
+//   device counts it, and its Shutdown says so in one line; the batch's bulk blocks stay until its late report and go then,
+//   so the heap they came from goes empty (finding 1 of xf3's review).
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -2474,11 +2475,12 @@ TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSa
 TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTextureForTheProcessInOneLine)
 {
 	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
-	// keeps the batch and its source bytes (LeakInFlight), and the texture that batch writes into must stay too: the frame
-	// fence a Destroy retires it with orders nothing against a DirectStorage write, and the device's Shutdown would free it and
-	// its placement heap under it. So its placed range stays placed past every later frame fence, the device counts one
-	// abandoned resource of that range's bytes, its Shutdown says so in one line, and the late report lands in the batch kept
-	// for it.
+	// keeps the batch (LeakInFlight), and the texture that batch writes into must stay too: the frame fence a Destroy retires
+	// it with orders nothing against a DirectStorage write, and the device's Shutdown would free it and its placement heap
+	// under it. So its placed range stays placed past every later frame fence, the device counts one abandoned resource of that
+	// range's bytes, and its Shutdown says so in one line. Its bulk blocks stay while the backend may still read them and go at
+	// its late report (finding 1 of xf3's review), so the asset heap they came from goes empty, as the process's own heap must
+	// by the end (it asserts so).
 	FString error;
 	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
 	ASSERT_TRUE(backend) << error.CStr();
@@ -2486,20 +2488,20 @@ TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTe
 		test::CLogCapture capture;
 		CWarpRig rig(*backend);
 		CSilentIo io;
+		// The heap of the batch's bulk blocks: kept for the process (released, never destroyed) only if a block outlives the late
+		// report, so that failure is an expectation's, not the heap's assertion.
+		auto heap = std::make_unique<CAssetHeap>();
 		{
-			// The batch's bulk blocks stay alive for the process with it (LeakInFlight): a heap of their own, never destroyed (a
-			// heap asserts that it goes empty).
-			CAssetHeap* const leakedHeap = new CAssetHeap();
 			const SSyntheticTexture texture = MakeSyntheticTexture(64u, 64u, 1u, ETextureColorSpace::Srgb, 42u);
 			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT TexturePoolWarpTest" });
 			CNoChunkSource source;
-			CIoDispatcher dispatcher(io, source, workers, leakedHeap);
+			CIoDispatcher dispatcher(io, source, workers, heap.get());
 			uint64 placedBytes = 0u;
 			{
 				CGpuTexturePool pool;
 				pool.Initialize(rig.Device, *backend);
 				pool.Attach(dispatcher, SGpuResidencyDesc {});
-				AdmitSynthetic(pool, HAsset { 9u, 1u }, 1u, texture, *leakedHeap);
+				AdmitSynthetic(pool, HAsset { 9u, 1u }, 1u, texture, *heap);
 				rig.Frame([&] (graphics::CRenderContext& Render)
 				{
 					pool.TickGpu(SResidencyContext { rig.FrameNumber, false, 120u }, Render);
@@ -2518,12 +2520,19 @@ TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTe
 			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
 			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+			EXPECT_NE(heap->GetTotal().Blocks, 0u) << "the unreported batch's bulk blocks stay while the backend may read them";
 
-			// The I/O thread reports at last: into the batch the pool kept for it.
+			// The I/O thread reports at last: into the batch the pool kept for it, which lets its bulk blocks go.
 			EXPECT_EQ(io.ReportAll(), 1u);
+			EXPECT_EQ(heap->GetTotal().Blocks, 0u) << "a bulk block outlived the leaked batch's last report";
 			dispatcher.DrainForBarrier();
 			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
 		}
+		if (heap->GetTotal().Blocks != 0u)
+		{
+			(void)heap.release();   // failed above: kept, as it may not go with a block
+		}
+		heap.reset();
 		rig.Shutdown();
 		uint32 lines = 0u;
 		FString line;

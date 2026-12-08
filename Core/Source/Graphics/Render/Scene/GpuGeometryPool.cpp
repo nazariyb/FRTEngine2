@@ -89,10 +89,11 @@
  *
  * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
- * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch and its
- * source blocks for good (LeakInFlight), so the backend never reads freed memory or reports into a freed sink, and abandons
- * the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame
- * fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
+ * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch for good
+ * and gives it the versions it writes from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the
+ * backend never reads freed memory or reports into a freed sink and the asset heap is empty again by the process's end, and
+ * abandons the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since
+ * their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
  * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
@@ -231,6 +232,10 @@ struct SBatch final : public platform::IIoCompletionSink
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
 	uint32 ReportedCount = 0u;
+	// The versions it writes from, once a pool destroyed with it in flight gave them to it (Orphan, from LeakInFlight); freed
+	// at its last report. Under Shared->Mutex.
+	std::vector<std::unique_ptr<SVersion>> Orphans;
+	bool bOrphaned = false;
 	// The main thread's.
 	bool bProcessed = false;
 
@@ -248,6 +253,7 @@ struct SBatch final : public platform::IIoCompletionSink
 				++ReportedCount;
 			}
 		}
+		FreeOrphansIfReportedLocked();
 		Shared->Reported.notify_all();
 	}
 
@@ -255,6 +261,32 @@ struct SBatch final : public platform::IIoCompletionSink
 	{
 		const std::lock_guard lock(Shared->Mutex);
 		return ReportedCount == Statuses.size();
+	}
+
+	/**
+	 * Its pool goes with it in flight (LeakInFlight): InVersions, which it writes from, become its own. Their source blocks stay
+	 * alive while the backend may read them and go at its last report, on the thread reporting it (the one exception to "a
+	 * sink only posts", as no pool is left to take the report): the backend touches nothing of a batch once it reported its
+	 * last group (IoBackend.h), and a block may be freed on any thread (SAssetHeapBlock's rule), as a version's other members
+	 * may (the CRT heap). Every backend reports every batch before it goes (the DirectStorage one within GpuDrainTimeout of
+	 * its shutdown, CIoDispatcher's drain waits for every GPU group), so the asset heap is empty again by the process's end
+	 * (cross-piece review of xf3, finding 1). A batch already reported whole frees them at once.
+	 */
+	void Orphan (std::vector<std::unique_ptr<SVersion>> InVersions)
+	{
+		const std::lock_guard lock(Shared->Mutex);
+		Orphans = std::move(InVersions);
+		bOrphaned = true;
+		FreeOrphansIfReportedLocked();
+	}
+
+private:
+	void FreeOrphansIfReportedLocked ()
+	{
+		if (bOrphaned && ReportedCount == Statuses.size())
+		{
+			Orphans.clear();
+		}
 	}
 };
 
@@ -363,11 +395,11 @@ public:
 	{}
 
 	// A set a GPU batch still wrote when the pool went (a detach whose drain gave up) is not here any more: LeakInFlight kept
-	// the batch and its source bytes and abandoned the set (Abandon below, cross-piece finding G3-1). A set still held here
-	// was never released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing writes it: it goes
-	// through Destroy as every other buffer does, before the device shuts down, its views and placed ranges retired with the
-	// device's fence. Dropped here, its ranges would never return to the device's allocator, which reports and asserts a range
-	// still placed as it goes. So do the structures.
+	// the batch (its source bytes until its last report) and abandoned the set (Abandon below, cross-piece finding G3-1). A
+	// set still held here was never released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing
+	// writes it: it goes through Destroy as every other buffer does, before the device shuts down, its views and placed
+	// ranges retired with the device's fence. Dropped here, its ranges would never return to the device's allocator, which
+	// reports and asserts a range still placed as it goes. So do the structures.
 	~CNvrhiGeometryDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -1678,33 +1710,41 @@ struct CGpuGeometryPool::SImpl
 		DropQueue();   // what a cancel put back
 	}
 
-	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the versions it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes, and the buffers it writes into are
-	// abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed resource
-	// or a reused or freed heap range).
+	// A pool destroyed with a batch in flight (a detach that timed out): the batch stays alive for good, so the backend never
+	// reports into freed memory; the versions it writes from become the batch's, so their source bytes stay while the backend
+	// may read them and go at its last report (SBatch::Orphan; cross-piece review of xf3, finding 1); and the buffers it writes
+	// into are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range). Each version's buffers are abandoned before the batch takes it: from then on
+	// the reporting thread may free it.
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they, their source bytes and their "
-			"destination buffers are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their destination buffers are "
+			"kept, their source bytes until their last report", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
+			std::vector<std::unique_ptr<SVersion>> written;
 			for (SVersion* const version : batch->Versions)
 			{
-				if (version != nullptr && version->Gpu.IsValid() && NvrhiOps != nullptr)
+				if (version == nullptr)
+				{
+					continue;
+				}
+				if (version->Gpu.IsValid() && NvrhiOps != nullptr)
 				{
 					NvrhiOps->Abandon(version->Gpu);
 				}
 				const auto it = std::find_if(Versions.begin(), Versions.end(), [version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == version; });
 				if (it != Versions.end())
 				{
-					(void)it->release();
+					written.push_back(std::move(*it));
 					Versions.erase(it);
 				}
 			}
+			batch->Orphan(std::move(written));
 			(void)batch.release();
 		}
 		Batches.clear();
