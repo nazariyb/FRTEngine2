@@ -615,8 +615,10 @@ struct CStreamableManager::SImpl
 	// (UnloadRetiredPayloads) - at a barrier's Discard step with the old code still mapped, in UnloadAll and at the end.
 	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
-	// One Finalize call of Slot's active load (false: none, or it published or failed). Looks the record up itself, before and
-	// after the call: a Finalize that makes slots may move Loads.
+	// One Finalize call of Slot's active load (false: none, or it published or failed). Holds the load's record across the
+	// call and across a failed payload's Unload: a Finalize or Unload that makes slots adds records but moves none
+	// (CLoadRecords), and the slot is pinned meanwhile (every slot but a reload's shadow), so a cancel inside the call
+	// cannot free it.
 	bool FinalizeOne (HAsset Slot, double DeadlineSeconds);
 	void Publish (HAsset Slot, SSlotLoad& Load);
 	void FailSlot (HAsset Slot, SSlotLoad& Load);
