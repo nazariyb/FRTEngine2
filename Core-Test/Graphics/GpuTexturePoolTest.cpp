@@ -56,7 +56,9 @@
 // - The nvrhi device side on WARP (the OnWarp cases, dev builds: CDevice over GpuTestSupport's WARP backend, which the fake
 //   device cannot stand in for): a texture whose placed creation throws (Device.cpp's dev seam) fails in exactly one error
 //   line, the pool's LOAD001 line, which names it and carries the device's reason (cross-piece finding G3-2, as the
-//   geometry pool's S1-58).
+//   geometry pool's S1-58); a pool destroyed with a batch its I/O backend never reported releases nothing of it (G3-1):
+//   the texture it writes into is abandoned (CDevice::Abandon), its placed range stays placed past every later frame
+//   fence, the device counts it, and its Shutdown says so in one line.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -2465,6 +2467,76 @@ TEST(GpuTexturePoolTest, OnWarpATextureTheDeviceCannotCreateFailsInOneLineThatSa
 			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
 		}
 		rig.Shutdown();
+	}
+	backend.reset();
+}
+
+TEST(GpuTexturePoolTest, OnWarpAPoolThatGoesWithABatchNeverReportedAbandonsItsTextureForTheProcessInOneLine)
+{
+	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
+	// keeps the batch and its source bytes (LeakInFlight), and the texture that batch writes into must stay too: the frame
+	// fence a Destroy retires it with orders nothing against a DirectStorage write, and the device's Shutdown would free it and
+	// its placement heap under it. So its placed range stays placed past every later frame fence, the device counts one
+	// abandoned resource of that range's bytes, its Shutdown says so in one line, and the late report lands in the batch kept
+	// for it.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		test::CLogCapture capture;
+		CWarpRig rig(*backend);
+		CSilentIo io;
+		{
+			// The batch's bulk blocks stay alive for the process with it (LeakInFlight): a heap of their own, never destroyed (a
+			// heap asserts that it goes empty).
+			CAssetHeap* const leakedHeap = new CAssetHeap();
+			const SSyntheticTexture texture = MakeSyntheticTexture(64u, 64u, 1u, ETextureColorSpace::Srgb, 42u);
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT TexturePoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, leakedHeap);
+			uint64 placedBytes = 0u;
+			{
+				CGpuTexturePool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				AdmitSynthetic(pool, HAsset { 9u, 1u }, 1u, texture, *leakedHeap);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, false, 120u }, Render);
+				});
+				EXPECT_EQ(io.GetHeldCount(), 1u) << "one batch issued, never reported";
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u) << "the texture's placed range";
+				placedBytes = rig.Device.GetHeapAllocatorStats().UsedBytes;
+
+				// The renderer's detach gives up on the batch; ReleaseAll leaves its texture to it; then the pool goes.
+				EXPECT_FALSE(pool.DrainForDetach(0.05));
+				pool.ReleaseAll();
+			}
+			rig.Frame([] (graphics::CRenderContext&) {});
+			rig.Frame([] (graphics::CRenderContext&) {});
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 1u) << "the texture the leaked batch writes was released: its range came back";
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 1u);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+
+			// The I/O thread reports at last: into the batch the pool kept for it.
+			EXPECT_EQ(io.ReportAll(), 1u);
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		rig.Shutdown();
+		uint32 lines = 0u;
+		FString line;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Line.Contains("[rhi]") && entry.Line.Contains("abandoned"))
+			{
+				++lines;
+				line = entry.Line;
+			}
+		}
+		EXPECT_EQ(lines, 1u) << "the abandoned texture, counted in one line";
+		EXPECT_TRUE(line.Contains("1 resource(s) a GPU write could still reach")) << line.CStr();
 	}
 	backend.reset();
 }

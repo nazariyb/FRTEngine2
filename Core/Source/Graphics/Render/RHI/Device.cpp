@@ -145,6 +145,17 @@ uint32 CLiveNvrhiObjects::ReportAndRelease ()
 	return static_cast<uint32>(live.size());
 }
 
+void CLiveNvrhiObjects::Forget (nvrhi::IResource* Object)
+{
+	if (!Object)
+	{
+		return;
+	}
+	// The caller holds a reference of its own, so dropping the list's under the lock destroys nothing.
+	std::lock_guard lock(Mutex);
+	std::erase_if(Entries, [Object] (const SEntry& Entry) { return Entry.Object.Get() == Object; });
+}
+
 
 uint32 GetFormatBytesPerPixel (nvrhi::Format Format)
 {
@@ -407,6 +418,27 @@ void CDevice::Shutdown ()
 	// then what else this holds.
 	Bindings.Shutdown(*this);
 	ProcessDeferredReleases(~0ull);
+	// The abandoned resources (cross-piece finding G3-1) stay alive for the process, each placed one holding its heap; their
+	// allocators go now, and with them every placement that could have reused those ranges, so the ranges go back to the
+	// bookkeeping first (an allocator reports and asserts a range still placed as it goes; it lets go of a heap that empties,
+	// which the abandoned object still holds). One line says what was kept.
+	{
+		std::vector<SAbandonedRange> abandoned;
+		{
+			std::lock_guard lock(ReleaseMutex);
+			abandoned.swap(AbandonedRanges);
+		}
+		for (const SAbandonedRange& kept : abandoned)
+		{
+			kept.Allocator->Free(kept.Range);
+		}
+	}
+	if (Abandoned.Resources != 0u)
+	{
+		log::Warning("rhi", "warning: {} resource(s) a GPU write could still reach ({} byte(s) in placement heaps) were abandoned: kept for "
+			"the process, never released", Abandoned.Resources, Abandoned.PlacedBytes);
+	}
+	Abandoned = {};
 	// The placement allocators after the last deferred releases (asset-manager M9a decision 28): every range Destroy retired
 	// has returned to its allocator by now; one that has not belongs to a resource never destroyed, which its allocator
 	// reports as it goes.
@@ -534,6 +566,68 @@ void CDevice::Destroy (SGpuTexture& Texture)
 	}
 	[[maybe_unused]] const SGpuHeapRange retired = Retire(Texture.Texture.Get(), true);
 	frt_assert(retired == Texture.Placed);   // a placed texture is destroyed once, on a device that still records it
+	Texture = {};
+}
+
+SGpuHeapRange CDevice::Keep (nvrhi::IResource* Object)
+{
+	if (!Object)
+	{
+		return {};
+	}
+	// The process's reference, never released: the object (its D3D12 resource, and a placed one's heap, which it holds) is
+	// never destroyed, so a write that lands late lands in memory nothing else uses, and the object never uses the device's
+	// state after the device went.
+	Object->AddRef();
+	if (LiveObjects)
+	{
+		LiveObjects->Forget(Object);
+	}
+	SGpuHeapRange placed;
+	{
+		std::lock_guard lock(ReleaseMutex);
+		const auto it = PlacedResources.find(Object);
+		if (it != PlacedResources.end())
+		{
+			placed = it->second.Range;
+			AbandonedRanges.push_back(SAbandonedRange { it->second.Allocator, placed });
+			PlacedResources.erase(it);   // the record's reference goes; the process's stays
+		}
+	}
+	++Abandoned.Resources;
+	Abandoned.PlacedBytes += placed.Bytes;
+	return placed;
+}
+
+void CDevice::Abandon (SGpuBuffer& Buffer)
+{
+	if (!Buffer.Buffer)
+	{
+		Buffer = {};
+		return;
+	}
+	// Nothing reads its views again: they go as Destroy's do. Its mapping (a CPU-visible buffer's) stays with the object.
+	DeferFreeDescriptor(Buffer.Srv);
+	DeferFreeDescriptor(Buffer.Uav);
+	[[maybe_unused]] const SGpuHeapRange kept = Keep(Buffer.Buffer.Get());
+	frt_assert(kept == Buffer.Placed);   // a placed buffer leaves once, on a device that still records it
+	Buffer = {};
+}
+
+void CDevice::Abandon (SGpuTexture& Texture)
+{
+	if (!Texture.Texture)
+	{
+		Texture = {};
+		return;
+	}
+	DeferFreeDescriptor(Texture.Srv);
+	for (uint32 mip = 0; mip < MaxTextureMips; ++mip)
+	{
+		DeferFreeDescriptor(Texture.MipUavs[mip]);
+	}
+	[[maybe_unused]] const SGpuHeapRange kept = Keep(Texture.Texture.Get());
+	frt_assert(kept == Texture.Placed);   // a placed texture leaves once, on a device that still records it
 	Texture = {};
 }
 

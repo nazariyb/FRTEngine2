@@ -31,7 +31,10 @@
 // creation made to throw after its bind, through Device.cpp's dev seam) fails alone in exactly one error line, the pool's
 // LOAD001 line, which names the mesh and the model that uses it and carries the device's reason (the conventions: a mesh
 // failure logs once with its referrer chain); its placed range comes back at once, and the mesh used after it in the same tick
-// is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes.
+// is created, written through DirectStorage, published and read back equal, its charge the allocator's placed bytes. And
+// (cross-piece finding G3-1) a pool destroyed with a batch its I/O backend never reported releases nothing of it: the buffers
+// it writes into are abandoned (CDevice::Abandon), so their placed ranges stay placed past every later frame fence, the device
+// counts them, and its Shutdown says so in one line.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -740,6 +743,157 @@ TEST(GpuGeometryPoolWarpTest, BuffersTheDeviceCannotCreateFailTheirMeshInOneLine
 		rig.Frame([] (graphics::CRenderContext&) {});
 		rig.Shutdown();
 	}
+}
+
+namespace
+{
+/**
+ * An I/O backend that takes every batch and reports none until ReportAll (an I/O thread that never reported, made certain):
+ * it never touches a write's destination or source. ReportAll reports each batch's groups written, to the sink it was issued
+ * with, once.
+ */
+class CSilentIo final : public platform::IIoBackend
+{
+public:
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Silent"; }
+	platform::HIoFile OpenFile (FStringView /*Path*/, FString* OutError = nullptr) override
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString("the silent backend opens no file");
+		}
+		return {};
+	}
+	void CloseFile (platform::HIoFile /*File*/) override {}
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> /*Reads*/, std::span<const uint32> GroupEnds, platform::EIoPriority /*Priority*/,
+		platform::IIoCompletionSink& Sink) override
+	{
+		SHeld& held = Held.emplace_back();
+		held.Handle = platform::HIoBatch { ++NextBatch };
+		held.Sink = &Sink;
+		held.Groups = static_cast<uint32>(GroupEnds.size());
+		return held.Handle;
+	}
+
+	// Every batch held so far reports its groups written; returns how many batches reported.
+	uint32 ReportAll ()
+	{
+		std::vector<SHeld> held;
+		held.swap(Held);
+		for (const SHeld& batch : held)
+		{
+			for (uint32 group = 0u; group < batch.Groups; ++group)
+			{
+				const platform::SIoGroupStatus status { group, false, 0u };
+				batch.Sink->OnGroupsComplete(batch.Handle, std::span<const platform::SIoGroupStatus>(&status, 1u));
+			}
+		}
+		return static_cast<uint32>(held.size());
+	}
+
+	[[nodiscard]] uint32 GetHeldCount () const { return static_cast<uint32>(Held.size()); }
+
+private:
+	struct SHeld
+	{
+		platform::HIoBatch Handle;
+		platform::IIoCompletionSink* Sink = nullptr;
+		uint32 Groups = 0u;
+	};
+
+	std::vector<SHeld> Held;
+	uint64 NextBatch = 0u;
+};
+}
+
+TEST(GpuGeometryPoolWarpTest, APoolThatGoesWithABatchNeverReportedAbandonsItsBuffersForTheProcessInOneLine)
+{
+	// Cross-piece finding G3-1: a pool destroyed with a batch whose I/O thread never reported (a detach whose drain gave up)
+	// keeps the batch and its source bytes (LeakInFlight), and the buffers that batch writes into must stay too: the frame
+	// fence a Destroy retires them with orders nothing against a DirectStorage write, and the device's Shutdown would free
+	// them and their placement heap under it. So nothing of the leaked batch is released: its three placed ranges stay placed
+	// past every later frame fence, the device counts three abandoned resources of those ranges' bytes, its Shutdown says so
+	// in one line, and the late report lands in the batch kept for it.
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreateWarpBackend(&error);
+	ASSERT_TRUE(backend) << error.CStr();
+	{
+		test::CLogCapture capture;
+		CGeometryRig rig(*backend);
+		CSilentIo io;
+		{
+			// The batch's source blocks stay alive for the process with it (LeakInFlight): a heap of their own, never destroyed
+			// (a heap asserts that it goes empty).
+			CAssetHeap* const leakedHeap = new CAssetHeap();
+			jobs::CWorkerPool workers(jobs::SWorkerPoolDesc { .ThreadCount = 1u, .Name = "FRT GeometryPoolWarpTest" });
+			CNoChunkSource source;
+			CIoDispatcher dispatcher(io, source, workers, leakedHeap);
+			CSlotTable table(64u);
+			table.StartUp();
+			uint64 placedBytes = 0u;
+			{
+				CGpuGeometryPool pool;
+				pool.Initialize(rig.Device, *backend);
+				pool.Attach(dispatcher, SGpuResidencyDesc {});
+				CScopedGeometryPool installed(pool);
+				pool.SetReportTimeoutForTest(0.05);
+				SSlotInit init;
+				init.Id64 = SAssetId64 { 1u };
+				init.DebugName = "/WarpTest/Leaked.mesh";
+				init.bMapId = false;
+				const HAsset mesh = table.CreateSlot(init);
+				(void)table.BumpContentVersion(mesh);
+				const SSyntheticMesh data = MakeSyntheticMesh(300u, 900u, 1u, 23u, true, leakedHeap);
+				SGeometryStreams streams = data.Streams;
+				streams.DebugName = "/WarpTest/Leaked.mesh";
+				pool.Admit(mesh, SIssueOrder { 1u, 0u }, streams);
+				pool.AddGpuUse(mesh);
+				rig.Frame([&] (graphics::CRenderContext& Render)
+				{
+					pool.TickGpu(SResidencyContext { rig.FrameNumber, true, 120u }, Render);
+				});
+				EXPECT_EQ(io.GetHeldCount(), 1u) << "one batch issued, never reported";
+				EXPECT_EQ(pool.GetStats().ReportTimeouts, 1u);
+				EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 3u) << "the mesh's three placed buffers";
+				placedBytes = rig.Device.GetHeapAllocatorStats().UsedBytes;
+
+				// The renderer's detach gives up on the batch; ReleaseAll leaves its version to it; then the pool goes.
+				EXPECT_FALSE(pool.DrainForDetach(0.05));
+				pool.ReleaseAll();
+			}
+			rig.Frame([] (graphics::CRenderContext&) {});
+			rig.Frame([] (graphics::CRenderContext&) {});
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().Ranges, 3u) << "a buffer the leaked batch writes was released: its range came back";
+			EXPECT_EQ(rig.Device.GetHeapAllocatorStats().UsedBytes, placedBytes);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().Resources, 3u);
+			EXPECT_EQ(rig.Device.GetAbandonedStats().PlacedBytes, placedBytes);
+
+			// The I/O thread reports at last: into the batch the pool kept for it.
+			EXPECT_EQ(io.ReportAll(), 1u);
+			(void)table.ShutDown();
+			dispatcher.DrainForBarrier();
+			(void)dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		}
+		rig.Shutdown();
+		uint32 lines = 0u;
+		FString line;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Line.Contains("[rhi]") && entry.Line.Contains("abandoned"))
+			{
+				++lines;
+				line = entry.Line;
+			}
+		}
+		EXPECT_EQ(lines, 1u) << "the abandoned resources, counted in one line";
+		EXPECT_TRUE(line.Contains("3 resource(s) a GPU write could still reach")) << line.CStr();
+	}
+	backend.reset();
 }
 
 #endif

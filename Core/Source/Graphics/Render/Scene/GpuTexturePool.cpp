@@ -70,7 +70,9 @@
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
  * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
- * still writes, so their late report only releases them.
+ * still writes, so their late report only releases them; a pool destroyed with that batch still in flight keeps it and its
+ * source bytes (LeakInFlight) and abandons those textures (CDevice::Abandon: kept for the process, their placed ranges never
+ * reused), since their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
  * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
@@ -146,12 +148,12 @@ public:
 		, Allocator(InAllocator)
 	{}
 
-	// A texture still held here when the ops go is one a GPU batch still wrote when the pool went: a detach whose drain gave
-	// up, and the backend's own detach too (an I/O thread that never reported), so LeakInFlight kept the batch and its source
-	// bytes. It goes through Destroy as every other texture does, before the device shuts down (the pool's Shutdown precedes
-	// the device's): its views and its placed range retire with the device's fence, at the latest in the device's Shutdown,
-	// after the queue flush. Dropped here, its range would never return to the device's allocator, which reports and asserts
-	// a range still placed as it goes.
+	// A texture a GPU batch still wrote when the pool went (a detach whose drain gave up, and the backend's own detach too: an
+	// I/O thread that never reported) is not here any more: LeakInFlight kept the batch and its source bytes and abandoned the
+	// texture (Abandon below, cross-piece finding G3-1). A texture still held here was never released by the pool (a pool
+	// destroyed without its Shutdown: no engine path), so nothing writes it: it goes through Destroy as every other texture
+	// does, before the device shuts down, its views and placed range retired with the device's fence. Dropped here, its range
+	// would never return to the device's allocator, which reports and asserts a range still placed as it goes.
 	~CNvrhiTextureDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -235,6 +237,21 @@ public:
 		}
 		Device.Destroy(Textures[Texture.Index]);
 		Free.push_back(Texture.Index);
+	}
+
+	/**
+	 * Texture is the destination of a batch whose report never came when the pool went (LeakInFlight; cross-piece finding
+	 * G3-1): DirectStorage may still write it, and Release would retire it with the frame fence, which no DirectStorage write is
+	 * ordered against. So it is abandoned (CDevice::Abandon: kept for the process, its placed range never reused) and its index
+	 * is never handed out again. Before the device shuts down (the pool's Shutdown precedes it).
+	 */
+	void Abandon (STextureGpu Texture)
+	{
+		if (Texture.Index >= Textures.size() || !Textures[Texture.Index].IsValid() || Device.GetNvrhi() == nullptr)
+		{
+			return;
+		}
+		Device.Abandon(Textures[Texture.Index]);
 	}
 
 	// Why the last Create failed (a CDevice or nvrhi exception's text), once; empty when nothing said why. These ops log nothing
@@ -1179,18 +1196,25 @@ struct CGpuTexturePool::SImpl
 	}
 
 	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the jobs it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes.
+	// for good, so the backend never reports into freed memory nor reads freed source bytes, and the textures it writes into
+	// are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range).
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their source bytes are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they, their source bytes and their "
+			"destination textures are kept", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
 			for (SJob* const job : batch->Jobs)
 			{
+				if (job != nullptr && HasGpu(job->Gpu) && NvrhiOps != nullptr)
+				{
+					NvrhiOps->Abandon(job->Gpu);
+				}
 				const auto it = std::find_if(Jobs.begin(), Jobs.end(), [job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
 				if (it != Jobs.end())
 				{

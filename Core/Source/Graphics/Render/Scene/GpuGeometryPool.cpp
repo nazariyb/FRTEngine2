@@ -84,7 +84,9 @@
  * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
  * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
  * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch and its
- * source blocks for good (LeakInFlight), so the backend never reads freed memory or reports into a freed sink.
+ * source blocks for good (LeakInFlight), so the backend never reads freed memory or reports into a freed sink, and abandons
+ * the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame
+ * fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
  * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
@@ -334,11 +336,12 @@ public:
 		, Allocator(InAllocator)
 	{}
 
-	// A set still held here when the ops go is one a GPU batch still wrote when the pool went (a detach whose drain gave up:
-	// LeakInFlight kept the batch and its source bytes). It goes through Destroy as every other buffer does, before the device
-	// shuts down (the pool's Shutdown precedes the device's): its views and placed ranges retire with the device's fence, at
-	// the latest in the device's Shutdown, after the queue flush. Dropped here, its ranges would never return to the device's
-	// allocator, which reports and asserts a range still placed as it goes. So do the structures.
+	// A set a GPU batch still wrote when the pool went (a detach whose drain gave up) is not here any more: LeakInFlight kept
+	// the batch and its source bytes and abandoned the set (Abandon below, cross-piece finding G3-1). A set still held here
+	// was never released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing writes it: it goes
+	// through Destroy as every other buffer does, before the device shuts down, its views and placed ranges retired with the
+	// device's fence. Dropped here, its ranges would never return to the device's allocator, which reports and asserts a range
+	// still placed as it goes. So do the structures.
 	~CNvrhiGeometryDeviceOps () override
 	{
 		if (Device.GetNvrhi() == nullptr)
@@ -455,6 +458,30 @@ public:
 		}
 		DestroySet(*set);
 		FreeSets.push_back(Geometry.Index);
+	}
+
+	/**
+	 * Geometry's buffers are the destinations of a batch whose report never came when the pool went (LeakInFlight; cross-piece
+	 * finding G3-1): DirectStorage may still write them, and Release would retire them with the frame fence, which no
+	 * DirectStorage write is ordered against. So each is abandoned (CDevice::Abandon: kept for the process, its placed range
+	 * never reused) and the set is never handed out again. Before the device shuts down (the pool's Shutdown precedes it).
+	 */
+	void Abandon (const SGeometryGpu& Geometry)
+	{
+		SBufferSet* const set = Find(Geometry);
+		if (set == nullptr || Device.GetNvrhi() == nullptr)
+		{
+			return;
+		}
+		for (rhi::SGpuBuffer& buffer : set->Buffers)
+		{
+			if (buffer.IsValid())
+			{
+				Device.Abandon(buffer);
+			}
+		}
+		set->Fence = {};
+		set->bLive = false;   // its index is not freed: the leaked version still names it
 	}
 
 	SBlasGpu BuildBlas (const SBlasBuildDesc& Desc, CRenderContext& Render) override
@@ -825,7 +852,8 @@ private:
 
 struct CGpuGeometryPool::SImpl
 {
-	// Declared first, destroyed last: a set a leaked batch still writes goes through Destroy after the pool's state.
+	// Declared first, destroyed last: a set the pool never released goes through Destroy after the pool's state (a leaked
+	// batch's sets were abandoned by LeakInFlight before).
 	std::unique_ptr<CNvrhiGeometryDeviceOps> NvrhiOps;   // Initialize(CDevice&, IGpuBackend&)'s; null over another device side
 	IGeometryDeviceOps* Ops = nullptr;
 	assets::CIoDispatcher* Dispatcher = nullptr;
@@ -1540,18 +1568,25 @@ struct CGpuGeometryPool::SImpl
 	}
 
 	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the versions it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes.
+	// for good, so the backend never reports into freed memory nor reads freed source bytes, and the buffers it writes into are
+	// abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed resource
+	// or a reused or freed heap range).
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they and their source bytes are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuGeometry pool goes with {} GPU batch(es) still in flight: they, their source bytes and their "
+			"destination buffers are kept", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
 			for (SVersion* const version : batch->Versions)
 			{
+				if (version != nullptr && version->Gpu.IsValid() && NvrhiOps != nullptr)
+				{
+					NvrhiOps->Abandon(version->Gpu);
+				}
 				const auto it = std::find_if(Versions.begin(), Versions.end(), [version] (const std::unique_ptr<SVersion>& Owned) { return Owned.get() == version; });
 				if (it != Versions.end())
 				{
