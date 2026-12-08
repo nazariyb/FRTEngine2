@@ -1583,7 +1583,8 @@ public:
 			Out.Entry.Source.Size = source.size();
 			const bool bRegistryStat = before && after && before->Size == Plan.FileSize && before->LastWriteTime == Plan.FileTime
 				&& HasAllIdentity(before->Identity, Plan.FileIdentity) && after->Size == before->Size
-				&& after->LastWriteTime == before->LastWriteTime && source.size() == before->Size;
+				&& after->LastWriteTime == before->LastWriteTime && HasAllIdentity(after->Identity, before->Identity)
+				&& source.size() == before->Size;
 			if (bRegistryStat)
 			{
 				Out.Entry.Source.LastWriteTime = Plan.FileTime;
