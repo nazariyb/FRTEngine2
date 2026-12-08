@@ -72,8 +72,9 @@
  * published version (one geometry per section, opaque unless the model's material is not), unlimited per frame, a new
  * object per build with the old one released; it builds again when the mesh, the published version (its ContentVersion,
  * or the publication itself, which also tells two publications apart where no slot table is current and every version
- * records 0) or the opacity signature changes. A build that failed (one line, its model not ray traced) is not tried again
- * until one of those changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
+ * records 0) or the opacity signature changes. A build that failed (one line: its model is not drawn, as the GPU scene emits
+ * no raster draw and no TLAS instance for a model without its BLAS, decision 36) is not tried again until one of those
+ * changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
  * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
@@ -1994,8 +1995,9 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	record.Entry.MeshContentVersion = version.Buffers.ContentVersion;
 	record.Entry.OpacitySignature = Inputs.OpacitySignature;
 	record.bAttempted = true;
-	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not ray traced),
-	// and is tried again only when its inputs change.
+	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not drawn: the GPU
+	// scene skips a model without its BLAS, no raster draw and no TLAS instance), and is tried again only when its inputs
+	// change.
 	impl.AttachBlasRef(record);
 	if (!built.IsValid())
 	{
@@ -2004,8 +2006,8 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 		{
 			record.bBuildFailureLogged = true;
 			const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
-			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not ray traced", desc.DebugName, version.Name,
-				detail);
+			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not drawn (no raster draw, no TLAS instance)",
+				desc.DebugName, version.Name, detail);
 		}
 		return nullptr;
 	}

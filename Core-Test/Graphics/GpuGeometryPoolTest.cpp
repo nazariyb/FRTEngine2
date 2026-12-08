@@ -1916,7 +1916,10 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	ASSERT_NE(world.Blas(modelB, meshB, 1u, "Model B"), nullptr) << "a neighbour's builds";
 	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
 	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains("Model A")) << FirstLineWith(capture, "could not be built").CStr();
-	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not ray traced";
+	// Decision 36: the GPU scene skips a model without its BLAS in raster too (no draw, no TLAS instance), so the line says so.
+	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains(": its model is not drawn (no raster draw, no TLAS instance)"))
+		<< FirstLineWith(capture, "could not be built").CStr();
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not drawn";
 
 	// The next frames ask for the same BLAS: nothing is built again (the device would fail it alike), nothing logged again.
 	for (uint32 frame = 0u; frame < 3u; ++frame)
