@@ -552,7 +552,7 @@ void CD3D12Backend::CreateDevice ()
 	// under PIX": HartProject.py run --under pix); PIX's window then attaches to the process like to any
 	// other. A process PIX launched itself has the library already.
 	if (const std::filesystem::path capturer = platform::GetEnvironmentPath("HART_PIX_CAPTURER");
-		!capturer.empty() && !GetModuleHandleW(L"WinPixGpuCapturer.dll"))
+		!capturer.empty() && !GetModuleHandleW(ToWide("WinPixGpuCapturer.dll").CStr()))
 	{
 		if (LoadLibraryW(capturer.c_str()))
 		{
