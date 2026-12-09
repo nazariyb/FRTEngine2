@@ -4,6 +4,7 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Assets/Runtime/AssetHandle.h"
 #include "Containers/Array.h"
 #include "ECS/EntityId.h"
 #include "Graphics/Render/GraphicsCoreTypes.h"
@@ -71,8 +72,12 @@ struct SMeshInstance
 	/** For reverse lookup - picking in the editor, MIS against a surface light. */
 	EntityId Entity = InvalidEntity;
 
-	/** Borrowed. The Comp_RenderModel holding the strong reference outlives the frame. */
+	/**
+	 * Borrowed: the model's payload, valid from the frame's Pump to its render (§8.3); the Comp_RenderModel holding the
+	 * strong reference outlives the frame. ModelHandle is its slot, the GPU scene's key (M9a decision 31).
+	 */
 	const SRenderModel* Model = nullptr;
+	assets::HAsset ModelHandle;
 
 	/**
 	 * Already in DirectX handedness and 3x4 row-major, so it drops straight into

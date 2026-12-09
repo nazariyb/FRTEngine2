@@ -5,8 +5,8 @@
  * The legacy material read (LegacyMaterialReader.h; dev only since D7). The YAML formats (v2, v3) are read by the material
  * visitor the legacy serializers had (deleted in D7, with yaml-cpp's archives), here over CTreeReadArchive and ParseYaml's
  * tree instead of yaml-cpp; the v1 key:value lines by the line reader the legacy text serializer had. The words of the
- * raster state are the format's, read as the serializers read them (nothing reads the fields since M7, but SMaterial keeps
- * them for ABI 9 and the reader hands out what the library always did).
+ * raster state are the format's, read as the serializers read them (nothing reads the fields since M7; the migrations'
+ * record keeps them in enums of its own, M9a decision 61, and the reader hands out what the library always did).
  */
 #if FRT_WITH_DEV_TOOLS
 
@@ -15,7 +15,7 @@
 #include "Enum.h"
 #include "Assets/Archive.h"
 #include "Assets/TextAssetIO.h"
-#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/SColor.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
@@ -28,9 +28,9 @@ namespace frt::assets
 {
 namespace
 {
-using graphics::ECompareFunc;
-using graphics::ECullMode;
-using graphics::SMaterial;
+using graphics::ELegacyCompareFunc;
+using graphics::ELegacyCullMode;
+using graphics::SMaterialFields;
 using reflect::CDataTree;
 using reflect::CDataTreeBuilder;
 using reflect::EScalarStyle;
@@ -146,27 +146,27 @@ bool ReadBool (IReadArchive& Ar, FStringLiteral Name, bool& V)
 
 // ---------------- The raster state's words (the format's; case ignored) ----------------
 
-bool ParseCullMode (FStringView Input, ECullMode& Out)
+bool ParseCullMode (FStringView Input, ELegacyCullMode& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("none"))  { Out = ECullMode::None;  return true; }
-	if (matches("front")) { Out = ECullMode::Front; return true; }
-	if (matches("back"))  { Out = ECullMode::Back;  return true; }
+	if (matches("none"))  { Out = ELegacyCullMode::None;  return true; }
+	if (matches("front")) { Out = ELegacyCullMode::Front; return true; }
+	if (matches("back"))  { Out = ELegacyCullMode::Back;  return true; }
 	return false;
 }
 
 // The YAML format has no word for NotEqual; the v1 format has it and the abbreviations.
-bool ParseDepthFunc (FStringView Input, bool bLegacyWords, ECompareFunc& Out)
+bool ParseDepthFunc (FStringView Input, bool bLegacyWords, ELegacyCompareFunc& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("never"))                                           { Out = ECompareFunc::Never;        return true; }
-	if (matches("less"))                                            { Out = ECompareFunc::Less;         return true; }
-	if (matches("equal"))                                           { Out = ECompareFunc::Equal;        return true; }
-	if (matches("less_equal") || (bLegacyWords && matches("lequal")))    { Out = ECompareFunc::LessEqual;    return true; }
-	if (matches("greater"))                                         { Out = ECompareFunc::Greater;      return true; }
-	if (bLegacyWords && (matches("not_equal") || matches("notequal")))   { Out = ECompareFunc::NotEqual;     return true; }
-	if (matches("greater_equal") || (bLegacyWords && matches("gequal"))) { Out = ECompareFunc::GreaterEqual; return true; }
-	if (matches("always"))                                          { Out = ECompareFunc::Always;       return true; }
+	if (matches("never"))                                           { Out = ELegacyCompareFunc::Never;        return true; }
+	if (matches("less"))                                            { Out = ELegacyCompareFunc::Less;         return true; }
+	if (matches("equal"))                                           { Out = ELegacyCompareFunc::Equal;        return true; }
+	if (matches("less_equal") || (bLegacyWords && matches("lequal")))    { Out = ELegacyCompareFunc::LessEqual;    return true; }
+	if (matches("greater"))                                         { Out = ELegacyCompareFunc::Greater;      return true; }
+	if (bLegacyWords && (matches("not_equal") || matches("notequal")))   { Out = ELegacyCompareFunc::NotEqual;     return true; }
+	if (matches("greater_equal") || (bLegacyWords && matches("gequal"))) { Out = ELegacyCompareFunc::GreaterEqual; return true; }
+	if (matches("always"))                                          { Out = ELegacyCompareFunc::Always;       return true; }
 	return false;
 }
 
@@ -189,7 +189,7 @@ void ReadColour (IReadArchive& Ar, FStringLiteral Name, SColor& C)
 
 // Every key of the YAML format over M, each one present overlaying its field and a missing, null or unreadable one leaving
 // it. False only when the file's own `version` is not 2 or 3.
-bool ReadYamlMaterial (IReadArchive& Ar, SMaterial& M)
+bool ReadYamlMaterial (IReadArchive& Ar, SMaterialFields& M)
 {
 	int32 version = 0;
 	Ar.Read("version", version);
@@ -300,7 +300,7 @@ void ParseKeyValueFloat (FStringView Input, float& Out)
 	}
 }
 
-void ReadKeyValueMaterial (FStringView Text, SMaterial& Out)
+void ReadKeyValueMaterial (FStringView Text, SMaterialFields& Out)
 {
 	for (const FStringView line : Text.Lines())
 	{
@@ -337,7 +337,7 @@ void ReadKeyValueMaterial (FStringView Text, SMaterial& Out)
 }
 
 // The YAML text's keys over Out. False with Error when FRT's parser refuses the text or the file's `version` is not 2 or 3.
-bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMaterial& Out, FString& Error)
+bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMaterialFields& Out, FString& Error)
 {
 	CDataTree parsed;
 	SDiagnostic parseError;
@@ -367,12 +367,11 @@ bool ReadYamlText (FStringView Text, const std::filesystem::path& File, SMateria
 }
 
 
-bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File, const graphics::SMaterial& Default, graphics::SMaterial& Out,
-	FString& Error)
+bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File, const graphics::SMaterialFields& Default,
+	graphics::SMaterialFields& Out, FString& Error)
 {
 	Error.Clear();
 	Out = Default;
-	Out.SourcePath = File;
 
 	// The legacy library's order: YAML (v2, v3) first, the v1 key:value text as the fallback, by the first key's version.
 	const int32 version = text::GetTextAssetVersionFromText(Text);
@@ -400,16 +399,30 @@ bool ReadLegacyMaterialText (FStringView Text, const std::filesystem::path& File
 	Out.Flags << (graphics::EMaterialFlags::UseBaseColorTexture + bWantsBaseColorTexture);
 	// Raster preview blends what the path tracer treats stochastically.
 	Out.bAlphaBlend = Out.bAlphaBlend || Out.AlphaMode == graphics::EAlphaMode::Blend;
-	++Out.Version;
 	return bRead;
 }
 
-bool ReadLegacyMaterialFile (const std::filesystem::path& File, const graphics::SMaterial& Default, graphics::SMaterial& Out, FString& Error)
+bool ReadLegacyMaterialFile (const std::filesystem::path& File, const graphics::SMaterialFields& Default, graphics::SMaterialFields& Out,
+	FString& Error)
 {
 	// Decoded as the legacy readers decoded it (platform::ReadFileText's Detect: a BOM, UTF-16): a UTF-16 file read as bytes
 	// would match no key.
 	const std::optional<FString> text = platform::ReadFileText(File);
 	return ReadLegacyMaterialText(text.has_value() ? text->View() : FStringView(), File, Default, Out, Error);
+}
+
+std::filesystem::path ResolveLegacyTexturePath (const std::filesystem::path& MaterialFile, FStringView Texture)
+{
+	if (Texture.IsEmpty())
+	{
+		return {};
+	}
+	std::filesystem::path path = Texture.ToPath();
+	if (path.is_relative() && !MaterialFile.empty())
+	{
+		path = MaterialFile.parent_path() / path;
+	}
+	return path.lexically_normal();
 }
 }
 

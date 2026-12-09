@@ -112,6 +112,14 @@ struct CRegistryStore::SRingEntry
 
 namespace
 {
+// One entry of the companions' change history (ForEachCompanionChangeSince): a companion's FILES row (no record, no GUID)
+// whose presence, stat or hash a commit changed, by its PATHS id. Kept apart from the record ring, with its own bound, so a
+// checkout that rewrites many buffers drops no record change (the catalog's and DATA007's windows stay listable).
+struct SCompanionChange
+{
+	uint64 Revision = 0u;
+	uint32 Path = InvalidRow;
+};
 // The epoch of the writer's own hash indices: they are never published, so their pages are never frozen.
 constexpr uint64 WriterEpoch = 0u;
 
@@ -312,6 +320,11 @@ struct CRegistryStore::SWriterState
 	std::vector<SRingEntry> Ring;
 	uint32 RingHead = 0u;                              // the oldest entry once the ring is full
 	uint64 DroppedUpTo = 0u;                           // the newest revision whose changes were dropped
+	// The companions' change history (ForEachCompanionChangeSince): a ring of its own, as long as the record ring, so
+	// companion rows never push a record change out of it.
+	std::vector<SCompanionChange> CompanionRing;
+	uint32 CompanionRingHead = 0u;                     // the oldest entry once the ring is full
+	uint64 CompanionDroppedUpTo = 0u;                  // the newest revision whose companion changes were dropped
 };
 
 
@@ -1241,6 +1254,9 @@ private:
 				files.LeafName.Set(row, T.Names.Intern(GetMountPathLeaf(path), Epoch), Epoch);
 			}
 		}
+		// What a companion's owners' builds read (§7.6's declared companion): a new row, or another stat or hash.
+		const bool bStatChanged = bCreated || files.Size[row] != Upsert.Size || files.MTime[row] != Upsert.MTime
+			|| !(files.Identity[row] == Upsert.Identity) || (Upsert.ContentHash.has_value() && !(files.ContentHash[row] == *Upsert.ContentHash));
 		files.Size.SetIfChanged(row, Upsert.Size, Epoch);
 		files.MTime.SetIfChanged(row, Upsert.MTime, Epoch);
 		files.Identity.SetIfChanged(row, Upsert.Identity, Epoch);
@@ -1259,6 +1275,21 @@ private:
 		}
 		files.BaseClass.SetIfChanged(row, Upsert.Class, Epoch);
 		files.Class.SetIfChanged(row, EffectiveClass(Upsert.MountPath, Upsert.Class), Epoch);
+		if (bStatChanged && files.Class[row] == EFileClass::Companion)
+		{
+			NoteCompanionFile(row);   // rewritten, or there again
+		}
+	}
+
+	// A companion's FILES row whose presence or stat this commit changed: its path goes into the change ring apart from the
+	// records (ForEachCompanionChangeSince). No record changed - its owners were not analyzed again - but what their builds
+	// read did, so the dev catalog lists their loaded records (decision 37's feed, §7.6).
+	void NoteCompanionFile (uint32 Row)
+	{
+		if (!bBulk)
+		{
+			CompanionFileChanges.push_back(T.Files.Path[Row]);
+		}
 	}
 
 	void RemoveFile (uint32 Row)
@@ -1276,6 +1307,7 @@ private:
 		if (files.Class[Row] == EFileClass::Companion)
 		{
 			TouchedRecordPaths.insert(FString(path));   // edges to the companion become Unresolved
+			NoteCompanionFile(Row);                      // gone
 		}
 		const MountId mount = files.Mount[Row];
 		T.Indices.FilesByPath.Erase(HashMountRule(path, (*T.Mounts)[mount].bCaseSensitive), Row, Epoch);
@@ -7224,6 +7256,8 @@ private:
 public:
 	// SRegistryCommitStats::CompanionClassChanges (UpdateCompanionClass collects them).
 	std::vector<FString> CompanionClassChanges;
+	// The PATHS ids of the companions' FILES rows this commit added, removed or gave another stat (NoteCompanionFile).
+	std::vector<uint32> CompanionFileChanges;
 	// SRegistryCommitStats::TargetsResolved and RowReferenceRecords.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
@@ -7330,6 +7364,29 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 			state.DroppedUpTo = (std::max)(state.DroppedUpTo, state.Ring[state.RingHead].Revision);
 			state.Ring[state.RingHead] = change;
 			state.RingHead = (state.RingHead + 1u) % ChangeRingCapacity;
+		}
+	}
+	// The companions' FILES rows, each path once (in PATHS id order: within one commit no order is a change's), into their
+	// own history, so ForEachCompanionChangeSince lists them and no record change is pushed out for them.
+	std::vector<uint32>& companions = writer.CompanionFileChanges;
+	std::sort(companions.begin(), companions.end());
+	companions.erase(std::unique(companions.begin(), companions.end()), companions.end());
+	for (const uint32 path : companions)
+	{
+		const SCompanionChange change { tables.Revision, path };
+		if (state.CompanionRing.size() < ChangeRingCapacity)
+		{
+			if (state.CompanionRing.size() == state.CompanionRing.capacity())
+			{
+				state.CompanionRing.reserve((std::min)((std::max)(state.CompanionRing.capacity() * 2u, size_t(1024u)), size_t(ChangeRingCapacity)));
+			}
+			state.CompanionRing.push_back(change);
+		}
+		else
+		{
+			state.CompanionDroppedUpTo = (std::max)(state.CompanionDroppedUpTo, state.CompanionRing[state.CompanionRingHead].Revision);
+			state.CompanionRing[state.CompanionRingHead] = change;
+			state.CompanionRingHead = (state.CompanionRingHead + 1u) % ChangeRingCapacity;
 		}
 	}
 
@@ -7466,6 +7523,28 @@ bool CRegistryStore::ForEachChangeSince (uint64 Revision, TFunctionRef<void (con
 	return true;
 }
 
+bool CRegistryStore::ForEachCompanionChangeSince (uint64 Revision, TFunctionRef<void (FStringView MountPath)> Visit) const
+{
+	const SWriterState& state = *Writer;
+	if (Revision < state.CompanionDroppedUpTo)
+	{
+		return false;
+	}
+	// The history holds revisions in order from its head: the entries after Revision are its newest, found from the end,
+	// so this costs the window's entries, not the history's.
+	const uint32 count = static_cast<uint32>(state.CompanionRing.size());
+	uint32 first = count;
+	while (first > 0u && state.CompanionRing[(state.CompanionRingHead + first - 1u) % count].Revision > Revision)
+	{
+		--first;
+	}
+	for (uint32 i = first; i < count; ++i)
+	{
+		Visit(LiveView.Tables.Paths.Get(state.CompanionRing[(state.CompanionRingHead + i) % count].Path));
+	}
+	return true;
+}
+
 namespace
 {
 // Approximate heap bytes of the writer's std containers (MSVC's layouts: a hash map's nodes carry two
@@ -7512,7 +7591,7 @@ SRegistryMemoryStats CRegistryStore::GetMemoryStats () const
 	{
 		stats.Writer += 48u + references.capacity() * sizeof(SWriterState::SRowReference);   // a node, a bucket, the list
 	}
-	stats.ChangeRing = state.Ring.capacity() * sizeof(SRingEntry);
+	stats.ChangeRing = state.Ring.capacity() * sizeof(SRingEntry) + state.CompanionRing.capacity() * sizeof(SCompanionChange);
 	stats.Total += stats.Writer + stats.ChangeRing;
 	return stats;
 }
@@ -7547,6 +7626,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 			LastStats.RecordsChanged = tables.LiveRecords;
 			LastStats.bCompactedGraph = true;
 			Writer->DroppedUpTo = (std::max)(Writer->DroppedUpTo, Revision);   // readers refresh everything
+			Writer->CompanionDroppedUpTo = (std::max)(Writer->CompanionDroppedUpTo, Revision);
 			Publish();
 			LastStats.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 			return;
@@ -7577,6 +7657,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 	LastStats.bReplayedImage = bReplayed;
 	LastStats.RecordsChanged = static_cast<uint32>(writer.TakeChanges().size());
 	Writer->DroppedUpTo = (std::max)(Writer->DroppedUpTo, Revision);   // readers refresh everything
+	Writer->CompanionDroppedUpTo = (std::max)(Writer->CompanionDroppedUpTo, Revision);
 
 	CompactGraphTables();
 	LastStats.bCompactedGraph = true;

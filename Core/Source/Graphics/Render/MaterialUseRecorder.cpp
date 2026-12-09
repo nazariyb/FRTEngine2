@@ -10,7 +10,7 @@
 #include "Diagnostics/Diagnostics.h"
 #include "EnginePaths.h"
 #include "Enum.h"
-#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
@@ -19,36 +19,6 @@
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/TreeWalkers.h"
 #endif
-
-
-namespace frt::graphics
-{
-namespace
-{
-// The innermost caller scope of each thread (the library itself is main thread only).
-thread_local const SMaterialCallerScope* InnermostCallerScope = nullptr;
-}
-
-SMaterialCallerScope::SMaterialCallerScope (const std::filesystem::path& InModelPath, uint32 InAssimpIndex)
-	: ModelPath(InModelPath)
-	, AssimpIndex(InAssimpIndex)
-	, Outer(InnermostCallerScope)
-{
-	InnermostCallerScope = this;
-}
-
-SMaterialCallerScope::~SMaterialCallerScope ()
-{
-	// Scopes close in the reverse order they opened (they live on the stack).
-	frt_assert(InnermostCallerScope == this);
-	InnermostCallerScope = Outer;
-}
-
-const SMaterialCallerScope* SMaterialCallerScope::GetCurrent () noexcept
-{
-	return InnermostCallerScope;
-}
-}
 
 
 #if FRT_WITH_DEV_TOOLS
@@ -91,7 +61,7 @@ void AddKey (reflect::CDataTreeBuilder& Builder, FStringView Key)
 
 // The 18 authored fields as a material document holds them (MaterialData.h: decision 2's names and order), with the
 // texture strings in place of references.
-reflect::CDataTree MakeDefaultTree (const SMaterial& M)
+reflect::CDataTree MakeDefaultTree (const SMaterialFields& M)
 {
 	reflect::CDataTreeBuilder builder;
 	builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Flow);
@@ -210,7 +180,7 @@ bool ReadText (reflect::HDataNode Node, FStringView Path, FString& Out, FString&
 }
 
 // Default's 18 fields from its text, which must be exactly their canonical form.
-bool ParseDefault (FStringView Text, SMaterial& Out, FString& Error)
+bool ParseDefault (FStringView Text, SMaterialFields& Out, FString& Error)
 {
 	reflect::CDataTree tree;
 	SDiagnostic diagnostic;
@@ -223,7 +193,7 @@ bool ParseDefault (FStringView Text, SMaterial& Out, FString& Error)
 	{
 		return Refuse(Error, FString("the default is no map"));
 	}
-	SMaterial m;
+	SMaterialFields m;
 	const auto at = [&root] (FStringView Path) { return root.Find(Path); };
 	if (!ReadColor(at("albedo.color"), "albedo.color", m.DiffuseAlbedo, Error)
 		|| !ReadText(at("albedo.texture"), "albedo.texture", m.BaseColorTexturePath, Error)
@@ -548,7 +518,7 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 		return Refuse(Error, FString::Format("the hash {:016x} is not XXH3-64 of the default ({:016x})", Out.DefaultHash,
 			hash::Xxh3_64(Out.Default.View())));
 	}
-	SMaterial ignored;
+	SMaterialFields ignored;
 	FString defaultError;
 	if (!ParseDefault(Out.Default.View(), ignored, defaultError))
 	{
@@ -577,7 +547,7 @@ struct SLineLess
 }
 
 
-FString FormatMaterialDefault (const SMaterial& Default)
+FString FormatMaterialDefault (const SMaterialFields& Default)
 {
 	reflect::SEmitPolicy policy;
 	policy.Rules = DefaultFlowRules;
@@ -617,17 +587,13 @@ CMaterialUseRecorder::CMaterialUseRecorder ()
 
 CMaterialUseRecorder::~CMaterialUseRecorder () = default;
 
-void CMaterialUseRecorder::Record (const assets::SGuid& Guid, const std::filesystem::path& MaterialPath,
-	const SMaterialCallerScope* Caller, const SMaterial& Default)
+void CMaterialUseRecorder::Record (const assets::SGuid& Guid, const std::filesystem::path& MaterialPath, const SMaterialFields& Default)
 {
+	// Every call is standalone from M9a (decision 40): models no longer ask the façade, so nothing records a model caller;
+	// ReadMaterialUses still reads the frozen recordings' model lines.
 	SMaterialUse use;
 	use.Guid = Guid;
 	use.MaterialPath = ToRecordedPath(MaterialPath);
-	if (Caller != nullptr)
-	{
-		use.ModelPath = ToRecordedPath(Caller->GetModelPath());
-		use.AssimpIndex = Caller->GetAssimpIndex();
-	}
 	use.Default = FormatMaterialDefault(Default);
 	if (use.Default.IsEmpty())
 	{
@@ -728,9 +694,9 @@ bool ReadMaterialUses (FStringView Text, std::vector<SMaterialUse>& Out, FString
 	return true;
 }
 
-SMaterial MakeRecordedDefault (const SMaterialUse& Use)
+SMaterialFields MakeRecordedDefault (const SMaterialUse& Use)
 {
-	SMaterial material;
+	SMaterialFields material;
 	FString error;
 	const bool bParsed = ParseDefault(Use.Default.View(), material, error);
 	frt_assert(bParsed);

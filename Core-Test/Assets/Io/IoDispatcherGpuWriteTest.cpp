@@ -8,6 +8,12 @@
 // - DrainForBarrier returns only once every GPU group was reported to the caller's sink, and so does the destructor;
 // - a write longer than the backend's GetMaxReadBytes() is refused (bRefused), never split - one read of it reaches the
 //   backend - with one line naming [Assets] IoStagingMB and its size, while its batch's other group writes.
+// Buffer writes (M9a decision 27, piece D9): buffer groups are texture groups to the dispatcher - one batch with them,
+// a group mixing both kinds too, each write passed as given (a stream its caller split into writes at increasing offsets
+// reaches the backend as those writes, never merged or split again), counted in GroupsInFlight and IsIdle until reported,
+// failed by CancelSlot alone or CancelAll, waited for by DrainForBarrier and the destructor; with a backend whose largest
+// request is 8 MiB, a 16 MiB buffer write is refused, never split, with the line naming its kind and size, while the same
+// 16 MiB split by its caller into two 8 MiB writes lands.
 // The fake's ViolationCount() is 0 throughout (no source freed or written early). Every wait is bounded. Headless-guarded,
 // as every GPU-destination test is (M8 conventions).
 #include <gtest/gtest.h>
@@ -16,6 +22,7 @@
 
 #if !defined(FRT_HEADLESS)
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <deque>
@@ -38,6 +45,7 @@
 
 using namespace frt;
 using namespace frt::assets;
+using test::CFakeGpuBuffer;
 using test::CFakeGpuTexture;
 using test::CFakeIoBackend;
 
@@ -123,6 +131,41 @@ protected:
 		write.SubresourceCount = static_cast<uint16>(Count);
 		write.CancelTag = CancelTag;
 		return write;
+	}
+
+	/**
+	 * Buffer's whole contents as buffer writes (SubresourceCount 0) of at most PieceBytes each at increasing offsets - the
+	 * GpuGeometry pool's split of a stream - appended to Out, their source one heap block of byte (Fill + offset / 4096)
+	 * (kept alive in Blocks). Expected(Buffer.Bytes.size(), Fill) is what lands.
+	 */
+	void AddBufferWrites (CFakeGpuBuffer& Buffer, uint8 Fill, uint32 PieceBytes, uint64 CancelTag, std::vector<platform::SIoRead>& Out)
+	{
+		const uint64 size = Buffer.Bytes.size();
+		SAssetHeapBlock& block = Blocks.emplace_back(Heap.Allocate(size, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u }));
+		const std::vector<uint8> bytes = Expected(size, Fill);
+		std::memcpy(block.GetData(), bytes.data(), bytes.size());
+		for (uint64 offset = 0u; offset < size; offset += PieceBytes)
+		{
+			platform::SIoRead write;
+			write.SourceMemory = static_cast<const uint8*>(block.GetData()) + offset;
+			write.Size = static_cast<uint32>(std::min<uint64>(PieceBytes, size - offset));
+			write.RawSize = write.Size;
+			write.NativeResource = Buffer.GetNative();
+			write.BufferOffset = offset;
+			write.CancelTag = CancelTag;
+			Out.push_back(write);
+		}
+	}
+
+	// Size bytes as AddBufferWrites writes them from Fill: each 4 KiB its own byte, so a piece at the wrong offset shows.
+	[[nodiscard]] static std::vector<uint8> Expected (uint64 Size, uint8 Fill)
+	{
+		std::vector<uint8> bytes(static_cast<size_t>(Size));
+		for (size_t i = 0u; i < bytes.size(); ++i)
+		{
+			bytes[i] = static_cast<uint8>(Fill + (i >> 12u));
+		}
+		return bytes;
 	}
 
 	// Pumps the dispatcher's owner side until Done(); false after 10 s.
@@ -249,9 +292,11 @@ TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryGpuG
 		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
 		const platform::SIoRead writes[] = { MakeWrite(texture, 0u, 1u, 1u, TagOf(1u)), MakeWrite(texture, 1u, 5u, 2u, TagOf(2u)) };
 		const uint32 groupEnds[] = { 1u, 2u };
+		// Before the issue, whose moment the fake's delay counts from, so a test thread held up after it cannot shorten
+		// the drain this measures below the delay.
+		const auto start = std::chrono::steady_clock::now();
 		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, drained);
 		EXPECT_FALSE(dispatcher.IsIdle());
-		const auto start = std::chrono::steady_clock::now();
 		dispatcher.DrainForBarrier();
 		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the GPU batch reported";
 		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
@@ -294,6 +339,192 @@ TEST_F(IoDispatcherGpuWriteTest, AWriteLargerThanTheBackendTakesIsRefusedNeverSp
 	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
 	{
 		named += entry.Line.Contains("[Assets] IoStagingMB") && entry.Line.Contains("16777216 bytes") ? 1u : 0u;
+	}
+	EXPECT_EQ(named, 1u);
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+
+// ---- buffer writes (M9a decision 27, piece D9) ----
+
+// Buffer groups go in one batch with texture groups, a group mixing both too: every write reaches the backend as given -
+// a 3 MiB stream split by its caller into three 1 MiB writes stays three, never merged or split - GroupsInFlight counts
+// every group and IsIdle is false until the fake completes the batch (whole, after its fence); then each status reached
+// the caller's sink once, every buffer holds its source at its offsets, and GetGpuFence answers the batch's reached fence.
+TEST_F(IoDispatcherGpuWriteTest, BufferGroupsGoInOneBatchWithTextureGroupsAsGivenAndCountInFlightUntilReported)
+{
+	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 8u, .Mode = CFakeIoBackend::EMode::ManualStep });
+	int device = 0;
+	fake.AttachGpuDevice(&device);
+	CRecordingSink sink;
+	{
+		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+		CFakeGpuBuffer stream(3u << 20u);
+		CFakeGpuTexture texture(32u, 16u, 6u);
+		CFakeGpuTexture mixedTexture(8u, 8u, 1u);
+		CFakeGpuBuffer mixedBuffer(5000u);
+		std::vector<platform::SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		AddBufferWrites(stream, 0x10u, 1u << 20u, TagOf(1u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		writes.push_back(MakeWrite(texture, 0u, 6u, 0x20u, TagOf(2u)));
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		writes.push_back(MakeWrite(mixedTexture, 0u, 1u, 0x30u, TagOf(3u)));
+		AddBufferWrites(mixedBuffer, 0x40u, 5000u, TagOf(3u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		ASSERT_EQ(writes.size(), 6u);
+
+		const platform::HIoBatch batch = dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, sink);
+		ASSERT_TRUE(batch.IsValid());
+		EXPECT_EQ(fake.GetStats().BatchesIssued, 1u);
+		EXPECT_EQ(fake.GetStats().ReadsIssued, 6u) << "every write as given: never split, never merged";
+		EXPECT_EQ(fake.GetPendingGroupCount(), 3u);
+		EXPECT_FALSE(dispatcher.IsIdle()) << "buffer groups in flight";
+		EXPECT_EQ(dispatcher.GetStats().GroupsInFlight, 3u);
+		EXPECT_EQ(sink.GetCount(), 0u);
+
+		EXPECT_EQ(fake.CompleteAll(), 1u) << "a GPU batch completes whole";
+		ASSERT_EQ(sink.GetCount(), 3u);
+		for (uint32 group = 0u; group < 3u; ++group)
+		{
+			EXPECT_FALSE(sink.Of(group).bFailed) << "group " << group;
+		}
+		EXPECT_TRUE(dispatcher.IsIdle());
+		EXPECT_EQ(dispatcher.GetStats().GroupsInFlight, 0u);
+		EXPECT_TRUE(stream.Bytes == Expected(stream.Bytes.size(), 0x10u)) << "a piece landed at the wrong offset";
+		EXPECT_EQ(stream.WritesLanded, 3u);
+		EXPECT_EQ(texture.ReadTight(5u), std::vector<uint8>(4u, 0x20u));
+		EXPECT_EQ(mixedTexture.ReadTight(0u), std::vector<uint8>(8u * 4u * 8u, 0x30u));
+		EXPECT_TRUE(mixedBuffer.Bytes == Expected(mixedBuffer.Bytes.size(), 0x40u));
+		platform::SNativeFence fence;
+		ASSERT_TRUE(dispatcher.GetGpuFence(batch, fence));
+		EXPECT_EQ(test::GetFakeFenceCompletedValue(fence), fence.Value) << "reached once reported";
+	}
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+// Cancel tags reach buffer writes as they reach texture writes: CancelSlot fails that slot's buffer group alone, its
+// buffer never written (the fake lands no cancelled write here), and CancelAll every group, a split stream's included.
+TEST_F(IoDispatcherGpuWriteTest, CancelSlotFailsThatSlotsBufferGroupAloneAndCancelAllEveryOne)
+{
+	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 9u, .Mode = CFakeIoBackend::EMode::ManualStep, .bCancelledReadsMayLand = false });
+	int device = 0;
+	fake.AttachGpuDevice(&device);
+	CRecordingSink bySlot;
+	CRecordingSink byAll;
+	{
+		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+		CFakeGpuBuffer a(40000u);
+		CFakeGpuBuffer b(40000u);
+		CFakeGpuBuffer c(40000u);
+		std::vector<platform::SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		AddBufferWrites(a, 0xA0u, 16384u, TagOf(1u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		AddBufferWrites(b, 0xB0u, 16384u, TagOf(2u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		AddBufferWrites(c, 0xC0u, 16384u, TagOf(3u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, bySlot);
+		dispatcher.CancelSlot(HAsset { 2u, 1u }, 1u);
+		fake.CompleteAll();
+		ASSERT_EQ(bySlot.GetCount(), 3u);
+		EXPECT_FALSE(bySlot.Of(0u).bFailed);
+		EXPECT_TRUE(bySlot.Of(1u).bFailed && bySlot.Of(1u).bCancelled && !bySlot.Of(1u).bRefused);
+		EXPECT_EQ(bySlot.Of(1u).FirstFailure, groupEnds[0]) << "its first write";
+		EXPECT_FALSE(bySlot.Of(2u).bFailed);
+		EXPECT_TRUE(a.Bytes == Expected(a.Bytes.size(), 0xA0u));
+		EXPECT_EQ(b.Bytes, std::vector<uint8>(40000u, 0u)) << "a cancelled write that does not land";
+		EXPECT_EQ(b.WritesLanded, 0u);
+		EXPECT_TRUE(c.Bytes == Expected(c.Bytes.size(), 0xC0u));
+
+		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, byAll);
+		dispatcher.CancelAll();
+		fake.CompleteAll();
+		ASSERT_EQ(byAll.GetCount(), 3u);
+		for (uint32 group = 0u; group < 3u; ++group)
+		{
+			EXPECT_TRUE(byAll.Of(group).bFailed && byAll.Of(group).bCancelled) << "group " << group;
+		}
+		EXPECT_EQ(b.WritesLanded, 0u);
+		EXPECT_TRUE(dispatcher.IsIdle());
+	}
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+// The barrier's drain reaches buffer groups: DrainForBarrier returns only once every buffer group was reported to the
+// caller's sink (the fake reports 100-200 ms later, on its own thread), and the dispatcher's destructor waits the same way.
+TEST_F(IoDispatcherGpuWriteTest, DrainForBarrierAndTheDestructorWaitForEveryBufferGroup)
+{
+	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 10u, .Mode = CFakeIoBackend::EMode::Scheduled, .MaxDelayMs = 100.0, .LateFraction = 1.0,
+		.LateDelayMs = 100.0 });
+	int device = 0;
+	fake.AttachGpuDevice(&device);
+	CFakeGpuBuffer first(70000u);
+	CFakeGpuBuffer second(9000u);
+	CRecordingSink drained;
+	CRecordingSink destroyed;
+	{
+		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+		std::vector<platform::SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		AddBufferWrites(first, 1u, 32768u, TagOf(1u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		AddBufferWrites(second, 2u, 32768u, TagOf(2u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		const auto start = std::chrono::steady_clock::now();   // before the issue the fake's delay counts from
+		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, drained);
+		EXPECT_FALSE(dispatcher.IsIdle());
+		dispatcher.DrainForBarrier();
+		EXPECT_EQ(drained.GetCount(), 2u) << "DrainForBarrier returned before the buffer groups reported";
+		EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(50)) << "the fake's delay is 100 ms or more";
+		EXPECT_TRUE(dispatcher.IsIdle());
+
+		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, destroyed);
+	}
+	EXPECT_EQ(destroyed.GetCount(), 2u) << "the destructor returned before the buffer groups reported";
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+// Never split, never asserted (decision 17; M9a decision 27): with a backend whose largest request is 8 MiB, a 16 MiB
+// buffer write is refused - its group fails with bRefused, the fake saw it as one read and wrote nothing - and one line
+// names it a buffer write, [Assets] IoStagingMB and its size; the same 16 MiB split by its caller into two 8 MiB writes,
+// the batch's other group, lands whole.
+TEST_F(IoDispatcherGpuWriteTest, ABufferWriteLargerThanTheBackendTakesIsRefusedNeverSplitWhileTheCallersSplitLands)
+{
+	CFakeIoBackend fake(CFakeIoBackend::SDesc { .Seed = 11u, .Mode = CFakeIoBackend::EMode::ManualStep, .MaxReadBytes = 8u << 20u });
+	int device = 0;
+	fake.AttachGpuDevice(&device);
+	CRecordingSink sink;
+	test::CLogCapture capture;
+	{
+		CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+		CFakeGpuBuffer whole(16u << 20u);
+		CFakeGpuBuffer split(16u << 20u);
+		std::vector<platform::SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		AddBufferWrites(whole, 0x3Cu, 16u << 20u, TagOf(1u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		AddBufferWrites(split, 0x5Au, 8u << 20u, TagOf(2u), writes);
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+		ASSERT_EQ(writes.size(), 3u);
+		ASSERT_EQ(writes[0].Size, 16u << 20u);
+		dispatcher.IssueGpuWrites(writes, groupEnds, ELoadPriority::Normal, sink);
+		EXPECT_EQ(fake.GetStats().ReadsIssued, 3u) << "never split";
+		fake.CompleteAll();
+		ASSERT_TRUE(Pump(dispatcher, [&] { return dispatcher.IsIdle(); }));
+		ASSERT_EQ(sink.GetCount(), 2u);
+		EXPECT_TRUE(sink.Of(0u).bFailed && sink.Of(0u).bRefused);
+		EXPECT_FALSE(sink.Of(1u).bFailed);
+		EXPECT_EQ(whole.WritesLanded, 0u);
+		EXPECT_EQ(split.WritesLanded, 2u);
+		EXPECT_TRUE(split.Bytes == Expected(split.Bytes.size(), 0x5Au));
+	}
+	uint32 named = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		named += entry.Line.Contains("GPU buffer write 0 of group 0") && entry.Line.Contains("[Assets] IoStagingMB")
+			&& entry.Line.Contains("16777216 bytes") ? 1u : 0u;
 	}
 	EXPECT_EQ(named, 1u);
 	EXPECT_EQ(fake.ViolationCount(), 0u);

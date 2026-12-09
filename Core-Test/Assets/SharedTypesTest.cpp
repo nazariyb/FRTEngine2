@@ -14,6 +14,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/BuilderGuard.h"
 #include "Assets/Discovery/ScanTypes.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RuleTypes.h"
@@ -596,15 +597,15 @@ TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(gltf->Fields[2].Kind, ETagType::Double);
 	EXPECT_EQ(gltf->Fields[2].Default, "1");
 
-	// No Model.Gltf field changes Analyze, every Texture field does since M8 (decision 25), and an Enum field's default is
-	// one of its values.
+	// Every Texture field changes Analyze since M8 (decision 25), every Model.Gltf field since M9a (decision 11), and an Enum
+	// field's default is one of its values.
 	EXPECT_TRUE(texture->bAllAnalyzeRelevant);
-	EXPECT_FALSE(gltf->bAllAnalyzeRelevant);
+	EXPECT_TRUE(gltf->bAllAnalyzeRelevant);
 	for (const SSettingsSchema* table : { texture, gltf })
 	{
 		for (const SSettingsField& field : table->Fields)
 		{
-			EXPECT_EQ(field.bAnalyzeRelevant, table == texture) << field.Name;
+			EXPECT_TRUE(field.bAnalyzeRelevant) << field.Name;
 			if (field.Kind == ETagType::Enum)
 			{
 				bool bDefaultListed = false;
@@ -830,7 +831,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	ExpectNamesRoundTrip<ERecordScope>(false, 4u);
 	ExpectNamesRoundTrip<EProblemSource>(false, 6u);
 	ExpectNamesRoundTrip<EScanFileState>(false, 4u);
-	ExpectNamesRoundTrip<ERecordFlags>(true, 12u);
+	ExpectNamesRoundTrip<ERecordFlags>(true, 13u);   // M9a decision 10: NoBuild
 	ExpectNamesRoundTrip<ETagFlags>(true, 5u);
 	ExpectNamesRoundTrip<EDepFlags>(true, 10u);
 
@@ -840,6 +841,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(enum_::ToString(EFileClass::Unclaimed), "Unclaimed");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::LegacyReferences), "LegacyReferences");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::TagsPending), "TagsPending");
+	EXPECT_EQ(enum_::ToString(ERecordFlags::NoBuild), "NoBuild");
 	EXPECT_EQ(enum_::ToString(ETagFlags::CookTag), "CookTag");
 	EXPECT_EQ(enum_::ToString(EDepFlags::Unresolved), "Unresolved");
 	EXPECT_EQ(enum_::ToString(ECompare::Match), "Match");
@@ -850,4 +852,43 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(rule, ECookRule::EditorOnly);
 	// A combination has no single name: flags print bit by bit.
 	EXPECT_TRUE(enum_::ToString(EDepFlags::Build | EDepFlags::Path).IsEmpty());
+}
+
+// M9a decision 12 (piece S0b): every Core importer has a row of the columns beyond SImporterDesc, in table order, and its
+// Translate builder is that row's; the dev-only seam gives one more importer (a test's) a Translate step with a version of
+// its own, for its scope only, and names that one importer alone.
+TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepForItsScope)
+{
+	for (const SImporterDesc& importer : GetImporters())
+	{
+		const SImporterTableRow* row = FindImporterTableRow(importer.Name);
+		ASSERT_NE(row, nullptr) << importer.Name.GetData();
+		EXPECT_EQ(FStringView(row->Importer), FStringView(importer.Name));
+		EXPECT_EQ(GetTranslateBuilder(importer), FStringView(row->TranslateBuilder)) << importer.Name.GetData();
+	}
+	EXPECT_EQ(FindImporterTableRow("model.gltf"), FindImporterTableRow("Model.Gltf")) << "the portable fold";
+	EXPECT_EQ(FindImporterTableRow("Test.Translated"), nullptr) << "a game importer has no Core row";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Gltf")), "Translate:Model.Gltf");
+	EXPECT_EQ(FStringView(FindImporterTableRow("Model.Gltf")->TranslateBuilder), "Translate:Model.Gltf");
+	EXPECT_TRUE(GetTranslateBuilder(*FindImporter("DataTable.Csv")).IsEmpty()) << "its Translate stays in process until M10";
+
+#if FRT_WITH_DEV_TOOLS
+	static constexpr SImporterDesc game { "Test.Translated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };
+	SBuilderKeyVersion version;
+	version.Version.Bytes[0] = 0x9Au;
+	version.Version.Bytes[15] = 0x01u;
+	SBuilderKeyVersion found;
+	EXPECT_TRUE(GetTranslateBuilder(game).IsEmpty());
+	EXPECT_FALSE(FindTranslateRowForTest("Translate:Test", found));
+	{
+		const CScopedTranslateRowForTest seam("test.translated", "Translate:Test", version);
+		EXPECT_EQ(GetTranslateBuilder(game), "Translate:Test") << "the importer's name under the fold";
+		ASSERT_TRUE(FindTranslateRowForTest("Translate:Test", found));
+		EXPECT_EQ(found, version);
+		EXPECT_FALSE(FindTranslateRowForTest("translate:test", found)) << "a builder name is key content: exact";
+		EXPECT_TRUE(GetTranslateBuilder(*FindImporter("Raw")).IsEmpty()) << "the seam names one importer";
+	}
+	EXPECT_TRUE(GetTranslateBuilder(game).IsEmpty()) << "withdrawn with its scope";
+	EXPECT_FALSE(FindTranslateRowForTest("Translate:Test", found));
+#endif
 }

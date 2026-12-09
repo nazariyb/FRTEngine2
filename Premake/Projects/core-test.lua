@@ -37,12 +37,19 @@ project "Core-Test"
 	defines { "_CONSOLE" }
 
 	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool). The test game modules and
-	-- the frozen Blank template: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development; in Release
-	-- the test games build nothing and the tests that need them skip).
-	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank" }
+	-- the frozen templates: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development, the frozen Demo
+	-- in Development only, where it builds its world beside the live Demo's; in Release the test games build nothing
+	-- and the tests that need them skip).
+	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank", "FrozenTemplate-Demo" }
 
 	useCore()
 	useGoogleTest()
+	-- Assimp's headers, and its import library where Core is a DLL (in Release the executable links Assimp with Core,
+	-- coreDependencies): the model kernel's tests build synthetic Assimp scenes (Assets/Builders/ModelKernelTest.cpp, M9a
+	-- piece K9a, decision 18). No other test names an Assimp type: models reach the tests through Core's import and the
+	-- kernel.
+	useAssimp()
+	linkThirdParty({ "configurations:not Release*" }, { "assimp" })
 	usePrecompiledHeader("TestPch.h", rootpath("%{prj.name}/TestPch.cpp"))
 
 
@@ -142,11 +149,14 @@ testGameProject("Core-TestGameStale", "Stale")
 --
 -- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
 -- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) listed none
--- (GameInstance::RegisterTypes is optional), and version 9 (M6) lists none: SGameContext gained
--- Assets, WorldAssets and ModuleAssets, which code naming fields never notices. A milestone that
--- bumps the version replaces the copy with its predecessor's templates.
+-- (GameInstance::RegisterTypes is optional), and version 9 (M6) listed none: SGameContext gained
+-- Assets, WorldAssets and ModuleAssets, which code naming fields never notices. Version 10 (asset
+-- manager M9a) is the first bump whose frozen copy needs them: v9's templates (Blank's BlankData
+-- included) with FromMesh's and LoadFromFile's NewShared wrappers and LoadFromFile's texture override
+-- dropped, each marked "// MIGRATION v10:". A milestone that bumps the version replaces the copy with
+-- its predecessor's templates.
 for _, name in ipairs({ "Blank", "Demo" }) do
-	local dir = rootpath("Core-Test/FrozenTemplates/v8/" .. name)
+	local dir = rootpath("Core-Test/FrozenTemplates/v9/" .. name)
 	gameProject({
 		File = path.join(dir, name .. ".frtproject"),
 		Dir = dir,

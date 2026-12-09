@@ -20,6 +20,7 @@
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Log/Log.h"
 #include "Platform/IoBackend.h"
@@ -50,18 +51,29 @@
  *  3. the resources removed since the last tick are released (ITextureDeviceOps::Release: Destroy, deferred to the frame's
  *     fence);
  *  4. issue: the queue walked in order under the upload budget (decision 7: tight bytes charged, the first texture of a tick
- *     always goes, the walk stops at the first that does not fit); each texture's resource is created in COMMON at its
- *     issue (decision 6), and its chunks become one group of memory-source writes (a Mip chunk one subresource, a band its
- *     rows of one, the Tail its subresource range), all of the tick in one batch at Normal through
+ *     always goes, the walk stops at the first that does not fit), a reload's replacement whose payload has not taken its
+ *     owner's slot yet (AwaitsSwap: a shadow finalized in a wait - a request wait finalizes, deterministic mode too, every
+ *     load keyed up to the newest waited request, §8.4 - swaps only in the next full Pump's step 7) passed over with its
+ *     place kept in interactive mode, and stopping the walk in deterministic mode, so no later texture is issued ahead of
+ *     it (decision 31's claim order); each texture's resource is created in COMMON at its
+ *     issue (decision 6), placed in a heap of the pool's allocator (M9a decisions 28, 29: CDevice::CreateHeapAllocator
+ *     ("GpuTextures"), so its memory is not zeroed), and its chunks become one group of memory-source writes (a Mip chunk
+ *     one subresource, a band its rows of one, the Tail its subresource range), which cover every subresource, so nothing
+ *     a released texture left in the range is published, all of the tick in one batch at Normal through
  *     CIoDispatcher::IssueGpuWrites;
  *  5. in deterministic mode, a wait on the CPU until that batch is reported (at most 30 s, then one line, and the batch is
  *     handled as in interactive mode from then on, decision 9), then publication as in 2.
- * The barriers that Publish records are flushed at the tick's end.
+ * The barriers that Publish records are flushed at the tick's end. A texture whose resource cannot be created fails in one
+ * line, its LOAD001 (LOAD003 in Release) line, which carries the device's reason: the nvrhi device side logs nothing of its
+ * own (cross-piece finding G3-2, as the GpuGeometry pool's buffers).
  *
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
  * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
- * still writes, so their late report only releases them.
+ * still writes, so their late report only releases them; a pool destroyed with that batch still in flight keeps it for good
+ * and gives it the jobs it writes from, whose source bytes go at its last report (LeakInFlight, SBatch::Orphan), and abandons
+ * those textures (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame fence orders
+ * nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
  * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
@@ -125,19 +137,48 @@ constexpr uint64 PoolCancelTag = ~0ull;
 }
 #endif
 
-// The nvrhi device side (decision 6): textures through CDevice, their native resource through the backend.
+// The nvrhi device side (decision 6): textures through CDevice, placed in the heaps of the allocator the device gave the
+// pool (M9a decisions 28, 29), their native resource through the backend. The allocator is the device's: a range a
+// released texture leaves returns to it with the release fence, even after these ops are gone.
 class CNvrhiTextureDeviceOps final : public ITextureDeviceOps
 {
 public:
-	CNvrhiTextureDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend) noexcept
+	CNvrhiTextureDeviceOps (rhi::CDevice& InDevice, rhi::IGpuBackend& InBackend, rhi::CGpuHeapAllocator& InAllocator) noexcept
 		: Device(InDevice)
 		, Backend(InBackend)
+		, Allocator(InAllocator)
 	{}
+
+	// A texture a GPU batch still wrote when the pool went (a detach whose drain gave up, and the backend's own detach too: an
+	// I/O thread that never reported) is not here any more: LeakInFlight kept the batch (its source bytes until its last
+	// report) and abandoned the texture (Abandon below, cross-piece finding G3-1). A texture still held here was never
+	// released by the pool (a pool destroyed without its Shutdown: no engine path), so nothing writes it: it goes through
+	// Destroy as every other texture does, before the device shuts down, its views and placed range retired with the
+	// device's fence. Dropped here, its range would never return to the device's allocator, which reports and asserts a
+	// range still placed as it goes.
+	~CNvrhiTextureDeviceOps () override
+	{
+		if (Device.GetNvrhi() == nullptr)
+		{
+			return;   // the device already shut down (no engine path): nothing can retire anything any more
+		}
+		for (rhi::SGpuTexture& texture : Textures)
+		{
+			if (texture.IsValid())
+			{
+				Device.Destroy(texture);
+			}
+		}
+	}
+
+	CNvrhiTextureDeviceOps (const CNvrhiTextureDeviceOps&) = delete;
+	CNvrhiTextureDeviceOps& operator= (const CNvrhiTextureDeviceOps&) = delete;
 
 	STextureGpu Create (const STextureCreateDesc& Desc) override
 	{
 		// RGBA8 typeless in COMMON, DirectStorage's destination state, read through an sRGB view for Srgb and a linear one
-		// otherwise; named after its mount path.
+		// otherwise; named after its mount path; placed (64 KiB aligned, getTextureMemoryRequirements). Its charge stays the
+		// cooked header's footprint; the allocator's figures report the placed bytes.
 		nvrhi::TextureDesc desc;
 		desc.setWidth(Desc.Width).setHeight(Desc.Height).setMipLevels(Desc.MipCount)
 			.setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
@@ -147,14 +188,16 @@ public:
 		desc.debugName = name.CStr();
 		rhi::STextureViews views;
 		views.SrvFormat = Desc.ColorSpace == assets::ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		Failure.Clear();
 		rhi::SGpuTexture texture;
 		try
 		{
-			texture = Device.CreateTexture(desc, views);
+			texture = Device.CreateTexture(desc, views, rhi::SGpuPlacement { &Allocator });
 		}
 		catch (const std::exception& Error)
 		{
-			log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", Desc.DebugName, Error.what());
+			// The texture fails in one line: the pool's, which names it and carries why (TakeFailure), as a mesh's buffers do.
+			Failure = FString(Error.what());
 			return {};
 		}
 		STextureGpu gpu;
@@ -197,6 +240,26 @@ public:
 		Device.Destroy(Textures[Texture.Index]);
 		Free.push_back(Texture.Index);
 	}
+
+	/**
+	 * Texture is the destination of a batch whose report never came when the pool went (LeakInFlight; cross-piece finding
+	 * G3-1): DirectStorage may still write it, and Release would retire it with the frame fence, which no DirectStorage write is
+	 * ordered against. So it is abandoned (CDevice::Abandon: kept for the process, its placed range never reused) and its index
+	 * is never handed out again. Before the device shuts down (the pool's Shutdown precedes it).
+	 */
+	void Abandon (STextureGpu Texture)
+	{
+		if (Texture.Index >= Textures.size() || !Textures[Texture.Index].IsValid() || Device.GetNvrhi() == nullptr)
+		{
+			return;
+		}
+		Device.Abandon(Textures[Texture.Index]);
+	}
+
+	// Why the last Create failed (a CDevice or nvrhi exception's text), once; empty when nothing said why. These ops log nothing
+	// of their own: a texture that cannot be created is one line (the conventions' "one failure, one line", cross-piece finding
+	// G3-2), the pool's, which names the texture and carries this.
+	[[nodiscard]] FString TakeFailure () { return std::exchange(Failure, FString()); }
 
 	// Decision 18: the generated checker's texels, uploaded on the frame's list through CDevice::UploadTexture (the CPU
 	// path, which never writes an asset texture).
@@ -242,6 +305,7 @@ public:
 		const nvrhi::TextureDesc desc = texture.Texture->getDesc();
 		nvrhi::IDevice* const device = Device.GetNvrhi();
 		nvrhi::TextureDesc stagingDesc = desc;
+		stagingDesc.isVirtual = false;   // the texture is placed (its description says virtual); its staging copy is not
 		stagingDesc.debugName = "FRT texture readback";
 		nvrhi::StagingTextureHandle staging = device->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
 		nvrhi::CommandListHandle list = staging ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
@@ -304,8 +368,10 @@ public:
 private:
 	rhi::CDevice& Device;
 	rhi::IGpuBackend& Backend;
+	rhi::CGpuHeapAllocator& Allocator;
 	std::vector<rhi::SGpuTexture> Textures;
 	std::vector<uint32> Free;
+	FString Failure;   // TakeFailure's
 };
 
 enum class EJobState : uint8
@@ -333,6 +399,9 @@ struct SJob
 	EJobState State = EJobState::Queued;
 	bool bDropped = false;                       // its owner let it go while its write was in flight
 	bool bIssued = false;                        // issued once: issuing it again after a barrier cancel is no new issue
+	bool bSupersedes = false;                    // a replacement admitted while another was pending, which it dropped
+	bool bAwaitsSwap = false;                    // a replacement: not issued while its owner's ContentVersion is AdmittedContentVersion
+	uint32 AdmittedContentVersion = 0u;
 };
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
@@ -354,13 +423,19 @@ struct SBatch final : public platform::IIoCompletionSink
 	std::vector<platform::SIoGroupStatus> Statuses;
 	std::vector<uint8> Reported;
 	uint32 ReportedCount = 0u;
+	// The jobs it writes from, once a pool destroyed with it in flight gave them to it (Orphan, from LeakInFlight); freed at
+	// its last report. Under Shared->Mutex.
+	std::vector<std::unique_ptr<SJob>> Orphans;
+	bool bOrphaned = false;
 	// The main thread's.
 	bool bProcessed = false;
 
 	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
 	{
-		// Only posts. The lock is held while it notifies, so the pool, which frees this batch only after it saw every
-		// group under the same lock, never frees it under this call.
+		// Posts the statuses and wakes the pool; and at the last report of a batch whose pool went with it in flight,
+		// frees the jobs the batch was given (Orphan: the one exception to "a sink only posts", IoBackend.h). The lock
+		// is held while it notifies, so the pool, which frees this batch only after it saw every group under the same
+		// lock, never frees it under this call.
 		const std::lock_guard lock(Shared->Mutex);
 		for (const platform::SIoGroupStatus& status : Groups)
 		{
@@ -371,6 +446,7 @@ struct SBatch final : public platform::IIoCompletionSink
 				++ReportedCount;
 			}
 		}
+		FreeOrphansIfReportedLocked();
 		Shared->Reported.notify_all();
 	}
 
@@ -378,6 +454,32 @@ struct SBatch final : public platform::IIoCompletionSink
 	{
 		const std::lock_guard lock(Shared->Mutex);
 		return ReportedCount == Statuses.size();
+	}
+
+	/**
+	 * Its pool goes with it in flight (LeakInFlight): InJobs, which it writes from, become its own. Their bulk blocks stay alive
+	 * while the backend may read them and go at its last report, on the thread reporting it (the one exception to "a sink only
+	 * posts", as no pool is left to take the report): the backend touches nothing of a batch once it reported its last group
+	 * (IoBackend.h), and a block may be freed on any thread (SAssetHeapBlock's rule), as a job's other members may (the CRT
+	 * heap). Every backend reports every batch before it goes (the DirectStorage one within GpuDrainTimeout of its shutdown,
+	 * CIoDispatcher's drain waits for every GPU group), so the asset heap is empty again by the process's end (cross-piece
+	 * review of xf3, finding 1). A batch already reported whole frees them at once.
+	 */
+	void Orphan (std::vector<std::unique_ptr<SJob>> InJobs)
+	{
+		const std::lock_guard lock(Shared->Mutex);
+		Orphans = std::move(InJobs);
+		bOrphaned = true;
+		FreeOrphansIfReportedLocked();
+	}
+
+private:
+	void FreeOrphansIfReportedLocked ()
+	{
+		if (bOrphaned && ReportedCount == Statuses.size())
+		{
+			Orphans.clear();
+		}
 	}
 };
 
@@ -387,7 +489,29 @@ struct SEntry
 	SJob* Replacement = nullptr;
 	uint64 Charge = 0u;   // the footprint bytes of its live jobs (decision 8)
 	uint64 Id = 0u;       // its asset id (the distinct counts)
+	// The texture the owner's payload describes is not the one shown, nor on its way (IsCopyCurrent, M9a amendment G4): its
+	// write failed, or a replacement that superseded its pending write was cancelled. Cleared when a replacement publishes.
+	bool bCopyLost = false;
 };
+
+// Decision 19, kept as the geometry pool keeps decision 33: a reload's replacement is issued only once its payload took the
+// owner's slot. A shadow finalized in a Wait-scope Pump admits its texture at once, while the swap comes in the next full
+// Pump's step 7 (ContentVersion + 1); a GPU tick in between would write and publish the shadow's texture for a payload the
+// slot does not hold, and should the shadow then be freed unswapped, its CancelReplacement would find no replacement to
+// drop (it is the owner's texture already): the owner would show a texture its payload never described, and the reload
+// cutoff (M9a amendment G4), seeing the published texture as the owner's, would keep it so. So until the owner's
+// ContentVersion moves past the one it was admitted under, it keeps its place in the queue unissued, and the texture
+// published before stays. Only a shadow admits a replacement (the owner's own load admits once, after any Remove).
+[[nodiscard]] bool AwaitsSwap (SJob& Job)
+{
+	if (!Job.bAwaitsSwap)
+	{
+		return false;
+	}
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	Job.bAwaitsSwap = table != nullptr && table->IsLive(Job.Owner) && table->GetContentVersion(Job.Owner) == Job.AdmittedContentVersion;
+	return Job.bAwaitsSwap;
+}
 }
 
 
@@ -428,6 +552,13 @@ struct CGpuTexturePool::SImpl
 	assets::STexturePoolStats Stats;
 	std::unordered_set<uint64> ClaimedIds;
 	std::unordered_set<uint64> PublishedIds;
+
+	// Why the device side's last Create failed, for the one line that failure logs (the nvrhi ops say; another device side
+	// says nothing).
+	[[nodiscard]] FString TakeDeviceFailure ()
+	{
+		return NvrhiOps != nullptr ? NvrhiOps->TakeFailure() : FString();
+	}
 
 	// ---- Jobs ----
 
@@ -569,6 +700,7 @@ struct CGpuTexturePool::SImpl
 				DescribeRequester(Job->Owner), detail);
 			Uncharge(*entry, *Job);
 			entry->Replacement = nullptr;
+			entry->bCopyLost = true;   // the owner's payload (swapped in, or about to be) shows the old texture: a reload retries
 			DestroyJob(Job);
 			return;
 		}
@@ -582,6 +714,7 @@ struct CGpuTexturePool::SImpl
 		// The owner's texture: no GPU memory of its own any more. It stays the owner's (Failed) until a pending replacement
 		// publishes, so a reload's texture never becomes the owner's before its swap (decision 19).
 		Uncharge(*entry, *Job);
+		entry->bCopyLost = entry->bCopyLost || entry->Current == Job;
 #if FRT_WITH_DEV_TOOLS
 		if (entry->Current == Job && HasGpu(Checker))
 		{
@@ -589,6 +722,34 @@ struct CGpuTexturePool::SImpl
 			++Epoch;
 		}
 #endif
+	}
+
+	// Whether Job's write is issued and its batch already reported it failed (not a barrier's cancel): the next DrainReports
+	// (TickCpu, in a full Pump's step 8, or TickGpu) fails it, so its copy is as good as lost already (IsCopyCurrent).
+	[[nodiscard]] bool HasUntakenFailure (const SJob* Job) const
+	{
+		if (Job == nullptr || Job->State != EJobState::Writing)
+		{
+			return false;
+		}
+		for (const std::unique_ptr<SBatch>& owned : Batches)
+		{
+			const SBatch& batch = *owned;
+			if (batch.bProcessed || batch.Sequence != Job->IssueSequence)
+			{
+				continue;
+			}
+			for (size_t group = 0u; group < batch.Jobs.size(); ++group)
+			{
+				if (batch.Jobs[group] == Job)
+				{
+					const std::lock_guard lock(Shared->Mutex);
+					const platform::SIoGroupStatus& status = batch.Statuses[group];
+					return batch.Reported[group] != 0u && status.bFailed && !WasCancelled(status);
+				}
+			}
+		}
+		return false;
 	}
 
 	// Takes in every batch whose every group was reported since the last call (in any order: a later batch's blocks are
@@ -675,6 +836,7 @@ struct CGpuTexturePool::SImpl
 			SJob* const old = entry->Current;
 			entry->Current = Job;
 			entry->Replacement = nullptr;
+			entry->bCopyLost = false;   // the newest texture admitted for the owner is the one shown
 			if (old != nullptr)
 			{
 				if (old->State != EJobState::Failed)
@@ -782,7 +944,8 @@ struct CGpuTexturePool::SImpl
 	}
 
 	// Issues the queue's head under the upload budget as one batch (decision 7); the batch, or null when nothing went.
-	SBatch* Issue ()
+	// bDeterministic: the residency context's (TickGpu), which makes a replacement held for its swap hold the walk.
+	SBatch* Issue (bool bDeterministic)
 	{
 		if (Dispatcher == nullptr || Queue.empty())
 		{
@@ -796,6 +959,20 @@ struct CGpuTexturePool::SImpl
 		for (auto it = Queue.begin(); it != Queue.end();)
 		{
 			SJob* const job = *it;
+			if (AwaitsSwap(*job))
+			{
+				// In deterministic mode it holds every later texture until the next full Pump's step 7 swaps (or frees) it, so the
+				// claim order holds (M8 decision 31: ClaimOrderBreaks 0; §16.2: residency order is request order). A request wait
+				// there finalizes every load keyed up to the newest waited request (§8.4), so a later first load can be admitted
+				// behind a shadow that waits for its swap: issuing it first would publish it ahead of the replacement. In
+				// interactive mode the walk passes over it, its place kept for a later tick.
+				if (bDeterministic)
+				{
+					break;
+				}
+				++it;
+				continue;
+			}
 			const uint64 charge = job->Desc.TightBytes;
 			// Today's rule: at least one texture a tick, then stop at the first that does not fit (never skip ahead).
 			if (uploaded > 0u && uploaded + charge > budget)
@@ -814,9 +991,12 @@ struct CGpuTexturePool::SImpl
 				job->Gpu = Ops->Create(create);
 				if (job->Gpu.NativeForIo == nullptr || job->Gpu.Srv == rhi::InvalidDescriptorIndex)
 				{
-					// A texture that cannot be created fails and is not charged; the walk goes on.
+					// A texture that cannot be created fails and is not charged; the walk goes on. Its one line carries the
+					// device's reason (G3-2).
 					it = Queue.erase(it);
-					FailJob(job, nullptr, nullptr, "its GPU texture could not be created");
+					const FString why = TakeDeviceFailure();
+					FailJob(job, nullptr, nullptr, why.IsEmpty() ? FString("its GPU texture could not be created")
+						: FString::Format("its GPU texture could not be created: {}", why));
 					continue;
 				}
 			}
@@ -898,7 +1078,17 @@ struct CGpuTexturePool::SImpl
 		create.ColorSpace = assets::ETextureColorSpace::Srgb;
 		create.DebugName = "FRT failed texture";
 		Checker = Ops->Create(create);
-		if (HasGpu(Checker))
+		if (!HasGpu(Checker))
+		{
+			// No pool line names it: its own line, with the device's reason, as the device side's line said it before G3-2
+			// (tried again at the next tick).
+			const FString why = TakeDeviceFailure();
+			if (!why.IsEmpty())
+			{
+				log::Error(log::Assets, "error: the GPU texture {} could not be created: {}", create.DebugName, why);
+			}
+		}
+		else
 		{
 			if (NvrhiOps != nullptr)
 			{
@@ -1040,26 +1230,41 @@ struct CGpuTexturePool::SImpl
 		}
 	}
 
-	// A pool destroyed with a batch in flight (a detach that timed out): the batch and the jobs it writes from stay alive
-	// for good, so the backend never reports into freed memory nor reads freed source bytes.
+	// A pool destroyed with a batch in flight (a detach that timed out): the batch stays alive for good, so the backend never
+	// reports into freed memory; the jobs it writes from become the batch's, so their source bytes stay while the backend may
+	// read them and go at its last report (SBatch::Orphan; cross-piece review of xf3, finding 1); and the textures it writes
+	// into are abandoned (cross-piece finding G3-1: kept for the process, so a late DirectStorage write never lands in a freed
+	// resource or a reused or freed heap range). Each job's texture is abandoned before the batch takes it: from then on the
+	// reporting thread may free it.
 	void LeakInFlight ()
 	{
 		if (Batches.empty())
 		{
 			return;
 		}
-		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their source bytes are kept", Batches.size());
+		log::Warning(log::Assets, "the GpuTextures pool goes with {} GPU batch(es) still in flight: they and their destination textures are "
+			"kept, their source bytes until their last report", Batches.size());
 		for (std::unique_ptr<SBatch>& batch : Batches)
 		{
+			std::vector<std::unique_ptr<SJob>> written;
 			for (SJob* const job : batch->Jobs)
 			{
+				if (job == nullptr)
+				{
+					continue;
+				}
+				if (HasGpu(job->Gpu) && NvrhiOps != nullptr)
+				{
+					NvrhiOps->Abandon(job->Gpu);
+				}
 				const auto it = std::find_if(Jobs.begin(), Jobs.end(), [job] (const std::unique_ptr<SJob>& Owned) { return Owned.get() == job; });
 				if (it != Jobs.end())
 				{
-					(void)it->release();
+					written.push_back(std::move(*it));
 					Jobs.erase(it);
 				}
 			}
+			batch->Orphan(std::move(written));
 			(void)batch.release();
 		}
 		Batches.clear();
@@ -1079,7 +1284,9 @@ CGpuTexturePool::~CGpuTexturePool ()
 
 void CGpuTexturePool::Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend)
 {
-	Impl->NvrhiOps = std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend);
+	// The pool's placement allocator is the device's (M9a decision 28), which outlives these ops: it goes at the device's
+	// shutdown, after the last deferred releases, so every range ReleaseAll retires returns to it first.
+	Impl->NvrhiOps = std::make_unique<CNvrhiTextureDeviceOps>(Device, Backend, Device.CreateHeapAllocator("GpuTextures"));
 	Impl->Ops = Impl->NvrhiOps.get();
 }
 
@@ -1128,11 +1335,10 @@ uint64 CGpuTexturePool::GetBudgetBytes () const
 	{
 		return impl.BudgetOverride;
 	}
-	// Decision 8: (DeterministicGpuBudgetMB - IoStagingMB) x GpuTextureShare, rounded to whole KiB, so 0.7 of 1920 MB is
-	// 1344 MB exactly although 0.7f is not.
-	const uint64 total = impl.Desc.DeterministicGpuBudgetMB > impl.Desc.IoStagingMB ? impl.Desc.DeterministicGpuBudgetMB - impl.Desc.IoStagingMB : 0u;
-	const double kib = static_cast<double>(total) * 1024.0 * static_cast<double>(impl.Desc.GpuTextureShare);
-	return static_cast<uint64>(std::llround(std::max(kib, 0.0))) * 1024u;
+	// Decision 8's (DeterministicGpuBudgetMB - IoStagingMB) x GpuTextureShare, rounded to whole KiB (0.7 of 1920 MB is 1344
+	// MB exactly although 0.7f is not), through the one split of the GPU total between the GPU pools (M9a decision 24): the
+	// same figure for every share in [0, 1], which the asset stage clamps it to.
+	return assets::ComputeGpuPoolBudgets(impl.Desc).Textures;
 }
 
 uint64 CGpuTexturePool::GetResidentBytes () const
@@ -1162,7 +1368,7 @@ void CGpuTexturePool::TickGpu (const assets::SResidencyContext& Context, CRender
 	impl.ReleasePending();
 	if (!impl.bRefusingAdmit)
 	{
-		if (SBatch* const batch = impl.Issue(); batch != nullptr && Context.bDeterministic)
+		if (SBatch* const batch = impl.Issue(Context.bDeterministic); batch != nullptr && Context.bDeterministic)
 		{
 			impl.WaitForReport(*batch);
 			impl.PublishReported(Render);
@@ -1233,6 +1439,7 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 	if (entry.Current == nullptr)
 	{
 		entry.Current = job;
+		entry.bCopyLost = false;
 	}
 	else
 	{
@@ -1244,8 +1451,14 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 		{
 			impl.Uncharge(entry, *entry.Replacement);
 			impl.DropJob(entry.Replacement);
+			// The dropped one was the copy of the payload the owner holds now (its shadow swapped in): if this one is cancelled
+			// unswapped, the owner shows the texture before it (IsCopyCurrent).
+			job->bSupersedes = true;
 		}
 		entry.Replacement = job;
+		// Issued once its payload took the owner's slot (AwaitsSwap), so a shadow freed unswapped always finds it to cancel.
+		job->bAwaitsSwap = table != nullptr && table->IsLive(Owner);
+		job->AdmittedContentVersion = job->bAwaitsSwap ? table->GetContentVersion(Owner) : 0u;
 	}
 	entry.Charge += Desc.FootprintBytes;
 	impl.ResidentBytes += Desc.FootprintBytes;
@@ -1277,8 +1490,28 @@ void CGpuTexturePool::CancelReplacement (assets::HAsset Owner)
 	}
 	SJob* const replacement = entry->Replacement;
 	entry->Replacement = nullptr;
+	entry->bCopyLost = entry->bCopyLost || replacement->bSupersedes;   // the pending copy it dropped is gone with it
 	impl.Uncharge(*entry, *replacement);
 	impl.DropJob(replacement);
+}
+
+bool CGpuTexturePool::IsCopyCurrent (assets::HAsset Owner) const
+{
+	// A replacement on its way is the owner's newest payload's (it is issued only after its swap, and a shadow freed unswapped
+	// cancels its own); without one, the owner's texture is current unless its copy was lost. A write whose failure its batch
+	// reported and the pool has not taken in yet (that happens in the next TickCpu or TickGpu) is lost already. An owner the
+	// pool holds nothing for has no copy to retry.
+	const SImpl& impl = *Impl;
+	const SEntry* const entry = impl.FindEntry(Owner);
+	if (entry == nullptr)
+	{
+		return true;
+	}
+	if (entry->Replacement != nullptr)
+	{
+		return !impl.HasUntakenFailure(entry->Replacement);
+	}
+	return !entry->bCopyLost && !impl.HasUntakenFailure(entry->Current);
 }
 
 assets::STexturePoolSlotState CGpuTexturePool::GetSlotState (assets::HAsset Owner) const

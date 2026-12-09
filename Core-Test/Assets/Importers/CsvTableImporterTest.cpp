@@ -1,9 +1,9 @@
 // DataTable.Csv and the reflected importer settings (design §3.6, §7.5, §10.2; M5 decisions 7, 8, 21; piece J5):
-// - the importers' settings are reflected ImporterSettings types: Texture's and Model.Gltf's read exactly as M3's tables did
-//   (names, kinds, defaults, enum entries, nothing Analyze-relevant), so every AnalyzeHash, AnalyzeStamp and the settings
-//   bytes of the rules semantics hash stay what they were: synthetic metas with Settings in an undeclared order and with
-//   non-canonical spellings resolve as their canonical spellings do and as they did on the base commit (pinned below);
-//   frt.CsvTableSettings' four fields are Analyze-relevant, and a Type or Label rule still cannot set one;
+// - the importers' settings are reflected ImporterSettings types: Texture's and Model.Gltf's read as M3's tables did (names,
+//   kinds, defaults, enum entries), but for the Analyze flag, which every Texture field has since M8 and every Model.Gltf
+//   field since M9a (decision 11): synthetic metas with Settings in an undeclared order and with non-canonical spellings
+//   resolve as their canonical spellings do, to the hashes and stamps pinned below; frt.CsvTableSettings' four fields are
+//   Analyze-relevant, and a Type or Label rule still cannot set one (nor, since M9a, a Model.Gltf setting);
 // - a CSV is read by the one codec, its columns mapped to the row type's fields by serialized name (dotted columns into
 //   nested structs; DATA006 for a column a cell cannot hold, TYPE003 for one that names no field, each once), and gathered
 //   by the one GatherFromTree, so a CSV and an equal `.frt` table give the same rows, ids, tags and edges;
@@ -297,8 +297,8 @@ constexpr FStringLiteral AmmoFrt =
 TEST(CsvTableImporterTest, TheSettingsTypesReadAsTheM3TablesAndTheCsvTablesAreAnalyzeRelevant)
 {
 	// Everything the rules semantics hash takes from a settings type (its name, and per field the name, kind, default, enum
-	// entries and Analyze flag) is M3's table for Model.Gltf, so those bytes of the hash did not move. Texture's is M3's
-	// with Variants appended and every field Analyze-relevant since M8 (decisions 25 and 26).
+	// entries and Analyze flag) is M3's table for Model.Gltf but for the Analyze flag, which every field has since M9a
+	// (decision 11). Texture's is M3's with Variants appended and every field Analyze-relevant since M8 (decisions 25, 26).
 	const SM3Field texture[] = {
 		{ "ColorSpace", ETagType::Enum, "Srgb", { "Srgb", "Linear", "Normal" } },
 		{ "Mips", ETagType::Enum, "Box", { "Box", "None" } },
@@ -318,7 +318,7 @@ TEST(CsvTableImporterTest, TheSettingsTypesReadAsTheM3TablesAndTheCsvTablesAreAn
 		{ "RowType", ETagType::String, "", {} },
 	};
 	ExpectSchema(FindImporter("Texture")->GetSettings(), "Texture", "frt.TextureSettings", texture, true);
-	ExpectSchema(FindImporter("Model.Gltf")->GetSettings(), "Model.Gltf", "frt.GltfSettings", gltf, false);
+	ExpectSchema(FindImporter("Model.Gltf")->GetSettings(), "Model.Gltf", "frt.GltfSettings", gltf, true);
 	ExpectSchema(CsvImporter()->GetSettings(), "DataTable.Csv", "frt.CsvTableSettings", csv, true);
 	EXPECT_EQ(FindImporter("Texture.Krita")->GetSettings(), FindImporter("Texture")->GetSettings());
 	EXPECT_EQ(FindImporter("Document")->GetSettings(), nullptr);
@@ -361,8 +361,12 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 		FStringView File;
 		FStringView Meta;           // Settings in an undeclared order, non-canonical spellings
 		FStringView Canonical;      // the same values, declared order, canonical spellings
-		uint64 AnalyzeHash;         // pinned on the base commit (a3fb7bc) for Model.Gltf; for Texture at M8 (every field
-		uint64 Stamp;               // Analyze-relevant, Variants appended, the importer's new VersionGuid: decisions 25, 26)
+		uint64 AnalyzeHash;         // pinned for Texture at M8 (every field Analyze-relevant, Variants appended, the importer's
+		uint64 Stamp;               // new VersionGuid: decisions 25, 26) and for Model.Gltf at M9a (the same: decision 11; the
+		                            // stamps again under decision 10's AnalyzeVersion, which flags NoBuild, again under the G1
+		                            // amendment's, whose records declare Hard edges to what the model imports, again under
+		                            // the cross-piece review's G1-2, whose escaped URIs name their companions in both spellings,
+		                            // and again under its refix review's, whose buffers name no claimed file in either spelling)
 		FStringView Values;
 	};
 	constexpr FStringLiteral Head = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n";
@@ -378,12 +382,12 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 			0x47a34210d20d73ecull, 0x6b9b5e4bd661553aull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=64 Variants=" },
 		{ "/Project/A.gltf", "Settings:\n  ScaleFactor: 1.0e0\n  Tangents: IMPORT\n  Hierarchy: preserve\n",
 			"Settings:\n  Hierarchy: Preserve\n  Tangents: Import\n  ScaleFactor: 1\n",
-			0u, 0x1dfcee76ba4b4b55ull, "Hierarchy=Preserve Tangents=Import ScaleFactor=1" },
+			0xdfad436e275bdb3eull, 0xb3c3eef891977accull, "Hierarchy=Preserve Tangents=Import ScaleFactor=1" },
 		{ "/Project/A.gltf", "Settings:\n  ScaleFactor: 0.010\n", "Settings:\n  ScaleFactor: 0.01\n",
-			0u, 0x1dfcee76ba4b4b55ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=0.01" },
+			0xd97cf29b4f02c777ull, 0xe9df47426484e241ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=0.01" },
 		{ "/Project/A.gltf", "Settings: { ScaleFactor: 2.50 }\nTargets:\n  Win64: { ScaleFactor: 1.50 }\nSubAssets:\n  Renamed:\n    \"mesh:Body\": \"mesh:Torso\"\n",
 			"Settings:\n  ScaleFactor: 2.5\nTargets:\n  Win64: { ScaleFactor: 1.5 }\nSubAssets:\n  Renamed:\n    \"mesh:Body\": \"mesh:Torso\"\n",
-			0x1dd29f4c5a0a85f2ull, 0xa1a5d76810c9c0cdull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=2.5" },
+			0xb4f15967af0bfd03ull, 0xb3d8019ce5b10dc0ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=2.5" },
 	};
 	const auto resolve = [&] (FStringView File, FStringView Meta)
 	{
@@ -419,6 +423,13 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 	constexpr char TextureBytes[] = "ColorSpace\0Linear\0Mips\0Box\0Compression\0None\0MaxSize\0" "2048\0Variants\0";
 	EXPECT_EQ(resolve("/Project/A.png", "Settings:\n  ColorSpace: Linear\n  MaxSize: 2048\n").Settings.AnalyzeHash,
 		hash::Xxh3_64(FStringView(TextureBytes, sizeof(TextureBytes)).AsBytes()));   // each pair a name and a value, NUL-ended
+
+	// A model's hash since M9a: its three fields' name/value pairs in declared order (decision 11), and its stamp under the
+	// importer's M9a AnalyzeVersion.
+	constexpr char GltfBytes[] = "Hierarchy\0Preserve\0Tangents\0Import\0ScaleFactor\0" "1";
+	const SEffectiveFileSettings model = resolve("/Project/A.gltf", "Settings:\n  Hierarchy: Preserve\n  Tangents: Import\n");
+	EXPECT_EQ(model.Settings.AnalyzeHash, hash::Xxh3_64(FStringView(GltfBytes, sizeof(GltfBytes)).AsBytes()));
+	EXPECT_EQ(model.Importer->AnalyzeVersion, SGuid::Parse("fbd29c61d9064828982ef5e8dd82105a").value_or(SGuid {}));
 
 	// The CSV table's hash: its four fields' name/value pairs in declared order, however the meta orders them.
 	const SEffectiveFileSettings csv = resolve("/Project/Ammo.csv", "Settings:\n  RowType: Game.AmmoRow\n  KeyColumn: Id\n  DecimalSeparator: \",\"\n  Delimiter: \";\"\n");
@@ -481,7 +492,7 @@ TEST(CsvTableImporterTest, ATypeOrLabelRuleCannotSetACsvSetting)
 {
 	// Type and Label selectors are known only after Analyze, so neither inline nor through a preset may they set a setting
 	// that changes Analyze (the M3 restriction, which no M3 setting could trip; since M8 every texture setting trips it too,
-	// decision 25).
+	// decision 25, and since M9a every Model.Gltf setting, M9a decision 11).
 	const test::rules::CRulesTree tree("Правила CSV");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  DataTable.Csv/Semicolons: { Delimiter: \";\", DecimalSeparator: \",\" }\n");
@@ -496,7 +507,7 @@ TEST(CsvTableImporterTest, ATypeOrLabelRuleCannotSetACsvSetting)
 		"  - { Label: Excel, For: DataTable.Csv, Settings: { RowType: Game.AmmoRow } }\n"
 		"  - { Label: Excel, For: Texture, Settings: { MaxSize: 64 } }\n"
 		"  - { Label: Excel, For: Model.Gltf, Settings: { ScaleFactor: 2 } }\n"), hash, diagnostics);
-	EXPECT_EQ(test::rules::CountCode(diagnostics, Rule001), 3u) << "Delimiter, RowType and MaxSize; not Model.Gltf's ScaleFactor"
+	EXPECT_EQ(test::rules::CountCode(diagnostics, Rule001), 4u) << "Delimiter, RowType, MaxSize and, since M9a, Model.Gltf's ScaleFactor"
 		<< test::rules::DescribeDiagnostics(diagnostics).CStr();
 	for (const SDiagnostic& diagnostic : diagnostics)
 	{

@@ -39,6 +39,12 @@ bool IsMoreUrgent (EBuildPriority Priority, uint64 Sequence, EBuildPriority Othe
 	return Priority != OtherPriority ? Priority < OtherPriority : Sequence < OtherSequence;
 }
 
+// The older of two stamps, 0 being none.
+uint64 OlderStamp (uint64 Stamp, uint64 Other) noexcept
+{
+	return Stamp == 0u ? Other : (Other == 0u ? Stamp : std::min(Stamp, Other));
+}
+
 // Raises Flag when destroyed (not when moved from). A run's work callable holds one: the pool destroys
 // that callable once it has returned, or unrun when it drops the task, so the flag says the run no longer
 // uses the step's callable, whichever way the pool ended it - also when its completion is discarded.
@@ -186,12 +192,18 @@ uint64 CBuildScheduler::Request (SBuildStep Step, EBuildPriority Priority, FBuil
 	return sequence;
 }
 
-uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuildCompletion OnComplete)
+uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuildCompletion OnComplete, uint64 Stamp)
 {
 	CheckOwnerThread();
 	if (const auto existing = NodesByKey.find(FString(Key)); existing != NodesByKey.end())
 	{
-		return Request(SBuildStep{ FString(Key), nullptr }, Priority, std::move(OnComplete));
+		if (!IsOlderFinished(Nodes.at(existing->second), Stamp))
+		{
+			return Request(SBuildStep{ FString(Key), nullptr, Stamp }, Priority, std::move(OnComplete));
+		}
+		// Finished, and older than what the asker's plan read: it stops answering the key (see Stamps), and the asker gets
+		// the resolver's step - its own plan, when it offered one.
+		NodesByKey.erase(existing);
 	}
 	std::optional<SBuildStep> step = Resolver ? Resolver(Key) : std::nullopt;
 	if (step && step->Run)
@@ -340,11 +352,21 @@ void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, cons
 
 // ---------------- Steps ----------------
 
+bool CBuildScheduler::IsOlderFinished (const SNode& Node, uint64 Stamp) noexcept
+{
+	return IsFinal(Node.State) && Node.OldestStamp != 0u && Stamp != 0u && Node.OldestStamp < Stamp;
+}
+
 uint64 CBuildScheduler::GetOrCreateNode (SBuildStep&& Step, EBuildPriority Priority, uint64 Sequence)
 {
 	if (const auto existing = NodesByKey.find(Step.Key); existing != NodesByKey.end())
 	{
-		return existing->second;
+		if (!IsOlderFinished(Nodes.at(existing->second), Step.Stamp))
+		{
+			return existing->second;
+		}
+		// Detached, as DetachFinished does: whatever holds it keeps it (see Stamps).
+		NodesByKey.erase(existing);
 	}
 	const uint64 id = NextNodeId++;
 	++Totals.StepsCreated;
@@ -353,6 +375,8 @@ uint64 CBuildScheduler::GetOrCreateNode (SBuildStep&& Step, EBuildPriority Prior
 	node.Key = Step.Key;
 	node.Priority = Priority;
 	node.Sequence = Sequence;
+	node.Stamp = Step.Stamp;
+	node.OldestStamp = Step.Stamp;
 	if (Step.Run)
 	{
 		auto definition = std::make_shared<SStepDefinition>();
@@ -593,12 +617,30 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		{
 			return;
 		}
+		// A key it named in an earlier Need is answered by the step it holds for it, whichever step answers the key now: a
+		// newer asker may have detached the one it holds (see Stamps; DetachFinished), and the step already has that output.
+		const auto holdsKey = [this, &key] (uint64 Held)
+		{
+			const SNode* held = FindNode(Held);
+			return held != nullptr && held->Key == key;
+		};
+		if (std::any_of(waiter->Needs.begin(), waiter->Needs.end(), holdsKey))
+		{
+			continue;
+		}
 		uint64 need = 0u;
 		if (const auto existing = NodesByKey.find(key); existing != NodesByKey.end())
 		{
 			need = existing->second;
+			// A step that finished older than this one's plan stops answering the key (see Stamps): the key is resolved anew,
+			// as a missing one is.
+			if (IsOlderFinished(Nodes.at(need), waiter->Stamp))
+			{
+				NodesByKey.erase(existing);
+				need = 0u;
+			}
 		}
-		else
+		if (need == 0u)
 		{
 			std::optional<SBuildStep> step = Resolver ? Resolver(key) : std::nullopt;
 			if (!step || !step->Run)
@@ -712,6 +754,15 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 		Dequeue(Node);
 	}
 	Node.State = State;
+	// What its outcome rests on (see Stamps): its own plan and what each step it needed rests on, whatever their state (a
+	// failed one included: a waiter its input failed holds it among its Needs), folded before they are released below.
+	for (const uint64 need : Node.Needs)
+	{
+		if (const SNode* needed = FindNode(need))
+		{
+			Node.OldestStamp = OlderStamp(Node.OldestStamp, needed->OldestStamp);
+		}
+	}
 	// A final step never runs again, and a run still on a worker holds its own reference: its callable - possibly a
 	// module's code, which a barrier after this may unload while the request waits to commit - goes now.
 	Node.Definition.reset();
@@ -786,6 +837,7 @@ SBuildOutcome CBuildScheduler::MakeOutcome (uint64 RequestId, const SRequestReco
 	{
 		outcome.Restarts = node->Restarts;
 		outcome.Diagnostics = node->Diagnostics;
+		outcome.Stamp = node->OldestStamp;
 	}
 	if (Record.bCancelled || node == nullptr)
 	{

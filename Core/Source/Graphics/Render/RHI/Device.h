@@ -2,13 +2,17 @@
 
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "Containers/String.h"
 #include "Graphics/Render/RHI/BindlessTable.h"
 #include "Graphics/Render/RHI/GlobalBindings.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/GpuResources.h"
 
 
@@ -42,6 +46,9 @@ public:
 	// Sweeps, then logs one "[rhi] error: ..." line, in every configuration, naming the objects still alive, and
 	// returns how many there are. The list lets go of them either way.
 	uint32 ReportAndRelease ();
+	// Lets go of Object's entries without a report: an object kept for the process (CDevice::Abandon), whose caller holds a
+	// reference it never releases, so the object is never destroyed and never uses the device's state.
+	void Forget (nvrhi::IResource* Object);
 
 private:
 	struct SEntry
@@ -126,6 +133,20 @@ private:
 
 
 /**
+ * Where CDevice::CreateBuffer and CreateTexture put a resource (asset-manager M9a decision 28). With Allocator, placed in one
+ * of its heaps: the description made virtual, its get*MemoryRequirements asked, the allocator's range bound
+ * (bind*Memory) and recorded in the resource's Placed, which CDevice::Destroy retires with the object, so the range returns
+ * to the allocator only once the release fence passed. Without, committed, as every resource was before M9a. Only the asset
+ * pools place, with allocators of the device's own (CreateHeapAllocator); engine targets and acceleration structures stay
+ * committed. M13 appends its memory tag here as a member, not as another parameter.
+ */
+struct SGpuPlacement
+{
+	CGpuHeapAllocator* Allocator = nullptr;
+};
+
+
+/**
  * Owner of GPU object lifetimes, of the bindless table and of the global bindings (CGlobalBindings: the layout, the
  * volatile constant buffers, the samplers and the sets every program binds). Textures and buffers are nvrhi's objects,
  * and their bindless views are written into nvrhi's shader-visible heap through the table.
@@ -162,11 +183,31 @@ public:
 	// the next one instead (see CRenderer::FlushCommandQueue).
 	void SetSubmissionFenceValue (uint64 Value) { SubmissionFence = Value; }
 
-	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30).
+	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30). A placed resource (an SGpuBuffer or
+	// SGpuTexture CreateBuffer or CreateTexture placed) leaves only through Destroy, which frees its views too: one released
+	// through DeferRelease still returns its range with its fence, but says so in an [rhi] error line, as its views leak.
 	void DeferRelease (nvrhi::IResource* Object);
 	void DeferFreeDescriptor (uint32 BindlessIndex);
 	void Destroy (SGpuBuffer& Buffer);
 	void Destroy (SGpuTexture& Texture);
+
+	// The release of a resource that a GPU write the engine can no longer wait for may still reach: the destination of a
+	// DirectStorage batch whose I/O thread never reported, which an asset pool destroyed with that batch in flight keeps
+	// (LeakInFlight; asset-manager M9a cross-piece finding G3-1). Destroy would retire it with the frame fence, which no
+	// DirectStorage write is ordered against, and Shutdown would then free it and its placement heap under a late write. So it
+	// is kept for the process: its nvrhi object keeps a reference that is never let go (the D3D12 resource, and a placed one's
+	// heap, which the object holds, outlive every write), the live-object guard forgets it (never destroyed, it never uses the
+	// device's state), and a placed one's range never returns to its allocator while the device lives (Shutdown gives it back
+	// to the allocator's bookkeeping as the allocator goes; the heap stays with the object). Its bindless slots go as Destroy's
+	// do: nothing reads them any more. Counted (GetAbandonedStats); Shutdown logs one [rhi] line when any was. Main thread.
+	void Abandon (SGpuBuffer& Buffer);
+	void Abandon (SGpuTexture& Texture);
+	struct SAbandonedStats
+	{
+		uint32 Resources = 0u;     // abandoned since Init
+		uint64 PlacedBytes = 0u;   // the ranges they keep in the device's placement heaps
+	};
+	[[nodiscard]] SAbandonedStats GetAbandonedStats () const { return Abandoned; }
 
 	// Creation through nvrhi, the one way in the end state (brief 2.4). Desc.keepInitialState must be false
 	// (asserted): the engine owns the states, and the texture starts in Desc.initialState. A texture that is a shader
@@ -175,8 +216,21 @@ public:
 	// requested size: the allocation is AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize),
 	// R12); a CPU-visible buffer is mapped once here. The slots' views are written through the bindless table
 	// (writeDescriptorTable).
-	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {});
-	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {});
+	// Placement (SGpuPlacement, asset-manager M9a decision 28): a placed resource is made at exactly the description's size,
+	// as a committed one is (placed memory is not zeroed: its writer covers every byte), in the state a committed one starts
+	// in (GetCreationState; only default-heap buffers are placed, asserted, so a placed buffer starts in Common), and its
+	// views are the same. Its range (Placed) returns to its allocator through Destroy, once the release fence is reached; a
+	// creation that throws after the bind returns it at once (nothing used the resource). A device that cannot place (a
+	// resource heap tier 1 device, on which nvrhi's heaps take render targets and depth textures only) refuses placement in
+	// one [rhi] line, and every resource asked to be placed on it from then on is committed (Placed invalid).
+	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {}, SGpuPlacement Placement = {});
+	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {}, SGpuPlacement Placement = {});
+	// A placement allocator of the device's own, named Name ("GpuTextures", "GpuGeometry": one per asset pool, decision 28).
+	// Main thread, after Init. It lives until Shutdown, which destroys it after its last ProcessDeferredReleases, so neither a
+	// range Destroy retired nor an empty heap outlives it.
+	CGpuHeapAllocator& CreateHeapAllocator (FStringView Name);
+	// The device's allocators' figures, summed (M13 reads this one figure).
+	[[nodiscard]] SGpuHeapAllocatorStats GetHeapAllocatorStats () const;
 	// The format of a texture's SRV, always explicit (brief 4.3): Views.SrvFormat, else the texture's own, and a depth
 	// texture's read as R32_FLOAT.
 	static nvrhi::Format GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views);
@@ -202,11 +256,45 @@ public:
 		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
 
 private:
+	// An object to release once its fence is reached, and for a placed one its range and the allocator the range returns to
+	// then (decision 28: never before the release fence of its resource, so no write lands in a reused range).
 	struct SPendingRelease
 	{
 		uint64 FenceValue = 0u;
 		nvrhi::RefCountPtr<nvrhi::IResource> NvrhiObject;
+		SGpuHeapRange Range;
+		CGpuHeapAllocator* Allocator = nullptr;
 	};
+
+	// A live placed resource: its object, held, so its address names no other object while it is recorded; the allocator
+	// its range returns to (an SGpuHeapRange names a heap of its allocator, not the allocator) and the range.
+	struct SPlacedRecord
+	{
+		nvrhi::RefCountPtr<nvrhi::IResource> Object;
+		CGpuHeapAllocator* Allocator = nullptr;
+		SGpuHeapRange Range;
+	};
+
+	// The placement path of CreateBuffer and CreateTexture: Buffer or Texture (one of them), created virtual from a
+	// description named Name, is given a range of Allocator's (its get*MemoryRequirements) and bound there (bind*Memory).
+	// Returns the range; throws as a failed creation does when no range can be had, or when the bind fails on a device that
+	// places (that resource fails alone). A bind that fails before any placement bound on the device is told apart by
+	// ProbePlacement: when the probe cannot bind either, the device cannot place (resource heap tier 1, on which nvrhi's heaps
+	// take render targets and depth textures only, d3d12-device.cpp:1313-1316): one line says so, placement is refused from
+	// then on, and nullopt tells the caller to create the resource committed.
+	std::optional<SGpuHeapRange> Place (nvrhi::IBuffer* Buffer, nvrhi::ITexture* Texture, CGpuHeapAllocator& Allocator, FStringView Name);
+	// Whether this device places at all: a small buffer created virtual and bound at offset 0 of a small heap of its own,
+	// both released at once, never used.
+	bool ProbePlacement ();
+	// A placed resource's record, once its creation can no longer throw (main thread, as creation is).
+	void RecordPlaced (nvrhi::IResource* Object, CGpuHeapAllocator& Allocator, const SGpuHeapRange& Range);
+	// The release of Object with this frame's fence, and of its range when it is placed (its record goes): Destroy's, or
+	// (bThroughDestroy false) DeferRelease's, which says that a placed resource should have gone through Destroy.
+	// Returns the range retired with it (invalid for an object that is not placed).
+	SGpuHeapRange Retire (nvrhi::IResource* Object, bool bThroughDestroy);
+	// Abandon's object: the process's reference taken, the guard's entry forgotten, a placed one's record moved to
+	// AbandonedRanges. Returns its range (invalid for an object that is not placed).
+	SGpuHeapRange Keep (nvrhi::IResource* Object);
 
 	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
@@ -225,6 +313,22 @@ private:
 	std::mutex ReleaseMutex;
 	std::deque<SPendingRelease> PendingReleases;
 	std::deque<SPendingDescriptor> PendingDescriptors;
+
+	// CreateHeapAllocator's, in creation order; destroyed in Shutdown after its last deferred releases.
+	std::vector<std::unique_ptr<CGpuHeapAllocator>> HeapAllocators;
+	// Each live placed resource's record, by its nvrhi object, under ReleaseMutex (DeferRelease looks every object up):
+	// written once its creation completed, taken by Destroy or DeferRelease, which retire the range with the object.
+	std::unordered_map<const nvrhi::IResource*, SPlacedRecord> PlacedResources;
+	// The ranges of the placed resources Abandon kept, under ReleaseMutex: never returned while the device lives.
+	struct SAbandonedRange
+	{
+		CGpuHeapAllocator* Allocator = nullptr;
+		SGpuHeapRange Range;
+	};
+	std::vector<SAbandonedRange> AbandonedRanges;
+	SAbandonedStats Abandoned;        // main thread
+	bool bPlacementWorks = false;     // a placement (or the probe) has bound on this device
+	bool bPlacementRefused = false;   // neither its first placement nor the probe could bind: it cannot place
 
 	uint64 SubmissionFence = 1u;
 };

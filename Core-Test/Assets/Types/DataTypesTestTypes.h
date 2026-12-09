@@ -301,6 +301,18 @@ public:
 	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
 	bool IsCancelled () const override { return false; }
 	const assets::SBuildAssetInfo& GetAsset () const override { return Asset; }
+	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
+	assets::EInputResult GetIntermediate (FStringView /*Value*/, assets::SBlobView& Out) override
+	{
+		Out = assets::SBlobView {};
+		return assets::EInputResult::Missing;
+	}
+	bool GetSubAssetRemap (FStringView /*Label*/, assets::SAssetId& Out, assets::EAssetTypeIndex& OutAssetType) override
+	{
+		Out = assets::SAssetId {};
+		OutAssetType = assets::EAssetTypeIndex::Invalid;
+		return false;
+	}
 
 	[[nodiscard]] bool HasCode (uint32 Code) const
 	{

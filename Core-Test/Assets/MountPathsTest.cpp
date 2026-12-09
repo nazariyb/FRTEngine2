@@ -6,10 +6,11 @@
 // - what the arithmetic cannot settle - a rooted string, a ".." above the requested mount's root, a requested path outside
 //   every mount - is nullopt without a mount table and the runtime's own join (folder / string, lexically normal,
 //   ToMountPath) with one;
-// - it equals the runtime's claim, paths::ToMountPath(SMaterial::ResolveTexturePath(string)), for every texture string of
-//   every recorded use of both templates' MaterialUses goldens, the runtime side being what a detached material façade
-//   hands out for the use's requested path and recorded default (no GPU, no asset stage), with the arithmetic alone and
-//   with the template's mount table. The templates are read in place (the goldens; no content file is opened).
+// - it equals the v9 runtime's claim, paths::ToMountPath(SMaterial::ResolveTexturePath(string)) - since module ABI 10
+//   assets::ResolveLegacyTexturePath against the requested file, the join a detached v9 façade's SourcePath made - for
+//   every texture string of every recorded use of both templates' MaterialUses goldens (no GPU, no asset stage), with the
+//   arithmetic alone and with the template's mount table. The templates are read in place (the goldens; no content file
+//   is opened).
 // The golden case reads the recordings through the dev-only reader, so it skips in Release.
 #include <gtest/gtest.h>
 
@@ -21,11 +22,11 @@
 #include <vector>
 
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/LegacyMaterialReader.h"
 #include "Assets/MountPaths.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
-#include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
 #include "Platform/Platform.h"
 
@@ -106,10 +107,11 @@ private:
 }
 
 // Every texture string of every recorded use of both goldens: the arithmetic (and the table form) names the mount path the
-// runtime's claim resolves - ToMountPath(ResolveTexturePath(string)) of what a detached façade hands out for the use.
+// runtime's claim resolved - ToMountPath of the string joined against the requested file, as the v9 detached façade's
+// SourcePath joined it (ResolveLegacyTexturePath, SMaterial::ResolveTexturePath until module ABI 10, whose materials name
+// their textures by id: M9a decision 4).
 TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUseOfBothGoldens)
 {
-	FRT_TEST_MEMORY_POOL();   // the façade's TRefShared
 	uint32 compared = 0u;
 	for (const FStringView name : { FStringView("Blank"), FStringView("Demo") })
 	{
@@ -129,18 +131,15 @@ TEST(MountPaths, AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUse
 		{
 			const std::optional<std::filesystem::path> requested = table->FromMountPath(use.MaterialPath);
 			ASSERT_TRUE(requested.has_value()) << use.MaterialPath.CStr();
-			const graphics::SMaterial defaults = graphics::MakeRecordedDefault(use);
-			// Detached, one per use: the façade caches by path, and the first default asked for a path would answer the others.
-			graphics::CMaterialLibrary library;
-			const memory::TRefShared<graphics::SMaterial> handed = library.LoadOrCreateMaterial(*requested, defaults);
-			ASSERT_TRUE(handed);
-			const graphics::SMaterial& live = *handed;
-			const FString graphics::SMaterial::* const fields[] = { &graphics::SMaterial::BaseColorTexturePath, &graphics::SMaterial::NormalTexturePath,
-				&graphics::SMaterial::MetallicRoughnessTexturePath, &graphics::SMaterial::EmissiveTexturePath, &graphics::SMaterial::OcclusionTexturePath };
+			const graphics::SMaterialFields defaults = graphics::MakeRecordedDefault(use);
+			const FString graphics::SMaterialFields::* const fields[] = { &graphics::SMaterialFields::BaseColorTexturePath,
+				&graphics::SMaterialFields::NormalTexturePath, &graphics::SMaterialFields::MetallicRoughnessTexturePath,
+				&graphics::SMaterialFields::EmissiveTexturePath, &graphics::SMaterialFields::OcclusionTexturePath };
 			for (const auto field : fields)
 			{
 				const FString& recorded = defaults.*field;
-				const std::optional<FString> runtime = recorded.IsEmpty() ? std::nullopt : paths::ToMountPath(live.ResolveTexturePath(live.*field));
+				const std::optional<FString> runtime = recorded.IsEmpty() ? std::nullopt
+					: paths::ToMountPath(assets::ResolveLegacyTexturePath(*requested, recorded.View()));
 				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded), runtime) << name.ToStdString() << " " << use.MaterialPath.CStr() << " "
 					<< recorded.CStr();
 				EXPECT_EQ(AnchorTextureMountPath(use.MaterialPath, recorded, table.get()), runtime) << use.MaterialPath.CStr() << " " << recorded.CStr();

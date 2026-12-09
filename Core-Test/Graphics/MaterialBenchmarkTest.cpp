@@ -1,12 +1,13 @@
-// The material benchmark (AssetManager-Design §8.11, §14.1; M7 decisions 5, 41, 44; piece R7a): 100 `.frt` materials with
-// two texture references each (two 1x1 PNGs every material shares) and their metas, about 200 files under a non-ASCII
-// scratch project with a DDC of its own, loaded through the material façade as BuildWorld loads them - one loading phase,
+// The material benchmark (AssetManager-Design §8.11, §14.1; M7 decisions 5, 41, 44; M9a decision 35; pieces R7a, R9b):
+// 100 `.frt` materials with two texture references each (two 1x1 PNGs every material shares) and their metas, about 200
+// files under a non-ASCII scratch project with a DDC of its own, loaded through the material façade as BuildWorld loads
+// them - one loading phase,
 // 100 LoadOrCreateMaterial calls, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
-// pass (the first builds every material, cold), then the median of 5 passes (each material's values checked: since M8 its two
-// textures are the bridge entry's ids, their strings empty). Figures: LoadMs (the phase, calls included),
-// MainThreadUsPerMaterial (the calls alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize,
-// each value decoded first, timed over all 100 into one bridge: one warm-up round, then the median of 5 such rounds, each
-// over freshly decoded blocks into a fresh bridge). Every pass and round checks every material's values against its
+// pass (the first builds every material, cold), then the median of 5 passes (each material's values checked: since M9a its
+// two textures are its payload's ids). Figures: LoadMs (the phase, calls included), MainThreadUsPerMaterial (the calls
+// alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize, each value decoded first, timed over
+// all 100 into payloads of their own: one warm-up round, then the median of 5 such rounds, each over freshly decoded blocks,
+// its payloads unloaded after). Every pass and round checks every material's values against its
 // document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision 41: a warm DDC
 // is the dev hosts' path; the guards are the orchestrator's, decision 44, derived on the stage-2 tip below); Release
 // skips it, Debug runs a fifth of the set and judges nothing (FixtureSize). Not in the nightly registry filter.
@@ -95,7 +96,7 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 		pass.Mismatches = Count;
 		return pass;
 	}
-	std::vector<memory::TRefShared<SMaterial>> materials;
+	std::vector<assets::TAssetPtr<SMaterial>> materials;
 	materials.reserve(Count);
 	const auto start = std::chrono::steady_clock::now();
 	{
@@ -111,14 +112,18 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 	pass.LoadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 	for (uint32 i = 0u; i < Count; ++i)
 	{
-		// M8 decision 11: a decided texture is the bridge entry's canonical id and its string is empty; the base colour flag says
-		// the albedo texture resolves.
+		// M8 decision 11, M9a decision 4: a decided texture is the payload's canonical id; the base colour flag says the albedo
+		// texture resolves.
+		if (!materials[i].IsReady())
+		{
+			++pass.Mismatches;
+			continue;
+		}
 		const SMaterial& material = *materials[i];
-		const assets::SMaterialBridgeEntry* entry = World.Bridge().FindByLive(&material);
-		pass.Mismatches += material.Roughness != RoughnessOf(i) || !material.BaseColorTexturePath.IsEmpty() || !material.NormalTexturePath.IsEmpty()
-			|| !material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture) || entry == nullptr || entry->TextureIds.size() != MaterialTextureCount
-			|| entry->TextureIds[0] != IdOf(GuidAlbedo) || entry->TextureIds[3] != IdOf(GuidNormal) ? 1u : 0u;
+		pass.Mismatches += material.Roughness != RoughnessOf(i) || material.BaseColorTexture.Id != IdOf(GuidAlbedo)
+			|| material.NormalTexture.Id != IdOf(GuidNormal) || !material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture) ? 1u : 0u;
 	}
+	materials.clear();
 	World.Stop();
 	return pass;
 }
@@ -157,7 +162,8 @@ std::vector<SBuiltMaterial> ReadBuiltMaterials (CMaterialStage& World, uint32 Co
 }
 
 // One round: every material decoded from fresh heap blocks, then the material asset type's Finalize timed over all of
-// them into a fresh bridge, and every live value checked: microseconds per material.
+// them, each into a payload of its own, every payload's values checked, then every payload unloaded: microseconds per
+// material.
 double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& Materials)
 {
 	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
@@ -183,7 +189,7 @@ double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& 
 		in.Tag = tag;
 		EXPECT_EQ(type.Decode(in, decoded[i]), assets::EDecodeResult::Ok) << decoded[i].ErrorText.CStr();
 	}
-	const assets::CScopedMaterialBridge bridge;
+	std::vector<void*> payloads(count, nullptr);
 	const auto start = std::chrono::steady_clock::now();
 	for (uint32 i = 0u; i < count; ++i)
 	{
@@ -196,14 +202,18 @@ double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& 
 		{
 			return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
 		};
-		void* payload = nullptr;
-		EXPECT_EQ(type.Finalize(context, std::move(decoded[i]), payload), assets::EFinalizeResult::Done);
+		EXPECT_EQ(type.Finalize(context, std::move(decoded[i]), payloads[i]), assets::EFinalizeResult::Done);
 	}
 	const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / count;
 	for (uint32 i = 0u; i < count; ++i)
 	{
-		const memory::TRefShared<SMaterial> live = bridge->FindLive(Materials[i].Id);
-		EXPECT_TRUE(live && live->Roughness == RoughnessOf(i)) << MaterialName(i).CStr();
+		const auto* const material = static_cast<const SMaterial*>(payloads[i]);
+		EXPECT_TRUE(material != nullptr && material->Roughness == RoughnessOf(i)) << MaterialName(i).CStr();
+		assets::SUnloadContext unload;
+		unload.Id = Materials[i].Id;
+		unload.AssetType = assets::EAssetTypeIndex::Material;
+		unload.Type = reflect::core_types::Get().Material;
+		type.Unload(payloads[i], unload);
 	}
 	return us;
 }
@@ -216,9 +226,9 @@ struct SFinalizeRounds
 
 // FinalizeUsPerMaterial as decision 41 takes every figure: one warm-up round, then the median of 5 rounds, so one stall
 // in a round's 30-70 us window (100 calls at 0.3-0.7 us; a preemption beside other builds) moves no judged value. The
-// passes before do not warm this path (they finalize through the façade into the stage's bridge): without its own
-// warm-up the first round read 0.47-0.55 us against 0.31-0.43 us for the other four. One stage serves the rounds; each
-// round's scoped bridge is gone before the stage, whose ShutDown puts back the bridge it found.
+// passes before do not warm this path (they finalize through the stage's manager): without its own warm-up the first round
+// read 0.47-0.55 us against 0.31-0.43 us for the other four (M7). One stage serves the rounds; each round unloads its
+// payloads before the next.
 SFinalizeRounds MeasureFinalize (CMaterialStage& World, uint32 Count)
 {
 	SFinalizeRounds rounds;
@@ -275,7 +285,10 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 	// 3.87-4.65 ms, MainThreadUsPerMaterial 28.0-35.5 us, FinalizeUsPerMaterial 0.327-0.495 us. Inside the whole
 	// Development Core-Test (the merge's two full verifies and its nightly): 4.54, 5.21 and 4.55 ms; 32.6, 28.0 and 28.3
 	// us; 0.465, 0.467 and 0.471 us. So 9.3 ms, 71.0 us and 0.99 us, rounded up to 10 ms, 80 us and 1.5 us (the last for
-	// the timer's 0.1 us steps and pieces' runs beside builds). No design target: §5.11 has no material row.
+	// the timer's 0.1 us steps and pieces' runs beside builds). Re-derived at the M9a merge (decision 59) from the runs on
+	// ae450903 on 2026-12-09 (m8_guards.ps1, the same method; the ASUS ITERHPGen crash loop active): alone 3.60-4.58 ms,
+	// 26.0-36.5 us, 0.326-0.670 us; whole-suite 4.86-5.27 ms, 34.2-35.2 us, 0.462-0.799 us. So 9.9 ms, 72.9 us and
+	// 1.34 us: the three guards hold unchanged. No design target: §5.11 has no material row.
 	const bool bJudge = assets::bench::IsPerfJudged();
 	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
 		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);

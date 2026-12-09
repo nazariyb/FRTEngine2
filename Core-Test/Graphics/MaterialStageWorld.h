@@ -1,13 +1,14 @@
 #pragma once
 
-// The material tests' stage (M7 piece R7a: MaterialBridgeTest, MaterialLibraryTest, MaterialFieldEqualTest, MaterialAbaTest,
+// The material tests' stage (M7 piece R7a: MaterialTypeTest, MaterialLibraryTest, MaterialFieldEqualTest, MaterialAbaTest,
 // MaterialBenchmarkTest, WatchedReloadTest's material cases): a CAssetStage in dev mode with no game module - materials are
 // Core types - over either a scratch project under a non-ASCII path (rule files and current migrations at both roots,
 // materials and textures written with their metas by the test) or a template in place, read-only (a guest registry, no
 // snapshot, the template's BuildState read only), always with a DDC of its own (never the machine's), the material façade
 // attached as CEngine attaches it (M7 decision 48) and the mount table installed for paths::ToMountPath, as CEngine
-// installs it. Every wait is bounded (decision 40). The stage installs its own material bridge from Start to Stop and puts
-// back whatever was installed before, so a test leaves none behind.
+// installs it. Every wait is bounded (decision 40). Since module ABI 10 (M9a decision 35) a material is its slot's payload:
+// a test holds it through the TAssetPtr the façade returned and drops it before Stop, which releases the façade's own
+// requests (CEngine::UnloadGameModuleForExit does the same) before the stage's exit.
 //
 // The dev pipeline (the registry, the build service) is a dev tool: the header is empty in Release.
 
@@ -38,6 +39,7 @@
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MaterialType.h"
 #include "Config/Config.h"
@@ -100,9 +102,9 @@ inline assets::SAssetId64 IdOf (FStringView Guid)
 }
 
 /**
- * The stage, the façade and the parts around them. Construct it after FRT_TEST_MEMORY_POOL (the bridge's live materials
- * come from the primary pool), Start it, use it, and let it go (Stop detaches the façade, shuts the stage down and puts back
- * the mount table it found).
+ * The stage, the façade and the parts around them. Construct it after FRT_TEST_MEMORY_POOL (material payloads come from
+ * the primary pool), Start it, use it, and let it go (Stop releases the façade's requests, detaches it, shuts the stage down
+ * and puts back the mount table it found).
  */
 class CMaterialStage
 {
@@ -219,19 +221,19 @@ public:
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &Stage->GetAssets();
-		attach.GlobalSet = &Stage->GetGlobalAssets();
-		attach.Bridge = Stage->GetMaterialBridge();
 		return attach;
 	}
 
 	[[nodiscard]] graphics::CMaterialLibrary::CEngineAccess MaterialTestAccess () { return CMaterialTestAccess::Engine(Library); }
 
-	// The façade detached (as CEngine::ShutDownAssetStage detaches it), then the stage's exit and shutdown, then the mount
-	// table put back. Idempotent.
+	// The façade's requests released (as CEngine::UnloadGameModuleForExit releases them) and the façade detached (as
+	// CEngine::ShutDownAssetStage detaches it), then the stage's exit and shutdown, then the mount table put back.
+	// Idempotent.
 	void Stop ()
 	{
 		if (Stage != nullptr)
 		{
+			MaterialTestAccess().ReleaseRequests();
 			MaterialTestAccess().Attach({});
 			Stage->ShutDown();
 			Stage.reset();
@@ -276,7 +278,15 @@ public:
 
 	[[nodiscard]] assets::CAssetManager& Assets () const { return Stage->GetAssets(); }
 	[[nodiscard]] assets::CStreamableManager& Manager () const { return *Stage->GetStreamableManager(); }
-	[[nodiscard]] assets::CMaterialBridge& Bridge () const { return *Stage->GetMaterialBridge(); }
+	// The resident slot of Id (invalid when none) and its ContentVersion (0 when none): what a reload moves (decision 33).
+	[[nodiscard]] static assets::HAsset SlotOf (assets::SAssetId64 Id) { return assets::detail::FindResident(Id); }
+	[[nodiscard]] static uint32 VersionOf (assets::HAsset Slot) { return assets::detail::GetContentVersion(Slot); }
+	// The material payload resident under Id, null when none is Ready.
+	[[nodiscard]] static const graphics::SMaterial* PayloadOf (assets::SAssetId64 Id)
+	{
+		const assets::HAsset slot = SlotOf(Id);
+		return slot.IsValid() ? static_cast<const graphics::SMaterial*>(assets::detail::GetPayload(slot)) : nullptr;
+	}
 
 	std::unique_ptr<discovery::CDiscoveryTree> Tree;   // the scratch project's (null for a project in place)
 	jobs::CWorkerPool Pool;

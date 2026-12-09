@@ -4,21 +4,25 @@
 // records, as today's legacy runtime read them - equals, bit for bit in decision 36's fields (DiffMaterialFields), what the
 // new runtime path gives: the committed file, found by GUID through a read-only registry over its template in place, built
 // by the real CBuildService into a temp DDC (through Document: every committed material is a `.frt` since the content
-// migrations, and Material.Legacy names no build since piece C7d), its value decoded by the material asset type and
-// applied through a fresh bridge per block over the block's default, texture fields as the mount paths of the files they
-// name: a default string's through the mount table, and since M8 (decision 11, where a decided field is empty and its
-// texture is the bridge entry's id) a decided texture's as its record's mount path in the template's registry, read from
-// the bridge entry's canonical ids and present mask. A failure names the material, the use and the field.
+// migrations, and Material.Legacy names no build since piece C7d), its value decoded and finalized by the material asset
+// type into its payload (M9a: texture ids through the payload), and the legacy rule (MaterialApply.h's fields form) laying
+// the leaves its Header decides over the block's default; texture fields as the mount paths of the files they name: a
+// default string's as the legacy runtime joined it against the material's file, and since M8 (decision 11, where a
+// decided field is empty and its texture is an id) a decided texture's as its record's mount path in the template's
+// registry, read from the payload's canonical ids and the present mask. A failure names the material, the use and the
+// field.
 // One registry per template (a guest stage: no snapshot, nothing written in the template) and one temp DDC per suite, with
 // a non-ASCII name; a value the temp DDC does not hold where the service published it (the template's own BuildState.log,
-// which FRT.bat package's cook writes, names records of another DDC) is decision 36's miss, rebuilt as a load's is; the stage installs its bridge and each block a scoped one on top, and none is left installed. Over 2 s
-// by design: it scans each template in place (Demo's 56 MB of images hashed) and builds every material from an empty DDC.
+// which FRT.bat package's cook writes, names records of another DDC) is decision 36's miss, rebuilt as a load's is. Over
+// 2 s by design: it scans each template in place (Demo's 56 MB of images hashed) and builds every material from an empty
+// DDC.
 // The golden's reader, the recordings' reader and the builder are dev tools: Release skips it.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -37,8 +41,11 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetType.h"
+#include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/MaterialType.h"
 #include "Graphics/Render/MaterialApply.h"
+#include "Graphics/Render/MaterialData.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Hash/Compression.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -116,16 +123,46 @@ bool ReadValues (assets::CBuildService& Builds, assets::SAssetId64 Id, std::vect
 	return true;
 }
 
+// The payload's values as the SMaterialData they were made from: every leaf the asset decided holds its value in the payload
+// (the payload rule writes them over SMaterial{}'s, M9a decision 4), and its texture leaves the canonical ids Finalize
+// resolved; the leaves it left undecided are never read (the present mask leaves them out).
+SMaterialData DataOf (const SMaterial& Material)
+{
+	SMaterialData data;
+	data.Albedo.Color = Material.DiffuseAlbedo;
+	data.Albedo.Texture.Id = Material.BaseColorTexture.Id;
+	data.Metallic = Material.Metallic;
+	data.Roughness = Material.Roughness;
+	data.MetallicRoughnessTexture.Id = Material.MetallicRoughnessTexture.Id;
+	data.Normal.Texture.Id = Material.NormalTexture.Id;
+	data.Normal.Scale = Material.NormalScale;
+	data.Occlusion.Texture.Id = Material.OcclusionTexture.Id;
+	data.Occlusion.Strength = Material.OcclusionStrength;
+	data.Emissive.Color = Material.Emissive;
+	data.Emissive.Intensity = Material.EmissiveIntensity;
+	data.Emissive.Texture.Id = Material.EmissiveTexture.Id;
+	data.Alpha.Mode = Material.AlphaMode;
+	data.Alpha.Cutoff = Material.AlphaCutoff;
+	data.bDoubleSided = Material.bDoubleSided;
+	data.Specular.Factor = Material.SpecularFactor;
+	data.Specular.Ior = Material.Ior;
+	data.Specular.Transmission = Material.Transmission;
+	return data;
+}
+
 /**
- * The new runtime path for one material and one default, into Out (decision 36's fields as the bridge leaves them): the
- * build service builds it (EnsureNow), its published values are read - a value the DDC does not hold is decision 36's
+ * The new runtime path for one material and one default, into Out (decision 36's fields as the legacy rule leaves them):
+ * the build service builds it (EnsureNow), its published values are read - a value the DDC does not hold is decision 36's
  * miss: ReportReadFailure, built again, read once more, as a load does - and the material asset type decodes and
- * finalizes them as a slot's load does - Finalize applying through the installed bridge, here a fresh scoped one over
- * Default - then every texture field becomes a mount path: a default string's through the mount table (ToMountTextures),
- * a decided one's (empty since M8 decision 11) as the record of the bridge entry's canonical id in the stage's registry
- * names it. False with Error naming the step that failed.
+ * finalizes them as a slot's load does into its payload (M9a decision 4: texture ids through the payload). The legacy rule
+ * (MaterialApply.h's fields form, the one rule) then lays the leaves the asset decides - its Header's present mask - over
+ * Default, each decided texture its payload's canonical id, and every texture field becomes a mount path: a default
+ * string's as the legacy runtime joined it against the material's file (ToMountTextures), a decided one's (empty since M8
+ * decision 11) as the record of the payload's canonical id in the stage's registry names it. False with Error naming the
+ * step that failed.
  */
-bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Material, const SMaterial& Default, SMaterial& Out, FString& Error)
+bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Material, const SMaterialFields& Default, SMaterialFields& Out,
+	FString& Error)
 {
 	const assets::SAssetId64 id = assets::MakeAssetId64(assets::SAssetId { Material.Guid, 0u });
 	assets::CBuildService& builds = *World.Stage->GetBuildService();
@@ -152,9 +189,15 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 			return false;
 		}
 	}
+	// The leaves the asset decides: its Header's present mask (MaterialData.h's layout).
+	assets::SCookedDataView header;
+	if (!assets::ReadCookedDataChunk(chunks[0].GetBytes(), header, &Error) || header.Payload.size() < 8u)
+	{
+		Error = FString::Format("its Header does not read: {}", Error);
+		return false;
+	}
+	const uint64 mask = assets::ReadCookedLe(header.Payload, 0u, 8u);
 
-	const assets::CScopedMaterialBridge bridge;
-	(void)bridge->RegisterDefault(id, Default, Material.File);
 	const assets::IAssetType& type = assets::GetMaterialAssetType();
 	assets::SDecodeInput in;
 	in.Id = id;
@@ -169,47 +212,45 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 		Error = FString::Format("it does not decode: {}", decoded.ErrorText);
 		return false;
 	}
+	const assets::ICatalog& catalog = World.Assets().GetCatalog();
 	assets::SFinalizeContext context;
 	context.Id = id;
 	context.AssetType = in.AssetType;
 	context.Type = in.Type;
 	context.bDeterministic = true;
-	context.Manager = const_cast<assets::ICatalog*>(&World.Assets().GetCatalog());
+	context.Manager = const_cast<assets::ICatalog*>(&catalog);
 	context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
 	{
 		return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
 	};
 	void* payload = nullptr;
-	if (type.Finalize(context, std::move(decoded), payload) != assets::EFinalizeResult::Done)
+	if (type.Finalize(context, std::move(decoded), payload) != assets::EFinalizeResult::Done || payload == nullptr)
 	{
 		Error = FString::Format("it does not finalize: {}", context.ErrorText);
 		return false;
 	}
-	const memory::TRefShared<SMaterial> live = bridge->FindLive(id);
-	if (!live || payload != live.GetRawIgnoringLifetime())
+	const SMaterialData data = DataOf(*static_cast<const SMaterial*>(payload));
+	assets::SUnloadContext unload;
+	unload.Id = id;
+	unload.AssetType = in.AssetType;
+	unload.Type = in.Type;
+	type.Unload(payload, unload);
+
+	const std::array<assets::SAssetId64, MaterialTextureCount> textureIds = GetMaterialTextureIds(data);
+	ApplyMaterialData(data, mask, Default, [&catalog] (assets::SAssetId64 Texture) { return catalog.ResolveAlias(Texture).IsValid(); },
+		textureIds, Out);
+	if (!ToMountTextures(Out, Material.File, *World.Mounts, Error))
 	{
-		Error = "the bridge holds no live object for it";
 		return false;
 	}
-	Out = *live;
-	if (!ToMountTextures(Out, *World.Mounts, Error))
-	{
-		return false;
-	}
-	// M8 decision 11: a decided texture field is empty and the texture is the entry's canonical id; what it opens is the file
-	// its record names, as a mount path (a sub-entry's: its file's), empty for an id the registry does not hold.
-	const assets::SMaterialBridgeEntry* entry = bridge->GetEntry(id);
-	if (entry == nullptr || entry->TextureIds.size() != MaterialTextureCount)
-	{
-		Error = "the bridge holds no entry with its texture ids";
-		return false;
-	}
+	// M8 decision 11: a decided texture field is empty and the texture is the payload's canonical id; what it opens is the
+	// file its record names, as a mount path (a sub-entry's: its file's), empty for an id the registry does not hold.
 	FString* const fields[MaterialTextureCount] = { &Out.BaseColorTexturePath, &Out.EmissiveTexturePath, &Out.MetallicRoughnessTexturePath,
 		&Out.NormalTexturePath, &Out.OcclusionTexturePath };
 	const assets::CRegistryView& view = World.Stage->GetCatalogRegistry()->Live();
 	for (uint32 i = 0u; i < MaterialTextureCount; ++i)
 	{
-		if ((entry->PresentMask & GetMaterialLeafBit(MaterialTextureLeaves[i])) == 0u)
+		if ((mask & GetMaterialLeafBit(MaterialTextureLeaves[i])) == 0u)
 		{
 			continue;
 		}
@@ -218,11 +259,11 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 			Error = FString::Format("its decided texture field {} holds '{}', not the empty string", i, *fields[i]);
 			return false;
 		}
-		const std::optional<assets::SRecordId> record = entry->TextureIds[i].IsValid() ? view.Find(entry->TextureIds[i]) : std::nullopt;
-		assets::SAssetData data;
-		if (record.has_value() && view.GetRecord(view.GetOwner(*record), data))
+		const std::optional<assets::SRecordId> record = textureIds[i].IsValid() ? view.Find(textureIds[i]) : std::nullopt;
+		assets::SAssetData recordData;
+		if (record.has_value() && view.GetRecord(view.GetOwner(*record), recordData))
 		{
-			*fields[i] = data.MountPath;
+			*fields[i] = recordData.MountPath;
 		}
 	}
 	return true;
@@ -279,7 +320,7 @@ protected:
 			}
 			const FString name = FString::Format("{} ({}) use {} default {:016x}", block.Guid.ToString(), material->MountPath, block.Use,
 				block.DefaultHash);
-			SMaterial defaultMaterial;
+			SMaterialFields defaultMaterial;
 			if (block.Use != UnusedMaterial)
 			{
 				const auto use = std::find_if(uses.begin(), uses.end(), [&] (const SMaterialUse& U)
@@ -293,7 +334,7 @@ protected:
 				}
 				defaultMaterial = MakeRecordedDefault(*use);
 			}
-			SMaterial fields;
+			SMaterialFields fields;
 			if (!BuildDecodeAndApply(world, *material, defaultMaterial, fields, error))
 			{
 				ADD_FAILURE() << name.CStr() << ": " << error.CStr();
@@ -317,7 +358,7 @@ protected:
 };
 
 
-TEST_F(MaterialFieldEqualTest, EveryBlockOfBlankEqualsWhatTheBuilderTheDecoderAndTheBridgeGive)
+TEST_F(MaterialFieldEqualTest, EveryBlockOfBlankEqualsWhatTheBuilderTheDecoderAndTheRuleGive)
 {
 	FRT_TEST_MEMORY_POOL();
 	uint32 checked = 0u;
@@ -325,7 +366,7 @@ TEST_F(MaterialFieldEqualTest, EveryBlockOfBlankEqualsWhatTheBuilderTheDecoderAn
 	EXPECT_GE(checked, 3u) << "Blank's three materials";
 }
 
-TEST_F(MaterialFieldEqualTest, EveryBlockOfDemoEqualsWhatTheBuilderTheDecoderAndTheBridgeGive)
+TEST_F(MaterialFieldEqualTest, EveryBlockOfDemoEqualsWhatTheBuilderTheDecoderAndTheRuleGive)
 {
 	FRT_TEST_MEMORY_POOL();
 	uint32 checked = 0u;

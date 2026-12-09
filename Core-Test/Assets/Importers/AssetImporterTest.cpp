@@ -239,7 +239,7 @@ TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 	EXPECT_EQ(record.ImportStatus, EImportStatus::Analyzed);
 	EXPECT_EQ(record.AnalyzeStamp, MakeAnalyzeStamp(gltf->AnalyzeVersion, 0u));
 	EXPECT_EQ(record.Tags.size(), result.Tags.size());
-	EXPECT_EQ(record.SubEntries.size(), 3u);   // two meshes and the image
+	EXPECT_EQ(record.SubEntries.size(), 5u);   // mesh:#flat and material:#default (M9a decisions 9, 10), two meshes, the image
 	EXPECT_TRUE(record.PrimaryName.IsEmpty());
 
 	// The file's Analyze problems are cleared, then set per subject: the file's warning, the sub-entry's error.
@@ -260,7 +260,7 @@ TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 	SAnalyzeResult moved = result;
 	SRegistryDelta second;
 	AppendRecordUpsert(std::move(moved), settings, "/Project/Models/m.gltf", second);
-	EXPECT_EQ(second.RecordUpserts[0].SubEntries.size(), 3u);
+	EXPECT_EQ(second.RecordUpserts[0].SubEntries.size(), 5u);
 	EXPECT_EQ(second.Problems.size(), 2u);
 
 	SAnalyzeResult unavailable;
@@ -378,15 +378,25 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	});
 	EXPECT_TRUE(bTextureResolved);
 	EXPECT_FALSE(bBufferEdge);
-	EXPECT_EQ(countUnresolved(Model), std::pair(1u, 0u));
-	EXPECT_EQ(countUnresolved(Material), std::pair(1u, 0u));
-	// The material's one edge is its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
+	// The image's edge and the three to what the model imports (M9a decision 21: its mesh:#flat, its material, the default),
+	// which resolve to its own sub-entries.
+	EXPECT_EQ(countUnresolved(Model), std::pair(4u, 0u));
+	EXPECT_EQ(countUnresolved(Material), std::pair(2u, 0u));
+	// The material's two edges: its `base:`, the model's imported material it overrides since M9a's model-materials
+	// content (decision 39: declared by GUID with the label's sub-asset, a build input, resolved to the model's
+	// sub-entry), and its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
+	bool bMaterialBase = false;
 	bool bMaterialTexture = false;
 	view.ForEachDependency(*view.FindByPath(Material), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
-		bMaterialTexture = Edge.bGuidTarget && Edge.TargetPath == Texture && Edge.FieldPath == FStringView("albedo.texture")
-			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {};
+		bMaterialBase = bMaterialBase || (Edge.bGuidTarget && Edge.TargetPath == Model && Edge.FieldPath == FStringView("base")
+			&& Edge.TargetSub == MakeSubId("material:blinn3-fx")
+			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags::Build);
+		bMaterialTexture = bMaterialTexture || (Edge.bGuidTarget && Edge.TargetPath == Texture
+			&& Edge.FieldPath == FStringView("albedo.texture")
+			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {});
 	});
+	EXPECT_TRUE(bMaterialBase);
 	EXPECT_TRUE(bMaterialTexture);
 	// Only IA_MoveUp's file is registered here: three of the map's four edges wait for theirs.
 	EXPECT_EQ(countUnresolved(InputMap), std::pair(4u, 3u));
@@ -427,12 +437,12 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	result.Diagnostics.push_back(onFile);
 
 	RemoveSubEntries(result, Model, [] (reflect::TypeId Type) { return Type != reflect::core_types::Get().Texture; });
-	EXPECT_EQ(result.SubEntries.size(), 2u);   // mesh and material
+	EXPECT_EQ(result.SubEntries.size(), 4u);   // mesh:#flat, material:#default (M9a decisions 9, 10), the mesh and the material
 	for (const SSubEntryDecl& sub : result.SubEntries)
 	{
 		EXPECT_NE(sub.Type, reflect::core_types::Get().Texture);
 	}
-	ASSERT_EQ(result.Edges.size(), 1u);
+	ASSERT_EQ(result.Edges.size(), 4u) << "the image's edge, then the three to what the model imports (M9a decision 21), none a texture";
 	EXPECT_EQ(result.Edges[0].TargetPath, Texture);
 	EXPECT_EQ(result.Edges[0].FromSub, 0u);
 	ASSERT_EQ(result.Diagnostics.size(), 1u);

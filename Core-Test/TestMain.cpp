@@ -10,6 +10,7 @@
 #include "TestCommon.h"
 
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshType.h"
 #include "Assets/Types/TextureType.h"
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
@@ -28,32 +29,12 @@ struct SChildMode
 };
 
 /**
- * M7 decisions 4 and 40: a test that needs a material bridge installs its own (assets::CScopedMaterialBridge) and leaves
- * none installed, so no material state crosses tests. A test that ends with one installed fails here, and the bridge is
- * uninstalled (never destroyed: it may be gone already), so the tests after it start with none and only it fails.
- * Appended after the result printer: GoogleTest calls OnTestEnd in reverse order, so the verdict is in before the printer
- * reports the test. Core-Test/Assets/Types/MaterialBridgeListenerTest.cpp checks it in a child Core-Test.
- */
-class CMaterialBridgeLeakCheck final : public ::testing::EmptyTestEventListener
-{
-public:
-	void OnTestEnd (const ::testing::TestInfo& Info) override
-	{
-		if (frt::assets::GetInstalledMaterialBridge() == nullptr)
-		{
-			return;
-		}
-		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a material bridge installed "
-			"(assets::GetInstalledMaterialBridge() != nullptr): install one with assets::CScopedMaterialBridge";
-		frt::assets::SetMaterialBridge(nullptr);
-	}
-};
-
-/**
- * M8 decision 40, as for material bridges: a test that needs a texture pool installs its own (assets::CScopedTexturePool)
+ * M8 decision 40: a test that needs a texture pool installs its own (assets::CScopedTexturePool)
  * and leaves none installed, so no texture state crosses tests. A test that ends with one installed fails here, and the
  * pool is uninstalled (never destroyed: it is the test's), so the tests after it start with none and only it fails.
- * Appended after the result printer, as the bridge's check is. Core-Test/Assets/Types/TexturePoolListenerTest.cpp checks
+ * Appended after the result printer: GoogleTest calls OnTestEnd in reverse order, so the verdict is in before the printer
+ * reports the test (M7's material bridge had the first such check; M9a deleted the bridge, and its check with it).
+ * Core-Test/Assets/Types/TexturePoolListenerTest.cpp checks
  * it in a child Core-Test.
  */
 class CTexturePoolLeakCheck final : public ::testing::EmptyTestEventListener
@@ -68,6 +49,28 @@ public:
 		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a texture pool installed "
 			"(assets::GetInstalledTexturePool() != nullptr): install one with assets::CScopedTexturePool";
 		frt::assets::SetTexturePool(nullptr);
+	}
+};
+
+/**
+ * M9a decision 57, as for texture pools: a test that needs a geometry pool installs its own (assets::CScopedGeometryPool)
+ * and leaves none installed, so no geometry state crosses tests. A test that ends with one installed fails here, and the
+ * pool is uninstalled (never destroyed: it is the test's), so the tests after it start with none and only it fails.
+ * Appended after the result printer, as the texture pool's check is. Core-Test/Assets/Types/GeometryPoolListenerTest.cpp
+ * checks it in a child Core-Test.
+ */
+class CGeometryPoolLeakCheck final : public ::testing::EmptyTestEventListener
+{
+public:
+	void OnTestEnd (const ::testing::TestInfo& Info) override
+	{
+		if (frt::assets::GetInstalledGeometryPool() == nullptr)
+		{
+			return;
+		}
+		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a geometry pool installed "
+			"(assets::GetInstalledGeometryPool() != nullptr): install one with assets::CScopedGeometryPool";
+		frt::assets::SetGeometryPool(nullptr);
 	}
 };
 
@@ -166,7 +169,7 @@ int main (int ArgCount, char** Args)
 	}
 
 	::testing::InitGoogleTest(&ArgCount, Args);
-	::testing::UnitTest::GetInstance()->listeners().Append(new CMaterialBridgeLeakCheck());
 	::testing::UnitTest::GetInstance()->listeners().Append(new CTexturePoolLeakCheck());
+	::testing::UnitTest::GetInstance()->listeners().Append(new CGeometryPoolLeakCheck());
 	return RUN_ALL_TESTS();
 }

@@ -1,8 +1,9 @@
 // The legacy material read and the field golden (Assets/Meta/LegacyMaterialReader.h, Core-Test/Graphics/MaterialGoldens.h;
 // AssetManager-Design §14.1; M7 decisions 5, 9, 15, 36; piece G7). Invariants:
-// - ReadLegacyMaterialFile is the legacy library's read, name and derive: the whole default copied, the file's keys over
-//   it (a v2 or v3 file by the YAML reader, a v1 file by the key:value reader), the name from the stem while none, the
-//   derived state; a file no reader takes is the named, derived default and false; it writes nothing, not even a v1 file's
+// - ReadLegacyMaterialFile is the legacy library's read, name and derive over the migrations' record (SMaterialFields, M9a
+//   decision 61): the whole default copied, the file's keys over it (a v2 or v3 file by the YAML reader, a v1 file by the
+//   key:value reader), the name from the stem while none, the derived state; a file no reader takes is the named, derived
+//   default and false; it writes nothing, not even a v1 file's
 //   upgrade (from M7's R7a the material library no longer reads files: the façade loads through the asset pipeline, and
 //   MaterialLibraryTest checks that it writes nothing either);
 // - the field golden's reader and writer agree: a file reads back and writes again byte for byte, and a malformed one is
@@ -34,6 +35,7 @@
 #include "Assets/Meta/LegacyMaterialReader.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialFields.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -85,10 +87,10 @@ constexpr FStringLiteral LightMat0 = "version: 2\nname: light_mat0\n\nemissive:\
 // A v1 key:value file with no name, read by the legacy text reader (and upgraded by the library on load).
 constexpr FStringLiteral LegacyV1 = "version: 1\nroughness: 0.25\ncolor: #FF8000\nalpha_blend: no\nbase_color_texture: Цегла.png\n";
 
-// An imported default with every field set, alpha blended, and runtime members of its own.
-SMaterial MakeImportedDefault ()
+// An imported default with every field set, alpha blended, and legacy members of its own.
+SMaterialFields MakeImportedDefault ()
 {
-	SMaterial m;
+	SMaterialFields m;
 	m.VertexShaderName = "VertexShader";
 	m.PixelShaderName = "PixelShader";
 	m.DiffuseAlbedo = SColor(0.5f, 0.25f, 0.1f, 0.75f);
@@ -101,9 +103,7 @@ SMaterial MakeImportedDefault ()
 	m.AlphaMode = EAlphaMode::Blend;
 	m.bDoubleSided = true;
 	m.Ior = 1.45f;
-	m.Version = 7u;
-	m.RuntimeIndex = 3u;
-	m.CullMode = ECullMode::Back;
+	m.CullMode = ELegacyCullMode::Back;
 	return m;
 }
 
@@ -121,39 +121,34 @@ TEST(LegacyMaterialFile, AYamlFileOverlaysTheWholeDefaultNamesItFromTheStemAndDe
 	const CLegacyMaterialDir dir;
 	const std::filesystem::path duck = dir.Write("Duck_mat0.frtmat.yml", DuckMat0);
 	const std::filesystem::path light = dir.Write(FStringView("Світло_mat0.frtmat.yml"), "version: 3\nroughness: 0.5\n");
-	const SMaterial imported = MakeImportedDefault();
+	const SMaterialFields imported = MakeImportedDefault();
 
-	SMaterial read;
+	SMaterialFields read;
 	FString error;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(duck, imported, read, error)) << error.CStr();
 	EXPECT_TRUE(error.IsEmpty());
-	EXPECT_EQ(read.SourcePath, duck);
 	EXPECT_EQ(read.Name, "blinn3-fx") << "the file's own name";
 	EXPECT_EQ(read.BaseColorTexturePath, "DuckCM.png");
 	EXPECT_EQ(read.Roughness, 0.9f);
-	// The default's fields the file does not hold, runtime members included.
+	// The default's fields the file does not hold, legacy members included.
 	EXPECT_EQ(read.DiffuseAlbedo.B, 0.1f);
 	EXPECT_EQ(read.Metallic, 1.0f);
 	EXPECT_EQ(read.NormalTexturePath, "n.png");
 	EXPECT_EQ(read.Ior, 1.45f);
 	EXPECT_TRUE(read.bDoubleSided);
-	EXPECT_EQ(read.RuntimeIndex, 3u);
-	EXPECT_EQ(read.CullMode, ECullMode::Back);
+	EXPECT_EQ(read.CullMode, ELegacyCullMode::Back);
 	// The derived state.
 	EXPECT_TRUE(read.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 	EXPECT_TRUE(read.bAlphaBlend) << "a blended alpha mode blends the raster preview";
-	EXPECT_EQ(read.Version, 8u) << "the default's Version + 1";
-	EXPECT_EQ(read.LastWriteTime, imported.LastWriteTime) << "not read: the library takes it after its writes";
 
-	SMaterial named;
+	SMaterialFields named;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(light, {}, named, error)) << error.CStr();
 	EXPECT_EQ(named.Name, FString::FromPath(light.stem())) << "no name in the file or the default: the stem, as the library names it";
 	EXPECT_EQ(named.Roughness, 0.5f);
 	EXPECT_FALSE(named.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
-	EXPECT_EQ(named.Version, 2u);
 
 	// A partial colour keeps the default's other components.
-	SMaterial partial;
+	SMaterialFields partial;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(dir.Write("light_mat0.frtmat.yml", LightMat0), imported, partial, error)) << error.CStr();
 	EXPECT_EQ(partial.Emissive.R, 0.75f);
 	EXPECT_EQ(partial.Emissive.A, 1.0f);
@@ -165,7 +160,7 @@ TEST(LegacyMaterialFile, AVersionOneFileIsReadByTheKeyValueReaderAndAFileNoReade
 	FRT_TEST_MEMORY_POOL();
 	const CLegacyMaterialDir dir;
 	const std::filesystem::path legacy = dir.Write(FStringView("Цегла.frtmat"), LegacyV1);
-	SMaterial read;
+	SMaterialFields read;
 	FString error;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(legacy, {}, read, error)) << error.CStr();
 	EXPECT_EQ(read.Roughness, 0.25f);
@@ -174,15 +169,14 @@ TEST(LegacyMaterialFile, AVersionOneFileIsReadByTheKeyValueReaderAndAFileNoReade
 	EXPECT_EQ(read.Name, "Цегла");
 	EXPECT_TRUE(read.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
 
-	const SMaterial imported = MakeImportedDefault();
+	const SMaterialFields imported = MakeImportedDefault();
 	for (const std::filesystem::path& file : { dir.Dir / "Missing.frtmat.yml", dir.Write("Newer.frtmat.yml", "version: 9\nroughness: 0.1\n") })
 	{
-		SMaterial fallback;
+		SMaterialFields fallback;
 		EXPECT_FALSE(assets::ReadLegacyMaterialFile(file, imported, fallback, error));
 		EXPECT_TRUE(error.Contains("no legacy material reader")) << error.CStr();
 		EXPECT_EQ(fallback.Roughness, imported.Roughness) << "the default, unread";
 		EXPECT_EQ(fallback.Name, FString::FromPath(file.stem()));
-		EXPECT_EQ(fallback.Version, imported.Version + 1u);
 		EXPECT_TRUE(fallback.bAlphaBlend);
 	}
 	std::error_code ec;
@@ -195,11 +189,11 @@ TEST(LegacyMaterialFile, TheReadWritesNothingNotEvenAVersionOneFilesUpgrade)
 	const CLegacyMaterialDir dir;
 	const std::filesystem::path legacy = dir.Write(FStringView("Цегла.frtmat.yml"), LegacyV1);
 	const std::filesystem::path duck = dir.Write("Duck_mat0.frtmat.yml", DuckMat0);
-	const SMaterial imported = MakeImportedDefault();
+	const SMaterialFields imported = MakeImportedDefault();
 	std::error_code ec;
 	const std::filesystem::file_time_type legacyTime = std::filesystem::last_write_time(legacy, ec);
 
-	SMaterial read;
+	SMaterialFields read;
 	FString error;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(legacy, imported, read, error)) << error.CStr();
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(duck, imported, read, error)) << error.CStr();
@@ -350,7 +344,7 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 			const auto it = std::find_if(materials.begin(), materials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == Guid; });
 			return it != materials.end() ? &*it : nullptr;
 		};
-		const auto add = [&] (const SCommittedMaterial& Material, FString Use, uint64 Hash, const SMaterial& Default)
+		const auto add = [&] (const SCommittedMaterial& Material, FString Use, uint64 Hash, const SMaterialFields& Default)
 		{
 			SExpected entry;
 			entry.Block.Guid = Material.Guid;
@@ -364,11 +358,13 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 			}
 			if (IsLegacyRuntimeMaterial(Material.File))
 			{
-				SMaterial read;
+				SMaterialFields read;
 				FString readError;
 				ASSERT_TRUE(assets::ReadLegacyMaterialFile(Material.File, Default, read, readError)) << readError.CStr();
-				ASSERT_TRUE(ToMountTextures(read, mounts, readError)) << Material.MountPath.CStr() << ": " << readError.CStr();
-				entry.Block.Fields = std::move(read);
+				// The block's fields as the legacy runtime held them: its texture strings resolved against the material's file.
+				SMaterialFields fields = read;
+				ASSERT_TRUE(ToMountTextures(fields, Material.File, mounts, readError)) << Material.MountPath.CStr() << ": " << readError.CStr();
+				entry.Block.Fields = std::move(fields);
 				entry.bDerived = true;
 			}
 			expected.push_back(std::move(entry));
@@ -388,7 +384,7 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 		{
 			if (std::none_of(uses.begin(), uses.end(), [&] (const SMaterialUse& Use) { return Use.Guid == material.Guid; }))
 			{
-				add(material, FString(UnusedMaterial), GetUnusedMaterialHash(), SMaterial {});
+				add(material, FString(UnusedMaterial), GetUnusedMaterialHash(), SMaterialFields {});
 				++unused;
 			}
 		}

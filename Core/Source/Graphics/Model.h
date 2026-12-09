@@ -1,70 +1,71 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 
 #include "Core.h"
 #include "Mesh.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/AssetSpan.h"
 #include "Containers/Array.h"
 #include "ECS/ComponentRegistry.h"
 #include "Memory/Ref.h"
-#include "Render/GraphicsCoreTypes.h"
 #include "Render/Material.h"
 
 
 namespace frt::graphics
 {
-struct SVertex;
 class CMaterialLibrary;
 }
 
 
 namespace frt::graphics
 {
-struct FRT_CORE_API SRenderSection
+/**
+ * A model (AssetManager-Design §6.2, §8.5, §14.3; M9a decisions 2, 5, 34; module ABI from v10): the frt.Model payload. Weak
+ * handles to its mesh and to its materials in the model's material order (a glTF's in Assimp index order, the appended
+ * default last), resolved when the model loaded: the model's slot holds private refs to them, so a handle stays valid while
+ * the payload lives, and Resolve() gives a TAssetPtr on the main thread. A null handle is an import that resolved to no
+ * asset (the GPU scene draws the default material for it). Read-only: a payload is shared by every holder of its slot.
+ * 32 bytes.
+ */
+struct SRenderModel
 {
-	uint32 IndexOffset = 0u;
-	uint32 IndexCount = 0u;
-	uint32 VertexOffset = 0u;
-	uint32 VertexCount = 0u;
-	uint32 MaterialIndex = 0u;
-	uint32 SourceMesh = 0u;     // importer bookkeeping
+	assets::TAssetHandle<SMesh> Mesh;
+	assets::TAssetSpan<assets::TAssetHandle<SMaterial>> Materials;
+
+	/**
+	 * The model at File (a path under the project's or the engine's Content/ mount), loaded through the asset manager
+	 * Library is attached to - a façade until module ABI 11 (M10; decision 5): the path resolves to the model's id (in a
+	 * package through the cooked paths, so the source need not exist), and the model loads with the current loading phase
+	 * (inside BuildWorld: with the world), else as one synchronous load (LOAD002 under SyncLoadPolicy=Fail). A path that
+	 * resolves to no frt.Model (missing, another type, outside every mount) logs LOAD001 once per path and gives a null
+	 * handle; a detached library gives a null handle and reads nothing. The version-10 way: an FRT_ASSET constant,
+	 * Context.WorldAssets.Preload, WaitUntilComplete, Context.Assets.TryGet<SRenderModel>.
+	 */
+	FRT_CORE_API static assets::TAssetPtr<SRenderModel> LoadFromFile (const std::filesystem::path& File, CMaterialLibrary& Library);
+	/**
+	 * A model of Mesh with one material (decision 34): the mesh completed through ComputeMeshDerived (its RT stream, bounds
+	 * and section data) and registered as a transient frt.Mesh, then a transient frt.Model naming it and Material - with no
+	 * material, a transient default SMaterial{} of its own - Ready on return (Failed with LOAD001 when it cannot load). One
+	 * slot per call, never deduplicated, freed once nothing holds it. Main thread, while an asset stage runs; a null handle
+	 * when none does.
+	 */
+	FRT_CORE_API static assets::TAssetPtr<SRenderModel> FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material = {});
 };
 
-struct FRT_CORE_API SRenderModel
+static_assert(sizeof(SRenderModel) == 32u && alignof(SRenderModel) == 8u);
+static_assert(offsetof(SRenderModel, Mesh) == 0u && offsetof(SRenderModel, Materials) == 8u);
+
+/**
+ * An entity's model (decision 2): the strong handle, so a copy is one atomic AddRef (a world clone shares handles, decision
+ * 45) and the model, its mesh and materials stay loaded while a component names it. Extraction draws a model only once it
+ * is Ready.
+ */
+struct Comp_RenderModel
 {
-	TArray<SRenderSection> Sections;
-	TArray<memory::TRefShared<SMaterial>> Materials;
-
-	TArray<SVertex> Vertices;
-	TArray<uint32> Indices;
-
-	std::filesystem::path SourcePath;
-
-	// Bumped whenever Vertices/Indices/Sections change; the GPU scene rebuilds the model's
-	// buffers and BLAS when it sees a new value. CPU data is the source of truth.
-	uint32 GeometryVersion = 1u;
-
-	// Never repeats within the process - a copy or an assigned-to model gets a new one. The
-	// GPU scene caches models by address, and a model freed with a dropped world (the editor's
-	// Stop) can be followed by a different one at the same address.
-	struct FRT_CORE_API SIdentity
-	{
-		SIdentity ();
-		SIdentity (const SIdentity&);
-		SIdentity& operator= (const SIdentity&);
-		uint64 Value;
-	};
-	SIdentity Identity;
-
-	// Materials resolve through MaterialLibrary (<model dir>/<model name>_mat<N>.frtmat.yml).
-	// TextureOverride (may be empty): the base colour texture of imported materials that have none.
-	static SRenderModel LoadFromFile (const std::filesystem::path& File, const std::filesystem::path& TextureOverride, CMaterialLibrary& MaterialLibrary);
-	static SRenderModel FromMesh (SMesh&& Mesh, memory::TRefShared<SMaterial> Material = nullptr);
-};
-
-struct FRT_CORE_API Comp_RenderModel
-{
-	memory::TRefShared<SRenderModel> Model;
+	assets::TAssetPtr<SRenderModel> Model;
 
 	// When false the model is skipped by both raster draw and AS build — used for
 	// portal visualization quads so they can be toggled off and not occlude rays.
@@ -72,6 +73,8 @@ struct FRT_CORE_API Comp_RenderModel
 
 	// TODO: material overrides, bone pose, per-instance params.
 };
+
+static_assert(sizeof(Comp_RenderModel) == 12u && alignof(Comp_RenderModel) == 4u && offsetof(Comp_RenderModel, bVisible) == 8u);
 }
 
 FRT_DECLARE_COMPONENT_NAMED(frt::graphics::Comp_RenderModel, "Comp_RenderModel");

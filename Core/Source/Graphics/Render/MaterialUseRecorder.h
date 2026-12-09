@@ -9,6 +9,7 @@
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
 #include "Containers/String.h"
+#include "Graphics/Render/MaterialFields.h"
 
 
 /**
@@ -16,43 +17,18 @@
  * §14.3; M7 decisions 9, 36, 48; piece G7). Behaviour is observed before it is migrated: the templates' scripted runs
  * record every distinct use of a material on the legacy library, and both M7 migrations, the field-equal check and M9a's
  * `model-materials` act on those recordings (the committed goldens Core-Test/Assets/Golden/MaterialUses-{Blank,Demo}.txt),
- * never on file names alone.
+ * never on file names alone. A recorded default is the migrations' record, SMaterialFields (MaterialFields.h; M9a decision
+ * 61): the format reads and writes it, and a payload's default reaches it through ToMaterialFields alone. Across the v10
+ * bump a default's text and hash stay v9's wherever ToMaterialFields still gives v9's strings: a default with no texture
+ * (SMaterial{}'s, every standalone line of both goldens) keeps them, a texture id's mount path is not the string a v9
+ * caller passed (ToMaterialFields says which and why). From v10 (M9a decision 40) models no longer ask the façade, so the
+ * recorder writes standalone calls only; the reader still reads the frozen goldens' model lines (`model-materials` needs
+ * them), and both goldens are frozen migration input.
  *
  * Core-internal: no game-facing header includes this file, and nothing here is module ABI.
  */
 namespace frt::graphics
 {
-struct SMaterial;
-
-/**
- * Marks the material library's calls made for a model (decision 9): SRenderModel::LoadFromFile opens one around each
- * LoadOrCreateMaterial, naming its model file and the Assimp material index; a call under no scope is "standalone" (game
- * code). Scopes nest and the innermost wins. Per thread (the library is main thread only, so in practice the main
- * thread's). Compiled into every configuration: the recorder reads it in dev builds, and from R7 the façade's
- * missing-material rule (decision 8: a model caller gets an Info line, a standalone one LOAD001) reads it in Release too.
- */
-class FRT_CORE_API SMaterialCallerScope
-{
-public:
-	SMaterialCallerScope (const std::filesystem::path& InModelPath, uint32 InAssimpIndex);
-	~SMaterialCallerScope ();
-	SMaterialCallerScope (const SMaterialCallerScope&) = delete;
-	SMaterialCallerScope& operator= (const SMaterialCallerScope&) = delete;
-
-	// The innermost scope open on the calling thread, or null: the call is standalone.
-	[[nodiscard]] static const SMaterialCallerScope* GetCurrent () noexcept;
-
-	// The model file as the loader was given it (absolute).
-	[[nodiscard]] const std::filesystem::path& GetModelPath () const noexcept { return ModelPath; }
-	[[nodiscard]] uint32 GetAssimpIndex () const noexcept { return AssimpIndex; }
-
-private:
-	std::filesystem::path ModelPath;
-	uint32 AssimpIndex = 0u;
-	const SMaterialCallerScope* Outer = nullptr;
-};
-
-
 #if FRT_WITH_DEV_TOOLS
 /**
  * The material-use recording, format v1 (decision 9; dev builds only). UTF-8, LF, the header line, then one line per
@@ -87,9 +63,9 @@ struct SMaterialUse
 inline constexpr FStringLiteral MaterialUsesHeader = "# FRT material uses v1";
 
 // The caller's default as format v1 records it: the canonical flow map of its 18 authored fields (decision 36), one line,
-// no LF. Every other member of Default (the name, the shader names, the raster fields, the runtime state) is left out.
-// Empty when a texture string is not valid UTF-8, which no line can hold (Record then logs the use as not recorded).
-[[nodiscard]] FRT_CORE_API FString FormatMaterialDefault (const SMaterial& Default);
+// no LF. Every other member of Default (the name, Flags, the shader names, the raster fields) is left out. Empty when a
+// texture string is not valid UTF-8, which no line can hold (Record then logs the use as not recorded).
+[[nodiscard]] FRT_CORE_API FString FormatMaterialDefault (const SMaterialFields& Default);
 
 // Uses as format v1 text: the header, then one line per use in the order given, each ending in LF. The recorder passes
 // its sorted set; a reader's output written again is the text it read.
@@ -107,11 +83,10 @@ public:
 	CMaterialUseRecorder (const CMaterialUseRecorder&) = delete;
 	CMaterialUseRecorder& operator= (const CMaterialUseRecorder&) = delete;
 
-	// One call: the GUID its path resolved to (invalid: none), the requested path (absolute; written as its mount path
-	// through paths::ToMountPath), the caller (null: standalone; a model's path written as its mount path the same way)
-	// and the default the caller passed.
-	void Record (const assets::SGuid& Guid, const std::filesystem::path& MaterialPath, const SMaterialCallerScope* Caller,
-		const SMaterial& Default);
+	// One call, standalone: the GUID its path resolved to (invalid: none), the requested path (absolute; written as its
+	// mount path through paths::ToMountPath) and the default the caller passed, as the façade made it into the record
+	// (ToMaterialFields over the attached catalog).
+	void Record (const assets::SGuid& Guid, const std::filesystem::path& MaterialPath, const SMaterialFields& Default);
 
 	// The distinct uses recorded, in the file's order.
 	[[nodiscard]] std::vector<SMaterialUse> GetUses () const;
@@ -138,8 +113,9 @@ private:
  */
 FRT_CORE_API bool ReadMaterialUses (FStringView Text, std::vector<SMaterialUse>& Out, FString& Error);
 
-// The default a use recorded, as the SMaterial its caller passed: its 18 authored fields bit for bit, every other member
-// SMaterial's own default. Use must come from ReadMaterialUses or the recorder (asserted: its default parses).
-[[nodiscard]] FRT_CORE_API SMaterial MakeRecordedDefault (const SMaterialUse& Use);
+// The default a use recorded, as the record of what its caller passed: its 18 authored fields bit for bit, every other
+// member SMaterialFields{}'s (SMaterial{}'s). Use must come from ReadMaterialUses or the recorder (asserted: its default
+// parses).
+[[nodiscard]] FRT_CORE_API SMaterialFields MakeRecordedDefault (const SMaterialUse& Use);
 #endif
 }

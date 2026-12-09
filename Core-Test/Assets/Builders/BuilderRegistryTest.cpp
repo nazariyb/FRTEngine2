@@ -237,7 +237,7 @@ TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHa
 		{ "DataTable.Csv", EAssetTypeIndex::DataTable, "DataTable" },
 		{ "Material.Legacy", EAssetTypeIndex::Material, "" },
 		{ "Texture", EAssetTypeIndex::Texture, "Texture" },
-		{ "Model.Gltf", EAssetTypeIndex::Model, "" },
+		{ "Model.Gltf", EAssetTypeIndex::Model, "Model" },   // M9a piece K9b: the record's own build (its sub-assets' need sub-entries)
 		{ "Input.Legacy", EAssetTypeIndex::InputActionMap, "" },
 	};
 	for (const SCase& c : Cases)
@@ -330,7 +330,7 @@ TEST(BuilderRegistryTest, AGameBuilderAndImporterRegisterAndGoWithTheirModule)
 
 	ASSERT_TRUE(game.Load(test_game::ModuleName, test_game::GetTestBinariesDir())) << game.GetLoadError().CStr();
 	const CGameModule::SAssetRegistrations& registrations = game.GetAssetRegistrations();
-	EXPECT_EQ(registrations.Builders.Offered, 1u);
+	EXPECT_EQ(registrations.Builders.Offered, 2u) << "Test.Blob and, from module ABI 10, Test.Tally (its game asset type's builder)";
 	EXPECT_EQ(registrations.Builders.Refused, 0u);
 	EXPECT_EQ(registrations.Importers.Offered, 1u);
 	EXPECT_EQ(registrations.Importers.Refused, 0u);

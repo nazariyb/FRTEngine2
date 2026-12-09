@@ -643,6 +643,13 @@ void* CD3D12Backend::GetNativeTextureForIo (nvrhi::ITexture& Texture) const
 	return Texture.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
 }
 
+// The ID3D12Resource nvrhi created the buffer over (or placed it as), as DirectStorage's buffer destination takes it
+// (asset-manager M9a decision 27). nvrhi's validation layer wraps no buffer, so the object is nvrhi's own.
+void* CD3D12Backend::GetNativeBufferForIo (nvrhi::IBuffer& Buffer) const
+{
+	return Buffer.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
+}
+
 // The direct queue waits on the GPU for the I/O backend's fence (asset-manager M8 decision 6); the CPU never blocks here.
 void CD3D12Backend::QueueWaitExternal (const platform::SNativeFence& External)
 {

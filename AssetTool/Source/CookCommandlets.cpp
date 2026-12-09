@@ -1,6 +1,6 @@
 /**
  * The cook verbs (design §11.1-§11.5, §11.7, §13.2; M6 decisions 32-34, 47, 48, M7 decisions 11, 35, M8 decisions 2, 29, 30;
- * pieces I6, I7, I8): cook, why and size.
+ * pieces I6, I7, I8, I9): cook, why and size.
  *
  * `assets cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]` cooks the run's mounts for each
  * target named - a target (Win64-D3D12, Win64-Headless) or a platform (Win64: every target of it); default: this build's
@@ -11,12 +11,16 @@
  * and no BuildState, and compares the two outputs byte for byte (AssetRegistry.bin, every chunk file and the metadata):
  * the nightly's determinism check (§11.4 "Cooks are reproducible"); it also reads every chunk of the first cook back from
  * its chunk file, decoded, and checks it against the raw hash and size of the DDC value the build service located for it
- * (M8 decision 2's package-side check: the cooked bytes are the builder's, a texture's mip chains included); its directory
- * goes when everything matches and stays to look at when anything does not. From M7 the cook converts materials too, from
- * M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them, and lists their images as converted
- * so no package of it ships them), and it writes a raw record for each file of a raw-copied kind (models, input) that a
- * cooked asset imports. Prints each failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001),
- * then the counts (raw references, raw records) and the time.
+ * (M8 decision 2's package-side check: the cooked bytes are the builder's, a texture's mip chains and a mesh's streams
+ * included), and prints each cook's translated and imports counts (M9a decision 38: from an empty DDC, each cooked glTF
+ * record's once); its directory goes when everything matches and stays to look at when anything does not. From M7 the
+ * cook converts materials too, from M8 textures and their `variant:` sub-assets (a Win64-Headless cook excludes them,
+ * and lists their images as converted so no package of it ships them), and from M9a models with their meshes and
+ * materials, each its own cooked record.
+ * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook writes a raw
+ * record for each imported file of a kind still copied raw (InputActionMap and InputAction until M10). It prints each
+ * failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001), the build service's translated
+ * count, the Assimp imports, the raw reference and record counts, and the time.
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -26,7 +30,7 @@
  * `assets size [--target=<T>] [--top=N]` renders each cook's CookReport.json as text: totals per asset type and per
  * chunk, then the N largest assets (default 20). `assets size --ddc` prints the DDC half of §11.7's size model instead (M8
  * decision 30): per asset type, the values the mount's BuildState points at, each once by its raw hash (count, stored and
- * raw bytes).
+ * raw bytes). From M9a a model's Translate step's value goes in the Intermediate bucket.
  *
  * Exit codes: 0 success; 1 a failed cook or a --verify difference (why: an asset no cook or step knows is no failure);
  * 2 a usage error (an unknown target, a malformed --top, no project, an asset that names nothing); 3 the DDC or the build
@@ -54,6 +58,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
@@ -168,11 +173,13 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 	if (Result.bSucceeded)
 	{
 		Context.Print(FString::Format("cooked {} asset(s) for {} into {} in {:.2f} s: {} chunk-file bytes, registry {} bytes, cook id {}; built {}, hit {} "
-			"(DDC {}, BuildState {}){}; {} raw reference(s), {} raw record(s), {} excluded; loose (the .frtpak container lands in M12){}",
+			"(DDC {}, BuildState {}){}; translated {}, imports {}; {} raw reference(s), {} raw record(s), {} excluded; "
+			"loose (the .frtpak container lands in M12){}",
 			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes,
 			Result.Report.CookId, builds.Builds, hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u
-			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), Result.Report.Raw.size(), Result.RawRecords,
-			Result.Report.Excluded.size(), bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
+			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), builds.Translated, Result.Imports,
+			Result.Report.Raw.size(), Result.RawRecords, Result.Report.Excluded.size(),
+			bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
 	else
 	{
@@ -183,6 +190,7 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 		.AddString("output", FString::FromPath(Output)).AddUInt("assets", Result.Report.Assets.size()).AddUInt("problems", Result.Problems.size())
 		.AddUInt("chunkFileBytes", Result.ChunkFileBytes).AddUInt("registryBytes", Result.RegistryBytes).AddString("cookId", Result.Report.CookId)
 		.AddUInt("built", builds.Builds).AddUInt("hit", hits).AddUInt("ddcHits", builds.DdcHits).AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
+		.AddUInt("translated", builds.Translated).AddUInt("imports", Result.Imports)
 		.AddUInt("retried", Result.Retried).AddUInt("raw", Result.Report.Raw.size()).AddUInt("rawRecords", Result.RawRecords)
 		.AddUInt("excluded", Result.Report.Excluded.size())
 		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0)));
@@ -199,9 +207,10 @@ struct SChunkCheck
 /**
  * --verify's package-side check of a cook's chunks against the DDC (M8 decision 2: a value's raw hash is checked when it is
  * read in dev, and a package does no hash check, so the cook proves its own bytes): every chunk of every cooked asset - a
- * texture's mip chains among them - read back from its chunk file as the package ships it, decoded (zstd) and hashed, must
- * be the raw hash and raw size of the DDC value the build service located for that chunk, and so must the cooked
- * registry's CHUNKS entry. So the cooked bytes are the builder's. Owner thread, with the cook's service still alive.
+ * texture's mip chains and a mesh's Vertices, Indices and RtVertices among them - is read back from its chunk file as the
+ * package ships it, decoded (zstd) and hashed. Its raw hash and size must match the DDC value the build service located
+ * for that chunk, and so must the cooked registry's CHUNKS entry. So the cooked bytes are the builder's.
+ * Owner thread, with the cook's service still alive.
  */
 SChunkCheck CheckChunksAgainstDdc (const assets::CBuildService& Service, const assets::SCookResult& Result, const std::filesystem::path& Output)
 {
@@ -440,8 +449,9 @@ int32 RunCook (CCommandletContext& Context)
 				Context.PrintError(FString::Format("cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
 			}
 			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}), and the first "
-				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes, in {:.2f} s", targetName, filesA.size(), first.Report.CookId, check.Chunks,
-				check.Assets, seconds()));
+				"cook's {} chunk(s) of {} asset(s) are its DDC values' bytes; translated {} and {}, imports {} and {}, in {:.2f} s", targetName,
+				filesA.size(), first.Report.CookId, check.Chunks, check.Assets, first.Builds.Translated, second.Builds.Translated, first.Imports,
+				second.Imports, seconds()));
 		}
 		else
 		{
@@ -449,9 +459,14 @@ int32 RunCook (CCommandletContext& Context)
 				"values; both are kept in {}", targetName, differences.size(), ToDisplayText(FString::FromPath(verifyDir))));
 			bFailed = true;
 		}
+		// Each cook's Translate runs and Assimp imports (M9a decision 38): from an empty DDC, each cooked glTF record's once.
+		const CJsonObject cooks[] = {
+			CJsonObject().AddUInt("translated", first.Builds.Translated).AddUInt("imports", first.Imports),
+			CJsonObject().AddUInt("translated", second.Builds.Translated).AddUInt("imports", second.Imports) };
 		Context.PrintJson(CJsonObject().AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
 			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
-			.AddUInt("chunksChecked", check.Chunks).AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
+			.AddUInt("chunksChecked", check.Chunks).AddObjectArray("cooks", cooks)
+			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
 }
@@ -608,6 +623,30 @@ FString GetStepAssetType (const assets::CRegistryView& View, FStringView Asset)
 }
 
 /**
+ * What size --ddc counts a step's values under: an importer's Translate step (M9a decision 12: BuildState's { record GUID,
+ * the builder an importer names as its TranslateBuilder }) under "Intermediate", the DDC bucket its value lives in - it is
+ * no asset of its own, and every step of the file's records reads it - known by its builder alone, so the step of a record
+ * the registry no longer has (a deleted model's, kept in BuildState until a GC) is counted there too; any other step under
+ * its asset's type.
+ */
+FString GetStepBucket (const assets::CRegistryView& View, const assets::SBuildStateEntry& Entry)
+{
+	const FStringView asset = Entry.Step.Asset.View();
+	if (asset.Find('#') == FStringView::NotFound)
+	{
+		for (const assets::SImporterDesc& importer : assets::GetImporters())
+		{
+			const FString builder = assets::GetTranslateBuilder(importer);
+			if (!builder.IsEmpty() && builder == Entry.Step.Builder)
+			{
+				return "Intermediate";
+			}
+		}
+	}
+	return GetStepAssetType(View, asset);
+}
+
+/**
  * size --ddc (M8 decision 30; §11.7's size model, its DDC half): per asset type, the DDC values the mount's BuildState
  * points at - every step's latest record (a failed step's last good values included), read without writing - each
  * value once by its raw hash (a texture variant's mip 0 that equals its image's is one value), with its stored and raw
@@ -647,7 +686,7 @@ int32 RunSizeDdc (CCommandletContext& Context)
 	const bool bRead = assets::CBuildStateLog::ReadEntries(log, [&] (const assets::SBuildStateEntry& Entry)
 	{
 		++steps;
-		SDdcValueTotal& type = byType[GetStepAssetType(view, Entry.Step.Asset.View())];
+		SDdcValueTotal& type = byType[GetStepBucket(view, Entry)];
 		for (const assets::SDdcValueLocation& value : Entry.Locations)
 		{
 			type.Add(value);

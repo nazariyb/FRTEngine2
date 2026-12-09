@@ -348,7 +348,7 @@ const SDiagnostic* FindProblem (const SMigrateResult& Result, FStringView Subjec
 
 // A recording (format v1) of one use of the material at MaterialPath (GUID Guid) by a model, with Default as its default.
 std::filesystem::path WriteRecording (const CMaterialProject& Project, FStringView Name, FStringView Guid, FStringView MaterialPath,
-	const graphics::SMaterial& Default)
+	const graphics::SMaterialFields& Default)
 {
 	graphics::SMaterialUse use;
 	use.Guid = *SGuid::Parse(Guid);
@@ -412,7 +412,7 @@ TEST(MigrateMaterials, AV3NullIsLeftOutAndTheCompareAgreesWithTheRuntimesReadUnd
 {
 	CMaterialProject project("Нулі матеріалу");
 	project.WriteAsset("Materials/Nulls.frtmat.yml", NullsBytes, OtherGuid);
-	graphics::SMaterial imported;
+	graphics::SMaterialFields imported;
 	imported.BaseColorTexturePath = "../Textures/Rock.png";
 	imported.NormalTexturePath = "../Textures/Moss.png";
 	imported.Roughness = 0.3f;
@@ -467,7 +467,7 @@ TEST(MigrateMaterials, RefusedFilesAreLeftAsTheyAreWhileTheOthersAreConvertedAnd
 		EXPECT_EQ(project.Read("Materials/Glow.frtmat.yml"), GlowBytes);
 		EXPECT_EQ(project.Read("Materials/Камінь.frtmat.yml"), StoneV4);
 	}
-	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterial());
+	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", graphics::SMaterialFields());
 	const std::filesystem::path uses[] = { recording };
 	CMigrateRig rig(project, true);
 	ASSERT_TRUE(rig.bOpened);
@@ -531,7 +531,7 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 	CMaterialProject project("Різниця матеріалу");
 	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneBytes, StoneGuid);
 	project.WriteAsset("Materials/Glow.frtmat.yml", GlowBytes, ChildGuid);
-	graphics::SMaterial translucent;
+	graphics::SMaterialFields translucent;
 	translucent.Emissive = SColor(0.0f, 0.0f, 0.0f, 0.5f);
 	const std::filesystem::path recording = WriteRecording(project, "Glow-uses.txt", ChildGuid, "/Project/Materials/Glow.frtmat.yml", translucent);
 	const std::filesystem::path uses[] = { recording };
@@ -832,7 +832,8 @@ TEST(MigrateMaterials, BothStepsRunUnderTheNoneProvider)
 
 // A second `migrate --all` (both steps available, as C7's builds have them) changes no byte or modification time, the
 // ledger's included, and reports 0 files; the first recorded both names, and texture-colorspaces' (available since C8;
-// --all runs it last, and it finds Rock.png already in the Srgb space the albedo slot needs).
+// it finds Rock.png already in the Srgb space the albedo slot needs) and model-materials' (available since C9; --all
+// runs it last, and the project has no model).
 TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 {
 	std::vector<SMigrationStep> table(GetMigrationSteps().begin(), GetMigrationSteps().end());
@@ -866,13 +867,15 @@ TEST(MigrateMaterials, ASecondMigrateAllChangesNoByteOrTimeAndReportsNoFile)
 	};
 	std::vector<SMigrateResult> first;
 	ASSERT_TRUE(runAll(first));
-	ASSERT_EQ(first.size(), 3u);
+	ASSERT_EQ(first.size(), 4u);
 	EXPECT_EQ(first[0].Changed, 1u) << Describe(first[0]).CStr();
 	EXPECT_EQ(first[1].Changed, 1u) << Describe(first[1]).CStr();
 	EXPECT_EQ(first[2].Changed, 0u) << Describe(first[2]).CStr();
+	EXPECT_EQ(first[3].Changed, 0u) << Describe(first[3]).CStr();
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 	FString after;
-	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("texture-colorspaces") };
+	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("model-materials"),
+		FString("texture-colorspaces") };
 	ASSERT_TRUE(EmitMigrations(all, after));
 	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), after);
 

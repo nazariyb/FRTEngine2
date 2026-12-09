@@ -32,8 +32,16 @@ struct SRegisterContext;
  * a memory class's budget and evictions. Core's types implement them (Assets/Types/: data assets, tables and raw files in
  * M6; textures M8, meshes and models M9a), registered as SAssetTypeInfo::Runtime.
  *
- * Not module ABI in v9 (decision 2): IAssetType's GPU half changes in M8 and its mesh payloads in M9a, so a game's asset
- * types open with v10, and the registrar's AssetTypes member refuses every registration until then.
+ * Module ABI from v10 (M9a decision 7; Engine/GameModule.h): IAssetType's vtable as built in M9a (~IAssetType, GetInfo,
+ * Decode, Finalize, Unload, GetPlaceholder, GetPool, GetReloadCost) and the layouts it passes - EPlaceholder, EDecodeResult,
+ * EFinalizeResult, ETrimReason, SIssueOrder, SDecodeInput, SDecodeOutput, SFinalizeContext (with its function pointers),
+ * SUnloadContext, SResidencyContext, SAssetTypeInfo with EAssetRole and EReloadPolicy, and Assets/Runtime/AssetHeap.h's
+ * SAssetHeapBlock, SAssetHeapTag, EAssetHeapClass and CAssetHeap::Allocate - are pinned by
+ * Core-Test/Engine/GameModuleAbiTest.cpp. The rule: IAssetType is frozen at v10 (a new virtual Core calls needs a bump);
+ * the contexts grow only by appending members a game type may ignore. IResidencyPool, ITexturePool and IGeometryPool are
+ * implemented and called by Core only and are not module ABI: a game asset type's GetPool() answers null, so its slots
+ * are CpuData (the registrar refuses one that answers non-null), and a game reaches GPU data only by importing Core's
+ * frt.Texture and frt.Mesh assets.
  *
  * The pipeline around these calls (G6's CStreamableManager): the dispatcher reads a slot's chunks into CAssetHeap blocks;
  * a worker task decompresses zstd chunks and, in Debug and Development, checks each chunk's raw hash (decision 14: the
@@ -125,8 +133,15 @@ struct SDecodeOutput
  * bDeterministic the type takes fixed steps and ignores time (§8.10), otherwise it returns Continue once the platform
  * clock passes DeadlineSeconds (0: no deadline). ResolveId maps an import as authored (a GUID and sub-id from the cooked
  * import table) to its canonical SAssetId64 through the catalog's alias index (decision 22); FindSlot gives the slot of a
- * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle. ErrorCode and ErrorText report
- * a Failed result.
+ * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle; for a transient
+ * (CStreamableManager::CEngineAccess::RegisterTransient, M9a decision 34) it gives each import's slot by its authored id
+ * whatever that slot's state, so the type decides what a Failed or still-loading import means. ErrorCode and ErrorText
+ * report a Failed result.
+ *
+ * A payload that keeps a handle FindSlot gave (a model's mesh and materials) names that slot: the manager records the
+ * slots each Finalize took, and a Cached owner whose recorded slot went is not revived in place but loads again in its
+ * own slot, Finalize running again and ContentVersion + 1 (M9a decision 2); an owner whose payload names only ids
+ * revives with no Finalize.
  *
  * Owner (M8 decision 19): the live slot the payload is for - a reload's shadow, a hidden slot of its own, finalizes for the
  * slot it swaps into, so a type that keys state outside the payload (the GpuTextures pool, by HAsset) keys it by Owner;
@@ -204,6 +219,16 @@ public:
 	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const = 0;
 	// Main thread: builds the payload into InOutPayload (or adopts In's worker-built one), resolving imports through Ctx.
 	// Called again after Continue with the same In (moved back by the pipeline) and the InOutPayload it left.
+	// The reload cutoff rests on it (M9a amendment G4): Finalize builds its payload from In's bytes and what Ctx answers
+	// alone (ResolveId, FindSlot, the fixed columns of a slot FindSlot gave). So in a host with a build provider (dev) the
+	// manager may drop a reload of an EReloadPolicy::SwapPayload type before it reads anything: when the rebuilt values are
+	// stored ones (not a transient build's blocks in memory) equal by raw hash and size to those the payload was decoded
+	// from, and its hard closure, ResolveId answers, type and worker-pool epoch are unchanged - such an equal-bytes rebuild
+	// of a sub-asset reaches no Finalize and no replacement - unless the type's pool answers that its copy of the payload
+	// is not current (IResidencyPool::IsCopyCurrent: a failed GPU write is retried). Any other reload finalizes again, so
+	// Finalize may still be handed the bytes it was handed before. Anything else that should shape a payload (a setting, a
+	// cvar, game state) reaches it as a build input, so its bytes change; a type whose payload copies data out of its
+	// dependencies declares EReloadPolicy::RefinalizeDependents, whose reloads are never cut off.
 	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const = 0;
 	// Main thread: destroys a payload Finalize made (with the type's code: a module's payloads unload before its image
 	// goes, §6.7). A type with GPU objects never touches a device here: it tells its pool (the texture type:
@@ -228,7 +253,18 @@ public:
 
 	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
 	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
+	// The bytes of the slots whose pool this is: the input of its budget, eviction and admission. CpuData's counts only the
+	// slots whose type's GetPool() is null; every slot's CPU bytes, a GPU pool's slots' included, are its separate charged
+	// figure (CCpuDataPool::GetChargedBytes, M9a decision 23).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
+	/**
+	 * Whether the pool's copy of Owner's payload (a GPU pool's resource, written from what its type's Finalize admitted)
+	 * shows the payload Owner holds, or is on its way to: false from a failed write of that copy, or from a replacement that
+	 * superseded it while it was still pending and was then dropped unpublished, until a newer copy is admitted. The
+	 * manager's reload cutoff asks it (M9a amendment G4): a reload that would make the same payload is still the retry of
+	 * an upload that failed. Main thread. A pool that keeps no copy of its own (CpuData) answers true.
+	 */
+	[[nodiscard]] virtual bool IsCopyCurrent (HAsset Owner) const { (void)Owner; return true; }
 	// Inside the CPU Pump (step 8): the pool's own bookkeeping. Eviction and admission are the manager's, for every pool
 	// (M8 decision 49): after this tick it evicts the pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it
 	// holds Background and Normal requests while the pool of any of their entries is over budget. A pool's charge drops
@@ -246,9 +282,9 @@ public:
 
 /**
  * The registrar member SGameTypeRegistrar::AssetTypes (SAssetTypeRegistrar, Engine/GameTypes.h) for the module Context
- * names, in every configuration: in v9 its Register refuses every registration with one warning naming the module and M9a
- * (game asset types open with ABI v10, decision 2) and never calls into the object, whose vtable is not v9 ABI. Context is
- * kept by address until the module's registration returns. Defined with the registrar's assembly (Engine/GameModule.cpp).
+ * names, in every configuration: from v10 MakeModuleAssetTypeRegistrar's (Assets/AssetTypes.h; M9a decision 8), which
+ * registers a game asset type as its module's own. Context is kept by address until the module's registration returns.
+ * Defined with the registrar's assembly (Engine/GameModule.cpp).
  */
 [[nodiscard]] FRT_CORE_API SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context);
 SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext&& Context) = delete;

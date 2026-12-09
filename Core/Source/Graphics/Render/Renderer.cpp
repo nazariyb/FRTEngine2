@@ -13,6 +13,7 @@
 #include "EnginePaths.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MeshType.h"
 #include "Assets/Types/TextureType.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
@@ -323,12 +324,15 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 		frt_assert(!bCommandListRecording);
 		assets::CStreamableManager* const attached = &attachedAssets->GetStreamableManager();
 		CGpuTexturePool& textures = Scene->GetTextures();
-		// M8 decision 16: the scene's claims go first (the pool keeps its resources), then the pool drains - its queued
-		// writes dropped with their blocks, its issued batches waited for (at most 10 s) - and refuses Admit from here until
-		// it unregisters, since a texture held elsewhere (a game's TAssetPtr) can still finalize during the pump below while
-		// no frame records and no GPU tick runs.
+		CGpuGeometryPool& geometry = Scene->GetGeometry();
+		// M8 decision 16: the scene's claims go first (the pool keeps its resources), then the pools drain in their
+		// registration order - textures, then geometry (M9a decision 24) - each dropping its queued writes with their
+		// blocks, waiting for its issued batches (at most 10 s) and refusing Admit from here until it unregisters, since a
+		// texture or mesh held elsewhere (a game's TAssetPtr) can still finalize during the pump below while no frame
+		// records and no GPU tick runs.
 		Scene->ReleaseAssetClaims();
 		(void)textures.DrainForDetach(kAssetsDetachTimeoutSeconds);
+		(void)geometry.DrainForDetach(kAssetsDetachTimeoutSeconds);
 		// Nothing may still be reading into or ticking what the renderer is about to release. The outermost wait, outside
 		// any frame, so a full pump each round: a Wait-scope pump publishes nothing (design §8.11), and a slot it finalized
 		// would keep the manager from ever reporting idle.
@@ -368,6 +372,14 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 			assets::SetTexturePool(nullptr);
 		}
 		textures.ReleaseAll();
+		// The GpuGeometry pool the same way, after the textures (M9a decision 24): a mesh loaded after this is CPU-only, and
+		// every buffer and BLAS goes through Destroy or DeferRelease.
+		access.UnregisterPool(geometry);
+		if (assets::GetInstalledGeometryPool() == &geometry)
+		{
+			assets::SetGeometryPool(nullptr);
+		}
+		geometry.ReleaseAll();
 		// The flush is unconditional (decision 16): a frame still recording here, which the contract rules out (asserted
 		// above), is abandoned first - nothing of it executes - so that the flush can run and no executed list is left waiting
 		// on a fence of the GPU queues AttachGpuDevice(nullptr) destroys.
@@ -395,6 +407,13 @@ void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 		access.RegisterPool(textures);
 		textures.Attach(access.GetIoDispatcher(), streamable->GetDesc().Gpu);
 		assets::SetTexturePool(&textures);
+		// The GpuGeometry pool (M9a decision 24), after the textures: registered (its TickGpu runs after theirs), handed the
+		// dispatcher and the GPU settings (its budget ComputeGpuPoolBudgets' Geometry share), and installed for the mesh asset
+		// type, whose Finalize admits each mesh's CPU streams from now on.
+		CGpuGeometryPool& geometry = Scene->GetGeometry();
+		access.RegisterPool(geometry);
+		geometry.Attach(access.GetIoDispatcher(), streamable->GetDesc().Gpu);
+		assets::SetGeometryPool(&geometry);
 		Scene->SetAssets(Manager);
 		// Through the same pointer the device went through (decision 40). The lambda is the renderer's, so it may make the
 		// manager's engine access, which the scene may not.
@@ -819,7 +838,7 @@ void CRenderer::PrepareScene ()
 	frt_assert(bCommandListRecording);
 	// The programs the file watcher reported changed (dev builds), built again before the scene and
 	// the views use them. A material's reload is the asset pipeline's (asset-manager M7 decision 23):
-	// its Finalize writes the live object, which the GPU scene sees by its Version (below).
+	// a reload swaps in a new payload, which the GPU scene sees by its slot's ContentVersion (below; M9a decision 33).
 	if (Pipelines.RebuildChangedPrograms())
 	{
 		ResetAccumulation();
@@ -846,7 +865,7 @@ void CRenderer::PrepareScene ()
 		{
 			++SceneEpoch;
 		}
-		// A material the scene already drew was reloaded (its Version moved, M7 decision 23): every view's histories restart,
+		// A material the scene already drew was reloaded (its ContentVersion moved, M7 decision 23): every view's histories restart,
 		// as for a rebuilt program, before any view renders this frame.
 		if (Scene->HasMaterialVersionChanged())
 		{

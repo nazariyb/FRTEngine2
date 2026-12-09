@@ -2,10 +2,14 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
+#include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/Targets.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Functional/UniqueFunction.h"
@@ -47,7 +51,6 @@ class CDocumentSet;
 class CFileWatcherService;
 class CIoDispatcher;
 class CLoadSet;
-class CMaterialBridge;
 class CMountTable;
 class CStreamableManager;
 class ICatalog;
@@ -109,12 +112,18 @@ struct SAssetStageDesc
 	std::filesystem::path CookedContentDir;
 };
 
-// What the stage's loads and builds come to, for the hosts' "[module] reload: ..." line (decision 27).
+// What the stage's loads and builds come to, for the hosts' "[module] reload: ..." line (M6 decision 27; M9a decision 44's
+// counters: the process's Assimp imports and the installed GpuGeometry pool's, zero where none is installed).
 struct SAssetStageFigures
 {
-	uint32 Resident = 0u;   // slots Ready or Cached
-	uint64 Builds = 0u;     // builder runs since the stage started (dev)
-	uint64 Reads = 0u;      // I/O groups issued since the stage started
+	uint32 Resident = 0u;              // slots Ready or Cached
+	uint64 Builds = 0u;                // builder runs since the stage started (dev)
+	uint64 Reads = 0u;                 // I/O groups issued since the stage started
+	uint64 Imports = 0u;               // Assimp imports in the process (assets::GetModelImportsCount)
+	uint32 CookedMeshUploads = 0u;     // the pool's writes of cooked meshes' buffers
+	uint32 CookedBlasBuilds = 0u;      // the pool's BLAS builds over cooked meshes
+	uint32 TransientMeshes = 0u;       // the transient meshes the pool gave a GPU use
+	std::vector<assets::HAsset> ResidentSlots;   // the Ready or Cached slots ("slots revived" counts those resident again)
 };
 
 /**
@@ -133,10 +142,8 @@ struct SAssetStageFigures
  *   then the I/O backend, the dispatcher over CDdcChunkSource (dev) or CLooseChunkSource (cooked), the build service (dev,
  *   CreateBuildService), the slot table (and, cooked, every record's slot at its record index, §8.2), the streamable
  *   manager over CRegistryCatalog or the cooked registry with the stage's Global and Module sets, CAssetManager over both,
- *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, the
- *   material bridge (Assets/Types/MaterialType.h; M7 decision 4), installed with SetMaterialBridge after remembering the
- *   bridge installed before it (a texture the asset decides is its id, which the GPU scene claims: M8 decision 11), and
- *   the [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count |
+ *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, and the
+ *   [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count |
  *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), and M8 decision 35's UploadBudgetMB (96),
  *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), which SStreamableDesc::Gpu carries to the renderer's
  *   GpuTextures pool; a host with a GPU pool (not Headless) warns once when IoStagingMB is below 16. It logs `[assets]
@@ -149,22 +156,25 @@ struct SAssetStageFigures
  * Exit (decision 6). UnloadGameModuleForExit first (in dev, while the renderer still has the GpuTextures pool installed,
  * M8 decision 31's `[assets] textures: claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>,
  * issue-order breaks <o>, claim-order breaks <k>, uploaded <u> MiB, peak staging <s> MiB` from ITexturePool::GetStats;
+ * then in every configuration M9a decision 44's `[assets] geometry: used <c> (cooked <k>, transient <t>), published <p>,
+ * replaced <r>, released <l>, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b> (cooked <bk>), compacted
+ * <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` from IGeometryPool::GetStats, zeros without a pool;
  * CEngine has had the GPU scene drop its claims already): the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
  * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
  * through the full barrier, whose ReleaseImage destroys
- * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked`. Nothing is destroyed and
+ * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked, cpu data charged <c> MiB`
+ * (M9a decision 23: every slot's CPU bytes, CCpuDataPool::GetChargedBytes). Nothing is destroyed and
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
- * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the material
- * bridge put back to the one installed before StartUp (null outside tests) and destroyed (its live materials stay valid
- * for whoever still holds them), the data types' pool and table placeholders released, then the asset manager, the
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
+ * types' pool and table placeholders released, then the asset manager, the
  * streamable manager, the build service (after M7 decision 31's exit lines in dev: `[assets] ddc verify: <n> checked, <m>
  * differed (BUILD002)` when [Ddc] Verify is above 0, and always `[assets] builds: <b> run, <d> ddc hits, <s> state hits
- * (<m> main thread), <a> state appends, <i> images decoded`, from its counters - the state hits on the main thread and on
- * workers together, then the main thread's fast path alone - and the texture kernel's process-wide decode count, M8
- * decision 31), the
+ * (<m> main thread), <a> state appends, <i> images decoded, <t> translated, <im> imports`, from its counters - the state
+ * hits on the main thread and on workers together, then the main thread's fast path alone - the texture kernel's
+ * process-wide decode count, M8 decision 31, and M9a decision 44's Translate runs and Assimp imports), the
  * dispatcher, the chunk source, the backend, the slot table (every exported slot function a no-op from then on), the
  * catalog and the registry (CAssetRegistry::ShutDown, no second snapshot), the VCS providers and the owner locks. The
  * build service goes before the dispatcher and the chunk source it publishes into and closes files through
@@ -216,13 +226,10 @@ public:
 	// SGameContext::Assets and ::ModuleAssets (asserted: between a successful StartUp and ShutDown).
 	[[nodiscard]] assets::CAssetManager& GetAssets () const;
 	[[nodiscard]] assets::CLoadSet& GetModuleAssets () const;
-	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - from M7 the material
-	// façade's materials (M7 decisions 6, 48). ShutDown and the exit barrier clear it before their leak reports. Asserted:
-	// between a successful StartUp and ShutDown.
+	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - the fonts and the
+	// defaults (M9a decision 35: the material façade's materials left it with the bridge). ShutDown and the exit barrier
+	// clear it before their leak reports. Asserted: between a successful StartUp and ShutDown.
 	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
-	// The stage's material bridge (M7 decision 4), installed from StartUp to ShutDown: what CEngine attaches the material
-	// façade with (decision 48). Null before StartUp made it and after ShutDown.
-	[[nodiscard]] assets::CMaterialBridge* GetMaterialBridge () const noexcept;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
@@ -236,6 +243,17 @@ public:
 	// UpdateTransientBuilds with bAll).
 	void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
 	[[nodiscard]] SAssetStageFigures GetFigures () const;
+
+	/**
+	 * The engine's door to CStreamableManager::CEngineAccess::RegisterTransient (M9a decision 34) for engine code outside the
+	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials, the material
+	 * façade's missing-material transient: one slot of the asset type named AssetType in Manager's type registry (its index
+	 * there; its reflected type the one of the same name) over Chunks (the Header first) with Imports, published Now (Ready or
+	 * Failed on return). The same registration, not a second one. An empty handle when the registry has no such type. Main
+	 * thread; never inside Finalize, Unload, a pool tick or a registry callback.
+	 */
+	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
+		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});
 
 	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
 	/**
@@ -252,16 +270,31 @@ public:
 	 * The host's first BuildWorld ran: the first Pump after it, from the second on (the renderer's first frame after
 	 * BuildWorld, which claims the world's textures, comes after the first), in which the asset manager is idle
 	 * (CAssetManager::IsIdle, every registered pool included) logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>,
-	 * raw <r>, material <a>, texture <t>), failed <m>, sync loads <k>` - n the distinct assets published since StartUp
-	 * (fonts that dropped to the soft cache count), d of them data
-	 * assets and tables, r raw files, a materials (M7: the material façade's, loaded through the manager), t textures (M8:
-	 * the GPU scene's claims); m the loads failed (FailedTotal), k the synchronous loads outside a loading phase
-	 * (SyncLoadsInGameplay).
+	 * raw <r>, material <a>, texture <t>, model <o>, mesh <s>), failed <m>, sync loads <k>` - n the distinct assets published
+	 * since StartUp (fonts that dropped to the soft cache count) plus the transient models and meshes resident then, d of
+	 * them data assets and tables, r raw files, a materials (the catalog's; a transient default material is not counted), t
+	 * textures (M8: the GPU scene's claims), o models and s meshes (M9a decision 44: cooked and transient alike); m the
+	 * loads failed (FailedTotal), k the synchronous loads outside a loading phase (SyncLoadsInGameplay).
 	 */
 	void NoteWorldBuilt ();
-	// Decision 27's line around a host's module reload: `[module] reload: resident <a> -> <b>, builds <n>, reads <m>`, a
-	// from Before (GetFigures before the reload path began), the rest from now.
-	void LogModuleReload (const SAssetStageFigures& Before) const;
+	/**
+	 * Decision 27's line around a host's module reload, M9a decision 44's form: `[module] reload: resident <a> -> <b>, builds
+	 * <n>, reads <m>, imports <i>, cooked mesh uploads <u>, cooked blas builds <bb>, transient meshes <t>, slots revived <v>,
+	 * frames <f>` - a from Before (GetFigures before the world was dropped), the rest from now, each a delta from Before
+	 * (slots revived: Before's resident slots resident again), Frames the rebuilt world's rendered frames so far. The hosts
+	 * print it at the end of the rebuilt world's fourth rendered frame (its first CGpuScene::Update is frame 1; a compaction
+	 * requested there runs at frame 4), a host without a renderer at the end of the reload's first frame.
+	 */
+	void LogModuleReload (const SAssetStageFigures& Before, uint32 Frames) const;
+	/**
+	 * Decision 44's timing for both hosts: arms that line with Before, and the first Pump that finds RenderedUpdates() at
+	 * least 4 above what it answers now (the rebuilt world's fourth rendered frame done: the renderer's CGpuScene Update
+	 * count) prints it with those frames; without RenderedUpdates (a host without a renderer) the next Pump prints it with
+	 * frames 1. A new arm replaces one still waiting. UnloadGameModuleForExit prints one still armed with the frames rendered
+	 * so far (a run that ends right after the fourth frame, before the next Pump, keeps its line; one that ends earlier shows
+	 * fewer frames), while the renderer is still there; ShutDown drops one only when no exit ran.
+	 */
+	void ArmModuleReloadLine (const SAssetStageFigures& Before, TUniqueFunction<uint64 ()> RenderedUpdates);
 	/**
 	 * Decision 25, the editor's half: Documents' unsaved edits load as transient builds (CBuildService::RunTransient: the
 	 * document's builder over a copy of its working tree, never written to the DDC or BuildState; a result publishes only
@@ -278,6 +311,9 @@ public:
 	struct SImpl;
 
 private:
+	// The armed module-reload line when it is due (ArmModuleReloadLine's rule), or with whatever was rendered, bAtExit.
+	void FlushModuleReloadLine (bool bAtExit);
+
 	std::unique_ptr<SImpl> Impl;
 };
 }

@@ -36,8 +36,21 @@ class IReflectedAccess;
  *   file's size, and (M7) a material slot's entry in the installed material bridge - a copy of its decoded
  *   SMaterialData, with a note naming the live SMaterial's Version and address, the leaves its present mask decides
  *   and where the other fields come from (the first caller's default, or SMaterial's). The view also rebuilds when the
- *   live Version or the installed bridge changes, so a late default's re-apply shows. References in a payload are shown
- *   as the catalog names their targets.
+ *   live Version or the installed bridge changes, so a late default's re-apply shows. (M8, piece V8) A texture slot's
+ *   payload, graphics::STexture (size, mips, colour space, format, mean colour, tight and footprint bytes), with the
+ *   installed GpuTextures pool's state for it (assets::ITexturePool::GetSlotState: queued, written, published, failed, the
+ *   SRV, the bytes it charges), rebuilt when that state changes too. References in a payload are shown as the catalog
+ *   names their targets. (M9a, piece V9; decisions 3, 4, 21-25, 33) A mesh slot's payload, graphics::SMesh (its counts,
+ *   sections, bounds, vertex and RT layouts, whether it has an RT stream, its CPU bytes), with the installed GpuGeometry
+ *   pool's state for it (assets::IGeometryPool::GetSlotState: admitted, GPU uses, queued, published and the ContentVersion
+ *   its buffers were written from, failed, the GPU bytes it charges, the raw SRVs); a model slot's, graphics::SRenderModel:
+ *   its mesh and its materials, each a link to its slot (GetPayloadLinks: the window draws them as buttons that select it);
+ *   a material slot's v10 view, its payload's fields with each texture's id and mount path (links too) and the leaves the
+ *   payload holds away from SMaterial's defaults - the cooked present mask itself is not kept past Decode;
+ * - the installed GpuTextures and GpuGeometry pools' figures beside the manager's stats (M8: published, pending, staging,
+ *   charged; M9a: meshes used, published and pending, their GPU bytes, BLASes, the main thread's geometry wait), and the
+ *   CpuData pool's charge of every slot beside its resident bytes (M9a decision 23: a texture's or a mesh's CPU copy is
+ *   charged too, though only the CpuData pool's own slots count against its budget).
  *
  * CLoadedAssetsModel is the window without ImGui (what Core-Test checks: the rows it would draw); CLoadedAssetsPanel draws
  * it (ImGui builds; Headless builds declare Draw and define nothing). Both read the streamable manager the caller passes -
@@ -74,7 +87,19 @@ struct SLoadedAssetSet
 	FString Name;               // the set's name ("Global", "World:Sponza"); "set <tag>" when it is gone
 	uint32 Tag = 0u;
 	uint32 Slots = 0u;
-	uint64 ResidentBytes = 0u;  // the CpuData charges of its slots
+	uint64 ResidentBytes = 0u;  // its slots' CPU charges (the CpuData column, every slot's since M9a decision 23: CLoadSet::GetResidentBytes)
+};
+
+// Another slot the selected payload names (M9a, piece V9): a model's mesh and materials (by the payload's handles: a transient's
+// slot no id lookup finds), a material's textures (by id) - what the window draws as a button that selects it. Slot is invalid
+// when no live slot has it (a texture never claimed, a handle's slot that went).
+struct SLoadedAssetLink
+{
+	FString Role;               // "mesh", "material 0", "albedo.texture"
+	assets::HAsset Slot;
+	assets::SAssetId64 Id;
+	FString Name;               // the catalog's debug name of its id
+	assets::EAssetState State = assets::EAssetState::Registered;
 };
 
 // One field of the selected payload as the window shows it: its path and its value as one line (ui::FormatReflectedValue).
@@ -122,6 +147,9 @@ public:
 	void SetSort (ELoadedAssetsSort Sort, bool bDescending);
 
 	[[nodiscard]] const assets::SStreamingStats& GetStats () const noexcept;
+	// Every slot's CPU charge (CCpuDataPool::GetChargedBytes, M9a decision 23), beside the stats' CpuDataResidentBytes (the CpuData
+	// pool's own slots, what its budget acts on).
+	[[nodiscard]] uint64 GetCpuDataChargedBytes () const noexcept;
 	[[nodiscard]] std::span<const SLoadedAssetSet> GetSets () const noexcept;
 	// The "file:line" of each synchronous load counted outside a loading phase, sorted.
 	[[nodiscard]] std::span<const FString> GetSyncLoadLocations () const noexcept;
@@ -169,6 +197,8 @@ public:
 	[[nodiscard]] FStringView GetPayloadNote () const noexcept;
 	// The payload's top-level fields as one line each (what the view draws, flattened): false when there is no accessor.
 	bool DescribePayload (std::vector<SLoadedAssetField>& Out) const;
+	// The other slots the selection's payload names (a model's mesh and materials, a material's textures), read with the view.
+	[[nodiscard]] std::span<const SLoadedAssetLink> GetPayloadLinks () const noexcept;
 
 	struct SImpl;
 

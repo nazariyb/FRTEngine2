@@ -840,6 +840,13 @@ std::optional<SCatalogEntry> CCookedRegistry::Find (SAssetId64 Id) const
 	return Impl->Entries[*record];
 }
 
+std::optional<SAssetId> CCookedRegistry::FindAssetId (SAssetId64 Id) const
+{
+	// The mount checked that every record's Guid and SubId hash to its id.
+	const std::optional<uint32> record = Impl->FindRecord(Id.Value);
+	return record ? std::optional<SAssetId>(GetAssetId(*record)) : std::nullopt;
+}
+
 void CCookedRegistry::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const
 {
 	const std::optional<uint32> record = Impl->FindRecord(Id.Value);
@@ -863,7 +870,8 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) c
 	// names no file), the first file part PATHS holds deciding. Its label is a row key of that table (ResolveRow); a label
 	// holding ':' names an imported sub-asset, which answers only through its own PATHS entry, above: a cooked sub-asset's
 	// "file#label" (from M8, a texture's `variant:<Space>`: M8 decision 29) or a raw record's. One the cook has no record
-	// of (a glTF's image: until M9a, or a variant its target excludes) resolves to nothing.
+	// of (a glTF's image: or glTF-native mesh: entry, which nothing builds in M9a, or a variant or mesh its target excludes)
+	// resolves to nothing. From M9a a model's `mesh:#flat` and `material:` sub-assets answer through their own entries.
 	for (uint32 split = MountPath.Len(); split > 1u; --split)
 	{
 		if (MountPath[split - 1u] != '#')

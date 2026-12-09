@@ -82,7 +82,7 @@ NARROW = r'(CStr|GetData|data)\(\)'
 # Third-party calls that open a file by narrow name, whatever produced the name. Each has a UTF-16 route in
 # the engine: stbi_load_from_memory on the bytes the Texture builder is given, YAML::Load on
 # platform::ReadFileText, AddFontFromMemoryTTF on ReadFileBytes, CImGuiLayer's own ini file I/O,
-# CAssimpWideIOSystem.
+# AssimpRecordingIo's I/O system (Assets/Pipeline/Importers, M9a decision 18).
 NARROW_FILE_APIS = (r'\bstbi_(load|load_16|loadf|info|is_hdr|is_16_bit)\s*\(|\bstbi_write_(png|bmp|tga|jpg|hdr)\s*\('
                     r'|\bYAML::(LoadFile|LoadAllFromFile)\s*\(|\bAddFontFromFileTTF\s*\(|\baiImportFile\w*\s*\('
                     r'|\b(IniFilename|LogFilename)\s*=(?!=|\s*nullptr\b)')
@@ -96,7 +96,7 @@ GATES = [
      ['Containers/StringFwd.h', 'Containers/StringView.', 'Containers/String.', 'Containers/WideString.',
       'Platform/Platform.cpp', 'Platform/Platform.h', 'Platform/TextDecoding.cpp', 'Assets/Yaml/YamlString.h',
       'Reflect/DataTreeYaml.cpp',
-      'Graphics/AssimpWideIO.', 'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
+      'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
       'Core-Test/Assets/ArchiveTest.cpp']),
     # path.string() narrows through the code page: FString::FromPath(Path) instead.
     ('path-string', r'\.(u8|generic_|generic_u8)?w?string\(\)', []),

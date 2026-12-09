@@ -152,7 +152,8 @@ inline constexpr FStringLiteral MaterialLeafPaths[MaterialLeafCount] = {
 	return uint64 { 1u } << static_cast<uint32>(Leaf);
 }
 
-// Every leaf decided: what a model material's mask is from M9a (its base is an imported sub-asset).
+// Every leaf decided: the mask of a model's `material:` sub-asset, built from its intermediate (M9a decision 17), and so of
+// every material whose `base:` chain reaches one.
 inline constexpr uint64 MaterialAllLeavesMask = (uint64 { 1u } << MaterialLeafCount) - 1u;
 
 // The texture leaves, in leaf order: the order of a bridge entry's canonical texture ids (Assets/Types/MaterialType.h) and

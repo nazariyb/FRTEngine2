@@ -1058,7 +1058,8 @@ TEST(GatherTest, AMaterialsRootBaseIsOneBuildDeclaredEdgeWithoutPathAndNoTag)
 	EXPECT_EQ(FindTag(result.Tags, "base"), nullptr);
 	EXPECT_EQ(DoubleTag(result.Tags, "roughness"), 0.5);
 
-	// A sub-asset base is the builder's to judge (BUILD001 until M9a): gathering records whom it names.
+	// A sub-asset base is the builder's to judge (a model's `material:` entry builds from M9a, any other kind is BUILD001):
+	// gathering records whom it names.
 	const SAnalyzeResult sub = Gather(material, reflect::InvalidTypeId,
 		"$type: frt.Material\nbase: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, sub: \"material:Wood\" }\n");
 	ASSERT_EQ(sub.Edges.size(), 1u) << DescribeDiagnostics(sub).CStr();

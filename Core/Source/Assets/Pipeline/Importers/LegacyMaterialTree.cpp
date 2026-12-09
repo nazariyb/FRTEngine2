@@ -57,8 +57,8 @@ constexpr FStringLiteral MaterialTypeName = "frt.Material";
 constexpr FStringLiteral MaterialVersionText = "4";
 constexpr int32 LastLegacyVersion = 4;
 
-// The legacy keys decision 15 drops: nothing reads them (GpuScene reads none; SMaterial keeps their members from the caller's
-// default).
+// The legacy keys decision 15 drops: nothing reads them (GpuScene reads none; the live material keeps the caller default's
+// until the v10 bump, and only the legacy reader's record, SMaterialFields, holds what a file says).
 constexpr FStringLiteral DroppedKeys[] = { "shaders", "depth", "cull" };
 constexpr FStringLiteral ColourKeys[] = { "r", "g", "b", "a" };
 

@@ -3,9 +3,28 @@
 #include "Graphics/Render/Material.h"
 #include "Containers/Array.h"
 
+#include <span>
+
 
 namespace frt::graphics::mesh
 {
+namespace
+{
+// A generator's streams while it builds them; MakeMesh makes the mesh of them (M9a decision 3: every generator returns
+// through it).
+struct SMeshStreams
+{
+	TArray<SVertex> Vertices;
+	TArray<uint32> Indices;
+};
+
+SMesh Finish (const SMeshStreams& Streams)
+{
+	return MakeMesh(std::span<const SVertex>(Streams.Vertices.GetData(), Streams.Vertices.Count()),
+		std::span<const uint32>(Streams.Indices.GetData(), Streams.Indices.Count()));
+}
+}
+
 static void FlipTriangleWinding (TArray<uint32>& Indices)
 {
 	for (uint32 idx = 0; idx + 2u < Indices.Count(); idx += 3u)
@@ -19,7 +38,7 @@ static void FlipTriangleWinding (TArray<uint32>& Indices)
 // TODO: SubdivisionsCount is currently ignored; the cube is always generated without subdivisions.
 FRT_CORE_API SMesh GenerateCube(const Vector3f& Extent, [[maybe_unused]] uint32 SubdivisionsCount)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	constexpr uint32 vertexCount = 24u;
 	constexpr uint32 indexCount = 36u;
@@ -192,7 +211,7 @@ FRT_CORE_API SMesh GenerateCube(const Vector3f& Extent, [[maybe_unused]] uint32 
 	i[30] = 20; i[31] = 21; i[32] = 22;
 	i[33] = 20; i[34] = 22; i[35] = 23;
 
-	return result;
+	return Finish(result);
 }
 
 FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackCount)
@@ -200,7 +219,7 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 	frt_assert(SliceCount > 1u);
 	frt_assert(StackCount > 1u);
 
-	SMesh result;
+	SMeshStreams result;
 
 	constexpr uint32 polesCount = 2u;
 	const uint32 vertexCount = (SliceCount + 1u) * (StackCount - 1u) + polesCount;
@@ -303,12 +322,12 @@ FRT_CORE_API SMesh GenerateSphere(float Radius, uint32 SliceCount, uint32 StackC
 
 	FlipTriangleWinding(i);
 
-	return result;
+	return Finish(result);
 }
 
 FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	const uint32 subdivisions = math::Min<uint32>(SubdivisionsCount, 6u);
 
@@ -384,12 +403,12 @@ FRT_CORE_API SMesh GenerateGeosphere(float Radius, uint32 SubdivisionsCount)
 
 	FlipTriangleWinding(i);
 
-	return result;
+	return Finish(result);
 }
 
 FRT_CORE_API SMesh GenerateCylinder(float BottomRadius, float TopRadius, float Height, uint32 SliceCount, uint32 StackCount)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	// result.Vertices = TArray<SVertex>(24);
 	// result.Indices = TArray<uint32>(36);
@@ -457,12 +476,12 @@ FRT_CORE_API SMesh GenerateCylinder(float BottomRadius, float TopRadius, float H
 	_private::BuildCylinderCap(true, TopRadius, Height, SliceCount, v, i);
 	_private::BuildCylinderCap(false, BottomRadius, Height, SliceCount, v, i);
 
-	return result;
+	return Finish(result);
 }
 
 FRT_CORE_API SMesh GenerateGrid(float Width, float Depth, uint32 CellCountWidth, uint32 CellCountDepth)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	auto& v = result.Vertices;
 	auto& i = result.Indices;
@@ -518,12 +537,12 @@ FRT_CORE_API SMesh GenerateGrid(float Width, float Depth, uint32 CellCountWidth,
 		}
 	}
 
-	return result;
+	return Finish(result);
 }
 
 FRT_CORE_API SMesh GenerateQuad(float Width, float Depth)
 {
-	SMesh result;
+	SMeshStreams result;
 
 	auto& v = result.Vertices;
 	auto& i = result.Indices;
@@ -566,7 +585,7 @@ FRT_CORE_API SMesh GenerateQuad(float Width, float Depth)
 	i[0] = 0u; i[1] = 2u; i[2] = 1u;
 	i[3] = 0u; i[4] = 3u; i[5] = 2u;
 
-	return result;
+	return Finish(result);
 }
 
 void Subdivide(TArray<SVertex>& InOutVertices, TArray<uint32>& InOutIndices, uint32 SubdivisionsCount)

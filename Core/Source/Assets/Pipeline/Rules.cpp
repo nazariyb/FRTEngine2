@@ -2420,7 +2420,7 @@ namespace
  */
 constexpr uint32 RulesEngineVersion = 2u;   // 2: Importers.Exclude no longer makes a file quiet
 
-uint64 ComputeSemanticsHash (FStringView Target)
+uint64 ComputeSemanticsHash (std::span<const SImporterDesc> Importers, FStringView Target)
 {
 	FString bytes;
 	const auto add = [&bytes] (FStringView Text)
@@ -2429,10 +2429,13 @@ uint64 ComputeSemanticsHash (FStringView Target)
 		bytes += '\x1F';
 	};
 	add(FString::FromNumber(RulesEngineVersion));
-	for (const SImporterDesc& importer : GetImporters())
+	for (const SImporterDesc& importer : Importers)
 	{
 		bytes += '\x1E';
 		add(importer.Name);
+		// Its Analyze version: an upgraded importer's records must be analyzed again, and the warm scan reaches an unchanged
+		// file's AnalyzeStamp only through a re-evaluation (§5.3; GetSemanticsHash).
+		add(importer.AnalyzeVersion.ToString());
 		for (const FStringLiteral extension : importer.Extensions)
 		{
 			add(extension);
@@ -2507,7 +2510,8 @@ CRulesEngine::CRulesEngine (const CMountTable& InMounts, SRulesOptions InOptions
 	MountFiles.resize(mounts.size());
 	MountScopes.resize(mounts.size());
 	MountDiagnostics.resize(mounts.size());
-	SemanticsHash = ComputeSemanticsHash(Options.Target);
+	SemanticsHash = ComputeSemanticsHash(Options.SemanticsImporters.empty() ? GetImporters() : Options.SemanticsImporters, Options.Target);
+	Options.SemanticsImporters = {};   // the constructor's alone (SRulesOptions)
 }
 
 CRulesEngine::~CRulesEngine () = default;

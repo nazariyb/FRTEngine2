@@ -6,6 +6,8 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/ModelType.h"
 #include "Assets/Types/RawType.h"
 #include "Assets/Types/TextureType.h"
 
@@ -18,9 +20,11 @@
  * Core asset types that are document types (the input types follow in M10).
  *
  * The types loaded at run time register with their loader (SAssetTypeInfo::Runtime): frt.Raw, frt.DataAsset and
- * frt.DataTable (M6 piece H6), frt.Material (M7 decision 22) and frt.Texture (M8 decision 4) take their whole
+ * frt.DataTable (M6 piece H6), frt.Material (M7 decision 22), frt.Texture (M8 decision 4) and frt.Model and frt.Mesh (M9a
+ * decisions 2, 3: their payloads graphics::SRenderModel and graphics::SMesh from the v10 bump) take their whole
  * SAssetTypeInfo from their IAssetType (Assets/Types/), so the registered entry and the loader's GetInfo are one
- * description. frt.Material's names DocumentType frt.Material (the Document importer routes `$type: frt.Material` to it),
+ * description. frt.Mesh hands its streams to the GpuGeometry pool the renderer installs and is CPU-only in a host that
+ * installs none (the headless ones, M9a decision 37). frt.Material's names DocumentType frt.Material (the Document importer routes `$type: frt.Material` to it),
  * DocumentBuilder Material and its loader, for every host: the headless ones load materials through the same type.
  * frt.Texture's loader, beside it, is every host's too: it hands a texture to the GPU pool the renderer installs
  * (Assets/Types/TextureType.h), and fails it in a host that installs none (the headless ones).
@@ -38,8 +42,8 @@ void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry)
 		{ EAssetTypeIndex::Unknown, { .Name = "frt.Unknown" } },
 		{ EAssetTypeIndex::Raw, GetRawType().GetInfo() },
 		{ EAssetTypeIndex::Texture, GetTextureAssetType().GetInfo() },
-		{ EAssetTypeIndex::Model, { .Name = "frt.Model" } },
-		{ EAssetTypeIndex::Mesh, { .Name = "frt.Mesh" } },
+		{ EAssetTypeIndex::Model, GetModelAssetType().GetInfo() },
+		{ EAssetTypeIndex::Mesh, GetMeshAssetType().GetInfo() },
 		{ EAssetTypeIndex::Material, GetMaterialAssetType().GetInfo() },
 		{ EAssetTypeIndex::InputActionMap, { .Name = "frt.InputActionMap", .Role = EAssetRole::Primary, .PrimaryAlias = "InputMap" } },
 		{ EAssetTypeIndex::InputAction, { .Name = "frt.InputAction" } },

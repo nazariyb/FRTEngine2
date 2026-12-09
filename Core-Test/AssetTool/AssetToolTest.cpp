@@ -1442,10 +1442,11 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 // meta by its path on disk; migrate --all creates the others, skips that one, converts the legacy material's texture path
 // to a reference by GUID (material-refs, M7), renames the material to a .frt document whose meta keeps its GUID and names
 // the old path (documents.material, M7), finds its albedo texture already in the Srgb space its slot needs and writes no
-// meta for it (texture-colorspaces, M8) and records the four, while its preview runs metas alone (material-refs, documents
-// and texture-colorspaces wait for what metas would write); validate as the owner is then clean of errors; fix restores a
-// lost meta byte for byte from the verified copy the last writer's snapshot holds; resave --metas rewrites a hand-edited
-// meta; status names the provider and the metas pending; explain shows the meta.
+// meta for it (texture-colorspaces, M8), finds no model and writes nothing (model-materials, M9a) and records the five,
+// while its preview runs metas alone (material-refs, documents, texture-colorspaces and model-materials wait for what metas
+// would write); validate as the owner is then clean of errors; fix restores a lost meta byte for byte from the verified
+// copy the last writer's snapshot holds; resave --metas rewrites a hand-edited meta; status names the provider and the
+// metas pending; explain shows the meta.
 TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasThroughTheTool)
 {
 	RemoveMetasAndMigrations();
@@ -1481,7 +1482,8 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		EXPECT_EQ(count(preview.Output, "meta"), 3u) << preview.Output.CStr();
 		EXPECT_EQ(count(preview.Output, "material"), 0u) << preview.Output.CStr();
 		EXPECT_EQ(count(preview.Output, "texture"), 0u) << preview.Output.CStr();
-		for (const FStringView step : { FStringView("material-refs"), FStringView("documents"), FStringView("texture-colorspaces") })
+		for (const FStringView step : { FStringView("material-refs"), FStringView("documents"), FStringView("texture-colorspaces"),
+			FStringView("model-materials") })
 		{
 			uint32 waiting = 0u;
 			for (const reflect::CDataTree& line : ParseJsonLines(preview.Output))
@@ -1513,7 +1515,8 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(migrated.ExitCode, 0) << migrated.Output.CStr() << migrated.Errors.CStr();
 	EXPECT_EQ(count(migrated.Output, "meta"), 2u) << "the other texture and the material: " << migrated.Output.CStr();
 	EXPECT_EQ(read(stone), stoneMeta) << "a meta that exists is skipped";
-	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
+	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - model-materials\n"
+		"  - texture-colorspaces\n");
 	// material-refs (M7 decisions 16 and 17), over the metas the step before created: the material's texture path is now
 	// the texture's GUID with the path as its hint. Then documents (decision 18) renames the material and its meta to a .frt
 	// document without the legacy header, the meta keeping the GUID metas gave it and naming the old path.
@@ -1559,6 +1562,15 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
 	}
 	EXPECT_EQ(colourSummaries, 1u) << migrated.Output.CStr();
+	// Then model-materials (M9a decision 39): the project has no glTF model and no `_mat<N>` document, so it writes nothing
+	// and is complete and recorded.
+	uint32 modelSummaries = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(migrated.Output))
+	{
+		modelSummaries += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "model-materials" && JsonInt(line, "changed") == 0
+			&& JsonText(line, "complete") == "true" && JsonText(line, "recorded") == "true" ? 1u : 0u;
+	}
+	EXPECT_EQ(modelSummaries, 1u) << migrated.Output.CStr();
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });
 	EXPECT_EQ(owner.ExitCode, 0) << "warnings pass without --ci: " << owner.Output.CStr() << owner.Errors.CStr();

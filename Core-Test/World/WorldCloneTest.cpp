@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Graphics/ModelTestWorld.h"
 #include "Entity.h"
 #include "WorldScene.h"
 #include "ECS/Comp_Name.h"
@@ -8,6 +9,7 @@
 #include "ECS/World.h"
 #include "Graphics/Comp_Light.h"
 #include "Graphics/Model.h"
+#include "Assets/Runtime/SlotTable.h"
 #include "Math/Comp_LocalTransform.h"
 #include "Math/Comp_WorldTransform.h"
 
@@ -71,12 +73,14 @@ TEST(WorldClone, CopyIsIndependentOfTheSource)
 TEST(WorldClone, LegacyEntitiesAreDeepCopiesSharingTheirModels)
 {
 	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
 	CWorldScene source;
 	ASSERT_TRUE(source.Initialize());
 	memory::TRefShared<CEntity> lamp = source.SpawnEntity("Lamp");
 	lamp->Transform.SetTranslation(1.0f, 2.0f, 3.0f);
 	lamp->RotationSpeed = Vector3f(0.0f, 1.0f, 0.0f);
-	lamp->RenderModel->Model = memory::NewShared<graphics::SRenderModel>();
+	lamp->RenderModel->Model = models.MakeModel();
+	ASSERT_TRUE(lamp->RenderModel->Model.IsReady());
 	lamp->Light = memory::NewShared<graphics::Comp_Light>();
 	lamp->Light->Intensity = 4.0f;
 
@@ -88,13 +92,50 @@ TEST(WorldClone, LegacyEntitiesAreDeepCopiesSharingTheirModels)
 	EXPECT_EQ(copied.Id, lamp->Id);
 	EXPECT_EQ(copied.Name, "Lamp");
 	EXPECT_EQ(copied.Transform.GetTranslation().y, 2.0f);
-	// Immutable model data is shared; per-world components are not.
-	EXPECT_EQ(copied.RenderModel->Model.GetRawIgnoringLifetime(), lamp->RenderModel->Model.GetRawIgnoringLifetime());
+	// Immutable model data is shared - the same slot (M9a decision 45) - and per-world components are not.
+	EXPECT_EQ(copied.RenderModel->Model.GetHandle(), lamp->RenderModel->Model.GetHandle());
 	EXPECT_NE(copied.RenderModel.GetRawIgnoringLifetime(), lamp->RenderModel.GetRawIgnoringLifetime());
 	ASSERT_TRUE(copied.Light);
 	copied.Light->Intensity = 8.0f;
 	EXPECT_EQ(lamp->Light->Intensity, 4.0f);
 	EXPECT_FALSE(copied.Portal);
+}
+
+// M9a decision 45: a world clone shares handles - each cloned Comp_RenderModel's TAssetPtr names the source's slot, a legacy
+// entity's and an ECS one alike; no slot is made and no load issued, the model slots' public counts rise by exactly the
+// clone's copies and fall back once the clone is gone.
+TEST(WorldClone, AWorldCloneSharesItsModelHandlesAndMakesNoSlot)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CModelTestWorld models;
+	CWorldScene source;
+	ASSERT_TRUE(source.Initialize());
+	memory::TRefShared<CEntity> legacy = source.SpawnEntity("Legacy");
+	legacy->RenderModel->Model = models.MakeModel(2u);
+	CWorld& ecs = source.GetEcsWorld();
+	const EntityId modelled = ecs.Spawn();
+	ecs.Add<Comp_LocalTransform>(modelled);
+	ecs.Add<Comp_WorldTransform>(modelled);
+	ecs.Add<graphics::Comp_RenderModel>(modelled).Model = models.MakeModel(1u);
+	const assets::HAsset legacySlot = legacy->RenderModel->Model.GetHandle().Handle;
+	const assets::HAsset ecsSlot = ecs.Get<graphics::Comp_RenderModel>(modelled).Model.GetHandle().Handle;
+	ASSERT_TRUE(legacySlot.IsValid() && ecsSlot.IsValid());
+	const assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
+	const uint32 liveBefore = table.GetLiveCount();
+	const uint32 legacyRefs = table.GetCount(legacySlot, assets::ESlotCount::Public);
+	const uint32 ecsRefs = table.GetCount(ecsSlot, assets::ESlotCount::Public);
+	const uint64 requestsBefore = models.World.Get().GetStats().Requests;
+	{
+		const std::unique_ptr<CWorldScene> copy = source.Clone();
+		EXPECT_EQ(copy->GetEntities()[0]->RenderModel->Model.GetHandle().Handle, legacySlot);
+		EXPECT_EQ(copy->GetEcsWorld().Get<graphics::Comp_RenderModel>(modelled).Model.GetHandle().Handle, ecsSlot);
+		EXPECT_EQ(table.GetLiveCount(), liveBefore) << "the clone made no slot";
+		EXPECT_EQ(models.World.Get().GetStats().Requests, requestsBefore) << "and issued no load";
+		EXPECT_EQ(table.GetCount(legacySlot, assets::ESlotCount::Public), legacyRefs + 1u);
+		EXPECT_EQ(table.GetCount(ecsSlot, assets::ESlotCount::Public), ecsRefs + 1u);
+	}
+	EXPECT_EQ(table.GetCount(legacySlot, assets::ESlotCount::Public), legacyRefs) << "the clone's refs went with it";
+	EXPECT_EQ(table.GetCount(ecsSlot, assets::ESlotCount::Public), ecsRefs);
 }
 
 TEST(WorldClone, SimulatingTheCopyLeavesTheSourceUntouched)

@@ -21,8 +21,9 @@ namespace frt::assets::importers
 namespace
 {
 /**
- * One legacy texture reference (§4.4 "Legacy path references"): a path relative to the material's folder
- * (SMaterial::ResolveTexturePath), which ConvertLegacyMaterialTree returns instead of writing it into the tree. It becomes
+ * One legacy texture reference (§4.4 "Legacy path references"): a path relative to the material's folder (the legacy
+ * runtime's join, Meta/LegacyMaterialReader.h's ResolveLegacyTexturePath), which ConvertLegacyMaterialTree returns instead
+ * of writing it into the tree. It becomes
  * a Build | Path edge - resolved at commit through the registry's path index, Unresolved only while no record matches -
  * flags the record LegacyReferences, and adds a REF007 notice until `migrate material-refs` converts it. A reference the
  * runtime would read as a machine path (a drive, a rooted path, a '..' above the mount: no mount path) is no edge, only a

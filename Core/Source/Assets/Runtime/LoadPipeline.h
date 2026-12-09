@@ -51,7 +51,15 @@
  * The soft cache (§8.7): a Cached owner holds no refs, so a dependency of it may go meanwhile (its asset changed, or an
  * eviction). Every revival is a closure walk over the owner's dependency ids, which makes such a dependency again; the
  * owner then waits in WaitingDeps with its published payload until the dependency settled (no Finalize, no new
- * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed.
+ * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed. Unless its payload names the slot
+ * that went (M9a decision 2: its Finalize took it through FindSlot, a handle in the payload): then it loads again in its
+ * own slot (Decode, Finalize, Reloaded with ContentVersion + 1), so no payload names a dead generation, and its old payload
+ * is unloaded in the next full Pump's step 7 (raw pointers into it stay valid until then, §8.3: RetiredPayloads).
+ *
+ * Transients (§8.14; M9a decision 34): a slot RegisterTransient makes over chunks in memory - never in the id map, never
+ * read, never Cached (freed at zero refs) - whose imports are its hard dependencies by slot, private refs from the start.
+ * Pump publishes it like a read load once its imports settled; Now decodes and finalizes it on the calling thread at once,
+ * its Finalize answered every import's slot whatever its state.
  *
  * Counts (§8.7): a request holds one public ref per entry it resolved and one load pin per slot of its hard closure,
  * taken when the closure is walked - at admission (decision 20) - and dropped when the request completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
@@ -78,6 +86,21 @@
  * loading, or Failed and held, loads again in place. A slot's type columns are fixed: a Queued load whose catalog record
  * went or names another type fails before anything is built or read (EFailCause::Changed), so no asset is ever decoded by
  * a type it no longer has, and the slot is freed once released and made again by the next request.
+ *
+ * The reload cutoff (§7.4's early cutoff carried to the slot: §9.1's chaining "stops at every mesh and material whose
+ * intermediate bytes did not change"; M9a amendment G4): every slot records what its published payload was made from
+ * (SLoadedFrom). Once the provider has the shadow's values (Ensure Ready, no failure behind a last good output), a reload
+ * that would make the same payload is dropped before it reads anything: the provider publishes, value for value, the raw
+ * bytes the payload was decoded from (hash and size; a value's location may differ), its type swaps payloads
+ * (EReloadPolicy::SwapPayload), no module barrier moved the worker pool's epoch since its decode (the type's code is the
+ * code that decoded it), its hard closure is the same slots, every id its Finalize resolved resolves to the same id now,
+ * and its type's pool says its copy of the slot's payload is current or on its way (IResidencyPool::IsCopyCurrent: after a
+ * failed GPU write, or a pending copy superseded and then dropped unpublished, the GPU shows another payload, and the
+ * reload is its upload's retry). The shadow goes (no read, decode, Finalize or swap; no ContentVersion + 1, no Reloaded change, nothing admitted to a
+ * pool) and the slot is current again (bChanged cleared). A payload whose values are not all file values with a raw hash -
+ * a transient build's blocks, a build that wrote no value - always reloads, as does everything over a cooked catalog (no
+ * provider: nothing changes there). A type's Finalize therefore builds its payload from its decoded bytes and what its
+ * context answers (ResolveId, FindSlot) alone.
  *
  * Waits (decision 53, §8.11): a Wait-scope PumpUntil runs rounds that publish, swap and evict nothing; a Frame-scope one
  * (outside every Pump only) runs full Pumps, so what only a full Pump drains - undelivered changes, queued reloads,
@@ -200,6 +223,38 @@ struct SRequest
 	[[nodiscard]] bool IsComplete () const noexcept { return (Flags.load(std::memory_order_acquire) & FlagComplete) != 0u; }
 };
 
+/**
+ * What a load's payload is made from (the reload cutoff, M9a amendment G4; see the header comment): each value it read, in
+ * chunk-index order, by its raw bytes' hash and size (CDdcChunkSource's locations); each id its Finalize resolved and what
+ * it resolved to (sorted, each once); the worker pool's epoch its decode was submitted in. Collected while the slot loads
+ * (OnGroup, ResolveId, Publish), kept while its payload is published, moved to the slot with a shadow's payload at the swap
+ * and cleared when a load starts or fails. Recorded only over a provider; bKnown only when the load read at least one value
+ * and every value read was a file value with a raw hash.
+ */
+struct SLoadedFrom
+{
+	struct SValue
+	{
+		hash::SContentHash RawHash;
+		uint32 RawSize = 0u;
+
+		[[nodiscard]] bool operator== (const SValue&) const = default;
+	};
+
+	struct SResolved
+	{
+		SAssetId Authored;
+		SAssetId64 Canonical;
+
+		constexpr auto operator<=> (const SResolved&) const = default;
+	};
+
+	std::vector<SValue> Values;
+	std::vector<SResolved> Resolved;
+	uint64 TypeEpoch = 0u;
+	bool bKnown = false;
+};
+
 // The manager's record of a slot's load, indexed by slot index; valid while Generation equals the slot's.
 struct SSlotLoad
 {
@@ -222,6 +277,11 @@ struct SSlotLoad
 	bool bTransient = false;                 // RegisterTransient's: never read, never in the id map
 	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks until it publishes or fails: a load that
 	                                         // starts again (the pool's epoch moved, a refused submit) decodes them again
+	std::vector<STransientImport> TransientImports;      // a transient's imports (its Deps, by slot) until it publishes or
+	                                         // fails: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
+	std::vector<HAsset> NamedSlots;          // the slots its Finalize took through FindSlot (its payload names them: M9a
+	                                         // decision 2's revive rule), cleared when a load starts
+	SLoadedFrom From;                        // what its payload is made from: the reload cutoff's baseline (M9a amendment G4)
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
@@ -245,10 +305,16 @@ struct SSlotLoad
 
 	bool bReserved = false;                  // Queued for a request admission holds back: no load yet (a walk starts it)
 	bool bRestart = false;                   // the next walk that reaches it starts its load again (its asset changed)
-	bool bRebind = false;                    // an Unbound slot loading again after a module load: publishes Reloaded
+	bool bRebind = false;                    // a slot that had published loading again in place - an Unbound slot after a
+	                                         // module load (decision 24), a Cached owner whose named dependency went (M9a
+	                                         // decision 2): publishes Reloaded
 	bool bUnboundReported = false;           // its "type gone" LOAD001 was logged
-	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CpuData charge)
+	bool bRetiredUnreplaced = false;         // its published payload was retired (M9a decision 2) and its reload has neither
+	                                         // published nor failed: a slot freed meanwhile lists Unloaded
+	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CPU charge)
 	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes)
+	bool bResidentCharge = false;            // its CPU charge counts in the CpuData pool's resident bytes (its pool was CpuData
+	                                         // when charged: CCpuDataPool::Charge, M9a decision 23)
 	uint64 PublishFrame = 0u;                // the frame its payload was published or swapped in
 
 	HAsset Shadow;                           // a Ready slot's reload in flight (decision 37)
@@ -303,6 +369,36 @@ struct SLoadingPhase
 	uint32 Id = 0u;
 	FString Name;
 	std::vector<std::pair<uint32, uint32>> Requests;   // (index, generation) of the requests issued inside it
+};
+
+/**
+ * SImpl::Loads: the load records by slot index, in chunks of ChunkSize that never move once made (as the request table's),
+ * so a reference to a record stays valid while records are added. The manager holds one across a type's Finalize and
+ * Unload, and either may make slots (a non-waiting Request, CLoadSet::Preload, a Pump-form RegisterTransient): one growing
+ * array moved every record under the caller (cross-piece review G4-1 for Finalize; xf4's review, finding 1, for the
+ * Unload of a failed load's payloads, and every other Unload call alike). Records past the last slot made are default
+ * ones (Generation 0, which no live slot has); it never shrinks. size() and operator[] are spelled as a std container's,
+ * so the walks over every record read as they did.
+ */
+class CLoadRecords
+{
+public:
+	static constexpr size_t ChunkSize = 256u;
+
+	[[nodiscard]] size_t size () const noexcept { return Chunks.size() * ChunkSize; }
+	[[nodiscard]] SSlotLoad& operator[] (size_t Index) noexcept { return Chunks[Index / ChunkSize][Index % ChunkSize]; }
+	[[nodiscard]] const SSlotLoad& operator[] (size_t Index) const noexcept { return Chunks[Index / ChunkSize][Index % ChunkSize]; }
+	// Makes the chunks up to Index's; no record that exists moves.
+	void MakeIndex (size_t Index)
+	{
+		while (Index >= size())
+		{
+			Chunks.push_back(std::make_unique<SSlotLoad[]>(ChunkSize));
+		}
+	}
+
+private:
+	std::vector<std::unique_ptr<SSlotLoad[]>> Chunks;
 };
 
 struct CStreamableManager::SImpl
@@ -372,7 +468,9 @@ struct CStreamableManager::SImpl
 	bool EndPhase (uint32 Phase, double TimeoutSeconds);
 
 	// ---- Slots and the pipeline (StreamableManager.cpp) ----
-	std::vector<SSlotLoad> Loads;
+	// By slot index; a record never moves (CLoadRecords), so a reference to one outlives the slots a type's Finalize or Unload
+	// makes. It is valid while its slot keeps that generation: what frees the slot (an abort, an eviction) ends it.
+	CLoadRecords Loads;
 	std::vector<uint32> ActiveLoads;
 	std::vector<uint32> CachedSlots;
 	std::vector<SDecodeDone> DecodeDone;
@@ -403,6 +501,24 @@ struct CStreamableManager::SImpl
 	std::unique_ptr<CCpuDataPool> CpuPool;
 	std::vector<HAsset> ReloadQueue;                  // changed slots, handled in the next full Pump's step 2
 	std::vector<HAsset> PendingSwaps;                 // finalized shadows, swapped in step 7
+	/**
+	 * A published payload M9a decision 2's revive rule took out of its slot - inside a request's walk, a LoadNow or a nested
+	 * wait as much as in a full Pump - kept whole until the next full Pump's step 7 unloads it, after the swaps: raw pointers
+	 * from Get() stay valid until the next full Pump, and a nested wait never ends that (§8.3, §8.11). A module barrier's
+	 * Discard step, UnloadAll and the manager's end unload it sooner (DiscardDecodeDone), while its type's code is mapped.
+	 */
+	struct SRetiredPayload
+	{
+		HAsset Slot;
+		const IAssetType* Type = nullptr;
+		void* Payload = nullptr;
+		SAssetId64 Id;
+		EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+		reflect::TypeId ReflectedType = reflect::InvalidTypeId;
+		bool bSlotFreed = false;                      // FreeSlotNow freed its slot since
+		bool bNewerUnloaded = false;                  // ... and unloaded then a payload its slot had published since
+	};
+	std::vector<SRetiredPayload> RetiredPayloads;
 	std::vector<HAsset> UnboundSlots;                 // Unbound slots the next resume decides
 	std::unique_ptr<CStreamableReleaseListener> ReleaseListener;
 	bool bListening = false;
@@ -445,6 +561,25 @@ struct CStreamableManager::SImpl
 	void CompleteRevive (HAsset Slot, SSlotLoad& Load);
 	// A Cached slot a ref outside a request holds (TryGet, a copied TAssetPtr): revived through a closure walk of its own.
 	void ReviveHeldCached (HAsset Slot);
+	/**
+	 * M9a decision 2's revive rule: Load's payload names a slot (NamedSlots, what its Finalize took through FindSlot) that
+	 * is no longer live - a dependency that went while it was Cached. Such a Cached owner is not revived in place (its
+	 * payload would name a dead generation): a walk that reaches it starts its load again in its own slot, as for a new
+	 * slot - its dependencies walked from the catalog as it lists them now, for its asset may have changed while it was
+	 * Cached (bChanged) - its published payload retired (RetirePayload) and bRebind set: Reloaded, ContentVersion + 1, not
+	 * Ready until then.
+	 */
+	[[nodiscard]] bool NamesAGoneSlot (const SSlotLoad& Load) const noexcept;
+	// Slot's published payload out of the slot into RetiredPayloads (M9a decision 2; §8.3), its CPU charge dropped now: the
+	// slot's next load charges its own. The caller gives the slot its Loading placeholder (StartLoad).
+	void RetirePayload (HAsset Slot, SSlotLoad& Load);
+	/**
+	 * Every retired payload unloaded with its type's code, Owner = its slot: as a swap's old payload (bSwapped) when its slot
+	 * published a newer payload since - a pool keyed by the slot keeps that payload's state, or lost it with FreeSlotNow's
+	 * unload of it - else as an eviction's, for its slot has published nothing since that a pool could keep for it (a type
+	 * admits to its pool when its Finalize is done). Step 7, after the swaps; DiscardDecodeDone.
+	 */
+	void UnloadRetiredPayloads ();
 	bool NeedsRetry (HAsset Slot, SSlotLoad& Load);
 	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
 	// type - so a load may read it into the slot (its type columns are fixed).
@@ -458,6 +593,9 @@ struct CStreamableManager::SImpl
 	void OnGroup (SIoGroupResult& Result);
 	void OnReadFailure (HAsset Slot, SSlotLoad& Load, FStringView Error);
 	void SubmitDecode (HAsset Slot, SSlotLoad& Load, std::vector<pipeline::SReadChunk> Chunks);
+	// ETransientPublish::Now (M9a decision 34): a transient's Decode on the calling (main) thread, then its Finalize steps
+	// until it is Ready or Failed - past its imports' states, which its type judges - then its request's completion.
+	void PublishTransientNow (HAsset Slot);
 	uint32 ProcessDecodeResults ();
 	/**
 	 * A decode output nobody will finalize: its blocks freed and its worker-built payload (SDecodeOutput::WorkerPayload,
@@ -473,9 +611,15 @@ struct CStreamableManager::SImpl
 		reflect::TypeId ReflectedType);
 	void DiscardLoadOutput (HAsset Slot, SSlotLoad& Load);
 	void DiscardDecodeJob (pipeline::SDecodeJob& Job);
+	// The decode jobs queued and not yet handled, discarded (DiscardDecodeJob); then the retired payloads unloaded
+	// (UnloadRetiredPayloads) - at a barrier's Discard step with the old code still mapped, in UnloadAll and at the end.
 	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
-	bool FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds);
+	// One Finalize call of Slot's active load (false: none, or it published or failed). Holds the load's record across the
+	// call and across a failed payload's Unload: a Finalize or Unload that makes slots adds records but moves none
+	// (CLoadRecords), and the slot is pinned meanwhile (every slot but a reload's shadow), so a cancel inside the call
+	// cannot free it.
+	bool FinalizeOne (HAsset Slot, double DeadlineSeconds);
 	void Publish (HAsset Slot, SSlotLoad& Load);
 	void FailSlot (HAsset Slot, SSlotLoad& Load);
 	[[nodiscard]] bool AreDepsSettled (const SSlotLoad& Load) const noexcept;
@@ -523,7 +667,8 @@ struct CStreamableManager::SImpl
 	// ---- Residency: the pools' charges, eviction and admission (CpuDataPool.cpp; M8 decision 49) ----
 	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOf (const SSlotLoad& Load) const noexcept;
-	// The CpuData pool's charge of Slot (a slot of another pool is charged by its type).
+	// Slot's CPU charge in the CpuData column, whatever its pool (M9a decision 23: counted in the CpuData pool's resident
+	// bytes only for its own slots); a GPU pool's own charge is its type's.
 	void ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes);
 	[[nodiscard]] static uint64 GetLoadBytes (const SSlotLoad& Load) noexcept;
 	// Cached and every count 0, whichever pool it is charged to.
@@ -560,6 +705,14 @@ struct CStreamableManager::SImpl
 	void FinishShadow (HAsset Shadow, SSlotLoad& Load);
 	void FailShadow (HAsset Shadow, SSlotLoad& Load);
 	void FreeShadow (HAsset Shadow);
+	/**
+	 * The reload cutoff (M9a amendment G4; the header comment): Shadow (Load) would make exactly the payload its slot holds -
+	 * the slot Ready and holding this shadow with no newer change queued, its payload's values known, the provider publishing
+	 * the same raw values now, the same type object and worker-pool epoch, EReloadPolicy::SwapPayload, its type's pool's copy
+	 * current (IResidencyPool::IsCopyCurrent), the same hard closure slot for slot, and every id its Finalize resolved
+	 * resolving the same. Main thread, once Ensure answered Ready with no failure; reads only (the caller drops the shadow).
+	 */
+	[[nodiscard]] bool IsUnchangedReload (HAsset Shadow, const SSlotLoad& Load) const;
 	void ApplySwaps ();
 	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again).
 	void RestartInPlace (HAsset Slot, ELoadPriority Priority);
@@ -581,6 +734,16 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool AreTypesBound (HAsset Slot) const;
 	// An Unbound slot loads again in place: its types bound again, its catalog entry unchanged, a loader.
 	[[nodiscard]] bool CanRebind (HAsset Slot, const SSlotLoad& Load) const;
+	/**
+	 * The barrier's release step for module-owned asset types (M9a decision 8; G9 defines it in Unbound.cpp, nothing calls
+	 * it before G9): once CAssetTypeRegistry::ReleaseModule rebound a released module's asset-type indices to the Unbound
+	 * sentinel type - after the module's payloads of those types unloaded with its code still mapped
+	 * (SUnloadContext::bReleasingImage) - and again once a re-registration bound them to the reloaded module's objects,
+	 * every load record's Type is taken again from the type registry by its slot's asset type, so no record keeps a
+	 * pointer into a released image and the resume re-finalizes or rebuilds what is bound again (decision 24's path).
+	 * Main thread, inside the barrier or at the resume.
+	 */
+	void RebindReleasedTypes ();
 
 	[[nodiscard]] static SImpl* GetCurrent () noexcept;
 	[[nodiscard]] static SImpl& Of (CStreamableManager& Manager) noexcept { return *Manager.Impl; }

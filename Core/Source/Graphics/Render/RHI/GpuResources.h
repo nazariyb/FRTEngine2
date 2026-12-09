@@ -2,6 +2,7 @@
 
 #include <nvrhi/nvrhi.h>
 
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
 
 
@@ -29,8 +30,8 @@ struct SBufferViews
 };
 
 // An engine buffer: nvrhi's object, the engine's state and its bindless slots. Move-only (brief N9): CDevice::Destroy
-// frees the slots once, and a copy would split the state. A move copies the slots and Mapped and leaves them in the
-// source, so a named buffer moved from is reset at once (= {}), or destroying it would free its slots twice.
+// frees the slots once, and a copy would split the state. A move copies the slots, Mapped and Placed and leaves them in
+// the source, so a named buffer moved from is reset at once (= {}), or destroying it would free its slots twice.
 struct FRT_CORE_API SGpuBuffer
 {
 	SGpuBuffer () = default;
@@ -48,6 +49,9 @@ struct FRT_CORE_API SGpuBuffer
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;
 	uint8* Mapped = nullptr;              // CPU-visible buffers: mapped once at creation, never re-mapped
+	// Its range in a placement heap when CDevice::CreateBuffer placed it (SGpuPlacement, asset-manager M9a decision 28);
+	// invalid for a committed buffer. CDevice::Destroy retires it with the buffer.
+	SGpuHeapRange Placed;
 
 	bool IsValid () const { return Buffer != nullptr; }
 	uint64 GetGpuAddress () const { return Buffer ? Buffer->getGpuVirtualAddress() : 0u; }
@@ -84,6 +88,9 @@ struct FRT_CORE_API SGpuTexture
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex };
+	// Its range in a placement heap when CDevice::CreateTexture placed it (SGpuPlacement, asset-manager M9a decision 28);
+	// invalid for a committed texture. CDevice::Destroy retires it with the texture.
+	SGpuHeapRange Placed;
 
 	bool IsValid () const { return Texture != nullptr; }
 };

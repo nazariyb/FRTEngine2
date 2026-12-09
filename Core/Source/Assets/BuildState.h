@@ -99,6 +99,26 @@ struct SBuildSourceStamp
 };
 
 /**
+ * The stat a File input (IBuildContext::ReadInputFile, M9a decision 12) was hashed at: its size, write time and identity,
+ * taken before and after the read and equal both times. The registry hashes lazily and never a file that has no record
+ * (a glTF's .bin), so the main thread judges such an input unchanged while the registry's stat of the file is still this one,
+ * as it judges the source by SBuildSourceStamp.
+ */
+struct SBuildFileStamp
+{
+	FString Name;   // the input's mount path (SDdcInput::Name)
+	uint64 Size = 0u;
+	int64 LastWriteTime = 0;
+	platform::SFileIdentity Identity;
+
+	[[nodiscard]] bool operator== (const SBuildFileStamp& Other) const noexcept
+	{
+		return Name == Other.Name && Size == Other.Size && LastWriteTime == Other.LastWriteTime
+			&& std::memcmp(Identity.Bytes, Other.Identity.Bytes, sizeof(Identity.Bytes)) == 0;
+	}
+};
+
+/**
  * A step's last build. KeyBlob is the canonical KeyBlob it was keyed by (Assets/KeyWriter.h): kept so a rebuild can say
  * which field changed (§7.4 "Rebuild reasons"); StaticKey = MakeStaticKey(KeyBlob). Inputs are its discovered inputs,
  * Key its DDC key (CDerivedDataCache::ComputeKey). Diagnostics are the step's problems as text lines until structured
@@ -115,6 +135,12 @@ struct SBuildSourceStamp
  * stamp of the settings the step resolved and keyed, so a record whose stamp still equals it has those settings: the
  * build service's fast path then recomputes the StaticKey with this KeyBlob's Settings record instead of reading the
  * file's meta and rules on a worker.
+ *
+ * M9a (decision 12), both optional (empty: unknown, as in an entry an earlier host wrote): ValueNames are the names of the
+ * values Locations name, in their order - recorded for a Translate step, whose values have no fixed first name (a builder's
+ * first value is always "Header") - so the main thread finds the output hash an Upstream input recorded by its value's name;
+ * FileStamps are the stats its File inputs were hashed at (SBuildFileStamp), sorted by name, recorded for a Translate step
+ * only (its companions: every other step's record ends at AnalyzeStamp, as an M8 host writes it).
  */
 struct SBuildStateEntry
 {
@@ -128,6 +154,8 @@ struct SBuildStateEntry
 	std::vector<SDdcValueLocation> Locations;
 	SBuildSourceStamp Source;
 	uint64 AnalyzeStamp = 0u;
+	std::vector<FString> ValueNames;
+	std::vector<SBuildFileStamp> FileStamps;
 };
 
 // Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it. ForEachStep and
@@ -163,7 +191,11 @@ struct SBuildStateLogStats
  *                      varint LocationCount, (Str File, varint Offset, varint StoredSize, varint RawSize, u8 Codec,
  *                      Hash RawHash) * LocationCount,
  *                      Hash SourceHash, varint SourceSize, u64 SourceLastWriteTime, 24 bytes SourceIdentity,
- *                      u64 AnalyzeStamp, then whatever a later revision appends (skipped)
+ *                      u64 AnalyzeStamp,
+ *                      then (M9a, decision 12; written only when either list is not empty, so every other record ends at
+ *                      AnalyzeStamp as before) varint ValueNameCount, Str * ValueNameCount,
+ *                      varint FileStampCount, (Str Name, varint Size, u64 LastWriteTime, 24 bytes Identity) * FileStampCount,
+ *                      then whatever a later revision appends (skipped)
  *   Kind 2 (KeyBlob) = Hash StaticKey, the KeyBlob's bytes (the rest of the payload)
  *
  * The header's last character is the format version: 2 (M6, decision 36) added the locations and the source stamp, 3 (M8,
@@ -178,7 +210,9 @@ struct SBuildStateLogStats
  * AnalyzeStamp needs no version of its own - provided it is optional. A host that does not know the field writes the
  * step's record without it whenever it records that step again (a worker's state hit that refreshes a stamp, a rebuild,
  * a failure), so the revision that adds it reads a record without it as the field's default, never as damage. Compact
- * keeps the field: it copies each latest record whole.
+ * keeps the field: it copies each latest record whole. M9a's ValueNames and FileStamps are the first such fields: an M8 host
+ * reads past them, and a record whose lists do not parse reads with both empty. A field a later revision appends goes after
+ * them, and a record that has it then writes the two lists too, empty or not.
  *
  * (integers little-endian, varint unsigned LEB128, Str = varint length + UTF-8, Hash = 20 bytes).
  * KeyBlobs are stored once per distinct blob - most steps share builder, version and settings blocks

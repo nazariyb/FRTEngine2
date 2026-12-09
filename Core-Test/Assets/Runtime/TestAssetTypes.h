@@ -29,7 +29,10 @@
  *   a source by TestBuilders.h's NotReady-once builder, CUpstreamTestBuilder, which keeps the source in its output and
  *   reads the "upstream <guid>" lines itself): Finalize resolves each named asset (SubId 0) through the context's
  *   ResolveId and FindSlot, so its payload lists the slots of its hard dependencies and whether each had settled (Ready or
- *   Failed) when it finalized - dependencies first.
+ *   Failed) when it finalized - dependencies first. Lines "import-own <label>" name its own sub-assets as a cooked model's
+ *   import table does (M9a decision 21: {zero GUID, MakeSubId(label)}, "this asset", §4.5): after the hard ones, each is
+ *   resolved the same way, its canonical id in OwnIds (invalid when nothing answers it) and its slot in Deps (invalid then,
+ *   which clears bDepsSettled; the model still finalizes, as with a hard GUID the catalog lacks).
  * - Continue: Finalize returns Continue ContinueSteps times (a partial payload exists from the first call on), then Done.
  * - Worker (worker-constructible): Decode builds the payload inside a CAssetHeap block, Finalize adopts it.
  *
@@ -78,7 +81,8 @@ struct STestBlob
 struct STestModel : STestBlob
 {
 	using STestBlob::STestBlob;
-	std::vector<assets::HAsset> Deps;
+	std::vector<assets::HAsset> Deps;      // the hard dependencies' slots, then the own imports'
+	std::vector<SAssetId64> OwnIds;        // what each "import-own" line resolved to, in order
 	bool bDepsSettled = true;
 };
 
@@ -211,6 +215,14 @@ public:
 				Out.Blocks.push_back(std::move(block));
 			}
 			Out.Values[1] = upstreams.size();
+			const std::vector<uint64> own = ParseOwnImports(text);
+			if (!own.empty())
+			{
+				assets::SAssetHeapBlock block = In.Heap->Allocate(own.size() * sizeof(uint64), 16u, In.Tag);
+				std::memcpy(block.GetData(), own.data(), own.size() * sizeof(uint64));
+				Out.Blocks.push_back(std::move(block));
+			}
+			Out.Values[2] = own.size();
 		}
 		return assets::EDecodeResult::Ok;
 	}
@@ -270,6 +282,20 @@ public:
 			{
 				const SAssetId64 canonical = Ctx.ResolveId(assets::SAssetId { guids[i], 0u });
 				const assets::HAsset slot = Ctx.FindSlot(canonical);
+				model->Deps.push_back(slot);
+				model->bDepsSettled = model->bDepsSettled && slot.IsValid();
+			}
+		}
+		const size_t own = static_cast<size_t>(In.Values[2]);
+		if (own != 0u)
+		{
+			const auto* subIds = static_cast<const uint64*>(In.Blocks[chunkCount + (upstreams != 0u ? 1u : 0u)].GetData());
+			for (size_t i = 0u; i < own; ++i)
+			{
+				// "This asset" (§4.5): a zero GUID, the sub-asset's SubId; the manager gives it the owner's GUID.
+				const SAssetId64 canonical = Ctx.ResolveId(assets::SAssetId { assets::SGuid {}, subIds[i] });
+				const assets::HAsset slot = canonical.IsValid() ? Ctx.FindSlot(canonical) : assets::HAsset {};
+				model->OwnIds.push_back(canonical);
 				model->Deps.push_back(slot);
 				model->bDepsSettled = model->bDepsSettled && slot.IsValid();
 			}
@@ -351,6 +377,27 @@ public:
 			}
 		}
 		return guids;
+	}
+
+	// MakeSubId of each "import-own <label>" line's label (to the line's end, or a chunk's "|"): a model's own sub-assets.
+	[[nodiscard]] static std::vector<uint64> ParseOwnImports (FStringView Text)
+	{
+		std::vector<uint64> subIds;
+		constexpr FStringLiteral prefix = "import-own ";
+		for (uint32 at = Text.Find(prefix); at != FStringView::NotFound; at = Text.Find(prefix, at + 1u))
+		{
+			const uint32 start = at + prefix.Len();
+			uint32 end = start;
+			while (end < Text.Len() && Text[end] != '\n' && Text[end] != '|')
+			{
+				++end;
+			}
+			if (end > start)
+			{
+				subIds.push_back(assets::MakeSubId(Text.Mid(start, end - start)));
+			}
+		}
+		return subIds;
 	}
 
 private:

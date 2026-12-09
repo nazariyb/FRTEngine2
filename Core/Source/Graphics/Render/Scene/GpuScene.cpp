@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 
 #include "EnginePaths.h"
@@ -14,7 +15,6 @@
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
-#include "Assets/Types/MaterialType.h"
 #include "Assets/Types/TextureType.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
@@ -73,35 +73,6 @@ DirectX::XMFLOAT3 EvalProceduralSkyCpu (const SSkyConstants& Sky, float DirY)
 		Sky.GroundColor.R + (sr - Sky.GroundColor.R) * skyT,
 		Sky.GroundColor.G + (sg - Sky.GroundColor.G) * skyT,
 		Sky.GroundColor.B + (sb - Sky.GroundColor.B) * skyT };
-}
-
-void PackOctahedral (float X, float Y, float Z, float& OutU, float& OutV)
-{
-	const float l1 = std::abs(X) + std::abs(Y) + std::abs(Z);
-	if (l1 <= 0.0f)
-	{
-		OutU = 0.0f;
-		OutV = 0.0f;
-		return;
-	}
-	X /= l1;
-	Y /= l1;
-	if (Z < 0.0f)
-	{
-		const float ox = (1.0f - std::abs(Y)) * (X >= 0.0f ? 1.0f : -1.0f);
-		const float oy = (1.0f - std::abs(X)) * (Y >= 0.0f ? 1.0f : -1.0f);
-		X = ox;
-		Y = oy;
-	}
-	OutU = X;
-	OutV = Y;
-}
-
-uint32 PackSnorm2x16 (float U, float V)
-{
-	const int32 qu = static_cast<int32>(std::lround(std::clamp(U, -1.0f, 1.0f) * 32767.0f));
-	const int32 qv = static_cast<int32>(std::lround(std::clamp(V, -1.0f, 1.0f) * 32767.0f));
-	return (static_cast<uint32>(qu) & 0xFFFFu) | (static_cast<uint32>(qv) << 16u);
 }
 
 // Walker/Vose alias table. Weights must be >= 0; an all-zero set degrades to uniform.
@@ -196,38 +167,6 @@ static_assert(assets::MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTextu
 	&& assets::MaterialTextureSlots[2].Leaf == EMaterialLeaf::MetallicRoughnessTexture && assets::MaterialTextureSlots[3].Leaf == EMaterialLeaf::EmissiveTexture,
 	"the rows' texture indices (WriteTextureIndices) follow the slots' order");
 
-// The caller-default string of a texture slot (SMaterial's texture field of the slot's leaf).
-const FString& GetDefaultString (const SMaterial& Material, uint32 TextureSlot)
-{
-	switch (TextureSlot)
-	{
-		case 0u: return Material.BaseColorTexturePath;
-		case 1u: return Material.NormalTexturePath;
-		case 2u: return Material.MetallicRoughnessTexturePath;
-		default: return Material.EmissiveTexturePath;
-	}
-}
-
-// The index of a texture leaf in a bridge entry's canonical ids (MaterialTextureLeaves' order).
-uint32 TextureIdIndexOf (EMaterialLeaf Leaf)
-{
-	for (uint32 i = 0u; i < MaterialTextureCount; ++i)
-	{
-		if (MaterialTextureLeaves[i] == Leaf)
-		{
-			return i;
-		}
-	}
-	return MaterialTextureCount;
-}
-
-// Every BLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
-// fastest traversal, and compaction, which the build's compacted-size output and compactAccelStruct want in the
-// description and in the call (validation-commandlist.cpp:1404-1410). Never with AllowUpdate, which nvrhi's validation
-// layer refuses beside it (validation-device.cpp:1973-1981).
-const nvrhi::rt::AccelStructBuildFlags kBlasBuildFlags =
-	nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction;
-
 // The TLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
 // fastest traversal, as the native build had. Never AllowCompaction, which nvrhi's validation layer refuses on a TLAS
 // (validation-device.cpp:1963-1972), nor AllowEmptyInstances, which creation would pass to D3D12's prebuild as another
@@ -259,46 +198,12 @@ nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Forma
 	return desc;
 }
 
-#if FRT_ASSERTIONS_ENABLED
-// Whether a BLAS build's geometries equal the ones its stored description keeps in every field but the two buffers,
-// which nvrhi nulls in that copy (d3d12-raytracing.cpp:916-937). Every build takes its size check and its scratch from a
-// prebuild of the copy (2480-2498), so a field that differed would size them for another BLAS.
-bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Stored,
-	const std::vector<nvrhi::rt::GeometryDesc>& Built)
-{
-	if (Stored.size() != Built.size())
-	{
-		return false;
-	}
-	for (size_t i = 0; i < Stored.size(); ++i)
-	{
-		const nvrhi::rt::GeometryDesc& stored = Stored[i];
-		const nvrhi::rt::GeometryDesc& built = Built[i];
-		// The engine builds triangles only: the union's other members alias the same bytes.
-		if (stored.geometryType != nvrhi::rt::GeometryType::Triangles
-			|| built.geometryType != nvrhi::rt::GeometryType::Triangles
-			|| stored.flags != built.flags || stored.useTransform != built.useTransform
-			|| std::memcmp(&stored.transform, &built.transform, sizeof(stored.transform)) != 0)
-		{
-			return false;
-		}
-		const nvrhi::rt::GeometryTriangles& a = stored.geometryData.triangles;
-		const nvrhi::rt::GeometryTriangles& b = built.geometryData.triangles;
-		if (a.indexFormat != b.indexFormat || a.vertexFormat != b.vertexFormat || a.indexOffset != b.indexOffset
-			|| a.vertexOffset != b.vertexOffset || a.indexCount != b.indexCount || a.vertexCount != b.vertexCount
-			|| a.vertexStride != b.vertexStride || a.opacityMicromap != b.opacityMicromap
-			|| a.ommIndexBuffer != b.ommIndexBuffer || a.ommIndexBufferOffset != b.ommIndexBufferOffset
-			|| a.ommIndexFormat != b.ommIndexFormat || a.pOmmUsageCounts != b.pOmmUsageCounts
-			|| a.numOmmUsageCounts != b.numOmmUsageCounts)
-		{
-			return false;
-		}
-	}
-	return true;
-}
-#endif
 }
 
+
+#if FRT_WITH_DEV_TOOLS
+bool CGpuScene::bKeyBySlotIndexForTest = false;
+#endif
 
 void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& InLiveObjects,
 	rhi::CPipelineLibrary& InPipelines)
@@ -307,6 +212,8 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::IGpuBackend& Backend, r
 	LiveObjects = &InLiveObjects;
 	Pipelines = &InPipelines;
 	Textures.Initialize(InDevice, Backend);
+	// M9a decision 24: the GpuGeometry pool's nvrhi device side, with the device's geometry allocator (decision 28).
+	Geometry.Initialize(InDevice, Backend);
 
 	SkyBakePipeline = Pipelines->CreateCompute("SkyBake", MakeShaderDesc("Scene/SkyBake.hlsl", "BakeEnvironment", "cs_6_6"));
 	SkyPyramidPipeline = Pipelines->CreateCompute("SkyPyramid", MakeShaderDesc("Scene/SkyBake.hlsl", "BuildPyramid", "cs_6_6"));
@@ -346,18 +253,10 @@ void CGpuScene::Shutdown ()
 	{
 		return;
 	}
-	for (auto& [model, entry] : Models)
-	{
-		Device->Destroy(entry.RtVertices);
-		Device->Destroy(entry.RasterVertices);
-		Device->Destroy(entry.Indices);
-		// Through the fence-keyed queue, as every object the engine drops (N8).
-		Device->DeferRelease(entry.Blas.Get());
-		entry.Blas = nullptr;
-		Device->Destroy(entry.CompactedSizeQuery);
-		Device->Destroy(entry.CompactedSizeReadback);
-	}
+	// The model entries hold uses and BLASes of the pool, which releases them all (R9a: before the device goes, as the
+	// texture pool's Shutdown below).
 	Models.clear();
+	Geometry.Shutdown();
 	for (rhi::SGpuBuffer* buffer : { &MaterialBuffer, &GeometryBuffer, &InstanceBuffer, &LightBuffer, &EmissiveBuffer,
 		&AliasBuffer, &PortalBuffer })
 	{
@@ -471,7 +370,8 @@ void CGpuScene::BeginFrame ()
 
 void CGpuScene::AddInstance (const SSceneInstance& Instance)
 {
-	if (Instance.Model && !Instance.Model->Sections.IsEmpty() && !Instance.Model->Indices.IsEmpty())
+	// Extraction adds only Ready models (decision 36); whether the model draws is the published mesh's (EnsureModel).
+	if (Instance.Model != nullptr && Instance.ModelHandle.IsValid())
 	{
 		FrameInstances.push_back(Instance);
 	}
@@ -529,276 +429,129 @@ void CGpuScene::UploadTable (
 	}
 }
 
-CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const SRenderModel& Model, bool& bOutChanged)
+void CGpuScene::AddGeometryUses ()
 {
-	SModelEntry& entry = Models[&Model];
-	entry.LastUsedFrame = FrameNumber;
-
-	uint64 opacity = kHashSeed;
-	for (uint32 s = 0; s < Model.Sections.Count(); ++s)
+	// Decision 26 (2a): in instance order, so first-use order is the pool's write order and bindless SRV slots are taken in
+	// today's order. One use per mesh per model entry (decision 25): a ContentVersion change of the mesh keeps it (the pool's
+	// replacement writes the new version), a new mesh HAsset moves it. A mesh the pool does not hold yet (not admitted)
+	// gets its use in a later Update.
+	for (const SSceneInstance& instance : FrameInstances)
 	{
-		const uint32 mi = Model.Sections[s].MaterialIndex;
-		const SMaterial* material = mi < Model.Materials.Count() ? Model.Materials[mi].GetRawIgnoringLifetime() : nullptr;
-		opacity = HashValue(opacity, IsMaterialNonOpaque(material));
+		SModelEntry& entry = Models[instance.ModelHandle];
+		entry.LastUsedFrame = FrameNumber;
+		const assets::HAsset mesh = instance.Model->Mesh.Handle;
+		if (entry.bMeshUsed && entry.Mesh == mesh)
+		{
+			continue;
+		}
+		if (entry.bMeshUsed)
+		{
+			Geometry.RemoveGpuUse(entry.Mesh);
+			entry.bMeshUsed = false;
+		}
+		entry.Mesh = mesh;
+		if (mesh.IsValid() && Geometry.GetSlotState(mesh).bAdmitted)
+		{
+			Geometry.AddGpuUse(mesh);
+			entry.bMeshUsed = true;
+		}
 	}
+}
 
-	const bool bGeometryStale = entry.ModelIdentity != Model.Identity.Value || entry.GeometryVersion != Model.GeometryVersion || !entry.RtVertices.IsValid();
-	if (!bGeometryStale && entry.OpacitySignature == opacity && entry.Blas != nullptr)
+CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged)
+{
+	SModelEntry& entry = Models[Instance.ModelHandle];
+	entry.LastUsedFrame = FrameNumber;
+	const SRenderModel& model = *Instance.Model;
+	if (const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent())
 	{
+		entry.ContentVersion = table->GetContentVersion(Instance.ModelHandle);
+	}
+	// Decision 33: the scene draws a mesh only through what the pool published - its buffers, and that version's sections
+	// and streams - never the live payload, so a mesh whose payload swapped draws its old version until the new publishes.
+	entry.Published = entry.bMeshUsed ? Geometry.GetBuffers(entry.Mesh) : nullptr;
+	entry.Blas = nullptr;
+	if (entry.Published == nullptr || entry.Published->Sections.empty())
+	{
+		// Empty, failed or not published yet (decision 25): no draw and no TLAS instance. A BLAS built over an earlier version
+		// (a mesh replaced by an empty one) goes with it: no TLAS instance names it and the drawn model would keep it alive past
+		// the 600-update rule (a model with none: nothing).
+		entry.Published = nullptr;
+		Geometry.ReleaseBlas(Instance.ModelHandle);
 		return entry;
 	}
-	bOutChanged = true;
-
-	if (bGeometryStale)
+	const SGeometryBuffers& published = *entry.Published;
+	// The rows follow what they are built from (decision 31's in-place refresh): the published mesh - its HAsset, its version
+	// and its section count - and the model's version (a payload swap that names other materials keeps the mesh).
+	if (entry.SectionCount != published.Sections.size() || entry.MeshContentVersion != published.ContentVersion || entry.RowsMesh != entry.Mesh
+		|| entry.RowsModelVersion != entry.ContentVersion)
 	{
-		FRT_GPU_SCOPE(Context.CommandList, "Scene_UploadModel");
-		Device->Destroy(entry.RtVertices);
-		Device->Destroy(entry.RasterVertices);
-		Device->Destroy(entry.Indices);
-
-		const uint32 vertexCount = Model.Vertices.Count();
-		std::vector<uint8> rt(static_cast<size_t>(vertexCount) * gpu::RtVertexStride);
-		DirectX::XMFLOAT3 bmin = { 1e30f, 1e30f, 1e30f };
-		DirectX::XMFLOAT3 bmax = { -1e30f, -1e30f, -1e30f };
-		for (uint32 i = 0; i < vertexCount; ++i)
-		{
-			const SVertex& v = Model.Vertices[i];
-			uint32* dst = reinterpret_cast<uint32*>(rt.data() + static_cast<size_t>(i) * gpu::RtVertexStride);
-			memcpy(dst, &v.Position, 12u);
-			bmin = { (std::min)(bmin.x, v.Position.x), (std::min)(bmin.y, v.Position.y), (std::min)(bmin.z, v.Position.z) };
-			bmax = { (std::max)(bmax.x, v.Position.x), (std::max)(bmax.y, v.Position.y), (std::max)(bmax.z, v.Position.z) };
-
-			float nu, nv;
-			PackOctahedral(v.Normal.x, v.Normal.y, v.Normal.z, nu, nv);
-			dst[3] = PackSnorm2x16(nu, nv);
-
-			// Tangent sign: does the stored bitangent agree with cross(N, T)?
-			const float cx = v.Normal.y * v.Tangent.z - v.Normal.z * v.Tangent.y;
-			const float cy = v.Normal.z * v.Tangent.x - v.Normal.x * v.Tangent.z;
-			const float cz = v.Normal.x * v.Tangent.y - v.Normal.y * v.Tangent.x;
-			const float handed = cx * v.Bitangent.x + cy * v.Bitangent.y + cz * v.Bitangent.z;
-			float tu, tv;
-			PackOctahedral(v.Tangent.x, v.Tangent.y, v.Tangent.z, tu, tv);
-			dst[4] = (PackSnorm2x16(tu, tv) & ~1u) | (handed < 0.0f ? 1u : 0u);
-			memcpy(dst + 5, &v.Uv, 8u);
-		}
-		entry.BoundsMin = vertexCount ? bmin : DirectX::XMFLOAT3{};
-		entry.BoundsMax = vertexCount ? bmax : DirectX::XMFLOAT3{};
-
-		// Per-section surface area and centroid, for the raster preview's energy balance and
-		// emitter stand-ins (instances scale them; the triangles themselves stay on the GPU).
-		entry.SectionArea.assign(Model.Sections.Count(), 0.0f);
-		entry.SectionCentroid.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		entry.SectionBoundsMin.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		entry.SectionBoundsMax.assign(Model.Sections.Count(), DirectX::XMFLOAT3{});
-		for (uint32 s = 0; s < Model.Sections.Count(); ++s)
-		{
-			const SRenderSection& section = Model.Sections[s];
-			double area = 0.0, cx = 0.0, cy = 0.0, cz = 0.0;
-			DirectX::XMFLOAT3 smin = { 1e30f, 1e30f, 1e30f };
-			DirectX::XMFLOAT3 smax = { -1e30f, -1e30f, -1e30f };
-			for (uint32 t = 0; t + 2u < section.IndexCount; t += 3u)
-			{
-				const uint32 base = section.IndexOffset + t;
-				if (base + 2u >= Model.Indices.Count())
-				{
-					break;
-				}
-				const Vector3f& a = Model.Vertices[Model.Indices[base + 0u] + section.VertexOffset].Position;
-				const Vector3f& b = Model.Vertices[Model.Indices[base + 1u] + section.VertexOffset].Position;
-				const Vector3f& c = Model.Vertices[Model.Indices[base + 2u] + section.VertexOffset].Position;
-				const float e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
-				const float e2x = c.x - a.x, e2y = c.y - a.y, e2z = c.z - a.z;
-				const float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-				const double triArea = 0.5 * std::sqrt(static_cast<double>(nx) * nx + static_cast<double>(ny) * ny + static_cast<double>(nz) * nz);
-				for (const Vector3f* v : { &a, &b, &c })
-				{
-					smin = { (std::min)(smin.x, v->x), (std::min)(smin.y, v->y), (std::min)(smin.z, v->z) };
-					smax = { (std::max)(smax.x, v->x), (std::max)(smax.y, v->y), (std::max)(smax.z, v->z) };
-				}
-				area += triArea;
-				cx += triArea * (a.x + b.x + c.x) / 3.0;
-				cy += triArea * (a.y + b.y + c.y) / 3.0;
-				cz += triArea * (a.z + b.z + c.z) / 3.0;
-			}
-			entry.SectionArea[s] = static_cast<float>(area);
-			entry.SectionBoundsMin[s] = smax.x >= smin.x ? smin : entry.BoundsMin;
-			entry.SectionBoundsMax[s] = smax.x >= smin.x ? smax : entry.BoundsMax;
-			if (area > 0.0)
-			{
-				entry.SectionCentroid[s] = { static_cast<float>(cx / area), static_cast<float>(cy / area), static_cast<float>(cz / area) };
-			}
-		}
-
-		// Each buffer in Common, as nvrhi creates every buffer of the default heap, with the usage flags nvrhi's D3D12
-		// backend ignores (d3d12-buffer.cpp:62-135) and its validation layer and Vulkan read: the BLAS build's inputs
-		// (validation drops a build whose index or vertex buffer lacks isAccelStructBuildInput,
-		// validation-commandlist.cpp:1483-1492, 1592-1601) and the raster draws' vertex and index buffers (bound through
-		// nvrhi since W8). The final states are the D3D12 ones of before, bit for bit: NON_PIXEL_SHADER_RESOURCE |
-		// PIXEL_SHADER_RESOURCE, VERTEX_AND_CONSTANT_BUFFER, and both read states with INDEX_BUFFER.
-		const rhi::SBufferViews rawSrv{ .Srv = rhi::EBufferViewKind::Raw };
-
-		entry.RtVertices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(rt.size()).setCanHaveRawViews(true)
-			.setIsAccelStructBuildInput(true).setDebugName("RtVertices"), rawSrv);
-		Device->UploadBuffer(Context.CommandList, entry.RtVertices, rt.data(), rt.size(), 0u,
-			nvrhi::ResourceStates::ShaderResource);
-
-		const uint64 rasterBytes = static_cast<uint64>(vertexCount) * sizeof(SVertex);
-		entry.RasterVertices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(rasterBytes).setIsVertexBuffer(true)
-			.setDebugName("RasterVertices"));
-		Device->UploadBuffer(Context.CommandList, entry.RasterVertices, Model.Vertices.GetData(), rasterBytes, 0u,
-			nvrhi::ResourceStates::VertexBuffer);
-
-		const uint64 indexBytes = static_cast<uint64>(Model.Indices.Count()) * sizeof(uint32);
-		entry.Indices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(indexBytes).setCanHaveRawViews(true)
-			.setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName("Indices"), rawSrv);
-		Device->UploadBuffer(Context.CommandList, entry.Indices, Model.Indices.GetData(), indexBytes, 0u,
-			nvrhi::ResourceStates::ShaderResource | nvrhi::ResourceStates::IndexBuffer);
-
-		entry.ModelIdentity = Model.Identity.Value;
-		entry.GeometryVersion = Model.GeometryVersion;
-		entry.SectionCount = Model.Sections.Count();
-		entry.TriangleCount = Model.Indices.Count() / 3u;
+		entry.SectionCount = static_cast<uint32>(published.Sections.size());
+		entry.TriangleCount = published.Indices.size() / 3u;
+		entry.BoundsMin = published.BoundsMin;
+		entry.BoundsMax = published.BoundsMax;
+		entry.MeshContentVersion = published.ContentVersion;
+		entry.RowsMesh = entry.Mesh;
+		entry.RowsModelVersion = entry.ContentVersion;
 		bGeometryTableDirty = true;
+		bOutChanged = true;
 	}
 
-	entry.OpacitySignature = opacity;
-	BuildBlas(Context, Model, entry);
+	// The BLAS (decision 30), built by the pool when the model has none or its mesh, that mesh's published version or the
+	// opacity signature over the model's materials changed: one geometry per section, opaque unless the section's material
+	// is not (MaterialIndex bounds-checked: out of range is the default material, opaque).
+	std::vector<uint8> opaque(published.Sections.size());
+	uint64 signature = kHashSeed;
+	for (size_t s = 0; s < published.Sections.size(); ++s)
+	{
+		const uint32 mi = published.Sections[s].MaterialIndex;
+		const SMaterial* material = mi < model.Materials.size() ? GetMaterialPayload(model.Materials[mi].Handle) : nullptr;
+		const bool bNonOpaque = IsMaterialNonOpaque(material);
+		opaque[s] = bNonOpaque ? 0u : 1u;
+		signature = HashValue(signature, bNonOpaque);
+	}
+	entry.OpacitySignature = signature;
+	SBlasInputs inputs;
+	inputs.Mesh = entry.Mesh;
+	inputs.OpaqueSections = opaque;
+	inputs.OpacitySignature = signature;
+#if FRT_WITH_DEV_TOOLS
+	if (const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent())
+	{
+		inputs.DebugName = table->GetDebugName(Instance.ModelHandle);
+	}
+#endif
+	// A build changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
+	if (const SBlasEntry* const blas = Geometry.EnsureBlas(Instance.ModelHandle, inputs, Context))
+	{
+		entry.Blas = blas->Gpu.AccelStruct;
+		entry.BlasBytes = blas->Gpu.Bytes;
+		entry.bBlasCompacted = blas->bCompacted;
+	}
 	return entry;
 }
 
-void CGpuScene::BuildBlas (CRenderContext& Context, const SRenderModel& Model, SModelEntry& Entry)
+void CGpuScene::ReleaseUndrawnModels ()
 {
-	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildBlas");
-
-	// The description and the build from the same values (brief 4.6): one geometry per section, in section order, since
-	// DXR's GeometryIndex is the section index the shaders look up. This vector, buffers included, is the description's,
-	// so that nvrhi sizes the data buffer from a prebuild of the real addresses (as W0c check 2's BLAS was sized,
-	// CompactionCheck.cpp:407), and the build call's. The copy nvrhi keeps has its buffers nulled (d3d12-raytracing.cpp:
-	// 916-937) and never goes back into a call.
-	nvrhi::rt::AccelStructDesc desc;
-	desc.bottomLevelGeometries.reserve(Model.Sections.Count());
-	for (uint32 s = 0; s < Model.Sections.Count(); ++s)
+	// Today's rule (decision 25): a model entry no instance drew for 600 Updates releases its BLAS and its GPU use (the pool
+	// releases the mesh's buffers once its last use goes), and goes; a redraw makes a new entry, which adds a use again and
+	// writes again from the resident CPU blocks.
+	for (auto it = Models.begin(); it != Models.end();)
 	{
-		const SRenderSection& section = Model.Sections[s];
-		const uint32 mi = section.MaterialIndex;
-		const SMaterial* material = mi < Model.Materials.Count() ? Model.Materials[mi].GetRawIgnoringLifetime() : nullptr;
-
-		nvrhi::rt::GeometryTriangles triangles;
-		triangles.setIndexBuffer(Entry.Indices.Buffer.Get())
-			.setIndexFormat(nvrhi::Format::R32_UINT)
-			.setIndexOffset(static_cast<uint64>(section.IndexOffset) * sizeof(uint32))
-			.setIndexCount(section.IndexCount)
-			.setVertexBuffer(Entry.RtVertices.Buffer.Get())
-			.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
-			.setVertexOffset(static_cast<uint64>(section.VertexOffset) * gpu::RtVertexStride)
-			.setVertexCount(section.VertexCount)
-			.setVertexStride(gpu::RtVertexStride);
-		nvrhi::rt::GeometryDesc geometry;
-		// Opaque geometry never invokes any-hit; only alpha-tested/blended sections pay for it.
-		geometry.setTriangles(triangles)
-			.setFlags(IsMaterialNonOpaque(material) ? nvrhi::rt::GeometryFlags::None : nvrhi::rt::GeometryFlags::Opaque);
-		desc.bottomLevelGeometries.push_back(geometry);
-	}
-	desc.setBuildFlags(kBlasBuildFlags).setDebugName("Blas");
-
-	// A new object per build: nvrhi's validation layer refuses to build an AllowCompaction BLAS again
-	// (validation-commandlist.cpp:1787-1794). The one it replaces goes through the fence-keyed queue (N8).
-	nvrhi::rt::AccelStructHandle blas = CreateAccelStruct(desc);
-	// Guards against a later edit or an nvrhi update, as both hold by construction here (brief 4.6): the stored
-	// description's flags are the constant, and its geometries, from which every build takes its size check and
-	// scratch, are the call's in every field but the buffers. Neither can see what the prebuild of that copy, whose
-	// buffer addresses are null, gives (R31): W0c check 2 and the exact gates cover it.
-	frt_assert(blas->getDesc().buildFlags == kBlasBuildFlags);
-	frt_assert(SameGeometriesButBuffers(blas->getDesc().bottomLevelGeometries, desc.bottomLevelGeometries));
-	Device->DeferRelease(Entry.Blas.Get());
-	Entry.Blas = blas;
-	Entry.BlasSize = Device->GetNvrhi()->getAccelStructMemoryRequirements(blas).size;
-	Entry.bCompacted = false;
-	Entry.bCompactionQueried = false;
-
-	// Ask for the compacted size in the same call; it is read back a couple of frames later.
-	if (!Entry.CompactedSizeQuery.IsValid())
-	{
-		Entry.CompactedSizeQuery = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCanHaveUAVs(true)
-			.setDebugName("BlasCompactedSize"));
-		Entry.CompactedSizeReadback = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(16u)
-			.setCpuAccess(nvrhi::CpuAccessMode::Read).setInitialState(nvrhi::ResourceStates::CopyDest)
-			.setDebugName("BlasCompactedSizeReadback"));
-	}
-
-	// The build's bracket (brief 2.6, 4.6), in this batch. Before the build, in one flush: the BLAS from its home to
-	// AccelStructWrite (a UAV barrier), then the query to UnorderedAccess (from Common, or from CopySource on a rebuild),
-	// the BLAS first as in W0c check 2 (CompactionCheck.cpp:445-449).
-	rhi::CBarrierBatch barriers;
-	barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructWrite);
-	barriers.Transition(Entry.CompactedSizeQuery, nvrhi::ResourceStates::UnorderedAccess);
-	barriers.Flush(Context.CommandList);
-	// With automatic barriers off nvrhi requires no state for the build and commits nothing, the flush having left
-	// nothing pending: the inputs are in the read states their uploads left, the query in UnorderedAccess. The build
-	// call itself writes the compacted size (W0c's FRT: compaction patch), as the native build did, and nvrhi's scratch
-	// is the frame list's own, a region per build of a chunk no submission still uses (d3d12-upload.cpp:135-159).
-	nvrhi::rt::AccelStructCompactedSizeOutput compactedSize;
-	compactedSize.setBuffer(Entry.CompactedSizeQuery.Buffer.Get()).setOffset(0u);
-	Context.CommandList->buildBottomLevelAccelStruct(blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(),
-		blas->getDesc().buildFlags, &compactedSize);
-	// After it, in one flush, before the copy and the TLAS build read them: the BLAS home (a UAV barrier), the query to
-	// CopySource.
-	barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
-	barriers.Transition(Entry.CompactedSizeQuery, nvrhi::ResourceStates::CopySource);
-	barriers.Flush(Context.CommandList);
-	// Into the readback buffer, mapped once at its creation: no barrier with automatic barriers off, and the list keeps
-	// it among its staging buffers, so nothing waits for it (d3d12-buffer.cpp:639-663).
-	Context.CommandList->copyBuffer(Entry.CompactedSizeReadback.Buffer, 0u, Entry.CompactedSizeQuery.Buffer, 0u,
-		sizeof(uint64));
-	Entry.CompactionRequestFrame = FrameNumber;
-	Entry.bCompactionQueried = true;
-}
-
-void CGpuScene::UpdateCompaction (CRenderContext& Context)
-{
-	for (auto& [model, entry] : Models)
-	{
-		if (entry.bCompacted || !entry.bCompactionQueried || entry.Blas == nullptr)
+		if (FrameNumber > it->second.LastUsedFrame + UndrawnModelFrames)
 		{
-			continue;
+			Geometry.ReleaseBlas(it->first);
+			if (it->second.bMeshUsed)
+			{
+				Geometry.RemoveGpuUse(it->second.Mesh);
+			}
+			it = Models.erase(it);
+			bGeometryTableDirty = true;
 		}
-		// The readback was recorded CompactionRequestFrame; with MaxFramesInFlight frames in
-		// flight it is guaranteed complete once we are that many frames past it.
-		if (FrameNumber < entry.CompactionRequestFrame + rhi::MaxFramesInFlight + 1u)
+		else
 		{
-			continue;
+			++it;
 		}
-		uint64 compactedSize = 0u;
-		memcpy(&compactedSize, entry.CompactedSizeReadback.Mapped, sizeof(uint64));
-		entry.bCompactionQueried = false;
-		// Against the size allocated: at least the 256-aligned size of before, so every BLAS that compacted before still
-		// does.
-		if (compactedSize == 0u || compactedSize >= entry.BlasSize)
-		{
-			entry.bCompacted = true;
-			continue;
-		}
-
-		FRT_GPU_SCOPE(Context.CommandList, "Scene_CompactBlas");
-		// A structure of exactly the compacted size (d3d12-raytracing.cpp:885-886), with the source's flags.
-		nvrhi::rt::AccelStructDesc desc;
-		desc.setCompactedSize(compactedSize).setBuildFlags(entry.Blas->getDesc().buildFlags).setDebugName("BlasCompacted");
-		nvrhi::rt::AccelStructHandle compacted = CreateAccelStruct(desc);
-		frt_assert(compacted->getDesc().buildFlags == kBlasBuildFlags);
-		// Its bracket, each end a flush of its own (UAV barriers). The source gets no request: it was built in an
-		// earlier submission, which has completed, as the readback of its size has. compactAccelStruct commits nothing
-		// with automatic barriers off; the validation layer marks the destination built, which the TLAS build checks.
-		rhi::CBarrierBatch barriers;
-		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructWrite);
-		barriers.Flush(Context.CommandList);
-		Context.CommandList->compactAccelStruct(compacted, entry.Blas);
-		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
-		barriers.Flush(Context.CommandList);
-		Device->DeferRelease(entry.Blas.Get());
-		entry.Blas = compacted;
-		entry.BlasSize = Device->GetNvrhi()->getAccelStructMemoryRequirements(compacted).size;
-		entry.bCompacted = true;
 	}
 }
 
@@ -827,7 +580,6 @@ void CGpuScene::WriteMaterialData (const SMaterial& Material, SMaterialEntry& En
 	WriteMaterialFactors(Material, data);
 	WriteTextureIndices(Entry, data);
 	Entry.Epoch = Textures.GetResidencyEpoch();
-	ReportClaims(Material, Entry);
 }
 
 void CGpuScene::WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterialData& Out) const
@@ -839,9 +591,9 @@ void CGpuScene::WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterial
 	Out.EmissiveTexture = Textures.GetSrv(Entry.Claims[3].Slot);
 }
 
-DirectX::XMFLOAT4 CGpuScene::GetTextureAverage (const SMaterial* Material, uint32 TextureSlot) const
+DirectX::XMFLOAT4 CGpuScene::GetTextureAverage (assets::HAsset Material, uint32 TextureSlot) const
 {
-	const auto it = Material != nullptr ? MaterialEntries.find(Material) : MaterialEntries.end();
+	const auto it = Material.IsValid() ? MaterialEntries.find(Material) : MaterialEntries.end();
 	if (it == MaterialEntries.end() || TextureSlot >= TextureSlotCount)
 	{
 		return { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -850,64 +602,30 @@ DirectX::XMFLOAT4 CGpuScene::GetTextureAverage (const SMaterial* Material, uint3
 	return Textures.GetAverageColor(it->second.Claims[TextureSlot].Slot);
 }
 
-assets::SAssetId64 CGpuScene::ResolveDefault (FStringView MountPath, assets::ETextureColorSpace Space) const
+const SMaterial* CGpuScene::GetMaterialPayload (assets::HAsset Material, uint32* OutContentVersion)
 {
-	if (Assets == nullptr || MountPath.IsEmpty())
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	if (!Material.IsValid() || table == nullptr || !table->IsLive(Material))
 	{
-		return {};
+		return nullptr;
 	}
-	// Decision 26: until M9a deletes the default strings, a two-space use picks the variant of the slot's space first.
-	const FString variant = FString::Format("{}#{}", MountPath, assets::TextureVariantLabel(Space));
-	if (const std::optional<assets::SAssetId64> id = Assets->Resolve(variant.View()); id.has_value() && id->IsValid())
+	if (OutContentVersion != nullptr)
 	{
-		return *id;
+		*OutContentVersion = table->GetContentVersion(Material);
 	}
-	if (const std::optional<assets::SAssetId64> id = Assets->Resolve(MountPath); id.has_value() && id->IsValid())
-	{
-		return *id;
-	}
-	return {};
+	return static_cast<const SMaterial*>(table->GetPayload(Material));
 }
 
-assets::SAssetId64 CGpuScene::ResolveClaim (const SMaterial& Material, uint32 TextureSlot, FString& OutDefaultPath, bool& bOutUnresolved) const
+assets::SAssetId64 CGpuScene::ResolveClaim (const SMaterial& Material, uint32 TextureSlot)
 {
-	OutDefaultPath.Clear();
-	bOutUnresolved = false;
-	const assets::SMaterialTextureSlot& slot = assets::MaterialTextureSlots[TextureSlot];
-	// A bridge material whose present mask decides the slot's leaf claims the entry's canonical id for it (null: none).
-	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge())
+	// M9a decision 32: a texture is decided by the asset - its payload's id for the slot's leaf (null: no claim, white).
+	switch (TextureSlot)
 	{
-		if (const assets::SMaterialBridgeEntry* entry = bridge->FindByLive(&Material);
-			entry != nullptr && (entry->PresentMask & GetMaterialLeafBit(slot.Leaf)) != 0u)
-		{
-			const uint32 index = TextureIdIndexOf(slot.Leaf);
-			return index < entry->TextureIds.size() ? entry->TextureIds[index] : assets::SAssetId64 {};
-		}
+		case 0u: return Material.BaseColorTexture.Id;
+		case 1u: return Material.NormalTexture.Id;
+		case 2u: return Material.MetallicRoughnessTexture.Id;
+		default: return Material.EmissiveTexture.Id;
 	}
-	// Otherwise the slot's string is a caller default (absolute since F5's anchoring): resolved by its mount path in the slot's
-	// space. An empty string claims nothing; one that resolves to nothing renders the factors, as a missing file did.
-	const FString& text = GetDefaultString(Material, TextureSlot);
-	if (text.IsEmpty())
-	{
-		return {};
-	}
-	const std::optional<FString> mountPath = paths::ToMountPath(Material.ResolveTexturePath(text.View()));
-	if (mountPath.has_value())
-	{
-		OutDefaultPath = *mountPath;
-	}
-	const assets::SAssetId64 id = mountPath.has_value() ? ResolveDefault(mountPath->View(), slot.Space) : assets::SAssetId64 {};
-	if (!id.IsValid())
-	{
-		bOutUnresolved = true;
-		const FString& key = mountPath.has_value() ? *mountPath : text;
-		if (UnresolvedLogged.insert(key).second)
-		{
-			log::Info(log::Assets, "texture {} of material '{}' ({}) resolves to no asset{}: its factors render", key, Material.Name, slot.Path,
-				mountPath.has_value() ? FString() : FString(" (its file is under no mount)"));
-		}
-	}
-	return id;
 }
 
 void CGpuScene::TakeClaims (const SMaterial& Material, SMaterialEntry& Entry)
@@ -920,7 +638,7 @@ void CGpuScene::TakeClaims (const SMaterial& Material, SMaterialEntry& Entry)
 		STextureClaim& claim = Entry.Claims[slot];
 		claim = STextureClaim {};
 		claim.Space = assets::MaterialTextureSlots[slot].Space;
-		claim.Id = ResolveClaim(Material, slot, claim.DefaultPath, claim.bUnresolved);
+		claim.Id = ResolveClaim(Material, slot);
 		if (claim.Id.IsValid() && Assets != nullptr)
 		{
 			claim.Handle = Assets->GetStreamableManager().Request(std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
@@ -977,31 +695,7 @@ bool CGpuScene::RefreshClaimSlots (SMaterialEntry& Entry)
 	return bMoved;
 }
 
-bool CGpuScene::RetryUnresolved (SMaterialEntry& Entry)
-{
-	bool bClaimedNow = false;
-	for (STextureClaim& claim : Entry.Claims)
-	{
-		if (!claim.bUnresolved || claim.DefaultPath.IsEmpty() || Assets == nullptr)
-		{
-			continue;
-		}
-		// An image added (or moved) while running: the default string resolves now, as a path load would have found it.
-		const assets::SAssetId64 id = ResolveDefault(claim.DefaultPath.View(), claim.Space);
-		if (!id.IsValid())
-		{
-			continue;
-		}
-		claim.Id = id;
-		claim.bUnresolved = false;
-		claim.Handle = Assets->GetStreamableManager().Request(std::span<const assets::SAssetId64>(&claim.Id, 1u), assets::ELoadPriority::Normal);
-		claim.Slot = claim.Handle.GetSlot(0u);
-		bClaimedNow = true;
-	}
-	return bClaimedNow;
-}
-
-void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& Entry)
+void CGpuScene::ReportClaims (const SMaterial& Material, [[maybe_unused]] assets::HAsset MaterialSlot, const SMaterialEntry& Entry)
 {
 	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
 	if (table == nullptr)
@@ -1024,7 +718,7 @@ void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& E
 		const bool bLoadFailed = !state.bFailed && !state.bPublished && table->GetState(claim.Slot) == assets::EAssetState::Failed;
 		if (state.bFailed || bLoadFailed)
 		{
-			const uint64 key = (claim.Id.Value * 31u) ^ (reinterpret_cast<uintptr_t>(&Material) * 7u) ^ slot;
+			const uint64 key = (claim.Id.Value * 31u) ^ (SAssetHash {}(MaterialSlot) * 7u) ^ slot;
 			if (FailedClaimLogged.insert(key).second)
 			{
 				log::Error(log::Assets, "texture {}, whose {} failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
@@ -1043,8 +737,7 @@ void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& E
 		{
 			continue;
 		}
-		// Decision 28 at run time: a default-string use the recordings did not show, never silent mis-shading. Once per
-		// (texture, slot space).
+		// Decision 28 at run time: a use the recordings did not show, never silent mis-shading. Once per (texture, slot space).
 		if (!SpaceMismatchLogged.insert((claim.Id.Value * 3u) ^ static_cast<uint64>(claim.Space)).second)
 		{
 			continue;
@@ -1059,26 +752,21 @@ void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& E
 #if FRT_WITH_DEV_TOOLS
 CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 {
+	// M9a decision 33: every entry the last Update drew, transients' included (M7 decision 46's skip went with the bridge).
 	SMaterialEntriesCheck check;
-	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
-	if (bridge == nullptr)
+	for (const auto& [slot, entry] : MaterialEntries)
 	{
-		return check;
-	}
-	bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Bridged)
-	{
-		const SMaterial* material = Bridged.Shared.GetRawIgnoringLifetime();
-		const auto it = material != nullptr ? MaterialEntries.find(material) : MaterialEntries.end();
-		if (it == MaterialEntries.end())
+		uint32 version = 0u;
+		const SMaterial* const material = GetMaterialPayload(slot, &version);
+		if (material == nullptr)
 		{
-			return;
+			continue;
 		}
-		const SMaterialEntry& entry = it->second;
 		if (entry.EnsuredUpdate != FrameNumber)
 		{
 			// Not drawn by the last Update: nothing brought its entry up to date, and no geometry reads its row.
 			++check.Undrawn;
-			return;
+			continue;
 		}
 		++check.Checked;
 		FString mismatch;
@@ -1086,9 +774,9 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 		{
 			mismatch = FString::Format("its entry's table index {} is past the table's {} rows", entry.Index, MaterialTable.size());
 		}
-		else if (entry.Version != material->Version)
+		else if (entry.ContentVersion != version)
 		{
-			mismatch = FString::Format("its entry's version is {}, the material's {}", entry.Version, material->Version);
+			mismatch = FString::Format("its entry's content version is {}, the slot's {}", entry.ContentVersion, version);
 		}
 		else
 		{
@@ -1097,14 +785,16 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 			WriteMaterialFactors(*material, expected);
 			if (std::memcmp(&expected, &row, sizeof(row)) != 0)
 			{
-				mismatch = FString::Format("its table row {} differs from its values at version {}", entry.Index, material->Version);
+				mismatch = FString::Format("its table row {} differs from its values at content version {}", entry.Index, version);
 			}
 		}
 		if (!mismatch.IsEmpty() && check.Mismatched++ == 0u)
 		{
-			check.FirstMismatch = FString::Format("material {:016x} ({}): {}", Id.Value, material->Name, mismatch);
+			const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+			check.FirstMismatch = FString::Format("material {:016x} ({}): {}", table != nullptr ? table->GetId64(slot).Value : 0u, material->Name,
+				mismatch);
 		}
-	});
+	}
 	return check;
 }
 
@@ -1120,17 +810,19 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 	// While the manager is idle nothing is held or waits for the catalog, so every request has its slot; the claims without
 	// one are decision 8's held requests, which keep the manager busy.
 	const bool bIdle = Assets != nullptr && Assets->IsIdle();
-	for (const auto& [material, entry] : MaterialEntries)
+	for (const auto& [materialSlot, entry] : MaterialEntries)
 	{
+		uint32 version = 0u;
+		const SMaterial* const material = GetMaterialPayload(materialSlot, &version);
 		if (material == nullptr || entry.EnsuredUpdate != FrameNumber || !entry.bClaimed)
 		{
 			continue;
 		}
 		++check.Checked;
 		FString stale;
-		if (entry.Version != material->Version)
+		if (entry.ContentVersion != version)
 		{
-			stale = FString::Format("its entry's version is {}, the material's {}", entry.Version, material->Version);
+			stale = FString::Format("its entry's content version is {}, the slot's {}", entry.ContentVersion, version);
 		}
 		const gpu::SMaterialData& row = MaterialTable[entry.Index];
 		const uint32 rowSrvs[TextureSlotCount] = { row.BaseColorTexture, row.NormalTexture, row.MetallicRoughnessTexture, row.EmissiveTexture };
@@ -1138,9 +830,7 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 		{
 			const STextureClaim& claim = entry.Claims[slot];
 			const auto leaf = assets::MaterialTextureSlots[slot].Path;
-			FString path;
-			bool bUnresolved = false;
-			const assets::SAssetId64 expected = ResolveClaim(*material, slot, path, bUnresolved);
+			const assets::SAssetId64 expected = ResolveClaim(*material, slot);
 			if (expected != claim.Id)
 			{
 				stale = FString::Format("its {} claim is {:016x}, the rule gives {:016x}", leaf, claim.Id.Value, expected.Value);
@@ -1185,34 +875,36 @@ CGpuScene::STextureClaimsCheck CGpuScene::CheckTextureClaims () const
 }
 #endif
 
-uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
+uint32 CGpuScene::EnsureMaterial (assets::HAsset MaterialSlot, bool& bOutChanged)
 {
-	if (!Material)
+	uint32 version = 0u;
+	const SMaterial* const material = GetMaterialPayload(MaterialSlot, &version);
+	if (material == nullptr)
 	{
 		return 0u; // table slot 0 is the default material
 	}
-	auto it = MaterialEntries.find(Material);
+	auto it = MaterialEntries.find(MaterialSlot);
 	const bool bNew = it == MaterialEntries.end();
 	if (bNew)
 	{
 		SMaterialEntry entry;
 		entry.Index = static_cast<uint32>(MaterialTable.size());
 		MaterialTable.push_back({});
-		it = MaterialEntries.emplace(Material, std::move(entry)).first;
+		it = MaterialEntries.emplace(MaterialSlot, std::move(entry)).first;
 	}
 	SMaterialEntry& entry = it->second;
 	// EnsureMaterial runs once per instance and table pass: what is checked once per Update runs on the first call.
 	const bool bFirstThisUpdate = entry.EnsuredUpdate != FrameNumber;
 	entry.EnsuredUpdate = FrameNumber;
 	bool bSlotsMoved = false;
-	if (entry.Version != Material->Version || (!entry.bClaimed && !entry.bReleased))
+	if (bNew || entry.ContentVersion != version || (!entry.bClaimed && !entry.bReleased))
 	{
-		// New, or an existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision
-		// 23). Its textures are claimed for the material's current values (M8 decision 10), in today's slot order and spaces,
-		// and the superseded claims released (decision 12 (a)).
-		bMaterialVersionChanged = bMaterialVersionChanged || (!bNew && entry.Version != Material->Version);
-		TakeClaims(*Material, entry);
-		entry.Version = Material->Version;
+		// New, or an existing entry whose slot's ContentVersion moved: a reload swapped in a new payload (M7 decision 23, M9a
+		// decision 33), refreshed in place - the entry keeps its table row. Its textures are claimed by the payload's ids (M8
+		// decision 10, M9a decision 32), in today's slot order and spaces, and the superseded claims released (decision 12 (a)).
+		bMaterialVersionChanged = bMaterialVersionChanged || (!bNew && entry.ContentVersion != version);
+		TakeClaims(*material, entry);
+		entry.ContentVersion = version;
 		bMaterialTableDirty = true;
 		bOutChanged = true;
 	}
@@ -1220,7 +912,7 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 	{
 		// Drawn again after its claims were released (decision 12 (b)): the same ids again, silently - its row changes, and
 		// the scene with it, only when an SRV differs from the one it holds (a revived Cached texture is still resident).
-		TakeClaims(*Material, entry);
+		TakeClaims(*material, entry);
 		gpu::SMaterialData row = MaterialTable[entry.Index];
 		WriteTextureIndices(entry, row);
 		if (std::memcmp(&row, &MaterialTable[entry.Index], sizeof(row)) != 0)
@@ -1234,18 +926,11 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 		// A claim's slot is its request's (decision 8): a Normal request the GpuTextures budget held has none until the manager
 		// admits it, and the texture it then loads publishes under that slot.
 		bSlotsMoved = RefreshClaimSlots(entry);
-		// A default string that resolved to nothing is tried again once per Update that draws the entry: the catalog's change
-		// feed is the manager's alone (ICatalog::DrainChanged forgets what it visits) and GetChanges lists slots, not records,
-		// so a record added for it shows only in a new Resolve (decision 10's retry; two catalog lookups per such slot).
-		if (RetryUnresolved(entry))
-		{
-			bMaterialTableDirty = true;
-			bOutChanged = true;
-		}
 	}
 	if (bMaterialTableDirty)
 	{
-		WriteMaterialData(*Material, entry);
+		WriteMaterialData(*material, entry);
+		ReportClaims(*material, MaterialSlot, entry);
 	}
 	else if (bSlotsMoved || entry.Epoch != Textures.GetResidencyEpoch())
 	{
@@ -1260,7 +945,7 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 			bOutChanged = true;
 		}
 		entry.Epoch = Textures.GetResidencyEpoch();
-		ReportClaims(*Material, entry);
+		ReportClaims(*material, MaterialSlot, entry);
 	}
 	return entry.Index;
 }
@@ -1291,11 +976,21 @@ bool CGpuScene::Update (CRenderContext& Context)
 		BakeEnergyLut(Context);
 	}
 
+	// M9a decision 26 (2a): the geometry-use pass, before the residency tick, so the meshes first drawn this frame are
+	// written and published in this Update's tick.
+	for (auto& [model, entry] : Models)
+	{
+		entry.Published = nullptr;
+		entry.Blas = nullptr;
+	}
+	AddGeometryUses();
+
 	{
 		FRT_GPU_SCOPE(cmd, "Scene_TextureUploads");
 		// The asset system's GPU residency tick (asset-manager M6 decision 40), at the position CTextureManager::Update had,
 		// through the streamable manager the renderer attached; none attached, no call. The GpuTextures pool (M8 decision 5)
-		// issues its writes and publishes there.
+		// issues its writes and publishes there, then the GpuGeometry pool (M9a decision 26): the newly used meshes' buffers
+		// in use order, one batch, waited for and published in this tick.
 		if (ResidencyTick)
 		{
 			ResidencyTick(Context);
@@ -1306,34 +1001,36 @@ bool CGpuScene::Update (CRenderContext& Context)
 			bMaterialTableDirty = true;
 			bChanged = true;
 		}
+		if (Geometry.TakePublishedCount() > 0u)
+		{
+			bGeometryTableDirty = true;
+			bChanged = true;
+		}
 	}
 
-	// Models (lazy upload + BLAS), compaction of earlier builds.
+	// Compactions due this Update (request frame + MaxFramesInFlight + 1, decision 30), in use order, before the builds, so
+	// each model's BLAS read below (EnsureBlas) is the one the TLAS names.
+	Geometry.UpdateCompaction(Context);
+	// Models: each drawn model's published buffers and BLAS (decisions 30, 33). A model whose mesh has no published buffers
+	// (empty, failed, not yet published) or no BLAS is no instance this frame: no draw, no TLAS instance (decision 25).
+	// A BLAS built this Update changes the scene (its count read once here: GetStats walks every mesh and BLAS).
+	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
-		EnsureModel(Context, *instance.Model, bChanged);
+		EnsureModel(Context, instance, bChanged);
 	}
-	UpdateCompaction(Context);
+	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
+	{
+		bChanged = true;
+	}
+	std::erase_if(FrameInstances, [this] (const SSceneInstance& Instance)
+	{
+		const SModelEntry& entry = Models[Instance.ModelHandle];
+		return entry.Published == nullptr || entry.Blas == nullptr;
+	});
 
 	// Evict models nobody has drawn for a while (e.g. destroyed entities).
-	for (auto it = Models.begin(); it != Models.end();)
-	{
-		if (FrameNumber > it->second.LastUsedFrame + 600u)
-		{
-			Device->Destroy(it->second.RtVertices);
-			Device->Destroy(it->second.RasterVertices);
-			Device->Destroy(it->second.Indices);
-			Device->DeferRelease(it->second.Blas.Get());
-			Device->Destroy(it->second.CompactedSizeQuery);
-			Device->Destroy(it->second.CompactedSizeReadback);
-			it = Models.erase(it);
-			bGeometryTableDirty = true;
-		}
-		else
-		{
-			++it;
-		}
-	}
+	ReleaseUndrawnModels();
 
 	// Materials of every visible section.
 	{
@@ -1343,9 +1040,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 			for (const SSceneInstance& instance : FrameInstances)
 			{
 				const SRenderModel& model = *instance.Model;
-				for (uint32 m = 0; m < model.Materials.Count(); ++m)
+				for (const assets::TAssetHandle<SMaterial>& material : model.Materials)
 				{
-					EnsureMaterial(model.Materials[m].GetRawIgnoringLifetime(), bChanged);
+					EnsureMaterial(material.Handle, bChanged);
 				}
 			}
 			if (!bMaterialTableDirty)
@@ -1358,16 +1055,21 @@ bool CGpuScene::Update (CRenderContext& Context)
 
 	// Geometry table: one contiguous range per model, ordered deterministically by first use.
 	uint64 layoutHash = kHashSeed;
-	std::vector<const SRenderModel*> modelOrder;
+	std::vector<const SSceneInstance*> modelOrder;
 	{
-		std::unordered_map<const SRenderModel*, bool> seen;
+		std::unordered_set<assets::HAsset, SAssetHash> seen;
 		for (const SSceneInstance& instance : FrameInstances)
 		{
-			if (seen.emplace(instance.Model, true).second)
+			if (seen.insert(instance.ModelHandle).second)
 			{
-				modelOrder.push_back(instance.Model);
-				layoutHash = HashValue(layoutHash, instance.Model);
-				layoutHash = HashValue(layoutHash, Models[instance.Model].GeometryVersion);
+				modelOrder.push_back(&instance);
+				// What each model's rows and emissive triangles are built from (EnsureModel's refresh): its mesh, that mesh's
+				// published version and the model's own version, so a mesh or model swap rebuilds both.
+				const SModelEntry& entry = Models[instance.ModelHandle];
+				layoutHash = HashValue(layoutHash, instance.ModelHandle);
+				layoutHash = HashValue(layoutHash, entry.RowsMesh);
+				layoutHash = HashValue(layoutHash, entry.MeshContentVersion);
+				layoutHash = HashValue(layoutHash, entry.RowsModelVersion);
 			}
 		}
 	}
@@ -1379,24 +1081,27 @@ bool CGpuScene::Update (CRenderContext& Context)
 	if (bGeometryTableDirty || bMaterialTableDirty)
 	{
 		GeometryTable.clear();
-		for (const SRenderModel* model : modelOrder)
+		for (const SSceneInstance* instance : modelOrder)
 		{
-			SModelEntry& entry = Models[model];
+			const SRenderModel& model = *instance->Model;
+			SModelEntry& entry = Models[instance->ModelHandle];
+			const SGeometryBuffers& published = *entry.Published;
 			entry.GeometryBase = static_cast<uint32>(GeometryTable.size());
 			uint32 emissiveLocal = 0u;
-			for (uint32 s = 0; s < model->Sections.Count(); ++s)
+			for (size_t s = 0; s < published.Sections.size(); ++s)
 			{
-				const SRenderSection& section = model->Sections[s];
-				const SMaterial* material = section.MaterialIndex < model->Materials.Count()
-												? model->Materials[section.MaterialIndex].GetRawIgnoringLifetime()
-												: nullptr;
+				const SMeshSection& section = published.Sections[s];
+				// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
+				const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+					: assets::HAsset {};
+				const SMaterial* material = GetMaterialPayload(materialSlot);
 				bool unused = false;
 				gpu::SGeometryData g = {};
-				g.VertexBufferSrv = entry.RtVertices.Srv;
-				g.IndexBufferSrv = entry.Indices.Srv;
+				g.VertexBufferSrv = published.Gpu.RtVertexSrv;
+				g.IndexBufferSrv = published.Gpu.IndexSrv;
 				g.VertexOffset = section.VertexOffset;
 				g.IndexOffset = section.IndexOffset;
-				g.MaterialIndex = EnsureMaterial(material, unused);
+				g.MaterialIndex = EnsureMaterial(materialSlot, unused);
 				g.TriangleCount = section.IndexCount / 3u;
 				g.Flags = 0u;
 				if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
@@ -1436,7 +1141,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 	for (size_t i = 0; i < FrameInstances.size(); ++i)
 	{
 		const SSceneInstance& src = FrameInstances[i];
-		const SModelEntry& model = Models[src.Model];
+		const SModelEntry& model = Models[src.ModelHandle];
 		gpu::SInstanceData& dst = InstanceTable[i];
 		StoreRows(src.ObjectToWorld, dst.ObjectToWorld);
 		const auto prev = PreviousTransforms.find(src.Key);
@@ -1450,11 +1155,11 @@ bool CGpuScene::Update (CRenderContext& Context)
 		{
 			dst.EmissiveTriangleBase = emissiveCursor;
 			emissiveCursor += model.EmissiveTriangleCount;
-			emissiveHash = HashValue(emissiveHash, src.Model);
+			emissiveHash = HashValue(emissiveHash, src.ModelHandle);
 			emissiveHash = HashValue(emissiveHash, i);
 		}
 		currentTransforms[src.Key] = src.ObjectToWorld;
-		instanceHash = HashValue(instanceHash, src.Model);
+		instanceHash = HashValue(instanceHash, src.ModelHandle);
 		instanceHash = HashValue(instanceHash, src.ObjectToWorld);
 		instanceHash = HashValue(instanceHash, src.bHelper);
 
@@ -1505,8 +1210,10 @@ bool CGpuScene::Update (CRenderContext& Context)
 				continue;
 			}
 			const SRenderModel& model = *FrameInstances[i].Model;
+			// The published version's sections and CPU streams (decision 33), never the live payload.
+			const SGeometryBuffers& published = *Models[FrameInstances[i].ModelHandle].Published;
 			const DirectX::XMFLOAT3X4& xf = FrameInstances[i].ObjectToWorld;
-			for (uint32 s = 0; s < model.Sections.Count(); ++s)
+			for (size_t s = 0; s < published.Sections.size(); ++s)
 			{
 				const gpu::SGeometryData& g = GeometryTable[inst.GeometryBase + s];
 				if (g.EmissiveLocalBase == FRT_INVALID_INDEX)
@@ -1514,20 +1221,22 @@ bool CGpuScene::Update (CRenderContext& Context)
 					continue;
 				}
 				const gpu::SMaterialData& m = MaterialTable[g.MaterialIndex];
-				const SRenderSection& section = model.Sections[s];
-				const SMaterial* material = model.Materials[section.MaterialIndex].GetRawIgnoringLifetime();
+				const SMeshSection& section = published.Sections[s];
+				// MaterialIndex bounds-checked (decision 33, `:1518` at BASE): out of range has no entry, so white.
+				const assets::HAsset material = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+					: assets::HAsset {};
 				const DirectX::XMFLOAT4 avg = GetTextureAverage(material, 3u);
 				const float er = m.EmissiveFactor.x * avg.x;
 				const float eg = m.EmissiveFactor.y * avg.y;
 				const float eb = m.EmissiveFactor.z * avg.z;
 				for (uint32 t = 0; t < g.TriangleCount; ++t)
 				{
-					const uint32 i0 = model.Indices[section.IndexOffset + t * 3u + 0u] + section.VertexOffset;
-					const uint32 i1 = model.Indices[section.IndexOffset + t * 3u + 1u] + section.VertexOffset;
-					const uint32 i2 = model.Indices[section.IndexOffset + t * 3u + 2u] + section.VertexOffset;
-					const Vector3f& a = model.Vertices[i0].Position;
-					const Vector3f& b = model.Vertices[i1].Position;
-					const Vector3f& c = model.Vertices[i2].Position;
+					const uint32 i0 = published.Indices[section.IndexOffset + t * 3u + 0u] + section.VertexOffset;
+					const uint32 i1 = published.Indices[section.IndexOffset + t * 3u + 1u] + section.VertexOffset;
+					const uint32 i2 = published.Indices[section.IndexOffset + t * 3u + 2u] + section.VertexOffset;
+					const Vector3f& a = published.Vertices[i0].Position;
+					const Vector3f& b = published.Vertices[i1].Position;
+					const Vector3f& c = published.Vertices[i2].Position;
 					const DirectX::XMFLOAT3 pa = TransformPoint(xf, a.x, a.y, a.z);
 					const DirectX::XMFLOAT3 pb = TransformPoint(xf, b.x, b.y, b.z);
 					const DirectX::XMFLOAT3 pc = TransformPoint(xf, c.x, c.y, c.z);
@@ -1538,7 +1247,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 
 					gpu::SEmissiveTriangle tri = {};
 					tri.InstanceIndex = static_cast<uint32>(i);
-					tri.GeometryIndex = inst.GeometryBase + s;
+					tri.GeometryIndex = inst.GeometryBase + static_cast<uint32>(s);
 					tri.PrimitiveIndex = t;
 					tri.AverageRadiance = { er, eg, eb };
 					tri.Area = area;
@@ -1587,26 +1296,26 @@ bool CGpuScene::Update (CRenderContext& Context)
 	for (size_t i = 0; i < FrameInstances.size(); ++i)
 	{
 		const SRenderModel& model = *FrameInstances[i].Model;
-		const SModelEntry& entry = Models[&model];
-		for (uint32 s = 0; s < model.Sections.Count(); ++s)
+		const SModelEntry& entry = Models[FrameInstances[i].ModelHandle];
+		const SGeometryBuffers& published = *entry.Published;
+		for (size_t s = 0; s < published.Sections.size(); ++s)
 		{
-			const SRenderSection& section = model.Sections[s];
+			const SMeshSection& section = published.Sections[s];
 			SSceneDraw draw;
-			draw.VertexBuffer = entry.RasterVertices.Buffer.Get();
-			draw.IndexBuffer = entry.Indices.Buffer.Get();
+			draw.VertexBuffer = published.Gpu.Buffers[static_cast<uint32>(EGeometryStream::Vertices)];
+			draw.IndexBuffer = published.Gpu.Buffers[static_cast<uint32>(EGeometryStream::Indices)];
 			draw.InstanceIndex = static_cast<uint32>(i);
-			draw.GeometryIndex = entry.GeometryBase + s;
+			draw.GeometryIndex = entry.GeometryBase + static_cast<uint32>(s);
 			draw.IndexCount = section.IndexCount;
 			draw.IndexOffset = section.IndexOffset;
 			draw.VertexOffset = static_cast<int32>(section.VertexOffset);
-			const SMaterial* material = section.MaterialIndex < model.Materials.Count()
-											? model.Materials[section.MaterialIndex].GetRawIgnoringLifetime() : nullptr;
+			const SMaterial* material = section.MaterialIndex < model.Materials.size()
+											? GetMaterialPayload(model.Materials[section.MaterialIndex].Handle) : nullptr;
 			draw.bAlphaBlend = material && material->AlphaMode == EAlphaMode::Blend;
 			draw.bAlphaTested = material && material->AlphaMode == EAlphaMode::Mask;
 			draw.bHelper = FrameInstances[i].bHelper;
-			const bool bSectionBounds = s < entry.SectionBoundsMin.size();
-			const DirectX::XMFLOAT3 lo = bSectionBounds ? entry.SectionBoundsMin[s] : entry.BoundsMin;
-			const DirectX::XMFLOAT3 hi = bSectionBounds ? entry.SectionBoundsMax[s] : entry.BoundsMax;
+			const DirectX::XMFLOAT3 lo = section.BoundsMin;
+			const DirectX::XMFLOAT3 hi = section.BoundsMax;
 			draw.BoundsMin = { 1e30f, 1e30f, 1e30f };
 			draw.BoundsMax = { -1e30f, -1e30f, -1e30f };
 			for (uint32 c = 0; c < 8u; ++c)
@@ -1624,14 +1333,15 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats = {};
 	Stats.Instances = static_cast<uint32>(FrameInstances.size());
 	Stats.Models = static_cast<uint32>(Models.size());
+	// From the published versions and the pool's BLASes (decision 33).
+	Stats.BlasBytes = Geometry.GetStats().BlasBytes;
 	for (const auto& [model, entry] : Models)
 	{
-		Stats.BlasBytes += entry.BlasSize;
-		Stats.BlasCompacted += entry.bCompacted ? 1u : 0u;
+		Stats.BlasCompacted += entry.bBlasCompacted ? 1u : 0u;
 	}
 	for (const SSceneInstance& instance : FrameInstances)
 	{
-		Stats.Triangles += instance.Model->Indices.Count() / 3u;
+		Stats.Triangles += Models[instance.ModelHandle].TriangleCount;
 	}
 	Stats.Materials = static_cast<uint32>(MaterialTable.size());
 	Stats.AnalyticLights = static_cast<uint32>(LightTable.size());
@@ -1814,7 +1524,7 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 			.setInstanceContributionToHitGroupIndex(0u)
 			// The path tracer decides facing itself; never let the hardware cull.
 			.setFlags(nvrhi::rt::InstanceFlags::TriangleCullDisable)
-			.setBLAS(Models[src.Model].Blas.Get());
+			.setBLAS(Models[src.ModelHandle].Blas);
 		frt_assert(instance.bottomLevelAS != nullptr);
 		TlasInstances.push_back(instance);
 	}
@@ -1966,13 +1676,15 @@ void CGpuScene::UpdateRasterLighting ()
 	for (size_t i = 0; i < FrameInstances.size(); ++i)
 	{
 		const SSceneInstance& instance = FrameInstances[i];
-		const auto modelIt = Models.find(instance.Model);
-		if (instance.bHelper || modelIt == Models.end())
+		const auto modelIt = Models.find(instance.ModelHandle);
+		if (instance.bHelper || modelIt == Models.end() || modelIt->second.Published == nullptr)
 		{
 			continue;
 		}
 		const SModelEntry& entry = modelIt->second;
 		const SRenderModel& model = *instance.Model;
+		// The published version's sections (decision 33): their area, centroid and bounds, as EnsureModel computed them.
+		const assets::TAssetSpan<SMeshSection>& meshSections = entry.Published->Sections;
 		const DirectX::XMFLOAT3X4& xf = instance.ObjectToWorld;
 		const float det =
 			xf.m[0][0] * (xf.m[1][1] * xf.m[2][2] - xf.m[1][2] * xf.m[2][1]) -
@@ -1983,7 +1695,7 @@ void CGpuScene::UpdateRasterLighting ()
 		double emitterArea = 0.0;
 		double emitterFlux[3] = {};
 		double emitterCentroid[3] = {};
-		const uint32 sections = (std::min)({ entry.SectionCount, static_cast<uint32>(entry.SectionArea.size()), model.Sections.Count() });
+		const uint32 sections = (std::min)(entry.SectionCount, static_cast<uint32>(meshSections.size()));
 		for (uint32 s = 0; s < sections; ++s)
 		{
 			if (entry.GeometryBase + s >= GeometryTable.size())
@@ -1992,12 +1704,12 @@ void CGpuScene::UpdateRasterLighting ()
 			}
 			const gpu::SGeometryData& g = GeometryTable[entry.GeometryBase + s];
 			const gpu::SMaterialData& m = MaterialTable[(std::min)(g.MaterialIndex, static_cast<uint32>(MaterialTable.size() - 1u))];
-			const uint32 mi = model.Sections[s].MaterialIndex;
-			const SMaterial* material = mi < model.Materials.Count() ? model.Materials[mi].GetRawIgnoringLifetime() : nullptr;
+			const uint32 mi = meshSections[s].MaterialIndex;
+			const assets::HAsset material = mi < model.Materials.size() ? model.Materials[mi].Handle : assets::HAsset {};
 			const DirectX::XMFLOAT4 baseAvg = GetTextureAverage(material, 0u);
 			const DirectX::XMFLOAT4 mrAvg = GetTextureAverage(material, 2u);
 			const DirectX::XMFLOAT4 emissiveAvg = GetTextureAverage(material, 3u);
-			const float area = entry.SectionArea[s] * areaScale;
+			const float area = meshSections[s].Area * areaScale;
 			// Masked and blended surfaces only intercept the light their opacity covers.
 			const bool bCutout = (m.Flags & (gpu::MaterialFlag_AlphaMask | gpu::MaterialFlag_AlphaBlend)) != 0u;
 			const float coverage = bCutout ? std::clamp(m.BaseColorFactor.w * baseAvg.w, 0.0f, 1.0f) : 1.0f;
@@ -2015,15 +1727,14 @@ void CGpuScene::UpdateRasterLighting ()
 				surface.Reflectance[c] = (1.0f - metallic) * (b * (1.0f - coat) + coat) + metallic * b;
 			}
 			{
-				const DirectX::XMFLOAT3& oc = entry.SectionCentroid[s];
+				const DirectX::XMFLOAT3& oc = meshSections[s].Centroid;
 				const DirectX::XMFLOAT3 wc = TransformPoint(xf, oc.x, oc.y, oc.z);
 				surfaceArea += surface.Area;
 				surfaceCentroid[0] += surface.Area * wc.x;
 				surfaceCentroid[1] += surface.Area * wc.y;
 				surfaceCentroid[2] += surface.Area * wc.z;
-				const bool bBounds = s < entry.SectionBoundsMin.size();
-				const DirectX::XMFLOAT3 lo = bBounds ? entry.SectionBoundsMin[s] : entry.BoundsMin;
-				const DirectX::XMFLOAT3 hi = bBounds ? entry.SectionBoundsMax[s] : entry.BoundsMax;
+				const DirectX::XMFLOAT3 lo = meshSections[s].BoundsMin;
+				const DirectX::XMFLOAT3 hi = meshSections[s].BoundsMax;
 				surface.BoundsMin = { 1e30f, 1e30f, 1e30f };
 				surface.BoundsMax = { -1e30f, -1e30f, -1e30f };
 				for (uint32 corner = 0; corner < 8u; ++corner)
@@ -2038,7 +1749,7 @@ void CGpuScene::UpdateRasterLighting ()
 			{
 				// Same convention as the path tracer's emissive triangles: pi * L per unit area.
 				const float emitted[3] = { m.EmissiveFactor.x * emissiveAvg.x, m.EmissiveFactor.y * emissiveAvg.y, m.EmissiveFactor.z * emissiveAvg.z };
-				const DirectX::XMFLOAT3& oc = entry.SectionCentroid[s];
+				const DirectX::XMFLOAT3& oc = meshSections[s].Centroid;
 				const DirectX::XMFLOAT3 wc = TransformPoint(xf, oc.x, oc.y, oc.z);
 				emitterArea += area;
 				emitterCentroid[0] += area * wc.x;

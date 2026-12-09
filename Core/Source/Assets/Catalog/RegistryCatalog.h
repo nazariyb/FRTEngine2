@@ -18,6 +18,7 @@
  *   former GUID map to the canonical id64. The alias map is rebuilt from the view only when a lookup misses and the
  *   registry's revision moved since the last build (aliases are few).
  * - Records: an asset record or a sub-entry; a table's RowType is its first row's type (what the build service keys by).
+ *   FindAssetId answers the record's own SAssetId (a sub-entry's: its asset's GUID and its SubId) from the view.
  * - Hard edges: the record's (an asset record: its whole file's) resolved edges with EDepFlags::Hard and neither
  *   EditorOnly nor Build; a Row edge names its table, the row's owner. Unresolved targets are not visited.
  * - The initial scan (decision 52): complete once the registry's is, or once the registry is quiesced, whose scan state
@@ -27,15 +28,32 @@
  * - DrainChanged (decision 37): every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or
  *   removed since the last drain, each once - but an id the loader asked about (Find) only when what it loads from
  *   changed: its types, a sub-entry's label, its edges as they resolve, its file's importer, AnalyzeStamp (the importer's
- *   settings) and import status, and the file's stat and meta hash. A tag-only edit, a problem, a move, a compaction and a
- *   commit of file rows alone list nothing. The registry's bRefreshAll covers both a window its ring cannot list and one in
- *   which no record changed; the catalog asks the ring for its own window to tell them apart, and after one it cannot
- *   list compares every id it follows and names every record of the view it does not. Code changes reach a slot through
- *   the module barrier (decision 24) instead. Settings enter through the AnalyzeStamp alone, which holds the
- *   AnalyzeRelevant ones: every key setting of the kinds loaded through the manager is - the data tables'
- *   (DataTableBuilder.h) and, since M8, every field of frt.TextureSettings (M8 decision 25), so a rule or meta edit of a
- *   texture's ColorSpace, Mips, Compression, MaxSize or Variants lists a loaded texture; a kind with key settings that are
- *   not must add them here before it loads through the manager.
+ *   settings) and import status, the file's stat and meta hash, and the presence, stat and content hash of each companion
+ *   the file's record declares (§7.6: Analyze's Companions, a Build input of the record - a glTF's buffers, which its
+ *   Translate step reads). A tag-only edit, a problem, a move, a compaction and a commit of other file rows alone list nothing. The
+ *   registry's bRefreshAll covers both a window its ring cannot list and one in which no record changed; the catalog asks
+ *   the ring for its own window to tell them apart, and after one it cannot list compares every id it follows and names
+ *   every record of the view it does not. Code changes reach a slot through the module barrier (decision 24) instead.
+ *   Settings enter through the AnalyzeStamp alone, which holds the AnalyzeRelevant ones: every key setting of the kinds
+ *   loaded through the manager is - the data tables' (DataTableBuilder.h) and, since M8, every field of
+ *   frt.TextureSettings (M8 decision 25), so a rule or meta edit of a texture's ColorSpace, Mips, Compression, MaxSize or
+ *   Variants lists a loaded texture; a kind with key settings that are not must add them here before it loads through the
+ *   manager.
+ * - Companions (M9a, the G3 amendment): a companion's file row rewritten, there again or gone changes no record - its
+ *   owner is not analyzed again - so the store lists the companion's path in a bounded history of its own, apart from the
+ *   record ring (CAssetRegistry::ForEachCompanionChangeSince), in a commit of file rows alone or beside other records'
+ *   changes; when that history dropped some of a window, every followed id is compared instead (no full check: no record
+ *   changed for it). The
+ *   catalog watches the companions (by the portable fold, as the store matches them) of every file an id it follows (Find
+ *   of the record or of a sub-entry) loads from: the id's own file's record, and the file's record of each record its
+ *   resolved upstream edges reach, transitively - a material document held alone whose base: is a glTF's imported
+ *   material builds from that glTF's Translate (the review fix of the G3 amendment). An owner's list is read again when
+ *   its record changes, and the closure walked again when a followed id's InputsOf moves (it appeared, its upstreams
+ *   changed, or a window the ring could not list hid that). Each owner of a listed companion is noted like a changed
+ *   record: every record and sub-entry of each owner that names it (two owners of one companion: both), then their
+ *   upstream dependents, so the filter lists every loaded one. Cost: the window's companion entries and the owners found,
+ *   each once; nothing when no watched owner names a companion; memory: one entry per watched owner and one per companion
+ *   it names.
  * - Upstream edges (M7 decision 13): a declared Build edge without Path (a material's `base:`; later a model
  *   material's imported base, an EntityChunk's prefab), what a build step reads through IBuildContext::GetUpstream.
  *   The reverse notes: DrainChanged also lists every record that reaches a changed record through such edges,
@@ -71,6 +89,7 @@ public:
 	void Tick (EPumpScope Scope) override;
 	[[nodiscard]] double GetNextDeadline () const override;
 	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
+	[[nodiscard]] std::optional<SAssetId> FindAssetId (SAssetId64 Id) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;
 

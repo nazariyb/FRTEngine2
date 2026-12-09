@@ -1,10 +1,11 @@
 // The M3 pipeline end to end over the Demo template, the contract F3 builds on: a temp copy of the engine's content,
 // Core/Config/Assets.yml and Templates/Demo goes through CMountTable -> CRulesEngine -> CMountScanner -> (each file's
 // committed meta, M4: its GUID, values and hash) -> ResolveFile ->
-// AnalyzeFile -> AppendRecordUpsert -> CRegistryStore::Commit, with the companions known before RULE002 is computed,
-// as F3 will run it. Then: no RULE001 or RULE002, no error, no unresolved edge; the records per type are what the
-// files on disk say; two scans (different thread counts) dump identically; the engine and project snapshots written
-// and loaded back dump the same; and text queries answer what the files say.
+// AnalyzeFile -> the meta's SubAssets (ApplySubAssetOverrides) -> AppendRecordUpsert -> CRegistryStore::Commit, with
+// the companions known before RULE002 is computed, as F3 will run it. Then: no RULE001 or RULE002, no error, no
+// unresolved edge; the records per type are what the files on disk say; two scans (different thread counts) dump
+// identically; the engine and project snapshots written and loaded back dump the same; and text queries answer what
+// the files say.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -198,6 +199,13 @@ SPipelineRun RunPipeline (const CMountTable& Mounts, uint32 Threads)
 						row.ContentHash = result.ContentHash;
 					}
 					RemoveSubEntries(result, path, [&] (reflect::TypeId Type) { return rules.IsTypeIncluded(*folder.Scope, Type); });
+					// The meta's SubAssets over Analyze's sub-entries, as the registry service applies them before the
+					// upsert (AssetImporter.h): since M9a's model-materials content, Demo's three model metas remap their
+					// imported materials to the _mat<N> documents.
+					if (metaValues != nullptr)
+					{
+						ApplySubAssetOverrides(result, *input, *metaValues, rules.GetMetaProvenance(*folder.Scope, path));
+					}
 					run.Diagnostics.insert(run.Diagnostics.end(), result.Diagnostics.begin(), result.Diagnostics.end());
 					AppendRecordUpsert(std::move(result), settings, path, delta, metaValues != nullptr ? metaValues->Guid : SGuid {}, metaValues);
 				}
