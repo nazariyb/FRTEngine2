@@ -1781,9 +1781,11 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   nightly, new figures at M9a): `SixtyFourCookedMeshesFinalizeThroughThePool` (`FinalizeUsPerMesh`, `IssueUsPerMesh`,
   `DeviceUsPerMesh`), `OneLargeCookedMeshFinalizesWithoutACopy` (`FinalizeUsLargeMesh`, 192k vertices) and
   `IdlePumpWithTwoHundredResidentMeshes` (`IdlePumpUs`), the Finalize figures reported against design §8.5's 0.2 ms
-  per mesh (a design target, failing nothing) and unguarded until the merge's runs give their guards (decision 59).
+  per mesh (a design target, failing nothing). Decision 59's guards, from runs on the merged tip (10 alone, 3
+  whole-suite runs per build), in Development and Release: `FinalizeUsPerMesh` 2 us, `IssueUsPerMesh` 4 us,
+  `FinalizeUsLargeMesh` 12 us, `IdlePumpUs` 3 us; `DeviceUsPerMesh` (the fake device's cost) is reported only.
   `ModelBuildBenchmarkTest.TranslatesAndBuildsAMeshOfTwoHundredThousandVerticesAtAFixedRate` (dev builds) guards
-  `TranslateMsPerMVertex` (1500 ms) and `MeshBuildMsPerMVertex` (300 ms) in Development.
+  `TranslateMsPerMVertex` (1500 ms) and `MeshBuildMsPerMVertex` (300 ms) in Development, confirmed by the merge's runs.
 
 ## Cooking and packages (M6)
 

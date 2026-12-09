@@ -11,7 +11,9 @@
 // Guards (Development), by decision 59's rule, from the orchestrator's runs on the stage-1 tip f2a4da2a on 2026-12-03 (no
 // build running, the ASUS ITERHPGen crash loop active): ten runs of the test alone (CCD0, high priority) 600-714 ms/Mvert
 // for Translate and 103-128 for Mesh, three whole Development Core-Test runs 653-736 and 107-119. max(2x the largest
-// alone, 2x the median whole-suite, 1.25x the largest whole-suite) gives 1428 and 256: 1500 and 300.
+// alone, 2x the median whole-suite, 1.25x the largest whole-suite) gives 1428 and 256: 1500 and 300. Re-derived at the
+// merge from the runs on ae450903 on 2026-12-09 (the same method, the crash loop active again): alone 609-690 and
+// 104-126 ms/Mvert, whole-suite 644-735 and 108-110; the formula gives 1379 and 253, so both guards hold unchanged.
 #include <gtest/gtest.h>
 
 #include <algorithm>

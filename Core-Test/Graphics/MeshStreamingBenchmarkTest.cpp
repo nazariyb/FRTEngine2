@@ -25,9 +25,11 @@
 // test::dataset::GetThreadCpuSeconds), excluding time spent waiting for fake backend completions or preempted by other
 // threads. Without a thread clock they fall back to wall time.
 //
-// Guards: none yet. Decision 59's guards are set by the orchestrator from its runs on the merged tip (three whole Development
-// and Release Core-Test runs, ten runs alone), in a named commit; until then each figure is reported. Headless builds
-// compile no pool.
+// Guards (decision 59), from the orchestrator's runs on the merged tip ae450903 on 2026-12-09 (m8_guards.ps1: ten runs
+// of the suite alone, CCD0, high priority, and three whole Core-Test runs per build; no build running, the ASUS
+// ITERHPGen crash loop active): max(2x the largest reading alone, 2x the median whole-suite reading, 1.25x the largest
+// whole-suite reading), rounded up, in Development and Release; each case's comment gives the formula's values.
+// DeviceUsPerMesh is the fake device's cost, not the pool's, and stays reported only. Headless builds compile no pool.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -611,9 +613,11 @@ TEST(MeshStreamingBenchmarkTest, SixtyFourCookedMeshesFinalizeThroughThePool)
 		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / Count);
 		deviceUs.push_back(run.Device.Seconds * 1e6 / Count);
 	}
-	CheckBudget(Prefix, "FinalizeUsPerMesh", Median(finalizeUs), SBudget { 200.0 }, "us",
-		"(median of 5 passes: frt.Mesh's Finalize per mesh, including the pool's Admit)", false);
-	CheckBudget(Prefix, "IssueUsPerMesh", Median(issueUs), SBudget {}, "us",
+	// Guards (decision 59, the merge's runs on ae450903; the formula's value in Development, then Release): Finalize 1.48
+	// and 1.31 us -> 2 us; Issue 3.26 and 3.09 us -> 4 us.
+	CheckBudget(Prefix, "FinalizeUsPerMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 2.0, 2.0 }, "us",
+		"(median of 5 passes: frt.Mesh's Finalize per mesh, including the pool's Admit)");
+	CheckBudget(Prefix, "IssueUsPerMesh", Median(issueUs), SBudget { -1.0, -1.0, 4.0, 4.0 }, "us",
 		"(median of 5 passes: the GPU ticks' CPU time per mesh, less the fake device's calls; 64 meshes of 256 vertices)");
 	CheckBudget(Prefix, "DeviceUsPerMesh", Median(deviceUs), SBudget {}, "us",
 		"(median of 5 passes: the fake device's calls' CPU time inside those ticks, not the pool's cost)", false);
@@ -648,8 +652,9 @@ TEST(MeshStreamingBenchmarkTest, OneLargeCookedMeshFinalizesWithoutACopy)
 			finalizeUs.push_back(run.Timed.FinalizeSeconds * 1e6);
 		}
 	}
-	CheckBudget(Prefix, "FinalizeUsLargeMesh", Median(finalizeUs), SBudget { 200.0 }, "us",
-		"(median of 5 passes: frt.Mesh's Finalize for one mesh of 192000 vertices, including the pool's Admit)", false);
+	// Guard (decision 59, the merge's runs on ae450903): the formula gives 10.6 us in both builds -> 12 us.
+	CheckBudget(Prefix, "FinalizeUsLargeMesh", Median(finalizeUs), SBudget { 200.0, -1.0, 12.0, 12.0 }, "us",
+		"(median of 5 passes: frt.Mesh's Finalize for one mesh of 192000 vertices, including the pool's Admit)");
 }
 
 TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
@@ -693,7 +698,9 @@ TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
 	EXPECT_EQ(after.Released, settled.Released) << "an idle frame releases nothing";
 	EXPECT_EQ(after.BuffersCreated, settled.BuffersCreated);
 	EXPECT_TRUE(run.Pool.IsIdle());
-	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget {}, "us",
+	// Guard (decision 59, the merge's runs on ae450903): the formula gives 2.4 us in Development and 2.2 us in Release, at
+	// the timer's 0.1 us steps -> 3 us in both builds.
+	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 meshes published with their BLASes, nothing to do)");
 }
 

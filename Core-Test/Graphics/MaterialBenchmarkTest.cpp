@@ -285,7 +285,10 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 	// 3.87-4.65 ms, MainThreadUsPerMaterial 28.0-35.5 us, FinalizeUsPerMaterial 0.327-0.495 us. Inside the whole
 	// Development Core-Test (the merge's two full verifies and its nightly): 4.54, 5.21 and 4.55 ms; 32.6, 28.0 and 28.3
 	// us; 0.465, 0.467 and 0.471 us. So 9.3 ms, 71.0 us and 0.99 us, rounded up to 10 ms, 80 us and 1.5 us (the last for
-	// the timer's 0.1 us steps and pieces' runs beside builds). No design target: §5.11 has no material row.
+	// the timer's 0.1 us steps and pieces' runs beside builds). Re-derived at the M9a merge (decision 59) from the runs on
+	// ae450903 on 2026-12-09 (m8_guards.ps1, the same method; the ASUS ITERHPGen crash loop active): alone 3.60-4.58 ms,
+	// 26.0-36.5 us, 0.326-0.670 us; whole-suite 4.86-5.27 ms, 34.2-35.2 us, 0.462-0.799 us. So 9.9 ms, 72.9 us and
+	// 1.34 us: the three guards hold unchanged. No design target: §5.11 has no material row.
 	const bool bJudge = assets::bench::IsPerfJudged();
 	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
 		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);
