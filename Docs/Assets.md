@@ -2182,22 +2182,25 @@ names (built as upstreams); textures keep their keys, and no image is decoded ag
 Measured on Demo (decision 51; Development) in one tree, by M8's method: a scratch copy of Demo made by M9a's `FRT.bat
 new`, the 35 files M9a changed in `Templates/Demo` put back to BASE's (636a397) with BASE's game module, BASE's AssetTool
 writing an M8 state (`assets scan`, then `assets build`: 118 assets built, then `assets scan`) and its DDC, then M9a's
-files and module, as a checkout from M8 to M9a leaves them; three rounds, each from the saved M8 state, pinned to CCD0
-(N9's figures, provisional: taken while the stage-5 gate's runs, a cross-piece review and the ASUS ITERHPGen crash loop
-loaded the machine; the merge measures first start again alone). The first M9a `assets scan` analyzed 36 records (the
-6 glTFs and the 30 changed documents), hashed 36 and re-evaluated the other 89, in 13 ms (`totalMs`, median; 12-15);
-the second analyzed, hashed and re-evaluated none, in 3 ms. The first M9a owner start over that state (the editor on the
-copy, closed through its window once idle, as verify's owner restart runs it) analyzed the same 36 records and printed
-`builds: 40 run, 0 ddc hits, 77 state hits (73 main thread), 77 state appends, 0 images decoded, 3 translated, 3
-imports` (78 and 74 in one of four runs: one step served a second time, "Builders and BuildState (M6)"): the 34
-materials its world loads, its 3 meshes and its 3 models built once, the 3 glTFs translated once and the 30 `base:`
-materials built as upstreams (appended, not counted as runs), the 73 textures it claims state hits on the main thread,
-and the engine's 4 fonts state hits on a worker, recorded again because the copy's M8 records named the other
-checkout's font files (as in M8's measurement); start to first frame 4.99 s (4.83-4.99; its initial scan, 2.1 s with
-the 36 analyses, ran beside compiling the 39 shaders the M8 cache had no entry for, 3.4-3.5 s), time to idle 0.34 s
-(0.32-0.34). The second owner start analyzed nothing and printed `builds: 0 run, 0 ddc hits, 150 state hits (150 main
-thread), 0 state appends, 0 images decoded, 0 translated, 0 imports`; start to first frame 0.93 s (0.93-1.00; initial
-scan 0.5 s, 44 shader cache hits), time to idle 0.27 s (0.26-0.30).
+files and module, as a checkout from M8 to M9a leaves them; at the merge, two runs of five rounds alone, each round from
+the saved M8 state, pinned to CCD0 (each figure gives the two runs' medians, then the range over all ten rounds; N9's
+provisional figures, taken under load before the merge, were 13 ms, 4.99 s and 0.34 s). The first M9a `assets scan`
+analyzed 36 records (the 6 glTFs and the 30 changed documents), hashed 36 and re-evaluated the other 89, in 17 and
+23 ms (`totalMs`; 13-25); the second analyzed, hashed and re-evaluated none, in 4 ms (3-7). The first M9a owner start
+over that state (the editor on the copy, closed through its window once idle, as verify's owner restart runs it)
+analyzed the same 36 records and printed `builds: 40 run, 0 ddc hits, 77 state hits (73 main thread), 77 state
+appends, 0 images decoded, 3 translated, 3 imports` (78 and 74 in three of the ten rounds: one step served a second
+time, "Builders and BuildState (M6)"): the 34 materials its world loads, its 3 meshes and its 3 models built once, the
+3 glTFs translated once and the 30 `base:` materials built as upstreams (appended, not counted as runs), the 73
+textures it claims state hits on the main thread, and the engine's 4 fonts state hits on a worker, recorded again
+because the copy's M8 records named the other checkout's font files (as in M8's measurement); start to first frame
+6.18 and 6.03 s (5.25-7.58; its initial scan, with the 36 analyses, ran beside compiling the 39 shaders the restored M8
+DDC had no entry for, 3.4-3.7 s), time to idle 0.76 and 0.51 s (0.44-1.83). In 3 of the ten rounds `BuildWorld` took
+1.24-1.33 s instead of 0.37-0.55 s with the same counts, and in 2 of them idle came at frame 101-107 instead of 18-26:
+outliers whose cause the logs do not show (the M9a report, "Merge checks"). The second owner start analyzed nothing and
+printed `builds: 0 run, 0 ddc hits, 150 state hits (150 main thread), 0 state appends, 0 images decoded, 0 translated,
+0 imports`; start to first frame 1.04 and 1.15 s (0.95-1.18; 44 shader cache hits), time to idle 0.27 and 0.32 s
+(0.26-0.33).
 
 ## Version control (M4, `Assets/Vcs/`)
 
