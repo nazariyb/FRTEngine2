@@ -76,6 +76,20 @@ enum class ETrimReason : uint8
 	Shutdown,        // the stage's ShutDown: everything Cached
 };
 
+/**
+ * A load's place in issue order (§8.10; M8 decision 7): the sequence of the request whose closure walk reached it first
+ * or lowest, then (entry index << 32) | the walk's post-order index, compared lexicographically, so dependencies order
+ * before owners. Every claim is its own request, so a pool that keeps what it is given in this order keeps first-claim
+ * order (the GpuTextures pool's upload queue). Not module ABI.
+ */
+struct SIssueOrder
+{
+	uint64 Request = ~0ull;
+	uint64 Local = ~0ull;
+
+	constexpr auto operator<=> (const SIssueOrder&) const noexcept = default;
+};
+
 // Decode's input: a slot's chunks as raw bytes (decompressed and checked by the pipeline), Header first.
 struct SDecodeInput
 {
@@ -113,10 +127,17 @@ struct SDecodeOutput
  * import table) to its canonical SAssetId64 through the catalog's alias index (decision 22); FindSlot gives the slot of a
  * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle. ErrorCode and ErrorText report
  * a Failed result.
+ *
+ * Owner (M8 decision 19): the live slot the payload is for - a reload's shadow, a hidden slot of its own, finalizes for the
+ * slot it swaps into, so a type that keys state outside the payload (the GpuTextures pool, by HAsset) keys it by Owner;
+ * equal to Slot for every other load. IssueOrder (decision 7): the load's place in issue order, which a pool that keeps
+ * what it is given in order (the GpuTextures pool's upload queue) keeps.
  */
 struct SFinalizeContext
 {
 	HAsset Slot;
+	HAsset Owner;
+	SIssueOrder IssueOrder;
 	SAssetId64 Id;
 	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
 	reflect::TypeId Type = reflect::InvalidTypeId;
@@ -144,8 +165,14 @@ struct SFinalizeContext
 	}
 };
 
-// Unload's context (main thread). bReleasingImage: the barrier's ReleaseImage step (§6.7) unloads a payload of a module
-// being released, with that module's code still mapped; bShutdown: CAssetStage::ShutDown unloads every remaining slot.
+/**
+ * Unload's context (main thread). bReleasingImage: the barrier's ReleaseImage step (§6.7) unloads a payload of a module
+ * being released, with that module's code still mapped; bShutdown: CAssetStage::ShutDown unloads every remaining slot.
+ * Owner (M8 decision 19): the live slot the payload was for - a reload's shadow's slot it would have swapped into, Slot for
+ * every other - so an unload with Slot != Owner is a shadow's payload that was never swapped in (a newer change
+ * superseded it, or it failed). bSwapped: the old payload of a reload's swap, unloaded with its own slot (Slot == Owner)
+ * once the new payload took its place.
+ */
 struct SUnloadContext
 {
 	HAsset Slot;
@@ -154,6 +181,8 @@ struct SUnloadContext
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	bool bReleasingImage = false;
 	bool bShutdown = false;
+	HAsset Owner;
+	bool bSwapped = false;
 };
 
 // A pool tick's context (inside the CPU Pump, or the GPU tick inside the renderer's recording).
@@ -177,7 +206,9 @@ public:
 	// Called again after Continue with the same In (moved back by the pipeline) and the InOutPayload it left.
 	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const = 0;
 	// Main thread: destroys a payload Finalize made (with the type's code: a module's payloads unload before its image
-	// goes, §6.7). GPU objects go through CDevice::DeferRelease from M8.
+	// goes, §6.7). A type with GPU objects never touches a device here: it tells its pool (the texture type:
+	// ITexturePool::Remove, M8 decisions 4, 19), whose charge drops at once and whose GPU tick releases the resource
+	// through CDevice::DeferRelease.
 	virtual void Unload (void* Payload, SUnloadContext& Ctx) const = 0;
 	/**
 	 * Main thread: the payload a slot serves while loading or after a failure (§8.9, decision 23) for its reflected Type
@@ -198,11 +229,16 @@ public:
 	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
 	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
-	// Inside the CPU Pump (step 8): evictions under pressure, admission.
+	// Inside the CPU Pump (step 8): the pool's own bookkeeping. Eviction and admission are the manager's, for every pool
+	// (M8 decision 49): after this tick it evicts the pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it
+	// holds Background and Normal requests while the pool of any of their entries is over budget. A pool's charge drops
+	// synchronously in its type's Unload, so an eviction frees its bytes at once.
 	virtual void TickCpu (const SResidencyContext& Context) = 0;
-	// Inside the renderer's recording (decision 40; the M6 call site is empty: no GPU pool registers before M8).
+	// Inside the renderer's recording (decision 40), for every registered pool: a GPU pool's issue, writes and
+	// publication (the GpuTextures pool, which the renderer registers, M8 decision 5); CpuData has none.
 	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) { (void)Context; (void)Render; }
-	// Evicts the lowest-value Cached entries until BytesToFree are freed or none is left; returns the bytes freed.
+	// Evicts the lowest-value Cached entries until BytesToFree are freed or none is left; returns the bytes freed (the
+	// manager's eviction walk, CStreamableManager's, for a pool that reaches it).
 	virtual uint64 Trim (uint64 BytesToFree, ETrimReason Reason) = 0;
 	// No queued, in-flight or unpublished work (GPU reads, BLAS builds).
 	[[nodiscard]] virtual bool IsIdle () const = 0;

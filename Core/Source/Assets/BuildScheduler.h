@@ -235,6 +235,12 @@ public:
 	bool Escalate (uint64 Request, EBuildPriority Priority);
 	// Cancels every open request, starting none of their steps: the workers it frees wait for the next Tick.
 	void CancelAll ();
+	// The finished step with Key stops answering it: the next Request or Need of Key gets a new step (the one Request is
+	// given, or the resolver's), while the requests and steps that hold this one keep it, and its output, until they let go.
+	// The build service's repair of an upstream whose stored output a step found unreadable (M8 decision 2): a finished step
+	// that handed that output on must not hand it to the steps that need the repair. False when no step has Key or its step
+	// has not finished.
+	bool DetachFinished (FStringView Key);
 
 	// Admits queued steps to the pool and commits finished requests (see the class comment). Returns how
 	// many requests it committed.

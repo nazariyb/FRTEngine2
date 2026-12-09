@@ -5,11 +5,19 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in Graphics/Model.cpp: this file sees only the declarations.
+// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
+// file sees only the declarations.
 #include <stb_image.h>
 
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Platform/BlockingFileReader.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets::importers
@@ -59,11 +67,94 @@ std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept
 }
 
 /**
+ * Points Diagnostic (a problem of the settings field Field, FieldPath Settings.<Field>) at the file that sets it, which is
+ * what a person edits to fix it: the resolver's provenance when it kept one (`explain` asks for it; a scan's resolution
+ * does not), else the file's `.meta` when its Settings hold the field (at the key's line), read only now, on this error
+ * path. False when neither says: a rule or the field's default sets it. The CSV importer's LocateSetting is the same
+ * rule; it stays there until DataTable.Csv's row is bumped anyway (Pipeline/Importers/CsvTableImporter.* is a source of
+ * the DataTable builder, M8 decision 47).
+ */
+bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
+{
+	if (Settings.Table != nullptr)
+	{
+		for (const SSettingValue& value : Settings.Values)
+		{
+			if (value.Field < Settings.Table->Fields.size() && Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
+				&& !value.Source.File.IsEmpty())
+			{
+				Diagnostic.File = value.Source.File;
+				Diagnostic.Line = value.Source.Line;
+				Diagnostic.Column = 0u;
+				return true;
+			}
+		}
+	}
+	if (In.Path.empty())
+	{
+		return false;
+	}
+	std::filesystem::path metaPath = In.Path;
+	metaPath += ".meta";
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(metaPath);
+	if (!bytes.has_value() || bytes->size() > 0xFFFFFFFFull)
+	{
+		return false;
+	}
+	SMetaParseResult meta;
+	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
+	for (const reflect::SDataChild& child : meta.Meta.Settings.GetRoot().GetChildren())
+	{
+		if (child.Key.Equals<ESearchCase::IgnoreCase>(Field))
+		{
+			Diagnostic.File = GetMetaPath(In.SourceFile);
+			Diagnostic.Line = child.KeyLine;
+			Diagnostic.Column = child.KeyColumn;
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * The texture's variants (M8 decision 26): Settings.Variants parsed against the main ColorSpace (ParseTextureVariants, the
+ * one parser) into OutVariants, in enum order. False after one error naming the setting, its value and where it is set
+ * (LocateSetting): the file is not analyzed.
+ */
+bool ReadVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, std::vector<ETextureColorSpace>& OutVariants)
+{
+	OutVariants.clear();
+	if (Settings.Table == nullptr)
+	{
+		return true;   // no settings resolved (a test calling Analyze directly): the type's defaults, no variant
+	}
+	const std::optional<ETextureColorSpace> main = ParseTextureColorSpaceName(FindSettingValue(Settings, "ColorSpace"));
+	FString error;
+	if (!ParseTextureVariants(FindSettingValue(Settings, "Variants"), main.value_or(ETextureColorSpace::Srgb), OutVariants, error))
+	{
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
+			"the setting Variants (\"{}\") names no variant this texture can have: {}", FindSettingValue(Settings, "Variants"), error));
+		diagnostic.FieldPath = FString("Settings.Variants");
+		if (!LocateSetting(In, Settings, "Variants", diagnostic))
+		{
+			diagnostic.Message += FString::Format(" (not in the file's meta: a rule sets it; `FRT.bat assets explain {}` says which)",
+				In.FileMountPath);
+		}
+		Out.Diagnostics.push_back(std::move(diagnostic));
+		return false;
+	}
+	return true;
+}
+
+/**
  * Texture (§7.11, Analyze in M3): the image's header facts - Width, Height, Channels as stored in the file (1
  * grey, 2 grey + alpha, 3 RGB, 4 RGBA, as stb_image counts them: a palette with transparency counts 4) and
  * HasAlpha (2 or 4 channels). Reads a header prefix through Platform/ (a JPEG or PNG further, up to 16 MiB, when
- * its header lies past it) and hands stb bytes only, never a file name; decodes and hashes nothing (MeanColor is
- * AfterBuild, M8).
+ * its header lies past it) and hands stb bytes only, never a file name; decodes and hashes nothing. Since M8 it also
+ * declares one sub-asset `variant:<Space>` per name of Settings.Variants (decision 26), after checking them first, before
+ * any read, and names the Texture builder (Pipeline/Builders/TextureBuilder.h) for the image and each variant (decision
+ * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
+ * first reader, M11 (M8 decision 14).
  */
 class CTextureImporter final : public IAssetImporter
 {
@@ -74,8 +165,13 @@ public:
 		return *desc;
 	}
 
-	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
 	{
+		std::vector<ETextureColorSpace> variants;
+		if (!ReadVariants(In, Settings, Out, variants))
+		{
+			return false;
+		}
 		platform::CBlockingFileReader reader;
 		FString error;
 		if (!reader.Open(In.Path, &error))
@@ -148,7 +244,29 @@ public:
 		Out.Tags.push_back({ "Height", STagValue::FromInt64(info->Height) });
 		Out.Tags.push_back({ "Channels", STagValue::FromInt64(info->Channels) });
 		Out.Tags.push_back({ "HasAlpha", STagValue::FromBool(info->Channels == 2 || info->Channels == 4) });
+		// One sub-asset per variant (decision 26), typed frt.Texture: the Texture builder builds each in its space.
+		for (const ETextureColorSpace space : variants)
+		{
+			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+			sub.Label = FString(TextureVariantLabel(space));
+			sub.SubId = MakeLabelSubId(sub.Label);
+			sub.Type = reflect::core_types::Get().Texture;
+		}
 		return true;
+	}
+
+	// The Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset Analyze declared (M8 decisions
+	// 22, 26): every one a step of its own, built in its own space. A sub-entry of another label names no build.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { TextureBuilderName, 0u });
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			if (ParseTextureVariantLabel(sub.Label).has_value())
+			{
+				Out.push_back(SBuildRequest { TextureBuilderName, sub.SubId });
+			}
+		}
 	}
 };
 }

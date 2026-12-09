@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 #include "EnginePaths.h"
@@ -26,13 +27,17 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/DataView.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/TextureType.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Containers/String.h"
@@ -44,9 +49,14 @@
 #include "Hash/StableHash.h"
 #include "WorldScene.h"
 #include "Graphics/Camera.h"
+#include "Graphics/Model.h"
+#include "Graphics/SceneExtraction.h"
+#include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuScene.h"
+#include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Graphics/Render/TextureAsset.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
@@ -421,7 +431,12 @@ FString CompareSavedDocument (FStringView Original, FStringView Saved, reflect::
  * key so, so the edit works before and after the migrations. Written through the scratch copy's asset writer (a journalled
  * WriteFile whose precondition is the bytes read), as the editor saves. Empty when it was written; else why not.
  */
-FString WriteMaterialRoughness (CEngine& Engine, const std::filesystem::path& File, float Roughness)
+/**
+ * Bytes written over File through the scratch copy's asset writer, as the editor saves: one journalled WriteFile (Verb names
+ * the op) whose precondition is Prior, the bytes read before. Empty when it was written; else why not.
+ */
+FString WriteThroughAssetWriter (CEngine& Engine, const std::filesystem::path& File, std::span<const uint8> Prior, std::span<const uint8> Bytes,
+	FStringView Verb)
 {
 	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 	assets::CAssetRepairs* repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
@@ -437,6 +452,26 @@ FString WriteMaterialRoughness (CEngine& Engine, const std::filesystem::path& Fi
 	{
 		return "no asset writer writes it";
 	}
+	assets::SAssetOp op;
+	op.Id = assets::SGuid::NewRandom();
+	op.Verb = FString(Verb);
+	assets::SAssetOpStep& step = op.Steps.emplace_back();
+	step.Kind = assets::EAssetOpStep::WriteFile;
+	step.Path = *mountPath;
+	step.Bytes.assign(Bytes.begin(), Bytes.end());
+	step.Prior = assets::EAssetOpPrior::Holds;
+	step.PriorHash = hash::HashContent(Prior);
+	const assets::SAssetCommandResult result = assets::RunAssetOp(*writer, std::move(op));
+	if (!result.IsOk() || result.Report.bStale)
+	{
+		return result.Report.bStale ? FString("it changed on disk since it was read") : !result.Problems.empty() ? result.Problems.front().Message
+			: FString("the write failed");
+	}
+	return FString();
+}
+
+FString WriteMaterialRoughness (CEngine& Engine, const std::filesystem::path& File, float Roughness)
+{
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(File);
 	if (!bytes.has_value())
 	{
@@ -471,22 +506,7 @@ FString WriteMaterialRoughness (CEngine& Engine, const std::filesystem::path& Fi
 		}
 		edited += line;
 	}
-	assets::SAssetOp op;
-	op.Id = assets::SGuid::NewRandom();
-	op.Verb = "smoke-edit-material";
-	assets::SAssetOpStep& step = op.Steps.emplace_back();
-	step.Kind = assets::EAssetOpStep::WriteFile;
-	step.Path = *mountPath;
-	step.Bytes.assign(edited.View().AsBytes().begin(), edited.View().AsBytes().end());
-	step.Prior = assets::EAssetOpPrior::Holds;
-	step.PriorHash = hash::HashContent(*bytes);
-	const assets::SAssetCommandResult result = assets::RunAssetOp(*writer, std::move(op));
-	if (!result.IsOk() || result.Report.bStale)
-	{
-		return result.Report.bStale ? FString("it changed on disk since it was read") : !result.Problems.empty() ? result.Problems.front().Message
-			: FString("the write failed");
-	}
-	return FString();
+	return WriteThroughAssetWriter(Engine, File, *bytes, edited.View().AsBytes(), "smoke-edit-material");
 }
 
 /**
@@ -635,6 +655,923 @@ void UpdateDataEdits (CEditor& Editor, CEngine& Engine, TFunctionRef<void (bool,
 		return;
 	}
 }
+
+// ---- textures (asset-manager M8: decisions 12, 19, 25, 31, 33, 46; piece V8) ----
+
+// Demo's assets the texture edits use on a scratch copy, by the GUIDs of their committed metas (FRT.bat new keeps them): the
+// texture the reload overwrites (cube_mat0's albedo, 512x512) and the two committed images of its size it is overwritten with
+// in turn (an earlier run of the same copy wrote the first); the material document whose albedo the leak edits switch, its
+// texture A and the texture B no drawn material uses (both sRGB, as the albedo slot is: no MIG002). A project without them
+// (Blank) skips those steps.
+constexpr assets::SAssetRefConst DemoReloadedTexture = FRT_ASSET("8bacbb9bdb4f4d09a3284600b93ec76e", "/Project/Models/Cube/Cube_BaseColor.png");
+constexpr assets::SAssetRefConst DemoReloadSources[] = {
+	FRT_ASSET("bdea1accf9c44191bd8a86d8977c20a1", "/Project/Models/Cube/Cube_MetallicRoughness.png"),
+	FRT_ASSET("66d6cc786ffc48999852aeab007e9eee", "/Project/Models/Duck/DuckCM.png"),
+};
+constexpr assets::SAssetRefConst DemoLeakMaterial = FRT_ASSET("a5737728d59f41aa91114cc08654f84b", "/Project/Models/Duck/Duck_mat0.frt");
+constexpr assets::SAssetRefConst DemoLeakTextures[] = {
+	FRT_ASSET("66d6cc786ffc48999852aeab007e9eee", "/Project/Models/Duck/DuckCM.png"),
+	FRT_ASSET("a507c485b41f45fa9e90757c82bfdd97", "/Project/Models/Fox/Texture.png"),
+};
+// How the leak edits spell each texture in the material document (its albedo's texture reference, as M7's migration wrote it).
+constexpr FStringLiteral DemoLeakTextureRefs[] = {
+	"{ $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }",
+	"{ $asset: a507c485b41f45fa9e90757c82bfdd97, path: /Project/Models/Fox/Texture.png }",
+};
+// The leak step's edits (§16.2): alternating A and B, ending on A.
+constexpr uint32 LeakEdits = 10u;
+// The entity the budget-pressure step destroys and brings back (decision 33 (b)): Demo's game code spawns it.
+constexpr FStringLiteral BudgetEntity = "Sponza";
+// Decision 12 (b): a material entry not drawn for 600 Updates releases its claims; the step waits one Update more.
+constexpr uint64 UndrawnReleaseUpdates = 601u;
+// Readbacks per frame (decision 46): each holds a staging texture until its frame's fence, so a few at a time.
+constexpr uint32 ReadBacksPerFrame = 8u;
+// How long the first idle may take (Debug from an empty DDC builds every texture first), and each texture step's wait.
+constexpr double TextureIdleTimeoutSeconds = 180.0;
+constexpr double TextureStepTimeoutSeconds = 60.0;
+constexpr double MiB = 1024.0 * 1024.0;
+
+// One live texture slot as the Loaded assets window lists it (a reload's hidden slot left out).
+struct STextureSlot
+{
+	assets::HAsset Slot;
+	assets::SAssetId64 Id;
+	FString Name;               // the catalog's debug name: the mount path, with "#<label>" for a sub-asset
+	assets::EAssetState State = assets::EAssetState::Registered;
+	uint32 PublicRefs = 0u;
+};
+
+// Every live frt.Texture slot, sorted by name.
+std::vector<STextureSlot> ListTextureSlots (CEngine& Engine)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	std::vector<STextureSlot> slots;
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		const ui::SLoadedAssetRow row = model.DescribeRow(i);
+		if (row.Slot.IsValid() && !row.bReload && row.AssetType == "frt.Texture")
+		{
+			slots.push_back(STextureSlot { row.Slot, row.Id, row.Name, row.State, row.PublicRefs });
+		}
+	}
+	std::sort(slots.begin(), slots.end(), [] (const STextureSlot& A, const STextureSlot& B) { return A.Name.View() < B.Name.View(); });
+	return slots;
+}
+
+bool IsResidentState (assets::EAssetState State)
+{
+	return State == assets::EAssetState::Ready || State == assets::EAssetState::Cached;
+}
+
+graphics::CGpuTexturePool& GetTexturePool (CEngine& Engine)
+{
+	return Engine.GetRenderer()->GetScene().GetTextures();
+}
+
+// The number after Prefix in Text (", public 3, ..." gives 3 for ", public "); nullopt without one.
+std::optional<uint32> ReadCountAfter (FStringView Text, FStringView Prefix)
+{
+	const uint32 at = Text.Find(Prefix);
+	if (at == FStringView::NotFound)
+	{
+		return std::nullopt;
+	}
+	const uint32 start = at + Prefix.Len();
+	uint32 end = start;
+	while (end < Text.Len() && Text.GetData()[end] >= '0' && Text.GetData()[end] <= '9')
+	{
+		++end;
+	}
+	return Text.Mid(start, end - start).ToUInt32();
+}
+
+/**
+ * The leak step's dev read of the streamable manager (CStreamableManager::ExplainResidency): every live texture slot's public
+ * ref count against the requests the GPU scene's claims hold on it (one request per claiming entry's slot, decision 10; a
+ * request's debug name is its requester's "GpuScene.cpp:<line>"). Returns the slots compared; Mismatch names the first that
+ * differs (empty when none).
+ */
+uint32 CompareTextureRefsWithClaims (CEngine& Engine, FString& Mismatch)
+{
+	const assets::CStreamableManager& manager = Engine.GetAssets().GetStreamableManager();
+	uint32 compared = 0u;
+	for (const STextureSlot& slot : ListTextureSlots(Engine))
+	{
+		FString explained;
+		manager.ExplainResidency(slot.Id, explained);
+		const std::optional<uint32> publicRefs = ReadCountAfter(explained.View(), ", public ");
+		uint32 claims = 0u;
+		uint32 others = 0u;
+		for (const FStringView line : explained.View().Lines())
+		{
+			if (line.StartsWith("  request ") && line.Contains(": holds it"))
+			{
+				++(line.Contains("GpuScene.cpp:") ? claims : others);
+			}
+		}
+		++compared;
+		if (Mismatch.IsEmpty() && (!publicRefs.has_value() || *publicRefs != claims || others != 0u))
+		{
+			Mismatch = FString::Format("{}: public {}, {} request(s) of the GPU scene's claims, {} other request(s)", slot.Name,
+				publicRefs.has_value() ? FString::Format("{}", *publicRefs) : FString("unknown"), claims, others);
+		}
+	}
+	return compared;
+}
+
+/**
+ * Decision 10's rule for texture slot TextureSlot (assets::MaterialTextureSlots' order) of Material: the id the GPU scene claims
+ * for it (CGpuScene::ResolveClaim, to which CheckTextureClaims holds every drawn entry). A bridge material whose present mask
+ * decides the slot's leaf claims its bridge entry's canonical id for that leaf; any other slot its caller-default string,
+ * resolved by mount path in the slot's space, that space's variant first (decision 26). Null: no claim. The budget step works
+ * out from it which textures only one entity's materials claim, before anything is released.
+ */
+assets::SAssetId64 ExpectedTextureClaim (CEngine& Engine, const graphics::SMaterial& Material, uint32 TextureSlot)
+{
+	const assets::SMaterialTextureSlot& slot = assets::MaterialTextureSlots[TextureSlot];
+	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge())
+	{
+		if (const assets::SMaterialBridgeEntry* entry = bridge->FindByLive(&Material);
+			entry != nullptr && (entry->PresentMask & graphics::GetMaterialLeafBit(slot.Leaf)) != 0u)
+		{
+			for (uint32 i = 0u; i < graphics::MaterialTextureCount; ++i)
+			{
+				if (graphics::MaterialTextureLeaves[i] == slot.Leaf)
+				{
+					return i < entry->TextureIds.size() ? entry->TextureIds[i] : assets::SAssetId64 {};
+				}
+			}
+			return {};
+		}
+	}
+	const FString* const defaults[] = { &Material.BaseColorTexturePath, &Material.NormalTexturePath, &Material.MetallicRoughnessTexturePath,
+		&Material.EmissiveTexturePath };
+	static_assert(std::size(defaults) == std::size(assets::MaterialTextureSlots), "one caller-default string per texture slot");
+	const FString& text = *defaults[TextureSlot];
+	const std::optional<FString> mountPath = text.IsEmpty() ? std::nullopt : paths::ToMountPath(Material.ResolveTexturePath(text.View()));
+	if (!mountPath.has_value())
+	{
+		return {};
+	}
+	const assets::CAssetManager& manager = Engine.GetAssets();
+	for (const FString& candidate : { FString::Format("{}#{}", *mountPath, assets::TextureVariantLabel(slot.Space)), *mountPath })
+	{
+		if (const std::optional<assets::SAssetId64> id = manager.Resolve(candidate.View()); id.has_value() && id->IsValid())
+		{
+			return *id;
+		}
+	}
+	return {};
+}
+
+// The ids every material of Model claims (ExpectedTextureClaim; the GPU scene ensures each of a drawn model's materials), into Out.
+void AddExpectedClaims (CEngine& Engine, const graphics::SRenderModel& Model, std::unordered_set<uint64>& Out)
+{
+	for (uint32 m = 0u; m < Model.Materials.Count(); ++m)
+	{
+		if (const graphics::SMaterial* material = Model.Materials[m].GetRawIgnoringLifetime())
+		{
+			for (uint32 slot = 0u; slot < std::size(assets::MaterialTextureSlots); ++slot)
+			{
+				if (const assets::SAssetId64 id = ExpectedTextureClaim(Engine, *material, slot); id.IsValid())
+				{
+					Out.insert(id.Value);
+				}
+			}
+		}
+	}
+}
+
+/**
+ * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity's visible
+ * render model, then the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into
+ * OutOthers. A material another drawn model also uses counts among the others' (its entry stays drawn).
+ */
+void CollectExpectedClaims (CEngine& Engine, CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
+	std::unordered_set<uint64>& OutOthers)
+{
+	const TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
+	for (uint32 i = 0u; i < entities.Count(); ++i)
+	{
+		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
+		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model && entity->RenderModel->bVisible)
+		{
+			AddExpectedClaims(Engine, *entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
+		}
+	}
+	TArray<graphics::SMeshInstance> instances;
+	graphics::ExtractMeshInstances(World.GetEcsWorld(), Vector3r::ZeroVector, instances);
+	for (uint32 i = 0u; i < instances.Count(); ++i)
+	{
+		if (instances[i].Model != nullptr)
+		{
+			AddExpectedClaims(Engine, *instances[i].Model, OutOthers);
+		}
+	}
+	for (const uint64 id : OutOthers)
+	{
+		OutEntity.erase(id);
+	}
+}
+
+/**
+ * What the texture steps keep between frames. File-scope, as SDataSmoke is: one smoke test runs in a process.
+ *
+ * Every run with a renderer, after the first idle (the asset manager idle two frames running, so the last Update saw every
+ * claim settled): the GPU scene's claims check (CGpuScene::CheckTextureClaims, decision 10: "texture claims: <n> checked, 0
+ * stale", n a count FRT.bat verify records per template), one published texture through the Loaded assets window's model (its
+ * payload note's "GpuTextures: published; SRV ..." line), and - read-only runs only, in place - every published texture read
+ * back from the GPU (CGpuTexturePool::ReadBackTight, decision 46): "texture contents: <mount path> <space> <BLAKE3-160 of its
+ * mips' tight bytes>", which verify compares with Core-Test/Assets/Golden/TextureKernel-Demo.txt.
+ *
+ * With [Editor] SmokeTestEdits on a scratch copy, once every other awaited step is done (decisions 19, 12, 33): the texture
+ * reload, the leak edits and the budget pressure, in that order, one state a frame.
+ */
+struct STextureSmoke
+{
+	enum class ECheck : uint8 { AwaitIdle, ReadBack, Done };
+	ECheck Check = ECheck::AwaitIdle;
+	uint32 IdleFrames = 0u;
+	uint64 Deadline = 0u;
+	bool bContents = false;                    // read back too (a read-only run)
+	std::vector<STextureSlot> ToRead;          // the published textures, read back a few a frame
+	size_t NextRead = 0u;
+	uint32 ReadBack = 0u;
+	uint32 ReadFailed = 0u;
+
+	enum class EEdit : uint8
+	{
+		Idle, AwaitOthers,
+		Reload,
+		LeakEdit, LeakSettle, LeakTrim, LeakTrimmed,
+		BudgetUndrawn, BudgetEvicting, BudgetReloading,
+		Done,
+	};
+	EEdit Edit = EEdit::Idle;
+	uint64 EditDeadline = 0u;
+	uint64 EditFrame = 0u;                     // the engine frame the step's change went out in
+	// The reload (decision 19).
+	assets::HAsset ReloadSlot;
+	FString ReloadPath;
+	uint32 ReloadVersion = 0u;
+	DirectX::XMFLOAT4 ReloadMean = {};
+	uint32 ReloadSrv = ~0u;
+	uint32 ReloadWidth = 0u;
+	uint32 ReloadHeight = 0u;
+	assets::STexturePoolStats ReloadStats;
+	// The leak edits (§16.2, decision 12).
+	std::filesystem::path LeakFile;
+	FString LeakText;                          // the material document's bytes before the edits (it holds A)
+	uint32 LeakEdit = 0u;                      // edits made
+	uint32 LeakVersion = 0u;                   // the live material's Version before the edit
+	uint64 LeakUpdates = 0u;                   // the GPU scene's Update count when the reload was seen
+	bool bLeakReloaded = false;
+	uint32 LeakHandles = 0u;                   // the manager's open requests before the edits
+	assets::STexturePoolStats LeakStats;       // the pool before the edits
+	uint64 LeakBudget = 0u;
+	// The budget pressure (decision 33 (b)).
+	memory::TRefShared<CEntity> BudgetKept;    // the destroyed entity, its Comp_RenderModel with it
+	int64 BudgetIndex = -1;
+	uint64 BudgetUpdates = 0u;                 // the GPU scene's Update count when it was destroyed or brought back
+	// Before the destroy, by decision 10's rule over what the scene draws (CollectExpectedClaims): the textures only its
+	// materials claim (BudgetOnly, which decision 12 (b) must drop to the soft cache, every one) and the ones the other drawn
+	// materials claim (BudgetDrawn, which must stay held).
+	std::unordered_set<uint64> BudgetOnly;
+	std::unordered_set<uint64> BudgetDrawn;
+	std::vector<STextureSlot> BudgetEvicted;   // BudgetOnly's slots once they are Cached, which the lowered budget must evict
+	uint64 BudgetBytes = 0u;
+	uint64 BudgetResident = 0u;                // the pool's charge once the eviction is done
+	uint64 BudgetDecoded = 0u;
+	uint32 BudgetFailed = 0u;
+	bool bWatching = false;                    // the steps turned the copy's file watcher on (off again at Done)
+};
+
+STextureSmoke& GetTextureSmoke ()
+{
+	static STextureSmoke state;
+	return state;
+}
+
+// The texture claims, the Loaded assets window's view of one published texture and (read-only runs) the readback, once the
+// manager is idle; one call a frame until done (STextureSmoke).
+void UpdateTextureChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)> Check, TFunctionRef<void (FStringView)> Log)
+{
+	using ECheck = STextureSmoke::ECheck;
+	STextureSmoke& state = GetTextureSmoke();
+	if (state.Check == ECheck::Done)
+	{
+		return;
+	}
+	graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	graphics::CGpuTexturePool& pool = GetTexturePool(Engine);
+	if (state.Deadline == 0u)
+	{
+		state.Deadline = platform::MakeDeadline(TextureIdleTimeoutSeconds);
+		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+		state.bContents = registry == nullptr || !registry->IsWriter();
+	}
+	if (state.Check == ECheck::AwaitIdle)
+	{
+		// Idle at this frame's Pump and at the last one: the last Update drew with every claim's request settled (a request
+		// decision 8's budget holds keeps the manager busy), so CheckTextureClaims is exact between frames.
+		state.IdleFrames = scene.IsStreamingIdle() && scene.GetUpdateCount() > 0u ? state.IdleFrames + 1u : 0u;
+		if (state.IdleFrames < 2u)
+		{
+			if (platform::ReadTimestamp() >= state.Deadline)
+			{
+				Check(false, FString::Format("the asset manager is idle for the texture checks within {} s", TextureIdleTimeoutSeconds));
+				state.Check = ECheck::Done;
+			}
+			return;
+		}
+		const graphics::CGpuScene::STextureClaimsCheck claims = scene.CheckTextureClaims();
+		Check(claims.Stale == 0u, FString::Format("texture claims: {} checked, {} stale{}{}", claims.Checked, claims.Stale,
+			claims.Stale != 0u ? "; first: " : "", claims.FirstStale));
+		// The Loaded assets window's texture view (V8's panel part) over a real pool: the first published texture's note.
+		std::vector<STextureSlot> published;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			if (IsResidentState(slot.State) && pool.GetSlotState(slot.Slot).bPublished)
+			{
+				published.push_back(slot);
+			}
+		}
+		if (!published.empty())
+		{
+			ui::CLoadedAssetsModel model;
+			assets::CStreamableManager& manager = Engine.GetAssets().GetStreamableManager();
+			model.Refresh(manager);
+			model.Select(published.front().Slot);
+			model.Refresh(manager);
+			const FStringView note = model.GetPayloadNote();
+			const uint32 newline = note.Find('\n');
+			const FStringView poolLine = newline != FStringView::NotFound ? note.RightChop(newline + 1u) : FStringView();
+			Check(note.StartsWith("frt.Texture: ") && poolLine.StartsWith("GpuTextures: published; SRV "), FString::Format(
+				"the Loaded assets window shows {} as the pool has it: {}", published.front().Name, newline != FStringView::NotFound ? poolLine : note));
+		}
+		if (!state.bContents)
+		{
+			state.Check = ECheck::Done;
+			return;
+		}
+		state.ToRead = std::move(published);
+		state.Check = ECheck::ReadBack;
+		return;
+	}
+	// Between frames (no frame list open), a few a frame: each readback has its own list on the direct queue and keeps its
+	// staging texture until this frame's fence (CGpuTexturePool::ReadBackTight).
+	for (uint32 i = 0u; i < ReadBacksPerFrame && state.NextRead < state.ToRead.size(); ++i)
+	{
+		const STextureSlot& slot = state.ToRead[state.NextRead++];
+		std::vector<uint8> bytes;
+		const auto* texture = static_cast<const graphics::STexture*>(assets::detail::GetPayload(slot.Slot));
+		if (texture == nullptr || !pool.ReadBackTight(slot.Slot, bytes))
+		{
+			++state.ReadFailed;
+			Log(FString::Format("  FAIL  texture contents: {} could not be read back", slot.Name));
+			continue;
+		}
+		// The golden names the file: a variant sub-asset's "#variant:<Space>" label goes, its space follows.
+		const uint32 label = slot.Name.View().Find('#');
+		FString line = FString::Format("texture contents: {} {} ", label != FStringView::NotFound ? slot.Name.View().Left(label) : slot.Name.View(),
+			assets::GetTextureColorSpaceName(texture->ColorSpace));
+		hash::CContentHasher hasher;
+		hasher.Update(std::span<const uint8>(bytes));
+		hasher.Finalize().AppendText(line);
+		Log(line);
+		++state.ReadBack;
+	}
+	if (state.NextRead < state.ToRead.size())
+	{
+		return;
+	}
+	Check(state.ReadFailed == 0u && state.ReadBack == state.ToRead.size(), FString::Format("texture contents: {} of {} published texture(s) "
+		"read back from the GPU", state.ReadBack, state.ToRead.size()));
+	state.ToRead.clear();
+	state.Check = ECheck::Done;
+}
+
+bool AreTextureChecksPending ()
+{
+	return GetTextureSmoke().Check != STextureSmoke::ECheck::Done;
+}
+
+// Which of DemoReloadSources to write over the reloaded texture: the first whose bytes differ from the file's (an earlier run
+// of the same copy wrote the first already). Empty Out when none can be read.
+std::filesystem::path PickReloadSource (CEngine& Engine, const std::vector<uint8>& Current, std::vector<uint8>& Out)
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	for (const assets::SAssetRefConst& source : DemoReloadSources)
+	{
+		const std::optional<assets::SRecordId> record = registry->Live().Find(assets::GetIdOf(source));
+		assets::SAssetData data;
+		if (!record.has_value() || !registry->Live().GetRecord(*record, data))
+		{
+			continue;
+		}
+		const std::optional<std::filesystem::path> file = registry->GetMounts().FromMountPath(data.MountPath);
+		std::optional<std::vector<uint8>> bytes = file.has_value() ? platform::ReadFileBytesUncached(*file) : std::nullopt;
+		if (bytes.has_value() && *bytes != Current)
+		{
+			Out = std::move(*bytes);
+			return *file;
+		}
+	}
+	Out.clear();
+	return {};
+}
+
+// The disk file of a record of Ref's GUID, and its mount path; nullopt without one.
+std::optional<std::filesystem::path> FindAssetFile (CEngine& Engine, const assets::SAssetRefConst& Ref, FString& OutMountPath)
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	const std::optional<assets::SRecordId> record = registry != nullptr ? registry->Live().Find(assets::GetIdOf(Ref)) : std::nullopt;
+	assets::SAssetData data;
+	if (!record.has_value() || !registry->Live().GetRecord(*record, data))
+	{
+		return std::nullopt;
+	}
+	OutMountPath = data.MountPath;
+	return registry->GetMounts().FromMountPath(data.MountPath);
+}
+
+/**
+ * The scratch copy's texture edits, one state a frame (STextureSmoke): 1. the reload (decision 19): the texture a drawn
+ * material uses overwritten with another committed image of its size through the copy's asset writer, polled until the pool
+ * published the new version for that slot ("texture reloaded: <path> version <a> -> <b>, after <n> frames"); 2. the leak
+ * edits (§16.2, decision 12): a drawn material document's albedo switched between textures A and B LeakEdits times, ending
+ * on A, each reloaded and settled; then no stale claim, every texture slot's public refs those of its claims' requests, the
+ * manager's open requests as before, B freed by the manager's eviction walk and the pool's residency as before ("texture
+ * leak: ..."); 3. the budget pressure (decision 33 (b)): BudgetEntity destroyed through the edit world (kept), its materials
+ * undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed drop to the soft cache - exactly those, as
+ * decision 10's rule over what the scene drew gives them before the destroy (CollectExpectedClaims), while every texture a
+ * drawn material claims stays held; the pool's budget
+ * lowered below its charge by exactly those textures' bytes, so the manager's eviction walk, which stops as soon as the pool
+ * is within its budget, must evict every one of them whatever decision 8's order puts last, and nothing else; the budget
+ * restored and the entity brought back, they load again from the DDC ("texture budget: ..."). A step not done within
+ * TextureStepTimeoutSeconds fails and ends the sequence.
+ */
+void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, TFunctionRef<void (bool, FStringView)> Check,
+	TFunctionRef<void (FStringView)> Log, TFunctionRef<void (const std::filesystem::path&, FStringView)> Flush, TFunctionRef<void (bool)> Watch)
+{
+	using EEdit = STextureSmoke::EEdit;
+	STextureSmoke& state = GetTextureSmoke();
+	if (state.Edit == EEdit::Idle || state.Edit == EEdit::Done)
+	{
+		if (state.bWatching)
+		{
+			// The copy's watcher goes off again with the last step, as the other file edits leave it.
+			state.bWatching = false;
+			Watch(false);
+		}
+		return;
+	}
+	graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	graphics::CGpuTexturePool& pool = GetTexturePool(Engine);
+	assets::CStreamableManager& manager = Engine.GetAssets().GetStreamableManager();
+	const bool bLate = platform::ReadTimestamp() >= state.EditDeadline;
+	const uint64 frames = Engine.GetFrameIndex() - state.EditFrame;
+	const auto next = [&] (EEdit Edit)
+	{
+		state.Edit = Edit;
+		state.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds);
+		state.EditFrame = Engine.GetFrameIndex();
+	};
+	const auto fail = [&] (FStringView What)
+	{
+		Check(false, What);
+		pool.SetBudgetBytesForTest(0u);
+		// The destroyed entity goes back where it was (its component holds engine memory, which must not outlive the engine in
+		// this file-scope state).
+		if (state.BudgetKept)
+		{
+			Editor.GetEditWorld().GetEntities().Insert(std::move(state.BudgetKept), state.BudgetIndex);
+		}
+		state.BudgetEvicted.clear();
+		state.Edit = EEdit::Done;
+	};
+
+	switch (state.Edit)
+	{
+	case EEdit::AwaitOthers:
+	{
+		// After the material reload, the inspector's material edit and the meta creation: nothing else writes the copy then.
+		// The last of them turned the copy's file watcher off: these edits reload through it too.
+		if (bOthersPending || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail("the texture edits start once the other file edits are done and the asset manager is idle");
+			}
+			return;
+		}
+		if (!state.bWatching)
+		{
+			state.bWatching = true;
+			Watch(true);
+		}
+		FString path;
+		const std::optional<std::filesystem::path> file = FindAssetFile(Engine, DemoReloadedTexture, path);
+		const assets::HAsset slot = assets::detail::FindResident(assets::GetIdOf(DemoReloadedTexture));
+		const auto* texture = static_cast<const graphics::STexture*>(assets::detail::GetPayload(slot));
+		const std::optional<std::vector<uint8>> current = file.has_value() ? platform::ReadFileBytesUncached(*file) : std::nullopt;
+		if (!file.has_value() || !slot.IsValid() || texture == nullptr)
+		{
+			Log("  skip  texture edits: this project has no resident Cube_BaseColor.png (Demo's) to reload");
+			state.Edit = EEdit::Done;
+			return;
+		}
+		std::vector<uint8> bytes;
+		const std::filesystem::path source = current.has_value() ? PickReloadSource(Engine, *current, bytes) : std::filesystem::path();
+		Check(pool.GetSlotState(slot).bPublished && !bytes.empty(), FString::Format("texture reload: {} is published and {} has other bytes "
+			"for it", path, source.empty() ? FString("no committed image") : FString::FromPath(source.filename())));
+		if (bytes.empty() || !pool.GetSlotState(slot).bPublished)
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		state.ReloadSlot = slot;
+		state.ReloadPath = path;
+		state.ReloadVersion = assets::detail::GetContentVersion(slot);
+		state.ReloadMean = pool.GetAverageColor(slot);
+		state.ReloadSrv = pool.GetSlotState(slot).Srv;
+		state.ReloadWidth = texture->Width;
+		state.ReloadHeight = texture->Height;
+		state.ReloadStats = pool.GetStats();
+		const FString why = WriteThroughAssetWriter(Engine, *file, *current, bytes, "smoke-reload-texture");
+		Check(why.IsEmpty(), FString::Format("{} overwritten with {}'s bytes through the copy's asset writer{}{}", path,
+			FString::FromPath(source.filename()), why.IsEmpty() ? "" : ": ", why));
+		if (!why.IsEmpty())
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		Flush(file->parent_path(), "the texture's change");
+		next(EEdit::Reload);
+		return;
+	}
+	case EEdit::Reload:
+	{
+		// The shadow swaps into the owner slot (its ContentVersion rises), and the pool keeps the old texture published until
+		// the new one is (decision 19): polled until both happened.
+		const assets::HAsset slot = assets::detail::FindResident(assets::GetIdOf(DemoReloadedTexture));
+		const uint32 version = assets::detail::GetContentVersion(slot);
+		const assets::STexturePoolStats stats = pool.GetStats();
+		const assets::STexturePoolSlotState slotState = pool.GetSlotState(slot);
+		const bool bDone = slot == state.ReloadSlot && version > state.ReloadVersion && stats.Replaced > state.ReloadStats.Replaced
+			&& slotState.bPublished && !slotState.bQueued && !slotState.bWritten;
+		if (!bDone)
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture reloaded: {} within {} s (version {} -> {}, replaced {} -> {}, the same slot: {})", state.ReloadPath,
+					TextureStepTimeoutSeconds, state.ReloadVersion, version, state.ReloadStats.Replaced, stats.Replaced, slot == state.ReloadSlot));
+			}
+			return;
+		}
+		const DirectX::XMFLOAT4 mean = pool.GetAverageColor(slot);
+		const auto* texture = static_cast<const graphics::STexture*>(assets::detail::GetPayload(slot));
+		const bool bMeanMoved = mean.x != state.ReloadMean.x || mean.y != state.ReloadMean.y || mean.z != state.ReloadMean.z
+			|| mean.w != state.ReloadMean.w;
+		const bool bSameSize = texture != nullptr && texture->Width == state.ReloadWidth && texture->Height == state.ReloadHeight;
+		// The old resource went (released after its fence: CGpuTexturePool's PublishJob, decision 19): one replacement, a new
+		// SRV, and the published textures' count and bytes as before (the same size).
+		const bool bResidentSame = stats.ResidentCount == state.ReloadStats.ResidentCount && stats.ResidentBytes == state.ReloadStats.ResidentBytes;
+		Check(bMeanMoved && bSameSize && bResidentSame && stats.Replaced == state.ReloadStats.Replaced + 1u && slotState.Srv != state.ReloadSrv
+			&& stats.Failed == state.ReloadStats.Failed,
+			FString::Format("texture reloaded: {} version {} -> {}, after {} frames; mean colour ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, "
+				"{:.3f}), {}x{}, resident {} ({:.1f} MiB) -> {} ({:.1f} MiB), replaced {} -> {}, SRV {} -> {}", state.ReloadPath, state.ReloadVersion,
+				version, frames, state.ReloadMean.x, state.ReloadMean.y, state.ReloadMean.z, mean.x, mean.y, mean.z, texture != nullptr
+				? texture->Width : 0u, texture != nullptr ? texture->Height : 0u, state.ReloadStats.ResidentCount, state.ReloadStats.ResidentBytes / MiB,
+				stats.ResidentCount, stats.ResidentBytes / MiB, state.ReloadStats.Replaced, stats.Replaced, state.ReloadSrv, slotState.Srv));
+
+		// 2. The leak edits begin from here.
+		FString path;
+		const std::optional<std::filesystem::path> file = FindAssetFile(Engine, DemoLeakMaterial, path);
+		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
+			: nullptr;
+		state.LeakText = file.has_value() ? ReadFileText(*file) : FString();
+		const bool bHoldsA = state.LeakText.Contains(DemoLeakTextureRefs[0]) && !state.LeakText.Contains(DemoLeakTextureRefs[1]);
+		const bool bBAway = !assets::detail::FindResident(assets::GetIdOf(DemoLeakTextures[1])).IsValid();
+		Check(file.has_value() && material != nullptr && bHoldsA && bBAway, FString::Format("texture leak: {} is a live material whose albedo is "
+			"{}, and {} is not resident", path, DemoLeakTextures[0].Path, DemoLeakTextures[1].Path));
+		if (!file.has_value() || material == nullptr || !bHoldsA || !bBAway)
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		state.LeakFile = *file;
+		state.LeakEdit = 0u;
+		state.LeakHandles = manager.GetStats().Requests;
+		state.LeakStats = stats;
+		next(EEdit::LeakEdit);
+		return;
+	}
+	case EEdit::LeakEdit:
+	{
+		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
+			: nullptr;
+		const std::optional<std::vector<uint8>> current = platform::ReadFileBytesUncached(state.LeakFile);
+		if (material == nullptr || !current.has_value())
+		{
+			fail(FString::Format("texture leak: edit {} of {}: its live material and file are there", state.LeakEdit + 1u, DemoLeakMaterial.Path));
+			return;
+		}
+		// Odd edits name B, even ones A again: the last (LeakEdits, even) leaves the file as it was.
+		const uint32 to = (state.LeakEdit + 1u) % 2u;
+		const FString text = state.LeakText.Replace(DemoLeakTextureRefs[0], DemoLeakTextureRefs[to]);
+		state.LeakVersion = material->Version;
+		const FString why = WriteThroughAssetWriter(Engine, state.LeakFile, *current, text.View().AsBytes(), "smoke-edit-material-texture");
+		if (!why.IsEmpty())
+		{
+			fail(FString::Format("texture leak: edit {} of {} written through the copy's asset writer: {}", state.LeakEdit + 1u,
+				DemoLeakMaterial.Path, why));
+			return;
+		}
+		++state.LeakEdit;
+		state.bLeakReloaded = false;
+		Flush(state.LeakFile.parent_path(), "the material's texture edit");
+		next(EEdit::LeakSettle);
+		return;
+	}
+	case EEdit::LeakSettle:
+	{
+		// Reloaded (the live material's Version rose), claimed again by a later Update, and the manager idle: the texture the
+		// edit names resident and held.
+		const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+		const graphics::SMaterial* material = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(DemoLeakMaterial)).GetRawIgnoringLifetime()
+			: nullptr;
+		if (!state.bLeakReloaded && material != nullptr && material->Version > state.LeakVersion)
+		{
+			state.bLeakReloaded = true;
+			state.LeakUpdates = scene.GetUpdateCount();
+		}
+		const assets::SAssetRefConst& named = DemoLeakTextures[state.LeakEdit % 2u];
+		const assets::HAsset slot = assets::detail::FindResident(assets::GetIdOf(named));
+		const ui::SLoadedAssetRow row = DescribeAsset(Engine, assets::GetIdOf(named));
+		const bool bSettled = state.bLeakReloaded && scene.GetUpdateCount() > state.LeakUpdates + 1u && scene.IsStreamingIdle() && slot.IsValid()
+			&& row.PublicRefs >= 1u && pool.GetSlotState(slot).bPublished;
+		if (!bSettled)
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture leak: edit {} ({} names {}) reloaded and settled within {} s (reloaded: {}; {} public refs)",
+					state.LeakEdit, DemoLeakMaterial.Path, named.Path, TextureStepTimeoutSeconds, state.bLeakReloaded, row.PublicRefs));
+			}
+			return;
+		}
+		if (state.LeakEdit < LeakEdits)
+		{
+			next(EEdit::LeakEdit);
+			return;
+		}
+		next(EEdit::LeakTrim);
+		return;
+	}
+	case EEdit::LeakTrim:
+	{
+		// Every claim as decision 10 gives it, every texture slot held exactly by its claims' requests, as many open requests
+		// as before the edits; B is the one texture in the soft cache.
+		const graphics::CGpuScene::STextureClaimsCheck claims = scene.CheckTextureClaims();
+		FString mismatch;
+		const uint32 compared = CompareTextureRefsWithClaims(Engine, mismatch);
+		const uint32 handles = manager.GetStats().Requests;
+		const assets::HAsset b = assets::detail::FindResident(assets::GetIdOf(DemoLeakTextures[1]));
+		std::vector<FString> cached;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			if (slot.State == assets::EAssetState::Cached)
+			{
+				cached.push_back(slot.Name);
+			}
+		}
+		const bool bOnlyB = b.IsValid() && assets::detail::GetState(b) == assets::EAssetState::Cached && cached.size() == 1u;
+		Check(claims.Stale == 0u && mismatch.IsEmpty() && handles == state.LeakHandles && bOnlyB && ReadFileText(state.LeakFile) == state.LeakText,
+			FString::Format("after {} texture edits of {}: claims {} checked, {} stale{}{}; public refs = the claims' requests for {} texture slot(s){}{}; "
+				"open requests {} -> {}; {} cached texture(s), {} among them; the file as it was", state.LeakEdit, DemoLeakMaterial.Path, claims.Checked,
+				claims.Stale, claims.Stale != 0u ? ", first: " : "", claims.FirstStale, compared, mismatch.IsEmpty() ? "" : "; first: ", mismatch,
+				state.LeakHandles, handles, cached.size(), DemoLeakTextures[1].Path));
+		if (!bOnlyB)
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		// The manager's eviction walk over the pool's Cached textures (decision 49), through the budget: the pool's charge less
+		// B's is the budget for one Pump, so step 8 evicts B, the one Cached texture, and nothing waits for admission.
+		const uint64 charge = pool.GetResidentBytes();
+		const uint64 bBytes = pool.GetSlotState(b).Bytes;
+		state.LeakBudget = charge > bBytes ? charge - bBytes : 1u;
+		pool.SetBudgetBytesForTest(state.LeakBudget);
+		next(EEdit::LeakTrimmed);
+		return;
+	}
+	case EEdit::LeakTrimmed:
+	{
+		const bool bGone = !assets::detail::FindResident(assets::GetIdOf(DemoLeakTextures[1])).IsValid();
+		if (!bGone || frames < 2u || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture leak: {} evicted by the manager's eviction walk within {} s", DemoLeakTextures[1].Path,
+					TextureStepTimeoutSeconds));
+			}
+			return;
+		}
+		pool.SetBudgetBytesForTest(0u);
+		const assets::STexturePoolStats stats = pool.GetStats();
+		const uint32 handles = manager.GetStats().Requests;
+		Check(stats.ResidentCount == state.LeakStats.ResidentCount && stats.ResidentBytes == state.LeakStats.ResidentBytes && handles == state.LeakHandles
+			&& stats.Failed == state.LeakStats.Failed,
+			FString::Format("texture leak: {} edits, handles {} -> {}, resident {} ({:.1f} MiB) -> {} ({:.1f} MiB); {} freed by the manager's "
+				"eviction walk", state.LeakEdit, state.LeakHandles, handles, state.LeakStats.ResidentCount, state.LeakStats.ResidentBytes / MiB,
+				stats.ResidentCount, stats.ResidentBytes / MiB, DemoLeakTextures[1].Path));
+
+		// 3. The budget pressure: the entity destroyed through the edit world, kept for the undo.
+		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
+		state.BudgetIndex = -1;
+		for (uint32 i = 0u; i < entities.Count(); ++i)
+		{
+			if (entities[i]->Name == BudgetEntity && entities[i]->RenderModel)
+			{
+				state.BudgetIndex = static_cast<int64>(i);
+				break;
+			}
+		}
+		if (state.BudgetIndex < 0)
+		{
+			Log(FString::Format("  skip  texture budget: this project has no {} entity", BudgetEntity));
+			state.Edit = EEdit::Done;
+			return;
+		}
+		// What the destroy must release, worked out from what the scene draws, not from what the pool holds afterwards: a release
+		// of only some of the entity's claims, or of a drawn material's, then fails the step. The rule must account for every
+		// texture the pool holds now (none is cached since the leak step's eviction), or the expectation itself is wrong.
+		state.BudgetOnly.clear();
+		state.BudgetDrawn.clear();
+		CollectExpectedClaims(Engine, Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
+		uint32 heldBefore = 0u;
+		FString unexpected;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			const bool bClaimed = state.BudgetOnly.contains(slot.Id.Value) || state.BudgetDrawn.contains(slot.Id.Value);
+			heldBefore += slot.State == assets::EAssetState::Ready && bClaimed ? 1u : 0u;
+			if (unexpected.IsEmpty() && IsResidentState(slot.State) && (slot.State != assets::EAssetState::Ready || !bClaimed))
+			{
+				unexpected = FString::Format("; first apart: {} ({}, {})", slot.Name, slot.State == assets::EAssetState::Ready ? "Ready" : "Cached",
+					bClaimed ? "claimed" : "claimed by no drawn material");
+			}
+		}
+		const size_t claimedBefore = state.BudgetOnly.size() + state.BudgetDrawn.size();
+		Check(!state.BudgetOnly.empty() && heldBefore == claimedBefore && unexpected.IsEmpty(), FString::Format("texture budget: by decision 10's "
+			"rule {} texture(s) only {}'s materials claim and {} the other drawn materials claim, {} of those {} held by the pool and nothing else "
+			"resident{}", state.BudgetOnly.size(), BudgetEntity, state.BudgetDrawn.size(), heldBefore, claimedBefore, unexpected));
+		if (state.BudgetOnly.empty() || heldBefore != claimedBefore || !unexpected.IsEmpty())
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		state.BudgetKept = entities[state.BudgetIndex];
+		entities.RemoveAt(state.BudgetIndex);
+		state.BudgetUpdates = scene.GetUpdateCount();
+		Log(FString::Format("  texture budget: {} destroyed through the edit world (kept with its Comp_RenderModel); waiting {} Updates", BudgetEntity,
+			UndrawnReleaseUpdates));
+		next(EEdit::BudgetUndrawn);
+		state.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 3.0);
+		return;
+	}
+	case EEdit::BudgetUndrawn:
+	{
+		if (scene.GetUpdateCount() < state.BudgetUpdates + UndrawnReleaseUpdates + 1u || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture budget: {} Updates without {} within {} s", UndrawnReleaseUpdates, BudgetEntity, TextureStepTimeoutSeconds * 3.0));
+			}
+			return;
+		}
+		// Its materials released their claims (decision 12 (b)): exactly the textures only they claimed (BudgetOnly) are in the soft
+		// cache, and every texture a drawn material claims (BudgetDrawn) stays held.
+		state.BudgetEvicted.clear();
+		uint64 cachedBytes = 0u;
+		uint32 held = 0u;
+		uint32 apart = 0u;
+		FString firstApart;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			const bool bOnly = state.BudgetOnly.contains(slot.Id.Value);
+			const bool bDrawn = state.BudgetDrawn.contains(slot.Id.Value);
+			if (slot.State == assets::EAssetState::Cached && bOnly)
+			{
+				state.BudgetEvicted.push_back(slot);
+				cachedBytes += pool.GetSlotState(slot.Slot).Bytes;
+			}
+			else if (slot.State == assets::EAssetState::Ready && bDrawn)
+			{
+				++held;
+			}
+			else if (IsResidentState(slot.State))
+			{
+				// Still held though only the destroyed entity claims it (a claim not released), or cached though a drawn material
+				// claims it, or resident and claimed by nothing drawn.
+				++apart;
+				if (firstApart.IsEmpty())
+				{
+					firstApart = FString::Format("; first apart: {} {}", slot.Name, slot.State == assets::EAssetState::Ready
+						? (bOnly ? FString::Format("still held, though only {}'s materials claim it", BudgetEntity) : FString("held, claimed by no drawn material"))
+						: FString("cached, though a drawn material claims it"));
+				}
+			}
+		}
+		if (state.BudgetEvicted.size() != state.BudgetOnly.size() || held != state.BudgetDrawn.size() || apart != 0u)
+		{
+			fail(FString::Format("texture budget: {} Updates without {}: {} of the {} texture(s) only its materials claim in the soft cache "
+				"(decision 12 (b)), {} of the drawn materials' {} held, {} apart{}", UndrawnReleaseUpdates, BudgetEntity, state.BudgetEvicted.size(),
+				state.BudgetOnly.size(), held, state.BudgetDrawn.size(), apart, firstApart));
+			return;
+		}
+		state.BudgetDecoded = assets::GetImagesDecodedCount();
+		state.BudgetFailed = pool.GetStats().Failed;
+		// No slack: EvictCachedOf stops once the pool's charge is within its budget, so a budget above the held textures' bytes
+		// would leave the cached textures decision 8's order puts last (the most recently used, the dearest to load again) in
+		// the soft cache. At least 1 byte: SetBudgetBytesForTest(0) gives the configured budget back.
+		const uint64 charge = pool.GetResidentBytes();
+		state.BudgetBytes = std::max<uint64>(charge > cachedBytes ? charge - cachedBytes : 0u, 1u);
+		pool.SetBudgetBytesForTest(state.BudgetBytes);
+		Log(FString::Format("  texture budget: the {} texture(s) only {}'s materials claim cached ({:.1f} MiB), the drawn materials' {} held; the "
+			"budget lowered to {:.1f} MiB from a charge of {:.1f} MiB", state.BudgetEvicted.size(), BudgetEntity, cachedBytes / MiB, held,
+			state.BudgetBytes / MiB, charge / MiB));
+		next(EEdit::BudgetEvicting);
+		return;
+	}
+	case EEdit::BudgetEvicting:
+	{
+		uint32 evicted = 0u;
+		for (const STextureSlot& slot : state.BudgetEvicted)
+		{
+			evicted += assets::detail::FindResident(slot.Id).IsValid() ? 0u : 1u;
+		}
+		if (evicted != state.BudgetEvicted.size() || frames < 2u || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture budget: the manager evicted {} of the {} cached texture(s) within {} s", evicted, state.BudgetEvicted.size(),
+					TextureStepTimeoutSeconds));
+			}
+			return;
+		}
+		uint32 held = 0u;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			held += slot.State == assets::EAssetState::Ready && state.BudgetDrawn.contains(slot.Id.Value) && pool.GetSlotState(slot.Slot).bPublished ? 1u : 0u;
+		}
+		state.BudgetResident = pool.GetResidentBytes();
+		Check(state.BudgetResident <= state.BudgetBytes && held == state.BudgetDrawn.size(), FString::Format("texture budget: the manager evicted the {} "
+			"texture(s) only {}'s materials claimed; the pool's charge {:.1f} MiB <= its budget {:.1f} MiB; {} of the drawn materials' {} texture(s) "
+			"still published", evicted, BudgetEntity, state.BudgetResident / MiB, state.BudgetBytes / MiB, held, state.BudgetDrawn.size()));
+		// The budget restored first, then the undo: the entity back where it was, with the component it had.
+		pool.SetBudgetBytesForTest(0u);
+		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
+		entities.Insert(std::move(state.BudgetKept), state.BudgetIndex);
+		state.BudgetUpdates = scene.GetUpdateCount();
+		next(EEdit::BudgetReloading);
+		return;
+	}
+	case EEdit::BudgetReloading:
+	{
+		uint32 reloaded = 0u;
+		for (const STextureSlot& slot : state.BudgetEvicted)
+		{
+			const assets::HAsset resident = assets::detail::FindResident(slot.Id);
+			reloaded += resident.IsValid() && pool.GetSlotState(resident).bPublished ? 1u : 0u;
+		}
+		if (reloaded != state.BudgetEvicted.size() || scene.GetUpdateCount() < state.BudgetUpdates + 2u || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("texture budget: {} of the {} evicted texture(s) published again within {} s of {}'s return", reloaded,
+					state.BudgetEvicted.size(), TextureStepTimeoutSeconds, BudgetEntity));
+			}
+			return;
+		}
+		const uint64 decoded = assets::GetImagesDecodedCount();
+		const assets::STexturePoolStats stats = pool.GetStats();
+		Check(stats.Failed == state.BudgetFailed && decoded == state.BudgetDecoded && pool.GetResidentBytes() <= pool.GetBudgetBytes(),
+			FString::Format("texture budget: evicted {}, resident {:.1f} MiB <= budget {:.1f} MiB, reloaded {}; then {:.1f} MiB <= {:.1f} MiB, "
+				"failed {} -> {}, images decoded {} -> {} (the evicted textures came back from the DDC)", state.BudgetEvicted.size(),
+				state.BudgetResident / MiB, state.BudgetBytes / MiB, reloaded, pool.GetResidentBytes() / MiB, pool.GetBudgetBytes() / MiB,
+				state.BudgetFailed, stats.Failed, state.BudgetDecoded, decoded));
+		state.BudgetEvicted.clear();
+		state.Edit = EEdit::Done;
+		return;
+	}
+	case EEdit::Idle:
+	case EEdit::Done:
+		return;
+	}
+}
 }
 
 CEditorSmokeTest::CEditorSmokeTest (const config::CConfig& Config)
@@ -646,6 +1583,8 @@ CEditorSmokeTest::CEditorSmokeTest (const config::CConfig& Config)
 	const std::optional<std::filesystem::path> configuredDir = dir.IsEmpty() ? std::nullopt : dir.TryToPath();
 	OutputDir = configuredDir.value_or(paths::GetLocalDir() / "SmokeTest");
 	bEditFiles = Config.Get("Editor", "SmokeTestEdits", false);
+	bTexturesOnly = Config.Get("Editor", "SmokeTestTextures", false);
+	bOwnerRestart = Config.Get("Editor", "SmokeTestOwnerRestart", false);
 	std::error_code ec;
 	std::filesystem::create_directories(OutputDir, ec);
 	std::ofstream(OutputDir / "SmokeTest.log", std::ios::trunc);
@@ -823,8 +1762,10 @@ void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
 	{
 		return;   // no rendered Update since the event: the GPU scene has not seen it yet
 	}
-	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check->Checked, EntriesCheckAfter,
-		check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(), check->FirstMismatch));
+	// "<n> checked after <what>, <u> undrawn": verify reads n per template (MATERIAL_ENTRIES) and requires the suffix.
+	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}, {} undrawn{}{}", check->Checked,
+		EntriesCheckAfter, check->Undrawn, check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(),
+		check->FirstMismatch));
 	EntriesCheckAfter.Clear();
 }
 
@@ -1436,6 +2377,23 @@ void CEditorSmokeTest::CheckCameraController ()
 
 void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 {
+	if (bOwnerRestart)
+	{
+		UpdateOwnerRestart(Engine);
+		return;
+	}
+	if (bTexturesOnly)
+	{
+		// [Editor] SmokeTestTextures: the texture checks alone (FRT.bat verify's texture contents from an empty and a warm DDC).
+		UpdateTextureChecks(Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [this] (FStringView Line) { Log(Line); });
+		if (!AreTextureChecksPending() && !bFinished)
+		{
+			bFinished = true;
+			Log(Failures == 0u ? "PASSED" : FString::Format("FAILED: {} check(s)", Failures));
+			Engine.RequestQuit(Failures == 0u ? 0 : 2);
+		}
+		return;
+	}
 	if (StartFrame == 0u)
 	{
 		StartFrame = Engine.GetFrameIndex();
@@ -2029,6 +2987,19 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		// edits are done: an unsaved edit of its roughness shows in the live material, Undo restores it, Redo and Save write
 		// the canonical file.
 		{ 1110u, "inspector edits a material", [] (CEditorSmokeTest& T, CEditor&, CEngine&) { T.BeginMaterialInspectorEdit(); } },
+		// The texture edits (asset-manager M8: decisions 19, 12, 33), stepped every frame by UpdateTextureEdits once the other
+		// file edits are done: a texture reloaded, a material's albedo switched between two textures with no leak, and the
+		// budget pressure over an entity's textures.
+		{ 1120u, "texture edits", [] (CEditorSmokeTest& T, CEditor&, CEngine&)
+		{
+			if (!T.bCanEditFiles)
+			{
+				return;   // the file edits' step said why
+			}
+			STextureSmoke& textures = GetTextureSmoke();
+			textures.Edit = STextureSmoke::EEdit::AwaitOthers;
+			textures.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 2.0);
+		} },
 	};
 
 	// Hitches: the longest frame between two steps goes into the log with the next step.
@@ -2046,6 +3017,14 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		UpdateDataEdits(Editor, Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [&] { TouchGameBuild(Editor); });
 	}
 	UpdateMaterialInspectorEdit(Editor, Engine);
+	const auto check = [this] (bool bPassed, FStringView What) { Check(bPassed, What); };
+	const auto log = [this] (FStringView Line) { Log(Line); };
+	UpdateTextureChecks(Engine, check, log);
+	const bool bOtherEdits = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta || bDataEdits || bAwaitingMaterialReload
+		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty();
+	UpdateTextureEdits(Editor, Engine, bOtherEdits, check, log,
+		[this, &Engine] (const std::filesystem::path& Directory, FStringView What) { FlushWatcher(Engine, Directory, What); },
+		[this, &Engine] (bool bOn) { WatchFiles(Engine, bOn, { paths::GetProjectDir(), paths::GetShaderRootDir() }); });
 	while (NextStep < std::size(steps) && frame >= steps[NextStep].Frame)
 	{
 		const SStep& step = steps[NextStep++];
@@ -2057,7 +3036,9 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	// Done: quit once the captures are on disk and nothing is awaited.
 	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta
 		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done) || bAwaitingMaterialReload
-		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty();
+		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty()
+		|| AreTextureChecksPending() || (GetTextureSmoke().Edit != STextureSmoke::EEdit::Idle && GetTextureSmoke().Edit != STextureSmoke::EEdit::Done)
+		|| GetTextureSmoke().bWatching;
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;
@@ -2079,6 +3060,47 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		Log(Failures == 0u ? "PASSED" : FString::Format("FAILED: {} check(s)", Failures));
 		Engine.RequestQuit(Failures == 0u ? 0 : 2);
 	}
+}
+
+void CEditorSmokeTest::UpdateOwnerRestart (CEngine& Engine)
+{
+	// Asset-manager M8 decision 25's evidence: a start of the scratch copy as its owner (the copy's asset writer: [Editor]
+	// SmokeTestEdits on a copy outside the engine checkout, CAutomation::IsScratchEditRun), closed through its window - a
+	// WM_CLOSE posted to its own message queue, as a person's click on the close box sends it - once the asset manager is
+	// idle after the world's build, so the exit runs the order a person's close does (decision 6: the exit snapshot, the
+	// BuildState appends of the run). FRT.bat verify starts the copy so twice and reads the second start's builds line.
+	if (OwnerDeadline == 0u)
+	{
+		OwnerDeadline = platform::MakeDeadline(TextureIdleTimeoutSeconds);
+		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+		Check(CAutomation::IsScratchEditRun(Engine.GetConfig(), paths::GetProjectDir(), paths::GetEngineDir()) && registry != nullptr
+			&& registry->IsWriter(), FString::Format("owner restart: the run is the scratch copy's asset writer ({})",
+			FString::FromPath(paths::GetProjectDir())));
+	}
+	if (bFinished)
+	{
+		return;   // the WM_CLOSE is on its way
+	}
+	const graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	OwnerIdleFrames = scene.IsStreamingIdle() && scene.GetUpdateCount() > 0u ? OwnerIdleFrames + 1u : 0u;
+	if (Failures != 0u || platform::ReadTimestamp() >= OwnerDeadline)
+	{
+		if (Failures == 0u)
+		{
+			Check(false, FString::Format("owner restart: the asset manager is idle within {} s", TextureIdleTimeoutSeconds));
+		}
+		bFinished = true;
+		Log(FString::Format("FAILED: {} check(s)", Failures));
+		Engine.RequestQuit(2);
+		return;
+	}
+	if (OwnerIdleFrames < 2u)
+	{
+		return;
+	}
+	bFinished = true;
+	Check(true, FString::Format("owner restart: idle at frame {}; closing through its window (WM_CLOSE)", Engine.GetFrameIndex()));
+	::PostMessageW(Engine.GetWindow()->GetHandle(), WM_CLOSE, 0, 0);
 }
 
 void CEditorSmokeTest::CheckAssetRegistry (CEditor& Editor, CEngine& Engine)

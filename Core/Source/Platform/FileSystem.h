@@ -20,7 +20,8 @@
  * files, as portable declarations with one implementation per platform (Platform/Windows/ today).
  *
  * The callers assume the portable subset, never Win32 behaviour: identities are compared for
- * equality only; an atomic replace is atomic for readers and durable when it returns; case
+ * equality only; an atomic replace is atomic for readers and durable when it returns (unless the
+ * caller asked for EWriteDurability::Fast, which only the derived-data cache does); case
  * sensitivity is asked per volume and per directory, never assumed; a directory listing returns
  * everything a scan needs in one pass, so unchanged files are never opened (which also keeps
  * Windows Defender out of the start-up path, §5.4).
@@ -189,9 +190,30 @@ bool EnumerateDirectory (const T&, F&&, FString* = nullptr) = delete;
 
 /**
  * Writes that never leave a torn file behind (§4.7, §15 I3). Every FRT write of sources, metas,
- * snapshots and DDC files goes through WriteFileAtomic; WriteFileBytes is the plain in-place write
- * for files nothing else reads concurrently (scratch output, test fixtures).
+ * snapshots and DDC files goes through WriteFileAtomic or WriteFileAtomicVia; WriteFileBytes is the
+ * plain in-place write for files nothing else reads concurrently (scratch output, test fixtures).
+ * Every one of them is durable - flushed before and after its rename - except the derived-data
+ * cache's values, records and manifests, which it writes EWriteDurability::Fast (M8 decision 2).
  */
+
+// What an atomic write promises once it returns true. Both are atomic for every reader and across a
+// crash of the writing process: the name holds the old file or the new one, never a mix.
+//   Durable: the new file also survives an OS crash or a power loss - the temporary file is flushed
+//            before its rename and the rename after it (Windows: FlushFileBuffers of the temporary
+//            file, the rename through a write-through handle and FlushFileBuffers of the renamed
+//            file; MoveFileExW with MOVEFILE_WRITE_THROUGH where POSIX renames are unsupported).
+//   Fast:    the same atomic rename (and the same retries), without any flush or write-through (a
+//            POSIX implementation, once there is one, skips both fsyncs). After an OS crash or a
+//            power loss the name may hold the old file, the new one, or the new one's size full of
+//            zeros or of stale bytes: only for a store whose every file is checked when read and
+//            costs only a rebuild when damaged - the derived-data cache (records and manifests end in
+//            a checksum, values are read against their raw hash in dev; design §7.4). UE's
+//            FileSystemCacheStore writes its cache files the same way.
+enum class EWriteDurability : uint8
+{
+	Durable,
+	Fast,
+};
 
 // A whole file as bytes read past the OS file cache (Windows: FILE_FLAG_NO_BUFFERING): what reading the
 // file's data costs the first time after a reboot, when nothing of it is cached (its metadata - the MFT
@@ -252,9 +274,10 @@ FRT_CORE_API bool WriteFileAtomic (const std::filesystem::path& Path, FStringVie
 // design §7.4): its directories never show a temporary name to a reader or a listing, and a sweep
 // of one directory finds what crashed writers left. The same guarantees as WriteFileAtomic: Path
 // holds Bytes afterwards or what it held before, and a failure deletes Temp. Creates the parent
-// directories of both first when bCreateDirectories.
+// directories of both first when bCreateDirectories. Durability Fast skips every flush (see
+// EWriteDurability): the derived-data cache's writes, and only those (M8 decision 2).
 FRT_CORE_API bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesystem::path& Temp, std::span<const uint8> Bytes,
-	bool bCreateDirectories = true, FString* OutError = nullptr);
+	bool bCreateDirectories = true, FString* OutError = nullptr, EWriteDurability Durability = EWriteDurability::Durable);
 
 template <NarrowText T>
 bool WriteFileBytes (const T&, std::span<const uint8>, bool = true, FString* = nullptr) = delete;
@@ -265,7 +288,8 @@ bool WriteFileAtomic (const T&, std::span<const uint8>, bool = true, FString* = 
 template <NarrowText T>
 bool WriteFileAtomic (const T&, FStringView, bool = true, FString* = nullptr) = delete;
 template <NarrowText T, NarrowText U>
-bool WriteFileAtomicVia (const T&, const U&, std::span<const uint8>, bool = true, FString* = nullptr) = delete;
+bool WriteFileAtomicVia (const T&, const U&, std::span<const uint8>, bool = true, FString* = nullptr,
+	EWriteDurability = EWriteDurability::Durable) = delete;
 
 
 /**
@@ -334,6 +358,31 @@ FRT_CORE_API bool RemoveFile (const std::filesystem::path& Path, FString* OutErr
 
 template <NarrowText T>
 bool RemoveFile (const T&, FString* = nullptr) = delete;
+
+// RemoveFile, but only while Path still names the file Identity names (Stat's or GetFileIdentity's, taken before the caller
+// judged the file): the identity check and the delete go through one handle, so a file that another writer renamed over the
+// name since - an atomic replace, another process storing the same cache file - stays. True when the file Identity names is
+// not at Path afterwards: deleted now, gone already, or the name holds another file. False, with the reason, when it is
+// there and cannot be deleted (another program holds it without share-delete).
+//
+// Windows: RemoveFile's handle (DELETE, sharing everything) with FILE_READ_ATTRIBUTES for its FILE_ID_INFO, then
+// RemoveFile's delete through that handle.
+FRT_CORE_API bool RemoveFileIfSame (const std::filesystem::path& Path, const SFileIdentity& Identity, FString* OutError = nullptr);
+
+template <NarrowText T>
+bool RemoveFileIfSame (const T&, const SFileIdentity&, FString* = nullptr) = delete;
+
+// Whether a reader that shares only reading - the host's DirectStorage reads of the derived-data cache (§8.6) - can open
+// the file at Path now: EFileFailure::None when it can; InUse while another handle refuses it (one with write or delete
+// access - a writer, a rename's or a delete's handle kept open - or one that shares no reading); Denied while its delete is
+// pending, or without permission; NotFound when there is no file; Other for anything else (a directory). Readers that share
+// reading do not refuse it. For its moment the probe's own handle refuses a writer, a rename over the file and a delete.
+//
+// Windows: CreateFileW with GENERIC_READ and FILE_SHARE_READ, closed at once.
+[[nodiscard]] FRT_CORE_API EFileFailure ProbeOpenSharingReadOnly (const std::filesystem::path& Path);
+
+template <NarrowText T>
+EFileFailure ProbeOpenSharingReadOnly (const T&) = delete;
 
 // Deletes Path for good - no Recycle Bin - and, when it is a directory, everything below it: for FRT's own output trees,
 // which are made again rather than restored (a cook's <Target>.tmp and <Target>.old, cook --verify's directory). True when

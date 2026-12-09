@@ -19,7 +19,7 @@
 
 
 /**
- * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15; M7 decisions 16-18). There are exactly five,
+ * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15; M7 decisions 16-18; M8 decision 27). There are exactly six,
  * and each makes the document's tree (a CDataTreeEdit of what it read, or the legacy material conversion's) and writes it
  * through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the mount's CAssetWriter (CheckOut, WriteFileAtomic,
  * the op journal), with the bytes it read as the step's precondition:
@@ -38,19 +38,25 @@
  *   migrate documents (materials)    MigrateDocumentsMaterial: each such file's tree emitted as the `.frt` its Move makes,
  *                                    in the op of the Moves, and the `path` hints of the `$asset` references to a renamed
  *                                    material refreshed in the root's `.frt` documents (decision 18's own pass)
+ *   migrate texture-colorspaces      MigrateTextureColorSpaces (Meta/MigrateTextures.h; M8 decision 27): a material
+ *                                    document's texture field whose reference does not claim the asset built in its slot's
+ *                                    space gets `sub: "variant:<Space>"` (or loses its `sub` for the main asset), in the
+ *                                    root's op of the texture metas whose Settings.Variants make that variant
  *
- * None of them runs an upgrader except resave (a dedupe, a pin or a material migration is no format upgrade), none rewrites
- * a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's; each skips it
- * with that code), and each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps and the
- * hint of a reference to a material `migrate documents` renames (other hints, `row` and `id` are `fix-hints`', M11) and the
- * emitter's own key order inside a reference map. A CSV table is never written here: its cells
+ * None of them runs an upgrader except resave (a dedupe, a pin or a material or texture migration is no format upgrade),
+ * none rewrites a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's;
+ * each skips it with that code, and texture-colorspaces aborts its root, whose metas and fields go together), and each
+ * leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps, the hint of a reference to a
+ * material `migrate documents` renames (other hints, `row` and `id` are `fix-hints`', M11), the `sub` of a texture field
+ * texture-colorspaces settles, and the emitter's own key order inside a reference map. A CSV table is never written here: its cells
  * hold paths and names, never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a
  * renamed CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
  * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
  * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
- * takes the new GUID), the pin refuses with that reason, both material migrations refuse that material, and `migrate
- * documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve).
+ * takes the new GUID), the pin refuses with that reason, both material migrations refuse that material, `migrate
+ * documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve), and `migrate
+ * texture-colorspaces` aborts the root before any write.
  *
  * Threads. The planners (PlanDocumentGuidRemap, PlanRowPin(s), PlanResaveDocuments, ReadDocumentForWrite) read files and
  * the type registry only: run them on a worker or in a tool, with a view acquired for them when they take one, between

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <vector>
+
 #include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/Pipelines.h"
+#include "Platform/IoBackend.h"
 #include "Shared/FrameData.h"
 
 
@@ -51,6 +54,11 @@ public:
 	nvrhi::rt::IAccelStruct* SceneTlas = nullptr;
 	uint64 FrameNumber = 0u;
 	rhi::CBarrierBatch Barriers;
+	// The frame's external waits (asset-manager M8 decision 6): the fences of I/O batches that wrote GPU resources this
+	// frame's list reads, which the GpuTextures pool appends when it publishes a texture. The renderer's own list, the same
+	// for every context of the frame: it queues IGpuBackend::QueueWaitExternal for each right before it executes the
+	// frame's list, then clears it (an abandoned frame clears it too). Null in a context made outside the renderer's frame.
+	std::vector<platform::SNativeFence>* ExternalWaits = nullptr;
 
 	// b1: writes the frame constants into the frame's volatile buffer, then points Frame at them.
 	void SetFrameConstants (const gpu::SFrameConstants& Constants);

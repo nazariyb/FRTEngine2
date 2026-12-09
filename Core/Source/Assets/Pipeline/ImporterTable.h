@@ -33,8 +33,9 @@ struct SRegisterContext;
  * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
  * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
  * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
- * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are; no Texture or Model.Gltf field is
- * (their Analyze outputs are facts of the source).
+ * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, and since M8 every field of
+ * frt.TextureSettings (decision 25: its Analyze declares the `Variants` sub-assets, and a settings edit must reach the
+ * catalog's InputsOf so a loaded texture reloads); no Model.Gltf field is (its Analyze outputs are facts of the source).
  */
 namespace frt::assets
 {
@@ -62,13 +63,18 @@ struct SSettingsField
  * An importer's settings type as GetSettings derives it from the type registry. Name is the first importer of the table
  * that uses it ("Texture", "Model.Gltf", "DataTable.Csv"): rule-file messages, presets and `explain` print it. TypeName
  * is the reflected type's name and Type its id (what a typed settings instance is built from, M6 Translate). One schema
- * per type, so two importers with the same type share the same pointer.
+ * per type, so two importers with the same type share the same pointer. bAllAnalyzeRelevant: every field is
+ * AnalyzeRelevant, so the record's AnalyzeStamp covers every resolved setting and an unchanged stamp means unchanged
+ * settings - what lets the build service's main-thread fast path take a settings-bearing importer's step (M8 decision 25);
+ * computed by GetSettings' schema build. It sits in the padding after Type, so no offset of the v9 layout moved (an S0
+ * declaration of M8 piece S0b).
  */
 struct SSettingsSchema
 {
 	FStringView Name;
 	FStringView TypeName;
 	reflect::TypeId Type = reflect::InvalidTypeId;
+	bool bAllAnalyzeRelevant = false;
 	std::span<const SSettingsField> Fields;
 };
 
@@ -198,7 +204,8 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * type, asset type, status, sub-entries). Every importer names its own, Core's and a game module's alike (M7 decision 21),
  * and one that names none has none: Raw -> Raw; Document -> the routed asset type's DocumentBuilder (DataAsset, DataTable,
  * Material); DataTable.Csv -> DataTable; Material.Legacy none since M7's piece C7d (Analyze only, M7 decision 15);
- * Texture, Model.Gltf and Input.Legacy none until their milestones (M8, M9a, M10). Appends to Out. Any thread.
+ * Texture none until M8's piece K8, then Texture for the asset and for each variant:<Space> sub-asset (M8 decisions 22,
+ * 26); Model.Gltf and Input.Legacy none until their milestones (M9a, M10). Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

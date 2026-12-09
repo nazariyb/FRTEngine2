@@ -28,6 +28,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Jobs/WorkerPool.h"
@@ -167,14 +168,110 @@ struct SKeyParts
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
+// ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
+
+// Nesting a KeyBlob of a real builder never comes near; deeper is taken for damage.
+constexpr uint32 MaxKeyBlobDepth = 32u;
+
+bool SkipKeyRecord (CByteReader& Reader, uint32 Depth);
+
+// Skips one value of Type in Assets/KeyWriter.h's frozen format; false when it runs past the end, nests too deep or has a
+// type the format does not have.
+bool SkipKeyValue (CByteReader& Reader, uint8 Type, uint32 Depth)
+{
+	std::span<const uint8> bytes;
+	switch (static_cast<EKeyFieldType>(Type))
+	{
+		case EKeyFieldType::Str:
+		case EKeyFieldType::Enum:
+		case EKeyFieldType::Bytes:
+			return Reader.ReadSized(bytes);
+		case EKeyFieldType::Guid:
+			return Reader.ReadSpan(16u, bytes);
+		case EKeyFieldType::Record:
+			return SkipKeyRecord(Reader, Depth + 1u);
+		case EKeyFieldType::Hash160:
+			return Reader.ReadSpan(20u, bytes);
+		case EKeyFieldType::U64:
+		case EKeyFieldType::I64:
+		case EKeyFieldType::F64:
+			return Reader.ReadSpan(8u, bytes);
+		case EKeyFieldType::Bool:
+			return Reader.ReadSpan(1u, bytes);
+		case EKeyFieldType::F32:
+			return Reader.ReadSpan(4u, bytes);
+	}
+	return false;
+}
+
+bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
+{
+	uint64 count = 0u;
+	if (Depth > MaxKeyBlobDepth || !Reader.ReadVarint(count) || count > Reader.GetRemaining())
+	{
+		return false;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!Reader.ReadU8(type) || !Reader.ReadSized(name) || !SkipKeyValue(Reader, type, Depth))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * The bytes of the KeyBlob's root field Name when it is a record (a nested Record's encoding: its field count, then its
+ * fields), as a view into Blob; nullopt when Blob has no such record or does not parse. The one reader of a KeyBlob's
+ * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47): the fast path takes a recorded
+ * entry's "Settings" record with it (decision 25), and MakeKeyBlob finds where that record goes.
+ */
+std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
+{
+	CByteReader reader(Blob);
+	uint64 count = 0u;
+	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	{
+		return std::nullopt;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!reader.ReadU8(type) || !reader.ReadSized(name))
+		{
+			return std::nullopt;
+		}
+		const size_t start = reader.GetPosition();
+		if (!SkipKeyValue(reader, type, 0u))
+		{
+			return std::nullopt;
+		}
+		if (type == static_cast<uint8>(EKeyFieldType::Record)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			return Blob.subspan(start, reader.GetPosition() - start);
+		}
+	}
+	return std::nullopt;
+}
+
 /**
  * The KeyBlob of a step (BuildService.h): the builder's header (Core: its BuilderVersions.inl row and the source guard; a
  * module's: its own version and its module's CodeStamp as a local-only discriminator), the declared facet's part of the
  * target, the builder's settings, the source, the label and the schema. OutVersion: what Core builders key with
  * (bLocalOnly: never shared). nullopt, with the reason, when the writer refused a field.
+ *
+ * RecordedSettings (M8 decision 25): a recorded KeyBlob's "Settings" record (FindKeyBlobRecord) takes the place of the
+ * builder's WriteKeySettings. A record is self-delimiting and canonical (its fields sorted when it was written), so the
+ * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder& Builder, const SResolvedSettings& Settings,
-	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError)
+	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError,
+	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt)
 {
 	CKeyWriter key;
 	bool bDiscriminators = false;
@@ -222,7 +319,10 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	view.Rhi = Parts.TargetRhi;
 	view.Name = Parts.TargetName;
 	key.BeginRecord("Settings");
-	Builder.WriteKeySettings(Settings, view, key);
+	if (!RecordedSettings)
+	{
+		Builder.WriteKeySettings(Settings, view, key);
+	}
 	key.EndRecord();
 	if (SourceHash != nullptr)
 	{
@@ -248,7 +348,28 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 		}
 		key.EndRecord();
 	}
-	return key.Finish(OutError);
+	std::optional<std::vector<uint8>> blob = key.Finish(OutError);
+	if (!blob || !RecordedSettings)
+	{
+		return blob;
+	}
+	// The empty Settings record written above, replaced by the recorded one.
+	const std::optional<std::span<const uint8>> empty = FindKeyBlobRecord(*blob, "Settings");
+	if (!empty)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = "the key has no Settings record to take the recorded one";
+		}
+		return std::nullopt;
+	}
+	const size_t at = static_cast<size_t>(empty->data() - blob->data());
+	std::vector<uint8> spliced;
+	spliced.reserve(blob->size() - empty->size() + RecordedSettings->size());
+	spliced.insert(spliced.end(), blob->begin(), blob->begin() + static_cast<ptrdiff_t>(at));
+	spliced.insert(spliced.end(), RecordedSettings->begin(), RecordedSettings->end());
+	spliced.insert(spliced.end(), blob->begin() + static_cast<ptrdiff_t>(at + empty->size()), blob->end());
+	return spliced;
 }
 
 // A discovered "Schema" input's hash: the type's cook schema and defaults, as a step's GetType recorded them.
@@ -319,6 +440,42 @@ bool DecodeUpstreamSummary (std::span<const uint8> Bytes, SUpstreamSummary& Out)
 	return reader.ReadText(Out.Bucket) && reader.ReadHash(Out.Key) && reader.ReadText(Out.InMemory) && reader.IsAtEnd();
 }
 
+// A stored upstream output a step could not read: the record its summary names is gone or does not parse, or one of its
+// value files fails its raw hash (the DDC deleted what was damaged).
+struct SDamagedUpstream
+{
+	SAssetId64 Id;
+	FString Bucket;
+	hash::SContentHash Key;
+};
+
+/**
+ * The stored upstream outputs steps found unreadable (M8 decision 2). DDC files are written without a flush, so after a
+ * power loss an upstream's BuildState entry can stay current while its record or a value came back zero-filled or torn;
+ * the upstream's state hit hands its summary on without reading either, so only the step that reads them finds out.
+ * Steps add on their workers; the build service takes them on the owner thread and gives each upstream decision 36's
+ * rebuild (CBuildService::SImpl::ApplyUpstreamRepairs).
+ */
+class CDamagedUpstreams
+{
+public:
+	void Add (SDamagedUpstream Upstream)
+	{
+		const std::lock_guard lock(Mutex);
+		Items.push_back(std::move(Upstream));
+	}
+
+	[[nodiscard]] std::vector<SDamagedUpstream> Take ()
+	{
+		const std::lock_guard lock(Mutex);
+		return std::exchange(Items, std::vector<SDamagedUpstream>());
+	}
+
+private:
+	std::mutex Mutex;
+	std::vector<SDamagedUpstream> Items;
+};
+
 
 // ---------------- Plans and outcomes ----------------
 
@@ -350,6 +507,16 @@ struct SStepPlan
 	SKeyParts KeyParts;
 	FString Bucket;
 	bool bImporterHasSettings = false;
+	// M8 decision 25: every setting of the importer is Analyze-relevant (SSettingsSchema::bAllAnalyzeRelevant), so the
+	// record's AnalyzeStamp - its value when planned - says whether its resolved settings changed. ImporterName is the
+	// record's importer's: the worker stamps the settings it resolves (with that importer's AnalyzeVersion) only when the
+	// rules still give the file that importer.
+	bool bAllAnalyzeRelevant = false;
+	uint64 AnalyzeStamp = 0u;
+	FString ImporterName;
+	// The entry was built for the record's stamp but its KeyBlob is gone (FindRecordedSettings): a worker's state hit
+	// records the entry again with the blob it keyed, so the next start takes the fast path.
+	bool bRecordKeyBlob = false;
 	const CRulesEngine* Rules = nullptr;
 	const CMountTable* Mounts = nullptr;
 	std::shared_ptr<const CRegistryView> View;
@@ -357,10 +524,11 @@ struct SStepPlan
 	CDerivedDataCache* Ddc = nullptr;
 	CAssetHeap* Heap = nullptr;
 	CBuildJournal* Journal = nullptr;    // the owner's, else null
+	CDamagedUpstreams* DamagedUpstreams = nullptr;   // the service's: where GetUpstream reports an unreadable upstream output
 	std::optional<SBuildStateEntry> Previous;
 	bool bRetry = false;                 // a Retry cleared the step: a recorded failure builds again
 	bool bBypass = false;                // decision 36's rebuild: neither BuildState nor the DDC is trusted
-	bool bDeleteRecord = false;          // ... and the record goes first
+	bool bDeleteRecord = false;          // ... and what of the record is damaged goes first (DeleteRecordIfDamaged)
 	FString DeleteBucket;
 	hash::SContentHash DeleteKey;
 	bool bCrashed = false;
@@ -391,6 +559,9 @@ struct SStepOutcome
 	uint32 JournalLines = 0u;            // BuildJournal.log lines this run wrote
 	SBuildStateEntry Entry;              // StaticKey, KeyBlob, Inputs, Key, Locations, Source, Status, Diagnostics
 	std::vector<SAssetHeapBlock> Blocks; // transient outputs, in chunk order
+	// The stored upstream outputs this run found unreadable (GetUpstream; also in the service's CDamagedUpstreams, which any
+	// failed commit may take first): its failed request runs again for them (CommitStore, M8 decision 2).
+	std::vector<SDamagedUpstream> DamagedUpstreams;
 };
 
 struct SStepRun
@@ -510,7 +681,15 @@ public:
 		{
 			if (!record)
 			{
-				bUnreliable = true;   // the record went (a GC): no fact about the inputs, so not worth recording
+				// The record went (a GC), or a power loss left it or a value unreadable behind the upstream's current
+				// BuildState entry (M8 decision 2): no fact about the inputs, so not worth recording. The commit gives the
+				// upstream decision 36's rebuild and runs this step's request again (ApplyUpstreamRepairs).
+				bUnreliable = true;
+				if (Plan.DamagedUpstreams != nullptr)
+				{
+					Plan.DamagedUpstreams->Add(SDamagedUpstream { id64, upstream.Bucket, upstream.Key });
+				}
+				Damaged.push_back(SDamagedUpstream { id64, upstream.Bucket, upstream.Key });
 				return EInputResult::Failed;
 			}
 			// The upstream writes no such value: an input no later run finds current, so the next build asks again.
@@ -628,6 +807,7 @@ public:
 	std::vector<SAssetHeapBlock> Scratch;
 	std::vector<std::unique_ptr<std::vector<uint8>>> UpstreamBytes;
 	bool bUnreliable = false;   // an input could not be read for a reason outside the inputs (a DDC record gone)
+	std::vector<SDamagedUpstream> Damaged;   // the stored upstream outputs GetUpstream found unreadable
 };
 
 
@@ -811,11 +991,13 @@ public:
 			sourceHash = &Out.Entry.Source.Hash;
 		}
 
-		// 2. Settings and the key.
+		// 2. Settings and the key, and the AnalyzeStamp the step is built for (M8 decision 25): for an importer with settings,
+		// the stamp of the settings resolved here; otherwise the record's as planned.
 		SResolvedSettings settings;
+		Out.Entry.AnalyzeStamp = Plan.AnalyzeStamp;
 		if (Plan.bImporterHasSettings)
 		{
-			settings = ResolveSettings();
+			settings = ResolveSettings(Out.Entry.AnalyzeStamp);
 		}
 		SBuilderKeyVersion version;
 		FString keyError;
@@ -883,14 +1065,19 @@ public:
 
 		// 5. The DDC.
 		bool bForceTransient = false;
-		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecord(Plan.DeleteBucket, Plan.DeleteKey))
+		// What of the record is damaged goes, and nothing else (M8 XF5): another asset with the same inputs has the same key,
+		// and its load may be reading the whole files now - DirectStorage's open fails beside a delete's handle, and a deleted
+		// file fails its read for good. The Put below (Overwrite) then writes what went and leaves what holds its bytes.
+		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecordIfDamaged(Plan.DeleteBucket, Plan.DeleteKey))
 		{
-			// A value file is held: a Put would not replace it, so this rebuild stays in memory (BuildProvider.h).
+			// A damaged value file is held, so a Put would not replace it; or all is whole but a handle still refuses the
+			// loads' reads of it (write or delete access beside DirectStorage, which shares reading only), so a Put would
+			// publish the same files and the next read would fail the same way. This rebuild stays in memory (BuildProvider.h).
 			bForceTransient = true;
 		}
 		if (bForceTransient)
 		{
-			return RunTransient(source, settings, "its DDC record is held and could not be replaced");
+			return RunTransient(source, settings, "its DDC files are held: a damaged one cannot be replaced, or the loads cannot open them");
 		}
 		if (!Plan.bBypass)
 		{
@@ -959,7 +1146,11 @@ public:
 			record.Values.push_back(std::move(stored));
 		}
 		FString putError;
-		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError);
+		// Decision 36's rebuild after a failed read writes again every value file that does not read back with its bytes, even
+		// one of the expected size: it may be the damaged file the read failed on (M8 decision 2), and a same-size damaged file
+		// never matches. One that reads back with them stays for the loads of the same key (M8 XF5).
+		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
+			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
 		{
 			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
@@ -980,8 +1171,16 @@ public:
 	}
 
 private:
-	SResolvedSettings ResolveSettings () const
+	/**
+	 * The file's settings as Analyze resolves them (the rules, then its meta), and in OutStamp the AnalyzeStamp they give
+	 * the record, made as the registry makes it (AssetRegistry.cpp: the importer's AnalyzeVersion and the AnalyzeHash with
+	 * the folder's analyze filter hash): equal to the record's stamp when the registry analyzed the file with these
+	 * settings, another when the meta or the rules changed since (or change back later), so an entry never pairs a stamp
+	 * with settings it was not keyed with. 0 (unknown) when the folder's rules cannot be read or now name another importer.
+	 */
+	SResolvedSettings ResolveSettings (uint64& OutStamp) const
 	{
+		OutStamp = 0u;
 		if (Plan.Rules == nullptr)
 		{
 			return {};
@@ -1010,7 +1209,13 @@ private:
 				}
 			}
 		}
-		return Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false).Settings;
+		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
+		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
+		{
+			OutStamp = MakeAnalyzeStamp(effective.Importer->AnalyzeVersion,
+				effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
+		}
+		return std::move(effective.Settings);
 	}
 
 	bool AreInputsCurrent (std::span<const SDdcInput> Inputs) const
@@ -1079,6 +1284,8 @@ private:
 		{
 			Out.bRecordFailure = false;
 		}
+		Out.DamagedUpstreams.insert(Out.DamagedUpstreams.end(), std::make_move_iterator(context.Damaged.begin()),
+			std::make_move_iterator(context.Damaged.end()));
 		OutInputs = std::move(context.Inputs);
 		OutNeeded = std::move(context.Needed);
 		OutDiagnostics = std::move(context.Diagnostics);
@@ -1296,7 +1503,16 @@ struct CBuildService::SImpl
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
 		hash::SContentHash DeleteKey;
+		// The request while Building: its priority, and UpstreamRepairs when it was made. A request that fails after an
+		// upstream repair runs its step again, at most MaxUpstreamRepairRetries times in a row (M8 decision 2).
+		EBuildPriority RequestPriority = EBuildPriority::Visible;
+		uint64 RepairsAtRequest = 0u;
+		uint32 RepairRetries = 0u;
 	};
+
+	// How often in a row a request runs its step again because an upstream it needed was repaired meanwhile: one per
+	// level of a base chain whose records a power loss damaged at once.
+	static constexpr uint32 MaxUpstreamRepairRetries = 3u;
 
 	struct STransientState
 	{
@@ -1331,6 +1547,10 @@ struct CBuildService::SImpl
 	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;   // stored outputs in the chunk source
 	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
 	std::set<SAssetId64> Changed;
+	CDamagedUpstreams DamagedUpstreams;         // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
+	uint64 UpstreamRepairs = 0u;                // upstream repairs given so far (owner thread)
+	// Upstreams whose repair was armed while a step of theirs planned without it still answered their key: DetachStaleUpstreams.
+	std::set<SAssetId64> StaleUpstreams;
 	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
@@ -1372,7 +1592,9 @@ struct CBuildService::SImpl
 		std::shared_ptr<SStepRun> Run;
 		FString Failure;          // set when no plan can be made (Failed)
 		bool bNotYet = false;     // the registry does not know the id yet (its initial scan runs)
-		bool bNoBuild = false;    // with Failure: its importer is unavailable or names no build for it (never built)
+		// With Failure: its importer is unavailable or names no build for it, or its builder needs an RHI the service's
+		// target has none of (never built for this target).
+		bool bNoBuild = false;
 	};
 
 	SPlanResult MakePlan (SAssetId64 Id, EStepKind Kind)
@@ -1463,6 +1685,7 @@ struct CBuildService::SImpl
 		if (info.bNeedsRhi && FStringView(target.Rhi) == "None")
 		{
 			result.Failure = FString::Format("{}: the {} builder needs an RHI, and target {} has none", data.MountPath, info.Name, target.Name);
+			result.bNoBuild = true;
 			return result;
 		}
 
@@ -1476,7 +1699,11 @@ struct CBuildService::SImpl
 		plan.Builder = builder->Builder;
 		plan.BuilderInfo = info;
 		plan.Bucket = info.Bucket;
-		plan.bImporterHasSettings = importer->GetSettings() != nullptr;
+		const SSettingsSchema* const settingsSchema = importer->GetSettings();
+		plan.bImporterHasSettings = settingsSchema != nullptr;
+		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
+		plan.AnalyzeStamp = GetTables(view).Assets.AnalyzeStamp[owner.Value];
+		plan.ImporterName = FString(importer->Name);
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
@@ -1484,6 +1711,7 @@ struct CBuildService::SImpl
 		plan.Ddc = Desc.Ddc;
 		plan.Heap = &GetHeap();
 		plan.Journal = bLogsOpen && !bQuiesced ? &Journal : nullptr;
+		plan.DamagedUpstreams = &DamagedUpstreams;
 		plan.VerifyPercent = Desc.VerifyPercent;
 		plan.ReadSourceHook = &ReadSourceHook;
 
@@ -1591,6 +1819,28 @@ struct CBuildService::SImpl
 		return std::nullopt;
 	}
 
+	/**
+	 * The fast path's settings for a step whose importer has settings (M8 decision 25): the "Settings" record of the KeyBlob
+	 * its entry was keyed with, when every setting of the importer is Analyze-relevant and the entry was built for the
+	 * record's AnalyzeStamp of now - the stamp covers every resolved setting, so they are the ones the entry was keyed with
+	 * (an entry without a stamp, 0, never matches: a step from before M8 goes to a worker once and appends one). The blob is
+	 * the entry's own - read with the entries when the service was made (the owner's ForEachStep, a read-only run's
+	 * ReadEntries), or keyed by this run's step - so this reads nothing: no I/O on the main thread. nullopt: the step goes
+	 * to a worker, which resolves the settings from the rules and the meta. An entry whose stamp matches but whose blob the
+	 * log no longer held (a damaged or lost blob record) sets Plan.bRecordKeyBlob, so that worker's state hit records the
+	 * entry again with its blob instead of leaving the step on the worker path on every start.
+	 */
+	static std::optional<std::span<const uint8>> FindRecordedSettings (SStepPlan& Plan)
+	{
+		if (!Plan.bAllAnalyzeRelevant || !Plan.Previous || Plan.Previous->AnalyzeStamp == 0u || Plan.Previous->AnalyzeStamp != Plan.AnalyzeStamp)
+		{
+			return std::nullopt;
+		}
+		const std::optional<std::span<const uint8>> settings = FindKeyBlobRecord(Plan.Previous->KeyBlob, "Settings");
+		Plan.bRecordKeyBlob = !settings.has_value();
+		return settings;
+	}
+
 	// Whether every recorded input can be judged current with no I/O, and is (Schema and Path inputs; a File input whose
 	// hash the registry holds). False also when one needs a read: the step runs on a worker then.
 	bool AreInputsCurrentOnMainThread (const SStepPlan& Plan, std::span<const SDdcInput> Inputs) const
@@ -1657,6 +1907,18 @@ struct CBuildService::SImpl
 			if (!plan.Run)
 			{
 				return std::nullopt;
+			}
+			// An upstream whose stored output a step found unreadable takes its repair here (ApplyUpstreamRepairs): its own
+			// Ensure would, but a step that only needs it is resolved without one, and nothing commits it.
+			if (const auto state = Assets.find(*id); state != Assets.end() && state->second.bBypass)
+			{
+				SStepPlan& p = plan.Run->Plan;
+				p.bBypass = true;
+				p.bDeleteRecord = state->second.bDeleteRecord;
+				p.DeleteBucket = state->second.DeleteBucket;
+				p.DeleteKey = state->second.DeleteKey;
+				state->second.bBypass = false;
+				state->second.bDeleteRecord = false;
 			}
 			run = std::move(plan.Run);
 		}
@@ -1830,6 +2092,74 @@ struct CBuildService::SImpl
 		}
 	}
 
+	// A step of Id under its key is decision 36's rebuild (planned with the bypass), running or finished and still held.
+	[[nodiscard]] bool IsRepairUnderway (SAssetId64 Id) const
+	{
+		const FString key = MakeStoreKey(Id);
+		const auto run = Runs.find(key);
+		return run != Runs.end() && run->second->Plan.bBypass && Scheduler->FindStepState(key).has_value();
+	}
+
+	/**
+	 * Gives every stored upstream output a step found unreadable (CDamagedUpstreams) decision 36's rebuild, as
+	 * ReportReadFailure does for an asset whose own read failed (M8 decision 2): its next step - its own Ensure's, or the one
+	 * Resolve plans for a step that needs it - trusts neither BuildState nor the DDC, deletes what of the record its summary
+	 * named is damaged and overwrites every value file it writes that does not read back with its bytes (M8 XF5: whole files
+	 * stay for the loads of the same key). An upstream whose repair is armed already, or whose step under its key is
+	 * that rebuild, is left to it. One whose own request is open on a step planned without the repair is armed all the same:
+	 * that request's commit leaves the repair armed (CommitStore ends it only for a rebuild). A finished step that handed the
+	 * damaged output on stops answering the upstream's key once nothing of the upstream's own waits on it
+	 * (DetachStaleUpstreams), so the step that needs the upstream next gets the repair, not that output again. Owner thread.
+	 */
+	void ApplyUpstreamRepairs ()
+	{
+		for (SDamagedUpstream& damaged : DamagedUpstreams.Take())
+		{
+			SAssetState& state = Assets[damaged.Id];
+			if ((state.bBypass && state.DeleteKey == damaged.Key) || IsRepairUnderway(damaged.Id))
+			{
+				continue;
+			}
+			StaleUpstreams.insert(damaged.Id);
+			++Counters.Misses;
+			++UpstreamRepairs;
+			state.bBypass = true;
+			state.bDeleteRecord = true;
+			state.DeleteBucket = std::move(damaged.Bucket);
+			state.DeleteKey = damaged.Key;
+			FString name = ToHex64(damaged.Id.Value);
+			SAssetData data;
+			if (const std::optional<SRecordId> record = Desc.Registry->Live().Find(damaged.Id); record && Desc.Registry->Live().GetRecord(*record, data))
+			{
+				name = data.MountPath;
+			}
+			log::Info(log::Assets, "build: the stored output of {} is not readable from the DDC: it builds again for the steps that need it", name);
+		}
+		DetachStaleUpstreams();
+	}
+
+	/**
+	 * The upstreams ApplyUpstreamRepairs armed while a step of theirs planned without the repair - one that handed the
+	 * damaged output on - still answered their key: once that step has finished and no request of the upstream's own waits
+	 * to commit on it, it stops answering (CBuildScheduler::DetachFinished). The steps that hold it keep its output; the next
+	 * step that needs the upstream is resolved anew and gets the repair (Resolve). Done for one once its repair was handed on
+	 * or ended, or nothing answers its key. Owner thread: after every repair and every commit round (Tick, PumpUntil).
+	 */
+	void DetachStaleUpstreams ()
+	{
+		for (auto it = StaleUpstreams.begin(); it != StaleUpstreams.end();)
+		{
+			const auto state = Assets.find(*it);
+			const FString key = MakeStoreKey(*it);
+			bool bDone = state == Assets.end() || !state->second.bBypass || !Scheduler->FindStepState(key) || IsRepairUnderway(*it);
+			if (!bDone && state->second.Status != EAssetStatus::Building)
+			{
+				bDone = Scheduler->DetachFinished(key);   // false while the step runs: asked again after the next commit round
+			}
+			it = bDone ? StaleUpstreams.erase(it) : std::next(it);
+		}
+	}
+
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
 	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
 	{
@@ -1837,6 +2167,7 @@ struct CBuildService::SImpl
 		const std::shared_ptr<SStepRun> run = runIt != Runs.end() ? runIt->second : nullptr;
 		SAssetState& state = Assets[Id];
 		state.Request = 0u;
+		const uint32 repairRetries = std::exchange(state.RepairRetries, 0u);
 		if (Outcome.Outcome == EBuildOutcome::Cancelled || run == nullptr)
 		{
 			state.Status = EAssetStatus::Unknown;   // the next Ensure asks again
@@ -1847,8 +2178,13 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		state.bBypass = false;
-		state.bDeleteRecord = false;
+		// Only decision 36's rebuild ends a repair. A step planned without it - one this request joined, or one that ran
+		// while ApplyUpstreamRepairs armed it - handed on what the repair distrusts, so the next plan still rebuilds.
+		if (run->Plan.bBypass)
+		{
+			state.bBypass = false;
+			state.bDeleteRecord = false;
+		}
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
@@ -1882,9 +2218,11 @@ struct CBuildService::SImpl
 				++Counters.VerifyMismatches;
 				log::Error(log::Assets, "{}", out.Entry.Diagnostics.back());
 			}
-			// A worker's BuildState hit records the source's new stamp (its content is unchanged), so the next start judges it
-			// on the main thread again.
-			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source))
+			// A worker's BuildState hit records the source's new stamp (its content is unchanged), and the AnalyzeStamp it was
+			// built for when the entry had another (an entry from before M8 has none: decision 25) or the KeyBlob the entry
+			// lost, so the next start judges it on the main thread again.
+			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source)
+				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp || run->Plan.bRecordKeyBlob)
 			{
 				AppendState(out.Entry);
 			}
@@ -1902,7 +2240,24 @@ struct CBuildService::SImpl
 			return;
 		}
 
-		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal.
+		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal. A stored upstream output that a
+		// step found unreadable gets decision 36's rebuild first, and a request that failed while one did runs its step once
+		// more, with what it reported unlogged: the upstream is rebuilt and overwritten for it (M8 decision 2), instead of
+		// failing every consumer until it loads itself. "While one did": a repair armed since the request (one level of a base
+		// chain: the upstream's own step found its upstream damaged), or an upstream this run found damaged itself, whatever
+		// commit armed its repair - an earlier request's, which took this run's report first, included.
+		ApplyUpstreamRepairs();
+		const bool bUpstreamRepaired = state.RepairsAtRequest != UpstreamRepairs || !out.DamagedUpstreams.empty();
+		if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
+		{
+			state.Status = EAssetStatus::Unknown;
+			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
+			if (again == EEnsureResult::Building)
+			{
+				state.RepairRetries = repairRetries + 1u;
+			}
+			return;
+		}
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)
@@ -1925,9 +2280,11 @@ struct CBuildService::SImpl
 		// refusal (the journal holds it), not an in-memory step's (decision 46: never written to BuildState), not a failure
 		// the scheduler gave a step whose input failed or that is part of a cycle (the input's own step records its failure;
 		// with no inputs recorded here, it would refuse this step after that input is fixed), not a DDC write or read-back
-		// failure, and not a recorded failure found still current with the same source stamp (nothing new).
+		// failure, and not a recorded failure found still current with the same source stamp and AnalyzeStamp and its KeyBlob
+		// (nothing new).
 		const bool bSchedulerFailure = out.bRestarted;
-		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source;
+		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source
+			&& out.Entry.AnalyzeStamp == run->Plan.Previous->AnalyzeStamp && !run->Plan.bRecordKeyBlob;
 		if (out.bCrashRefused)
 		{
 			++Counters.CrashedRefusals;
@@ -2036,6 +2393,8 @@ struct CBuildService::SImpl
 				{
 					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
 				}
+				// An upstream it found unreadable is rebuilt for the next edit's build (M8 decision 2); this one is not run again.
+				ApplyUpstreamRepairs();
 			}
 		}
 		// The latest pending edit builds next.
@@ -2175,15 +2534,24 @@ struct CBuildService::SImpl
 		}
 
 		// 1. The fast path: a current BuildState entry, judged with no I/O. An entry -Ddc:Verify selects goes to a worker,
-		// which rebuilds and compares it (decision 48).
+		// which rebuilds and compares it (decision 48). An importer with settings takes it only when the record's AnalyzeStamp
+		// still says what they are (M8 decision 25: FindRecordedSettings); the key is then made with the settings the entry
+		// was keyed with, and every other part of it from now.
 		const bool bVerifyEntry = p.Previous && p.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(p.Previous->Key, Desc.VerifyPercent);
-		if (p.Kind == EStepKind::Store && !p.bBypass && !p.bImporterHasSettings && p.Previous && !bVerifyEntry)
+		bool bFastPath = p.Kind == EStepKind::Store && !p.bBypass && p.Previous && !bVerifyEntry;
+		std::optional<std::span<const uint8>> recordedSettings;
+		if (bFastPath && p.bImporterHasSettings)
+		{
+			recordedSettings = FindRecordedSettings(p);
+			bFastPath = recordedSettings.has_value();
+		}
+		if (bFastPath)
 		{
 			if (const std::optional<hash::SContentHash> sourceHash = FindSourceHash(p))
 			{
 				SBuilderKeyVersion version;
 				const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(p.KeyParts, *p.Builder, SResolvedSettings {}, &*sourceHash,
-					p.FileSize, version, nullptr);
+					p.FileSize, version, nullptr, recordedSettings);
 				if (keyBlob && MakeStaticKey(*keyBlob) == p.Previous->StaticKey && AreInputsCurrentOnMainThread(p, p.Previous->Inputs))
 				{
 					const bool bCrashedNow = p.bCrashed && (!p.CrashedKey || *p.CrashedKey == p.Previous->StaticKey);
@@ -2223,9 +2591,16 @@ struct CBuildService::SImpl
 			return EEnsureResult::Failed;
 		}
 
-		// 2. A step.
+		// 2. A step. Decision 36's rebuild never joins a finished step of the asset that something still holds (a step that
+		// needs it, as its upstream): that step's output is what the rebuild distrusts (M8 decision 2).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
+		if (p.bBypass)
+		{
+			(void)Scheduler->DetachFinished(p.SchedulerKey);
+		}
 		state.Status = EAssetStatus::Building;
+		state.RequestPriority = Priority;
+		state.RepairsAtRequest = UpstreamRepairs;
 		const FString key = p.SchedulerKey;
 		state.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome) { CommitStore(Id, key, Outcome); });
 		return EEnsureResult::Building;
@@ -2382,6 +2757,7 @@ void CBuildService::Tick (EPumpScope /*Scope*/)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
 	Impl->Scheduler->Tick();
+	Impl->DetachStaleUpstreams();
 	Impl->ForgetFinishedRuns();
 }
 
@@ -2415,19 +2791,29 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	{
 		return EEnsureResult::Ready;   // the failed read was of an earlier stored output: an unsaved build in memory serves now
 	}
-	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then the record goes
-	// in the rebuild's step (DeleteRecord on its worker).
+	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then what of the record
+	// is damaged goes in the rebuild's step (DeleteRecordIfDamaged on its worker; a whole record and whole value files stay
+	// for the loads of the same key that read them, M8 XF5). The rebuild trusts no value file on disk (M8 decision 2): DDC
+	// files are written without a flush, and BuildState's durable append can name values that a power loss left
+	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
+	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
+	// damaged value file a failed read named goes now, by path while the name still holds the file judged, and the
+	// rebuild's Put overwrites what does not read back with its bytes (EPutValues::Overwrite). One that reads back whole
+	// stays: values are content-addressed, and another key may have put it again since this read failed - deleting it
+	// would fail that key's next read (the check reads and hashes each file once, here).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
-		if (Impl->Desc.Dispatcher != nullptr && Impl->Desc.ChunkSource != nullptr)
+		for (const SDdcValueLocation& location : published->second)
 		{
-			for (const SDdcValueLocation& location : published->second)
+			if (Impl->Desc.Dispatcher != nullptr && Impl->Desc.ChunkSource != nullptr)
 			{
 				if (const std::optional<uint32> file = Impl->Desc.ChunkSource->FindFileIndex(location.File))
 				{
 					Impl->Desc.Dispatcher->CloseFile(*file);
 				}
 			}
+			// A file still held (without share-delete) stays; the overwrite replaces it, or the rebuild fails visibly.
+			(void)Impl->Desc.Ddc->DeleteValueFileIfDamaged(location);
 		}
 		Impl->Published.erase(published);
 	}
@@ -2486,10 +2872,11 @@ void CBuildService::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
-	// The scheduler's own wait (it pumps the pool's completions and ticks); the service only forgets the runs each round
-	// committed, as Tick does.
+	// The scheduler's own wait (it pumps the pool's completions and ticks); after each round the service detaches what its
+	// commits left stale and forgets the runs they committed, as Tick does.
 	return Impl->Scheduler->PumpUntil([this, &Done] ()
 	{
+		Impl->DetachStaleUpstreams();
 		Impl->ForgetFinishedRuns();
 		return Done();
 	}, TimeoutSeconds);
@@ -2742,7 +3129,9 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 				return fail(FString::Format("the build state of {} cannot be opened: {}", FString::FromPath(Desc.StateRoot), error).View());
 			}
 			impl->bLogsOpen = true;
-			impl->StateLog.ForEachStep(keep);
+			// With their KeyBlobs, from the read that loads the index: a settings-bearing step's fast path keys with one and
+			// reads nothing on the main thread (decision 25).
+			impl->StateLog.ForEachStep(keep, EBuildStateRead::WithKeyBlob);
 			for (SCrashedBuildStep& crashed : impl->Journal.GetCrashedStepKeys())
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
@@ -2750,7 +3139,8 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 		}
 		else
 		{
-			(void)CBuildStateLog::ReadEntries(statePath, keep);
+			// With their KeyBlobs, from the same read: a settings-bearing step's fast path keys with one (decision 25).
+			(void)CBuildStateLog::ReadEntries(statePath, keep, nullptr, EBuildStateRead::WithKeyBlob);
 			for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Desc.StateRoot))
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;

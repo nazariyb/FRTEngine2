@@ -1,2 +1,5 @@
 FormatVersion: 1
 Guid: d2adb51e8fbd453c841b35c9aa72c2ae
+SettingsVersion: 1
+Settings:
+  ColorSpace: Linear

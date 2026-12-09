@@ -242,14 +242,15 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 
 bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 {
-	// Decision 20 (§8.7): Background and Normal wait while the CpuData pool is over budget; High and Critical go at once,
-	// the overrun said once per request. An empty request needs nothing.
+	// Decision 20 (§8.7; M8 decision 49): Background and Normal wait while the pool of any of their entries is over budget;
+	// High and Critical go at once, the overrun said once per request. An empty request needs nothing.
 	if (Request.bAdmitted || Request.Entries.empty())
 	{
 		Request.bAdmitted = true;
 		return true;
 	}
-	const bool bOverBudget = CpuPool != nullptr && CpuPool->IsOverBudget();
+	const IResidencyPool* const overBudget = FindOverBudgetPool(Request);
+	const bool bOverBudget = overBudget != nullptr;
 	if (bOverBudget && Request.Priority < ELoadPriority::High)
 	{
 		if (StartsNoLoad(Request))
@@ -270,8 +271,8 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 	if (bOverBudget && !Request.bOverrunLogged)
 	{
 		Request.bOverrunLogged = true;
-		log::Warning(log::Assets, "CpuData is over its budget ({} of {} bytes): a {} request from {} is admitted anyway", CpuPool->GetResidentBytes(),
-			CpuPool->GetBudgetBytes(), Request.Priority == ELoadPriority::Critical ? "Critical" : "High",
+		log::Warning(log::Assets, "{} is over its budget ({} of {} bytes): a {} request from {} is admitted anyway", overBudget->GetName(),
+			overBudget->GetResidentBytes(), overBudget->GetBudgetBytes(), Request.Priority == ELoadPriority::Critical ? "Critical" : "High",
 			Request.DebugName.IsEmpty() ? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine) : Request.DebugName);
 	}
 	Request.bAdmitted = true;
@@ -354,7 +355,7 @@ void CStreamableManager::SImpl::ReserveEntries (SRequest& Request)
 			SSlotLoad& load = Loads[slot.Index];
 			load.bReserved = true;
 			load.Priority = Request.Priority;
-			load.OrderKey = SOrderKey { Request.Sequence, static_cast<uint64>(i) << 32u };
+			load.OrderKey = SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u };
 			load.IssueFrame = Request.IssueFrame;
 			Table.SetState(slot, EAssetState::Queued);
 		}
@@ -633,9 +634,9 @@ bool CStreamableManager::SImpl::WaitForRequests (std::span<const std::pair<uint3
 	// The wait's finalize scope (§8.4 "Issue order in waits"): interactively its own closure; deterministically every
 	// load keyed up to the newest request it waits for, in issue order.
 	std::vector<std::pair<uint32, uint32>> savedTargets = std::move(WaitTargets);
-	const SOrderKey savedMaxKey = WaitMaxKey;
+	const SIssueOrder savedMaxKey = WaitMaxKey;
 	WaitTargets = targets;
-	WaitMaxKey = SOrderKey { newest, ~0ull };
+	WaitMaxKey = SIssueOrder { newest, ~0ull };
 	const bool bDone = PumpUntil(done, TimeoutSeconds, EPumpScope::Wait);
 	WaitTargets = std::move(savedTargets);
 	WaitMaxKey = savedMaxKey;

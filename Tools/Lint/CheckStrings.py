@@ -80,8 +80,9 @@ PATH_CALLS = (r'(path|ifstream|ofstream|fstream|fopen|exists|is_directory|create
               r'|copy_file|canonical|absolute|ReadFileText|ReadFileBytes|WriteFileText)')
 NARROW = r'(CStr|GetData|data)\(\)'
 # Third-party calls that open a file by narrow name, whatever produced the name. Each has a UTF-16 route in
-# the engine: stbi_load_from_file on _wfopen_s, YAML::Load on platform::ReadFileText, AddFontFromMemoryTTF on
-# ReadFileBytes, CImGuiLayer's own ini file I/O, CAssimpWideIOSystem.
+# the engine: stbi_load_from_memory on the bytes the Texture builder is given, YAML::Load on
+# platform::ReadFileText, AddFontFromMemoryTTF on ReadFileBytes, CImGuiLayer's own ini file I/O,
+# CAssimpWideIOSystem.
 NARROW_FILE_APIS = (r'\bstbi_(load|load_16|loadf|info|is_hdr|is_16_bit)\s*\(|\bstbi_write_(png|bmp|tga|jpg|hdr)\s*\('
                     r'|\bYAML::(LoadFile|LoadAllFromFile)\s*\(|\bAddFontFromFileTTF\s*\(|\baiImportFile\w*\s*\('
                     r'|\b(IniFilename|LogFilename)\s*=(?!=|\s*nullptr\b)')
@@ -102,7 +103,7 @@ GATES = [
     # Wide literals only as direct arguments of a *W call that takes fixed OS protocol text (L"open"), _wfopen_s
     # modes, and test inputs.
     ('L-literal', r'\bL"',
-     ['Platform/Platform.cpp', 'Platform/Windows/', 'ToolProcess.cpp', 'ProjectManager.cpp', 'TextureManager.cpp',
+     ['Platform/Platform.cpp', 'Platform/Windows/', 'ToolProcess.cpp', 'ProjectManager.cpp',
       'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/']),
     # UTF-16 buffers belong in frt::platform (Platform/Platform.cpp, its text-file decoding in
     # Platform/TextDecoding.cpp, and the Windows implementations in Platform/Windows/): a new one moves there

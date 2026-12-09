@@ -34,9 +34,10 @@
  * - Worker (worker-constructible): Decode builds the payload inside a CAssetHeap block, Finalize adopts it.
  *
  * Hooks: a decode gate (Decode waits, at most 10 s, while it is closed), a finalize hook (runs inside every Finalize: a
- * LoadNow there must assert), and text markers - chunk 0 starting "fail-decode" fails Decode, "fail-finalize" fails Finalize.
- * No type names a residency pool (the manager charges their slots to its CpuData pool); the reload cost, the eviction
- * order's tie-break, is the payload's text length.
+ * LoadNow there must assert), an unload hook (runs first in every Unload, with its context), and text markers - chunk 0
+ * starting "fail-decode" fails Decode, "fail-finalize" fails Finalize. A type names no residency pool (the manager charges
+ * its slots to its CpuData pool) unless a test sets Pool (a second pool of its own, M8 decision 49, charged through the
+ * hooks); the reload cost, the eviction order's tie-break, is the payload's text length.
  *
  * STestBlob is the reflected payload ("Test.RuntimeBlob", TestAssetTypes.cpp), for typed handles; a test registers it with
  * test::CScopedTestTypes and gives its catalog records that TypeId. Every payload derives from it.
@@ -151,6 +152,8 @@ public:
 	// ---- What tests set and read ----
 	CTestGate DecodeGate;
 	std::function<void (const assets::SFinalizeContext&)> FinalizeHook;
+	std::function<void (const assets::SUnloadContext&)> UnloadHook;
+	assets::IResidencyPool* Pool = nullptr;   // GetPool's answer; null: the manager's CpuData pool
 	uint32 ContinueSteps = 3u;
 	std::atomic<uint32> Decodes { 0u };
 	std::atomic<uint32> Finalizes { 0u };
@@ -275,8 +278,12 @@ public:
 		return assets::EFinalizeResult::Done;
 	}
 
-	void Unload (void* Payload, assets::SUnloadContext& /*Ctx*/) const override
+	void Unload (void* Payload, assets::SUnloadContext& Ctx) const override
 	{
+		if (UnloadHook)
+		{
+			UnloadHook(Ctx);
+		}
 		const_cast<CTestAssetType*>(this)->Unloads.fetch_add(1u, std::memory_order_relaxed);
 		switch (Kind)
 		{
@@ -302,8 +309,8 @@ public:
 		return Placeholder == assets::EPlaceholder::Loading ? &Loading : &Failed;
 	}
 
-	// None named: the manager charges the slot to its CpuData pool.
-	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return nullptr; }
+	// Pool, null by default: the manager charges the slot to its CpuData pool.
+	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return Pool; }
 
 	// The eviction tie-break (§8.7): the payload's text length, so tests can order equal candidates by it.
 	[[nodiscard]] uint64 GetReloadCost (const void* Payload) const override

@@ -8,12 +8,15 @@
 
 
 /**
- * A cook's report (AssetManager-Design §11.5; M6 decisions 32, 34; piece I6): `Local/Cooked/<Target>/Metadata/
- * CookReport.json`, what `assets size` renders and `assets why` reads the instigator chains from. Per cooked asset its id,
- * GUID, mount path, asset type and type, chunk, chunk count, raw and stored sizes and its chunk file's size, its first
- * instigator chain and the rule that set its cook rule; the references to kinds M6 does not cook, which the packager copies
- * raw (`raw`, with the asset and field that reference them); the assets the target excludes; totals per asset type and per
- * chunk; the 50 largest assets by stored bytes.
+ * A cook's report (AssetManager-Design §11.5, §11.7; M6 decisions 32, 34, M8 decisions 29, 30; pieces I6, I8):
+ * `Local/Cooked/<Target>/Metadata/CookReport.json`, what `assets size` renders and `assets why` reads the instigator chains
+ * from. Per cooked asset (a cooked sub-asset, a texture's `variant:`, its own entry, its path "file#label") its id, GUID,
+ * mount path, asset type and type, chunk, chunk count, raw and stored sizes and its chunk file's size, its first instigator
+ * chain and the rule that set its cook rule; the references to kinds the cook does not convert yet, which the packager
+ * copies raw (`raw`, with the asset and field that reference them: models, meshes and input from M8, when textures became
+ * cooked); the assets the target excludes; totals per asset type and per chunk; the 50 largest assets by stored bytes.
+ * From M8 the per-type totals include frt.Texture: its raw bytes are the RGBA8 mip chains in the GPU copy layout (each
+ * chunk's footprint total), its stored bytes those after zstd where it saved 5% or more (§11.7's size model).
  *
  * Deterministic: no time, no absolute path, no machine name; every list in a fixed order (assets and excluded by mount path
  * in byte order, raw references by target then referrer then field, totals by name and number, the largest by stored bytes
@@ -29,8 +32,8 @@ struct SCookReportAsset
 {
 	FString Id;              // 16 hex digits
 	FString Guid;            // 32 hex digits
-	FString Path;            // mount path
-	FString AssetType;       // frt.Raw
+	FString Path;            // mount path ("file#label" for a cooked sub-asset)
+	FString AssetType;       // frt.Raw, frt.Texture
 	FString Type;            // the reflected type
 	uint32 Chunk = 0u;       // the chunk it is cooked into (§11.2): 0 in M6 (decision 32), whatever a rule's Chunk: says
 	uint32 Chunks = 0u;

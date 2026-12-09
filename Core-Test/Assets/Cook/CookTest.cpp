@@ -12,8 +12,9 @@
 //   the facet-Rhi test builder builds again, once per artifact;
 // - two cooks, each from an empty DDC of its own and with no BuildState, are byte-identical (the registry, every chunk file
 //   and the metadata): `cook --verify` at unit level;
-// - a reference to a texture (a kind M6 copies raw) is satisfied and listed `raw`; one to a `Cook: Never` asset is COOK001
-//   naming the field, the target, the rule and the instigator; a failed cook moves nothing into place;
+// - a reference to a texture (copied raw in M6 and M7, cooked from M8: piece I8) is satisfied by the cooked texture and
+//   listed `raw` no more; one to a `Cook: Never` asset is COOK001 naming the field, the target, the rule and the instigator;
+//   a failed cook moves nothing into place;
 // - two paths whose hashes collide (a test seam over PATHS' hash) are COOK002, and that failed cook leaves the last good
 //   cook where it was;
 // - a path resolves in the cook as dev's FindByPath resolves it: a file at another file's former path takes it over, of two
@@ -28,8 +29,9 @@
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
 //   When that rebuild fails (its source held open without share-read), the cook fails with BUILD001 and the step's
 //   failure text, as any failed build step (stage-1 orchestrator decision 3), and the last good cook stays in place.
-// - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's own reader: a Header
-//   of another container version fails the cook with that reader's reason, and nothing moves into place.
+// - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's one reader
+//   (ReadCookedContainer, M8 decisions 23 and 29): a Header of another container version fails the cook with that reader's
+//   reason, and nothing moves into place.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -112,7 +114,8 @@ private:
 /**
  * The one test builder of this file, beside TestBuilders.h's family, which writes no cooked container: its Header is §11.3's
  * container as WriteCookedDataChunk writes it (one import, an empty payload) with ContainerVersion 2, which this build
- * does not read - so the cook's reader of a Header's imports is shown to be the container's own (ReadCookedDataChunk).
+ * does not read - so the cook's reader of a Header's imports is shown to be the container's one reader (ReadCookedContainer,
+ * which refuses it with the same text ReadCookedDataChunk did before M8).
  */
 class CForeignContainerTestBuilder final : public test::CTestBuilderBase
 {
@@ -213,24 +216,17 @@ std::vector<uint8> RepetitiveBytes (uint32 Size)
 	return bytes;
 }
 
-// A PNG header as stb_image's info reads it (an 8-bit RGBA image of Width x Height): the texture importer's input.
-std::vector<uint8> MakePng (uint32 Width, uint32 Height)
+// An uncompressed 32-bit TGA of Width x Height texels of one colour (rows top to bottom), which stb_image decodes: the
+// Texture importer's input, which the Texture builder builds since M8 (a header alone would fail its build).
+std::vector<uint8> MakeTga (uint32 Width, uint32 Height)
 {
-	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
-	u32(13u);
-	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
-	u32(Width);
-	u32(Height);
-	png.insert(png.end(), { 8u, 6u, 0u, 0u, 0u });
-	u32(0u);
-	for (const char* type : { "IDAT", "IEND" })
+	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, uint8(Width), uint8(Width >> 8u), uint8(Height), uint8(Height >> 8u),
+		32u, 0x28u };
+	for (uint32 i = 0u; i < Width * Height; ++i)
 	{
-		u32(0u);
-		png.insert(png.end(), type, type + 4);
-		u32(0u);
+		tga.insert(tga.end(), { 0x30u, 0x60u, 0x90u, 0xFFu });   // BGRA
 	}
-	return png;
+	return tga;
 }
 
 std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
@@ -699,12 +695,14 @@ protected:
 };
 }
 
-TEST_F(CookReferencesTest, AReferenceToATextureIsReportedRawAndOneToANeverAssetIsCook001)
+// M8 (decision 29): the texture is cooked, so a reference to it is satisfied by the cooked texture and listed `raw` no more
+// (M7's case expected one raw reference here; the raw listing keeps its test on input maps, CookMaterialTest).
+TEST_F(CookReferencesTest, AReferenceToATextureIsSatisfiedByTheCookedTextureAndOneToANeverAssetIsCook001)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
 	ASSERT_TRUE(types.IsRegistered());
-	WriteContent("Textures/Камінь.png", MakePng(4u, 4u));
-	WriteContent("Data/Rifle.frt", "$type: DocTest.Weapon\nDisplayName: Rifle\nIcon: /Project/Textures/Камінь.png\nUpgrade: /Project/Data/Never.frt\n");
+	WriteContent("Textures/Камінь.tga", MakeTga(4u, 4u));
+	WriteContent("Data/Rifle.frt", "$type: DocTest.Weapon\nDisplayName: Rifle\nIcon: /Project/Textures/Камінь.tga\nUpgrade: /Project/Data/Never.frt\n");
 	WriteContent("Data/Never.frt", "$type: DocTest.Weapon\nDisplayName: Never\n");
 	StartRegistry();
 	CBuildService& service = MakeService({});
@@ -728,11 +726,14 @@ TEST_F(CookReferencesTest, AReferenceToATextureIsReportedRawAndOneToANeverAssetI
 	EXPECT_EQ(cook001[0]->FieldPath, "Upgrade");
 	EXPECT_TRUE(cook001[0]->Message.Contains("AllIncluded → /Project/Data/Rifle.frt.Upgrade → /Project/Data/Never.frt: Cook: Never (Config/Assets.yml"))
 		<< cook001[0]->Message.CStr();
-	ASSERT_EQ(result.Report.Raw.size(), 1u);
-	EXPECT_EQ(result.Report.Raw[0].Path, "/Project/Textures/Камінь.png");
-	EXPECT_EQ(result.Report.Raw[0].AssetType, "frt.Texture");
-	EXPECT_EQ(result.Report.Raw[0].From, "/Project/Data/Rifle.frt");
-	EXPECT_EQ(result.Report.Raw[0].Field, "Icon");
+	EXPECT_TRUE(result.Report.Raw.empty()) << "the texture is cooked, not copied raw: " << result.Report.Raw.front().Path.CStr();
+	const auto texture = std::find_if(result.Report.Assets.begin(), result.Report.Assets.end(), [] (const SCookReportAsset& Asset)
+	{
+		return Asset.Path == "/Project/Textures/Камінь.tga";
+	});
+	ASSERT_NE(texture, result.Report.Assets.end()) << "the texture the field names is in the cook set";
+	EXPECT_EQ(texture->AssetType, "frt.Texture");
+	EXPECT_EQ(texture->Instigator, "AllIncluded");
 	ASSERT_EQ(result.Report.Excluded.size(), 1u);
 	EXPECT_EQ(result.Report.Excluded[0].Path, "/Project/Data/Never.frt");
 	EXPECT_TRUE(result.Report.Excluded[0].Reason.Contains("Cook: Never")) << result.Report.Excluded[0].Reason.CStr();
@@ -767,8 +768,9 @@ TEST_F(CookTest, TwoPathsWithOneHashAreCook002AndTheFailedCookLeavesTheLastGoodO
 TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesFormerPath)
 {
 	// Брила.bin was moved from Камінь.bin (its meta keeps the old path) and a new file sits at the old path now; А.bin and
-	// Б.bin both list Старий.bin; Плитка.bin lists a texture's current path. None of it is a collision: each path goes to the
-	// record dev's FindByPath answers it with, or nowhere when that record is not cooked.
+	// Б.bin both list Старий.bin; Плитка.bin lists an input map's current path (M7 used a texture's: a texture is cooked
+	// from M8, an input map stays uncooked until M10). None of it is a collision: each path goes to the record dev's
+	// FindByPath answers it with, or nowhere when that record is not cooked.
 	WriteContent("Bin/Брила.bin", NoiseBytes(1000u, 21u));
 	WriteMeta("Bin/Брила.bin", "1c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Камінь.bin" });
 	WriteContent("Bin/Камінь.bin", NoiseBytes(1000u, 22u));
@@ -777,9 +779,9 @@ TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesForm
 	WriteMeta("Bin/А.bin", "3c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Старий.bin" });
 	WriteContent("Bin/Б.bin", NoiseBytes(1000u, 24u));
 	WriteMeta("Bin/Б.bin", "4c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Старий.bin" });
-	WriteContent("Textures/Плитка.png", MakePng(4u, 4u));
+	WriteContent("Input/Плитка.frtinputmap", "version: 1\n");
 	WriteContent("Bin/Плитка.bin", NoiseBytes(1000u, 25u));
-	WriteMeta("Bin/Плитка.bin", "5c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Textures/Плитка.png" });
+	WriteMeta("Bin/Плитка.bin", "5c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Input/Плитка.frtinputmap" });
 	StartRegistry();
 	CBuildService& service = MakeService({});
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
@@ -799,9 +801,9 @@ TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesForm
 	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Брила.bin"), IdOf("/Project/Bin/Брила.bin"));
 	EXPECT_EQ(devAnswer("/Project/Bin/Старий.bin"), IdOf("/Project/Bin/А.bin")) << "dev's pick: the first file in path order";
 	EXPECT_EQ(registry.ResolvePath("/Project/Bin/старий.bin"), IdOf("/Project/Bin/А.bin"));
-	EXPECT_FALSE(registry.ResolvePath("/Project/Textures/Плитка.png").has_value()) << "dev answers the texture, which no cook holds";
+	EXPECT_FALSE(registry.ResolvePath("/Project/Input/Плитка.frtinputmap").has_value()) << "dev answers the input map, which no cook holds";
 	for (const FStringView path : { FStringView("/Project/Bin/Камінь.bin"), FStringView("/Project/Bin/Брила.bin"), FStringView("/Project/Bin/Старий.bin"),
-		FStringView("/Project/Textures/Плитка.png"), FStringView("/Project/Bin/Плитка.bin") })
+		FStringView("/Project/Input/Плитка.frtinputmap"), FStringView("/Project/Bin/Плитка.bin") })
 	{
 		EXPECT_EQ(registry.ResolvePath(path), devAnswer(path)) << FString(path).CStr();
 	}

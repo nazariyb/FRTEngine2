@@ -423,7 +423,7 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	Table.AddRef(slot, ESlotCount::InFlight);
 	Request.Pins.push_back(slot);
 	Request.bPinsHeld = true;
-	load.OrderKey = SOrderKey { Request.Sequence, 0u };
+	load.OrderKey = SIssueOrder { Request.Sequence, 0u };
 	load.IssueFrame = Request.IssueFrame;
 	load.Priority = Request.Priority;
 	StartLoad(slot, Request.Priority);
@@ -573,7 +573,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		{
 			return;
 		}
-		const SOrderKey key { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
+		const SIssueOrder key { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
 		if (Node.bStart)
 		{
 			// The owner holds its direct hard dependencies from now on (§8.7), not only through this request's pins: a ref
@@ -806,7 +806,7 @@ void CStreamableManager::SImpl::ReviveIfCached (HAsset Slot)
 	// finalize pass makes it Ready once its dependencies settled (CompleteRevive: no Finalize, no new ContentVersion). The
 	// walk that revives it gives it its order key (after the dependency's) and priority.
 	load->bRevive = true;
-	load->OrderKey = SOrderKey {};
+	load->OrderKey = SIssueOrder {};
 	load->IssueFrame = CurrentFrame;
 	load->Priority = ELoadPriority::Background;
 	Table.SetState(Slot, EAssetState::WaitingDeps);
@@ -929,7 +929,7 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 	if (Load.Payload != nullptr && Load.Type != nullptr)
 	{
 		// A Finalize that returned Continue left a partial payload.
-		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false };
+		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
 		++NoWaitDepth;
 		Load.Type->Unload(Load.Payload, context);
 		--NoWaitDepth;
@@ -966,7 +966,7 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		}
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
-			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false };
+			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(Slot)), context);
 			--NoWaitDepth;
@@ -1159,6 +1159,14 @@ void CStreamableManager::SImpl::OnGroup (SIoGroupResult& Result)
 			Table.SetState(Result.Slot, EAssetState::Queued);
 			return;
 		}
+		if (Result.bRefused)
+		{
+			// M8 decision 17: the backend will never accept this read, so a rebuild would only be refused again - the load
+			// fails at once, LOAD001 in dev and LOAD003 over a cooked catalog, and no DDC miss is counted.
+			PendFailure(Result.Slot, *load, Provider != nullptr ? Load001 : Load003, FString::Format("its read was refused: {}", Result.Error),
+				EFailCause::Load);
+			return;
+		}
 		OnReadFailure(Result.Slot, *load, Result.Error);
 		return;
 	}
@@ -1311,7 +1319,7 @@ void CStreamableManager::SImpl::DiscardOutput (HAsset Slot, const IAssetType* Ty
 	// drains the pool (a new epoch) before UnloadAll, with every type still registered (decision 50).
 	if (Output.WorkerPayload != nullptr && Type != nullptr && (bBarrierRunning || TypeEpoch >= FirstBoundEpoch))
 	{
-		SUnloadContext context { Slot, Id, AssetType, ReflectedType, false, false };
+		SUnloadContext context { Slot, Id, AssetType, ReflectedType, false, false, OwnerOf(Slot), false };
 		++NoWaitDepth;
 		Type->Unload(Output.WorkerPayload, context);
 		--NoWaitDepth;
@@ -1532,6 +1540,8 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, SSlotLoad& Load, doubl
 	Table.SetState(Slot, EAssetState::Finalizing);
 	SFinalizeContext context;
 	context.Slot = Slot;
+	context.Owner = OwnerOf(Slot);          // decision 19: a shadow finalizes for the slot it swaps into
+	context.IssueOrder = Load.OrderKey;     // decision 7: the load's place in issue order
 	context.Id = Table.GetId64(Slot);
 	context.AssetType = Table.GetAssetType(Slot);
 	context.Type = Table.GetType(Slot);
@@ -1571,7 +1581,7 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, SSlotLoad& Load, doubl
 	}
 	if (Load.Payload != nullptr)
 	{
-		SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false };
+		SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false, context.Owner, false };
 		++NoWaitDepth;
 		Load.Type->Unload(Load.Payload, unload);
 		--NoWaitDepth;
@@ -1956,7 +1966,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 	load.ShadowPins = std::move(walk.Pins);
 	walk.Pins.clear();
 	walk.bPinsHeld = false;
-	load.OrderKey = SOrderKey { walk.Sequence, static_cast<uint64>(depIds.size()) << 32u };
+	load.OrderKey = SIssueOrder { walk.Sequence, static_cast<uint64>(depIds.size()) << 32u };
 	load.IssueFrame = CurrentFrame;
 	StartLoad(shadow, ELoadPriority::High);
 	started.push_back(shadow);
@@ -2001,7 +2011,10 @@ void CStreamableManager::SImpl::FreeShadow (HAsset Shadow)
 	if (load->Payload != nullptr && load->Type != nullptr)
 	{
 		// A finalized shadow's payload, never swapped in.
-		SUnloadContext context { Shadow, Table.GetId64(Shadow), Table.GetAssetType(Shadow), Table.GetType(Shadow), false, false };
+		// Decision 19: Owner is the slot it would have swapped into, so a type keyed by it (the GpuTextures pool) drops the
+		// queued replacement and leaves the published payload alone.
+		SUnloadContext context { Shadow, Table.GetId64(Shadow), Table.GetAssetType(Shadow), Table.GetType(Shadow), false, false, OwnerOf(Shadow),
+			false };
 		++NoWaitDepth;
 		load->Type->Unload(load->Payload, context);
 		--NoWaitDepth;
@@ -2067,7 +2080,8 @@ void CStreamableManager::SImpl::ApplySwaps ()
 		ChargeSlot(slot, *owner, load->ShadowBytes);
 		if (old != nullptr && owner->Type != nullptr)
 		{
-			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), false, false };
+			// Decision 19: the old payload of a swap (bSwapped), with its own slot as Owner.
+			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), false, false, slot, true };
 			++NoWaitDepth;
 			owner->Type->Unload(old, context);
 			--NoWaitDepth;
@@ -2136,7 +2150,7 @@ void CStreamableManager::SImpl::StopInFlight (HAsset Slot, SSlotLoad& Load)
 	}
 	if (Load.Payload != nullptr && Load.Type != nullptr)
 	{
-		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false };
+		SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false, OwnerOf(Slot), false };
 		++NoWaitDepth;
 		Load.Type->Unload(Load.Payload, context);
 		--NoWaitDepth;
@@ -2218,7 +2232,6 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 		return true;
 	}
 	const bool bScanRunning = !Catalog.IsInitialScanComplete();
-	const bool bAdmittable = CpuPool == nullptr || !CpuPool->IsOverBudget();
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
 		const SRequest* request = GetRequest(index);
@@ -2226,9 +2239,10 @@ bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 		{
 			continue;
 		}
-		// Waiting for the scan to commit an id (decision 52), or held by admission while the pool has room to admit it in a
-		// wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot progress here).
-		if (request->bAdmissionHeld ? bAdmittable : bScanRunning)
+		// Waiting for the scan to commit an id (decision 52), or held by admission while its pools have room to admit it in a
+		// wait round (a wait never evicts, §8.11, so a request held by an over-budget pool cannot progress here; M8 decision
+		// 49: the pools of its entries).
+		if (request->bAdmissionHeld ? FindOverBudgetPool(*request) == nullptr : bScanRunning)
 		{
 			return true;
 		}
@@ -2411,9 +2425,9 @@ void CStreamableManager::SImpl::DeterministicWait ()
 	}
 	const uint64 blocksBefore = WaitBlocks;
 	std::vector<std::pair<uint32, uint32>> savedTargets = std::move(WaitTargets);
-	const SOrderKey savedMaxKey = WaitMaxKey;
+	const SIssueOrder savedMaxKey = WaitMaxKey;
 	WaitTargets.clear();
-	WaitMaxKey = SOrderKey { 0u, 0u };   // finalize nothing inside: step 6 does, in issue order
+	WaitMaxKey = SIssueOrder { 0u, 0u };   // finalize nothing inside: step 6 does, in issue order
 	const double timeout = FrameWaitDeadline >= 0.0 ? std::max(0.0, FrameWaitDeadline - NowSeconds()) : -1.0;
 	(void)PumpUntil(ready, timeout, EPumpScope::Wait);
 	WaitTargets = std::move(savedTargets);
@@ -2485,15 +2499,23 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	progressed += static_cast<uint32>(PendingSwaps.size());
 	ApplySwaps();
 
-	// 8. CPU pool ticks: the CpuData pool's high-water and budget evictions, then admission (§8.7).
+	// 8. CPU pool ticks (§8.7; M8 decision 49): each registered pool's TickCpu (the CpuData pool's high-water trim), then the
+	// manager evicts that pool's Cached slots while it is over budget; then admission, whenever CpuData is under its budget,
+	// as before M8: AdmitRequest asks each held request's own pools, so another pool still over budget holds only the
+	// requests of its assets, and CpuData's are admitted in this Pump, not the next.
 	const uint32 held = bFrameWait ? CountHeldRequests() : 0u;   // the requests admitted here are progress (a scan: waits only)
 	const SResidencyContext context { Params.Frame, bDeterministic, Desc.SoftCacheMinFrames };
+	++NoWaitDepth;
 	for (IResidencyPool* pool : Pools)
 	{
-		++NoWaitDepth;
 		pool->TickCpu(context);
-		--NoWaitDepth;
+		EvictOverBudget(*pool);
 	}
+	if (!IsOverBudget(*CpuPool))
+	{
+		(void)ResolvePendingRequests();   // the requests admission held (decision 20)
+	}
+	--NoWaitDepth;
 	if (bFrameWait)
 	{
 		progressed += held - std::min(held, CountHeldRequests());
@@ -2661,6 +2683,11 @@ const ICatalog& CStreamableManager::GetCatalog () const
 	return Impl->Catalog;
 }
 
+const SStreamableDesc& CStreamableManager::GetDesc () const
+{
+	return Impl->Desc;
+}
+
 bool CStreamableManager::IsInitialScanComplete () const
 {
 	return Impl->Catalog.IsInitialScanComplete();
@@ -2799,9 +2826,24 @@ void CStreamableManager::CEngineAccess::UnregisterPool (IResidencyPool& Pool)
 	pools.erase(std::remove(pools.begin(), pools.end(), &Pool), pools.end());
 }
 
+#if FRT_WITH_DEV_TOOLS
+uint64 CStreamableManager::CEngineAccess::TrimPool (IResidencyPool& Pool, uint64 Bytes, ETrimReason Reason)
+{
+	SImpl& impl = *Manager.Impl;
+	frt_assert(impl.IsMainThread());
+	frt_assert(impl.NoWaitDepth == 0u);
+	return impl.EvictCachedOf(Pool, [Bytes] (uint64 Freed) { return Freed < Bytes; }, Reason);
+}
+#endif
+
 void CStreamableManager::CEngineAccess::AttachGpuDevice (void* NativeDevice)
 {
 	Manager.Impl->Dispatcher.GetBackend().AttachGpuDevice(NativeDevice);
+}
+
+CIoDispatcher& CStreamableManager::CEngineAccess::GetIoDispatcher () const
+{
+	return Manager.Impl->Dispatcher;
 }
 
 void CStreamableManager::CEngineAccess::OnModuleLoaded ()
@@ -2866,7 +2908,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	impl.Table.AddRef(slot, ESlotCount::InFlight);
 	request->Pins.push_back(slot);
 	request->bPinsHeld = true;
-	load.OrderKey = SOrderKey { request->Sequence, 0u };
+	load.OrderKey = SIssueOrder { request->Sequence, 0u };
 	load.IssueFrame = request->IssueFrame;
 	impl.StartLoad(slot, Priority);
 	if (type != nullptr)
@@ -2984,7 +3026,8 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 			impl.ChargeSlot(slot, *load, 0u);
 			if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 			{
-				SUnloadContext context { slot, impl.Table.GetId64(slot), impl.Table.GetAssetType(slot), impl.Table.GetType(slot), false, true };
+				SUnloadContext context { slot, impl.Table.GetId64(slot), impl.Table.GetAssetType(slot), impl.Table.GetType(slot), false, true,
+					impl.OwnerOf(slot), false };
 				++impl.NoWaitDepth;
 				load->Type->Unload(const_cast<void*>(impl.Table.GetPayload(slot)), context);
 				--impl.NoWaitDepth;

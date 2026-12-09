@@ -19,11 +19,15 @@
 //   its base's inputs change and not for its base's label-only edit - with no depth cap (a head 70 bases above a rewritten
 //   base is listed) and each upstream folded once however many paths reach it (a lattice of shared upstreams 24 levels
 //   deep, 2^24 paths, is asked about and drained in well under a second).
+// - M8 decision 25 (a live registry over a scratch project and its watcher): a rule edit of a texture's ColorSpace gives it
+//   another AnalyzeStamp, so the catalog lists it to a loader that asked about it; a label-only rule edit lists nothing.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <vector>
 
 #include "Assets/Registry/AssetRegistryTestAccess.h"
@@ -32,10 +36,12 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/FileWatcherService.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -677,6 +683,71 @@ TEST(RegistryCatalog, ALatticeOfSharedUpstreamsFoldsEachOnceAndItsBottomsRewrite
 	EXPECT_EQ(changed.size(), 2u * Levels + 1u) << "the bottom and every record above it, each once";
 	EXPECT_NE(std::find(changed.begin(), changed.end(), top), changed.end()) << "the top folds the bottom in";
 	EXPECT_LT(findSeconds + drainSeconds, 1.0) << "Find " << findSeconds << " s, drain " << drainSeconds << " s";
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+
+// M8 decision 25: every field of frt.TextureSettings is Analyze-relevant, so a rule edit of a texture's ColorSpace gives
+// it another AnalyzeStamp - the live registry analyzes it again through the watcher - and the catalog lists it to a loader
+// that asked about it (what makes a loaded texture reload); a rule edit of its labels alone re-evaluates it without
+// another stamp and lists nothing.
+TEST(RegistryCatalog, AColorSpaceRuleEditListsATextureTheLoaderAskedAboutAndALabelEditDoesNot)
+{
+	test::rules::CRulesTree tree("Колірний простір 色彩");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	// A PNG header stb_image's info reads: signature, IHDR (8x4, 8-bit RGBA), IEND (stb never checks the CRCs).
+	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 8, 0, 0, 0, 4,
+		8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+	const std::filesystem::path file = tree.Tree.ProjectContent() / "T" / "Rock.png";
+	std::error_code ec;
+	std::filesystem::create_directories(file.parent_path(), ec);
+	ASSERT_TRUE(platform::WriteFileBytes(file, png));
+
+	const std::shared_ptr<const CMountTable> mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	SFileWatcherSettings settings;
+	settings.SettleMs = 50u;
+	CFileWatcherService watcher(settings);
+	for (const SMount& mount : mounts->GetMounts())
+	{
+		watcher.AddMount(mount.ContentDir);
+		watcher.AddMount(mount.RulesFile.parent_path());
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = mounts;
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.Watcher = &watcher;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	const std::optional<SAssetId64> rock = catalog.ResolvePath("/Project/T/Rock.png");
+	ASSERT_TRUE(rock.has_value());
+	ASSERT_TRUE(catalog.Find(*rock).has_value()) << "the loader asks about the texture";
+
+	const uint64 analyzed = registry.GetCounters().Analyzed;
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"T/**\", Labels: [ Камінь ] }\n");
+	ASSERT_TRUE(registry.Flush(30.0));
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "a label is no setting: re-evaluated, not analyzed";
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "nothing it loads from changed";
+
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"T/**\", Labels: [ Камінь ], For: Texture, Settings: { ColorSpace: Linear } }\n");
+	ASSERT_TRUE(registry.Flush(30.0));
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed + 1u) << "an Analyze-relevant setting: analyzed again";
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { *rock }) << "its AnalyzeStamp moved: listed";
 
 	registry.Quiesce();
 	registry.ShutDown();

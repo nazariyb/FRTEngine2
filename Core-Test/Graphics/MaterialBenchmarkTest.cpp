@@ -2,7 +2,8 @@
 // two texture references each (two 1x1 PNGs every material shares) and their metas, about 200 files under a non-ASCII
 // scratch project with a DDC of its own, loaded through the material façade as BuildWorld loads them - one loading phase,
 // 100 LoadOrCreateMaterial calls, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
-// pass (the first builds every material, cold), then the median of 5 passes. Figures: LoadMs (the phase, calls included),
+// pass (the first builds every material, cold), then the median of 5 passes (each material's values checked: since M8 its two
+// textures are the bridge entry's ids, their strings empty). Figures: LoadMs (the phase, calls included),
 // MainThreadUsPerMaterial (the calls alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize,
 // each value decoded first, timed over all 100 into one bridge: one warm-up round, then the median of 5 such rounds, each
 // over freshly decoded blocks into a fresh bridge). Every pass and round checks every material's values against its
@@ -110,9 +111,13 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 	pass.LoadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 	for (uint32 i = 0u; i < Count; ++i)
 	{
+		// M8 decision 11: a decided texture is the bridge entry's canonical id and its string is empty; the base colour flag says
+		// the albedo texture resolves.
 		const SMaterial& material = *materials[i];
-		pass.Mismatches += material.Roughness != RoughnessOf(i) || material.BaseColorTexturePath.IsEmpty() || material.NormalTexturePath.IsEmpty()
-			? 1u : 0u;
+		const assets::SMaterialBridgeEntry* entry = World.Bridge().FindByLive(&material);
+		pass.Mismatches += material.Roughness != RoughnessOf(i) || !material.BaseColorTexturePath.IsEmpty() || !material.NormalTexturePath.IsEmpty()
+			|| !material.Flags.HasFlag(EMaterialFlags::UseBaseColorTexture) || entry == nullptr || entry->TextureIds.size() != MaterialTextureCount
+			|| entry->TextureIds[0] != IdOf(GuidAlbedo) || entry->TextureIds[3] != IdOf(GuidNormal) ? 1u : 0u;
 	}
 	World.Stop();
 	return pass;

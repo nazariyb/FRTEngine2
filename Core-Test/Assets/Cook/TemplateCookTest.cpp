@@ -6,11 +6,19 @@
 // temp DDC into the test's temp tree: every chunk file, Content/AssetRegistry.bin and Metadata/CookedSources.txt are
 // byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
 // documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
-// I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt - and every texture a
-// material imports has a raw record (Demo's; Blank's materials import none) that Release's resolver
-// (CreateCookedRawFilePaths) maps through the template's mounts to a file of the template.
+// I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt. From M8 (piece I8,
+// decision 29) so are the textures - Demo's every image (as many cooked as the registry holds textures, none excluded),
+// each listed in CookedSources.txt so the packager drops it; Blank
+// has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
+// imports one), and the cooked registry names no raw mount path.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
-// the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice.
+// the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
+// Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
+// stored, with C8's colour spaces) and both cooks write them (193.0 MiB of chunk files each), so the Demo case writes
+// about 0.57 GB besides its 70 MB copy. Measured by piece I8 on C8's metas, with no other build running (not quotable
+// figures): Demo 3.4 s in Development and 23.8 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug,
+// so it runs in every dev configuration. Under a full foreign load (other worktrees' builds and tests at 100% CPU) the
+// Debug case took 63.8 s once.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -28,12 +36,12 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/CookedRegistry.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Targets.h"
 #include "BuildConfig.h"
@@ -72,7 +80,7 @@ FString DescribeProblems (const std::vector<SDiagnostic>& Problems)
  * whose BuildState lives in memory (no StateRoot). Output is a temp directory of the test's.
  */
 SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedDataCache& Ddc, const std::filesystem::path& Output,
-	FString& OutError)
+	FString& OutError, uint32* OutTextures = nullptr)
 {
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TemplateCookTest" });
 	SAssetRegistryDesc registryDesc;
@@ -92,6 +100,30 @@ SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedData
 	{
 		OutError = "the registry's initial scan did not end within 120 s";
 		return {};
+	}
+	if (OutTextures != nullptr)
+	{
+		// The textures the registry holds that the cook converts (M8 decision 29): every frt.Texture file and its sub-assets of
+		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds until M9a.
+		*OutTextures = 0u;
+		const std::shared_ptr<const CRegistryView> view = registry.Acquire();
+		view->ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData file;
+			if (!view->GetRecord(Record, file) || file.AssetType != EAssetTypeIndex::Texture)
+			{
+				return;
+			}
+			++*OutTextures;
+			view->ForEachSubEntry(Record, [&] (SRecordId Sub)
+			{
+				SAssetData sub;
+				if (view->GetRecord(Sub, sub) && sub.AssetType == EAssetTypeIndex::Texture)
+				{
+					++*OutTextures;
+				}
+			});
+		});
 	}
 
 	CDdcChunkSource chunks(Ddc.GetRoot());
@@ -173,8 +205,8 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 
 /**
  * Template copied into a case-sensitive directory and the checkout's own, cooked over one DDC (the copy first: its cook
- * builds) and compared, materials included; bTextured: its materials import textures, which get raw records. Skips where
- * the volume cannot make a directory case-sensitive.
+ * builds) and compared, materials and textures included; bTextured: it has textures, which are cooked (M8; M7 gave them raw
+ * records). Skips where the volume cannot make a directory case-sensitive.
  */
 void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 {
@@ -203,7 +235,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	const std::filesystem::path originalCook = GetCookedDir(copy.Tree.Root / "Кук оригіналу", CookTarget);
 
 	FString error;
-	const SCookResult first = CookProject(copy.Mounts, ddc, copyCook, error);
+	uint32 textureRecords = 0u;
+	const SCookResult first = CookProject(copy.Mounts, ddc, copyCook, error, &textureRecords);
 	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
 	ASSERT_TRUE(first.bSucceeded) << "the copy's cook:" << DescribeProblems(first.Problems).CStr();
 	const SCookResult second = CookProject(original, ddc, originalCook, error);
@@ -236,20 +269,41 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	{
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), material), first.CookedSources.end()) << material.CStr();
 	}
-	// Each imported texture has a raw record, which Release's resolver maps to a file of the template.
-	EXPECT_EQ(first.RawRecords, second.RawRecords);
-	if (bTextured)
+	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
+	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
+	const auto textures = [] (const SCookResult& Result)
 	{
-		EXPECT_GT(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import textures";
-	}
-	else
+		std::vector<FString> paths;
+		for (const SCookReportAsset& asset : Result.Report.Assets)
+		{
+			if (asset.AssetType == "frt.Texture")
+			{
+				paths.push_back(asset.Path);
+			}
+		}
+		return paths;
+	};
+	const std::vector<FString> cookedTextures = textures(first);
+	EXPECT_EQ(cookedTextures, textures(second));
+	EXPECT_EQ(!cookedTextures.empty(), bTextured) << FString(Template).CStr() << (bTextured ? " has textures" : " has no texture");
+	// Every one of them: as many cooked as the registry holds (a lost variant would be missing), and none excluded (by a cook
+	// rule, a flag or the target), so not one of Demo's 79 is left out while the others cook.
+	EXPECT_EQ(cookedTextures.size(), textureRecords) << FString(Template).CStr() << ": every texture the registry holds is cooked";
+	for (const SCookReportExcluded& excluded : first.Report.Excluded)
 	{
-		EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import no texture";
+		EXPECT_NE(excluded.AssetType, FString("frt.Texture")) << excluded.Path.CStr() << " is excluded: " << excluded.Reason.CStr();
 	}
+	for (const FString& texture : cookedTextures)
+	{
+		// A variant's path is its image's with "#variant:<Space>"; CookedSources.txt names the image.
+		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
+		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
+	}
+	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture is cooked, and nothing cooked imports a raw-copied kind";
+	EXPECT_EQ(second.RawRecords, 0u);
 	CCookedRegistry registry;
 	SDiagnostic mountError;
 	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();
-	const std::unique_ptr<IRawFilePaths> files = CreateCookedRawFilePaths(registry, *original);
 	uint32 raw = 0u;
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
@@ -261,10 +315,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		}
 		++raw;
 		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
-		const std::filesystem::path onDisk = files->Resolve(id);
-		EXPECT_TRUE(!onDisk.empty() && std::filesystem::is_regular_file(onDisk)) << FString(*path).CStr() << " names no file of the template";
 	}
-	EXPECT_EQ(raw, first.RawRecords);
+	EXPECT_EQ(raw, first.RawRecords) << "the cooked registry's raw records are the cook's";
 }
 }
 #endif

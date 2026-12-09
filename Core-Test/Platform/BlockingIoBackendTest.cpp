@@ -2,14 +2,20 @@
 // exactly the bytes of its range in its own destination, at any 64-bit offset, through files opened in any directory;
 // the sink hears every group exactly once, on the calling thread, before Issue returns; a GPU destination, a memory
 // source, GDeflate, a codec-less raw size, an unknown handle and a short read each fail their own group alone and leave
-// its destinations as they were; and handles never mix up files - 16 threads opening, reading and closing 200 files at
-// once each read only their own file through their own handle until they close it.
+// its destinations as they were, and the reads the backend will never do - a GPU destination (tools and the cooker never
+// write GPU memory), a memory source, GDeflate, a codec-less raw size, a missing destination - say so with bRefused (M8
+// decision 17), which an unknown handle and a short read do not; a batch of GPU writes is refused group by group; and
+// handles never mix up files - 16 threads opening, reading and closing 200 files at once each read only their own file
+// through their own handle until they close it; and an open another handle refuses for now (a holder that shares no
+// reading, a pending delete) is tried again for IoOpenRetryBudgetMs, where a missing file and a directory fail at once
+// (M8 XF5).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
@@ -364,6 +370,7 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		if (group == 0u)
 		{
 			EXPECT_FALSE(report.Status.bFailed);
+			EXPECT_FALSE(report.Status.bRefused);
 			const std::vector<uint8> contents = FileBytes(7u, 1000u);
 			EXPECT_EQ(firsts[0], std::vector<uint8>(contents.begin() + 100, contents.begin() + 110));
 			EXPECT_EQ(seconds[0], std::vector<uint8>(contents.begin() + 200, contents.begin() + 210));
@@ -371,6 +378,8 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		}
 		EXPECT_TRUE(report.Status.bFailed);
 		EXPECT_EQ(report.Status.FirstFailure, group == 7u ? 2u * group : 2u * group + 1u);
+		// M8 decision 17: what the backend will never do is refused; a short read or an unknown handle is a failure only.
+		EXPECT_EQ(report.Status.bRefused, group != 5u && group != 6u);
 		if (group == 7u)
 		{
 			// The first read failed: the rest of its group is not read.
@@ -386,6 +395,42 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 	EXPECT_EQ(backend.GetStats().GroupsFailed, GroupCount - 1u);
 	backend.CloseFile(file);
 }
+
+#if !defined(FRT_HEADLESS)
+// M8 decision 17: tools and the cooker never write GPU memory, so a batch of GPU writes (memory sources, texture
+// destinations) is refused group by group, with bRefused, before Issue returns - with or without a device - and nothing is
+// written into the source. Headless-guarded, as every GPU-destination test is.
+TEST_F(BlockingIoBackendTest, GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice)
+{
+	CBlockingIoBackend backend;
+	std::vector<uint8> source(64u, 0x77u);
+	int texture = 0;   // never dereferenced
+	SIoRead write;
+	write.SourceMemory = source.data();
+	write.Size = 64u;
+	write.RawSize = 64u;
+	write.NativeResource = &texture;
+	write.SubresourceCount = 1u;
+	const SIoRead writes[] = { write, write, write };
+	const uint32 groupEnds[] = { 1u, 3u };
+	int device = 0;
+	for (void* attached : { static_cast<void*>(nullptr), static_cast<void*>(&device) })
+	{
+		backend.AttachGpuDevice(attached);
+		CRecordingSink sink;
+		const HIoBatch batch = backend.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+		ASSERT_EQ(sink.Reports.size(), 2u) << "every group before Issue returns";
+		for (const CRecordingSink::SReport& report : sink.Reports)
+		{
+			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << report.Status.Group;
+			EXPECT_EQ(report.Status.FirstFailure, report.Status.Group == 0u ? 0u : 1u);
+		}
+		platform::SNativeFence fence;
+		EXPECT_FALSE(backend.GetGpuFence(batch, fence));
+	}
+	EXPECT_EQ(source, std::vector<uint8>(64u, 0x77u));
+}
+#endif
 
 // The handle table under concurrency (iterations: FixtureSize(60) opens per thread, 16 threads, 200 files; seed printed
 // on failure): every open gets a handle of its own, every read through it returns its own file's bytes until it is
@@ -497,4 +542,104 @@ TEST_F(BlockingIoBackendTest, CreateBlockingIoBackendGivesTheBlockingBackend)
 	EXPECT_FALSE(backend->GetGpuFence(HIoBatch { 1u }, fence));
 	backend->AttachGpuDevice(&fence);   // ignored: CPU destinations need no device
 	backend->AttachGpuDevice(nullptr);
+}
+
+// M8 XF5: an open another handle refuses for now is tried again for IoOpenRetryBudgetMs (IoBackend.h), and only that. The
+// backend's reader shares everything, so what refuses it is a holder that shares no reading (a scanner, a writer that
+// denies reading) or a delete that is pending - RemoveFile's handle with its POSIX disposition still open, which answers
+// access denied. A holder that lets go within the budget costs the open a short wait; one that does not fails it after
+// about the budget, never at once and never much later; a pending delete ends in a missing file, which fails as missing;
+// a missing file and a directory fail at once.
+TEST_F(BlockingIoBackendTest, AnOpenRefusedForNowIsTriedAgainForItsBudgetAndAMissingFileFailsAtOnce)
+{
+	using namespace std::chrono_literals;
+	CBlockingIoBackend backend;
+	const FString path = WriteTestFile("Зайнятий 占用.bin", 41u, 8192u);
+	const std::filesystem::path win32 = path.ToPath();
+	const auto elapsedMs = [] (std::chrono::steady_clock::time_point Start)
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - Start).count();
+	};
+	// Closes Handle 5 ms after bOpening is set, just before the open begins: the thread is already running then, so neither
+	// its start nor a loaded machine eats much of the open's budget (IoOpenRetryBudgetMs), whose margin stays about 80 ms
+	// even at the default timer resolution.
+	const auto releaseOnceOpening = [] (HANDLE Handle, std::atomic<bool>& bOpening)
+	{
+		return std::thread([Handle, &bOpening]
+		{
+			while (!bOpening.load(std::memory_order_acquire))
+			{
+				std::this_thread::yield();
+			}
+			std::this_thread::sleep_for(5ms);
+			CloseHandle(Handle);
+		});
+	};
+
+	// A holder sharing nothing lets go 5 ms after the open began: the open waits for it and reads the file.
+	{
+		const HANDLE holder = CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		std::atomic<bool> bOpening = false;
+		std::thread release = releaseOnceOpening(holder, bOpening);
+		FString error;
+		bOpening.store(true, std::memory_order_release);
+		const HIoFile file = backend.OpenFile(path, &error);
+		release.join();
+		ASSERT_TRUE(file.IsValid()) << "refused for 5 ms: " << error.CStr();
+		std::vector<uint8> bytes(8192u);
+		CRecordingSink sink;
+		const SIoRead read = MakeRead(file, 0u, bytes);
+		const uint32 end = 1u;
+		(void)backend.Issue(std::span<const SIoRead>(&read, 1u), std::span<const uint32>(&end, 1u), platform::EIoPriority::Normal, sink);
+		ASSERT_EQ(sink.Reports.size(), 1u);
+		EXPECT_FALSE(sink.Reports[0].Status.bFailed);
+		EXPECT_EQ(bytes, FileBytes(41u, 8192u));
+		backend.CloseFile(file);
+	}
+
+	// One that holds on for a second fails the open after about the budget, with the sharing violation.
+	{
+		const HANDLE holder = CreateFileW(win32.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		std::thread release([holder] { std::this_thread::sleep_for(1000ms); CloseHandle(holder); });
+		const auto start = std::chrono::steady_clock::now();
+		FString error;
+		const HIoFile file = backend.OpenFile(path, &error);
+		const auto ms = elapsedMs(start);
+		release.join();
+		EXPECT_FALSE(file.IsValid());
+		EXPECT_TRUE(error.Contains("(32)")) << error.CStr();
+		EXPECT_GE(ms, int64(platform::IoOpenRetryBudgetMs) - 5) << "tried again for the budget";
+		EXPECT_LT(ms, 800) << "and not much longer";
+	}
+
+	// A pending delete answers access denied until its handle closes; then the file is gone, which fails as missing.
+	{
+		const HANDLE deleter = CreateFileW(win32.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+			FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+		ASSERT_NE(deleter, INVALID_HANDLE_VALUE);
+		FILE_DISPOSITION_INFO_EX posix = {};
+		posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+		ASSERT_TRUE(SetFileInformationByHandle(deleter, FileDispositionInfoEx, &posix, sizeof(posix)));
+		std::atomic<bool> bOpening = false;
+		std::thread release = releaseOnceOpening(deleter, bOpening);
+		FString error;
+		bOpening.store(true, std::memory_order_release);
+		const HIoFile file = backend.OpenFile(path, &error);
+		release.join();
+		EXPECT_FALSE(file.IsValid());
+		EXPECT_TRUE(error.Contains("(2)")) << "missing once the delete went through, not access denied: " << error.CStr();
+		EXPECT_FALSE(std::filesystem::exists(win32));
+	}
+
+	// A missing file and a directory fail at once.
+	for (const std::filesystem::path& missing : { win32, Dir })
+	{
+		const auto start = std::chrono::steady_clock::now();
+		FString error;
+		EXPECT_FALSE(backend.OpenFile(FString::FromPath(missing), &error).IsValid());
+		EXPECT_LT(elapsedMs(start), int64(platform::IoOpenRetryBudgetMs) / 2) << error.CStr();
+	}
+	EXPECT_EQ(backend.GetStats().FilesOpen, 0u);
 }

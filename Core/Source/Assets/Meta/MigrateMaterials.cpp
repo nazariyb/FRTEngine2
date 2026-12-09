@@ -4,7 +4,7 @@
 /**
  * The material migrations (MigrateMaterials.h; AssetManager-Design §14.1, §14.8; M7 decisions 15-18, 36; piece D7). Dev only:
  * the migrate table names neither function in a build without FRT_WITH_DEV_TOOLS (Migrations.cpp), and both run over the
- * dev-only compare (DiffMaterialFields), the material-use reader and the registry's raw-file resolver.
+ * dev-only compare (DiffMaterialFields), the material-use reader and the registry's record lookup.
  *
  * Each step, per repository root (the run's own mounts), plans before it writes anything:
  * 1. the root's legacy materials: every `.frtmat.yml` asset of its mounts in the registry, in path order, with the GUID of
@@ -39,6 +39,7 @@
 #if FRT_WITH_DEV_TOOLS
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -48,7 +49,6 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -211,8 +211,8 @@ struct SComparison
 }
 
 /**
- * What both steps share over one root: the registry's live view, the recorded defaults by GUID, the raw-file resolver and
- * what the step reports.
+ * What both steps share over one root: the registry's live view (its records also name the decided textures' files), the
+ * recorded defaults by GUID and what the step reports.
  */
 class CMaterialMigration
 {
@@ -261,7 +261,6 @@ public:
 				}
 			}
 		}
-		RawFiles = CreateRegistryRawFilePaths(*Context.Registry, *Context.Mounts);
 		return true;
 	}
 
@@ -406,8 +405,10 @@ public:
 
 	/**
 	 * The read the Material builder and the bridge make of a v4 tree, over Default, as the façade would hand it out:
-	 * ReadEffective onto SMaterialData, its present mask, ApplyMaterialData with each decided texture the file its record
-	 * names, then every texture field as a mount path (CompareTextures). False with Error (the walk's first error: its
+	 * ReadEffective onto SMaterialData, its present mask, ApplyMaterialData (a decided texture field empty since M8 decision
+	 * 11, the base colour flag set when its id has a record), every default string as a mount path (CompareTextures), then
+	 * each decided texture field as the mount path of the file its record names (DecidedTextureMountPath): what decision 36
+	 * of M7 compares, the textures "as resolved files written as mount paths". False with Error (the walk's first error: its
 	 * field, line and message) when the tree does not read as frt.Material.
 	 */
 	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterial& Default, SMaterial& Live, SDiagnostic& Error) const
@@ -434,13 +435,38 @@ public:
 		}
 		Live = SMaterial();
 		Live.SourcePath = Material.File;
-		graphics::ApplyMaterialData(data, graphics::ComputeMaterialPresentMask(Root), Default, [this] (SAssetId64 Id)
-		{
-			const std::filesystem::path file = RawFiles->Resolve(Id);
-			return file.empty() ? FString() : FString::FromPath(file, EPathStyle::Generic);
-		}, {}, Live);
+		const uint64 mask = graphics::ComputeMaterialPresentMask(Root);
+		graphics::ApplyMaterialData(data, mask, Default, [this] (SAssetId64 Id) { return View().Find(Id).has_value(); }, {}, Live);
 		CompareTextures(Live);
+		FString* const fields[graphics::MaterialTextureCount] = { &Live.BaseColorTexturePath, &Live.EmissiveTexturePath,
+			&Live.MetallicRoughnessTexturePath, &Live.NormalTexturePath, &Live.OcclusionTexturePath };
+		const std::array<SAssetId64, graphics::MaterialTextureCount> ids = graphics::GetMaterialTextureIds(data);
+		for (uint32 i = 0u; i < graphics::MaterialTextureCount; ++i)
+		{
+			if ((mask & graphics::GetMaterialLeafBit(graphics::MaterialTextureLeaves[i])) != 0u)
+			{
+				*fields[i] = DecidedTextureMountPath(ids[i]);
+			}
+		}
 		return true;
+	}
+
+	/**
+	 * A decided texture as the file its record names, written as a mount path: the record of Id in the live view (a
+	 * sub-entry's: its file's, as raw-copied kinds copy files), its mount path as the registry spells it; empty for a null
+	 * reference or an id the view does not hold - what the runtime's decided file was before M8 (decision 11), after
+	 * CompareTextures.
+	 */
+	[[nodiscard]] FString DecidedTextureMountPath (SAssetId64 Id) const
+	{
+		if (!Id.IsValid())
+		{
+			return FString();
+		}
+		const CRegistryView& view = View();
+		const std::optional<SRecordId> record = view.Find(Id);
+		SAssetData data;
+		return record.has_value() && view.GetRecord(view.GetOwner(*record), data) ? data.MountPath : FString();
 	}
 
 	/**
@@ -686,7 +712,6 @@ public:
 	SMigrateResult Out;
 	std::map<SGuid, std::vector<graphics::SMaterialUse>> Uses;
 	uint32 UseCount = 0u;
-	std::unique_ptr<IRawFilePaths> RawFiles;
 	std::vector<SReport> Reports;   // Report's and ReportJson's, until PrintReports
 };
 

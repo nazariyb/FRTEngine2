@@ -13,6 +13,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
@@ -24,6 +25,8 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
+#include "Reflect/DataTreeArchive.h"
+#include "Reflect/DataTreeYaml.h"
 
 
 namespace frt::assets
@@ -39,6 +42,9 @@ constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
 // The legacy header's `version:` over a canonical body, which `migrate material-refs` leaves and `migrate documents` takes
 // (decision 16); `documents` refuses every other version.
 constexpr int32 LegacyMaterialHeaderVersion = 4;
+// MIG002's colour-space pattern (M8 decision 28): a root whose Schemas/Migrations.yml records this step has every material
+// document's texture fields claiming an asset built in their slots' spaces.
+constexpr FStringLiteral TextureColorSpacesStep = "texture-colorspaces";
 
 [[nodiscard]] bool IsHashedText (FStringView MountPath) noexcept
 {
@@ -153,6 +159,10 @@ public:
 					CheckText(file.MountPath, file.MountPath);
 				}
 				CheckLegacyMaterial(file);
+				if (!Options.bQuick || Options.Paths.has_value())
+				{
+					CheckTextureSpaces(file);
+				}
 				if (GetsMeta(file.Class) && (file.MetaState == EMetaState::Paired || file.MetaState == EMetaState::Broken))
 				{
 					AddPair(file, pairs);
@@ -215,7 +225,8 @@ private:
 	std::vector<IVcsProvider*> Providers;
 	std::vector<FString> FoldedPaths;
 	std::vector<SDiagnostic> Own;
-	std::vector<std::pair<std::filesystem::path, bool>> MaterialRoots;   // MIG002: each owner root, and whether it records documents.material
+	std::vector<std::pair<std::filesystem::path, std::vector<FString>>> RootLedgers;   // MIG002: each owner root's recorded steps
+	std::map<SGuid, std::optional<ETextureColorSpace>> TextureSpaces;                   // MIG002: a texture's main space, once
 
 	[[nodiscard]] const SMount* MountOf (FStringView Subject) const noexcept
 	{
@@ -641,20 +652,27 @@ private:
 
 	// ---- MIG002: a legacy material left in a root that migrated its documents (M7 decision 20) ----
 
-	// Whether Mount's repository root records documents.material; each root's file is read once per run, and one that cannot
-	// be read records nothing (its MIG001 says why).
+	// Whether Mount's repository root records Step (MIG002's patterns: documents.material, texture-colorspaces); each root's
+	// file is read once per run, and one that cannot be read records nothing (its MIG001 says why).
+	[[nodiscard]] bool RecordsStep (const SMount& Mount, FStringView Step)
+	{
+		auto known = std::find_if(RootLedgers.begin(), RootLedgers.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
+		if (known == RootLedgers.end())
+		{
+			SMigrationsFile ledger;
+			if (!ReadMigrations(Mount.OwnerRoot, ledger))
+			{
+				ledger.Applied.clear();
+			}
+			RootLedgers.emplace_back(Mount.OwnerRoot, std::move(ledger.Applied));
+			known = RootLedgers.end() - 1;
+		}
+		return std::any_of(known->second.begin(), known->second.end(), [&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(Step); });
+	}
+
 	[[nodiscard]] bool HasMigratedMaterials (const SMount& Mount)
 	{
-		const auto known = std::find_if(MaterialRoots.begin(), MaterialRoots.end(), [&] (const auto& Root) { return Root.first == Mount.OwnerRoot; });
-		if (known != MaterialRoots.end())
-		{
-			return known->second;
-		}
-		SMigrationsFile ledger;
-		const bool bMigrated = ReadMigrations(Mount.OwnerRoot, ledger) && std::any_of(ledger.Applied.begin(), ledger.Applied.end(),
-			[] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(DocumentsMaterialStep); });
-		MaterialRoots.emplace_back(Mount.OwnerRoot, bMigrated);
-		return bMigrated;
+		return RecordsStep(Mount, DocumentsMaterialStep);
 	}
 
 	// A .frtmat.yml asset (Material.Legacy's) in such a root. The message names the steps that make it a .frt: `migrate
@@ -685,6 +703,106 @@ private:
 			: FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
 				"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
 				ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
+	}
+
+	// ---- MIG002's colour-space pattern (M8 decision 28) ----
+
+	/**
+	 * The space the main asset of the texture Texture (a record copied out) is built in: its effective ColorSpace, the rules
+	 * plus its meta, as the migration resolves it (ResolveTextureSpaces). nullopt without the rules engine, or when the
+	 * rules give the file no texture settings. Once per texture and run.
+	 */
+	[[nodiscard]] std::optional<ETextureColorSpace> GetMainSpace (const SAssetData& Texture)
+	{
+		if (const auto known = TextureSpaces.find(Texture.Id.Guid); known != TextureSpaces.end())
+		{
+			return known->second;
+		}
+		std::optional<ETextureColorSpace> space;
+		if (Options.Rules != nullptr)
+		{
+			SMetaParseResult meta;
+			const std::optional<std::filesystem::path> metaPath = Mounts.FromMountPath(GetMetaPath(Texture.MountPath));
+			if (const std::optional<FString> bytes = metaPath.has_value() ? ReadStable(*metaPath) : std::nullopt; bytes.has_value())
+			{
+				ParseMeta(*bytes, meta);
+			}
+			const SAssetMeta* facts = meta.State == EMetaParseState::Ok ? &meta.Meta : nullptr;
+			if (const std::optional<STextureSpaces> spaces = ResolveTextureSpaces(*Options.Rules, Texture.MountPath, Texture.Type, facts))
+			{
+				space = spaces->Main;
+			}
+		}
+		TextureSpaces.emplace(Texture.Id.Guid, space);
+		return space;
+	}
+
+	/**
+	 * A material document in a root whose ledger records texture-colorspaces: each texture field (a slot of the GPU scene's,
+	 * MaterialTextureSlots) whose reference names a texture built in another space than the slot's - the main asset's
+	 * effective ColorSpace, or the variant's space for `sub: "variant:<Space>"` - is MIG002 on the document, FieldPath the
+	 * field, the fix-it the step that settles it; for a texture of another repository root, which this root's step does not
+	 * migrate, the variant to list in its meta and claim, or a texture of this root. A null field, a reference that does not
+	 * read (the importer's DATA009), one to no texture or to another sub-asset than a variant decide nothing here. Reads the
+	 * document: not with bQuick, except for the paths asked for (VCS001's rule for text sources).
+	 */
+	void CheckTextureSpaces (const SFileData& File)
+	{
+		SAssetData material;
+		if (File.Class != EFileClass::Asset || !File.Record.IsValid() || !View.GetRecord(File.Record, material)
+			|| (material.AssetType != EAssetTypeIndex::Material && !View.IsOfType(File.Record, "frt.Material")))
+		{
+			return;
+		}
+		const SMount* mount = MountOf(File.MountPath);
+		if (mount == nullptr || !RecordsStep(*mount, TextureColorSpacesStep))
+		{
+			return;
+		}
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(File.MountPath);
+		std::optional<FString> text = path.has_value() ? ReadStable(*path) : std::nullopt;
+		text = text.has_value() ? platform::DecodeTextFile(std::move(*text)) : std::nullopt;
+		reflect::CDataTree tree;
+		if (!text.has_value() || !reflect::ParseYaml(*text, tree))
+		{
+			return;   // the importer's problem
+		}
+		const FStringView engine = mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView();
+		for (const SMaterialTextureSlot& slot : MaterialTextureSlots)
+		{
+			const reflect::HDataNode field = tree.GetRoot().Find(slot.Path);
+			SArchiveRef reference;
+			if (!field.IsValid() || field.IsNull() || !reflect::ReadAssetRefNode(field, reference) || reference.IsNull() || reference.IsRow())
+			{
+				continue;
+			}
+			const std::optional<SRecordId> record = View.Find(SAssetId { reference.Id.Guid, 0u });
+			SAssetData texture;
+			if (!record.has_value() || !View.GetRecord(View.GetOwner(*record), texture) || texture.AssetType != EAssetTypeIndex::Texture)
+			{
+				continue;
+			}
+			const std::optional<ETextureColorSpace> built = reference.Id.SubId == 0u ? GetMainSpace(texture) : FindTextureVariantOfSubId(reference.Id.SubId);
+			if (!built.has_value() || *built == slot.Space)
+			{
+				continue;
+			}
+			const FString used = FString::Format("'{}': {}, a {} slot, uses '{}'{}, which is built as {}", ToDisplayText(File.MountPath), slot.Path,
+				GetTextureColorSpaceName(slot.Space), ToDisplayText(texture.MountPath), reference.Id.SubId == 0u ? FString()
+				: FString::Format(" ({})", TextureVariantLabel(*built)), GetTextureColorSpaceName(*built));
+			// A texture of another repository root takes its space from that root's own uses (each root migrates with its own
+			// documents and recordings), so this root's step cannot settle it: the fix-it is a person's.
+			const SMount* textureMount = MountOf(texture.MountPath);
+			const bool bForeign = textureMount != nullptr && textureMount->OwnerRoot != mount->OwnerRoot;
+			SDiagnostic& problem = Add(ESeverity::Warning, Mig002, File.MountPath, bForeign
+				? FString::Format("{}, and that texture is of another repository root ({}), whose migrate {} counts that root's uses alone: list {} in "
+					"its meta's Settings.Variants and claim it here with sub: \"{}\", or use a texture of this root", used, textureMount->GetRootMountPath(),
+					TextureColorSpacesStep, GetTextureColorSpaceName(slot.Space), TextureVariantLabel(slot.Space))
+				: FString::Format("{}, and {} records {}: run FRT.bat assets migrate {}{} to give it the space its uses need", used, MigrationsFile,
+					TextureColorSpacesStep, TextureColorSpacesStep, engine), slot.Path);
+			problem.Line = field.GetLine();
+			problem.Column = field.GetColumn();
+		}
 	}
 
 	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----

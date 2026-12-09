@@ -29,15 +29,10 @@ namespace frt::ui
 class CImGuiRenderer;
 }
 
-namespace frt::jobs
-{
-class CWorkerPool;
-}
-
 namespace frt::assets
 {
+class CAssetManager;
 class CFileWatcherService;
-class CStreamableManager;
 }
 
 namespace frt::graphics
@@ -72,13 +67,11 @@ class FRT_CORE_API CRenderer
 {
 public:
 	CRenderer () = delete;
-	// WorkerPool: the engine's, which texture streaming decodes on; it outlives the renderer.
 	// ShaderCache: where programs come from (the engine's DDC in dev builds, else every one compiled);
 	// its store outlives the renderer too. FileWatcher: what shader programs hot reload through (the
 	// engine's, in dev builds), outliving the renderer; null reloads nothing. Materials reload through
-	// the asset pipeline (asset-manager M7 decision 23), not through the renderer.
-	CRenderer (CWindow* Window, jobs::CWorkerPool& WorkerPool, const rhi::SShaderCacheSettings& ShaderCache = {},
-		assets::CFileWatcherService* FileWatcher = nullptr);
+	// the asset pipeline (asset-manager M7 decision 23), and textures stream through it (M8), not through the renderer.
+	CRenderer (CWindow* Window, const rhi::SShaderCacheSettings& ShaderCache = {}, assets::CFileWatcherService* FileWatcher = nullptr);
 	~CRenderer ();
 	CRenderer (const CRenderer&) = delete;
 	CRenderer& operator= (const CRenderer&) = delete;
@@ -88,17 +81,33 @@ public:
 	// The display settings' choices, from the backend (IGpuBackend::GetDisplayOptions).
 	SDisplayOptions GetDisplayOptions () const;
 
-	// The renderer's one attach point to the asset system (asset-manager M6 decisions 6, 10 and 40), main thread. Called
-	// once the renderer exists (start-up) and again before it is reset (exit).
-	// A manager: its I/O backend gets the backend's native device (IGpuBackend::GetNativeDeviceForIo, through
-	// CStreamableManager::CEngineAccess::AttachGpuDevice; "[assets] gpu device: attached" when it is not null), and the
-	// GPU scene's Update ticks the manager's GPU residency pools (CEngineAccess::TickGpu; none before M8).
-	// Null: first the manager's PumpUntil(IsIdle) for up to 10 s - a timeout logs "[assets] exit: not idle after 10 s"
-	// and what DumpLoaded lists, a wait that cannot progress (PumpUntil logs that itself) "[assets] exit: not idle, the
-	// wait cannot progress", and either goes on - then the scene's tick stops and the I/O backend gets a null device.
-	// Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
-	// The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
-	void AttachAssets (assets::CStreamableManager* Manager);
+	/**
+	 * The renderer's one attach point to the asset system (asset-manager M6 decisions 6, 10 and 40; M8 decisions 5, 10, 16),
+	 * main thread, between frames. Called once the renderer exists (start-up) and again before it is reset (exit).
+	 * An asset manager: its streamable manager's I/O backend gets the backend's native device (IGpuBackend::
+	 * GetNativeDeviceForIo, through CStreamableManager::CEngineAccess::AttachGpuDevice; "[assets] gpu device: attached" when
+	 * it is not null); the GPU scene's GpuTextures pool is registered (CEngineAccess::RegisterPool), attached to the
+	 * manager's dispatcher and GPU settings (CGpuTexturePool::Attach with SStreamableDesc::Gpu) and installed for the
+	 * texture asset type (assets::SetTexturePool); the scene claims material textures through the manager (CGpuScene::
+	 * SetAssets) and its Update ticks the manager's GPU pools (CEngineAccess::TickGpu).
+	 * Null (decision 16): the scene drops every claim, the pool drains (queued writes dropped, issued batches waited for at
+	 * most 10 s, Admit refused from then on), then the manager's PumpUntil(IsIdle) for up to 10 s - a timeout logs
+	 * "[assets] exit: not idle after 10 s" and what DumpLoaded lists, a wait that cannot progress (PumpUntil logs that
+	 * itself) "[assets] exit: not idle, the wait cannot progress", and either goes on - then the pool unregisters, is
+	 * uninstalled and releases every resource (ReleaseAll), the queue is flushed (FlushCommandQueue, always: a frame still
+	 * recording, which the contract rules out and dev builds assert, is abandoned first) so no executed list still waits on a
+	 * DirectStorage fence, the scene's tick stops and only then the I/O backend gets a null device, which destroys its GPU
+	 * queues.
+	 * Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
+	 * The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
+	 * A detach is final for the manager's textures in M8: ReleaseAll leaves its Ready and Cached texture slots without a
+	 * resource, which only a new load gives back, so a manager attached again (to this renderer or another) shows them as
+	 * factors; the scene names that in one error line (CGpuScene::SetAssets, S1 row 38). Every host attaches once.
+	 */
+	void AttachAssets (assets::CAssetManager* Manager);
+	// The GPU scene drops its texture claims (decision 16): CEngine::UnloadGameModuleForExit calls it before the exit's leak
+	// report, so the renderer's claims are no leak; the pool keeps its resources until the detach.
+	void ReleaseAssetClaims ();
 
 	void FlushCommandQueue ();
 	// Drops a frame whose recording an exception cut short: the open command list is closed
@@ -206,6 +215,11 @@ private:
 	nvrhi::CommandListHandle FrameList;
 	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
 	SRootConstantShadows RootConstants;
+	// The frame's external waits (asset-manager M8 decision 6), shared by the frame's contexts (CRenderContext::
+	// ExternalWaits): the fences of the I/O batches whose textures the GpuTextures pool published this frame, drained
+	// through IGpuBackend::QueueWaitExternal right before EndFrame executes the frame list, then cleared; AbandonFrame
+	// clears it.
+	std::vector<platform::SNativeFence> ExternalWaits;
 	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
 	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
 	uint32 StreamingIdleFrames = 0u;
@@ -235,8 +249,8 @@ private:
 	profiler::CRayCounters RayCounters;
 
 	std::unique_ptr<CGpuScene> Scene;
-	// The streamable manager AttachAssets attached, whose GPU tick the scene calls; null while none is.
-	assets::CStreamableManager* Assets = nullptr;
+	// The asset manager AttachAssets attached, whose streamable manager's GPU tick the scene calls; null while none is.
+	assets::CAssetManager* Assets = nullptr;
 	// The path tracer's two ray-tracing programs (CPathTracer::RegisterPrograms; Ser is InvalidPipelineHandle without
 	// SER). A view traces once either has a shader table (IsRaytracingReady); PrepareScene builds them.
 	rhi::HPipeline PathTracerBase = rhi::InvalidPipelineHandle;

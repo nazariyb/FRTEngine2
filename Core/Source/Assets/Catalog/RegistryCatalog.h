@@ -32,8 +32,10 @@
  *   which no record changed; the catalog asks the ring for its own window to tell them apart, and after one it cannot
  *   list compares every id it follows and names every record of the view it does not. Code changes reach a slot through
  *   the module barrier (decision 24) instead. Settings enter through the AnalyzeStamp alone, which holds the
- *   AnalyzeRelevant ones: every key setting of the kinds M6 loads through the manager is (DataTableBuilder.h); a kind
- *   with key settings that are not must add them here before it loads through the manager.
+ *   AnalyzeRelevant ones: every key setting of the kinds loaded through the manager is - the data tables'
+ *   (DataTableBuilder.h) and, since M8, every field of frt.TextureSettings (M8 decision 25), so a rule or meta edit of a
+ *   texture's ColorSpace, Mips, Compression, MaxSize or Variants lists a loaded texture; a kind with key settings that are
+ *   not must add them here before it loads through the manager.
  * - Upstream edges (M7 decision 13): a declared Build edge without Path (a material's `base:`; later a model
  *   material's imported base, an EntityChunk's prefab), what a build step reads through IBuildContext::GetUpstream.
  *   The reverse notes: DrainChanged also lists every record that reaches a changed record through such edges,

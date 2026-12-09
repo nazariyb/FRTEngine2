@@ -1,8 +1,12 @@
 #include "Platform/BlockingIoBackend.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -18,16 +22,18 @@ namespace
 {
 constexpr FStringLiteral LogCategory = "platform";
 
-// Why one read cannot be done, before any I/O; empty when it can.
+// Why the backend will never do one read, before any I/O; empty when it can. Each is a refusal (SIoGroupStatus::bRefused,
+// M8 decision 17): the same read is refused every time, so the loader fails it at once instead of rebuilding.
 FStringView FindRefusal (const SIoRead& Read) noexcept
 {
 	if (Read.NativeResource != nullptr)
 	{
-		return "a GPU destination (the blocking backend reads into CPU memory only; GPU destinations come with M8)";
+		return "a GPU destination (the blocking backend reads into CPU memory only: tools and the cooker never write "
+			"GPU memory)";
 	}
 	if (Read.SourceMemory != nullptr)
 	{
-		return "a memory source (reserved for M8's memory-source GPU queues)";
+		return "a memory source (only DirectStorage's memory-source queues take one, to write GPU resources)";
 	}
 	if (Read.Codec != EIoCodec::None)
 	{
@@ -42,6 +48,31 @@ FStringView FindRefusal (const SIoRead& Read) noexcept
 		return "a read with no destination";
 	}
 	return {};
+}
+
+// Reader.Open(Path), tried again while another handle refuses it for now (IoOpenRetryBudgetMs, IoBackend.h; M8 XF5): the
+// reader shares everything, so only a holder that shares no reading, a byte-range lock or a pending delete - RemoveFile's
+// handle still open, which answers access denied - refuses it, each for one call. A missing file, a directory and every
+// other failure fail at once; a refusal past the budget fails with its own reason.
+bool OpenRetryingWhileRefused (CBlockingFileReader& Reader, const std::filesystem::path& Path, FString* OutError)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(IoOpenRetryBudgetMs);
+	std::chrono::milliseconds sleep { 1 };
+	while (true)
+	{
+		if (Reader.Open(Path, OutError))
+		{
+			return true;
+		}
+		const EFileFailure failure = Reader.GetLastFailure();
+		const auto now = std::chrono::steady_clock::now();
+		if ((failure != EFileFailure::InUse && failure != EFileFailure::Denied) || now >= deadline)
+		{
+			return false;
+		}
+		std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(sleep, deadline - now));
+		sleep = std::min(sleep * 2, std::chrono::milliseconds(IoOpenRetryMaxSleepMs));
+	}
 }
 }
 
@@ -92,7 +123,7 @@ FStringView CBlockingIoBackend::GetName () const noexcept
 HIoFile CBlockingIoBackend::OpenFile (FStringView Path, FString* OutError)
 {
 	auto reader = std::make_unique<CBlockingFileReader>();
-	if (Path.IsEmpty() || !reader->Open(FString(Path).ToPath(), OutError))
+	if (Path.IsEmpty() || !OpenRetryingWhileRefused(*reader, FString(Path).ToPath(), OutError))
 	{
 		if (Path.IsEmpty() && OutError != nullptr)
 		{
@@ -162,6 +193,7 @@ HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<co
 			if (const FStringView refusal = FindRefusal(read); !refusal.IsEmpty())
 			{
 				error = FString::Format("refused {}", refusal);
+				status.bRefused = true;
 			}
 			else if (read.Size != 0u)
 			{

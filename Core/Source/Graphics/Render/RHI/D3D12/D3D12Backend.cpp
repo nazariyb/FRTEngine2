@@ -20,6 +20,7 @@
 #include "Graphics/Render/RenderCommonTypes.h"
 #include "Log/Log.h"
 #include "Math/MathUtility.h"
+#include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
 
 
@@ -467,6 +468,22 @@ CD3D12Backend::CD3D12Backend (const SBackendDesc& Desc)
 {
 	CreateDevice();
 	CreateNvrhiDevice();
+	QueryDeviceFacts();
+	CreateSwapChain(false);
+}
+
+#if FRT_WITH_DEV_TOOLS
+// GpuTestSupport's: no window, so no swap chain; no debug layer (the header says why).
+CD3D12Backend::CD3D12Backend (SWarpForTests)
+{
+	CreateDevice(true);
+	CreateNvrhiDevice();
+	QueryDeviceFacts();
+}
+#endif
+
+void CD3D12Backend::QueryDeviceFacts ()
+{
 	// The device the asset system's I/O backend gets (asset-manager M6 decision 10) is the one nvrhi reports, through the
 	// validation layer's wrapper as well: a DirectStorage queue and nvrhi's resources share one device.
 	frt_assert(GetNativeDeviceForIo() == GetDevice()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device).pointer);
@@ -474,7 +491,6 @@ CD3D12Backend::CD3D12Backend (const SBackendDesc& Desc)
 	DXGI_ADAPTER_DESC1 desc = {};
 	Adapter->GetDesc1(&desc);
 	AdapterName = FString::FromWide(desc.Description);
-	CreateSwapChain(false);
 }
 
 // Brief 6.1 step 7. The renderer has released every nvrhi object it made, its frame list included,
@@ -518,15 +534,15 @@ CD3D12Backend::~CD3D12Backend ()
 	}
 }
 
-void CD3D12Backend::CreateDevice ()
+void CD3D12Backend::CreateDevice (bool bWarp)
 {
 #if FRT_WITH_DEV_TOOLS
 	// FRT_D3D_DEBUG=0/1 in the environment overrides the build's default (BuildConfig.h); an empty
-	// value does not.
+	// value does not. Never for GpuTestSupport's WARP backend (SWarpForTests).
 	const std::optional<FString> gpuDebug = platform::GetEnvironmentValue("FRT_D3D_DEBUG");
-	bGpuDebug = gpuDebug && !gpuDebug->IsEmpty()
+	bGpuDebug = !bWarp && (gpuDebug && !gpuDebug->IsEmpty()
 		? gpuDebug->StartsWith('1')
-		: FRT_GPU_DEBUG_BY_DEFAULT != 0;
+		: FRT_GPU_DEBUG_BY_DEFAULT != 0);
 	if (bGpuDebug)
 	{
 		ComPtr<ID3D12Debug1> debug;
@@ -569,7 +585,14 @@ void CD3D12Backend::CreateDevice ()
 #endif
 
 	THROW_IF_FAILED(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&Factory)));
-	Adapter = PickAdapter(Factory.Get());
+	if (bWarp)
+	{
+		THROW_IF_FAILED(Factory->EnumWarpAdapter(IID_PPV_ARGS(&Adapter)));
+	}
+	else
+	{
+		Adapter = PickAdapter(Factory.Get());
+	}
 	frt_assert(Adapter);
 
 	HRESULT hr = D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(&Device));
@@ -611,6 +634,20 @@ void* CD3D12Backend::GetNativeDeviceForIo () const
 {
 	ID3D12Device* const device = Device.Get();
 	return device;
+}
+
+// The ID3D12Resource nvrhi created the texture over, as DirectStorage's destination takes it (asset-manager M8 decision 6).
+// nvrhi's validation layer wraps no texture, so the object is nvrhi's own.
+void* CD3D12Backend::GetNativeTextureForIo (nvrhi::ITexture& Texture) const
+{
+	return Texture.getNativeObject(nvrhi::ObjectTypes::D3D12_Resource).pointer;
+}
+
+// The direct queue waits on the GPU for the I/O backend's fence (asset-manager M8 decision 6); the CPU never blocks here.
+void CD3D12Backend::QueueWaitExternal (const platform::SNativeFence& External)
+{
+	frt_assert(External.Fence != nullptr);
+	THROW_IF_FAILED(CommandQueue->Wait(static_cast<ID3D12Fence*>(External.Fence), External.Value));
 }
 
 SDisplayOptions CD3D12Backend::GetDisplayOptions () const

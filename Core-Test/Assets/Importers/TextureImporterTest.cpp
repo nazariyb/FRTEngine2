@@ -2,13 +2,27 @@
 // Channels and HasAlpha from its header alone - read through Platform/ and handed to stb as bytes - including a JPEG
 // whose frame header and a paletted PNG whose palette lie past the 64 KiB prefix (read further up to a 16 MiB cap,
 // and only for those two signatures), and a file stb cannot read is AnalyzeFailed with a code-0 error while its
-// record keeps the texture type.
+// record keeps the texture type. Since M8: Settings.Variants declares one frt.Texture sub-asset `variant:<Space>` per
+// listed colour space, in enum order, from a meta or a rule (decision 26), and a bad name fails Analyze with one error at
+// Settings.Variants in the file that sets it; every texture setting is Analyze-relevant, so a rule or meta edit of
+// ColorSpace (or of Variants) changes the AnalyzeStamp, and the importer's VersionGuid is M8's (decision 25). Its builds
+// (M8 piece K8b, decision 22): the Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset, through
+// the importer and GetImporterBuilds alike, and no build for a sub-entry of another label.
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <system_error>
 #include <vector>
 
 #include "ImporterTestUtils.h"
+#include "Assets/Rules/RulesTestUtils.h"
 
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryDelta.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -253,4 +267,191 @@ TEST(TextureImporterTest, MissingFileFailsWithAReason)
 	EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_NE(FindDiagnostic(result, "cannot open"), nullptr);
+}
+
+
+// ---------------- Settings since M8 (decisions 25, 26) ----------------
+
+namespace
+{
+constexpr FStringLiteral MetaHead = "FormatVersion: 1\nGuid: 6e2f8b4c0d1e4a5f9a8b7c6d5e4f3a21\n";
+
+// A rules engine over a tree with a PNG at /Project/T/Rock.png, its meta (when Meta is not empty: its Settings block),
+// and Rules as the project's rule file; the file's effective settings as a scan resolves them.
+struct SResolvedTexture
+{
+	SEffectiveFileSettings Settings;
+	SAnalyzeResult Result;
+	uint64 Stamp = 0u;
+};
+
+SResolvedTexture ResolveAndAnalyze (FStringView Name, FStringView Rules, FStringView Meta)
+{
+	const test::rules::CRulesTree tree(Name);
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules(Rules);
+	const std::filesystem::path png = tree.Tree.ProjectContent() / "T" / "Rock.png";
+	std::error_code ec;
+	std::filesystem::create_directories(png.parent_path(), ec);
+	EXPECT_TRUE(platform::WriteFileBytes(png, MakePalettedPngHeader(8u, 4u, false)));
+	SMetaParseResult meta;
+	SFileFacts facts;
+	if (!Meta.IsEmpty())
+	{
+		const FString text = FString(MetaHead.View()) + Meta;
+		std::filesystem::path metaPath = png;
+		metaPath += ".meta";
+		EXPECT_TRUE(platform::WriteFileBytes(metaPath, text.AsBytes()));
+		ParseMeta(text, meta);
+		EXPECT_EQ(meta.State, EMetaParseState::Ok) << text.CStr();
+		facts.Meta = &meta.Meta;
+	}
+	const CMountTable mounts = tree.Resolve();
+	CRulesEngine engine(mounts, {});
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const SScanScope> scope = engine.OpenScope("/Project", diagnostics);
+	EXPECT_NE(scope, nullptr) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+	SResolvedTexture out;
+	if (scope == nullptr)
+	{
+		return out;
+	}
+	out.Settings = engine.ResolveFile(*scope, "/Project/T/Rock.png", facts);
+	EXPECT_EQ(out.Settings.Importer, FindImporter("Texture"));
+	if (out.Settings.Importer != nullptr)
+	{
+		out.Stamp = MakeAnalyzeStamp(out.Settings.Importer->AnalyzeVersion, out.Settings.Settings.AnalyzeHash);
+	}
+	const SMount* mount = mounts.Find("Project");
+	const std::optional<SAnalyzeInput> input = mount != nullptr ? SAnalyzeInput::FromMount(*mount, "/Project/T/Rock.png") : std::nullopt;
+	EXPECT_TRUE(input.has_value());
+	if (input.has_value())
+	{
+		(void)AnalyzeFile(*input, out.Settings, out.Result);
+	}
+	return out;
+}
+}
+
+// Decision 26: Settings.Variants names the colour spaces the texture is also built in, each a sub-asset `variant:<Space>`
+// of type frt.Texture (SubId: its label's), in enum order however they are listed - from a meta or a rule alike - beside
+// the header facts; no Variants, no sub-asset.
+TEST(TextureImporterTest, AVariantsSettingDeclaresOneTextureSubAssetPerOtherSpace)
+{
+	const auto expectVariants = [] (const SAnalyzeResult& Result, std::initializer_list<FStringView> Labels)
+	{
+		ASSERT_EQ(Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(Result).CStr();
+		EXPECT_EQ(GetIntTag(Result.Tags, "Width"), 8);
+		ASSERT_EQ(Result.SubEntries.size(), Labels.size());
+		size_t i = 0u;
+		for (const FStringView label : Labels)
+		{
+			const SSubEntryDecl& sub = Result.SubEntries[i++];
+			EXPECT_EQ(sub.Label, label);
+			EXPECT_EQ(sub.SubId, MakeSubId(label));
+			EXPECT_EQ(sub.Type, reflect::core_types::Get().Texture);
+		}
+	};
+	const SResolvedTexture meta = ResolveAndAnalyze("Варіанти мета", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	expectVariants(meta.Result, { "variant:Linear", "variant:Normal" });
+	const SResolvedTexture rule = ResolveAndAnalyze("Варіанти правило",
+		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { ColorSpace: Normal, Variants: Srgb } }\n", "");
+	expectVariants(rule.Result, { "variant:Srgb" });
+	const SResolvedTexture none = ResolveAndAnalyze("Без варіантів", "FormatVersion: 1\n", "");
+	expectVariants(none.Result, {});
+}
+
+// Decision 22 (piece K8b): the importer names the Texture builder for the image and for each variant sub-asset its Analyze
+// declared, in the analysis' order, through GetImporterBuilds as by itself; a sub-entry whose label is no variant (none
+// is declared, but a record's could be renamed or stale) names no build.
+TEST(TextureImporterTest, ItNamesTheTextureBuilderForTheImageAndEachVariant)
+{
+	const SImporterDesc* const desc = FindImporter("Texture");
+	ASSERT_NE(desc, nullptr);
+	const SResolvedTexture variants = ResolveAndAnalyze("Збірки варіантів", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	ASSERT_EQ(variants.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(variants.Result).CStr();
+	SAnalyzeResult analysis = variants.Result;
+	SSubEntryDecl& other = analysis.SubEntries.emplace_back();
+	other.Label = "image:Other";
+	other.SubId = MakeSubId(other.Label);
+	other.Type = reflect::core_types::Get().Texture;
+	std::vector<SBuildRequest> builds;
+	GetImporterBuilds(*desc, analysis, builds);
+	ASSERT_EQ(builds.size(), 3u);
+	EXPECT_EQ(builds[0].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[0].SubId, 0u);
+	EXPECT_EQ(builds[1].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[1].SubId, MakeSubId("variant:Linear"));
+	EXPECT_EQ(builds[2].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[2].SubId, MakeSubId("variant:Normal"));
+
+	const SResolvedTexture plain = ResolveAndAnalyze("Збірка без варіантів", "FormatVersion: 1\n", "");
+	std::vector<SBuildRequest> own;
+	FindAssetImporter(*desc)->GetBuilds(plain.Result, own);
+	ASSERT_EQ(own.size(), 1u) << "the image alone";
+	EXPECT_EQ(own[0].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(own[0].SubId, 0u);
+}
+
+// Decision 26: an unknown, repeated or main-space name fails Analyze with one error at Settings.Variants, in the file that
+// sets it - the meta, at its key's line, or the rule, by the resolver's provenance; nothing is declared.
+TEST(TextureImporterTest, ABadVariantNameFailsAnalyzeAtTheSettingInTheFileThatSetsIt)
+{
+	struct SCase
+	{
+		FStringView Name;
+		FStringView Meta;
+		FStringView Expected;
+	};
+	const SCase cases[] = {
+		{ "Невідомий", "Settings:\n  Variants: \"Linear Bogus\"\n", "'Bogus' is no colour space" },
+		{ "Двічі", "Settings:\n  Variants: \"Linear Linear\"\n", "'Linear' is listed twice" },
+		{ "Головний", "Settings:\n  ColorSpace: Normal\n  Variants: Normal\n", "'Normal' is the main ColorSpace" },
+	};
+	for (const SCase& c : cases)
+	{
+		SCOPED_TRACE(c.Name.ToStdString());
+		const SResolvedTexture texture = ResolveAndAnalyze(c.Name, "FormatVersion: 1\n", c.Meta);
+		EXPECT_EQ(texture.Result.Status, EImportStatus::AnalyzeFailed);
+		EXPECT_TRUE(texture.Result.SubEntries.empty());
+		ASSERT_EQ(texture.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(texture.Result).CStr();
+		const SDiagnostic& error = texture.Result.Diagnostics[0];
+		EXPECT_EQ(error.Severity, ESeverity::Error);
+		EXPECT_EQ(error.FieldPath, "Settings.Variants");
+		EXPECT_TRUE(error.Message.Contains(c.Expected)) << error.Message.CStr();
+		EXPECT_EQ(error.Subject, "/Project/T/Rock.png");
+		EXPECT_EQ(error.File, "Content/T/Rock.png.meta") << "the meta sets it";
+		EXPECT_GT(error.Line, 2u) << "at its key, below the meta's head";
+	}
+	const SResolvedTexture rule = ResolveAndAnalyze("Правило",
+		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { Variants: Purple } }\n", "");
+	ASSERT_EQ(rule.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(rule.Result).CStr();
+	EXPECT_EQ(rule.Result.Diagnostics[0].FieldPath, "Settings.Variants");
+	EXPECT_EQ(rule.Result.Diagnostics[0].File, "Config/Assets.yml") << "the rule that sets it, by the resolver's provenance";
+	EXPECT_EQ(rule.Result.Diagnostics[0].Line, 3u);
+}
+
+// Decision 25: every field of frt.TextureSettings is Analyze-relevant, so a rule edit or a meta edit of any of them -
+// ColorSpace here, and Variants - gives the record another AnalyzeStamp (the file is analyzed again and the catalog's
+// InputsOf moves); the importer's VersionGuid is M8's.
+TEST(TextureImporterTest, ARuleEditAndAMetaEditOfColorSpaceEachChangeTheAnalyzeStamp)
+{
+	const SSettingsSchema* schema = FindImporter("Texture")->GetSettings();
+	ASSERT_NE(schema, nullptr);
+	EXPECT_TRUE(schema->bAllAnalyzeRelevant);
+	EXPECT_FALSE(FindImporter("Model.Gltf")->GetSettings()->bAllAnalyzeRelevant);
+	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
+
+	const SResolvedTexture plain = ResolveAndAnalyze("Штамп", "FormatVersion: 1\n", "");
+	const SResolvedTexture rule = ResolveAndAnalyze("Штамп правило",
+		"FormatVersion: 1\nRules:\n  - { Match: \"T/**\", For: Texture, Settings: { ColorSpace: Linear } }\n", "");
+	const SResolvedTexture meta = ResolveAndAnalyze("Штамп мета", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Linear\n");
+	const SResolvedTexture variants = ResolveAndAnalyze("Штамп варіанти", "FormatVersion: 1\n", "Settings:\n  Variants: Normal\n");
+	const SResolvedTexture spelled = ResolveAndAnalyze("Штамп явно", "FormatVersion: 1\n", "Settings:\n  ColorSpace: Srgb\n");
+	EXPECT_NE(plain.Settings.Settings.AnalyzeHash, 0u) << "every texture setting enters the hash, defaults included";
+	EXPECT_NE(rule.Stamp, plain.Stamp) << "a rule's ColorSpace";
+	EXPECT_NE(meta.Stamp, plain.Stamp) << "a meta's ColorSpace";
+	EXPECT_EQ(meta.Stamp, rule.Stamp) << "the same effective settings, wherever they are set";
+	EXPECT_NE(variants.Stamp, plain.Stamp) << "Variants";
+	EXPECT_EQ(spelled.Stamp, plain.Stamp) << "the default spelled out is the default";
 }

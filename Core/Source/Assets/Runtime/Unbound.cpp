@@ -197,7 +197,7 @@ void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleIm
 		const EAssetState state = Table.GetState(slot);
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
-			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), true, false };
+			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), true, false, OwnerOf(slot), false };
 			++NoWaitDepth;
 			load->Type->Unload(const_cast<void*>(Table.GetPayload(slot)), context);
 			--NoWaitDepth;

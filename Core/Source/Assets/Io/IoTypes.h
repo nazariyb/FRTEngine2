@@ -147,7 +147,9 @@ struct SIoChunkResult
  * One finished group, as DrainCompletions hands it to the owner. Slot and LoadEpoch are the tags it was added with: the
  * owner discards a result whose tags no longer match its slot (the blocks die with it). bFailed: a chunk did not resolve,
  * its file did not open, a read failed or was cancelled (Error says which); under CDdcChunkSource that is a DDC miss,
- * never a load failure (decision 36). Chunks in the order they were added.
+ * never a load failure (decision 36), unless bRefused: the backend refused a read it will never accept (a destination or
+ * codec it does not take, platform::SIoGroupStatus::bRefused), which fails the load at once, LOAD001 in dev and LOAD003 in
+ * a package (M8 decision 17). Chunks in the order they were added.
  */
 struct SIoGroupResult
 {
@@ -155,6 +157,7 @@ struct SIoGroupResult
 	uint32 LoadEpoch = 0u;
 	bool bFailed = false;
 	bool bCancelled = false;
+	bool bRefused = false;
 	FString Error;
 	std::vector<SIoChunkResult> Chunks;
 };
@@ -254,6 +257,23 @@ public:
 	// Closes the file of FileIndex once every group reading it has reported (the build service calls it before
 	// CDerivedDataCache::DeleteRecord, decision 36); a later read opens it again.
 	void CloseFile (uint32 FileIndex);
+
+	/**
+	 * GPU writes from memory (M8 decisions 3, 9, 17; the GpuTextures pool's door to the backend: the pool never calls the
+	 * backend itself). Writes are memory-source GPU-destination reads (platform::IoBackend.h "GPU destinations":
+	 * SourceMemory set, File invalid, NativeResource set; a texture write has SubresourceCount > 0 and, for a band,
+	 * RegionTop / RegionBottom; a buffer write, SubresourceCount 0 and BufferOffset, is refused until M9a), grouped by
+	 * GroupEnds as Issue groups reads (one group per texture), at Priority, with their CancelTags; no chunk resolution, and
+	 * never split: a write larger than the backend's GetMaxReadBytes() is refused. The dispatcher wraps Sink: it counts the
+	 * batch's groups in flight, so IsIdle, DrainForBarrier, CancelAll and the destructor reach GPU batches too, then forwards
+	 * each status (bRefused included) to Sink on the I/O thread. Sink must outlive the batch's last report. The batch's
+	 * handle; owner thread.
+	 */
+	platform::HIoBatch IssueGpuWrites (std::span<const platform::SIoRead> Writes, std::span<const uint32> GroupEnds, ELoadPriority Priority,
+		platform::IIoCompletionSink& Sink);
+	// The fence the direct queue waits on before using Batch's resources (the backend's GetGpuFence): false for a batch
+	// that is no GPU batch of this dispatcher.
+	[[nodiscard]] bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const;
 
 	// Nothing in flight and no result waiting for DrainCompletions.
 	[[nodiscard]] bool IsIdle () const;

@@ -11,7 +11,9 @@
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
+#include "Assets/Manager/AssetManager.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/TextureType.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/Passes/Denoiser.h"
@@ -55,7 +57,8 @@ nvrhi::CommandListHandle CreateFrameList (rhi::IGpuBackend& Backend)
 // The upload trim (Q13). nvrhi reuses the chunks of a list's upload pool once the GPU is done with them but frees none
 // while the list lives (d3d12-upload.cpp suballocateBuffer), so after a burst of streaming the pool stays at its peak.
 // Once texture streaming has been idle for this many frames and the pool holds more than this, the frame list is
-// replaced. No pool measured holds more (brief 4.12, probe (1b), in 32 MiB chunks), so no gate or smoke run trims: the
+// replaced. No pool measured holds more (brief 4.12, probe (1b), in 32 MiB chunks), so no gate or smoke run trims (since
+// M8 texture bytes reach the GPU through DirectStorage, not this pool, so it holds less still: decision 15): the
 // launcher's holds 32 MiB after frame 1, 160 after frame 2 (128 in the resize gate's Raster run) and 256 from frame 3
 // to the last, in Raster and PathTraced alike, over 402 frames and over the resize gate's 1439; the editor smoke's
 // 224 MiB from frame 5 to its last, 1096, in Debug and Development; Blank's accumulation 64 MiB from frame 2. A fresh
@@ -71,7 +74,7 @@ constexpr uint64 kUploadTrimBytes = 256ull * 1024ull * 1024ull;
 constexpr nvrhi::ResourceStates kViewOutputIdleState = nvrhi::ResourceStates::PixelShaderResource;
 
 // How long AttachAssets(nullptr) waits for the streamable manager to be idle before it detaches anyway (asset-manager
-// M6 decision 6: the exit's wait, which logs and goes on).
+// M6 decision 6: the exit's wait, which logs and goes on), and for the GpuTextures pool's issued batches (M8 decision 16).
 constexpr double kAssetsDetachTimeoutSeconds = 10.0;
 // A wait that ends false within this of the timeout counts as the timeout: a timed wait may round its timeout down to
 // whole milliseconds or to the system timer's tick (15.6 ms) and return that much early.
@@ -171,8 +174,7 @@ void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRender
 }
 }
 
-CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
-	const rhi::SShaderCacheSettings& ShaderCacheSettings, assets::CFileWatcherService* FileWatcher)
+CRenderer::CRenderer (CWindow* InWindow, const rhi::SShaderCacheSettings& ShaderCacheSettings, assets::CFileWatcherService* FileWatcher)
 {
 	// The device, its queue and fence, and the window's swap chain (brief 6.1: created first,
 	// released last).
@@ -220,8 +222,9 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	RayCounters.Init(Rhi, rhi::MaxFramesInFlight);
 
 	Scene = std::make_unique<CGpuScene>();
-	// Its acceleration structures join the backend's guard, as every nvrhi object does.
-	Scene->Initialize(Rhi, Backend->GetLiveObjects(), Pipelines, WorkerPool);
+	// Its acceleration structures join the backend's guard, as every nvrhi object does; its GpuTextures pool creates its
+	// textures through Rhi and hands DirectStorage their native resources through the backend (M8 decisions 5, 6).
+	Scene->Initialize(Rhi, *Backend, Backend->GetLiveObjects(), Pipelines);
 	// The path tracer's programs, compiled here in their order; every view's CPathTracer gets the same handles back from
 	// the library's dedupe. PrepareScene builds the two ray-tracing pipelines in the first frame a view traces.
 	const SPathTracerPrograms pathTracerPrograms = CPathTracer::RegisterPrograms(Pipelines, caps);
@@ -307,15 +310,25 @@ void CRenderer::Resize (bool bNewFullscreenState)
 
 SDisplayOptions CRenderer::GetDisplayOptions () const { return Backend->GetDisplayOptions(); }
 
-void CRenderer::AttachAssets (assets::CStreamableManager* Manager)
+void CRenderer::AttachAssets (assets::CAssetManager* Manager)
 {
 	using CEngineAccess = assets::CStreamableManager::CEngineAccess;
 	if (Manager == Assets)
 	{
 		return;
 	}
-	if (assets::CStreamableManager* const attached = Assets)
+	if (assets::CAssetManager* const attachedAssets = Assets)
 	{
+		// Between frames (the contract): the flush below may not run while the frame list is open.
+		frt_assert(!bCommandListRecording);
+		assets::CStreamableManager* const attached = &attachedAssets->GetStreamableManager();
+		CGpuTexturePool& textures = Scene->GetTextures();
+		// M8 decision 16: the scene's claims go first (the pool keeps its resources), then the pool drains - its queued
+		// writes dropped with their blocks, its issued batches waited for (at most 10 s) - and refuses Admit from here until
+		// it unregisters, since a texture held elsewhere (a game's TAssetPtr) can still finalize during the pump below while
+		// no frame records and no GPU tick runs.
+		Scene->ReleaseAssetClaims();
+		(void)textures.DrainForDetach(kAssetsDetachTimeoutSeconds);
 		// Nothing may still be reading into or ticking what the renderer is about to release. The outermost wait, outside
 		// any frame, so a full pump each round: a Wait-scope pump publishes nothing (design §8.11), and a slot it finalized
 		// would keep the manager from ever reporting idle.
@@ -344,24 +357,56 @@ void CRenderer::AttachAssets (assets::CStreamableManager* Manager)
 				log::Warning(log::Assets, "exit: not idle, the wait cannot progress ({:.3f} s)", waitedSeconds);
 			}
 		}
-		Scene->SetResidencyTick(nullptr);
+		// Decision 16, in order: the pool unregisters and is uninstalled (a texture loaded after this fails "no GPU pool",
+		// and a texture's Unload does nothing), releases every resource through Destroy, the queue is flushed so no executed
+		// list still waits on a DirectStorage fence, and only then the I/O backend lets go of the device, destroying its GPU
+		// queues after their last batch reported.
 		CEngineAccess access { *attached };
+		access.UnregisterPool(textures);
+		if (assets::GetInstalledTexturePool() == &textures)
+		{
+			assets::SetTexturePool(nullptr);
+		}
+		textures.ReleaseAll();
+		// The flush is unconditional (decision 16): a frame still recording here, which the contract rules out (asserted
+		// above), is abandoned first - nothing of it executes - so that the flush can run and no executed list is left waiting
+		// on a fence of the GPU queues AttachGpuDevice(nullptr) destroys.
+		AbandonFrame();
+		FlushCommandQueue();
+		Scene->SetResidencyTick(nullptr);
+		Scene->SetAssets(nullptr);
 		access.AttachGpuDevice(nullptr);
 		Assets = nullptr;
 	}
 	if (Manager)
 	{
 		Assets = Manager;
+		assets::CStreamableManager* const streamable = &Manager->GetStreamableManager();
 		void* const device = Backend->GetNativeDeviceForIo();
-		CEngineAccess access { *Manager };
+		CEngineAccess access { *streamable };
 		access.AttachGpuDevice(device);
 		if (device)
 		{
 			log::Info(log::Assets, "gpu device: attached");
 		}
+		// The GpuTextures pool (decision 5): registered with the manager, handed its dispatcher and GPU settings (decision
+		// 35), and installed for the texture asset type; the scene claims through the manager from now on.
+		CGpuTexturePool& textures = Scene->GetTextures();
+		access.RegisterPool(textures);
+		textures.Attach(access.GetIoDispatcher(), streamable->GetDesc().Gpu);
+		assets::SetTexturePool(&textures);
+		Scene->SetAssets(Manager);
 		// Through the same pointer the device went through (decision 40). The lambda is the renderer's, so it may make the
 		// manager's engine access, which the scene may not.
-		Scene->SetResidencyTick([Manager] (CRenderContext& Context) { CEngineAccess { *Manager }.TickGpu(Context); });
+		Scene->SetResidencyTick([streamable] (CRenderContext& Context) { CEngineAccess { *streamable }.TickGpu(Context); });
+	}
+}
+
+void CRenderer::ReleaseAssetClaims ()
+{
+	if (Scene)
+	{
+		Scene->ReleaseAssetClaims();
 	}
 }
 
@@ -374,6 +419,8 @@ void CRenderer::AbandonFrame ()
 		FrameList->close();
 		bCommandListRecording = false;
 	}
+	// Nothing of the abandoned frame executes, so nothing waits for its I/O fences (asset-manager M8 decision 6).
+	ExternalWaits.clear();
 }
 
 void CRenderer::FlushCommandQueue ()
@@ -786,6 +833,7 @@ void CRenderer::PrepareScene ()
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 	context.SetFrameConstants(sceneConstants);
 	// The TLAS the last Update built, or Tlas[0], created and never built, before the first (brief Q5): t0 of the scene
@@ -854,6 +902,7 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 
 	// Progressive accumulation bookkeeping (reference mode).
@@ -1101,6 +1150,7 @@ void CRenderer::RenderUi (ImDrawData& DrawData)
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 	context.SceneTlas = Scene->GetTlas();
 	// The current back buffer's framebuffer, never one kept from an earlier frame: a resize releases them (N8).
@@ -1149,6 +1199,13 @@ void CRenderer::EndFrame ()
 	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
 	bCommandListRecording = false;
+	// The frame's external waits (asset-manager M8 decision 6): the direct queue waits for the I/O batches that wrote the
+	// GPU resources this list reads, right before the list, so nothing earlier on the queue waits with it.
+	for (const platform::SNativeFence& fence : ExternalWaits)
+	{
+		Backend->QueueWaitExternal(fence);
+	}
+	ExternalWaits.clear();
 	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
 	// A removed device: DRED's report, then an exception (from the backend).

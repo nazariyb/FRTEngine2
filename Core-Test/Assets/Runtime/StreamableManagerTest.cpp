@@ -7,7 +7,9 @@
 //   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
-//   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003.
+//   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003; a
+//   read the backend refused fails its load at once with one LOAD001 (LOAD003 cooked) naming the refusal and is no miss:
+//   nothing is rebuilt (M8 decision 17).
 //   (Reloading and Unbound: StreamableResidencyTest.cpp, with the reload swap and the barrier.)
 // - V17: two requests of one asset share its HAsset; the first instigated the load; cancelling it in any state (Building,
 //   Reading, Decoding, WaitingDeps, Finalizing; Queued: StreamableResidencyTest.cpp) leaves the asset loading for the other, which
@@ -28,6 +30,15 @@
 //   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
 //   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
 //   (a new pool epoch) decodes its own chunks again.
+// - M8 decision 49: the manager evicts every registered pool's Cached slots in step 8 while that pool is over budget, in
+//   §8.7's order, each a real slot unload (a re-request decodes and finalizes again), leaving other pools' slots alone; it
+//   holds a Normal request while the pool its asset loads into is over budget and admits it after the eviction, and a
+//   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools); a
+//   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget, a wait on a
+//   request only another pool holds returns at once, and TrimPool evicts one pool's Cached slots in that order.
+// - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
+//   swaps into, a superseded shadow unloads for it unswapped - and the swap unloads the old payload bSwapped
+//   (StreamableReloadContexts).
 // Every wait is bounded (M7 decisions 39, 40): a load and its wait is test::LoadNowWithin (BoundedWaits.h) with the
 // tests' 10 s; LoadNow itself is called only where it is the subject: its sync-load counts, on an asset already resident
 // or failed, so it never waits, and its assert inside Finalize, on an asset not loaded, in a child process the parent
@@ -38,6 +49,10 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <span>
 #include <thread>
 #include <vector>
@@ -53,10 +68,12 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRefConst.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Platform/BlockingIoBackend.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 
@@ -589,6 +606,140 @@ TEST(StreamableStateTable, AFailedDevReadIsAMissRebuiltOnceAndACookedOneIsLoad00
 		EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
 		EXPECT_EQ(CountLines(capture, "LOAD003"), 1u);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	}
+}
+
+
+namespace
+{
+/**
+ * A CBlockingIoBackend that refuses every read of the files it was told to (M8 decision 17's refusal, as a backend that
+ * never takes a destination or codec reports it): such a group fails with bRefused, its first read named, nothing read;
+ * every other group is the blocking backend's, reported in the same call. The world's fake wraps it.
+ */
+class CRefusingIoBackend final : public platform::IIoBackend
+{
+public:
+	void Refuse (FStringView Path)
+	{
+		const std::lock_guard lock(Mutex);
+		RefusedPaths.insert(FString(Path));
+	}
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Refusing"; }
+	[[nodiscard]] uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+
+	platform::HIoFile OpenFile (FStringView Path, FString* OutError) override
+	{
+		const platform::HIoFile file = Inner.OpenFile(Path, OutError);
+		const std::lock_guard lock(Mutex);
+		if (file.IsValid() && RefusedPaths.contains(FString(Path)))
+		{
+			RefusedFiles.insert(file.Value);
+		}
+		return file;
+	}
+
+	void CloseFile (platform::HIoFile File) override
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			RefusedFiles.erase(File.Value);
+		}
+		Inner.CloseFile(File);
+	}
+
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
+	{
+		struct SOneGroup final : public platform::IIoCompletionSink
+		{
+			void OnGroupsComplete (platform::HIoBatch, std::span<const platform::SIoGroupStatus> Groups) override { Status = Groups[0]; }
+			platform::SIoGroupStatus Status;
+		};
+		std::vector<platform::SIoGroupStatus> statuses;
+		uint32 begin = 0u;
+		for (uint32 group = 0u; group < GroupEnds.size(); ++group)
+		{
+			const uint32 end = GroupEnds[group];
+			std::optional<uint32> refused;
+			{
+				const std::lock_guard lock(Mutex);
+				for (uint32 read = begin; read < end && !refused; ++read)
+				{
+					refused = RefusedFiles.contains(Reads[read].File.Value) ? std::optional<uint32>(read) : std::nullopt;
+				}
+			}
+			if (refused)
+			{
+				statuses.push_back(platform::SIoGroupStatus { group, true, *refused, true });
+			}
+			else
+			{
+				SOneGroup one;
+				const uint32 ends[] = { end - begin };
+				(void)Inner.Issue(Reads.subspan(begin, end - begin), ends, Priority, one);
+				one.Status.Group = group;
+				one.Status.FirstFailure += one.Status.bFailed ? begin : 0u;
+				statuses.push_back(one.Status);
+			}
+			begin = end;
+		}
+		const platform::HIoBatch batch { ++NextBatch };
+		if (!statuses.empty())
+		{
+			Sink.OnGroupsComplete(batch, statuses);
+		}
+		return batch;
+	}
+
+	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+private:
+	platform::CBlockingIoBackend Inner;
+	std::mutex Mutex;
+	std::set<FString> RefusedPaths;
+	std::set<uint64> RefusedFiles;
+	uint64 NextBatch = 0u;
+};
+}
+
+// M8 decision 17: a group the backend refused is no DDC miss. In dev it fails its load at once with one LOAD001 naming the
+// refusal - the provider hears no read failure and rebuilds nothing, the manager counts no read failure - and asking again
+// stays silent; over a cooked catalog it is LOAD003. The request's other asset loads.
+TEST(StreamableStateTable, ARefusedReadFailsOnceWithLoad001AndIsNotRebuilt)
+{
+	for (const bool bDev : { true, false })
+	{
+		SCOPED_TRACE(bDev ? "dev" : "cooked");
+		CRefusingIoBackend refusing;
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = bDev, .Inner = &refusing, .Name = "Refusal" });
+		const SAssetId64 a = TestId(1u);
+		const SAssetId64 b = TestId(2u);
+		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "refused", "bulk" });
+		world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "read" });
+		refusing.Refuse(world.FileOf(a));
+		test::CLogCapture capture;
+		const HAsset slotA = test::LoadNowWithin(world.Get(), a, 10.0);
+		const HAsset slotB = test::LoadNowWithin(world.Get(), b, 10.0);
+		EXPECT_EQ(world.StateOf(slotA), EAssetState::Failed);
+		EXPECT_EQ(world.StateOf(slotB), EAssetState::Ready);
+		EXPECT_EQ(world.TextOf(slotB), "read");
+		const FStringView code = bDev ? FStringView("LOAD001") : FStringView("LOAD003");
+		EXPECT_EQ(CountLines(capture, code), 1u);
+		EXPECT_EQ(CountLines(capture, "its read was refused"), 1u);
+		EXPECT_EQ(CountLines(capture, bDev ? FStringView("LOAD003") : FStringView("LOAD001")), 0u);
+		EXPECT_EQ(world.Provider.ReadFailures, 0u) << "a refusal is no DDC miss";
+		EXPECT_EQ(world.Provider.Builds, 0u) << "nothing was rebuilt";
+		(void)test::LoadNowWithin(world.Get(), a, 10.0);
+		EXPECT_EQ(CountLines(capture, code), 1u) << "asking again stays silent";
+		world.Pump();
+		EXPECT_EQ(world.Get().GetStats().ReadFailuresTotal, 0u);
+		EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 	}
 }
 
@@ -1451,4 +1602,464 @@ TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
 	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
 	world.Handles.push_back(std::move(transient));
+}
+
+
+// ---------------- Every pool's eviction and admission (M8 decision 49) ----------------
+
+namespace
+{
+/**
+ * A second residency pool, as a GPU pool is to the manager: the test type whose Pool it is charges each of its slots
+ * ChargePerSlot bytes, by the payload's owner, in Finalize (the finalize hook) and drops the charge in Unload (the unload
+ * hook) - synchronously, as decision 49 requires of a pool's type - and Budget is what the test sets.
+ */
+class CFakeResidencyPool final : public IResidencyPool
+{
+public:
+	static constexpr uint64 ChargePerSlot = 10u;
+
+	[[nodiscard]] FStringLiteral GetName () const override { return "Test.Pool"; }
+	[[nodiscard]] uint64 GetBudgetBytes () const override { return Budget; }
+	[[nodiscard]] uint64 GetResidentBytes () const override { return Resident; }
+	void TickCpu (const SResidencyContext& /*Context*/) override { ++Ticks; }
+	uint64 Trim (uint64 /*BytesToFree*/, ETrimReason /*Reason*/) override { return 0u; }
+	[[nodiscard]] bool IsIdle () const override { return true; }
+
+	// Routes Type's charges here: Finalize charges the owner, an Unload of a payload that is not a swap's old one or an
+	// unswapped shadow's drops it, and every unload is recorded in order.
+	void Attach (test::CTestAssetType& Type)
+	{
+		Type.Pool = this;
+		Type.FinalizeHook = [this] (const SFinalizeContext& Ctx) { Charge(Ctx.Owner); };
+		Type.UnloadHook = [this] (const SUnloadContext& Ctx)
+		{
+			Unloads.push_back(Ctx.Id);
+			if (!Ctx.bSwapped && Ctx.Slot == Ctx.Owner)
+			{
+				Drop(Ctx.Owner);
+			}
+		};
+	}
+
+	uint64 Budget = ~0ull;
+	uint64 Resident = 0u;
+	uint32 Ticks = 0u;
+	std::vector<SAssetId64> Unloads;
+
+private:
+	static uint64 KeyOf (HAsset Slot) noexcept { return (static_cast<uint64>(Slot.Generation) << 32u) | Slot.Index; }
+
+	void Charge (HAsset Slot)
+	{
+		uint64& charge = Charges[KeyOf(Slot)];
+		Resident = Resident - charge + ChargePerSlot;
+		charge = ChargePerSlot;
+	}
+
+	void Drop (HAsset Slot)
+	{
+		const auto it = Charges.find(KeyOf(Slot));
+		if (it != Charges.end())
+		{
+			Resident -= it->second;
+			Charges.erase(it);
+		}
+	}
+
+	std::map<uint64, uint64> Charges;
+};
+
+CStreamableHandle RequestAt (CStreamableTestWorld& World, SAssetId64 Id, ELoadPriority Priority)
+{
+	return World.Get().Request(std::span<const SAssetId64>(&Id, 1u), Priority);
+}
+
+// A request at its own priority, completed by bare waits (WaitUntilComplete would escalate it to High).
+CStreamableHandle LoadAt (CStreamableTestWorld& World, SAssetId64 Id, ELoadPriority Priority)
+{
+	CStreamableHandle handle = RequestAt(World, Id, Priority);
+	EXPECT_TRUE(WaitFor(World, [&] { return handle.IsComplete(); }));
+	return handle;
+}
+}
+
+// Decision 49: the manager evicts a second pool's Cached slots in the full Pump's step 8 while that pool is over budget, in
+// §8.7's order (load priority, last-used frame, reload cost, id), each a real slot unload that drops the pool's charge;
+// a re-request of an evicted asset decodes and finalizes it again; the CpuData pool's own Cached slot is left alone.
+TEST(StreamablePools, AnotherPoolsCachedSlotsAreEvictedInEvictionOrderWhileItIsOverBudget)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);   // Normal, cached first
+	const SAssetId64 b = TestId(2u);   // Background, cached last
+	const SAssetId64 c = TestId(3u);   // Background, cached first, costly
+	const SAssetId64 d = TestId(4u);   // Background, cached first, cheap
+	const SAssetId64 m = TestId(5u);   // a CpuData asset (the model type names no pool)
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccccc" });
+	world.AddAsset(d, test::STestAssetTypes::BlobIndex, { "d" });
+	world.AddAsset(m, test::STestAssetTypes::ModelIndex, { "model" });
+	{
+		CStreamableHandle hm = LoadAt(world, m, ELoadPriority::Background);
+		CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+		CStreamableHandle hc = LoadAt(world, c, ELoadPriority::Background);
+		CStreamableHandle hd = LoadAt(world, d, ELoadPriority::Background);
+		CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Background);
+		hm.Release();
+		ha.Release();
+		hc.Release();
+		hd.Release();
+		world.Pump();
+		world.Pump();
+	}
+	world.Pump();
+	ASSERT_EQ(world.Get().GetStats().SoftCacheCount, 5u);
+	ASSERT_EQ(pool.Resident, 4u * CFakeResidencyPool::ChargePerSlot);
+	EXPECT_GT(pool.Ticks, 0u) << "a registered pool is ticked in step 8";
+	const uint64 cpuBytes = world.Get().GetStats().CpuDataResidentBytes;
+	EXPECT_GT(cpuBytes, 0u);
+	EXPECT_EQ(cpuBytes, GetCpuDataPool(world.Get()).GetSoftCacheBytes()) << "only the model is CpuData's";
+
+	pool.Budget = 25u;   // two of the four must go
+	world.Pump();
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d, c })) << "Background before Normal, then the cheaper of the older";
+	EXPECT_LE(pool.Resident, pool.Budget);
+	EXPECT_EQ(pool.Resident, 2u * CFakeResidencyPool::ChargePerSlot) << "no more than the budget asks for";
+	EXPECT_FALSE(assets::detail::FindResident(d).IsValid());
+	EXPECT_TRUE(assets::detail::FindResident(b).IsValid());
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 2u);
+
+	pool.Budget = 0u;
+	world.Pump();
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d, c, b, a })) << "b, last used later, then a, the Normal one";
+	EXPECT_EQ(pool.Resident, 0u);
+	EXPECT_TRUE(assets::detail::FindResident(m).IsValid()) << "CpuData's Cached slot is not this pool's to evict";
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, cpuBytes);
+	EXPECT_EQ(GetCpuDataPool(world.Get()).GetEvictionsTotal(), 0u);
+	EXPECT_EQ(world.Get().GetStats().EvictionsTotal, 0u) << "the stats count CpuData's evictions, as before";
+
+	pool.Budget = ~0ull;
+	const uint32 decodes = world.Types.Blob.Decodes;
+	const uint32 finalizes = world.Types.Blob.Finalizes;
+	CStreamableHandle again = LoadAt(world, d, ELoadPriority::Normal);
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(world.TextOf(again.GetSlot()), "d");
+	EXPECT_EQ(world.Types.Blob.Decodes, decodes + 1u) << "an evicted asset loads anew: decoded";
+	EXPECT_EQ(world.Types.Blob.Finalizes, finalizes + 1u) << "and finalized again";
+	EXPECT_EQ(pool.Resident, CFakeResidencyPool::ChargePerSlot);
+	world.Handles.push_back(std::move(again));
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 49: a Normal request is held while the pool its asset loads into is over budget - a request of another pool's
+// asset is not - and admitted in the step 8 that evicted enough; a High request goes at once, its overrun logged naming the
+// pool.
+TEST(StreamablePools, ANormalRequestIsHeldWhileItsAssetsPoolIsOverBudgetAndAdmittedAfterTheEviction)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 c = TestId(3u);
+	const SAssetId64 d = TestId(4u);
+	const SAssetId64 m = TestId(5u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bbbb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccc" });
+	world.AddAsset(d, test::STestAssetTypes::BlobIndex, { "dddd" });
+	world.AddAsset(m, test::STestAssetTypes::ModelIndex, { "model" });
+	pool.Budget = 15u;
+	CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+	CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Normal);
+	ASSERT_EQ(pool.Resident, 20u) << "over budget, every slot held";
+	world.Pump();
+	EXPECT_EQ(pool.Resident, 20u) << "a held slot is never evicted";
+
+	CStreamableHandle hc = RequestAt(world, c, ELoadPriority::Normal);
+	EXPECT_FALSE(hc.IsComplete());
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "held: its pool is over budget";
+	EXPECT_EQ(world.StateOf(hc.GetSlot()), EAssetState::Queued) << "a reserved slot, no load";
+	CStreamableHandle hm = LoadAt(world, m, ELoadPriority::Normal);
+	EXPECT_FALSE(hm.HasFailures()) << "CpuData is under its budget: another pool's pressure holds nothing of it";
+	EXPECT_FALSE(hc.IsComplete()) << "a wait round admits nothing while the pool stays over budget";
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u);
+
+	ha.Release();
+	world.Pump();   // step 1: a goes Cached; step 8: evicted, the pool back under budget, then c admitted
+	EXPECT_FALSE(assets::detail::FindResident(a).IsValid());
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u);
+	ASSERT_TRUE(WaitFor(world, [&] { return hc.IsComplete(); }));
+	EXPECT_FALSE(hc.HasFailures());
+	EXPECT_EQ(world.TextOf(hc.GetSlot()), "cccc");
+	EXPECT_EQ(pool.Resident, 20u);
+
+	test::CLogCapture capture;
+	CStreamableHandle hd = LoadAt(world, d, ELoadPriority::High);
+	EXPECT_FALSE(hd.HasFailures()) << "High goes at once over budget";
+	EXPECT_EQ(CountLines(capture, "Test.Pool is over its budget (20 of 15 bytes): a High request"), 1u);
+	world.Handles.push_back(std::move(hb));
+	world.Handles.push_back(std::move(hc));
+	world.Handles.push_back(std::move(hd));
+	world.Handles.push_back(std::move(hm));
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 49 with CpuData's behaviour kept exactly: a request CpuData's budget holds is admitted in the very step 8 whose
+// eviction brought CpuData back under its budget, as before M8, even while another pool stays over budget - that pool holds
+// only the requests of its own assets (AdmitRequest asks each request's pools).
+TEST(StreamablePools, ACpuDataRequestIsAdmittedInTheStepEightThatFreedCpuDataWhileAnotherPoolStaysOverBudget)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 m1 = TestId(5u);
+	const SAssetId64 m2 = TestId(6u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bbbb" });
+	world.AddAsset(m1, test::STestAssetTypes::ModelIndex, { "model one" });
+	world.AddAsset(m2, test::STestAssetTypes::ModelIndex, { "model two" });
+	pool.Budget = 15u;
+	CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+	CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Normal);
+	ASSERT_EQ(pool.Resident, 20u) << "the second pool over its budget, every slot of it held";
+	CStreamableHandle h1 = LoadAt(world, m1, ELoadPriority::Normal);
+	ASSERT_FALSE(h1.HasFailures());
+	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	const uint64 cpuBudget = cpu.GetBudgetBytes();
+	cpu.SetBudgetBytes(0u);   // CpuData over its budget too, its one slot held
+	world.Pump();
+
+	CStreamableHandle h2 = RequestAt(world, m2, ELoadPriority::Normal);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "held: CpuData is over its budget";
+	h1.Release();
+	world.Pump();   // step 1: m1 goes Cached; step 8: evicted, CpuData under its budget again, then m2 admitted
+	EXPECT_FALSE(assets::detail::FindResident(m1).IsValid()) << "m1 evicted";
+	EXPECT_EQ(pool.Resident, 20u) << "the other pool still over its budget";
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u) << "admitted in the Pump that freed CpuData, not the next";
+	cpu.SetBudgetBytes(cpuBudget);
+	ASSERT_TRUE(WaitFor(world, [&] { return h2.IsComplete(); }));
+	EXPECT_FALSE(h2.HasFailures());
+	world.Handles.push_back(std::move(ha));
+	world.Handles.push_back(std::move(hb));
+	world.Handles.push_back(std::move(h2));
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 49 in a wait round: a request held only by another pool's budget cannot progress in a wait (a wait never
+// evicts, §8.11), so a bounded wait on it returns false at once, with one "wait cannot progress" line, while CpuData is
+// under its budget - long before its timeout, which only bounds a regression.
+TEST(StreamablePools, AWaitOnARequestHeldByAnotherPoolsBudgetReturnsAtOnceWhileCpuDataIsUnderItsBudget)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 c = TestId(3u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bbbb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccc" });
+	pool.Budget = 15u;
+	CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+	CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Normal);
+	ASSERT_EQ(pool.Resident, 20u);
+	CStreamableHandle hc = RequestAt(world, c, ELoadPriority::Normal);
+	ASSERT_EQ(world.Get().GetStats().AdmissionWaiting, 1u);
+	const CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	ASSERT_LE(cpu.GetResidentBytes(), cpu.GetBudgetBytes()) << "CpuData under its budget: only the other pool holds c";
+
+	test::CLogCapture capture;
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_FALSE(world.Get().PumpUntil([&] { return hc.IsComplete(); }, 10.0));
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 2.0) << "at once, not at the timeout";
+	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "still held";
+	world.Handles.push_back(std::move(ha));
+	world.Handles.push_back(std::move(hb));
+	world.Handles.push_back(std::move(hc));
+	world.Engine().UnregisterPool(pool);
+}
+
+#if FRT_WITH_DEV_TOOLS
+// The dev seam (decision 49): CEngineAccess::TrimPool runs the manager's eviction walk over one pool - with ~0ull and
+// Budget every Cached slot of it, in §8.7's order, each a real slot unload - and leaves another pool's Cached slots alone;
+// a bounded trim stops once it freed its bytes.
+TEST(StreamablePools, TrimPoolEvictsEveryCachedSlotOfItsPoolInOrderAndNoneOfAnother)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);   // Normal, cached first
+	const SAssetId64 b = TestId(2u);   // Background, cached last
+	const SAssetId64 c = TestId(3u);   // Background, cached first, costly
+	const SAssetId64 d = TestId(4u);   // Background, cached first, cheap
+	const SAssetId64 m = TestId(5u);   // a CpuData asset
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccccc" });
+	world.AddAsset(d, test::STestAssetTypes::BlobIndex, { "d" });
+	world.AddAsset(m, test::STestAssetTypes::ModelIndex, { "model" });
+	{
+		CStreamableHandle hm = LoadAt(world, m, ELoadPriority::Background);
+		CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+		CStreamableHandle hc = LoadAt(world, c, ELoadPriority::Background);
+		CStreamableHandle hd = LoadAt(world, d, ELoadPriority::Background);
+		CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Background);
+		hm.Release();
+		ha.Release();
+		hc.Release();
+		hd.Release();
+		world.Pump();
+		world.Pump();
+	}
+	world.Pump();
+	ASSERT_EQ(world.Get().GetStats().SoftCacheCount, 5u);
+	ASSERT_EQ(pool.Resident, 4u * CFakeResidencyPool::ChargePerSlot) << "under its budget: step 8 evicted nothing";
+	const uint64 cpuBytes = world.Get().GetStats().CpuDataResidentBytes;
+
+	EXPECT_EQ(world.Engine().TrimPool(pool, 1u, ETrimReason::Budget), CFakeResidencyPool::ChargePerSlot) << "one slot frees the byte";
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d }));
+	EXPECT_EQ(world.Engine().TrimPool(pool, ~0ull, ETrimReason::Budget), 3u * CFakeResidencyPool::ChargePerSlot);
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d, c, b, a })) << "§8.7's order, every Cached slot";
+	EXPECT_EQ(pool.Resident, 0u);
+	EXPECT_FALSE(assets::detail::FindResident(a).IsValid());
+	EXPECT_TRUE(assets::detail::FindResident(m).IsValid()) << "CpuData's Cached slot is not this pool's";
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, cpuBytes);
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 4u) << "each a real slot unload";
+	world.Engine().UnregisterPool(pool);
+}
+#endif
+
+
+// ---------------- The reload contexts (M8 decision 19) ----------------
+
+namespace
+{
+struct SFinalizeSeen
+{
+	HAsset Slot;
+	HAsset Owner;
+	SIssueOrder Order;
+};
+
+struct SUnloadSeen
+{
+	HAsset Slot;
+	HAsset Owner;
+	bool bSwapped = false;
+};
+
+// Records what the Blob type's Finalize and Unload were told.
+struct SContextRecorder
+{
+	std::vector<SFinalizeSeen> Finalizes;
+	std::vector<SUnloadSeen> Unloads;
+
+	void Attach (test::CTestAssetType& Type)
+	{
+		Type.FinalizeHook = [this] (const SFinalizeContext& Ctx) { Finalizes.push_back(SFinalizeSeen { Ctx.Slot, Ctx.Owner, Ctx.IssueOrder }); };
+		Type.UnloadHook = [this] (const SUnloadContext& Ctx) { Unloads.push_back(SUnloadSeen { Ctx.Slot, Ctx.Owner, Ctx.bSwapped }); };
+	}
+};
+}
+
+// Decision 19: a load's Finalize is told its own slot as Owner and its issue order; a reload's shadow, a hidden slot of its
+// own, finalizes with the live slot it swaps into as Owner; the swap unloads the old payload with that slot, bSwapped.
+TEST(StreamableReloadContexts, AShadowFinalizesForItsOwnerAndTheSwapsUnloadSaysSwapped)
+{
+	CStreamableTestWorld world(ManualDev());
+	SContextRecorder seen;
+	seen.Attach(world.Types.Blob);
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	CStreamableHandle held = RequestAt(world, a, ELoadPriority::Normal);
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset slot = held.GetSlot();
+	ASSERT_EQ(seen.Finalizes.size(), 1u);
+	EXPECT_EQ(seen.Finalizes[0].Slot, slot);
+	EXPECT_EQ(seen.Finalizes[0].Owner, slot) << "Owner is Slot for every load but a shadow's";
+	EXPECT_NE(seen.Finalizes[0].Order.Request, ~0ull) << "the load's place in issue order";
+	world.Pump();
+
+	world.SetChunks(a, { "v2" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Pump();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Types.Blob.Finalizes == 2u; }));
+	ASSERT_EQ(seen.Finalizes.size(), 2u);
+	EXPECT_NE(seen.Finalizes[1].Slot, slot) << "the shadow is a hidden slot of its own";
+	EXPECT_EQ(seen.Finalizes[1].Owner, slot) << "it finalizes for the slot it swaps into";
+	EXPECT_GT(seen.Finalizes[1].Order, seen.Finalizes[0].Order) << "issued after the first load";
+	EXPECT_TRUE(seen.Unloads.empty());
+
+	world.Pump();   // step 7: the swap
+	ASSERT_EQ(world.TextOf(slot), "v2");
+	ASSERT_EQ(seen.Unloads.size(), 1u);
+	EXPECT_EQ(seen.Unloads[0].Slot, slot) << "the old payload unloads with its own slot";
+	EXPECT_EQ(seen.Unloads[0].Owner, slot);
+	EXPECT_TRUE(seen.Unloads[0].bSwapped);
+	world.Handles.push_back(std::move(held));
+}
+
+// Decision 19: a finalized shadow that a newer change supersedes before its swap unloads with its own slot and its owner -
+// Slot != Owner, not swapped - and the newer shadow's swap then unloads the old payload, bSwapped.
+TEST(StreamableReloadContexts, ASupersededShadowUnloadsForItsOwnerUnswapped)
+{
+	CStreamableTestWorld world(ManualDev());
+	SContextRecorder seen;
+	seen.Attach(world.Types.Blob);
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	CStreamableHandle held = RequestAt(world, a, ELoadPriority::Normal);
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset slot = held.GetSlot();
+	world.Pump();
+
+	world.SetChunks(a, { "v2" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Pump();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Types.Blob.Finalizes == 2u; }));   // a wait swaps nothing (§8.11)
+	const HAsset firstShadow = seen.Finalizes.back().Slot;
+
+	world.SetChunks(a, { "v3" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Pump();   // the newer change wins: the finalized shadow is freed before it swaps
+	ASSERT_EQ(seen.Unloads.size(), 1u);
+	EXPECT_EQ(seen.Unloads[0].Slot, firstShadow);
+	EXPECT_EQ(seen.Unloads[0].Owner, slot) << "a shadow's payload, for the slot it would have swapped into";
+	EXPECT_FALSE(seen.Unloads[0].bSwapped);
+	EXPECT_EQ(world.TextOf(slot), "v1") << "the published payload untouched";
+
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Types.Blob.Finalizes == 3u; }));
+	world.Pump();
+	EXPECT_EQ(world.TextOf(slot), "v3");
+	ASSERT_EQ(seen.Unloads.size(), 2u);
+	EXPECT_EQ(seen.Unloads[1].Slot, slot);
+	EXPECT_EQ(seen.Unloads[1].Owner, slot);
+	EXPECT_TRUE(seen.Unloads[1].bSwapped);
+	world.Handles.push_back(std::move(held));
 }

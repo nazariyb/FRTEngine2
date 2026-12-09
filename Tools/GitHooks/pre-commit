@@ -16,9 +16,9 @@
 #   4. portable paths on staged names: case-only collisions in the index and between index and disk
 #      (PATH001; core.ignorecase=true hides a case rename made in Explorer), and names illegal on a
 #      supported platform (PATH002);
-#   5. BUILD003, in an engine checkout, when a staged path is under Core/Source: a builder's sources are
-#      wherever its code is (the shader builder's are in Core/Source/Graphics), and check-builders is one
-#      premake process;
+#   5. BUILD003, in an engine checkout, when a staged path is under Core/Source or ThirdParty: a builder's
+#      sources are wherever its code is (the shader builder's are in Core/Source/Graphics, the Texture
+#      builder's decoder is ThirdParty/Stb/stb_image.h), and check-builders is one premake process;
 #   6. validate --staged --quick --ci through AssetTool when it is built: never FRT.bat assets, which may
 #      start a build. --ci is read-only by request, so it runs beside an open editor. The project is the
 #      .frtproject at the top of the work tree, else the engine in an engine checkout together with each
@@ -220,7 +220,7 @@ else
 fi
 
 # 5.
-if [ -f Engine.frtengine ] && [ -f FRT.bat ] && tr '\0' '\n' < "$staged" | grep -q '^Core/Source/'; then
+if [ -f Engine.frtengine ] && [ -f FRT.bat ] && tr '\0' '\n' < "$staged" | grep -q -e '^Core/Source/' -e '^ThirdParty/'; then
 	if ! ./FRT.bat check-builders > "$scratch/builders" 2>&1; then
 		cat "$scratch/builders"
 		failed=1

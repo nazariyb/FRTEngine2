@@ -54,7 +54,8 @@
 
 namespace frt::test::material_stage
 {
-// A 1x1 RGBA PNG: what a material's texture references point at (never decoded: textures load by path until M8).
+// A 1x1 RGBA PNG: what a material's texture references point at; nothing here claims or builds it (since M8 a decided
+// texture is its id, which only the GPU scene claims).
 inline constexpr uint8 TinyPng[] = {
 	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
 	0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
@@ -111,8 +112,10 @@ public:
 		bool bWriter = true;            // the project's asset writer (false: a guest, read-only)
 		bool bWatcher = false;          // a file watcher over every mount, for reloads
 		bool bAttach = true;            // the façade attached with the stage's parts, as CEngine attaches it
-		bool bBypassLoader = false;     // the façade attached with -Assets:Loader=0 (decision 25)
 		bool bWaitForScan = true;
+		// The I/O backend to read through (the caller's, outliving the stage: a CFakeIoBackend wrapping a blocking one lands
+		// the GpuTextures pool's GPU writes, M8); null: the blocking backend.
+		platform::IIoBackend* Backend = nullptr;
 	};
 
 	// A scratch project named Name: Engine/ and Project/ with rule files and current migrations, a DDC beside them.
@@ -188,6 +191,7 @@ public:
 		desc.Mode = EAssetStageMode::Dev;
 		desc.Config = &Config;
 		desc.Pool = &Pool;
+		desc.Backend = Options.Backend;
 		desc.bHostBackend = false;
 		desc.Mounts = Mounts;
 		desc.Watcher = Options.bWatcher ? Watcher.get() : nullptr;
@@ -205,20 +209,18 @@ public:
 		}
 		if (Options.bAttach)
 		{
-			MaterialTestAccess().Attach(MakeAttach(Options.bBypassLoader));
+			MaterialTestAccess().Attach(MakeAttach());
 		}
 		return {};
 	}
 
 	// What CEngine attaches the façade with (decision 48).
-	[[nodiscard]] graphics::SMaterialLibraryAttach MakeAttach (bool bBypassLoader = false) const
+	[[nodiscard]] graphics::SMaterialLibraryAttach MakeAttach () const
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &Stage->GetAssets();
 		attach.GlobalSet = &Stage->GetGlobalAssets();
 		attach.Bridge = Stage->GetMaterialBridge();
-		attach.bBypassLoader = bBypassLoader;
-		attach.Builds = Stage->GetBuildService();
 		return attach;
 	}
 

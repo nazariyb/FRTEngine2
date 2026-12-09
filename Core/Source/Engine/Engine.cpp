@@ -362,9 +362,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 	}
 #endif
-	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), *WorkerPool, shaderCache, FileWatcher.get());
-	// The renderer's one attach point (M6 decision 10): the I/O backend gets the device, the scene's GPU tick the manager.
-	Graphics->Renderer->AttachAssets(AssetStage->GetStreamableManager());
+	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), shaderCache, FileWatcher.get());
+	// The renderer's one attach point (M6 decision 10, M8 decision 5): the I/O backend gets the device, the scene's GPU tick
+	// the manager, the GpuTextures pool is registered and installed, and the scene claims material textures through it.
+	Graphics->Renderer->AttachAssets(&AssetStage->GetAssets());
 	Graphics->Renderer->Resize(display.FullscreenMode == EFullscreenMode::Fullscreen);
 	DisplayOptions = Graphics->Renderer->GetDisplayOptions();
 	// Clamp the config's monitor index before anything indexes per-monitor data with it.
@@ -381,16 +382,14 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, the stage's Global
-	//     set and its material bridge, so materials load as frt.Material assets; the material-use recording (decision 9:
+	//     set and its material bridge, so materials load as frt.Material assets; and the material-use recording (decision 9:
 	//     [Assets] RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library,
-	//     or when it goes first); and in dev hosts -Assets:Loader=0, the bypass through the build service (decision 25,
-	//     until M8). ShutDownAssetStage detaches it before the stage goes.
+	//     or when it goes first). ShutDownAssetStage detaches it before the stage goes.
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &AssetStage->GetAssets();
 		attach.GlobalSet = &AssetStage->GetGlobalAssets();
 		attach.Bridge = AssetStage->GetMaterialBridge();
-		const bool bLoader = Config.Get("Assets", "Loader", true);
 		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
 #if FRT_WITH_DEV_TOOLS
 		if (!recordFile.IsEmpty())
@@ -409,28 +408,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 					FString::FromPath(attach.RecordFile, EPathStyle::Generic));
 			}
 		}
-		attach.Builds = AssetStage->GetBuildService();
-		if (!bLoader)
-		{
-			attach.bBypassLoader = attach.Builds != nullptr;
-			if (attach.bBypassLoader)
-			{
-				log::Info(log::Assets, "materials: the streamable manager is bypassed ([Assets] Loader=0): each loads through the build "
-					"service's EnsureNow and its DDC value, until M8");
-			}
-			else
-			{
-				log::Warning(log::Assets, "[Assets] Loader=0 is ignored: this stage has no build service (cooked mode)");
-			}
-		}
 #else
 		if (!recordFile.IsEmpty())
 		{
 			log::Info(log::Assets, "[Assets] RecordMaterialUses is ignored: Release builds record no material uses");
-		}
-		if (!bLoader)
-		{
-			log::Info(log::Assets, "[Assets] Loader=0 is ignored: Release loads materials through the asset manager");
 		}
 #endif
 		graphics::CMaterialLibrary::CEngineAccess(GetMaterials()).Attach(attach);
@@ -488,6 +469,15 @@ assets::CAssetRegistry* CEngine::GetAssetRegistry ()
 
 void CEngine::UnloadGameModuleForExit ()
 {
+#if !defined(FRT_HEADLESS)
+	// M8 decision 16: the GPU scene's texture claims go before any leak report (both exit paths come here: ShutDown and the
+	// editor's project-manager fallback, before ShutDownAssetStage detaches the renderer), so the renderer's claims are no
+	// leak; the pool keeps its resources until the detach.
+	if (Graphics && Graphics->Renderer)
+	{
+		Graphics->Renderer->ReleaseAssetClaims();
+	}
+#endif
 	// Decision 6: the build service and the registry quiesce (the exit snapshot keeps the game's type tables, their types
 	// still bound), then the game module unloads through its barrier, which destroys every game payload with the old code.
 	// No stage component goes; the stage keeps pumping engine-only work. The host has destroyed what holds the module's code.
@@ -590,7 +580,7 @@ void CEngine::ShutDown ()
 		MountTable.reset();
 	}
 	Clock.reset();
-	// After the renderer, whose decodes it may still be running: drains (drops what is queued, waits
+	// After the renderer and the asset stage, whose work it may still be running: drains (drops what is queued, waits
 	// for what runs, destroys every completion left) and joins the threads.
 	WorkerPool.reset();
 	// After the pool's drain: nothing can be reading or filling it any more (DerivedDataCache.h).
