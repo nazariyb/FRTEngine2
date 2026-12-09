@@ -23,7 +23,13 @@
 // stbi_load_from_file (TextureManager.cpp), so there is no STBI_WINDOWS_UTF8.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ASSERT(x) frt_assert(x)
+// stb calls MSVC's __cpuid(int[4], int). Under clang (the editor's reader of this code) DirectXMath
+// has brought in <cpuid.h>, where __cpuid is a macro of five arguments; without it the call reaches
+// the function of that name. MSVC has no such macro, and the two pragmas do nothing there.
+#pragma push_macro("__cpuid")
+#undef __cpuid
 #include <stb_image.h>
+#pragma pop_macro("__cpuid")
 
 #include "Render/MaterialLibrary.h"
 

@@ -11,38 +11,6 @@
 
 namespace frt::graphics
 {
-struct FRT_CORE_API SDisplayOptions
-{
-public:
-	std::vector<uint8> ResolutionOptionNums;
-	std::vector<uint8> RefreshRateOptionNums;
-	std::vector<FString> OutputsNames;
-	std::vector<struct SRect> OutputsRects;
-
-	std::vector<struct SResolution> Resolutions;
-	std::vector<uint64> RefreshRates;
-
-	uint8 OutputsNum = 0;
-	uint8 Padding[7];
-
-	static constexpr int32 DefaultIndex = 0;
-
-public:
-	[[nodiscard]] const std::vector<FString>& GetNames () const { return OutputsNames; }
-	[[nodiscard]] SResolution GetFullscreenResolution (uint8 OutputIndex) const;
-
-	[[nodiscard]] std::span<const SResolution> GetResolutions(uint8 OutputIndex) const;
-	[[nodiscard]] std::span<const uint64> GetRefreshRates(uint8 OutputIndex, int32 ResolutionIndex) const;
-	[[nodiscard]] int32 GetResolutionIndex	(uint8 OutputIndex, const struct SResolution& Resolution) const;
-	[[nodiscard]] int32 GetResolutionIndex	(uint8 OutputIndex, uint16 Width, uint16 Height) const;
-	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, FStringView RefreshRateTxt) const;
-	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, uint32 RefreshRate) const;
-	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, uint32 Numerator, uint32 Denominator) const;
-
-	[[nodiscard]] uint8 ClampMonitorIndex (int32 InMonitorIndex) const;
-};
-
-
 struct SRect
 {
 	int64 Left;
@@ -78,7 +46,10 @@ public:
 	// TODO: use vec, but figure out what's wrong with its include
 	// template <concepts::Numerical N = uint16>
 	// [[nodiscard]] math::TVector2<N> Get() const { return { (N)Width, (N)Height }; }
-	[[nodiscard]] struct { uint16 W; uint16 H; } Get() const { return { Width, Height }; }
+	// Named, and not defined in Get's return type: the standard has no type defined there, and
+	// clang (the editor's reader of this code) rejects what MSVC lets through.
+	struct SSize { uint16 W; uint16 H; };
+	[[nodiscard]] SSize Get() const { return { Width, Height }; }
 	[[nodiscard]] uint16 GetWidth () const { return Width; }
 	[[nodiscard]] uint16 GetHeight () const { return Height; }
 	[[nodiscard]] uint16 IsValid () const { return bValid; }
@@ -115,4 +86,36 @@ inline bool operator == (const SResolution& Lhs, const SResolution& Rhs)
 		&& Lhs.GetWidth() == Rhs.GetWidth()
 		&& Lhs.GetHeight() == Rhs.GetHeight();
 }
+
+
+struct FRT_CORE_API SDisplayOptions
+{
+public:
+	std::vector<uint8> ResolutionOptionNums;
+	std::vector<uint8> RefreshRateOptionNums;
+	std::vector<FString> OutputsNames;
+	std::vector<SRect> OutputsRects;
+
+	std::vector<SResolution> Resolutions;
+	std::vector<uint64> RefreshRates;
+
+	uint8 OutputsNum = 0;
+	uint8 Padding[7];
+
+	static constexpr int32 DefaultIndex = 0;
+
+public:
+	[[nodiscard]] const std::vector<FString>& GetNames () const { return OutputsNames; }
+	[[nodiscard]] SResolution GetFullscreenResolution (uint8 OutputIndex) const;
+
+	[[nodiscard]] std::span<const SResolution> GetResolutions(uint8 OutputIndex) const;
+	[[nodiscard]] std::span<const uint64> GetRefreshRates(uint8 OutputIndex, int32 ResolutionIndex) const;
+	[[nodiscard]] int32 GetResolutionIndex	(uint8 OutputIndex, const SResolution& Resolution) const;
+	[[nodiscard]] int32 GetResolutionIndex	(uint8 OutputIndex, uint16 Width, uint16 Height) const;
+	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, FStringView RefreshRateTxt) const;
+	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, uint32 RefreshRate) const;
+	[[nodiscard]] int32 GetRefreshRateIndex	(uint8 OutputIndex, uint32 Numerator, uint32 Denominator) const;
+
+	[[nodiscard]] uint8 ClampMonitorIndex (int32 InMonitorIndex) const;
+};
 }

@@ -117,7 +117,15 @@ public:
 
 	using FFaultHook = std::function<SReadFault (const SReadInfo&)>;
 
-	explicit CFakeIoBackend (const SDesc& InDesc = SDesc {})
+	// Two constructors, not one with "= SDesc {}": a default argument is read before the class is
+	// whole, when SDesc's own member initializers are not yet to be had. MSVC lets that through;
+	// clang (the editor's reader of this code) does not.
+	CFakeIoBackend ()
+		: CFakeIoBackend(SDesc {})
+	{
+	}
+
+	explicit CFakeIoBackend (const SDesc& InDesc)
 		: Desc(InDesc)
 	{
 		assets::CAssetHeap::EnableLiveTracking();

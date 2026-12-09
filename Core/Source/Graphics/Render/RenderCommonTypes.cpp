@@ -46,7 +46,7 @@ std::span<const uint64> frt::graphics::SDisplayOptions::GetRefreshRates(uint8 Ou
 	return std::span(RefreshRates).subspan(offset, RefreshRateOptionNums[ResolutionIndex]);
 }
 
-int32 frt::graphics::SDisplayOptions::GetResolutionIndex (uint8 OutputIndex, const struct SResolution& Resolution) const
+int32 frt::graphics::SDisplayOptions::GetResolutionIndex (uint8 OutputIndex, const SResolution& Resolution) const
 {
 	for (const auto&& [idx, value] : std::views::enumerate(GetResolutions(OutputIndex)))
 	{

@@ -828,5 +828,7 @@ bool RegisterTypeList (const STypeRegistrar& Registrar)
 		FrtReflectStructSlot(::frt::reflect::detail::TReflectCounter<__COUNTER__ - 1>()))>>::Desc =\
 		::frt::reflect::detail::TReflectBody<ReflectedType>::Value;
 
+// In parentheses: the commas between the types would otherwise split the call into several
+// arguments of a macro it is passed through (gtest's EXPECT_FALSE, under a standard preprocessor).
 #define FRT_REGISTER_TYPES(Registrar, ...)\
-	::frt::reflect::detail::RegisterTypeList<__VA_ARGS__>(Registrar)
+	(::frt::reflect::detail::RegisterTypeList<__VA_ARGS__>(Registrar))
