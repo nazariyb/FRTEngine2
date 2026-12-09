@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
+#include "Assets/AssetId.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Math/Math.h"
 
@@ -48,8 +49,10 @@ class CEditor;
  * write, so that what they check does not depend on timing: the input overrides, and with
  * [Editor] SmokeTestEdits=1 the steps that edit the project's files, for a scratch copy only (FRT.bat
  * verify makes one with FRT.bat new, and a copy of the shaders it names with [Render] ShaderRoot):
- * one of the project's materials is rewritten and must reload (its Version goes up, its new value
- * shows), one shader include gets a comment and exactly the programs that include it must be
+ * one of the project's materials is rewritten and must reload through the asset pipeline - polled each
+ * frame until its Version rose, at most DataEditTimeoutSeconds, then its new value shows at the same
+ * address ("[smoke] ok <file> reloaded: version <a> -> <b>, roughness <r>, after <n> frames") -, one
+ * shader include gets a comment and exactly the programs that include it must be
  * rebuilt, and a metaless PNG is added to Content/ and the lifecycle must create its meta through the
  * copy's VCS provider ("[smoke] ok the lifecycle created SmokeTest<Provider>.png.meta through the
  * <Provider> provider ..."; such a run is the copy's writer, Engine/Automation.h). They refuse, and
@@ -65,6 +68,23 @@ class CEditor;
  * offers the `assets fix --engine` command for a META001 on /Engine and no fix-it it could apply in a
  * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
  * Assets panel.
+ *
+ * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): at the end of the first
+ * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
+ * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material whose GPU entry that Update
+ * drew has its entry's Version and table row (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
+ * counted apart as undrawn, not compared), reported the frame after: "[smoke] ok material entries: <n> checked after
+ * <what>", n the entries compared, a count FRT.bat verify records per template.
+ *
+ * And the inspector over materials (asset-manager M7 decision 26; piece V7): in a project with Blank's Floor material (by
+ * its meta's GUID) the inspector opens it - read-only in place, editable on a scratch copy - and draws every field of
+ * frt.Material, its albedo colour the one the live material holds ("[smoke] ok inspector: Floor.frt (frt.Material)
+ * read-only, <n> fields ..."). With [Editor] SmokeTestEdits on a scratch copy, once the scene's inspector edits are done,
+ * the inspector edits the roughness of the project's loaded material with the second path (the first is the material the
+ * reload step rewrites): the unsaved edit shows in the live material through a transient build while the file is
+ * unchanged, Undo restores the live value and leaves the document clean, Redo and Save write the file canonically, apart
+ * from what it was in that one key's line - each step polled every frame until the live material shows it, at most
+ * DataEditTimeoutSeconds ("[smoke] ok material inspector: ..."), and the material entries checked after the edit.
  */
 class CEditorSmokeTest
 {
@@ -105,7 +125,18 @@ private:
 	// [Editor] SmokeTestEdits: checks that the files to edit are a scratch copy's, picks them, watches.
 	void BeginFileEdits (CEngine& Engine);
 	void EditMaterial (CEngine& Engine);
-	void CheckMaterialReloaded ();
+	// Each frame after EditMaterial until its Version rose (then the value and the address) or the deadline passed.
+	void UpdateMaterialReload (CEngine& Engine);
+	// The GPU scene's material entries checked (CGpuScene::CheckMaterialEntries) at the end of the next rendered Update and
+	// reported the frame after: armed after the world's build, a module reload, the material reload.
+	void ArmMaterialEntriesCheck (CEngine& Engine, FStringView After);
+	void UpdateMaterialEntriesCheck (CEngine& Engine);
+	// The inspector over Blank's Floor material (opened, then checked a few frames later; a project without it skips).
+	void OpenFloorMaterial (CEditor& Editor, CEngine& Engine);
+	void CheckFloorMaterial (CEditor& Editor, CEngine& Engine);
+	// [Editor] SmokeTestEdits: the inspector's edit of a material's roughness, Undo, Redo and Save, one step per frame.
+	void BeginMaterialInspectorEdit ();
+	void UpdateMaterialInspectorEdit (CEditor& Editor, CEngine& Engine);
 	void EditShaderInclude (CEngine& Engine);
 	void CheckProgramsRebuilt (CEngine& Engine);
 	// A metaless PNG added once /Project's provider is known, then its meta awaited (each frame until done).
@@ -141,8 +172,29 @@ private:
 	bool bEditFiles = false;                   // asked for
 	bool bCanEditFiles = false;                // and the files are a scratch copy's
 	const graphics::SMaterial* EditedMaterial = nullptr;   // the material library keeps it alive
+	assets::SAssetId64 EditedMaterialId;       // its id in the material bridge, which must keep that address
 	uint32 MaterialVersion = 0u;
 	float EditedRoughness = 0.0f;
+	bool bAwaitingMaterialReload = false;      // EditMaterial wrote it; UpdateMaterialReload polls
+	uint64 MaterialEditFrame = 0u;             // the engine frame it was written in
+	uint64 MaterialDeadline = 0u;              // platform::ReadTimestamp ticks
+	// ---- the material entries' check (CGpuScene::CheckMaterialEntries) ----
+	FString EntriesCheckAfter;                 // what it follows ("the world was built"); empty: none armed
+	// ---- the inspector over materials (M7 decision 26) ----
+	assets::SAssetId FloorMaterial;            // Blank's Floor, while the inspector shows it in place
+	FString FloorMaterialPath;                 // its mount path
+	enum class EInspectorEditStep : uint8 { Idle, AwaitTurn, AwaitDocument, AwaitEdit, AwaitUndo, AwaitSave, Done };
+	EInspectorEditStep InspectorEditStep = EInspectorEditStep::Idle;
+	uint64 InspectorEditDeadline = 0u;          // platform::ReadTimestamp ticks
+	uint64 InspectorEditFrame = 0u;            // the engine frame the step's request went out in
+	const graphics::SMaterial* InspectedMaterial = nullptr;   // the material library keeps it alive
+	assets::SAssetId InspectedMaterialAsset;   // its document's id (the record's)
+	FString InspectedMaterialPath;             // its mount path
+	std::filesystem::path InspectedMaterialFile;
+	FString InspectedMaterialText;             // the file's bytes before the edit
+	float InspectedRoughness[2] = { 0.0f, 0.0f };   // the live roughness before the edit, the edit's
+	uint32 InspectedVersion = 0u;              // the live Version before the step's request
+	uint64 InspectedRevision = 0u;             // the document's revision before the step's request
 	std::filesystem::path EditedInclude;
 	uint32 IncludePrograms = 0u;               // programs that read EditedInclude
 	uint64 HotReloads = 0u;                    // the pipeline library's count before the edit

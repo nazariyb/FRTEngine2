@@ -9,6 +9,8 @@
 // inheritance chain is validated on both paths. The C++ defaults are the bottom layer of every tag (an optional the document
 // engages takes its payload type's default; a default's reference is null, M6 decision 7: no tag), and the TagSchemaHash
 // moves with an element type's default. A nested `$version` is no unknown key and no tag, and the writer keeps it ([G7]).
+// A frt.Material document's root `base:` is one Build | Declared edge without Path, no tag and no unknown key; one that is no
+// reference map to an asset is DATA009 (M7 decision 14).
 #include <gtest/gtest.h>
 
 #include "Assets/Documents/DocumentTestTypes.h"
@@ -1024,4 +1026,88 @@ TEST(GatherTest, TheTagSchemaHashMovesWithAnElementTypesDefault)
 	ASSERT_EQ(test::CScopedTestTypes::Find<gathertest::SScheduleB>(), schedule);
 	EXPECT_EQ(IntTag(Gather(schedule, reflect::InvalidTypeId, text).Tags, "Steps.Rate"), 700);
 	EXPECT_NE(ComputeTagSchemaHash(schedule), before) << "the element's default moved: the stored tags are stale";
+}
+
+// M7 decision 14: `base` is a reserved document key. A frt.Material document's root `base:` (a reference map) gathers into one
+// edge Build | Declared to the base - field path `base`, no Path flag, no tag, never Hard or Soft (the cook skips Build edges)
+// - and is no unknown key; a null base or the null reference names none; only the root's is reserved (one in a group is
+// TYPE003 as before), and on every other type the root's is TYPE003 too (DocumentImporterTest).
+TEST(GatherTest, AMaterialsRootBaseIsOneBuildDeclaredEdgeWithoutPathAndNoTag)
+{
+	const reflect::TypeId material = reflect::core_types::Get().Material;
+	const SAnalyzeResult result = Gather(material, reflect::InvalidTypeId,
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, path: /Project/Матеріали/Base.frt }\n"
+		"roughness: 0.5\n"
+		"albedo:\n"
+		"  texture: { $asset: 1b2c3d4e5f60718293a4b5c6d7e8f90a }\n");
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	ASSERT_EQ(result.Edges.size(), 2u);
+	const SEdgeDecl* texture = FindEdge(result, "albedo.texture");
+	ASSERT_NE(texture, nullptr) << "the fields' paths are the record's, whatever the base";
+	EXPECT_FALSE(HasAnyFlags(texture->Flags, EDepFlags::Build));
+	ASSERT_NE(FindEdge(result, "base"), nullptr);
+	const SEdgeDecl& edge = *FindEdge(result, "base");
+	EXPECT_EQ(edge.Flags, EDepFlags::Build | EDepFlags::Declared);
+	EXPECT_EQ(edge.FieldPath, "base");
+	EXPECT_EQ(edge.Target.Guid, *SGuid::Parse(IconGuid));
+	EXPECT_EQ(edge.Target.SubId, 0u);
+	EXPECT_EQ(edge.TargetPath, "/Project/Матеріали/Base.frt") << "the hint, for people; the edge names the id";
+	EXPECT_EQ(edge.FromSub, 0u);
+	EXPECT_EQ(FindTag(result.Tags, "base"), nullptr);
+	EXPECT_EQ(DoubleTag(result.Tags, "roughness"), 0.5);
+
+	// A sub-asset base is the builder's to judge (BUILD001 until M9a): gathering records whom it names.
+	const SAnalyzeResult sub = Gather(material, reflect::InvalidTypeId,
+		"$type: frt.Material\nbase: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, sub: \"material:Wood\" }\n");
+	ASSERT_EQ(sub.Edges.size(), 1u) << DescribeDiagnostics(sub).CStr();
+	EXPECT_EQ(sub.Edges[0].Target.SubId, MakeSubId("material:Wood"));
+	EXPECT_TRUE(sub.Edges[0].TargetPath.IsEmpty());
+
+	for (const FStringView none : { FStringView("$type: frt.Material\nbase: ~\n"), FStringView("$type: frt.Material\nbase:\n"),
+		FStringView("$type: frt.Material\nbase: { $asset: null }\n") })
+	{
+		const SAnalyzeResult empty = Gather(material, reflect::InvalidTypeId, none);
+		EXPECT_TRUE(empty.Edges.empty()) << FString(none).CStr();
+		EXPECT_TRUE(empty.Diagnostics.empty()) << FString(none).CStr() << DescribeDiagnostics(empty).CStr();
+	}
+
+	const SAnalyzeResult nested = Gather(material, reflect::InvalidTypeId,
+		"$type: frt.Material\nalbedo:\n  base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n");
+	EXPECT_TRUE(nested.Edges.empty());
+	const std::vector<const SDiagnostic*> type003 = WithCode(nested, Type003);
+	ASSERT_EQ(type003.size(), 1u) << DescribeDiagnostics(nested).CStr();
+	EXPECT_EQ(type003[0]->FieldPath, "albedo.base");
+}
+
+TEST(GatherTest, AMaterialBaseThatIsNoReferenceMapToAnAssetIsData009)
+{
+	const reflect::TypeId material = reflect::core_types::Get().Material;
+	const struct { FStringView Text; FStringView Message; } cases[] = {
+		{ "$type: frt.Material\nbase: /Project/M/Base.frt\n", "reference map" },
+		{ "$type: frt.Material\nbase: [ a, b ]\n", "reference map" },
+		{ "$type: frt.Material\nbase: { $asset: not-a-guid }\n", "malformed" },
+		{ "$type: frt.Material\nbase: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, row: Rifle }\n", "row" },
+	};
+	for (const auto& malformed : cases)
+	{
+		SCOPED_TRACE(FString(malformed.Text).CStr());
+		const SAnalyzeResult result = Gather(material, reflect::InvalidTypeId, malformed.Text);
+		EXPECT_TRUE(result.Edges.empty());
+		const std::vector<const SDiagnostic*> data009 = WithCode(result, Data009);
+		ASSERT_EQ(data009.size(), 1u) << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(data009[0]->FieldPath, "base");
+		EXPECT_EQ(data009[0]->Line, 2u);
+		EXPECT_EQ(data009[0]->Severity, ESeverity::Error);
+		EXPECT_TRUE(data009[0]->Message.View().Contains(malformed.Message)) << data009[0]->Message.CStr();
+		EXPECT_TRUE(WithCode(result, Type003).empty()) << "a malformed base is still no unknown key";
+	}
+
+	// A field's own problem after a malformed base keeps the field's path.
+	const SAnalyzeResult both = Gather(material, reflect::InvalidTypeId, "$type: frt.Material\nbase: 7\nroughness: rough\n");
+	const std::vector<const SDiagnostic*> data009 = WithCode(both, Data009);
+	ASSERT_EQ(data009.size(), 2u) << DescribeDiagnostics(both).CStr();
+	EXPECT_EQ(data009[0]->FieldPath, "base");
+	EXPECT_EQ(data009[1]->FieldPath, "roughness");
 }

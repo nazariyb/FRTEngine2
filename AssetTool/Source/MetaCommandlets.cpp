@@ -14,6 +14,10 @@
  * ledger of each root whose mounts have Safety.IdLedger on. `resave` writes `.frt` documents too: --type=<T> or
  * --redirected, with --drop-unknown=Type.Field (decision 15), each as its own commit.
  *
+ * M7 (decisions 17-19): `migrate` dispatches through the step table (Core's PlanMigrations and RunMigrations, MetaVerbs.h),
+ * each step a function, a part-split step recorded by its parts' names; `--material-uses` names the recordings the
+ * material steps compare over; `resave --references` is gone (`migrate material-refs` converts legacy references).
+ *
  * Who runs (SCommandlet::bWritesProject and bGuestRuns, Commandlets.cpp). All five take the mount's writer lock unless the
  * run is read-only, so beside another owner they exit with 4. `validate` alone runs there as a read-only guest when
  * Safety.GuestProcesses says so (§5.9): it reports, naming the owner in its META001. `validate --fix`, `fix`, `new-meta`,
@@ -492,9 +496,72 @@ int32 RunNewMeta (CCommandletContext& Context)
 	return result.Problems.empty() ? ExitSuccess : ExitProblems;
 }
 
+namespace
+{
+// What a migrate step reports (SMigrateContext::Output), on the run's streams.
+class CCommandletMigrateOutput final : public assets::IMigrateOutput
+{
+public:
+	explicit CCommandletMigrateOutput (const CCommandletContext& InContext)
+		: Context(InContext)
+	{}
+
+	void Print (FStringView Line) override { Context.Print(Line); }
+	void PrintJson (const CJsonObject& Object) override { Context.PrintJson(Object); }
+	void PrintError (FStringView Line) override { Context.PrintError(Line); }
+
+private:
+	const CCommandletContext& Context;
+};
+
 /**
- * migrate metas|--all [--dry-run]: the content migrations §14.8 lists, each recording itself in the root's
- * Schemas/Migrations.yml. M4 has `metas`; the later steps name their milestone.
+ * One step's end, after its own lines: the files it left for a person, its problems, its error, then its summary. A step a
+ * dry run did not preview (WaitsFor: the earlier step that would write first, RunMigrations) is its summary alone.
+ */
+void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
+	const assets::SMigrationStep* WaitsFor, bool bDryRun)
+{
+	if (WaitsFor != nullptr)
+	{
+		Context.Print(FString::Format("migrate {} ({}): not previewed: it runs over what migrate {} writes (run that, then preview this step)",
+			Step.Name, Root, WaitsFor->Name));
+		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", 0u)
+			.AddUInt("refused", 0u).AddBool("complete", false).AddBool("recorded", Result.bRecorded).AddBool("skipped", true)
+			.AddString("waitsFor", WaitsFor->Name).AddBool("dryRun", bDryRun));
+		return;
+	}
+	for (const FString& refused : Result.Refused)
+	{
+		Context.Print(FString::Format("  refused  {} (left as it is: it needs a person)", ToDisplayText(refused)));
+		Context.PrintJson(CJsonObject().AddString("kind", "refused").AddString("step", Step.Name).AddString("path", refused));
+	}
+	for (const SDiagnostic& problem : Result.Problems)
+	{
+		PrintProblem(Context, problem);
+	}
+	if (!Result.Error.IsEmpty())
+	{
+		Context.PrintError(FString::Format("migrate {}: {}", Step.Name, Result.Error));
+	}
+	const FString record = Result.bRecorded ? (Result.bWasRecorded ? FString::Format("{} already lists it", assets::MigrationsFile)
+			: FString::Format("recorded in {}", assets::MigrationsFile))
+		: bDryRun ? FString("a dry run: nothing written")
+		: !Result.Error.IsEmpty() ? FString("not recorded")
+		: FString::Format("not recorded: {} file(s) left as they are", Result.Refused.size());
+	Context.Print(FString::Format("migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written", record));
+	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", Result.Changed)
+		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete).AddBool("recorded", Result.bRecorded)
+		.AddBool("skipped", false).AddString("waitsFor", "").AddBool("dryRun", bDryRun));
+}
+}
+
+/**
+ * migrate <step>|--all [--dry-run] [--material-uses=<file>[,<file>...]]: the content migrations §14.8 lists, through the
+ * step table (Migrations.h; M7 decisions 17-19), each recording itself (or each available part) in the root's
+ * Schemas/Migrations.yml once complete. A named step runs whatever the root records; --all runs every pending one in order
+ * and names the ones recorded already; a step this engine cannot run yet names its milestone. --dry-run previews no step
+ * after one that would write (each waits for it). --material-uses gives the material steps the recordings they compare
+ * over. Core plans and runs (PlanMigrations, RunMigrations); this prints.
  */
 int32 RunMigrate (CCommandletContext& Context)
 {
@@ -502,41 +569,62 @@ int32 RunMigrate (CCommandletContext& Context)
 	const bool bDryRun = Context.HasOption("dry-run");
 	if (bAll == !Context.Arguments.empty() || Context.Arguments.size() > 1u)
 	{
-		return Context.Fail(ExitUsage, "migrate: takes one step or --all (migrate <step>|--all [--dry-run]; the steps: metas, material-refs, documents, "
-			"texture-colorspaces, model-materials)");
-	}
-	std::vector<const assets::SMigrationStep*> steps;
-	if (bAll)
-	{
+		FString steps;
 		for (const assets::SMigrationStep& step : assets::GetMigrationSteps())
 		{
-			if (step.bAvailable)
-			{
-				steps.push_back(&step);
-			}
+			steps += steps.IsEmpty() ? "" : ", ";
+			steps += step.Name;
+		}
+		return Context.Fail(ExitUsage, FString::Format("migrate: takes one step or --all (migrate <step>|--all [--dry-run] "
+			"[--material-uses=<file>[,<file>...]]; the steps: {})", steps));
+	}
+	std::vector<std::filesystem::path> materialUses;
+	if (Context.HasOption("material-uses") || Context.FindOption("material-uses").has_value())
+	{
+		const std::optional<FString> value = Context.FindOption("material-uses");
+		std::error_code ec;
+		const std::filesystem::path base = std::filesystem::current_path(ec);
+		FString error;
+		if (!value.has_value() || !assets::ParseMaterialUseFiles(*value, base, materialUses, error))
+		{
+			return Context.Fail(ExitUsage, FString::Format("migrate --material-uses: {}", value.has_value() ? error.View()
+				: FStringView("names no file (--material-uses=<file>[,<file>...], each a material-use recording)")));
 		}
 	}
-	else
+	const assets::SMigratePlan plan = assets::PlanMigrations(bAll ? FStringView() : Context.Arguments[0].View(), Context.GetMountRoot());
+	if (!plan.UsageError.IsEmpty())
 	{
-		const assets::SMigrationStep* step = assets::FindMigrationStep(Context.Arguments[0]);
-		if (step == nullptr)
-		{
-			return Context.Fail(ExitUsage, FString::Format("migrate: no step '{}' (metas, material-refs, documents, texture-colorspaces, "
-				"model-materials)", Context.Arguments[0]));
-		}
-		if (!step->bAvailable)
-		{
-			return Context.Fail(ExitUsage, FString::Format("migrate {}: arrives with {}; this engine has metas", step->Name, step->Milestone));
-		}
-		steps.push_back(step);
+		return Context.Fail(ExitUsage, plan.UsageError);
 	}
 	if (Context.bReadOnly && !bDryRun)
 	{
 		return RefuseReadOnly(Context, "migrate");
 	}
+	if (!plan.InternalError.IsEmpty())
+	{
+		return Context.Fail(ExitInternalError, plan.InternalError);
+	}
+	if (!plan.Error.IsEmpty())
+	{
+		return Context.Fail(ExitProblems, FString::Format("migrate: {}", plan.Error));
+	}
+
+	const FStringView root = Context.GetMountName();
+	for (const assets::SMigrationStep* step : plan.Recorded)
+	{
+		Context.Print(FString::Format("migrate {} ({}): {} lists it already: not run (migrate {} runs it again)", step->Name, root,
+			assets::MigrationsFile, step->Name));
+		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", step->Name).AddString("root", root).AddUInt("changed", 0u)
+			.AddUInt("refused", 0u).AddBool("complete", true).AddBool("recorded", true).AddBool("skipped", true).AddString("waitsFor", "")
+			.AddBool("dryRun", bDryRun));
+	}
+	if (plan.Steps.empty())
+	{
+		return ExitSuccess;
+	}
 
 	// A dry run is read-only by request (SCommandlet::ReadOnlyOption): the host took no lock, and its reader writes nothing,
-	// neither metas nor the registry's own Local/Assets files, and rolls no unfinished operation forward.
+	// neither content nor the registry's own Local/Assets files, and rolls no unfinished operation forward.
 	SRegistryRun run;
 	const bool bWriter = !Context.bReadOnly && !bDryRun;
 	if (const int32 result = OpenRegistry(Context, "migrate", { .bWriter = bWriter, .bLifecycle = true, .bRepairs = bWriter }, run); result != ExitSuccess)
@@ -544,55 +632,24 @@ int32 RunMigrate (CCommandletContext& Context)
 		return result;
 	}
 	const assets::MountId rootMount = Context.bEngineOwner ? assets::EngineMountId : assets::ProjectMountId;
-	bool bComplete = true;
-	for (const assets::SMigrationStep* step : steps)
+	CCommandletMigrateOutput output(Context);
+	assets::SMigrateContext migrate;
+	migrate.Root = Context.GetMountRoot();
+	migrate.RootMountPath = root;
+	migrate.bEngine = Context.bEngineOwner;
+	migrate.Mounts = run.Mounts.get();
+	migrate.OwnMounts = run.OwnMounts;
+	migrate.Registry = run.Registry.get();
+	migrate.Provider = run.FindProvider(rootMount);
+	migrate.Writer = run.Registry->GetRepairs() != nullptr ? run.Registry->GetRepairs()->GetWriterOf(rootMount) : nullptr;
+	migrate.bDryRun = bDryRun;
+	migrate.MaterialUseFiles = materialUses;
+	migrate.Output = &output;
+	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
+		const assets::SMigrationStep* WaitsFor)
 	{
-		// Only `metas` can be available in M4.
-		const assets::SMigrateMetasResult result = assets::MigrateMetas(*run.Registry, run.OwnMounts, Context.GetMountRoot(), run.FindProvider(rootMount), bDryRun);
-		const assets::CRegistryView& view = run.View();
-		uint32 created = 0u;
-		for (const assets::SLifecycleAction& action : result.Report.Planned)
-		{
-			if (action.Kind != assets::ELifecycleAction::CreateMeta)
-			{
-				continue;
-			}
-			const FString guid = bDryRun ? (action.Guid.IsValid() ? action.Guid.ToString() : FString("random")) : GuidOf(view, action.Path);
-			if (!bDryRun && guid.IsEmpty())
-			{
-				continue;   // not written after all: among the problems
-			}
-			++created;
-			Context.Print(FString::Format("  {}  {}  {{{}}}", bDryRun ? "would create" : "created", ToDisplayText(assets::GetMetaPath(action.Path)), guid));
-			Context.PrintJson(CJsonObject().AddString("kind", "meta").AddString("path", action.Path).AddString("meta", assets::GetMetaPath(action.Path))
-				.AddString("guid", guid).AddBool("dryRun", bDryRun));
-		}
-		for (const FString& remaining : result.Remaining)
-		{
-			Context.PrintJson(CJsonObject().AddString("kind", "remaining").AddString("path", remaining));
-		}
-		for (const SDiagnostic& problem : result.Report.Problems)
-		{
-			// A dry run's META001 is what it would create, listed above.
-			const bool bPlanned = problem.Code == assets::Meta001 && std::any_of(result.Report.Planned.begin(), result.Report.Planned.end(),
-				[&] (const assets::SLifecycleAction& Action) { return Action.Path == problem.Subject; });
-			if (!bPlanned)
-			{
-				PrintProblem(Context, problem);
-			}
-		}
-		if (!result.Error.IsEmpty())
-		{
-			Context.PrintError(FString::Format("migrate {}: {}", step->Name, result.Error));
-		}
-		const FString record = result.bRecorded ? (result.bWasRecorded ? FString::Format("{} already lists it", assets::MigrationsFile)
-				: FString::Format("recorded in {}", assets::MigrationsFile))
-			: bDryRun ? FString("a dry run: nothing written") : FString::Format("not recorded: {} file(s) still have no meta", result.Remaining.size());
-		Context.Print(FString::Format("migrate {}: {} meta(s) {}, {}", step->Name, created, bDryRun ? "to create" : "created", record));
-		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", step->Name).AddUInt("created", created)
-			.AddUInt("remaining", result.Remaining.size()).AddBool("recorded", result.bRecorded).AddBool("dryRun", bDryRun));
-		bComplete = bComplete && result.Remaining.empty() && result.Error.IsEmpty() && (bDryRun || result.bRecorded);
-	}
+		PrintMigrateStep(Context, root, Step, Result, WaitsFor, bDryRun);
+	});
 	return bComplete ? ExitSuccess : ExitProblems;
 }
 
@@ -647,13 +704,10 @@ int32 ResaveDocumentsVerb (CCommandletContext& Context, const assets::SResaveDoc
 }
 
 // resave --metas | --type=<T> | --redirected [--drop-unknown=Type.Field]: one format upgrade per run, each its own commit (§13.2).
+// There is no --references (M7 decision 17): `migrate material-refs` converts legacy material references, so the option is
+// unknown like any other (exit 2).
 int32 RunResave (CCommandletContext& Context)
 {
-	if (Context.HasOption("references") || Context.FindOption("references").has_value())
-	{
-		return Context.Fail(ExitUsage, FString::Format("resave --references: arrives with M7 (legacy path references, REF007); this engine has {}",
-			ResaveUsage));
-	}
 	const bool bMetas = Context.HasOption("metas");
 	const bool bType = Context.HasOption("type") || Context.FindOption("type").has_value();
 	const bool bRedirected = Context.HasOption("redirected");

@@ -2,9 +2,11 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
@@ -219,6 +221,23 @@ public:
 		return true;
 	}
 
+	// The routed asset type's DocumentBuilder (M7 decision 21): DataAsset for a data asset (its asset type names no document
+	// type: data assets route by role), else the builder of the asset type that names the document's type - an empty one is
+	// DataAsset too. A document no asset type took (TYPE001's) has none.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
+		{
+			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
+			return;
+		}
+		const SAssetTypeEntry& entry = CAssetTypeRegistry::Get().Get(Analysis.AssetType);   // frt.Unknown's for Invalid
+		if (!entry.DocumentType.IsEmpty())
+		{
+			Out.push_back(SBuildRequest { entry.DocumentBuilder.IsEmpty() ? FStringView(DataAssetBuilderName) : entry.DocumentBuilder, 0u });
+		}
+	}
+
 private:
 	// The record's types, and whether it is Primary (§10.2: a meta::Primary data asset, or a document of a primary asset
 	// type, a table), as soon as the route is known (the header, else the parse): before the Types filter and whatever the
@@ -296,11 +315,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	else
 	{
 		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-		if (type->Id == core.Material)
-		{
-			route.Problem = FString("frt.Material documents arrive in M7 (materials stay .frtmat.yml until then)");
-		}
-		else if (type->Id == core.InputAction || type->Id == core.InputActionMap)
+		if (type->Id == core.InputAction || type->Id == core.InputActionMap)
 		{
 			route.Problem = FString::Format("{} documents arrive in M10 (input stays .frtinputmap/.frtinputaction until then)", type->Name);
 		}

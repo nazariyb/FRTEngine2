@@ -10,11 +10,13 @@
 #include <vector>
 
 #include "Asserts.h"
+#include "EnginePaths.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -36,6 +38,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
+#include "Assets/Types/MaterialType.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Config/Config.h"
 #include "Engine/GameModule.h"
@@ -93,6 +96,16 @@ struct CAssetStage::SImpl
 	std::unique_ptr<assets::CLoadSet> ModuleSet;
 	std::unique_ptr<CStreamableManager> Manager;
 	std::unique_ptr<assets::CAssetManager> Assets;
+	// M7 decision 4: the stage's material bridge, installed from StartUp to ShutDown, and the bridge it found installed
+	// (a test's scoped one, else null), which ShutDown puts back; the raw-file resolver it uses (decision 10: the registry's
+	// in dev, the cooked registry's raw records in cooked mode), and in cooked mode the mount table that resolver maps
+	// through (the package's, decision 7), kept alive as long as it.
+	std::unique_ptr<assets::CMaterialBridge> MaterialBridge;
+	assets::CMaterialBridge* PreviousMaterialBridge = nullptr;
+	std::unique_ptr<assets::IRawFilePaths> RawFilePaths;
+	std::shared_ptr<const assets::CMountTable> RawFileMounts;
+	// [Ddc] Verify (the build service's share of DDC hits it rebuilds): above 0, the exit's "ddc verify" line (decision 31).
+	float DdcVerifyPercent = 0.0f;
 	uint64 StartBuilds = 0u;
 	uint64 StartReads = 0u;
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
@@ -602,6 +615,7 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 		service.bWriter = !s.bPrivateRegistry && s.Registry->IsWriter();
 		service.Target = s.Desc.Target;
 		service.VerifyPercent = config.Get("Ddc", "Verify", 0.0f);
+		s.DdcVerifyPercent = service.VerifyPercent;
 		FString error;
 		s.BuildService = assets::CreateBuildService(service, &error);
 		if (s.BuildService == nullptr)
@@ -649,9 +663,34 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	{
 		pool.WatchHighWater(s.Desc.MemoryPool, assets::CpuDataHighWaterBytes);
 	}
+	// The material bridge (M7 decision 4): one live SMaterial per material GUID for the stage's life, installed for the
+	// material asset type and the façade. It turns decided texture ids into files (decision 10): in dev through the
+	// registry, in cooked mode through the cooked registry's raw records (decision 11) and the package's mount table
+	// (decision 7: the one the host gave, else the installed one).
+	s.MaterialBridge = std::make_unique<assets::CMaterialBridge>();
+	s.PreviousMaterialBridge = assets::GetInstalledMaterialBridge();
+	assets::SetMaterialBridge(s.MaterialBridge.get());
 #if FRT_WITH_DEV_TOOLS
+	if (s.Registry != nullptr && s.Desc.Mounts != nullptr)
+	{
+		s.RawFilePaths = assets::CreateRegistryRawFilePaths(*s.Registry, *s.Desc.Mounts);
+		s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
+	}
 	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
 #endif
+	if (s.Cooked != nullptr)
+	{
+		s.RawFileMounts = s.Desc.Mounts != nullptr ? s.Desc.Mounts : paths::GetMountTable();
+		if (s.RawFileMounts != nullptr)
+		{
+			s.RawFilePaths = assets::CreateCookedRawFilePaths(*s.Cooked, *s.RawFileMounts);
+			s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
+		}
+		else
+		{
+			log::Warning(log::Assets, "no mount table: the textures a cooked material decides resolve to no file, and its factors render alone");
+		}
+	}
 	s.StartReads = s.Dispatcher->GetStats().GroupsIssued;
 
 	log::Info(log::Assets, "stage: backend={} target={} source={}", s.Backend->GetName(), assets::GetTargetDesc(s.Desc.Target).Name,
@@ -684,14 +723,16 @@ void CAssetStage::Pump (uint64 Frame)
 	{
 		uint32 data = 0u;
 		uint32 raw = 0u;
+		uint32 material = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
 			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
+			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
 		}
 		const assets::SStreamingStats stats = s.Manager->GetStats();
-		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}), failed {}, sync loads {}", Frame, s.Published.size(), data, raw,
-			stats.FailedTotal, stats.SyncLoadsInGameplay);
+		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}, material {}), failed {}, sync loads {}", Frame, s.Published.size(),
+			data, raw, material, stats.FailedTotal, stats.SyncLoadsInGameplay);
 		s.bIdleLineLogged = true;
 		s.Published = {};
 	}
@@ -728,9 +769,12 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	Module.Unload();
 #else
 	assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
-	// The Module set dies with its module (the barrier's Callbacks phase clears it too): cleared first, so the leak report
-	// names only what something else still holds - a host's leak, or a static of the module, which its unload releases.
+	// The stage's sets go first, as in ShutDown: what they hold is no leak, so the leak report names only what something
+	// else still holds - a host's leak, or a static of the module, which its unload releases. The Module set dies with its
+	// module (the barrier's Callbacks phase clears it too); the Global set holds what the engine keeps for its life - from
+	// M7 the material façade's materials (decision 6), whose live objects the material bridge keeps valid.
 	s.ModuleSet->Clear();
+	s.GlobalSet->Clear();
 	FString report;
 	const uint32 leaked = CStreamableManager::CEngineAccess(*s.Manager).ReportLeaks(report);
 	LogLeakReport(report.View(), s.ReportedLeaks);
@@ -808,6 +852,16 @@ void CAssetStage::ShutDown ()
 		}
 		(void)engine.UnloadAll();
 		(void)s.Dispatcher->DrainCompletions([] (assets::SIoGroupResult&) {});
+		// Every slot unloaded: the material bridge goes (M7 decision 4), the bridge found at StartUp installed again. Only
+		// its references go: a live material a model or the façade still holds stays valid.
+		if (s.MaterialBridge != nullptr)
+		{
+			frt_assert(assets::GetInstalledMaterialBridge() == s.MaterialBridge.get());
+			assets::SetMaterialBridge(s.PreviousMaterialBridge);
+			s.MaterialBridge.reset();
+			s.RawFilePaths.reset();
+			s.RawFileMounts.reset();
+		}
 		if (!s.bExitLinePrinted)
 		{
 			log::Info(log::Assets, "exit: released {} game payloads, {} leaked", gamePayloads, leaked);
@@ -832,6 +886,19 @@ void CAssetStage::ShutDown ()
 	s.ModuleSet.reset();
 	// The build service before the dispatcher and the chunk source it publishes into, the dispatcher before the backend.
 #if FRT_WITH_DEV_TOOLS
+	if (s.BuildService != nullptr)
+	{
+		// M7 decision 31's host lines, once the service quiesced (above) and builds no more: what -Ddc:Verify rebuilt and
+		// found different (BUILD002), when it was asked for, and what the stage's builds came to - verify's evidence that a
+		// warm run built nothing and a read-only run appended no BuildState record.
+		const assets::SBuildServiceCounters counters = s.BuildService->GetCounters();
+		if (s.DdcVerifyPercent > 0.0f)
+		{
+			log::Info(log::Assets, "ddc verify: {} checked, {} differed (BUILD002)", counters.VerifyChecks, counters.VerifyMismatches);
+		}
+		log::Info(log::Assets, "builds: {} run, {} ddc hits, {} state hits, {} state appends", counters.Builds, counters.DdcHits,
+			counters.StateHits + counters.WorkerStateHits, counters.StateAppends);
+	}
 	s.BuildService.reset();
 #endif
 	s.Dispatcher.reset();
@@ -927,6 +994,17 @@ assets::CLoadSet& CAssetStage::GetModuleAssets () const
 {
 	frt_assert(Impl->ModuleSet != nullptr);
 	return *Impl->ModuleSet;
+}
+
+assets::CMaterialBridge* CAssetStage::GetMaterialBridge () const noexcept
+{
+	return Impl->MaterialBridge.get();
+}
+
+assets::CLoadSet& CAssetStage::GetGlobalAssets () const
+{
+	frt_assert(Impl->GlobalSet != nullptr);
+	return *Impl->GlobalSet;
 }
 
 EAssetStageMode CAssetStage::GetMode () const noexcept

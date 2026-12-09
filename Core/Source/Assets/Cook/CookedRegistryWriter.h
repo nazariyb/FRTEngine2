@@ -19,8 +19,9 @@
 
 
 /**
- * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34; piece I6): one SCookedRegistryDesc in, the bytes
- * of `Content/AssetRegistry.bin` out, in format 1 as Assets/Catalog/CookedRegistry.h lays it out. Pure: no I/O, no
+ * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34, M7 decision 11; pieces I6, I7): one
+ * SCookedRegistryDesc in, the bytes of `Content/AssetRegistry.bin` out, in the format Assets/Catalog/CookedRegistry.h lays
+ * out (cooked_registry::FormatVersion, 2: raw records). Pure: no I/O, no
  * registry, no global but the hash functions, so the same description always gives the same bytes (two cooks of the same
  * inputs are byte-identical, `cook --verify`), and a test can write a registry of synthetic records straight through it
  * (CookedRegistryTest's mount fixture). The cooker (Assets/Cook/Cooker.h) fills the description from the asset registry.
@@ -36,7 +37,7 @@
  * maps to two ids, two different paths (or primary names) with one hash and different records - the collisions COOK002
  * names (the cooker checks them first, to name the assets; this is the writer's own guard) - and one path (under the
  * portable fold) given to two records, which is no collision but the caller's to settle (the cooker gives each path to
- * the record dev's FindByPath resolves it to).
+ * the record dev's FindByPath resolves it to); a raw record (RecordFlagRaw) with a chunk or without its mount path.
  *
  * Compiled in every configuration; only the cooker and Core-Test call it (FRT_WITH_DEV_TOOLS hosts).
  */
@@ -80,7 +81,9 @@ struct SCookedRecordDesc
 	FString RowType;                // a table's row type; empty: none
 	uint16 Flags = 0u;              // cooked_registry::RecordFlag*
 	uint16 Chunk = 0u;              // §11.2's chunk; 0 in M6
-	FString DebugName;              // NAMES, when the description has bDebugNames; empty: none
+	// NAMES, when the description has bDebugNames; empty: none. A raw record's (RecordFlagRaw, no chunk) is its mount path,
+	// required, and written whatever bDebugNames says (M7 decision 11).
+	FString DebugName;
 	std::vector<SCookedChunkDesc> Chunks;
 	// The canonical targets of its hard edges (bRow: a row of the target table), each once, in a stable order.
 	std::vector<std::pair<SAssetId64, bool>> HardDependencies;

@@ -20,8 +20,8 @@
  * from a configured search path, and they are disjoint: no search order, no overlay, so a mount path names
  * at most one file. CMountTable is resolved once at start-up and immutable afterwards, so any thread may
  * read it; it is the one place that turns an absolute path into a mount path and back (paths::ToMountPath
- * and paths::FromMountPath in EnginePaths.h are thin wrappers over the table a dev CEngine installs; tool hosts and
- * Release install none).
+ * and paths::FromMountPath in EnginePaths.h are thin wrappers over the table CEngine installs: the one it resolves in
+ * dev hosts, ForPackage's in Release from M7 (decision 7); tool hosts install none and resolve their own).
  *
  * Case. Each mount root's volume facts are queried once, at Resolve (platform::QueryVolumeInfo): whether
  * lookups inside it are case-sensitive decides how the registry's FILES index compares (§5.2) and how a
@@ -110,6 +110,14 @@ public:
 	 */
 	[[nodiscard]] static CMountTable Resolve (const std::filesystem::path& EngineContentDir, const std::filesystem::path& EngineConfigDir,
 		const std::filesystem::path& ProjectDir, std::vector<SDiagnostic>* Out);
+	/**
+	 * A package's mounts (M7 decision 7): /Engine (0) at EngineContent, `<package>/Engine/Content`, and /Project (1) at
+	 * ProjectContent, `<package>/Content`. No rule files, no plugin discovery, no disk access and no diagnostics: a package
+	 * holds what its cook wrote. CEngine::StartUp installs it in Release at start-up step 6 (paths::SetMountTable), so
+	 * paths::ToMountPath and FromMountPath map one way in every host - the material façade and the cooked raw-file
+	 * resolver (Assets/Catalog/RawFilePaths.h) among them. Piece R7b defines it (Mounts.cpp).
+	 */
+	[[nodiscard]] static CMountTable ForPackage (const std::filesystem::path& EngineContent, const std::filesystem::path& ProjectContent);
 
 	// Every mount, in id order: GetMounts()[Id].Id == Id.
 	[[nodiscard]] std::span<const SMount> GetMounts () const noexcept { return Mounts; }

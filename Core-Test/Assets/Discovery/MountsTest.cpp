@@ -349,6 +349,52 @@ TEST(MountsTest, TheEngineOwnerRootFollowsTheEngineDirectories)
 	EXPECT_EQ(checkout.GetMounts()[0].RulesFile, platform::NormalizePath(paths::GetEngineConfigPath().parent_path() / "Assets.yml"));
 }
 
+// A package's table (M7 decision 7, what Release installs): /Engine (0) at <package>/Engine/Content and /Project (1) at
+// <package>/Content, each owned by its content directory's parent, with no rule file, no plugin and no diagnostic, made
+// without touching the disk (neither directory exists here); both conversions map a texture's raw-record mount path to
+// the package layout's file and back, and nothing outside the two roots.
+TEST(MountsTest, APackageTableMapsEngineAndProjectToThePackageLayoutWithoutTouchingTheDisk)
+{
+	CDiscoveryTree tree("Пакет 包");
+	const std::filesystem::path package = tree.Root / FStringView("Гра 游戏").ToPath();
+	const CMountTable table = CMountTable::ForPackage(package / "Engine" / "Content", package / "Content");
+	std::error_code ec;
+	EXPECT_FALSE(std::filesystem::exists(package, ec)) << "ForPackage made or needed no directory";
+	ASSERT_EQ(table.GetMounts().size(), 2u);
+
+	const SMount& engine = table.GetMounts()[0];
+	EXPECT_EQ(engine.Name, "Engine");
+	EXPECT_EQ(engine.Id, EngineMountId);
+	EXPECT_EQ(engine.Kind, EMountKind::Engine);
+	EXPECT_EQ(engine.ContentDir, platform::NormalizePath(package / "Engine" / "Content"));
+	EXPECT_EQ(engine.OwnerRoot, platform::NormalizePath(package / "Engine"));
+	EXPECT_TRUE(engine.RulesFile.empty());
+	EXPECT_EQ(engine.ContentPrefix, "Content");
+	EXPECT_FALSE(engine.Volume.bCaseSensitive);
+
+	const SMount& project = table.GetMounts()[1];
+	EXPECT_EQ(project.Name, "Project");
+	EXPECT_EQ(project.Id, ProjectMountId);
+	EXPECT_EQ(project.Kind, EMountKind::Project);
+	EXPECT_EQ(project.ContentDir, platform::NormalizePath(package / "Content"));
+	EXPECT_EQ(project.OwnerRoot, platform::NormalizePath(package));
+	EXPECT_TRUE(project.RulesFile.empty());
+	EXPECT_EQ(project.GetSourceFile("Textures/Камінь.png"), "Content/Textures/Камінь.png");
+	EXPECT_EQ(table.Find("project"), &project);
+	EXPECT_EQ(table.Find("Plugin.X"), nullptr);
+
+	const std::filesystem::path texture = package / "Content" / FStringView("Textures/Камінь 石.png").ToPath();
+	EXPECT_EQ(table.FromMountPath("/Project/Textures/Камінь 石.png"), std::optional(platform::NormalizePath(texture)));
+	EXPECT_EQ(table.ToMountPath(texture), std::optional<FString>("/Project/Textures/Камінь 石.png"));
+	const std::filesystem::path font = package / "Engine" / "Content" / "Fonts" / "Roboto-Medium.ttf";
+	EXPECT_EQ(table.FromMountPath("/Engine/Fonts/Roboto-Medium.ttf"), std::optional(platform::NormalizePath(font)));
+	EXPECT_EQ(table.ToMountPath(font), std::optional<FString>("/Engine/Fonts/Roboto-Medium.ttf"));
+	// The package's Engine/ above /Engine's root, and the package's own files beside Content/, are in no mount.
+	EXPECT_FALSE(table.ToMountPath(package / "Engine" / "Config" / "Engine.ini").has_value());
+	EXPECT_FALSE(table.ToMountPath(package / "Game.exe").has_value());
+	EXPECT_FALSE(table.FromMountPath("/Project/../Game.exe").has_value());
+}
+
 TEST(MountsTest, PathsWrappersUseTheInstalledTable)
 {
 	CDiscoveryTree tree("Installed table");

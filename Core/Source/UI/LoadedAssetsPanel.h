@@ -20,9 +20,9 @@ class IReflectedAccess;
 
 
 /**
- * The Loaded assets window (AssetManager-Design §8.11, M6 decision 29; piece N6): the streamable manager's debug view,
- * opened from the debug tools (UI/DebugTools.h), so the Launcher has it as well as the editor (whose registry "Assets"
- * panel keeps its name). It shows
+ * The Loaded assets window (AssetManager-Design §8.11, M6 decision 29; piece N6; M7 decision 27, piece V7): the
+ * streamable manager's debug view, opened from the debug tools (UI/DebugTools.h), so the Launcher has it as well as the
+ * editor (whose registry "Assets" panel keeps its name). It shows
  * - the manager's stats: slots per state, requests, reads and bytes in flight, the decode queue, CpuData resident and
  *   budget, the soft cache, evictions, admission waits, the serial LoadNow count and SyncLoadsInGameplay with the first
  *   location of each such load;
@@ -33,7 +33,11 @@ class IReflectedAccess;
  *   waited for inside a loading phase), "Dump loaded" to the log;
  * - where editor data is compiled (FRT_WITH_EDITOR_DATA), the selected payload drawn read-only through
  *   reflect::CTypedInstanceAccess and ui::DrawReflectedObject: a data asset's instance, a table's selected row, a raw
- *   file's size. References in a payload are shown as the catalog names their targets.
+ *   file's size, and (M7) a material slot's entry in the installed material bridge - a copy of its decoded
+ *   SMaterialData, with a note naming the live SMaterial's Version and address, the leaves its present mask decides
+ *   and where the other fields come from (the first caller's default, or SMaterial's). The view also rebuilds when the
+ *   live Version or the installed bridge changes, so a late default's re-apply shows. References in a payload are shown
+ *   as the catalog names their targets.
  *
  * CLoadedAssetsModel is the window without ImGui (what Core-Test checks: the rows it would draw); CLoadedAssetsPanel draws
  * it (ImGui builds; Headless builds declare Draw and define nothing). Both read the streamable manager the caller passes -
@@ -156,10 +160,12 @@ public:
 	FString DumpLoaded () const;
 
 	// ---- The payload view (FRT_WITH_EDITOR_DATA; elsewhere every call answers none) ----
-	// The selection's payload as a read-only accessor: a data asset's instance or a table's selected row; null otherwise.
+	// The selection's payload as a read-only accessor: a data asset's instance, a table's selected row or a material's
+	// decoded data (a copy of its bridge entry's, M7); null otherwise.
 	[[nodiscard]] reflect::IReflectedAccess* GetPayloadAccess () const noexcept;
-	// What the payload view says above the fields: "placeholder (Loading)", "row 2 of 5: Rifle", "4096 bytes", or why
-	// there is no view.
+	// What the payload view says above the fields: "placeholder (Loading)", "row 2 of 5: Rifle", "4096 bytes",
+	// "frt.Material: live version 3 at 0x...; decides albedo.texture, roughness; the other fields are the first caller's
+	// default", or why there is no view.
 	[[nodiscard]] FStringView GetPayloadNote () const noexcept;
 	// The payload's top-level fields as one line each (what the view draws, flattened): false when there is no accessor.
 	bool DescribePayload (std::vector<SLoadedAssetField>& Out) const;

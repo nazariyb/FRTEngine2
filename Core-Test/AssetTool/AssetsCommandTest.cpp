@@ -14,6 +14,7 @@
 // into the project's Local/Schemas when it has none; nothing of the engine's own setup runs for a project.
 #include <gtest/gtest.h>
 
+#include "Assets/Meta/MigrationsTestUtils.h"
 #include "TestCommon.h"
 #include "TestProcess.h"
 
@@ -131,7 +132,8 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 	constexpr FStringView Png = "PNG\r\nnot an image: bytes that must arrive as they are\r\n";
 	constexpr FStringView Meta = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\nLabels:\n  - Tiny\n";
 	constexpr FStringView RockMeta = "FormatVersion: 1\r\nGuid: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b\r\n";
-	constexpr FStringView Migrations = "FormatVersion: 1\nApplied:\n  - metas\n";
+	// Up to date with this engine's step table (M7 decision 19), so it stays so when a step becomes available.
+	const FString Migrations = test::meta::GetCurrentMigrationsText();
 	Write(tiny / "Template.ini", "[Template]\nDescription=A template for this test\n");
 	Write(tiny / "Tiny.frtproject", "[Project]\nName=Tiny\n");
 	Write(tiny / "Content" / "Tiny.png", Png);

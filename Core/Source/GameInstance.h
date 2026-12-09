@@ -46,7 +46,8 @@ namespace frt
 //   WorldAssets   the host's set for the world being built or played: the edit or launcher
 //                 world's, or the play session's SessionAssets during Play (§10.5)
 //   ModuleAssets  the stage's one set for the module, cleared by the module's release barrier
-//   Materials     the legacy material library until M7, then a shim over frt.Material (§14.7)
+//   Materials     a façade over frt.Material assets (M7) until v11 (Graphics/Render/MaterialLibrary.h,
+//                 §14.1, §14.7): by reference, out of line, LoadOrCreateMaterial's signature pinned
 struct SGameContext
 {
 	CWorldScene& World;

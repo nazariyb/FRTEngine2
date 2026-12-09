@@ -25,6 +25,7 @@
 #include "Engine/GameModule.h"
 #include "Graphics/GraphicsComponents.h"
 #include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/Render/MaterialLibraryAttach.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Memory/Memory.h"
@@ -206,9 +207,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 4c. The file watcher, in dev builds, headless too: the systems that reload files subscribe to it
-	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's materials and shader
-	//     programs below, the editor's input files. It watches nothing until they do - no thread, no
-	//     handle - and nothing at all with [Assets] Watch=0 (scripted runs).
+	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's shader programs below,
+	//     the asset registry (whose deltas reload assets, materials included, through the pipeline), the
+	//     editor's input files. It watches nothing until they do - no thread, no handle - and nothing at
+	//     all with [Assets] Watch=0 (scripted runs).
 #if FRT_WITH_DEV_TOOLS
 	FileWatcher = std::make_unique<assets::CFileWatcherService>(assets::SFileWatcherSettings::FromConfig(Config));
 	// Its disk checks (stat, writer probe, self-write hash) run on the workers, off the frame; the pool
@@ -241,6 +243,15 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 	}
 	InputActions.SetFileWatcher(FileWatcher.get());
+#else
+	// 4c (Release). The package's mounts (M7 decision 7, design §8.1 step 6): /Engine at the package's Engine/Content and
+	// /Project at its Content, no rule file read and no plugin looked for (CMountTable::ForPackage), installed for
+	// paths::ToMountPath and FromMountPath as in dev, so the material façade resolves a game's absolute path, and the cooked
+	// raw-file resolver a texture's raw record, through one mapping in every host. A Release host is a package's game: it
+	// always has a project.
+	MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::ForPackage(paths::GetEngineContentDir(),
+		paths::GetProjectContentDir()));
+	paths::SetMountTable(MountTable);
 #endif
 
 	// 4d. The asset stage (Engine/AssetStage.h; design §8.1 steps 6-7, M6 decisions 35, 39, 50, 52): in dev builds the
@@ -330,8 +341,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	// 7. Renderer, and the display modes the adapter offers. Its programs come from the shader cache:
 	//    -Ddc:Verify=<percent> compiles that share of the hits again and compares the bytes (BUILD002
 	//    on a difference). Dev builds read the shaders from [Render] ShaderRoot when it is set, a copy
-	//    a scripted run may edit (EnginePaths.h). Materials and programs hot reload through the file
-	//    watcher.
+	//    a scripted run may edit (EnginePaths.h). Programs hot reload through the file watcher;
+	//    materials through the asset pipeline (the registry's deltas, then the asset stage's reload).
 	graphics::rhi::SShaderCacheSettings shaderCache;
 	shaderCache.Cache = DerivedData.get();
 	shaderCache.VerifyPercent = Config.Get("Ddc", "Verify", 0.0f);
@@ -368,6 +379,62 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #else
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
+
+	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, the stage's Global
+	//     set and its material bridge, so materials load as frt.Material assets; the material-use recording (decision 9:
+	//     [Assets] RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library,
+	//     or when it goes first); and in dev hosts -Assets:Loader=0, the bypass through the build service (decision 25,
+	//     until M8). ShutDownAssetStage detaches it before the stage goes.
+	{
+		graphics::SMaterialLibraryAttach attach;
+		attach.Assets = &AssetStage->GetAssets();
+		attach.GlobalSet = &AssetStage->GetGlobalAssets();
+		attach.Bridge = AssetStage->GetMaterialBridge();
+		const bool bLoader = Config.Get("Assets", "Loader", true);
+		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
+#if FRT_WITH_DEV_TOOLS
+		if (!recordFile.IsEmpty())
+		{
+			const std::optional<std::filesystem::path> file = recordFile.TryToPath();
+			std::error_code ec;
+			attach.RecordFile = file ? std::filesystem::absolute(*file, ec) : std::filesystem::path();
+			if (attach.RecordFile.empty())
+			{
+				log::Warning(log::Assets, "[Assets] RecordMaterialUses \"{}\" is no path: no material use is recorded",
+					FString::FromUtf8Lossy(recordFile));
+			}
+			else
+			{
+				log::Info(log::Assets, "material uses: recording into {} ([Assets] RecordMaterialUses)",
+					FString::FromPath(attach.RecordFile, EPathStyle::Generic));
+			}
+		}
+		attach.Builds = AssetStage->GetBuildService();
+		if (!bLoader)
+		{
+			attach.bBypassLoader = attach.Builds != nullptr;
+			if (attach.bBypassLoader)
+			{
+				log::Info(log::Assets, "materials: the streamable manager is bypassed ([Assets] Loader=0): each loads through the build "
+					"service's EnsureNow and its DDC value, until M8");
+			}
+			else
+			{
+				log::Warning(log::Assets, "[Assets] Loader=0 is ignored: this stage has no build service (cooked mode)");
+			}
+		}
+#else
+		if (!recordFile.IsEmpty())
+		{
+			log::Info(log::Assets, "[Assets] RecordMaterialUses is ignored: Release builds record no material uses");
+		}
+		if (!bLoader)
+		{
+			log::Info(log::Assets, "[Assets] Loader=0 is ignored: Release loads materials through the asset manager");
+		}
+#endif
+		graphics::CMaterialLibrary::CEngineAccess(GetMaterials()).Attach(attach);
+	}
 
 	// 8. UI, its fonts the engine's font assets read through the asset manager (ReadRaw, in a loading phase: design §14.6,
 	//    M6 decisions 39 and 52).
@@ -444,10 +511,18 @@ void CEngine::ShutDownAssetStage ()
 		return;
 	}
 #if !defined(FRT_HEADLESS)
-	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first.
+	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first, and so does its
+	// material library (M7 decision 48: the detach writes the material-use recording; ShutDown has destroyed both by the
+	// time it gets here, the library writing its recording as it went).
 	if (Graphics && Graphics->Renderer)
 	{
 		Graphics->Renderer->AttachAssets(nullptr);
+		graphics::CMaterialLibrary::CEngineAccess(Graphics->Renderer->GetMaterialLibrary()).Attach({});
+	}
+#else
+	if (HeadlessMaterials)
+	{
+		graphics::CMaterialLibrary::CEngineAccess(*HeadlessMaterials).Attach({});
 	}
 #endif
 	AssetStage->ShutDown();
@@ -506,12 +581,14 @@ void CEngine::ShutDown ()
 	FileWatcher.reset();
 #if FRT_WITH_DEV_TOOLS
 	paths::SetShaderRootOverride({});
+#endif
+	// The mounts in every configuration (dev's resolved table, Release's package table: M7 decision 7), after the stage and
+	// the renderer, the last to convert a path.
 	if (MountTable)
 	{
 		paths::SetMountTable(nullptr);
 		MountTable.reset();
 	}
-#endif
 	Clock.reset();
 	// After the renderer, whose decodes it may still be running: drains (drops what is queued, waits
 	// for what runs, destroys every completion left) and joins the threads.
@@ -552,8 +629,9 @@ float CEngine::BeginFrame ()
 	Input.Update(deltaSeconds);
 #if FRT_WITH_DEV_TOOLS
 	// Files that changed on disk and have settled: their subscribers reload them now - input actions
-	// and maps right here, before this frame's input is evaluated; materials and shader programs are
-	// marked and read again before the scene is drawn - before the host's simulation and extraction
+	// and maps right here, before this frame's input is evaluated; shader programs are marked and read
+	// again before the scene is drawn, and the asset registry receives the changes from which assets,
+	// materials included, reload through the pipeline - before the host's simulation and extraction
 	// see the frame.
 	if (FileWatcher)
 	{

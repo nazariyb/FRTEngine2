@@ -2,7 +2,8 @@
 // module's image and Core exchange - since version 8 the reflection descriptors, the value and validation types, the
 // registrar, the reference value types and the opaque upgrade handles; since version 9 (M6 decision 2) SGameContext's new
 // members, the registrar's five members, SEnumEntry::FormerNames, SAssetRefConst, the runtime handles, and the pipeline
-// interfaces' virtual signatures with every type they pass - has its size and member offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are
+// interfaces' virtual signatures with every type they pass; within 9, from M7 (M7 decision 1), SMaterial and the material
+// façade's LoadOrCreateMaterial - has its size and member offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are
 // references offsetof cannot name, fails its test instead) until the version is bumped with it - or, for a change within
 // one ABI version (an S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is
 // updated in the same commit, so a module built against the old layout is refused: by the ABI check, or by
@@ -45,6 +46,10 @@
 #include "Functional/UniqueFunction.h"
 #include "Engine/GameModule.h"
 #include "Engine/GameTypes.h"
+#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/MaterialTestAccess.h"
+#include "Memory/Ref.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
 #include "Reflect/TypeRegistry.h"
@@ -542,6 +547,89 @@ static_assert(sizeof(assets::SDataValidateContext) == 16u && offsetof(assets::SD
 	&& offsetof(assets::SDataValidateContext, ReportFn) == 8u);
 static_assert(std::is_same_v<decltype(assets::SDataValidateContext::ReportFn),
 	void (*) (void*, ESeverity, assets::SAssetId64, FStringView, FStringView)>);
+
+// ---- The material façade and SMaterial (v9 within M7, M7 decision 1: a façade over frt.Material until v11) ----
+
+// SGameContext::Materials reaches game code by reference, and every member of CMaterialLibrary is out of line with its state
+// behind one pointer, so neither its size nor its members are pinned. What game code compiles against is pinned instead:
+// LoadOrCreateMaterial's signature, the TRefShared<SMaterial> it returns (one pointer), and SMaterial's layout, which game
+// code builds (the default it passes), copies and reads - the deprecated raster members (CullMode .. bAlphaBlend) included,
+// until the bump to 10 (M9a) removes them. The engine-only members are on CEngineAccess, which only CEngine and Core-Test's
+// fixture construct.
+static_assert(std::is_same_v<decltype(&graphics::CMaterialLibrary::LoadOrCreateMaterial),
+	memory::TRefShared<graphics::SMaterial> (graphics::CMaterialLibrary::*) (const std::filesystem::path&, const graphics::SMaterial&)>);
+static_assert(sizeof(memory::TRefShared<graphics::SMaterial>) == 8u);
+static_assert(!std::is_constructible_v<graphics::CMaterialLibrary::CEngineAccess, graphics::CMaterialLibrary&>,
+	"no engine-only member is public on a game-facing class");
+static_assert(std::is_same_v<decltype(test::CMaterialTestAccess::Engine(std::declval<graphics::CMaterialLibrary&>())),
+	graphics::CMaterialLibrary::CEngineAccess>);
+
+// SMaterial's members, written over the configuration's own sizes of the types it holds (as the container-holding pins
+// above): 336 bytes outside Debug, 344 in Debug (a path is 8 bytes larger there).
+constexpr uint32 StringBytes = sizeof(FString);                                    // 24
+constexpr uint32 FileTimeBytes = sizeof(std::filesystem::file_time_type);          // 8
+static_assert(StringBytes % 8u == 0u && FileTimeBytes == 8u && alignof(std::filesystem::file_time_type) == 8u);
+static_assert(sizeof(SColor) == 16u && alignof(SColor) == 4u);
+static_assert(sizeof(SFlags<graphics::EMaterialFlags>) == 4u && sizeof(graphics::EMaterialFlags) == 4u
+	&& static_cast<uint32>(graphics::EMaterialFlags::UseBaseColorTexture) == 1u);
+static_assert(sizeof(graphics::EAlphaMode) == 1u && static_cast<uint32>(graphics::EAlphaMode::Opaque) == 0u
+	&& static_cast<uint32>(graphics::EAlphaMode::Mask) == 1u && static_cast<uint32>(graphics::EAlphaMode::Blend) == 2u);
+static_assert(sizeof(graphics::ECullMode) == 1u && static_cast<uint32>(graphics::ECullMode::None) == 0u
+	&& static_cast<uint32>(graphics::ECullMode::Front) == 1u && static_cast<uint32>(graphics::ECullMode::Back) == 2u);
+static_assert(sizeof(graphics::ECompareFunc) == 1u && static_cast<uint32>(graphics::ECompareFunc::Never) == 0u
+	&& static_cast<uint32>(graphics::ECompareFunc::Less) == 1u && static_cast<uint32>(graphics::ECompareFunc::Equal) == 2u
+	&& static_cast<uint32>(graphics::ECompareFunc::LessEqual) == 3u && static_cast<uint32>(graphics::ECompareFunc::Greater) == 4u
+	&& static_cast<uint32>(graphics::ECompareFunc::NotEqual) == 5u && static_cast<uint32>(graphics::ECompareFunc::GreaterEqual) == 6u
+	&& static_cast<uint32>(graphics::ECompareFunc::Always) == 7u);
+static_assert(graphics::SMaterial::InvalidTextureIndex == 0xFFFFFFFFu);
+static_assert(std::is_same_v<decltype(graphics::SMaterial::Name), FString>
+	&& std::is_same_v<decltype(graphics::SMaterial::SourcePath), std::filesystem::path>
+	&& std::is_same_v<decltype(graphics::SMaterial::LastWriteTime), std::filesystem::file_time_type>
+	&& std::is_same_v<decltype(graphics::SMaterial::DiffuseAlbedo), SColor>
+	&& std::is_same_v<decltype(graphics::SMaterial::BaseColorTexturePath), FString>
+	&& std::is_same_v<decltype(graphics::SMaterial::Flags), SFlags<graphics::EMaterialFlags>>);
+static_assert(std::is_same_v<decltype(&graphics::SMaterial::ResolveTexturePath),
+	std::filesystem::path (graphics::SMaterial::*) (FStringView) const>);
+static_assert(std::is_same_v<decltype(&graphics::SMaterial::IsEmissive), bool (graphics::SMaterial::*) () const>);
+
+static_assert(alignof(graphics::SMaterial) == 8u);
+static_assert(offsetof(graphics::SMaterial, Name) == 0u);
+static_assert(offsetof(graphics::SMaterial, VertexShaderName) == StringBytes);
+static_assert(offsetof(graphics::SMaterial, PixelShaderName) == 2u * StringBytes);
+static_assert(offsetof(graphics::SMaterial, SourcePath) == 3u * StringBytes);                           // 72
+static_assert(offsetof(graphics::SMaterial, LastWriteTime) == 3u * StringBytes + PathBytes);            // 104 (Debug: 112)
+// Every later member sits at a fixed distance from DiffuseAlbedo (112; Debug: 120).
+constexpr uint32 MaterialAlbedoOffset = 3u * StringBytes + PathBytes + FileTimeBytes;
+static_assert(offsetof(graphics::SMaterial, DiffuseAlbedo) == MaterialAlbedoOffset);
+static_assert(offsetof(graphics::SMaterial, BaseColorTexturePath) == MaterialAlbedoOffset + 16u);        // 128
+static_assert(offsetof(graphics::SMaterial, Metallic) == MaterialAlbedoOffset + 16u + StringBytes);      // 152
+static_assert(offsetof(graphics::SMaterial, Roughness) == MaterialAlbedoOffset + 20u + StringBytes);     // 156
+static_assert(offsetof(graphics::SMaterial, MetallicRoughnessTexturePath) == MaterialAlbedoOffset + 24u + StringBytes);   // 160
+static_assert(offsetof(graphics::SMaterial, NormalTexturePath) == MaterialAlbedoOffset + 24u + 2u * StringBytes);        // 184
+static_assert(offsetof(graphics::SMaterial, NormalScale) == MaterialAlbedoOffset + 24u + 3u * StringBytes);              // 208
+static_assert(offsetof(graphics::SMaterial, OcclusionTexturePath) == MaterialAlbedoOffset + 32u + 3u * StringBytes);     // 216
+static_assert(offsetof(graphics::SMaterial, OcclusionStrength) == MaterialAlbedoOffset + 32u + 4u * StringBytes);        // 240
+static_assert(offsetof(graphics::SMaterial, Emissive) == MaterialAlbedoOffset + 36u + 4u * StringBytes);                 // 244
+static_assert(offsetof(graphics::SMaterial, EmissiveIntensity) == MaterialAlbedoOffset + 52u + 4u * StringBytes);        // 260
+static_assert(offsetof(graphics::SMaterial, EmissiveTexturePath) == MaterialAlbedoOffset + 56u + 4u * StringBytes);      // 264
+static_assert(offsetof(graphics::SMaterial, AlphaMode) == MaterialAlbedoOffset + 56u + 5u * StringBytes);                // 288
+static_assert(offsetof(graphics::SMaterial, AlphaCutoff) == MaterialAlbedoOffset + 60u + 5u * StringBytes);              // 292
+static_assert(offsetof(graphics::SMaterial, bDoubleSided) == MaterialAlbedoOffset + 64u + 5u * StringBytes);             // 296
+static_assert(offsetof(graphics::SMaterial, SpecularFactor) == MaterialAlbedoOffset + 68u + 5u * StringBytes);           // 300
+static_assert(offsetof(graphics::SMaterial, Ior) == MaterialAlbedoOffset + 72u + 5u * StringBytes);                      // 304
+static_assert(offsetof(graphics::SMaterial, Transmission) == MaterialAlbedoOffset + 76u + 5u * StringBytes);             // 308
+static_assert(offsetof(graphics::SMaterial, RuntimeIndex) == MaterialAlbedoOffset + 80u + 5u * StringBytes);             // 312
+static_assert(offsetof(graphics::SMaterial, Flags) == MaterialAlbedoOffset + 84u + 5u * StringBytes);                    // 316
+static_assert(offsetof(graphics::SMaterial, Version) == MaterialAlbedoOffset + 88u + 5u * StringBytes);                  // 320
+static_assert(offsetof(graphics::SMaterial, CullMode) == MaterialAlbedoOffset + 92u + 5u * StringBytes);                 // 324
+static_assert(offsetof(graphics::SMaterial, DepthFunc) == MaterialAlbedoOffset + 93u + 5u * StringBytes);                // 325
+static_assert(offsetof(graphics::SMaterial, bDepthEnable) == MaterialAlbedoOffset + 94u + 5u * StringBytes);             // 326
+static_assert(offsetof(graphics::SMaterial, bDepthWrite) == MaterialAlbedoOffset + 95u + 5u * StringBytes);              // 327
+static_assert(offsetof(graphics::SMaterial, bAlphaBlend) == MaterialAlbedoOffset + 96u + 5u * StringBytes);              // 328
+static_assert(sizeof(graphics::SMaterial) == MaterialAlbedoOffset + 104u + 5u * StringBytes);                            // 336 (Debug: 344)
+#if _ITERATOR_DEBUG_LEVEL == 0
+static_assert(sizeof(graphics::SMaterial) == 336u);
+#endif
 
 // ---- Reference value types (§8.3: final from M5; M6 adds member functions only) ----
 

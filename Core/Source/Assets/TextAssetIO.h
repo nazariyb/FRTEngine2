@@ -1,7 +1,5 @@
 #pragma once
 
-#include <filesystem>
-
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/StringView.h"
@@ -20,12 +18,10 @@ FRT_CORE_API bool TryParseKeyValue (FStringView Line, FStringView* OutKey, FStri
 // not free text (numbers, flags, keywords, colours): a name or a path may hold " #".
 FRT_CORE_API FStringView StripTrailingComment (FStringView Value);
 
-// The value of `version`, when that is the file's first key (StripTrailingComment applied); 0
-// otherwise, or when the file cannot be read or the version is not an integer. The file is decoded
-// as platform::ReadFileText's Detect decodes it: a reader it is the check for must decode it so too.
-FRT_CORE_API int32 GetTextAssetVersion (const std::filesystem::path& Path);
-
-// GetTextAssetVersion over a file's text already decoded as platform::ReadFileText's Detect decodes it: for a
-// reader that reads the file once (hashing it in the same pass) and dispatches on the version afterwards.
+// The value of `version`, when that is the text's first key (StripTrailingComment applied); 0
+// otherwise, or when the version is not an integer. Text is a file's text decoded as
+// platform::ReadFileText's Detect decodes it (a UTF-8 BOM would otherwise be part of the first key):
+// a reader it is the check for must decode the file so too, and one that reads the file once
+// (hashing it in the same pass) dispatches on the version afterwards.
 FRT_CORE_API int32 GetTextAssetVersionFromText (FStringView Text);
 }

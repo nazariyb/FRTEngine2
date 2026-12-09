@@ -25,8 +25,9 @@ enum class EAlphaMode : uint8
 	Blend,     // stochastic transparency in the path tracer, alpha blending in raster preview
 };
 
-// The raster state a material asks for. Material files spell the values as words
-// (Serializers/MaterialSerialize.cpp); no pipeline reads them yet.
+// The raster state a material once asked for, kept for the module ABI 9 layout of SMaterial (M7
+// decision 1): material documents never spell these values, the legacy conversion drops them and
+// no renderer reads them. Removed with the bump to 10 (M9a).
 enum class ECullMode : uint8
 {
 	None = 0,
@@ -50,9 +51,11 @@ enum class ECompareFunc : uint8
  * glTF 2.0 metallic-roughness material (plus the engine's raster state).
  *
  * Pure asset data: the GPU side (texture uploads, the material table entry) is owned by the
- * renderer's GPU scene, which watches Version to know when to re-upload. Texture paths are
- * stored as authored (relative to the material file); Resolve*TexturePath gives the absolute
- * path the loader should open.
+ * renderer's GPU scene, which watches Version to know when to re-upload. A texture path is
+ * absolute or relative to SourcePath's folder; Resolve*TexturePath gives the absolute path the
+ * loader should open. A material the material library loads from an asset holds absolute ones
+ * (the files of the textures its asset decides, and the caller default's relative strings made
+ * absolute against the requested path's folder); a transient one keeps the default's strings.
  */
 struct FRT_CORE_API SMaterial
 {

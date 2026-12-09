@@ -22,19 +22,29 @@
 //   backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
 //   GetChanges and its own callback runs a frame later.
-// - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts; a phase's end waits for its
+// - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts (in a child process: were the assert
+//   gone, the parent's 10 s wait and kill would fail the test instead of hanging the suite); a phase's end waits for its
 //   requests; a sync load outside a phase is counted and logged once (LOAD002 an error under SyncLoadPolicy=Fail);
 //   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
 //   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
 //   (a new pool epoch) decodes its own chunks again.
+// Every wait is bounded (M7 decisions 39, 40): a load and its wait is test::LoadNowWithin (BoundedWaits.h) with the
+// tests' 10 s; LoadNow itself is called only where it is the subject: its sync-load counts, on an asset already resident
+// or failed, so it never waits, and its assert inside Finalize, on an asset not loaded, in a child process the parent
+// waits for 10 s and kills.
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <span>
 #include <thread>
 #include <vector>
 
+#include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
 #include "Log/LogCapture.h"
@@ -47,6 +57,8 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -154,7 +166,7 @@ TEST(StreamableStateTable, AResidentAssetIsCompleteAtOnceAndZeroRefsMakeItCached
 	CStreamableTestWorld world;
 	const SAssetId64 a = TestId(1u);
 	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "alpha" });
-	const HAsset slot = world.Get().LoadNowSlot(a);
+	const HAsset slot = test::LoadNowWithin(world.Get(), a, 10.0);
 	ASSERT_TRUE(slot.IsValid());
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
 	const uint64 issued = world.Fake.GetIssuedGroupCount();
@@ -380,7 +392,7 @@ TEST(StreamableStateTable, AFailedBuildLoadsAgainAfterRetry)
 	world.Provider.SetFailed(a, "the builder threw up");
 	test::CLogCapture capture;
 
-	const HAsset slot = world.Get().LoadNowSlot(a);
+	const HAsset slot = test::LoadNowWithin(world.Get(), a, 10.0);
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 	EXPECT_EQ(CountLines(capture, "the builder threw up"), 1u);
@@ -554,12 +566,12 @@ TEST(StreamableStateTable, AFailedDevReadIsAMissRebuiltOnceAndACookedOneIsLoad00
 			return fault;
 		});
 		test::CLogCapture capture;
-		const HAsset slotA = world.Get().LoadNowSlot(a);
+		const HAsset slotA = test::LoadNowWithin(world.Get(), a, 10.0);
 		EXPECT_EQ(world.StateOf(slotA), EAssetState::Ready);
 		EXPECT_EQ(world.TextOf(slotA), "first");
 		EXPECT_EQ(world.Provider.ReadFailures, 1u) << "rebuilt once";
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
-		const HAsset slotB = world.Get().LoadNowSlot(b);
+		const HAsset slotB = test::LoadNowWithin(world.Get(), b, 10.0);
 		EXPECT_EQ(world.StateOf(slotB), EAssetState::Failed) << "the second miss of one load fails";
 		EXPECT_EQ(world.Provider.ReadFailures, 2u);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
@@ -573,7 +585,7 @@ TEST(StreamableStateTable, AFailedDevReadIsAMissRebuiltOnceAndACookedOneIsLoad00
 		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "cooked" });
 		world.Fake.SetFaultHook([] (const CFakeIoBackend::SReadInfo&) { return CFakeIoBackend::SReadFault { 0.0, true }; });
 		test::CLogCapture capture;
-		const HAsset slot = world.Get().LoadNowSlot(a);
+		const HAsset slot = test::LoadNowWithin(world.Get(), a, 10.0);
 		EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
 		EXPECT_EQ(CountLines(capture, "LOAD003"), 1u);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
@@ -941,9 +953,10 @@ TEST(StreamableScan, AnUnknownPathIsOneFailedSlotLoggedOnceHoweverOftenItIsAsked
 }
 
 // An unknown id or path is a content error, not decision 51's wrong type: the typeless Failed slot made for it gives every
-// typed accessor - LoadNow<T>, CStreamableHandle::Get<T>, TAssetRef<T>::Get, a typed handle made from the path's slot -
-// an empty handle or null and takes no ref; the log holds only each failure's own LOAD001 line, no "a handle of type ..."
-// line, and Debug does not assert (an assert would end this process).
+// typed accessor - a typed load (test::LoadNowWithin, then LoadNow<T> of the Failed slot), CStreamableHandle::Get<T>,
+// TAssetRef<T>::Get, a typed handle made from the path's slot - an empty handle or null and takes no ref; the log holds
+// only each failure's own LOAD001 line, no "a handle of type ..." line, and Debug does not assert (an assert would end
+// this process).
 TEST(StreamableScan, TypedAccessToAnUnknownIdOrPathIsEmptyWithItsOneLoad001LineAndNoAssert)
 {
 	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
@@ -953,7 +966,7 @@ TEST(StreamableScan, TypedAccessToAnUnknownIdOrPathIsEmptyWithItsOneLoad001LineA
 	const SAssetId64 gone = TestId(7u);
 	test::CLogCapture capture;
 
-	const TAssetPtr<test::STestBlob> loaded = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { gone });
+	const TAssetPtr<test::STestBlob> loaded = test::LoadNowWithin(world.Get(), TSoftAssetRef<test::STestBlob> { gone }, 10.0);
 	EXPECT_FALSE(loaded.IsValid()) << "a reference that does not resolve is empty";
 	const HAsset slot = world.Table.Find(gone);
 	ASSERT_TRUE(world.Table.IsLive(slot)) << "the unknown id's Failed slot stays (one per id, §8.9)";
@@ -963,6 +976,7 @@ TEST(StreamableScan, TypedAccessToAnUnknownIdOrPathIsEmptyWithItsOneLoad001LineA
 	EXPECT_TRUE(handle.HasFailures());
 	const uint32 publicRefs = world.CountOf(slot, ESlotCount::Public);
 	EXPECT_FALSE(handle.Get<test::STestBlob>().IsValid());
+	EXPECT_FALSE(world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { gone }).IsValid()) << "LoadNow<T> of the Failed slot: complete at once, empty";
 	EXPECT_EQ(TAssetRef<test::STestBlob> { gone }.Get(), nullptr) << "a hard reference to a deleted asset reads null";
 	EXPECT_EQ(world.CountOf(slot, ESlotCount::Public), publicRefs) << "no typed handle took a ref";
 
@@ -1181,8 +1195,8 @@ TEST(StreamableCallbacks, ACallbacksNestedLoadNowPublishesInTheSamePumpAndItsCal
 	EXPECT_EQ(bRuns, 1u);
 }
 
-// A nested wait (LoadNow outside the Pump) runs no ready callback, publishes nothing (GetChanges keeps the last Pump's
-// list) and frees nothing a released handle left at zero; the next Pump does all three.
+// A nested wait (a load and its wait outside the Pump: test::LoadNowWithin) runs no ready callback, publishes nothing
+// (GetChanges keeps the last Pump's list) and frees nothing a released handle left at zero; the next Pump does all three.
 TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothing)
 {
 	CStreamableTestWorld world;
@@ -1205,7 +1219,7 @@ TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothi
 	ASSERT_TRUE(second.WaitUntilComplete(10.0));
 	first.Release();
 	const HAsset slotA = world.Table.Find(a);
-	const HAsset slotC = world.Get().LoadNowSlot(c);
+	const HAsset slotC = test::LoadNowWithin(world.Get(), c, 10.0);
 	EXPECT_TRUE(assets::detail::IsReady(slotC));
 	EXPECT_EQ(runs, 1u);
 	ASSERT_EQ(world.Get().GetChanges().size(), 1u) << "still the last Pump's list";
@@ -1218,20 +1232,64 @@ TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothi
 }
 
 #if FRT_ASSERTIONS_ENABLED
-// §8.11: a LoadNow from inside Finalize would wait for work only the waiting thread can do - it asserts.
-TEST(StreamableCallbacksDeathTest, ALoadNowInsideFinalizeAsserts)
+namespace
 {
-	EXPECT_DEATH(
+// The failed assert's exit code (platform::ExitOnCrash) in the child below.
+constexpr int32 LoadNowInFinalizeAssertExit = 71;
+
+// "Core-Test --frt-test-child=streamable-loadnow-in-finalize": a's Finalize calls LoadNow for b, which is not loaded, so
+// the LoadNow would wait inside Finalize. Its assert ends the process with LoadNowInFinalizeAssertExit; 0 means the LoadNow
+// returned, 1 that a's load ended without it asserting.
+int RunLoadNowInFinalize (std::span<const FString>)
+{
+	platform::ExitOnCrash(LoadNowInFinalizeAssertExit);
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	bool bReturned = false;
+	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&)
+	{
+		if (!bReturned)
 		{
-			CStreamableTestWorld world;
-			const SAssetId64 a = TestId(1u);
-			const SAssetId64 b = TestId(2u);
-			world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
-			world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
-			world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&) { (void)world.Get().LoadNowSlot(b); };
-			(void)world.Get().LoadNowSlot(a);
-		},
-		"ASSERT FAILED");
+			bReturned = true;   // b's own Finalize, should the LoadNow load it, calls no LoadNow again
+			(void)world.Get().LoadNowSlot(b);
+			std::fputs("the LoadNow inside Finalize returned\n", stderr);
+			std::fflush(stderr);
+			std::_Exit(0);
+		}
+	};
+	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+	(void)request.WaitUntilComplete(10.0);   // a's Finalize runs the LoadNow under test
+	std::fputs("a's load ended and its Finalize called no LoadNow\n", stderr);
+	std::fflush(stderr);
+	std::_Exit(1);
+}
+
+const bool bLoadNowInFinalizeRegistered = test::RegisterChildMode("streamable-loadnow-in-finalize", &RunLoadNowInFinalize);
+}
+
+// §8.11: a LoadNow from inside Finalize would wait for work only the waiting thread can do - it asserts. In a child process
+// rather than a GoogleTest death test, whose parent waits with no deadline: were the assert gone, the LoadNow could wait
+// inside Finalize for good, and the parent's 10 s wait and kill fail the test instead.
+TEST(StreamableCallbacks, ALoadNowInsideFinalizeAssertsInAChildTheParentWaitsForWithADeadline)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + "streamable-loadnow-in-finalize" };
+	test::CTestProcess child;
+	FString error;
+	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
+	child.CloseInput();
+	const int32 code = child.Wait(std::chrono::seconds(10));
+	if (code == -1)
+	{
+		child.Kill();
+		FAIL() << "the child did not end within 10 s: the LoadNow inside Finalize waited instead of asserting\n"
+			<< child.ReadOutput().CStr() << child.ReadErrors().CStr();
+	}
+	const FString errors = child.ReadErrors();
+	EXPECT_EQ(code, LoadNowInFinalizeAssertExit) << child.ReadOutput().CStr() << errors.CStr();
+	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
 }
 #endif
 
@@ -1250,6 +1308,9 @@ TEST(StreamablePhases, APhasesEndWaitsForItsRequestsAndASyncLoadOutsideOneIsLoad
 	}
 	const SAssetId64 inside[] = { TestId(1u), TestId(2u) };
 	const SAssetId64 outside = TestId(3u);
+	// Every LoadNow below finds its asset resident, so none waits (M7 decision 40): 4 is loaded here, before the phase, by a
+	// bounded wait LoadNow's counts never see; 1 and 2 by the phase. The counts and the LOAD002 lines are the subject.
+	ASSERT_TRUE(test::LoadNowWithin(world.Get(), TestId(4u), 10.0).IsValid());
 	CStreamableHandle before = world.Get().Request(std::span<const SAssetId64>(&outside, 1u), ELoadPriority::Background);
 	{
 		SLoadingPhaseScope phase = world.Get().BeginLoadingPhase("BuildWorld");
@@ -1321,9 +1382,9 @@ TEST(StreamableHandles, CombineProgressAndSetPriorityOnQueuedWork)
 	EXPECT_EQ(world.TextOf(both.GetSlot(0u)), Repeat(100u, 's')) << "the combined handle kept smallAsset loaded";
 }
 
-// Typed handles: CStreamableHandle::Get and LoadNow<T> check the slot's type once (decision 51); Clone copies the payload
-// and keeps a TAssetPtr to its source; a worker-built payload and a zstd chunk load like the rest; RegisterTransient
-// publishes from memory without I/O.
+// Typed handles: CStreamableHandle::Get and LoadNow<T> (of a resident asset, which never waits) check the slot's type
+// once (decision 51); Clone copies the payload and keeps a TAssetPtr to its source; a worker-built payload and a zstd
+// chunk load like the rest; RegisterTransient publishes from memory without I/O.
 TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 {
 	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
@@ -1337,10 +1398,11 @@ TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 	world.AddAsset(packed, test::STestAssetTypes::BlobIndex, { Repeat(4000u, 'z'), Repeat(3000u, 'q') }, EChunkCodec::Zstd, blobType);
 	world.AddAsset(built, test::STestAssetTypes::WorkerIndex, { "built on a worker" }, EChunkCodec::None, blobType);
 
-	const TAssetPtr<test::STestBlob> ptr = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { a });
+	const TAssetPtr<test::STestBlob> ptr = test::LoadNowWithin(world.Get(), TSoftAssetRef<test::STestBlob> { a }, 10.0);
 	ASSERT_TRUE(ptr.IsValid());
 	EXPECT_TRUE(ptr.IsReady());
 	EXPECT_EQ(ptr->Text, "typed");
+	EXPECT_EQ(world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { a }), ptr) << "LoadNow<T> of the resident asset: its slot, at once";
 	TAssetClone<test::STestBlob> clone = ptr.Clone();
 	clone->Text = "edited";
 	EXPECT_EQ(ptr->Text, "typed") << "the payload is untouched";
@@ -1352,7 +1414,8 @@ TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 	const TAssetPtr<test::STestBlob> fromHandle = handle.Get<test::STestBlob>();
 	EXPECT_EQ(fromHandle->Text, Repeat(4000u, 'z') + "|" + Repeat(3000u, 'q')) << "zstd decompressed by the decoder";
 
-	const TAssetPtr<test::STestBlob> worker = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { built });
+	const TAssetPtr<test::STestBlob> worker = test::LoadNowWithin(world.Get(), TSoftAssetRef<test::STestBlob> { built }, 10.0);
+	ASSERT_TRUE(worker.IsValid());
 	EXPECT_EQ(worker->Text, "built on a worker");
 
 	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });

@@ -9,6 +9,7 @@
 
 #include "TestCommon.h"
 
+#include "Assets/Types/MaterialType.h"
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -23,6 +24,28 @@ struct SChildMode
 {
 	frt::FString Name;
 	frt::test::FChildMain Main = nullptr;
+};
+
+/**
+ * M7 decisions 4 and 40: a test that needs a material bridge installs its own (assets::CScopedMaterialBridge) and leaves
+ * none installed, so no material state crosses tests. A test that ends with one installed fails here, and the bridge is
+ * uninstalled (never destroyed: it may be gone already), so the tests after it start with none and only it fails.
+ * Appended after the result printer: GoogleTest calls OnTestEnd in reverse order, so the verdict is in before the printer
+ * reports the test. Core-Test/Assets/Types/MaterialBridgeListenerTest.cpp checks it in a child Core-Test.
+ */
+class CMaterialBridgeLeakCheck final : public ::testing::EmptyTestEventListener
+{
+public:
+	void OnTestEnd (const ::testing::TestInfo& Info) override
+	{
+		if (frt::assets::GetInstalledMaterialBridge() == nullptr)
+		{
+			return;
+		}
+		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a material bridge installed "
+			"(assets::GetInstalledMaterialBridge() != nullptr): install one with assets::CScopedMaterialBridge";
+		frt::assets::SetMaterialBridge(nullptr);
+	}
 };
 
 // A function-local static: test files register from their own static initializers, in any order
@@ -120,5 +143,6 @@ int main (int ArgCount, char** Args)
 	}
 
 	::testing::InitGoogleTest(&ArgCount, Args);
+	::testing::UnitTest::GetInstance()->listeners().Append(new CMaterialBridgeLeakCheck());
 	return RUN_ALL_TESTS();
 }

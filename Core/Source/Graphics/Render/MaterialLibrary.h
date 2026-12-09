@@ -1,107 +1,104 @@
 #pragma once
 
 #include <filesystem>
-#include <span>
+#include <memory>
 
 #include "Core.h"
 #include "Memory/Ref.h"
-#include "Assets/Serializer.h"
 #include "Containers/String.h"
-#include "Containers/StringMap.h"
 #include "Functional/FunctionRef.h"
-#include "Functional/MulticastDelegate.h"
-// Complete type: the exported library's implicit members destroy TRefShared<SMaterial>.
+// Complete type: game code receives TRefShared<SMaterial> by value and reads the material.
 #include "Graphics/Render/Material.h"
 
 
-namespace frt::assets
+namespace frt
 {
-class CFileWatcherService;
-struct SFileChange;
+class CEngine;
+}
+
+namespace frt::test
+{
+class CMaterialTestAccess;   // Core-Test's fixture for the engine-only operations
 }
 
 
 namespace frt::graphics
 {
-class CRenderer;
+struct SMaterialLibraryAttach;   // Graphics/Render/MaterialLibraryAttach.h
 
 
 /**
- * Materials by file: each .frtmat.yml is loaded once, however its path is spelled, and shared.
+ * The materials game code asks for by file, one shared SMaterial per material (AssetManager-Design §14.1, §10.7; M7
+ * decisions 1, 5-8, 48). From M7 a façade over frt.Material assets, until module ABI 11.
  *
- * Hot reload (dev builds). With a file watcher (SetFileWatcher; the renderer passes the engine's),
- * the library subscribes to the directory of every material it loads, for .frtmat.yml files, instead
- * of looking at every file's time each frame. The watcher's callback only notes which loaded
- * materials it touched (assets::IsFileAffected) and whose file's write time now differs from the one
- * they were read with - the library's own writes (create, upgrade on load) leave that time behind, so
- * they never read back - and ReloadModifiedMaterials, which the renderer calls once per frame before
- * the GPU scene reads materials, reads exactly those again. A material whose file was removed keeps
- * what it has; a Rescan (events were missed) compares every loaded material below it the same way.
+ * Game-facing (SGameContext::Materials), by reference only: every member is out of line and the state is behind one
+ * pointer, so the class's size and members are never module ABI. The public surface is LoadOrCreateMaterial, whose
+ * signature Core-Test/Engine/GameModuleAbiTest.cpp pins, and ForEachMaterial (tools). Engine plumbing goes through
+ * CEngineAccess, which only CEngine and Core-Test's fixture construct.
+ *
+ * Attached (CEngineAccess::Attach, decision 48), a material is a frt.Material asset: the path resolves through the catalog
+ * (former .frtmat.yml spellings through FormerPaths), the material loads through the asset stage into the one live
+ * SMaterial its GUID has for the stage's life (the bridge, Assets/Types/MaterialType.h), and the stage's Global set holds
+ * it. Nothing at run time writes a material file; a missing material is a diagnostic plus a transient built from the
+ * caller's default (decision 8). Detached (never attached, or after Attach({})), it hands out decision 8's transient: the
+ * caller's default with its derived state, cached by path; it reads no file, writes none and reports nothing.
+ *
+ * Main thread only.
  */
 class FRT_CORE_API CMaterialLibrary
 {
 public:
 	CMaterialLibrary ();
-	// Ends its watcher subscriptions.
 	~CMaterialLibrary ();
-	// Pinned: its watcher subscriptions call back into it.
+	// One per host: what it handed out is shared through it.
 	CMaterialLibrary (const CMaterialLibrary&) = delete;
 	CMaterialLibrary& operator= (const CMaterialLibrary&) = delete;
 
-	// Access the serializer registry to register/replace backends, change default write format,
-	// or query available formats. Per-project setup happens here.
-	assets::CSerializerRegistry<SMaterial>& GetSerializers () { return Serializers; }
-	const assets::CSerializerRegistry<SMaterial>& GetSerializers () const { return Serializers; }
-
+	/**
+	 * The material at MaterialPath (absolute), shared by every caller, however the path is spelled; DefaultMaterial is
+	 * what the material holds where its asset decides nothing (decision 4: the first default registered for a material
+	 * wins). Attached, inside a loading phase (CStreamableManager::IsInLoadingPhase) it returns at once and the phase's end
+	 * completes the material: between the call and the phase's end the returned material holds the caller's default, so
+	 * nothing may read its fields in that window (only the GPU scene reads them, at frame time). Outside a phase it waits
+	 * for that one load, counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail). Never null.
+	 */
 	memory::TRefShared<SMaterial> LoadOrCreateMaterial (
 		const std::filesystem::path& MaterialPath,
 		const SMaterial& DefaultMaterial);
 
-	// The file watcher materials reload through (Assets/FileWatcherService.h), or null for none: the
-	// directories of the materials loaded so far are subscribed at once, those of later ones as they
-	// load; null (or another watcher) ends the subscriptions. The watcher must outlive them. Without
-	// one nothing reloads (Release, headless builds).
-	void SetFileWatcher (assets::CFileWatcherService* Watcher);
-
-	// Reads again every loaded material whose file the watcher reported changed: true when one was.
-	// Its Version goes up, so the GPU scene uploads it again. Once per frame, before the scene reads
-	// materials.
-	bool ReloadModifiedMaterials ();
-
-	// Every loaded material, in no particular order: for tools and tests (the editor's smoke test
-	// edits one on a scratch copy).
+	// Every material handed out, in no particular order: for tools and tests (the editor's smoke test edits one on a
+	// scratch copy).
 	void ForEachMaterial (TFunctionRef<void (const memory::TRefShared<SMaterial>&)> Visit) const;
 
-private:
-	struct SMaterialRecord
+	/**
+	 * The engine's operations (decision 1), as CStreamableManager::CEngineAccess: only CEngine and Core-Test's fixture
+	 * construct one, so no engine-only member is public on this game-facing class.
+	 *   CMaterialLibrary::CEngineAccess(Library).Attach(SMaterialLibraryAttach { ... });
+	 */
+	class FRT_CORE_API CEngineAccess
 	{
-		memory::TRefShared<SMaterial> Material;
-		// The watcher reported its file changed (with another write time): ReloadModifiedMaterials
-		// reads it.
-		bool bChanged = false;
+	public:
+		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})). With the asset
+		// manager, the stage's Global set and its installed bridge, materials load as assets; with a RecordFile the
+		// material-use recording runs (decision 9); bBypassLoader and Builds are the dev bypass (decision 25). Every
+		// attach starts the façade over: it drops the path cache, writes nothing to the stage and leaves every handed-out
+		// TRefShared valid; the detach, or an attach naming another file, writes the recording.
+		void Attach (const SMaterialLibraryAttach& In);
+
+	private:
+		friend class frt::CEngine;
+		friend class frt::test::CMaterialTestAccess;
+
+		explicit CEngineAccess (CMaterialLibrary& InLibrary) noexcept
+			: Library(InLibrary)
+		{}
+
+		CMaterialLibrary& Library;
 	};
 
+	struct SImpl;
 
-	memory::TRefShared<SMaterial> LoadMaterialFromFile (
-		const std::filesystem::path& MaterialPath,
-		const SMaterial& DefaultMaterial,
-		bool bCreateIfMissing);
-
-	bool ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const;
-	bool WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const;
-	void UpdateDerivedState (SMaterial& Material) const;
-
-	// Subscribes MaterialPath's directory, unless it is already.
-	void Watch (const std::filesystem::path& MaterialPath);
-	void Unwatch ();
-	void OnFilesChanged (std::span<const assets::SFileChange> Changes);
-
-	static FString MakeKey (const std::filesystem::path& MaterialPath);
-
-	assets::CSerializerRegistry<SMaterial> Serializers;
-	TPathMap<SMaterialRecord> Materials;   // by MakeKey: the same file however it is spelled
-	assets::CFileWatcherService* FileWatcher = nullptr;
-	TPathMap<SDelegateHandle> WatchedDirectories;   // by MakeKey of the directory
-	bool bAnyChanged = false;
+private:
+	std::unique_ptr<SImpl> Impl;
 };
 }

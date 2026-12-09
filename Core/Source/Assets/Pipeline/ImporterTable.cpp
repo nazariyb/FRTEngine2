@@ -10,7 +10,7 @@
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
-#include "Assets/Pipeline/Builders/RawBuilder.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
@@ -176,10 +176,10 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, TextureSettings, true },
 	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
-	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), EAssetTypeIndex::Material, {}, true },
+	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
-	{ "Document", DocumentExtensions, VersionGuid("453fcaa4f06547e88e4e5bfc91020ff8"), EAssetTypeIndex::Unknown, {}, true },
+	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },
 	{ "DataTable.Csv", {}, VersionGuid("4630b304c9eb4939a869b6556789f1ad"), EAssetTypeIndex::DataTable, CsvTableSettings, true },
 	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, false },
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
@@ -799,32 +799,10 @@ const IAssetImporter* FindImporterImplementation (const SImporterDesc& Desc) noe
 
 void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out)
 {
-	const size_t before = Out.size();
-	const IAssetImporter* const game = FindGameImporter(Importer);
-	if (const IAssetImporter* const implementation = game != nullptr ? game : FindAssetImporter(Importer))
+	// Every importer names its own builds, Core's as game ones (M7 decision 21); one that names none has none.
+	if (const IAssetImporter* const implementation = FindImporterImplementation(Importer))
 	{
 		implementation->GetBuilds(Analysis, Out);
-	}
-	if (Out.size() != before || game != nullptr)
-	{
-		return;   // the importer named its builds (a game importer that names none has none)
-	}
-	// Core's importers that name no builds of their own yet (decision 3's defaults): the builders §7.11 routes them to.
-	const FStringView name = Importer.Name;
-	if (name == "Raw")
-	{
-		Out.push_back(SBuildRequest { RawBuilderName, 0u });
-	}
-	else if (name == "Document" || name == "DataTable.Csv")
-	{
-		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
-		{
-			Out.push_back(SBuildRequest { DataTableBuilderName, 0u });
-		}
-		else if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
-		{
-			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
-		}
 	}
 }
 

@@ -63,12 +63,42 @@ FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
 // frt.DataTable tables, `.frt` documents and CSV through DataTable.Csv's Translate (M6 piece H6): the table payload of §11.3
 // and §8.13. The DataAsset builder's sources (it shares the reading and cooking), the table builder, the CSV importer's
 // Translate and the CSV codec, and the meta's path (the builder reads the file's .meta for SubAssets.Renamed).
-FRT_BUILDER("DataTable", "81c9bb2217b8439fa87349798e1c1aed", "995924ed68c479fc",
+FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
 	"Core/Source/Reflect/Csv.cpp;"
 	"Core/Source/Assets/Meta/MetaPaths.h;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Reflect/TreeWalkers.cpp;"
+	"Core/Source/Reflect/CookedWriter.*;"
+	"Core/Source/Reflect/CustomOps.h;"
+	"Core/Source/Reflect/KindConversion.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
+	"Core/Source/Reflect/DataTreeEdit.cpp;"
+	"Core/Source/Reflect/DataTreeYaml.cpp;"
+	"Core/Source/Reflect/DataTreeArchive.cpp;"
+	"Core/Source/Reflect/DataNodeRef.cpp;"
+	"Core/Source/Reflect/DefaultsTree.cpp;"
+	"Core/Source/Reflect/Upgrade.cpp;"
+	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
+
+// frt.Material documents (M7 pieces B7 and C7d): the present mask and SMaterialData's cooked stream, inline in its
+// §11.3 Header, a `base:` read back and layered under the document. The sources are the builder, the material's
+// reflected data (its descriptors and the mask), the cooked-to-tree reader a base is read with, the colour type (the
+// colour fields' layout and C++ defaults) and the canonical number writer (the number text of the tree walkers and the
+// reference writer), the DataAsset builder's shared helpers, and the DataAsset row's sources (the document's way to the
+// stream). frt.Material's own schema and defaults (EAlphaMode's names in Material.h among them) enter each step's key
+// as its recorded Schema input. The legacy conversion and its v1 line reader left the list with the builder's legacy
+// input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built.
+FRT_BUILDER("Material", "b6d8ba8079e94c8791fc2bad9ef31ed7", "2117c4facf2198db",
+	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
+	"Core/Source/Graphics/Render/MaterialData.*;"
+	"Core/Source/Reflect/CookedTreeReader.cpp;"
+	"Core/Source/Graphics/SColor.*;"
+	"Core/Source/Reflect/CanonicalEmitter.*;"
+	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"

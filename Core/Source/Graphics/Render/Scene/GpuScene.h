@@ -2,15 +2,23 @@
 
 #include <DirectXMath.h>
 
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
+#include "BuildConfig.h"
+#include "Containers/String.h"
 #include "Functional/UniqueFunction.h"
 #include "Graphics/Render/GraphicsCoreTypes.h"
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/Scene/TextureManager.h"
 #include "Shared/SceneData.h"
 
+
+namespace frt::test
+{
+class CGpuSceneTestAccess;   // Core-Test's fixture: an Update's material entries without a device (MaterialBridgeTest)
+}
 
 namespace frt::graphics
 {
@@ -140,6 +148,44 @@ public:
 	// Records uploads, AS builds and bakes. Returns true if anything that changes the image
 	// (besides the camera) changed since last frame: progressive accumulation must restart.
 	bool Update (CRenderContext& Context);
+	// Whether the last Update found an existing material entry whose material's Version had moved (asset-manager M7
+	// decision 23): a reload wrote the live object - a file save, a `base:` edit, an inspector edit - so every view's
+	// histories restart (CRenderer::PrepareScene's ResetAccumulation). An entry the Update created does not count.
+	[[nodiscard]] bool HasMaterialVersionChanged () const { return bMaterialVersionChanged; }
+	// The Updates run so far (one per rendered frame).
+	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * The GPU side of the material bridge's regression check (asset-manager M7 decision 24; dev builds), reading only: for
+	 * every live material the installed bridge holds that has an entry here (keys the bridge does not hold, FromMesh's
+	 * transient materials among them, are skipped: decision 46) and that the last Update drew - its EnsureMaterial ran in
+	 * that Update - the entry's Version equals the material's and its table row equals what WriteMaterialData writes for
+	 * the material's current values, texture indices aside. An entry the last Update did not draw is not compared: entries
+	 * are never erased and only a drawn material's entry is brought up to date, so a material no instance draws any more
+	 * keeps the Version it was last drawn with after it reloads, and no geometry reads its row. Exact only at the end of
+	 * an Update, which RequestMaterialEntriesCheck asks for: entries exist only after one, and from the next frame's Pump
+	 * on a reload's Finalize may write a material no Update has seen yet. Checked counts the entries compared, Undrawn the
+	 * live bridge materials' entries left out as not drawn, Mismatched the compared ones that differ, FirstMismatch names
+	 * the first.
+	 */
+	struct SMaterialEntriesCheck
+	{
+		uint32 Checked = 0u;
+		uint32 Undrawn = 0u;
+		uint32 Mismatched = 0u;
+		FString FirstMismatch;
+	};
+	[[nodiscard]] SMaterialEntriesCheck CheckMaterialEntries () const;
+	// Asks the next Update to run CheckMaterialEntries as its last step, right after it wrote the frame's material entries
+	// and before anything can write a material again; GetRequestedMaterialEntriesCheck holds that result from then on, and
+	// nothing while the request waits for an Update (a new request drops the last result).
+	void RequestMaterialEntriesCheck ()
+	{
+		bMaterialEntriesCheckRequested = true;
+		RequestedMaterialEntriesCheck.reset();
+	}
+	[[nodiscard]] const std::optional<SMaterialEntriesCheck>& GetRequestedMaterialEntriesCheck () const { return RequestedMaterialEntriesCheck; }
+#endif
 
 	// The asset system's GPU residency tick (asset-manager M6 decision 40): Update calls it once, with its context, where
 	// texture uploads are recorded (before EnsureModel and EnsureMaterial issue new requests), while one is set; nothing is
@@ -180,6 +226,9 @@ public:
 	bool bPortalWeightedLightSelection = true;
 
 private:
+	// Core-Test: drives EnsureMaterial and the check as an Update does, without a device.
+	friend class frt::test::CGpuSceneTestAccess;
+
 	struct SModelEntry
 	{
 		uint64 ModelIdentity = 0u;               // SRenderModel::Identity: the address may be reused
@@ -215,6 +264,9 @@ private:
 	{
 		uint32 Index = 0u;
 		uint32 Version = 0u;
+		// The Update (FrameNumber) whose EnsureMaterial last saw the entry's material, the last that drew it: only an entry
+		// of the Update a check ends is compared (CheckMaterialEntries).
+		uint64 EnsuredUpdate = 0u;
 		CTextureManager::HTexture BaseColor = CTextureManager::InvalidHandle;
 		CTextureManager::HTexture Normal = CTextureManager::InvalidHandle;
 		CTextureManager::HTexture MetallicRoughness = CTextureManager::InvalidHandle;
@@ -231,6 +283,8 @@ private:
 	void UpdateCompaction (CRenderContext& Context);
 	uint32 EnsureMaterial (const SMaterial* Material, bool& bOutChanged);
 	void WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry);
+	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
+	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
 	void BuildTlas (CRenderContext& Context);
 	void BakeSky (CRenderContext& Context);
@@ -301,6 +355,11 @@ private:
 	uint64 LightHash = 0u;
 	uint64 InstanceHash = 0u;
 	bool bMaterialTableDirty = true;
+	bool bMaterialVersionChanged = false;   // HasMaterialVersionChanged, set by the Update in progress
+#if FRT_WITH_DEV_TOOLS
+	bool bMaterialEntriesCheckRequested = false;                        // RequestMaterialEntriesCheck, for the next Update
+	std::optional<SMaterialEntriesCheck> RequestedMaterialEntriesCheck;   // what that Update's check found
+#endif
 	bool bGeometryTableDirty = true;
 	float SceneRadius = 10.0f;
 	DirectX::XMFLOAT3 SceneCenter = {};

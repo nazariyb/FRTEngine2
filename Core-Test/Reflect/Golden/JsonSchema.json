@@ -12,7 +12,8 @@
         "SchemaTest.Fx",
         "SchemaTest.Gun",
         "SchemaTest.Weapon",
-        "frt.DataTable"
+        "frt.DataTable",
+        "frt.Material"
       ]
     },
     "$version": {
@@ -88,6 +89,21 @@
       },
       "then": {
         "$ref": "#/$defs/frt.DataTable"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.Material"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.Material"
       }
     }
   ],
@@ -403,6 +419,14 @@
       },
       "additionalProperties": true
     },
+    "frt.AlphaMode": {
+      "type": "string",
+      "enum": [
+        "opaque",
+        "mask",
+        "blend"
+      ]
+    },
     "frt.Color": {
       "type": "array",
       "items": {
@@ -523,6 +547,128 @@
           }
         }
       ],
+      "additionalProperties": true
+    },
+    "frt.Material": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/$assetRef"
+            }
+          ],
+          "description": "The material this one inherits from (§6.4, §14.1): what this document leaves out comes from it. A reserved document key, never a field."
+        },
+        "albedo": {
+          "$ref": "#/$defs/frt.MaterialAlbedo"
+        },
+        "metallic": {
+          "type": "number"
+        },
+        "roughness": {
+          "type": "number"
+        },
+        "emissive": {
+          "$ref": "#/$defs/frt.MaterialEmissive"
+        },
+        "metallicRoughnessTexture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "normal": {
+          "$ref": "#/$defs/frt.MaterialNormal"
+        },
+        "occlusion": {
+          "$ref": "#/$defs/frt.MaterialOcclusion"
+        },
+        "alpha": {
+          "$ref": "#/$defs/frt.MaterialAlpha"
+        },
+        "doubleSided": {
+          "type": "boolean"
+        },
+        "specular": {
+          "$ref": "#/$defs/frt.MaterialSpecular"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialAlbedo": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/frt.Color"
+        },
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialAlpha": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/frt.AlphaMode"
+        },
+        "cutoff": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialEmissive": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/frt.Color"
+        },
+        "intensity": {
+          "type": "number"
+        },
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialNormal": {
+      "type": "object",
+      "properties": {
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "scale": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialOcclusion": {
+      "type": "object",
+      "properties": {
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "strength": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialSpecular": {
+      "type": "object",
+      "properties": {
+        "factor": {
+          "type": "number"
+        },
+        "ior": {
+          "type": "number"
+        },
+        "transmission": {
+          "type": "number"
+        }
+      },
       "additionalProperties": true
     }
   }

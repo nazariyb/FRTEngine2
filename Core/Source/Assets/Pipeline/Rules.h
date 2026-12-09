@@ -299,8 +299,9 @@ public:
 	 * What a file's class, importer, settings, cook rule and chunk depend on besides the rule texts, which RulesHash
 	 * alone covers: XXH3 of RulesEngineVersion (bumped when this engine's own semantics change - precedence, the
 	 * meaning of a Cook: value, IsBuiltinExcludedName's list), every ImporterTable row (name, extensions, availability, main
-	 * type, settings table with each field's name, kind, default, enum values and Analyze relevance), the targets
-	 * and their platforms, and Options.Target. Never 0; fixed for the engine's lifetime.
+	 * type, settings table with each field's name, kind, default, enum values, its enum entries' former names (M6
+	 * decision 8: they decide what a rule's or a meta's text resolves to) and Analyze relevance), the targets and their
+	 * platforms, and Options.Target. Never 0; fixed for the engine's lifetime.
 	 *
 	 * It goes into each snapshot file through GetRulesBasis (the snapshot header's RulesBasis, Snapshot.h): a later
 	 * build that adds an extension claim, makes an importer available or changes a settings default must not leave

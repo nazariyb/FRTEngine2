@@ -4,7 +4,8 @@
 // verification item, in Debug, Development and Release: the types come from CScopedTestTypes); a header the scanner
 // cannot read whole falls back to the full parse; the binary tree cache saves the parse of a document it has seen; an
 // unregistered type gets the schema-free scan; upgraders run first (TYPE005 for a newer document, the redirect bit for a
-// former type name).
+// former type name). From M7 (decisions 14, 21, 22) a frt.Material document routes to the material asset type, its root
+// `base:` is one Build | Declared edge (TYPE003 on any other type), and the importer names each routed asset type's builder.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
@@ -245,9 +247,12 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	EXPECT_TRUE(WithCode(row, Type001)[0]->Message.View().Contains("row type"));
 	EXPECT_FALSE(HasAnyFlags(row.Flags, ERecordFlags::StaleTags)) << "a wrong role stays wrong";
 
+	// frt.Material is a document type from M7 (decision 22: its asset type names it as DocumentType), so it routes there
+	// with no TYPE001 (the material cases are the last two tests).
 	const SAnalyzeResult material = AnalyzeDocument(tree, "A/Material.frt");
-	ASSERT_EQ(WithCode(material, Type001).size(), 1u);
-	EXPECT_TRUE(WithCode(material, Type001)[0]->Message.View().Contains("M7")) << WithCode(material, Type001)[0]->Message.CStr();
+	EXPECT_TRUE(WithCode(material, Type001).empty()) << DescribeDiagnostics(material).CStr();
+	EXPECT_EQ(material.AssetType, EAssetTypeIndex::Material);
+	EXPECT_EQ(material.Type, reflect::core_types::Get().Material);
 
 	const SAnalyzeResult table = AnalyzeDocument(tree, "A/Table.frt");
 	ASSERT_EQ(WithCode(table, Type001).size(), 1u) << DescribeDiagnostics(table).CStr();
@@ -418,4 +423,97 @@ TEST(DocumentImporterTest, ADocumentWhoseComputedTagsWaitKeepsItsTreeForTheMainT
 	SRegistryDelta delta;
 	AppendRecordUpsert(result, MakeSettings(FindImporter("Document")), "/Project/Loadouts/Basic.frt", delta);
 	EXPECT_TRUE(HasAnyFlags(delta.RecordUpserts[0].Flags, ERecordFlags::TagsPending));
+}
+
+// M7 decisions 21 and 22: a frt.Material document routes to the material asset type (no TYPE001); it is gathered as any
+// document - its fields are tags, its texture references Soft edges - and the Document importer names the routed asset
+// type's DocumentBuilder for it: Material, as DataAsset for a data asset and DataTable for a table; a document no asset
+// type took has no build.
+TEST(DocumentImporterTest, AMaterialDocumentRoutesToFrtMaterialAndTheDocumentImporterNamesTheMaterialBuilder)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Матеріали");
+	tree.Write("Models/Duck/Duck_mat0.frt",
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"albedo:\n"
+		"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
+		"roughness: 0.9\n");
+	tree.Write("Weapons/Rifle.frt", RifleDocument);
+	tree.Write("Data/Ammo.frt", AmmoTable);
+	tree.Write("A/Unknown.frt", "$type: Nope.Missing\n");
+
+	const SAnalyzeResult material = AnalyzeDocument(tree, "Models/Duck/Duck_mat0.frt");
+	ASSERT_EQ(material.Status, EImportStatus::Analyzed) << DescribeDiagnostics(material).CStr();
+	EXPECT_TRUE(material.Diagnostics.empty()) << DescribeDiagnostics(material).CStr();
+	EXPECT_EQ(material.Type, reflect::core_types::Get().Material);
+	EXPECT_EQ(material.AssetType, EAssetTypeIndex::Material);
+	EXPECT_FALSE(HasAnyFlags(material.Flags, ERecordFlags::Primary));
+	ASSERT_EQ(material.Edges.size(), 1u);
+	EXPECT_EQ(material.Edges[0].FieldPath, "albedo.texture");
+	EXPECT_EQ(material.Edges[0].Target.Guid, *SGuid::Parse("66d6cc786ffc48999852aeab007e9eee"));
+	EXPECT_FALSE(HasAnyFlags(material.Edges[0].Flags, EDepFlags::Hard)) << "a soft reference";
+	EXPECT_FALSE(HasAnyFlags(material.Edges[0].Flags, EDepFlags::Build | EDepFlags::Path));
+	bool bRoughness = false;
+	for (const STagDecl& tag : material.Tags)
+	{
+		bRoughness = bRoughness || (tag.Key == "roughness" && tag.Value.Type == ETagType::Double && tag.Value.AsDouble() == static_cast<double>(0.9f));
+	}
+	EXPECT_TRUE(bRoughness);
+
+	const SImporterDesc* const document = FindImporter("Document");
+	ASSERT_NE(document, nullptr);
+	const auto buildsOf = [&] (const SAnalyzeResult& Analysis)
+	{
+		std::vector<SBuildRequest> builds;
+		GetImporterBuilds(*document, Analysis, builds);
+		return builds;
+	};
+	const std::vector<SBuildRequest> materialBuilds = buildsOf(material);
+	ASSERT_EQ(materialBuilds.size(), 1u);
+	EXPECT_EQ(materialBuilds[0].Builder, FStringView("Material"));
+	EXPECT_EQ(materialBuilds[0].SubId, 0u);
+	const std::vector<SBuildRequest> rifleBuilds = buildsOf(AnalyzeDocument(tree, "Weapons/Rifle.frt"));
+	ASSERT_EQ(rifleBuilds.size(), 1u);
+	EXPECT_EQ(rifleBuilds[0].Builder, FStringView("DataAsset"));
+	const std::vector<SBuildRequest> ammoBuilds = buildsOf(AnalyzeDocument(tree, "Data/Ammo.frt"));
+	ASSERT_EQ(ammoBuilds.size(), 1u);
+	EXPECT_EQ(ammoBuilds[0].Builder, FStringView("DataTable"));
+	EXPECT_TRUE(buildsOf(AnalyzeDocument(tree, "A/Unknown.frt")).empty()) << "TYPE001's document builds nothing";
+}
+
+// M7 decisions 13 and 14: a material's root `base:` is gathering's one Build | Declared edge (field path `base`, no Path
+// flag), and Analyze declares nothing else; a root `base:` on a data asset stays an unknown key (TYPE003, no edge) until
+// data-asset inheritance.
+TEST(DocumentImporterTest, AMaterialsBaseIsOneBuildDeclaredEdgeAndOnADataAssetItIsStillType003)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Основа");
+	tree.Write("M/Child.frt",
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, path: /Project/M/Base.frt }\n"
+		"roughness: 0.5\n");
+	tree.Write("W/Rifle.frt",
+		"$type: DocTest.Weapon\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, path: /Project/W/Base.frt }\n"
+		"Damage: 3\n");
+
+	const SAnalyzeResult child = AnalyzeDocument(tree, "M/Child.frt");
+	ASSERT_EQ(child.Status, EImportStatus::Analyzed) << DescribeDiagnostics(child).CStr();
+	EXPECT_TRUE(WithCode(child, Type001).empty()) << DescribeDiagnostics(child).CStr();
+	EXPECT_TRUE(WithCode(child, Type003).empty()) << DescribeDiagnostics(child).CStr();
+	ASSERT_EQ(child.Edges.size(), 1u);
+	EXPECT_EQ(child.Edges[0].Flags, EDepFlags::Build | EDepFlags::Declared);
+	EXPECT_EQ(child.Edges[0].FieldPath, "base");
+	EXPECT_EQ(child.Edges[0].Target.Guid, *SGuid::Parse("0a1b2c3d4e5f40718293a4b5c6d7e8f9"));
+	EXPECT_EQ(child.Edges[0].TargetPath, "/Project/M/Base.frt");
+
+	const SAnalyzeResult rifle = AnalyzeDocument(tree, "W/Rifle.frt");
+	ASSERT_EQ(rifle.Status, EImportStatus::Analyzed) << DescribeDiagnostics(rifle).CStr();
+	ASSERT_EQ(WithCode(rifle, Type003).size(), 1u) << DescribeDiagnostics(rifle).CStr();
+	EXPECT_EQ(WithCode(rifle, Type003)[0]->FieldPath, "base");
+	EXPECT_EQ(WithCode(rifle, Type003)[0]->Line, 2u);
+	EXPECT_TRUE(rifle.Edges.empty()) << "no inheritance edge on a data asset";
+	EXPECT_EQ(IntTag(rifle.Tags, "Damage"), 3);
 }

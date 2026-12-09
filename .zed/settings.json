@@ -19,8 +19,7 @@
       "settings": {
         "yaml": {
           "schemas": {
-            "./Schemas/frt.schema.json": ["*.frt"],
-            "./Schemas/frtmat.schema.json": ["*.frtmat.yml"]
+            "./Schemas/frt.schema.json": ["*.frt"]
           }
         }
       }

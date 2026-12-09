@@ -10,6 +10,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
+#include "Assets/Pipeline/Builders/MaterialBuilder.h"
 #include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Log/Log.h"
 #include "Reflect/TypeRegistry.h"
@@ -107,10 +108,12 @@ CBuilderRegistry& CBuilderRegistry::Get ()
 		const bool bRaw = registry.RegisterCore(GetRawBuilder());
 		const bool bDataAsset = registry.RegisterCore(GetDataAssetBuilder());
 		const bool bDataTable = registry.RegisterCore(GetDataTableBuilder());
-		frt_assert(bRaw && bDataAsset && bDataTable);
+		const bool bMaterial = registry.RegisterCore(GetMaterialBuilder());   // M7 piece B7
+		frt_assert(bRaw && bDataAsset && bDataTable && bMaterial);
 		(void)bRaw;
 		(void)bDataAsset;
 		(void)bDataTable;
+		(void)bMaterial;
 #endif
 		return true;
 	} ();

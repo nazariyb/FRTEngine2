@@ -5,6 +5,8 @@
 #include <optional>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Meta/MigrateMaterials.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Platform/FileSystem.h"
@@ -19,15 +21,176 @@ namespace frt::assets
 {
 namespace
 {
-// §14.8's order. `documents` runs whichever of its parts the engine knows (materials from M7, input from M10).
+using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
+
+/**
+ * The material migrations are dev only (MigrateMaterials.h; M7's conventions: FRT_WITH_DEV_TOOLS), while this table is
+ * compiled into every build for the hosts' gate (FindMigrationGap reads names and availability alone). A build without dev
+ * tools keeps their entries with no function, so it links without them; it has no AssetTool to run them, and a plan
+ * there would call the missing function an engine bug (PlanMigrations' InternalError).
+ */
+#if FRT_WITH_DEV_TOOLS
+constexpr FMigrateRun MaterialRefsRun = &MigrateMaterialRefs;
+constexpr FMigrateRun DocumentsMaterialRun = &MigrateDocumentsMaterial;
+#else
+constexpr FMigrateRun MaterialRefsRun = nullptr;
+constexpr FMigrateRun DocumentsMaterialRun = nullptr;
+#endif
+
+/**
+ * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
+ * counts only while its step is available too, so the material part is on here and the step's one bAvailable line (C7b's
+ * commit) turns it on for every root; M10 turns `input` on by its own line and gives it its function.
+ */
+constexpr SMigrationPart DocumentsParts[] =
+{
+	{ "material", "documents.material", "M7", true, DocumentsMaterialRun },
+	{ "input", "documents.input", "M10", false },
+};
+
+/**
+ * §14.8's order, which `migrate --all` runs (Migrations.h). The M7 steps stay unavailable until C7: each content migration
+ * runs from a build with its line changed but not committed, the content commit lands first, then the one-line commit
+ * that makes the step available (decision 19). texture-colorspaces (M8) and model-materials (M9a) are named so that
+ * `migrate <step>` says which milestone brings them: theirs flip bAvailable and supply Run.
+ */
 constexpr SMigrationStep Steps[] =
 {
-	{ "metas", "M4", true },
-	{ "material-refs", "M7", false },
-	{ "documents", "M7", false },
+	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
+	{ "material-refs", "M7", true, {}, MaterialRefsRun },
+	{ "documents", "M7", true, DocumentsParts },
 	{ "texture-colorspaces", "M8", false },
 	{ "model-materials", "M9a", false },
 };
+
+// SetMigrationStepsForTest's table; empty: Steps.
+std::span<const SMigrationStep> TestSteps;
+
+std::span<const SMigrationStep> GetCurrentSteps () noexcept
+{
+	return TestSteps.empty() ? std::span<const SMigrationStep>(Steps) : TestSteps;
+}
+
+[[nodiscard]] bool IsRecorded (const SMigrationsFile& File, FStringView Name) noexcept
+{
+	return std::any_of(File.Applied.begin(), File.Applied.end(), [&] (const FString& Applied) { return Applied.View().Equals<ESearchCase::IgnoreCaseAscii>(Name); });
+}
+
+// Available, and when it migrates per kind, with an available part (Migrations.h: a part counts only while its step is).
+[[nodiscard]] bool IsRunnable (const SMigrationStep& Step) noexcept
+{
+	return Step.bAvailable && (Step.Parts.empty() || std::any_of(Step.Parts.begin(), Step.Parts.end(), [] (const SMigrationPart& Part) { return Part.bAvailable; }));
+}
+
+// "metas, material-refs" (the runnable steps), for a refusal.
+[[nodiscard]] FString DescribeSteps (bool bRunnableOnly)
+{
+	FString names;
+	for (const SMigrationStep& step : GetCurrentSteps())
+	{
+		if (!bRunnableOnly || IsRunnable(step))
+		{
+			names += names.IsEmpty() ? "" : ", ";
+			names += step.Name;
+		}
+	}
+	return names.IsEmpty() ? FString("none") : names;
+}
+
+/**
+ * A step's (or a part's) run that may be recorded (Migrations.h, SMigrateResult): complete by its own word, with no file
+ * left for a person and no error. A file in Refused keeps it unrecorded whatever bComplete says; Problems never decide.
+ */
+[[nodiscard]] bool IsComplete (const SMigrateResult& Result) noexcept
+{
+	return Result.bComplete && Result.Refused.empty() && Result.Error.IsEmpty();
+}
+
+// A part's result into its step's: the step is complete while every part is.
+void Merge (SMigrateResult& Into, SMigrateResult&& Part)
+{
+	Into.bComplete = Into.bComplete && IsComplete(Part);
+	Into.Changed += Part.Changed;
+	Into.Refused.insert(Into.Refused.end(), std::make_move_iterator(Part.Refused.begin()), std::make_move_iterator(Part.Refused.end()));
+	Into.Problems.insert(Into.Problems.end(), std::make_move_iterator(Part.Problems.begin()), std::make_move_iterator(Part.Problems.end()));
+	if (!Part.Error.IsEmpty())
+	{
+		Into.Error += Into.Error.IsEmpty() ? "" : "; ";
+		Into.Error += Part.Error;
+	}
+}
+
+/**
+ * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, unless a dry
+ * run, the record of Recorded once the run is complete; a record that cannot be written leaves it incomplete.
+ */
+SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Recorded, const SMigrateContext& Context)
+{
+	SMigrateResult result;
+	if (Run == nullptr)
+	{
+		result.Error = FString::Format("{} has no function", What);
+		return result;
+	}
+	result = Run(Context);
+	if (!Context.bDryRun && IsComplete(result))
+	{
+		FString error;
+		if (!RecordMigration(Context.Root, Recorded, Context.Provider, &error))
+		{
+			result.bComplete = false;
+			result.Error = FString::Format("{} was not recorded: {}", Recorded, error);
+		}
+	}
+	return result;
+}
+
+/**
+ * Step's run: its function, or, for a step that migrates per kind, each available part's in the table's order, each
+ * recorded on its own once complete (M7 decision 19), whatever the root records already (a stray a part's MIG002 names is
+ * migrated by running the step again - after `material-refs` for a legacy material below version 4, which documents
+ * refuses -, decision 20; a part's second run changes nothing else). The result is complete while every part is.
+ */
+SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context)
+{
+	if (!IsRunnable(Step))
+	{
+		SMigrateResult result;
+		result.Error = FString::Format("the step {} is not available in this engine", Step.Name);
+		return result;
+	}
+	if (Step.Parts.empty())
+	{
+		return RunAndRecord(FString::Format("the step {}", Step.Name), Step.Run, Step.Name, Context);
+	}
+	SMigrateResult result;
+	result.bComplete = true;
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable)
+		{
+			Merge(result, RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context));
+		}
+	}
+	return result;
+}
+
+// Why a runnable step cannot run (an engine bug): it, or an available part of it, has no function. Empty: it can.
+[[nodiscard]] FString DescribeMissingFunction (const SMigrationStep& Step)
+{
+	if (Step.Parts.empty())
+	{
+		return Step.Run == nullptr ? FString::Format("migrate {}: the step is available but has no function (an engine bug)", Step.Name) : FString();
+	}
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable && part.Run == nullptr)
+		{
+			return FString::Format("migrate {}: the part {} is available but has no function (an engine bug)", Step.Name, part.Recorded);
+		}
+	}
+	return FString();
+}
 
 constexpr FStringLiteral TopLevelKeys[] = { "FormatVersion", "Applied" };
 constexpr reflect::SEmitRule TopLevelRule = { .Path = "", .KeyOrder = TopLevelKeys, .bKeyOrderOnly = true };
@@ -51,12 +214,12 @@ bool Refuse (SDiagnostic* OutError, FString Message, uint32 Line = 0u, uint32 Co
 
 std::span<const SMigrationStep> GetMigrationSteps () noexcept
 {
-	return Steps;
+	return GetCurrentSteps();
 }
 
 const SMigrationStep* FindMigrationStep (FStringView Name) noexcept
 {
-	for (const SMigrationStep& step : Steps)
+	for (const SMigrationStep& step : GetCurrentSteps())
 	{
 		if (Name.Equals<ESearchCase::IgnoreCaseAscii>(step.Name))
 		{
@@ -64,6 +227,11 @@ const SMigrationStep* FindMigrationStep (FStringView Name) noexcept
 		}
 	}
 	return nullptr;
+}
+
+void SetMigrationStepsForTest (std::span<const SMigrationStep> Table) noexcept
+{
+	TestSteps = Table;
 }
 
 std::filesystem::path GetMigrationsPath (const std::filesystem::path& Root)
@@ -165,17 +333,177 @@ bool EmitMigrations (std::span<const FString> Applied, FString& Out, SDiagnostic
 
 std::vector<FStringLiteral> GetMissingMigrations (const SMigrationsFile& File)
 {
+	// Recorded names against the available steps' names, a part-split step's being its available parts' (M7 decision 19):
+	// a recorded name this engine has no available step for (a newer engine's, or one it marks unavailable) is no gap.
 	std::vector<FStringLiteral> missing;
-	for (const SMigrationStep& step : Steps)
+	for (const SMigrationStep& step : GetCurrentSteps())
 	{
-		const bool bApplied = std::any_of(File.Applied.begin(), File.Applied.end(),
-			[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(step.Name); });
-		if (step.bAvailable && !bApplied)
+		for (const FStringLiteral name : GetMigrationRecordedNames(step))
 		{
-			missing.push_back(step.Name);
+			if (!IsRecorded(File, name))
+			{
+				missing.push_back(name);
+			}
 		}
 	}
 	return missing;
+}
+
+std::vector<FStringLiteral> GetMigrationRecordedNames (const SMigrationStep& Step)
+{
+	std::vector<FStringLiteral> names;
+	if (!Step.bAvailable)
+	{
+		return names;
+	}
+	if (Step.Parts.empty())
+	{
+		names.push_back(Step.Name);
+		return names;
+	}
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable)
+		{
+			names.push_back(part.Recorded);
+		}
+	}
+	return names;
+}
+
+SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root)
+{
+	SMigratePlan plan;
+	if (!Step.IsEmpty())
+	{
+		const SMigrationStep* step = FindMigrationStep(Step);
+		if (step == nullptr)
+		{
+			plan.UsageError = FString::Format("migrate: no step '{}' ({})", Step, DescribeSteps(false));
+			return plan;
+		}
+		if (!IsRunnable(*step))
+		{
+			plan.UsageError = FString::Format("migrate {}: arrives with {}; this engine has {}", step->Name, step->Milestone, DescribeSteps(true));
+			return plan;
+		}
+		plan.Steps.push_back(step);
+	}
+	SMigrationsFile file;
+	SDiagnostic unreadable;
+	if (!ReadMigrations(Root, file, &unreadable))
+	{
+		// No step could record itself there (RecordMigration reads the file first): a newer engine's root would get this
+		// engine's content, and a malformed file would leave the content migrated but unrecorded.
+		plan.Steps.clear();
+		plan.Error = std::move(unreadable.Message);
+		return plan;
+	}
+	if (Step.IsEmpty())
+	{
+		for (const SMigrationStep& step : GetCurrentSteps())
+		{
+			if (!IsRunnable(step))
+			{
+				continue;
+			}
+			const std::vector<FStringLiteral> names = GetMigrationRecordedNames(step);
+			const bool bRecorded = std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+			(bRecorded ? plan.Recorded : plan.Steps).push_back(&step);
+		}
+	}
+	for (const SMigrationStep* step : plan.Steps)
+	{
+		if (FString missing = DescribeMissingFunction(*step); !missing.IsEmpty())
+		{
+			plan.InternalError = std::move(missing);
+			plan.Steps.clear();
+			break;
+		}
+	}
+	return plan;
+}
+
+bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigrateContext& Context,
+	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep)
+{
+	bool bAllComplete = true;
+	// A dry run: the first step that would write. Each later step would preview a tree that step has not written (a dry run
+	// writes nothing), so it is not run: it would refuse what only the earlier step's run brings about.
+	const SMigrationStep* writer = nullptr;
+	for (const SMigrationStep* step : Planned)
+	{
+		const std::vector<FStringLiteral> names = GetMigrationRecordedNames(*step);
+		// Context.Root's file lists every name of the step (an unreadable file lists none).
+		const auto listsAll = [&]
+		{
+			SMigrationsFile file;
+			return ReadMigrations(Context.Root, file) && !names.empty()
+				&& std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+		};
+		const bool bWasRecorded = listsAll();
+		if (writer != nullptr)
+		{
+			SMigrateResult waiting;
+			waiting.bWasRecorded = bWasRecorded;
+			waiting.bRecorded = bWasRecorded;
+			OnStep(*step, waiting, writer);
+			continue;
+		}
+		SMigrateResult result = RunStep(*step, Context);
+		result.bComplete = IsComplete(result);
+		result.bWasRecorded = bWasRecorded;
+		result.bRecorded = listsAll();
+		bAllComplete = bAllComplete && result.bComplete;
+		if (Context.bDryRun && result.Changed > 0u)
+		{
+			writer = step;
+		}
+		OnStep(*step, result, nullptr);
+	}
+	return bAllComplete;
+}
+
+bool ParseMaterialUseFiles (FStringView Value, const std::filesystem::path& Base, std::vector<std::filesystem::path>& Out, FString& Error)
+{
+	Out.clear();
+	if (Value.IsEmpty())
+	{
+		Error = "names no file (--material-uses=<file>[,<file>...], each a material-use recording)";
+		return false;
+	}
+	FStringView rest = Value;
+	while (true)
+	{
+		const SStringSplit split = rest.SplitFirst(',');
+		const FStringView name = split ? split.Left : rest;
+		if (name.IsEmpty())
+		{
+			Error = FString::Format("'{}' holds an empty file name", Value);
+			return false;
+		}
+		std::filesystem::path path = name.ToPath();
+		if (path.is_relative())
+		{
+			path = Base / path;
+		}
+		path = path.lexically_normal();
+		const std::optional<platform::SFileStat> stat = platform::Stat(path);
+		if (!stat.has_value() || stat->bDirectory)
+		{
+			Error = FString::Format("{} is no file", unicode::ToDisplayText(FString::FromPath(path)));
+			return false;
+		}
+		if (std::find(Out.begin(), Out.end(), path) == Out.end())
+		{
+			Out.push_back(std::move(path));
+		}
+		if (!split)
+		{
+			return true;
+		}
+		rest = split.Right;
+	}
 }
 
 bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsProvider* Provider, FString* OutError)

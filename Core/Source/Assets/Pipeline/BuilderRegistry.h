@@ -20,14 +20,15 @@ struct SRegisterContext;
  * The builder registry (AssetManager-Design §7.2, the registry table of §6.1; M6 decisions 2, 15, 55; piece C6): every
  * IAssetBuilder by its stable name.
  *
- * Two origins. Core's builders (Raw here; DataAsset and DataTable from H6, through RegisterCore) each have a row in
- * Assets/BuilderVersions.inl, whose version and source guard key their steps (BuilderGuard.h); a Core builder without a
- * row is refused. A game module's builders arrive through SGameTypeRegistrar::Builders (MakeBuilderRegistrar,
- * Pipeline/Builders/AssetBuilder.h) and are forgotten at the module's release barrier (ReleaseModule, called by the core
- * release listener in Engine/Engine.cpp); they have no row (decision 55): their keys carry their own version GUID and,
- * as a local-only discriminator, the CodeStamp of their module for the running configuration, recorded here at
- * registration. Tests register the test builder family (Core-Test/Assets/Builders/TestBuilders.h) as module builders
- * with a register context of their own and remove them with Unregister.
+ * Two origins. Core's builders (Raw here; DataAsset and DataTable from H6, Material from M7's B7, through RegisterCore)
+ * each have a row in Assets/BuilderVersions.inl, whose version and source guard key their steps (BuilderGuard.h); a
+ * Core builder without a row is refused. A game module's builders arrive through SGameTypeRegistrar::Builders
+ * (MakeBuilderRegistrar, Pipeline/Builders/AssetBuilder.h) and are forgotten at the module's release barrier
+ * (ReleaseModule, called by the core release listener in Engine/Engine.cpp); they have no row (decision 55): their keys
+ * carry their own version GUID and, as a local-only discriminator, the CodeStamp of their module for the running
+ * configuration, recorded here at registration. Tests register the test builder family
+ * (Core-Test/Assets/Builders/TestBuilders.h) as module builders with a register context of their own and remove them
+ * with Unregister.
  *
  * Fixed storage (Capacity entries; a full registry refuses). Mutated on the main thread only - Core's registrations at
  * first use, the game's while a module loads, releases at its barrier, when no build step runs (the barrier drains the
@@ -58,7 +59,8 @@ class FRT_CORE_API CBuilderRegistry
 public:
 	static constexpr uint32 Capacity = 64u;
 
-	// The process's registry. The first call registers Core's builders (Raw, DataAsset, DataTable) in dev builds.
+	// The process's registry. The first call registers Core's builders (Raw, DataAsset, DataTable, Material) in dev
+	// builds.
 	[[nodiscard]] static CBuilderRegistry& Get ();
 
 	CBuilderRegistry ();

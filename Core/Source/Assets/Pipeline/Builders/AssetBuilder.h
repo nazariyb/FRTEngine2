@@ -172,7 +172,10 @@ public:
 	// Build:Schema (with its DefaultsHash): a reflected type by name (FormerTypeNames followed); InvalidTypeId when
 	// unknown. Builders read the type's STypeInfo and GetDefaultsTree through it (decision 15).
 	virtual reflect::TypeId GetType (FStringView Name) = 0;
-	// Build:Path: a legacy path reference resolved through a registry view (until `resave --references`).
+	// Build:Path: a legacy path reference resolved through a registry view and recorded as an input - a mount path (Label
+	// its `#label`) or one of §4.4's other name forms (`Alias:Name`, `DataTable:Table#Row`); invalid when none answers.
+	// The data builders resolve a document's text-form references through it (data_build::ResolveTextReferences); the
+	// Material builder also resolved a legacy material's texture paths through it until M7's piece C7d deleted that input.
 	virtual SAssetId ResolvePath (FStringView MountPath, FStringView Label) = 0;
 	// An import of the output (an edge and an index into the cooked import table); the index.
 	virtual uint32 AddReference (const SAssetId& Id, EDepFlags Kind, FStringView FieldPath) = 0;

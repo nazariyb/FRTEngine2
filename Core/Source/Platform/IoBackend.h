@@ -25,7 +25,8 @@
  *
  * Cancel tags. SIoRead::CancelTag = (LoadEpoch << 32) | slot index is the only cancel key. Cancel(Mask, Value) reaches
  * every read in flight whose (CancelTag & Mask) == Value, on every queue: Cancel(~0ull, Tag) one slot's reads, Cancel(0,
- * 0) everything (the barrier's drain). A cancelled read's group fails; the others of its batch are unaffected.
+ * 0) everything (the barrier's drain). A cancelled read's group fails, unless already decided (a backend decides a group
+ * just before reporting it, so a Cancel in that window leaves it as decided); the others of its batch are unaffected.
  *
  * Codecs (decision 14). A backend reads stored bytes. EIoCodec is the backend's own codec: None, or GDeflate (refused
  * until M12's paks). zstd chunks are decompressed by the decoder on a worker, never by a backend.

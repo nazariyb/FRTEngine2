@@ -19,9 +19,10 @@
 
 
 /**
- * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15). There are exactly three, and each edits the
- * document through a CDataTreeEdit and writes it through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the
- * mount's CAssetWriter (CheckOut, WriteFileAtomic, the op journal), with the bytes it read as the step's precondition:
+ * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15; M7 decisions 16-18). There are exactly five,
+ * and each makes the document's tree (a CDataTreeEdit of what it read, or the legacy material conversion's) and writes it
+ * through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the mount's CAssetWriter (CheckOut, WriteFileAtomic,
+ * the op journal), with the bytes it read as the step's precondition:
  *
  *   resave --type=<T>|--redirected   ResaveDocuments: the type's upgraders and FormerNames applied (RunUpgraders), the
  *     [--drop-unknown=T.Field]       unknown keys asked for removed, the document emitted canonically; written only when
@@ -31,17 +32,25 @@
  *                                    reference it holds, at any depth, in the same op as its meta (RepairPlanning.cpp)
  *   the REF002 pin fix-it            PlanRowPin: `$id: $<16 hex>` written into the row FindRowPinFix names, so the id the
  *                                    dangling references hold names that row again (ELifecycleAction::PinRow)
+ *   migrate material-refs            MigrateMaterialRefs (Meta/MigrateMaterials.h): a legacy `.frtmat.yml` rewritten in place
+ *                                    as decision 16's state, the legacy header (`version: 4`, `name:`) over EmitDocument's
+ *                                    output of its converted v4 tree, once the two reads agree
+ *   migrate documents (materials)    MigrateDocumentsMaterial: each such file's tree emitted as the `.frt` its Move makes,
+ *                                    in the op of the Moves, and the `path` hints of the `$asset` references to a renamed
+ *                                    material refreshed in the root's `.frt` documents (decision 18's own pass)
  *
- * None of them runs an upgrader except resave (a dedupe or a pin is no format upgrade), none rewrites a document written
- * by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's; each skips it with that code), and
- * each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps (hints, `row` and `id` are
- * `fix-hints`', M11) and the emitter's own key order inside a reference map. A CSV table is never written here: its cells
+ * None of them runs an upgrader except resave (a dedupe, a pin or a material migration is no format upgrade), none rewrites
+ * a document written by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's; each skips it
+ * with that code), and each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps and the
+ * hint of a reference to a material `migrate documents` renames (other hints, `row` and `id` are `fix-hints`', M11) and the
+ * emitter's own key order inside a reference map. A CSV table is never written here: its cells
  * hold paths and names, never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a
  * renamed CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
  * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
  * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
- * takes the new GUID) and the pin refuses with that reason.
+ * takes the new GUID), the pin refuses with that reason, both material migrations refuse that material, and `migrate
+ * documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve).
  *
  * Threads. The planners (PlanDocumentGuidRemap, PlanRowPin(s), PlanResaveDocuments, ReadDocumentForWrite) read files and
  * the type registry only: run them on a worker or in a tool, with a view acquired for them when they take one, between

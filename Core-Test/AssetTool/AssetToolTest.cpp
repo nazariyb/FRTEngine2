@@ -354,6 +354,15 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();
 	EXPECT_EQ(SplitLines(one.Output).size(), 1u) << one.Output.CStr();
 	EXPECT_TRUE(one.Output.Contains("newguid [n]:")) << one.Output.CStr();
+
+	// M7 (decisions 17-19): migrate's row names its options, --material-uses among them, and resave's has no --references.
+	const test::SProcessResult migrate = Run({ "help", "migrate" });
+	ASSERT_EQ(migrate.ExitCode, 0) << migrate.Errors.CStr();
+	EXPECT_TRUE(migrate.Output.Contains("migrate <step>|--all [--dry-run]: ")) << migrate.Output.CStr();
+	EXPECT_TRUE(migrate.Output.Contains("--material-uses=<file>[,<file>...] names the material-use recordings")) << migrate.Output.CStr();
+	const test::SProcessResult resave = Run({ "help", "resave" });
+	ASSERT_EQ(resave.ExitCode, 0) << resave.Errors.CStr();
+	EXPECT_FALSE(resave.Output.Contains("--references")) << resave.Output.CStr();
 }
 
 TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
@@ -426,6 +435,9 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// Options nobody reads: a typo, a negative number, a host option in the wrong form.
 		{ "newguid", "--jsno" }, { "--cii", ProjectArgument(), "lock" }, { "newguid", "-3" }, { "newguid", "--json=1" },
 		{ "-Run", "newguid" }, { "newguid", "-Assets:ReadOnly" }, { "help", "-" },
+		// resave --references is gone (M7 decision 17); migrate's options are its own.
+		{ ProjectArgument(), "resave", "--references" }, { ProjectArgument(), "migrate", "--all", "--material-uses" },
+		{ ProjectArgument(), "migrate", "--all", "--references" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{
@@ -739,10 +751,16 @@ TEST_F(AssetToolTest, DdcStatsCountsTheStoreItIsPointedAt)
 
 // ddc gc trims the content to the budget, least recently used first, keeping every record the project's
 // BuildState names (and its value); with --ci it is a dry run that reports the same and deletes nothing.
+// Hermetic towards the checkout (M7 decision 39): gc also keeps the keys of the engine's own BuildState log,
+// which an engine-mode build (assets build --engine, cook --engine) writes in this checkout's Local/Assets,
+// and which names none of the scratch keys, so the pinned counts expected are the project's plus that log's.
 TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 {
 	const std::vector<hash::SContentHash> keys = FillDdc(DdcDir, 3u);
 	ASSERT_FALSE(HasFailure());
+	const std::optional<std::vector<hash::SContentHash>> engineKeys =
+		assets::CBuildStateLog::ReadKeys(assets::GetBuildStatePath(paths::GetEngineDir()));
+	const uint64 engineKeyCount = engineKeys ? engineKeys->size() : 0u;
 	{
 		// The project's BuildState names the oldest record, which LRU order would evict first.
 		assets::CBuildStateLog log;
@@ -765,7 +783,7 @@ TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 	EXPECT_TRUE(dry.Output.Contains("\"dryRun\":true")) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "recordsEvicted"), 2u) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "valuesEvicted"), 2u) << dry.Output.CStr();
-	EXPECT_EQ(JsonUInt(dry.Output, "pinnedKeys"), 1u) << dry.Output.CStr();
+	EXPECT_EQ(JsonUInt(dry.Output, "pinnedKeys"), 1u + engineKeyCount) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "contentBytesBefore"), before) << dry.Output.CStr();
 	EXPECT_TRUE(dry.Output.Contains("\"withinBudget\":false")) << dry.Output.CStr();
 	EXPECT_TRUE(dry.Errors.Contains("stays over the budget")) << dry.Errors.CStr();
@@ -789,11 +807,9 @@ TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 
 	// Without the project (and with no recent projects) its BuildState is not known here: everything goes.
 	// The engine's own log, if this checkout has one, names none of the scratch keys.
-	const std::optional<std::vector<hash::SContentHash>> engineKeys =
-		assets::CBuildStateLog::ReadKeys(assets::GetBuildStatePath(paths::GetEngineDir()));
 	const test::SProcessResult all = Run({ "ddc", "gc", "--max-gb=0", "--json" });
 	EXPECT_EQ(all.ExitCode, 0) << all.Errors.CStr() << all.Output.CStr();
-	EXPECT_EQ(JsonUInt(all.Output, "pinnedKeys"), engineKeys ? engineKeys->size() : 0u) << all.Output.CStr();
+	EXPECT_EQ(JsonUInt(all.Output, "pinnedKeys"), engineKeyCount) << all.Output.CStr();
 	EXPECT_EQ(JsonUInt(all.Output, "buildStateLogs"), engineKeys ? 1u : 0u) << all.Output.CStr();
 	EXPECT_EQ(ddc.GetStats().GetContentBytes(), 0u);
 }
@@ -1197,7 +1213,8 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 // M5's document verbs on a project whose game module is not built (piece N5b): query --rows lists a table's rows, which a
 // table of an unregistered row type keeps schema-free; validate --ci passes with one TYPE001 info for the documents it
 // could not check, never an error; resave --redirected rewrites nothing it cannot write canonically, and its other
-// modes refuse what they cannot do (an unknown type, --references until M7).
+// modes refuse what they cannot do (an unknown type); resave --references is an unknown option (M7 decision 17), and
+// migrate takes --material-uses, refusing an empty list or a missing file as a usage error.
 TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 {
 	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt", "$type: frt.DataTable\n$rowType: Game.LootRow\nRows:\n  Coins: { Gold: 3 }\n"
@@ -1218,9 +1235,15 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	std::sort(names.begin(), names.end());
 	EXPECT_EQ(names, (std::vector<FString> { "Coins", "Gems" })) << rows.Output.CStr();
 
-	// The fixture's unclaimed note is a RULE002 warning, which --ci counts: gone, the project is clean but for infos.
+	// The fixture's unclaimed note is a RULE002 warning, which --ci counts, and so is its legacy material once the ledger
+	// WriteCurrentMigrations wrote records documents.material (MIG002, from C7b's availability commit): both gone, the
+	// project is clean but for infos, whichever M7 steps this engine has made available.
 	std::error_code ec;
 	std::filesystem::remove(ProjectDir / "Content" / "Notes" / FStringView("нотатки.txt").ToPath(), ec);
+	for (const FStringView legacy : { FStringView("Materials/Камінь.frtmat.yml"), FStringView("Materials/Камінь.frtmat.yml.meta") })
+	{
+		ASSERT_TRUE(std::filesystem::remove(ProjectDir / "Content" / legacy.ToPath(), ec)) << FString(legacy).CStr();
+	}
 	const test::SProcessResult validated = RunOnProject({ "validate", "--ci", "--json" });
 	EXPECT_EQ(validated.ExitCode, 0) << validated.Output.CStr() << validated.Errors.CStr();
 	uint32 infos = 0u;
@@ -1247,9 +1270,24 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	const test::SProcessResult unknown = RunOnProject({ "resave", "--type=Game.LootRow" });
 	EXPECT_EQ(unknown.ExitCode, 2) << unknown.Output.CStr();
 	EXPECT_TRUE(unknown.Errors.Contains("resave --type: no reflected type 'Game.LootRow'")) << unknown.Errors.CStr();
-	const test::SProcessResult later = RunOnProject({ "resave", "--references" });
-	EXPECT_EQ(later.ExitCode, 2);
-	EXPECT_TRUE(later.Errors.Contains("arrives with M7")) << later.Errors.CStr();
+	// No --references (M7 decision 17): migrate material-refs converts legacy references, so it is an unknown option.
+	const test::SProcessResult references = RunOnProject({ "resave", "--references" });
+	EXPECT_EQ(references.ExitCode, 2);
+	EXPECT_TRUE(references.Errors.Contains("resave: no option '--references'")) << references.Errors.CStr();
+
+	// migrate --material-uses (M7 decision 17): the host takes the option, a file that is there passes to the steps, and an
+	// empty list or a missing file is a usage error before anything is opened.
+	const std::filesystem::path uses = Dir / FStringView("Використання.txt").ToPath();
+	WriteText(uses, "# FRT material uses v1\n");
+	const test::SProcessResult dry = RunOnProject({ "migrate", "metas", "--dry-run", "--material-uses=" + FString::FromPath(uses), "--json" });
+	EXPECT_EQ(dry.ExitCode, 0) << dry.Output.CStr() << dry.Errors.CStr();
+	EXPECT_TRUE(dry.Output.Contains("\"kind\":\"summary\",\"step\":\"metas\",\"root\":\"/Project\"")) << dry.Output.CStr();
+	for (const FString& value : { FString("--material-uses="), FString("--material-uses=") + FString::FromPath(Dir / FStringView("Немає.txt").ToPath()) })
+	{
+		const test::SProcessResult refused = RunOnProject({ "migrate", "metas", "--dry-run", value });
+		EXPECT_EQ(refused.ExitCode, 2) << value.CStr() << ": " << refused.Output.CStr() << refused.Errors.CStr();
+		EXPECT_TRUE(refused.Errors.Contains("migrate --material-uses: ")) << refused.Errors.CStr();
+	}
 }
 
 // refs and referencers list edges with their flags and field paths; an asset that names no record, or several, is a
@@ -1393,9 +1431,12 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 
 // The meta verbs end to end through the executable, on the scratch project (their logic is MetaVerbsTest's, in-process):
 // validate --ci reports what has no meta and the missing Schemas/Migrations.yml and writes nothing; new-meta creates one
-// meta by its path on disk; migrate --all creates the others, skips that one and records itself; validate as the owner is
-// then clean of errors; fix restores a lost meta byte for byte from the verified copy the last writer's snapshot holds;
-// resave --metas rewrites a hand-edited meta; status names the provider and the metas pending; explain shows the meta.
+// meta by its path on disk; migrate --all creates the others, skips that one, converts the legacy material's texture path
+// to a reference by GUID (material-refs, M7), renames the material to a .frt document whose meta keeps its GUID and names
+// the old path (documents.material, M7) and records the three, while its preview runs metas alone (material-refs and
+// documents wait for what metas would write); validate as the owner is then clean of errors; fix restores a lost meta byte for
+// byte from the verified copy the last writer's snapshot holds; resave --metas rewrites a hand-edited meta; status names
+// the provider and the metas pending; explain shows the meta.
 TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasThroughTheTool)
 {
 	RemoveMetasAndMigrations();
@@ -1429,6 +1470,16 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		const test::SProcessResult preview = RunOnProject({ "migrate", "--all", "--dry-run", "--json" });
 		EXPECT_EQ(preview.ExitCode, 0) << preview.Output.CStr() << preview.Errors.CStr();
 		EXPECT_EQ(count(preview.Output, "meta"), 3u) << preview.Output.CStr();
+		EXPECT_EQ(count(preview.Output, "material"), 0u) << preview.Output.CStr();
+		for (const FStringView step : { FStringView("material-refs"), FStringView("documents") })
+		{
+			uint32 waiting = 0u;
+			for (const reflect::CDataTree& line : ParseJsonLines(preview.Output))
+			{
+				waiting += JsonText(line, "kind") == "summary" && JsonText(line, "step") == step && JsonText(line, "waitsFor") == "metas" ? 1u : 0u;
+			}
+			EXPECT_EQ(waiting, 1u) << FString(step).CStr() << " runs over the metas metas would write: " << preview.Output.CStr();
+		}
 		EXPECT_FALSE(std::filesystem::exists(stone));
 		EXPECT_FALSE(std::filesystem::exists(migrations));
 		const std::filesystem::path lock = assets::GetOwnerLockPath(ProjectDir).filename();
@@ -1452,7 +1503,41 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(migrated.ExitCode, 0) << migrated.Output.CStr() << migrated.Errors.CStr();
 	EXPECT_EQ(count(migrated.Output, "meta"), 2u) << "the other texture and the material: " << migrated.Output.CStr();
 	EXPECT_EQ(read(stone), stoneMeta) << "a meta that exists is skipped";
-	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - metas\n");
+	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n");
+	// material-refs (M7 decisions 16 and 17), over the metas the step before created: the material's texture path is now
+	// the texture's GUID with the path as its hint. Then documents (decision 18) renames the material and its meta to a .frt
+	// document without the legacy header, the meta keeping the GUID metas gave it and naming the old path.
+	EXPECT_EQ(count(migrated.Output, "material"), 2u) << "one per material step: " << migrated.Output.CStr();
+	FString refsGuid;
+	FString documentsGuid;
+	for (const reflect::CDataTree& line : ParseJsonLines(migrated.Output))
+	{
+		if (JsonText(line, "kind") != "material")
+		{
+			continue;
+		}
+		EXPECT_EQ(JsonText(line, "path"), "/Project/Materials/Камінь.frtmat.yml") << migrated.Output.CStr();
+		if (JsonText(line, "step") == "material-refs")
+		{
+			refsGuid = JsonText(line, "guid");
+		}
+		else if (JsonText(line, "step") == "documents.material")
+		{
+			documentsGuid = JsonText(line, "guid");
+			EXPECT_EQ(JsonText(line, "to"), "/Project/Materials/Камінь.frt") << migrated.Output.CStr();
+		}
+	}
+	ASSERT_EQ(documentsGuid.Len(), 32u) << migrated.Output.CStr();
+	EXPECT_EQ(refsGuid, documentsGuid) << migrated.Output.CStr();
+	const FString stoneGuid = FString(stoneMeta.View().Mid(FStringView("FormatVersion: 1\nGuid: ").Len(), 32u));
+	EXPECT_EQ(read(ProjectDir / FStringView("Content/Materials/Камінь.frt").ToPath()), "$type: frt.Material\n$version: 4\nalbedo:\n"
+		"  texture: { $asset: " + stoneGuid + ", path: /Project/Textures/Камінь.png }\n");
+	EXPECT_EQ(read(ProjectDir / FStringView("Content/Materials/Камінь.frt.meta").ToPath()), "FormatVersion: 1\nGuid: " + documentsGuid
+		+ "\nFormerPaths:\n  - /Project/Materials/Камінь.frtmat.yml\n");
+	for (const FStringView legacy : { FStringView("Content/Materials/Камінь.frtmat.yml"), FStringView("Content/Materials/Камінь.frtmat.yml.meta") })
+	{
+		EXPECT_FALSE(std::filesystem::exists(ProjectDir / legacy.ToPath())) << FString(legacy).CStr();
+	}
 	EXPECT_FALSE(std::filesystem::exists(ProjectDir / FStringView("Content/Notes/нотатки.txt.meta").ToPath())) << "an unclaimed file takes none";
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });

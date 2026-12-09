@@ -22,7 +22,8 @@
 //   made from Blank or Demo - the synthetic 10k project of the orchestrator's editor-start figure (§5.11; skipped without
 //   the variable): the 10k set's documents and metas under Content/N6Data, and N6Test.SmallData in its game module
 //   (SmallDataType.h copied as Source/N6SmallData.h, its descriptor in Source/N6SmallData.cpp, registered in the game's
-//   RegisterTypes), so the documents gather as data assets once the project is generated again and built.
+//   RegisterTypes), so the documents gather as data assets once the project is generated again and built. Dev builds
+//   only (FRT_WITH_DEV_TOOLS, M7 decision 39): the figure is the editor's, a dev host's; Release skips it.
 //
 // Guards (Release, Development) follow the everyday guards' rule (0762326): at least 2x the largest reading of the test
 // alone (unpinned and on CCD1), 2x the median and 1.25x the largest reading inside whole Core-Test runs, from the
@@ -166,6 +167,7 @@ TEST(StreamableBenchmarkTest, IdlePumpAndAPumpWithAHundredChangesOverTenThousand
 	CheckBudget(Prefix, "PumpWithChangesUs", Median(withChanges), SBudget {}, "us", "(median of 11: 100 loads to publish)");
 }
 
+#if FRT_WITH_DEV_TOOLS
 namespace
 {
 // The line a project made from the Demo template (FRT.bat new) declares its game's types with, and the layout's in its
@@ -255,9 +257,13 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 		"frt::test::dataset::SSmallData in its RegisterTypes by hand", FString::FromPath(source));
 }
 }
+#endif
 
 TEST(StreamableBenchmarkTest, DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure)
 {
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "a tool for the editor-start figure, a dev host's: the registry, metas and the editor are dev tools";
+#else
 	const std::filesystem::path project = platform::GetEnvironmentPath("FRT_N6_PROJECT_DIR");
 	if (project.empty())
 	{
@@ -272,4 +278,5 @@ TEST(StreamableBenchmarkTest, DISABLED_LaysTheTenThousandSetOutAsAProjectForTheE
 		"(Source/N6SmallData.h and .cpp, registered in its RegisterTypes): generate and build the project (FRT.bat generate and build "
 		"--project=<its .frtproject>, the new .cpp needs the generate) before the editor-start figure\n", Prefix,
 		FString::FromPath(project / "Content" / "N6Data").CStr());
+#endif
 }

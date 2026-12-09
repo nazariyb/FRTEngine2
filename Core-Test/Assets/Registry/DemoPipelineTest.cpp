@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <system_error>
 #include <vector>
@@ -34,6 +35,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/Snapshot.h"
 #include "Containers/String.h"
+#include "Reflect/DocumentHeader.h"
 #include "EnginePaths.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
@@ -247,8 +249,8 @@ FString Describe (const std::vector<SDiagnostic>& Diagnostics)
 	return text;
 }
 
-// What the copied files say: per type, how many files claim it by extension (the Demo has no rule that changes an
-// importer), and how many glTF buffers there are.
+// What the copied files say: per type, how many files claim it by extension, a `.frt` document by its `$type` header
+// (the Demo has no rule that changes an importer), and how many glTF buffers there are.
 struct SExpected
 {
 	std::map<reflect::TypeId, uint32> Records;
@@ -287,6 +289,17 @@ SExpected CountByExtension (const CTemplateCopy& Copy)
 			}
 			if (const SImporterDesc* importer = FindImporterForFile(name); importer != nullptr)
 			{
+				// A `.frt` document claims the type its `$type` header names, which the Document importer routes by (§5.5
+				// step 1); the extension does not say it. Since migrate documents (M7) the Demo's materials are frt.Material
+				// documents.
+				if (name.View().EndsWith<ESearchCase::IgnoreCase>(".frt"))
+				{
+					const std::optional<FString> text = platform::ReadFileText(it->path());
+					const reflect::SDocumentHeader header = reflect::ScanDocumentHeader(text.has_value() ? text->View() : FStringView());
+					EXPECT_TRUE(header.bTypeFirst) << relative.CStr();
+					++expected.Records[reflect::CTypeRegistry::Get().Find(header.Type).Type];
+					continue;
+				}
 				++expected.Records[GetReflectedTypeOf(importer->GetMainType(name))];
 			}
 		}
@@ -429,7 +442,7 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 	EXPECT_EQ(FilesOf(view, found).size(), 6u);
 	EXPECT_EQ(view.RunText("type:InputActionMap", found, &queryError), std::optional<uint32>(records[reflect::core_types::Get().InputActionMap]));
 
-	// ref: a texture - exactly the sources whose text names it (the glTF's image URI, the legacy material's texture).
+	// ref: a texture - exactly the sources whose text names it (the glTF's image URI, the material document's texture).
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";
 	std::set<FString> naming;
 	{
@@ -437,7 +450,7 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 		for (std::filesystem::recursive_directory_iterator it(copy.Tree.ProjectContent(), ec), end; it != end; it.increment(ec))
 		{
 			const FString name = FString::FromPath(it->path().filename(), EPathStyle::Generic);
-			if (!name.View().EndsWith<ESearchCase::IgnoreCase>(".gltf") && !name.View().EndsWith<ESearchCase::IgnoreCase>(".frtmat.yml"))
+			if (!name.View().EndsWith<ESearchCase::IgnoreCase>(".gltf") && !name.View().EndsWith<ESearchCase::IgnoreCase>(".frt"))
 			{
 				continue;
 			}

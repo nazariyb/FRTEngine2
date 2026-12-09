@@ -32,6 +32,7 @@
 #pragma pop_macro("__cpuid")
 
 #include "Render/MaterialLibrary.h"
+#include "Render/MaterialUseRecorder.h"
 
 
 namespace frt::graphics
@@ -224,6 +225,8 @@ SRenderModel SRenderModel::LoadFromFile (const std::filesystem::path& File, cons
 		}
 
 		const std::filesystem::path materialPath = materialDir / (materialName + ".frtmat.yml").ToPath();
+		// A model's call, not game code's (M7 decision 9): the material-use recorder names this model and index.
+		const SMaterialCallerScope caller(File, materialIndex);
 		result.Materials.Add(MaterialLibrary.LoadOrCreateMaterial(materialPath, defaultMaterial));
 	}
 

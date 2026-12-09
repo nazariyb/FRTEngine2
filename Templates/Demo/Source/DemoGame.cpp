@@ -36,7 +36,7 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 	World.Camera.Transform.SetTranslation(4.9f, 2.2f, -1.5f);
 	World.Camera.Transform.SetRotation(-0.038f, -1.356f, .0f);
 
-	const std::filesystem::path floorMaterialPath = Content("Models/Floor/floor_mat0.frtmat.yml");
+	const std::filesystem::path floorMaterialPath = Content("Models/Floor/floor_mat0.frt");
 	// auto floor = World.SpawnEntity("Floor");
 	// floor->RenderModel->Model = memory::NewShared<SRenderModel>(
 	// 	SRenderModel::FromMesh(
@@ -54,7 +54,7 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 			mesh::GenerateGrid(10.f, 10.f, 16u, 16u),
 			materialLibrary.LoadOrCreateMaterial(floorMaterialPath, {}))));
 
-	const std::filesystem::path pillarMaterialPath = Content("Models/Pillar/pillar_mat0.frtmat.yml");
+	const std::filesystem::path pillarMaterialPath = Content("Models/Pillar/pillar_mat0.frt");
 	auto pillar = World.SpawnEntity("Pillar");
 	pillar->RenderModel->Model = memory::NewShared<SRenderModel>(
 		SRenderModel::FromMesh(
@@ -72,7 +72,7 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 	mirror->Transform.SetTranslation(3.f, 1.f, -.5f);
 	mirror->Transform.SetRotation(0.f, 0.f, math::PI_OVER_TWO);
 
-	const std::filesystem::path cubeMaterialPath = Content("Models/Cube/cube_mat0.frtmat.yml");
+	const std::filesystem::path cubeMaterialPath = Content("Models/Cube/cube_mat0.frt");
 	auto cube = World.SpawnEntity("Cube");
 	cube->RenderModel->Model = memory::NewShared<SRenderModel>(
 		SRenderModel::FromMesh(
@@ -113,7 +113,7 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 	// sponzaEnt->Transform.SetTranslation(1.f, 0.f, 0.f);
 	sponzaEnt->bRayTraced = false;
 
-	const std::filesystem::path lightMaterialPath = Content("Light/light_mat0.frtmat.yml");
+	const std::filesystem::path lightMaterialPath = Content("Light/light_mat0.frt");
 
 	auto lightSource1 = World.SpawnEntity("Light 1");
 	lightSource1->RenderModel->Model = memory::NewShared<graphics::SRenderModel>(

@@ -6,6 +6,7 @@
 #include "Containers/String.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Graphics/Render/MaterialData.h"
 #include "Reflect/ReflectMacros.h"
 
 
@@ -13,17 +14,26 @@
  * Core's reflected types (design §6.2, M5 decision 9), registered once by CEngine::StartUp (and Core-Test's main) before
  * any module registers, in this order: the builtin scalars, the custom value types, frt.DataTable, the import-facts
  * types, then the asset types (assets::RegisterCoreAssetTypes), then the importers' settings types
- * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums), last,
- * so that no earlier TypeId moves.
+ * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums). M7's
+ * frt.Material groups and frt.AlphaMode cannot come last, though M7 decision 2 asked for that so that no TypeId would move:
+ * a struct registers the closure of its field types with it (CTypeRegistry::RegisterCore), so they take the TypeIds right
+ * after frt.Material's own, and every Core type registered after frt.Material - frt.InputActionMap, frt.InputAction, the
+ * importers' settings types - has a larger TypeId than in M6. The list at the end names them once more and changes nothing
+ * (a type registered already keeps its TypeId). No TypeId is persisted, so the shift is invisible outside one process:
+ * records, snapshots, journals, cooked registries and the schema lock name types, and a snapshot's types are remapped by
+ * name.
  *
  * The import-facts types describe what an importer's Analyze records for its assets: their Searchable fields are M4's
  * static tag keys exactly (name, ETagType, flags, column order; Name tags through meta::TagAsName), so a record's type
- * table keeps its columns when the static table goes. They are Plain (never a .frt document type until frt.Material
- * becomes one in M7 and the input types in M10) and their scalar facts are optional: an importer that recorded no
- * value leaves the tag absent, never zero. frt.DataTable has no fields: the Document importer, GatherFromTree,
- * EmitDocument and the JSON Schema writer recognise it by its TypeId (core_types::Get().DataTable).
+ * table keeps its columns when the static table goes. They are Plain (never a .frt document type; the input types become
+ * document types in M10) and their scalar facts are optional: an importer that recorded no value leaves the tag absent,
+ * never zero. frt.Material is no import-facts type since M7 (decision 2): its slot holds graphics::SMaterialData
+ * (Graphics/Render/MaterialData.h), the material document type, role DataAsset, version 4, under the same name and at the
+ * same position. frt.DataTable has no fields: the Document importer, GatherFromTree, EmitDocument and the JSON Schema
+ * writer recognise it by its TypeId (core_types::Get().DataTable).
  *
- * Core types declare no functions in M5 (decision 17: registration refuses and asserts it).
+ * Core types declare no functions (M5 decision 17: registration refuses and asserts it), frt.Material included: its legacy
+ * versions 1-3 are the legacy reader's (M7 decision 15), so it has no upgraders.
  */
 namespace frt::reflect::core_facts
 {
@@ -54,8 +64,6 @@ struct SMeshFacts
 	std::optional<int64> TriangleCount;
 };
 
-struct SMaterialFacts {};
-
 struct SInputActionMapFacts
 {
 	TArray<FString> Actions;
@@ -75,7 +83,6 @@ FRT_DECLARE_TYPE(frt::reflect::core_facts::SRawFacts, "frt.Raw");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::STextureFacts, "frt.Texture");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SModelFacts, "frt.Model");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SMeshFacts, "frt.Mesh");
-FRT_DECLARE_TYPE(frt::reflect::core_facts::SMaterialFacts, "frt.Material");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SInputActionMapFacts, "frt.InputActionMap");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SInputActionFacts, "frt.InputAction");
 FRT_DECLARE_TYPE(frt::reflect::core_facts::SDataTableDocument, "frt.DataTable");
@@ -104,9 +111,6 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::reflect::core_facts::SMeshFacts)
 	FRT_FIELD(VertexCount, meta::Searchable)
 	FRT_FIELD(TriangleCount, meta::Searchable)
-FRT_REFLECT_END()
-
-FRT_REFLECT_STRUCT(frt::reflect::core_facts::SMaterialFacts)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::reflect::core_facts::SInputActionMapFacts)
@@ -145,7 +149,7 @@ void RegisterCoreTypes ()
 		&TTypeTraits<core_facts::STextureFacts>::Desc,
 		&TTypeTraits<core_facts::SModelFacts>::Desc,
 		&TTypeTraits<core_facts::SMeshFacts>::Desc,
-		&TTypeTraits<core_facts::SMaterialFacts>::Desc,
+		&TTypeTraits<graphics::SMaterialData>::Desc,   // frt.Material, in the import-facts slot (M7 decision 2)
 		&TTypeTraits<core_facts::SInputActionMapFacts>::Desc,
 		&TTypeTraits<core_facts::SInputActionFacts>::Desc,
 	};
@@ -155,7 +159,23 @@ void RegisterCoreTypes ()
 	}
 	// The asset types follow (design §6.2): F5's cross-owner line, approved by the orchestrator.
 	assets::RegisterCoreAssetTypes(assets::CAssetTypeRegistry::Get());
-	// The importers' settings types, after every other Core type (M5 decision 8): ImporterTable.cpp declares them.
+	// The importers' settings types, after every Core type before them (M5 decision 8): ImporterTable.cpp declares them.
 	assets::RegisterImporterSettingsTypes();
+	// M7's types (decision 2): frt.Material's groups and its alpha mode. frt.Material's registration above registered them
+	// already, right after it (a struct's field types register with it: see the header comment); naming them here keeps
+	// the list complete and gives no TypeId.
+	const STypeDesc* const materialTypes[] = {
+		&TTypeTraits<graphics::SMaterialAlbedo>::Desc,
+		&TTypeTraits<graphics::SMaterialEmissive>::Desc,
+		&TTypeTraits<graphics::SMaterialNormal>::Desc,
+		&TTypeTraits<graphics::SMaterialOcclusion>::Desc,
+		&TTypeTraits<graphics::SMaterialAlpha>::Desc,
+		&TTypeTraits<graphics::SMaterialSpecular>::Desc,
+		TTypeDescOf<graphics::EAlphaMode>::Value,
+	};
+	for (const STypeDesc* type : materialTypes)
+	{
+		(void)registry.RegisterCore(*type);
+	}
 }
 }

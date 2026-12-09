@@ -117,6 +117,12 @@ newoption
 
 newoption
 {
+	trigger     = "update-material-uses",
+	description = "verify: record the templates' material uses again into their goldens (M7 decision 9), show the diff, and run nothing else"
+}
+
+newoption
+{
 	trigger     = "record-baselines",
 	description = "verify: record the captures as the new baselines instead of comparing with them"
 }
@@ -496,21 +502,24 @@ end
 -- Core/Source/Project/Project.h's (FindRunningPackage): keep the two in step.
 --
 -- Lua orchestrates and C++ cooks (asset design §11.7): Release reads the kinds the cook converts
--- (data assets, tables and raw files such as the fonts, from M6) only from cooked chunks, so a
--- package is made in four steps:
+-- (data assets, tables and raw files such as the fonts from M6, materials from M7) only from cooked
+-- chunks, so a package is made in four steps:
 --   1. the game module and AssetTool built in Development (AssetTool loads the game's types);
 --   2. AssetTool -Project=<p> -Run=Cook -Target=<T> --loose, which writes <p>/Local/Cooked/<T>/
 --      (Win64-D3D12, or Win64-Headless for Release-Headless); any exit code but 0 ends the package
 --      before anything is written;
 --   3. the game built in Release;
 --   4. the copies: the executable and the runtime files the build put beside it (a headless game
---      without the Agility SDK and the shader compiler, which only a renderer uses), the cook's
---      Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw Content/ and the engine's
---      shader and font directories without the sources the cook converted (Metadata/
---      CookedSources.txt: a list C++ wrote, so Lua decides nothing about what ships cooked; of the
---      fonts' directory only the license files are left), Config/, Engine.ini and the marker.
--- Kinds the cook does not convert yet (textures, models, materials, input) still ship raw and load
--- by path until their milestones (M7-M10); from M12 no raw content, HLSL or DXC ships (§11.7).
+--      without the Agility SDK, the shader compiler and the shaders, which only a renderer uses:
+--      M7 decision 32), the cook's Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw
+--      Content/ and the engine's shader and font directories without the sources the cook converted
+--      (Metadata/CookedSources.txt: a list C++ wrote, so Lua decides nothing about what ships cooked;
+--      the materials' files leave the raw copy this way, and of the fonts' directory only the
+--      license files are left), Config/, Engine.ini and the marker.
+-- Kinds the cook does not convert yet (textures, models, input) still ship raw and load by path
+-- until their milestones (M8-M10); the cook names each one a cooked asset imports in a raw record
+-- of AssetRegistry.bin, how Release turns a material's texture id into its file. From M12 no raw
+-- content, HLSL or DXC ships (§11.7).
 
 local packageFileExtension = ".frtpackage"
 
@@ -2333,12 +2342,15 @@ newaction
 		planFiles(plan, path.join(project.Dir, "Config"), path.join(dir, "Config"), nil, packageSkippedSuffixes)
 
 		-- The shader sources, which Release compiles at start-up until the cook ships DXIL (M12); not the
-		-- stale Bin/ an old build left there, which nothing reads. The fonts ship cooked, and what is beside
+		-- stale Bin/ an old build left there, which nothing reads; and none for a headless game, which has
+		-- no renderer to compile them (M7 decision 32). The fonts ship cooked, and what is beside
 		-- them ships where it was, by the raw Content/'s rule: the fonts' licenses - OFL.txt, the Noto
 		-- fonts', and Roboto-LICENSE.txt, Roboto's (Apache License 2.0), both required - and README.md,
 		-- which says which font each covers. A license file added there later ships with no change here.
-		planFiles(plan, rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" },
-			packageSkippedSuffixes, cookedSourcesBelow(cookedSources, "Engine", "Shaders/"))
+		if not isHeadless(configuration) then
+			planFiles(plan, rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" },
+				packageSkippedSuffixes, cookedSourcesBelow(cookedSources, "Engine", "Shaders/"))
+		end
 		requireFiles({ rootpath("Core/Content/Fonts/OFL.txt") }, "the license of the Noto fonts, which every package ships")
 		requireFiles({ rootpath("Core/Content/Fonts/Roboto-LICENSE.txt") }, "the license of Roboto, which every package ships")
 		planFiles(plan, rootpath("Core/Content/Fonts"), path.join(dir, "Engine/Content/Fonts"), nil, packageSkippedSuffixes,
@@ -2571,7 +2583,7 @@ newaction
 newaction
 {
 	trigger     = "verify",
-	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines] [--visible], or --update-goldens",
+	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines] [--visible], or --update-goldens, or --update-material-uses",
 	execute     = function ()
 		if _OPTIONS["project"] then
 			fail("verify: checks the engine and its templates; it takes no --project")
@@ -2579,12 +2591,17 @@ newaction
 		if _OPTIONS["quick"] and _OPTIONS["nightly"] then
 			fail("verify: --quick or --nightly, not both")
 		end
-		if _OPTIONS["update-goldens"] and (_OPTIONS["quick"] or _OPTIONS["nightly"] or _OPTIONS["record-baselines"]) then
-			fail("verify: --update-goldens runs nothing else; give it alone")
+		for _, update in ipairs({ "update-goldens", "update-material-uses" }) do
+			if _OPTIONS[update] and (_OPTIONS["quick"] or _OPTIONS["nightly"] or _OPTIONS["record-baselines"]) then
+				fail("verify: --" .. update .. " runs nothing else; give it alone")
+			end
+		end
+		if _OPTIONS["update-goldens"] and _OPTIONS["update-material-uses"] then
+			fail("verify: --update-goldens or --update-material-uses, not both")
 		end
 		local interpreter = python() or fail("verify: needs Python 3 (the py launcher or python on PATH)")
 		local command = interpreter .. " -I " .. quoted(rootpath("Tools/Verify/Verify.py"))
-		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens", "visible" }) do
+		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens", "update-material-uses", "visible" }) do
 			if _OPTIONS[switch] then
 				command = command .. " --" .. switch
 			end

@@ -47,6 +47,7 @@ class CDocumentSet;
 class CFileWatcherService;
 class CIoDispatcher;
 class CLoadSet;
+class CMaterialBridge;
 class CMountTable;
 class CStreamableManager;
 class ICatalog;
@@ -87,8 +88,12 @@ struct SAssetStageDesc
 	// The target the stage loads (a cook's must equal it).
 	assets::ETarget Target = assets::GetCurrentTarget();
 
-	// ---- Dev ----
+	// The process's mounts. Dev: required (the registry scans them). Cooked: the package's (CMountTable::ForPackage, M7
+	// decision 7), what the cooked raw-file resolver maps a texture's raw record through (decision 10); null: the installed
+	// one (paths::GetMountTable).
 	std::shared_ptr<const assets::CMountTable> Mounts;
+
+	// ---- Dev ----
 	assets::CFileWatcherService* Watcher = nullptr;
 	// Open, or null (the build service needs one: without it nothing builds and every load fails, said once).
 	assets::CDerivedDataCache* Ddc = nullptr;
@@ -129,7 +134,10 @@ struct SAssetStageFigures
  *   then the I/O backend, the dispatcher over CDdcChunkSource (dev) or CLooseChunkSource (cooked), the build service (dev,
  *   CreateBuildService), the slot table (and, cooked, every record's slot at its record index, §8.2), the streamable
  *   manager over CRegistryCatalog or the cooked registry with the stage's Global and Module sets, CAssetManager over both,
- *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, and the
+ *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, the
+ *   material bridge (Assets/Types/MaterialType.h; M7 decision 4), installed with SetMaterialBridge - with its raw-file
+ *   resolver (decision 10): the registry's in dev, the cooked registry's raw records through the package's mount table in
+ *   cooked mode (decisions 7, 11) - after remembering the bridge installed before it, and the
  *   [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count | Fail),
  *   GpuDecompression (Auto | Off), IoStagingMB (128). It logs `[assets] stage: backend=<name> target=<T> source=ddc|loose`.
  *
@@ -139,13 +147,18 @@ struct SAssetStageFigures
  *
  * Exit (decision 6). UnloadGameModuleForExit first: the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
- * cleared first, as the barrier would), then the module unloads through the full barrier, whose ReleaseImage destroys
+ * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
+ * through the full barrier, whose ReleaseImage destroys
  * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked`. Nothing is destroyed and
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
- * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
- * types' pool and table placeholders released, then the asset manager, the streamable manager, the build service, the
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the material
+ * bridge put back to the one installed before StartUp (null outside tests) and destroyed (its live materials stay valid
+ * for whoever still holds them), the data types' pool and table placeholders released, then the asset manager, the
+ * streamable manager, the build service (after M7 decision 31's exit lines in dev: `[assets] ddc verify: <n> checked, <m>
+ * differed (BUILD002)` when [Ddc] Verify is above 0, and always `[assets] builds: <b> run, <d> ddc hits, <s> state hits,
+ * <a> state appends`, from its counters, the state hits on the main thread and on workers together), the
  * dispatcher, the chunk source, the backend, the slot table (every exported slot function a no-op from then on), the
  * catalog and the registry (CAssetRegistry::ShutDown, no second snapshot), the VCS providers and the owner locks. The
  * build service goes before the dispatcher and the chunk source it publishes into and closes files through
@@ -197,6 +210,13 @@ public:
 	// SGameContext::Assets and ::ModuleAssets (asserted: between a successful StartUp and ShutDown).
 	[[nodiscard]] assets::CAssetManager& GetAssets () const;
 	[[nodiscard]] assets::CLoadSet& GetModuleAssets () const;
+	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - from M7 the material
+	// façade's materials (M7 decisions 6, 48). ShutDown and the exit barrier clear it before their leak reports. Asserted:
+	// between a successful StartUp and ShutDown.
+	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
+	// The stage's material bridge (M7 decision 4), installed from StartUp to ShutDown: what CEngine attaches the material
+	// façade with (decision 48). Null before StartUp made it and after ShutDown.
+	[[nodiscard]] assets::CMaterialBridge* GetMaterialBridge () const noexcept;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
@@ -224,9 +244,11 @@ public:
 	double WaitBeforeBuildWorld ();
 	/**
 	 * The host's first BuildWorld ran: the first Pump after it in which the asset manager is idle (CAssetManager::IsIdle)
-	 * logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>), failed <m>, sync loads <k>` - n the distinct
-	 * assets published since StartUp (fonts that dropped to the soft cache count), d of them data assets and tables, r raw
-	 * files; m the loads failed (FailedTotal), k the synchronous loads outside a loading phase (SyncLoadsInGameplay).
+	 * logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>), failed <m>, sync loads <k>` - n
+	 * the distinct assets published since StartUp (fonts that dropped to the soft cache count), d of them data assets and
+	 * tables, r raw files, a materials (M7: the material façade's, loaded through the manager; none under the dev hosts'
+	 * -Assets:Loader=0 bypass, which publishes nothing); m the loads failed (FailedTotal), k the synchronous loads outside a
+	 * loading phase (SyncLoadsInGameplay).
 	 */
 	void NoteWorldBuilt ();
 	// Decision 27's line around a host's module reload: `[module] reload: resident <a> -> <b>, builds <n>, reads <m>`, a

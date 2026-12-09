@@ -20,7 +20,8 @@
  *	RULE002  an unclaimed file not listed in Scan.Quiet (warning)
  *	REF006   a reference resolved through an alias, a former path or a path whose case differs from the file's (info)
  *	REF007   a legacy path reference in data (info)
- * The meta lifecycle's, `validate`'s and the migration gate's (M4; MIG002 has no reporter until M7 and M9a):
+ * The meta lifecycle's, `validate`'s and the migration gate's (M4; MIG002's reporter: `.frtmat.yml` strays from M7,
+ * Meta/Validation.cpp; `_mat<N>` from M9a):
  *	META001  an included file without a meta after the creation delay
  *	META002  an orphan meta: its source is gone
  *	META003  a duplicate GUID
@@ -80,6 +81,9 @@
  *	COOK001  a cooked asset references an uncooked or `Never` asset, with the instigator chain (error)
  *	COOK002  an SAssetId64 or path-hash collision in the cook (error)
  *	DATA010  a cross-asset validator (IDataValidator) failed, naming the validator (the validator's severity)
+ * The build service's (M6; spelled here from M7, where the Material builder and the cook report it):
+ *	BUILD001 a build step failed or crashed: the builder's reason or the scheduler's (a cycle, an input with no build
+ *	         step); the cook reports every failed build step of a cooked asset with the step's failure text (error)
  */
 namespace frt::assets
 {
@@ -134,6 +138,7 @@ inline constexpr uint32 Load005 = DiagnosticCode("LOAD005");
 inline constexpr uint32 Cook001 = DiagnosticCode("COOK001");
 inline constexpr uint32 Cook002 = DiagnosticCode("COOK002");
 inline constexpr uint32 Data010 = DiagnosticCode("DATA010");
+inline constexpr uint32 Build001 = DiagnosticCode("BUILD001");
 
 /**
  * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit

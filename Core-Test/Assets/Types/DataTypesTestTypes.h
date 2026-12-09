@@ -1,7 +1,7 @@
 #pragma once
 
 // The reflected types and helpers of the data builder and data type tests (M6 piece H6): Core-Test/Assets/Builders/
-// {DataAssetBuilderTest,DataTableBuilderTest}.cpp and Core-Test/Assets/Types/*. Registered per test through
+// {DataAssetBuilderTest,DataTableBuilderTest,MaterialBuilderTest}.cpp and Core-Test/Assets/Types/*. Registered per test through
 // test::CScopedTestTypes in every configuration; the descriptors are defined once, in DataTypesTestTypes.cpp.
 //
 //	- H6Test.Target: a data asset other assets reference.
@@ -221,7 +221,8 @@ struct STypes
 
 /**
  * A build step's context for a builder driven directly: the source, the asset, the types GetType records, the text-form
- * references ResolvePath knows, the files ReadInputFile reads, and what the builder reported and referenced.
+ * references ResolvePath knows, the files ReadInputFile reads, the upstream outputs GetUpstream serves (a material's
+ * `base:`, M7 piece B7), and what the builder reported, referenced and asked for.
  */
 class CFakeBuildContext final : public assets::IBuildContext
 {
@@ -252,7 +253,25 @@ public:
 		}
 		return assets::EInputResult::Missing;
 	}
-	assets::EInputResult GetUpstream (const assets::SAssetId&, FStringView, assets::SBlobView&) override { return assets::EInputResult::Missing; }
+	// Serves Upstreams (the base outputs a Material builder test hands over), each with the answer it gives; Missing for
+	// anything else, as the build service answers for an asset no record has.
+	assets::EInputResult GetUpstream (const assets::SAssetId& Id, FStringView Value, assets::SBlobView& Out) override
+	{
+		UpstreamsAsked.emplace_back(Id, FString(Value));
+		for (const SUpstream& upstream : Upstreams)
+		{
+			if (upstream.Id == Id && upstream.Value.View() == Value)
+			{
+				if (upstream.Result == assets::EInputResult::Ok)
+				{
+					Out.Bytes = upstream.Bytes;
+					Out.Hash = hash::HashContent(upstream.Bytes);
+				}
+				return upstream.Result;
+			}
+		}
+		return assets::EInputResult::Missing;
+	}
 	assets::EInputResult GetConfig (FStringView, FStringView, FString&) override { return assets::EInputResult::Missing; }
 	reflect::TypeId GetType (FStringView Name) override
 	{
@@ -310,6 +329,17 @@ public:
 	assets::STargetView Target;
 	std::vector<std::pair<FString, assets::SAssetId>> Paths;
 	std::vector<std::pair<FString, FString>> Files;   // what ReadInputFile reads, by mount path (a meta beside the source)
+	// An upstream's output value, by asset and value name, and what GetUpstream answers for it (NotReady: the build service's
+	// answer before the upstream's step built; Ok: Bytes, with their content hash).
+	struct SUpstream
+	{
+		assets::SAssetId Id;
+		FString Value;
+		std::vector<uint8> Bytes;
+		assets::EInputResult Result = assets::EInputResult::Ok;
+	};
+	std::vector<SUpstream> Upstreams;
+	std::vector<std::pair<assets::SAssetId, FString>> UpstreamsAsked;
 	std::vector<FString> FilesAsked;
 	std::vector<FString> TypesAsked;
 	std::vector<FString> PathsAsked;

@@ -4,12 +4,13 @@
 // sets the import status (Analyzed, AnalyzeFailed with the record kept, ImporterUnavailable, NotAnalyzed without an
 // importer); AppendRecordUpsert writes the whole record - provisional id, importer, AnalyzeStamp, the rules' cook rule,
 // chunk and labels - and replaces the file's Analyze problems per subject; and what the importers produce commits into
-// the registry store with every edge and companion resolved.
+// the registry store, each record under its committed meta's GUID, with every edge and companion resolved.
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "TestGame/TestGame.h"
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
@@ -25,6 +27,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -315,7 +318,7 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	constexpr FStringLiteral Model = "/Project/Models/Duck/Duck.gltf";
 	constexpr FStringLiteral Buffer = "/Project/Models/Duck/Duck0.bin";
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";
-	constexpr FStringLiteral Material = "/Project/Models/Duck/Duck_mat0.frtmat.yml";
+	constexpr FStringLiteral Material = "/Project/Models/Duck/Duck_mat0.frt";
 	constexpr FStringLiteral InputMap = "/Project/Input/IAM_Editor.frtinputmap";
 	constexpr FStringLiteral Action = "/Project/Input/IA_MoveUp.frtinputaction";
 
@@ -328,7 +331,16 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 		delta.FileUpserts.push_back(MakeFileRow(path, EFileClass::Asset));
 		SAnalyzeResult result = AnalyzeAt(mounts, path);
 		ASSERT_EQ(result.Status, EImportStatus::Analyzed) << path.GetData() << DescribeDiagnostics(result).CStr();
-		AppendRecordUpsert(std::move(result), MakeSettings(FindImporterForFile(GetMountPathLeaf(path))), path, delta);
+		// Each record under its committed meta's GUID, as the registry service commits it: since migrate material-refs (M7)
+		// the material names its texture by that GUID, which a provisional id would leave unresolved.
+		const std::optional<std::filesystem::path> file = mounts.FromMountPath(path);
+		ASSERT_TRUE(file.has_value()) << path.GetData();
+		const std::optional<std::vector<uint8>> metaBytes = platform::ReadFileBytes((FString::FromPath(*file) + ".meta").ToPath());
+		ASSERT_TRUE(metaBytes.has_value()) << path.GetData();
+		SMetaParseResult meta;
+		ParseMeta(FStringView(reinterpret_cast<const char*>(metaBytes->data()), static_cast<uint32>(metaBytes->size())), meta);
+		ASSERT_EQ(meta.State, EMetaParseState::Ok) << path.GetData();
+		AppendRecordUpsert(std::move(result), MakeSettings(FindImporterForFile(GetMountPathLeaf(path))), path, delta, meta.Meta.Guid, &meta.Meta);
 	}
 	CRegistryStore store;
 	store.Commit(std::move(delta));
@@ -368,6 +380,14 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	EXPECT_FALSE(bBufferEdge);
 	EXPECT_EQ(countUnresolved(Model), std::pair(1u, 0u));
 	EXPECT_EQ(countUnresolved(Material), std::pair(1u, 0u));
+	// The material's one edge is its albedo texture's `$asset` reference: declared by GUID, soft, with the path as its hint.
+	bool bMaterialTexture = false;
+	view.ForEachDependency(*view.FindByPath(Material), EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+	{
+		bMaterialTexture = Edge.bGuidTarget && Edge.TargetPath == Texture && Edge.FieldPath == FStringView("albedo.texture")
+			&& (Edge.Flags & (EDepFlags::Hard | EDepFlags::Build | EDepFlags::Path)) == EDepFlags {};
+	});
+	EXPECT_TRUE(bMaterialTexture);
 	// Only IA_MoveUp's file is registered here: three of the map's four edges wait for theirs.
 	EXPECT_EQ(countUnresolved(InputMap), std::pair(4u, 3u));
 
@@ -378,12 +398,13 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	ASSERT_TRUE(view.GetRecord(*view.FindByPath(InputMap), map));
 	EXPECT_TRUE((map.Flags & ERecordFlags::Primary) != ERecordFlags::None);
 
+	// No legacy path reference is left for REF007 to name (migrate material-refs converted it).
 	uint32 notices = 0u;
 	view.ForEachDiagnosticAt(Material, [&] (EProblemSource Source, const SDiagnostic& Diagnostic)
 	{
 		notices += Source == EProblemSource::Analyze && Diagnostic.Code == Ref007 ? 1u : 0u;
 	});
-	EXPECT_EQ(notices, 1u);
+	EXPECT_EQ(notices, 0u);
 }
 
 TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)

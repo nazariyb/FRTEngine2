@@ -3,7 +3,8 @@
 // promise that a CSV table gathers like an equal .frt table): the store writes the id the edge resolves to into the tag
 // when it commits the record and whenever the edge resolves anew (its target comes, moves or goes: absent while
 // unresolved). So a query with a reference literal and the typed Where(&Row::Tracer, ...) match a CSV reference column,
-// and the Data Browser's reference cell names its target.
+// and the Data Browser's reference cell names its target. A key several text-form edges name holds a tag only when they
+// all resolve to one id, whatever order the edges come in, so a commit's replay and an image's bulk adoption agree.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -196,4 +197,132 @@ TEST(ReferenceTagTest, ATagFollowsItsTargetsGuidWhenItChangesInPlace)
 	EXPECT_EQ(Query(view, "type:DocTest.Weapon Upgrade=/Project/Weapons/Carbine.frt"), std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
 	ASSERT_TRUE(view.GetRecord(FindRecord(view, "/Project/Weapons/Rifle.frt"), rifle));
 	EXPECT_GT(rifle.Revision, rifleChanged) << "its tag changed: so did it";
+}
+
+
+/**
+ * A key that several text-form edges name - a single-valued field written twice, which no importer of the engine does and a
+ * test's delta may - holds a tag only when every one of those edges resolves to the same id; edges resolving to two ids,
+ * or one resolved and one not, leave it absent. The answer never depends on the order the edges are stored in: a commit's
+ * replay and an image's bulk adoption store them in different orders and must give the same tags (M7: frt.Material's
+ * texture fields made legacy materials' Build|Path edges keyed). A model's material sub-entries give one record more keys
+ * than the merge keeps on the stack (each sub-entry's type row is a key of its own).
+ */
+TEST(ReferenceTagTest, AKeySeveralEdgesNameHasATagOnlyWhenAllResolveToOneIdInAnyOrderAndAfterABulkAdoption)
+{
+	const reflect::TypeId material = reflect::core_types::Get().Material;
+	constexpr FStringView A = "/Project/T/A.png";
+	constexpr FStringView ASpelledOtherwise = "/Project/t/a.png";   // the same file under the mount's case-insensitive rule
+	constexpr FStringView B = "/Project/T/B.png";
+	constexpr FStringView C = "/Project/T/C.png";
+	constexpr FStringView Missing = "/Project/T/Missing.png";
+	struct SEdges { FStringView Label; FStringView Field; std::vector<FStringView> Targets; };
+	// Model sub-entries: 3 materials x 3 texture keys = 9 keys on one record. A record keeps one edge per (sub-entry, target,
+	// flags) whatever its field, so no target repeats within a sub-entry.
+	const SEdges modelEdges[] = {
+		{ "material:M0", "albedo.texture", { A } },
+		{ "material:M0", "normal.texture", { B } },
+		{ "material:M0", "emissive.texture", { Missing } },
+		{ "material:M1", "albedo.texture", { A, ASpelledOtherwise } },
+		{ "material:M1", "normal.texture", { B, C } },
+		{ "material:M1", "emissive.texture", { Missing } },
+		{ "material:M2", "albedo.texture", { C } },
+		{ "material:M2", "normal.texture", { A } },
+		{ "material:M2", "emissive.texture", { B, Missing } },
+	};
+	const auto makeDelta = [&] (bool bReversed)
+	{
+		const auto ordered = [&] (std::vector<FStringView> Targets)
+		{
+			if (bReversed)
+			{
+				std::reverse(Targets.begin(), Targets.end());
+			}
+			return Targets;
+		};
+		SRegistryDelta delta = MakeMountsDelta();
+		AddTexture(delta, A);
+		AddTexture(delta, B);
+		AddTexture(delta, C);
+		const auto addMaterial = [&] (FStringView Path, std::vector<FStringView> Targets)
+		{
+			delta.FileUpserts.push_back(MakeFile(Path));
+			SRecordUpsert record = MakeRecord(Path, material, "Material.Legacy");
+			for (const FStringView target : ordered(std::move(Targets)))
+			{
+				record.Edges.push_back(MakePathEdge(target, EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
+			}
+			delta.RecordUpserts.push_back(std::move(record));
+		};
+		addMaterial("/Project/M/One.frtmat.yml", { A });
+		addMaterial("/Project/M/Same.frtmat.yml", { A, ASpelledOtherwise });
+		addMaterial("/Project/M/Differ.frtmat.yml", { A, B });
+		addMaterial("/Project/M/Partly.frtmat.yml", { A, Missing });
+		delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
+		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+		for (const FStringView label : { FStringView("material:M0"), FStringView("material:M1"), FStringView("material:M2") })
+		{
+			model.SubEntries.push_back(SSubEntryDecl { FString(label), 0u, material, ERecordFlags::None, {} });
+		}
+		std::vector<SEdgeDecl> edges;
+		for (const SEdges& entry : modelEdges)
+		{
+			for (const FStringView target : ordered(entry.Targets))
+			{
+				SEdgeDecl edge = MakePathEdge(target, EDepFlags::Build | EDepFlags::Path, entry.Field);
+				edge.FromSub = MakeSubId(entry.Label);
+				edges.push_back(std::move(edge));
+			}
+		}
+		if (bReversed)
+		{
+			std::reverse(edges.begin(), edges.end());
+		}
+		model.Edges = std::move(edges);
+		delta.RecordUpserts.push_back(std::move(model));
+		return delta;
+	};
+
+	const auto expectTags = [&] (const CRegistryView& View, FStringView What)
+	{
+		const uint64 a = GetId64(View, A);
+		const uint64 b = GetId64(View, B);
+		const uint64 c = GetId64(View, C);
+		ASSERT_NE(a, 0u) << What.ToStdString() << ": " << Dump(View).CStr();
+		ASSERT_NE(b, 0u) << What.ToStdString();
+		ASSERT_NE(c, 0u) << What.ToStdString();
+		EXPECT_EQ(GetBits(View, "/Project/M/One.frtmat.yml", "albedo.texture"), a) << What.ToStdString() << ": one edge, its id";
+		EXPECT_EQ(GetBits(View, "/Project/M/Same.frtmat.yml", "albedo.texture"), a) << What.ToStdString() << ": two edges, one id";
+		EXPECT_EQ(GetDependencies(View, FindRecord(View, "/Project/M/Same.frtmat.yml")).size(), 2u)
+			<< What.ToStdString() << ": the two spellings are two edges";
+		EXPECT_EQ(GetDependencies(View, FindRecord(View, "/Project/Hero.gltf")).size(), 12u) << What.ToStdString() << ": every edge kept";
+		EXPECT_EQ(GetBits(View, "/Project/M/Differ.frtmat.yml", "albedo.texture"), std::nullopt) << What.ToStdString() << ": two ids";
+		EXPECT_EQ(GetBits(View, "/Project/M/Partly.frtmat.yml", "albedo.texture"), std::nullopt)
+			<< What.ToStdString() << ": one resolved, one not";
+		const std::optional<uint64> expected[] = { a, b, std::nullopt, a, std::nullopt, std::nullopt, c, a, std::nullopt };
+		for (uint32 i = 0u; i < std::size(modelEdges); ++i)
+		{
+			const FString path = FString::Format("/Project/Hero.gltf#{}", modelEdges[i].Label);
+			ASSERT_TRUE(FindRecord(View, path).IsValid()) << path.CStr() << ": " << Dump(View).CStr();
+			EXPECT_EQ(GetBits(View, path, modelEdges[i].Field), expected[i]) << What.ToStdString() << ": " << path.CStr() << " "
+				<< modelEdges[i].Field.ToStdString();
+		}
+	};
+
+	CRegistryStore forward;
+	forward.Commit(makeDelta(false));
+	expectTags(forward.Live(), "replay, edges in order");
+	CRegistryStore reversed;
+	reversed.Commit(makeDelta(true));
+	expectTags(reversed.Live(), "replay, edges reversed");
+
+	// An image of each, adopted in bulk by an empty store: it derives the tags again from the edges as the image stores them.
+	for (CRegistryStore* source : { &forward, &reversed })
+	{
+		CRegistryStore adopted;
+		adopted.AdoptImage(source->Live().ExportImage({}), source->GetRevision());
+		EXPECT_FALSE(adopted.GetLastCommitStats().bReplayedImage) << "the bulk path";
+		expectTags(adopted.Live(), source == &forward ? "bulk adoption of the image, edges in order" : "bulk adoption of the image, edges reversed");
+		EXPECT_EQ(Dump(adopted.Live()), Dump(source->Live()));
+	}
 }

@@ -24,9 +24,9 @@ constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
 constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
-constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run" };
-// Every mode §13.2 names, so the later one (--references, M7) is refused naming its milestone rather than as an unknown option.
-constexpr FStringLiteral ResaveOptions[] = { "metas", "references", "redirected", "type", "drop-unknown" };
+constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run", "material-uses" };
+// No --references (M7 decision 17): `migrate material-refs` converts legacy references, so it is an unknown option.
+constexpr FStringLiteral ResaveOptions[] = { "metas", "redirected", "type", "drop-unknown" };
 constexpr FStringLiteral TypesOptions[] = { "markdown" };
 constexpr FStringLiteral SchemasOptions[] = { "check" };
 constexpr FStringLiteral SchemaLockOptions[] = { "update" };
@@ -91,13 +91,17 @@ constexpr SCommandlet Commandlets[] =
 		true, {}, false, false },
 	{ "new-meta", &RunNewMeta, "new-meta <file...>: a meta now for each file named, with the derived GUID (not gated by "
 		"Safety.AutoRepairMetas); a file that has a meta is an error, and then nothing is written", true, {}, false, false },
-	{ "migrate", &RunMigrate, "migrate <step>|--all [--dry-run]: content migrations (design §14.8), each recorded in Schemas/Migrations.yml; "
-		"M4 has metas: a meta for every included file without one, with reproducible GUIDs; --dry-run writes nothing and takes no lock",
+	{ "migrate", &RunMigrate, "migrate <step>|--all [--dry-run]: content migrations (design §14.8), "
+		"the steps metas, material-refs, documents, texture-colorspaces and model-materials, each recorded in Schemas/Migrations.yml once "
+		"complete (documents by its parts: documents.material); a step this engine cannot run yet names the milestone that brings it; "
+		"metas: a meta for every included file without one, with reproducible GUIDs; --all runs every pending step in order; "
+		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over; --dry-run writes nothing, "
+		"takes no lock and previews no step after one that would write",
 		true, MigrateOptions, false, false, "dry-run", {}, true },
 	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005); resave --type=<T>|--redirected "
 		"[--drop-unknown=Type.Field]: rewrites the .frt documents of a reflected type, or those is:redirected lists, through their upgraders "
 		"and former names, canonically, dropping the unknown keys named; each as its own commit, never a newer build's document (TYPE005); "
-		"--references arrives with M7", true, ResaveOptions, false, false },
+		"legacy material references are migrate material-refs'", true, ResaveOptions, false, false },
 	// The reflected types' verbs (M5; TypeCommandlets.cpp). They read the type registry the host filled (Core's types, the
 	// game module's when it loaded) and write no mount's files, so they take no writer lock; a read-only run writes nothing.
 	{ "types", &RunTypes, "types [--markdown]: every reflected type (Core's, and the game module's when it loads) with its kind, role, "
@@ -116,13 +120,14 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append
-	// BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
+	// Cook v0 (M6, materials from M7; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer
+	// lock to append BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
+		"tables, materials and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
 		"Local/Cooked/<Target>/ (loose: Content/Chunks, Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into "
-		"place only when the whole cook succeeds; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure "
-		"(COOK001, COOK002, errors, builds) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
+		"place only when the whole cook succeeds; textures, models and input still ship raw, each one a cooked asset imports with a raw record "
+		"in AssetRegistry.bin; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, "
+		"failed build steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
 	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
 		"its first instigator chain in the last cook, or why that cook left it out", false },
 	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
