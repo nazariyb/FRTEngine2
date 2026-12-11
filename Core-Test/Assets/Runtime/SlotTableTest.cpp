@@ -10,7 +10,8 @@
 // Ready or Cached, FindLoaded: Failed too); cooked slots are their record index and recycle in place; the cold columns
 // keep what the loader stores until the slot is freed; G4-2's dependency-gone bit (M9b decision 13) is clear for a new
 // occupant, set and read beside the state without changing it, kept by the same state set again and cleared by any other
-// state and by FreeSlot (a cooked slot recycled in place included), and a stale handle neither sets nor reads it; a first
+// state and by FreeSlot (a cooked slot recycled in place included), and a stale handle neither sets nor reads it; the
+// state and the bit read together come from one load, so a reader on another thread never pairs them torn; a first
 // requester's file name is a copy that survives the unload of the module it came from; raising a count from zero and looking an id up off the main thread assert; a typed handle
 // of an unrelated type (or a table view of another row type) is a death test in Debug and, elsewhere, an empty handle
 // with exactly one LOAD001 line per slot occupant; a read of an Unbound slot asserts in Debug and is null elsewhere; and
@@ -861,6 +862,84 @@ TEST(SlotTable, TheDependencyGoneBitIsClearedByAStateChangeAndByFreeSlotAndAStal
 		ASSERT_EQ(recycled.Index, cooked.Index);
 		EXPECT_FALSE(table.HasDependencyGone(recycled)) << "recycled in place, clear";
 	}
+}
+
+// The state and G4-2's bit read together (M9b decision 13): GetState (Slot, bOutDependencyGone) answers what GetState and
+// HasDependencyGone answer, for every state with the bit clear and set, and Registered and false for a stale handle. It is
+// one load: while the main thread takes a slot round Cached, Cached with the bit and WaitingDeps (a revival, which clears
+// the bit), a reader on another thread never sees the bit beside WaitingDeps, a pair the slot never held. Two loads can
+// pair them: the bit of the Cached byte before a revival with the WaitingDeps after it, or the other way round. The
+// writer goes on until the reader has seen each of the three pairs the slot holds 1000 times. Seen failing with the bit
+// answered false (for every state, and the reader never saw Cached with the bit), and with the accessor made of two loads:
+// the bit first, torn pairs in 10 runs of 10; the state first, in 9 of 10.
+TEST(SlotTable, TheStateAndTheDependencyGoneBitComeFromOneLoadSoAReaderOnAnotherThreadNeverPairsAStateWithABitItDidNotHold)
+{
+	CSlotTableFixture fixture;
+	CSlotTable& table = fixture.Table;
+	const HAsset owner = fixture.Create(1u, fixture.Item);
+	for (uint32 value = 0u; value < AssetStateCount; ++value)
+	{
+		const EAssetState state = static_cast<EAssetState>(value);
+		table.SetState(owner, state);
+		bool bGone = true;
+		EXPECT_EQ(table.GetState(owner, bGone), state);
+		EXPECT_FALSE(bGone) << "state " << value;
+		table.SetDependencyGone(owner, true);
+		EXPECT_EQ(table.GetState(owner, bGone), state) << "the bit is not the state";
+		EXPECT_TRUE(bGone) << "state " << value;
+		EXPECT_EQ(table.GetState(owner), state);
+		EXPECT_TRUE(table.HasDependencyGone(owner));
+		table.SetDependencyGone(owner, false);
+	}
+
+	table.SetState(owner, EAssetState::WaitingDeps);
+	std::atomic<bool> bStop { false };
+	std::atomic<uint64> cachedClear { 0u };
+	std::atomic<uint64> cachedGone { 0u };
+	std::atomic<uint64> waitingClear { 0u };
+	std::atomic<uint64> torn { 0u };
+	std::thread reader([&] ()
+	{
+		while (!bStop.load(std::memory_order_acquire))
+		{
+			bool bGone = false;
+			const EAssetState state = table.GetState(owner, bGone);
+			if (state == EAssetState::Cached)
+			{
+				(bGone ? cachedGone : cachedClear).fetch_add(1u, std::memory_order_relaxed);
+			}
+			else if (state == EAssetState::WaitingDeps && !bGone)
+			{
+				waitingClear.fetch_add(1u, std::memory_order_relaxed);
+			}
+			else
+			{
+				torn.fetch_add(1u, std::memory_order_relaxed);
+			}
+		}
+	});
+	constexpr uint64 Seen = 1000u;
+	constexpr uint64 MaxRounds = 200'000'000u;
+	uint64 rounds = 0u;
+	while (rounds < MaxRounds && (cachedClear.load(std::memory_order_relaxed) < Seen || cachedGone.load(std::memory_order_relaxed) < Seen
+		|| waitingClear.load(std::memory_order_relaxed) < Seen))
+	{
+		table.SetState(owner, EAssetState::Cached);
+		table.SetDependencyGone(owner, true);
+		table.SetState(owner, EAssetState::WaitingDeps);
+		++rounds;
+	}
+	bStop.store(true, std::memory_order_release);
+	reader.join();
+	EXPECT_EQ(torn.load(), 0u) << "a reader paired the bit with a state it was not set beside";
+	EXPECT_GE(cachedClear.load(), Seen) << rounds << " rounds";
+	EXPECT_GE(cachedGone.load(), Seen) << rounds << " rounds";
+	EXPECT_GE(waitingClear.load(), Seen) << rounds << " rounds";
+
+	table.FreeSlot(owner);
+	bool bGone = true;
+	EXPECT_EQ(table.GetState(owner, bGone), EAssetState::Registered) << "a stale handle";
+	EXPECT_FALSE(bGone) << "a stale handle";
 }
 
 // The first requester is copied: a file name that lives in Core-TestModule.dll's constant data reads back the same

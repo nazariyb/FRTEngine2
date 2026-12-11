@@ -273,12 +273,25 @@ public:
 	 * G4-2's marker (M9b decision 13): one bit per slot, false for a new occupant, set when a slot the Cached owner's payload
 	 * names (its load's NamedSlots) was freed, so the slot functions answer the owner not resident and not Ready until it is
 	 * revived. Any state change and FreeSlot clear it. Set: main thread (asserted); a stale handle is a no-op. Has: any
-	 * thread through a live handle (it shares the State column's atomic byte); false for a stale one.
+	 * thread through a live handle (it shares the State column's atomic byte); false for a stale one. A reader that needs
+	 * the state too reads both through GetState (Slot, bOutDependencyGone), from one load.
 	 */
 	void SetDependencyGone (HAsset Slot, bool bGone) noexcept;
 	[[nodiscard]] bool HasDependencyGone (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) && (States[Slot.Index].load(std::memory_order_acquire) & StateDependencyGone) != 0u;
+	}
+	/**
+	 * The state and the dependency-gone bit from one load of the State column's byte (Registered and false for a stale
+	 * handle), for a reader off the main thread that answers by both (SlotApi's IsReady, M9b decision 13): GetState and
+	 * HasDependencyGone are two loads, and a revival between them (a new state, which clears the bit) would pair the
+	 * owner's loaded state with a clear bit, an answer that held at no moment.
+	 */
+	[[nodiscard]] EAssetState GetState (HAsset Slot, bool& bOutDependencyGone) const noexcept
+	{
+		const uint8 state = IsLive(Slot) ? States[Slot.Index].load(std::memory_order_acquire) : static_cast<uint8>(EAssetState::Registered);
+		bOutDependencyGone = (state & StateDependencyGone) != 0u;
+		return static_cast<EAssetState>(state & StateMask);
 	}
 	[[nodiscard]] const void* GetPayload (HAsset Slot) const noexcept
 	{
