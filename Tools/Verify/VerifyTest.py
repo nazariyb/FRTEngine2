@@ -1218,9 +1218,9 @@ class PackagedModels(unittest.TestCase):
 
     def test_a_packaged_run_that_imported_or_used_another_count_of_cooked_meshes_fails(self):
         def line(cooked, imports):
-            return (f'[assets] geometry: used {cooked + 7} (cooked {cooked}, transient 7), published {cooked + 7}, replaced 0, released 0, '
-                    f'uploaded 9.5 MiB, wait 1.2 ms total, 0.4 ms max, blas built {cooked + 7} (cooked {cooked}), compacted 10, blas 3.1 MiB, '
-                    f'imports {imports}, heaps 1 (16.0 MiB placed)\n')
+            return (f'[assets] geometry: used {cooked + 7} (cooked {cooked}, transient 7), published {cooked + 7}, replaced 0, released 0 '
+                    f'(lru 0), kept 0.0 MiB, uploaded 9.5 MiB, wait 1.2 ms total, 0.4 ms max, blas built {cooked + 7} (cooked {cooked}, deferred 0), '
+                    f'compacted 10, blas 3.1 MiB, imports {imports}, heaps 1 (16.0 MiB placed)\n')
         models = verify.TEMPLATE_GLTF_MODELS[self.NAME]
         self.assertIn('imports 0', self.gate.check_packaged_geometry(line(models, 0), 'log', self.NAME, renderer=True))
         self.assertIn('cooked 0', self.gate.check_packaged_geometry(line(0, 0), 'log', self.NAME, renderer=False))
@@ -1251,14 +1251,16 @@ class PackagedModels(unittest.TestCase):
             self.assertEqual(verify.COOK_MESHES[name], meshes, name)
 
 
-def geometry_line(used, cooked, transient, published=None, replaced=0, released=0, blas=None, blas_cooked=None, imports=0):
-    """An "[assets] geometry:" exit line (CAssetStage, M9a decision 44) with the counts given."""
+def geometry_line(used, cooked, transient, published=None, replaced=0, released=0, blas=None, blas_cooked=None, imports=0, lru=0, kept=0.0,
+                  deferred=0):
+    """An "[assets] geometry:" exit line (CAssetStage, M9a decision 44; M9b decision 34's lru, kept and deferred) with the counts
+    given."""
     published = used if published is None else published
     blas = used if blas is None else blas
     blas_cooked = cooked if blas_cooked is None else blas_cooked
     return (f'[assets] geometry: used {used} (cooked {cooked}, transient {transient}), published {published}, replaced {replaced}, released '
-            f'{released}, uploaded 23.9 MiB, wait 35.5 ms total, 35.5 ms max, blas built {blas} (cooked {blas_cooked}), compacted {blas}, blas '
-            f'9.5 MiB, imports {imports}, heaps 1 (25.3 MiB placed)\n')
+            f'{released} (lru {lru}), kept {kept:.1f} MiB, uploaded 23.9 MiB, wait 35.5 ms total, 35.5 ms max, blas built {blas} (cooked '
+            f'{blas_cooked}, deferred {deferred}), compacted {blas}, blas 9.5 MiB, imports {imports}, heaps 1 (25.3 MiB placed)\n')
 
 
 def reload_line(before=135, after=135, builds=0, reads=0, imports=0, uploads=0, blas=0, transient=7, revived=117, frames=4):
@@ -1394,6 +1396,26 @@ class GeometryLines(unittest.TestCase):
                             self.gate.check_geometry_line(geometry_line(**broken), 'log', name, reloads)
         with self.assertRaises(verify.StepFailed):
             self.gate.check_geometry_line('[assets] exit: released 0 game payloads, 0 leaked\n', 'log', 'Demo', 0)
+
+    def test_the_geometry_line_parses_every_field_by_name_and_the_m9a_form_no_longer_matches(self):
+        """M9b decision 34's extended exit line (CAssetStage's format, AssetStageTest's pinned text): every field is read by its
+        group's name, the three new ones (lru, kept, deferred) between the M9a fields they follow; the M9a form, which lacks
+        them, is no geometry line any more."""
+        line = ('[assets] geometry: used 10 (cooked 3, transient 7), published 17, replaced 1, released 2 (lru 1), kept 2.0 MiB, uploaded '
+                '3.0 MiB, wait 4.5 ms total, 1.5 ms max, blas built 10 (cooked 3, deferred 4), compacted 9, blas 0.5 MiB, imports 6, heaps 1 '
+                '(4.0 MiB placed)\n')
+        match = verify.Gate.ASSETS_GEOMETRY_LINE.search(line)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.groupdict(), {
+            'used': '10', 'cooked': '3', 'transient': '7', 'published': '17', 'replaced': '1', 'released': '2', 'lru': '1', 'kept': '2.0',
+            'uploaded': '3.0', 'wait': '4.5', 'wait_max': '1.5', 'blas': '10', 'blas_cooked': '3', 'deferred': '4', 'compacted': '9',
+            'blas_mib': '0.5', 'imports': '6', 'heaps': '1', 'placed': '4.0'})
+        self.assertEqual(len(match.groups()), len(match.groupdict()), 'every group named')
+        built = verify.Gate.ASSETS_GEOMETRY_LINE.search(geometry_line(10, 3, 7, released=2, lru=1, kept=2.0, deferred=4, imports=6))
+        self.assertEqual((built['released'], built['lru'], built['kept'], built['deferred'], built['imports']), ('2', '1', '2.0', '4', '6'))
+        m9a = ('[assets] geometry: used 10 (cooked 3, transient 7), published 17, replaced 0, released 2, uploaded 3.0 MiB, wait 0.0 ms total, '
+               '0.0 ms max, blas built 10 (cooked 3), compacted 10, blas 0.0 MiB, imports 0, heaps 1 (4.0 MiB placed)\n')
+        self.assertIsNone(verify.Gate.ASSETS_GEOMETRY_LINE.search(m9a))
 
     def test_the_smoke_tests_first_idle_line(self):
         for name in verify.TEMPLATES:

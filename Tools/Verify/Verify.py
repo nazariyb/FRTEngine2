@@ -2104,11 +2104,15 @@ class Gate:
     ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits \((\d+) main thread\), (\d+) state appends, '
                                     r'(\d+) images decoded, (\d+) translated, (\d+) imports')
     # M9a decision 44's exit line of the GpuGeometry pool (CAssetStage::UnloadGameModuleForExit, every configuration with a
-    # renderer): meshes used (cooked and transient apart), published, replaced, released, uploaded MiB, the main thread's
-    # wait, BLASes built (cooked apart) and compacted, BLAS MiB, Assimp imports, heaps and placed MiB.
-    ASSETS_GEOMETRY_LINE = re.compile(r'\[assets\] geometry: used (\d+) \(cooked (\d+), transient (\d+)\), published (\d+), replaced (\d+), '
-                                      r'released (\d+), uploaded ([\d.]+) MiB, wait ([\d.]+) ms total, ([\d.]+) ms max, blas built (\d+) '
-                                      r'\(cooked (\d+)\), compacted (\d+), blas ([\d.]+) MiB, imports (\d+), heaps (\d+) \(([\d.]+) MiB placed\)')
+    # renderer): meshes used (cooked and transient apart), published, replaced, released (M9b decision 34: of them the LRU's),
+    # the MiB kept at zero uses, uploaded MiB, the main thread's wait, BLASes built (cooked and deferred apart) and compacted,
+    # BLAS MiB, Assimp imports, heaps and placed MiB. Its users read the groups by name, so a field added later shifts none.
+    ASSETS_GEOMETRY_LINE = re.compile(r'\[assets\] geometry: used (?P<used>\d+) \(cooked (?P<cooked>\d+), transient (?P<transient>\d+)\), '
+                                      r'published (?P<published>\d+), replaced (?P<replaced>\d+), released (?P<released>\d+) \(lru (?P<lru>\d+)\), '
+                                      r'kept (?P<kept>[\d.]+) MiB, uploaded (?P<uploaded>[\d.]+) MiB, wait (?P<wait>[\d.]+) ms total, '
+                                      r'(?P<wait_max>[\d.]+) ms max, blas built (?P<blas>\d+) \(cooked (?P<blas_cooked>\d+), deferred (?P<deferred>\d+)\), '
+                                      r'compacted (?P<compacted>\d+), blas (?P<blas_mib>[\d.]+) MiB, imports (?P<imports>\d+), heaps (?P<heaps>\d+) '
+                                      r'\((?P<placed>[\d.]+) MiB placed\)')
     # M8 decision 31's exit line of a dev host's GpuTextures pool (CAssetStage::UnloadGameModuleForExit, while the renderer
     # still has it installed): distinct textures claimed and published, replacements, failures, the two order counters
     # (issue-order breaks 0 by construction; claim-order breaks 0 in deterministic runs), uploaded and peak staging MiB.
@@ -2202,9 +2206,9 @@ class Gate:
             if not geometry:
                 raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
             builds = self.ASSETS_BUILDS_LINE.search(text)
-            if builds and int(geometry.group(14)) != int(builds.group(8)):
-                raise StepFailed(f'{geometry.group(0)}: imports {geometry.group(14)}, not the builds line\'s {builds.group(8)} (log: {log})')
-            pool += f'; geometry: used {geometry.group(1)}, published {geometry.group(4)}, blas built {geometry.group(10)}, imports {geometry.group(14)}'
+            if builds and int(geometry['imports']) != int(builds.group(8)):
+                raise StepFailed(f'{geometry.group(0)}: imports {geometry["imports"]}, not the builds line\'s {builds.group(8)} (log: {log})')
+            pool += f'; geometry: used {geometry["used"]}, published {geometry["published"]}, blas built {geometry["blas"]}, imports {geometry["imports"]}'
         if geometry_of is not None:
             pool += '; ' + self.check_geometry_line(text, log, *geometry_of)
         ended_line = self.ASSETS_EXIT_LINE.search(text)
@@ -2230,8 +2234,9 @@ class Gate:
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
-        used, cooked, transient, published, replaced, released = (int(geometry.group(i)) for i in (1, 2, 3, 4, 5, 6))
-        blas, blas_cooked = int(geometry.group(10)), int(geometry.group(11))
+        used, cooked, transient, published, replaced, released = (int(geometry[name]) for name in
+                                                                  ('used', 'cooked', 'transient', 'published', 'replaced', 'released'))
+        blas, blas_cooked = int(geometry['blas']), int(geometry['blas_cooked'])
         models, transients = TEMPLATE_GLTF_MODELS.get(name, 0), TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) * (1 + reloads)
         drawn = models + transients
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
@@ -4108,14 +4113,14 @@ class Gate:
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the asset stage did not report its geometry at exit (log: {log})')
-        cooked, transient, imports = int(geometry.group(2)), int(geometry.group(3)), int(geometry.group(14))
+        cooked, transient, imports = int(geometry['cooked']), int(geometry['transient']), int(geometry['imports'])
         expected = TEMPLATE_GLTF_MODELS.get(name, 0) if renderer else 0
         if imports or cooked != expected:
             raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(filter(None, (
                 f'imports {imports}, not 0 (a package runs no Assimp)' if imports else '',
                 f'cooked {cooked}, not {expected} (TEMPLATE_GLTF_MODELS{"" if renderer else ", none without a renderer"})'
                 if cooked != expected else ''))) + f' (log: {log})')
-        return f'geometry: used {geometry.group(1)} (cooked {cooked}, transient {transient}), imports 0'
+        return f'geometry: used {geometry["used"]} (cooked {cooked}, transient {transient}), imports 0'
 
     # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----
 
