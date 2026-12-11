@@ -16,12 +16,12 @@
 //   the new registration takes its identity over and the doomed slot is freed at the next Pump, outside the index - a world
 //   dropped and built again registers every transient anew, Pump or no Pump between. The held test follows a chain of
 //   holders of any length; a transient many others import stays shared while any of them is held, through their frees in
-//   waves (a freed holder is forgotten lazily). A Now
-//   registration shares only a settled (Ready or Failed) slot: one identical to a Pump-form slot still decoding registers
-//   apart, outside the index, with no collision line, while a Pump-form one shares it, pinning it as its own registration
-//   did, and both turn Ready together. A registration whose bytes differ from a held one of its identity registers apart
-//   with one collision line;
-//   one whose import is another slot of the same identity registers apart with none. A transient a leaked ref keeps through
+//   waves (a freed holder is forgotten lazily). A Now registration shares only a settled (Ready or Failed) slot: one
+//   identical to a Pump-form slot still decoding registers apart, outside the index, with no collision line, while a
+//   Pump-form one shares it, pinning it and its closure as they stand - no walk, so no import restarts and no issue order
+//   moves, and deterministic finalization completes both - and both turn Ready together. A registration whose bytes differ
+//   from a held one of its identity registers apart with one collision line; one whose import is another slot of the same
+//   identity registers apart with none. A transient a leaked ref keeps through
 //   UnloadAll is never shared afterwards. Over budget (CpuData, or the pool its type charges), a registration, shared or
 //   not, is neither held by admission nor logged as an overrun, and a Pump-form model over a shared mesh still decoding pins
 //   it (no walk, no LOAD line) and turns Ready with it, as at M9a.
@@ -773,6 +773,48 @@ TEST(StreamableTransient, APumpModelOverASharedMeshStillDecodingPinsItAndTurnsRe
 	world.Handles.push_back(std::move(first));
 	world.Handles.push_back(std::move(shared));
 	world.Handles.push_back(std::move(model));
+}
+
+// M9b decision 19: a Pump-form registration that shares a slot still loading pins the slot's closure as it stands and walks
+// none of it, so it starts nothing and moves no issue order. A catalog import whose build failed when the slot's own
+// registration walked it stays Failed although its provider would build it now - no retry is asked for - and deterministic
+// finalization completes both handles, the model finalized past its Failed import as its registration made it. Seen failing
+// with the match walking the closure (the import restarted under the second request's later key, and deterministic
+// finalization stopped at the model, waiting for it: neither handle completed).
+TEST(StreamableTransient, APumpRegistrationSharingASlotStillLoadingRestartsNoImportAndMovesNoIssueOrder)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 broken = TestId(4u);
+	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "broken" });
+	world.Provider.SetFailed(broken, "the test builder refuses it");
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
+	ASSERT_TRUE(world.Handles.back().WaitUntilComplete(10.0));
+	const HAsset brokenSlot = world.Handles.back().GetSlot();
+	ASSERT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	world.Engine().SetDeterministic(true, 0u);
+
+	const STransientImport imports[] = { { SAssetId { TestGuid(4u), 0u }, brokenSlot } };
+	const FString text = ModelText("model", { TestGuid(4u) });
+	CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	ASSERT_FALSE(first.IsComplete());
+	ASSERT_EQ(world.StateOf(brokenSlot), EAssetState::Failed) << "its build still fails: not restarted";
+	world.Provider.SetReady(broken);   // its provider would build it now
+	const uint32 ensures = world.Provider.Ensures;
+	CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::ModelIndex, text, imports, ETransientPublish::Pump);
+	EXPECT_EQ(second.GetSlot(), first.GetSlot()) << "shared while it still loads";
+	EXPECT_EQ(world.StateOf(brokenSlot), EAssetState::Failed) << "pinned as it stands: not restarted";
+	EXPECT_EQ(world.Provider.Ensures, ensures) << "no retry asked for";
+	EXPECT_EQ(world.CountOf(brokenSlot, ESlotCount::InFlight), 2u) << "each request pins it";
+	for (uint32 frame = 0u; frame < 20u && !(first.IsComplete() && second.IsComplete()); ++frame)
+	{
+		world.Pump();
+	}
+	ASSERT_TRUE(first.IsComplete() && second.IsComplete()) << "deterministic finalization completed both";
+	EXPECT_EQ(world.StateOf(first.GetSlot()), EAssetState::Ready);
+	EXPECT_EQ(ModelOf(first.GetSlot()).Deps, std::vector<HAsset>({ brokenSlot })) << "finalized past its Failed import";
+	EXPECT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	world.Handles.push_back(std::move(first));
+	world.Handles.push_back(std::move(second));
 }
 
 

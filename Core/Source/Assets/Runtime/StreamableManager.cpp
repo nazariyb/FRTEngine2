@@ -3456,13 +3456,15 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	const SAssetId64 id = MakeAssetId64(SAssetId { guid, 0u });
 	const IAssetType* type = impl.GetRuntime(AssetType);
 	// A request pins its hard closure, as a request's walk pins a read asset's (§8.7), so a wait on it finalizes what it waits
-	// for too (a wait round finalizes only its requests' pins, §8.4). A Pump transient's import that an id lookup finds is
-	// walked as a root of that request, keyed before the transient: the closure it has now is pinned however it got there - a
-	// reserved (admission-held) import starts, a Cached one revives, each with its dependencies - so no later walk of its own
-	// request adds what this one lacks. An import no id lookup finds (another transient: its imports are fixed) is pinned with
-	// its imports the same way. A Now transient's request completes before this returns: it pins its imports' closures as they
-	// are and starts nothing, its type judging each import's state. Returns the walks made (the transient's key follows them).
-	const auto pinClosure = [&impl, Publish] (SRequest& Request, const std::vector<HAsset>& Deps) -> uint32
+	// for too (a wait round finalizes only its requests' pins, §8.4). With bWalk (a Pump transient's registration), an import
+	// that an id lookup finds is walked as a root of that request, keyed before the transient: the closure it has now is
+	// pinned however it got there - a reserved (admission-held) import starts, a Cached one revives, each with its
+	// dependencies - so no later walk of its own request adds what this one lacks. An import no id lookup finds (another
+	// transient: its imports are fixed) is pinned with its imports the same way. Without (a Now transient's request, which
+	// completes before this returns; a Pump registration that shares a slot still loading, M9b decision 19) the closure is
+	// pinned as it stands: nothing starts or restarts and no issue order moves, each import's state left for its type to judge.
+	// Returns the walks made (the transient's key follows them).
+	const auto pinClosure = [&impl] (SRequest& Request, const std::vector<HAsset>& Deps, bool bWalk) -> uint32
 	{
 		std::vector<HAsset> toPin(Deps.rbegin(), Deps.rend());
 		std::vector<HAsset> pinned;
@@ -3478,7 +3480,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 			}
 			pinned.push_back(dep);
 			const SAssetId64 depId = impl.Table.GetId64(dep);
-			if (Publish == ETransientPublish::Pump && !impl.bGated && impl.Table.Find(depId) == dep)
+			if (bWalk && !impl.bGated && impl.Table.Find(depId) == dep)
 			{
 				(void)impl.WalkClosure(Request, walked++, depId, started);
 				continue;
@@ -3502,7 +3504,8 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	// asset type and reflected type, held (IsHeldTransient), and registered from the same chunk bytes and imports
 	// (CompareRegistration). A Now registration shares only a settled slot (Ready or Failed), since its caller expects the
 	// handle complete on return; a Pump one also shares a slot that still loads, and both handles turn Ready together. Sharing
-	// registers, decodes and finalizes nothing: the caller's chunks go back to the heap with its blocks. Anything else gets a
+	// registers, decodes, finalizes and starts nothing (a slot still loading is pinned with its closure as it stands): the
+	// caller's chunks go back to the heap with its blocks. Anything else gets a
 	// slot of its own: when the indexed slot is gone or no longer held (doomed: the next Pump frees it), the new slot takes the
 	// identity over in the index, so a world dropped and built again registers every transient anew, Pump or no Pump between;
 	// when it differs from a held one (a 64-bit collision, equal streams with other sections: one collision line; an import
@@ -3537,14 +3540,19 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 				impl.Table.AddRef(candidate, ESlotCount::Public);
 				if (!bSettled)
 				{
-					// Still loading (Pump): this request pins the slot's closure as the registration's own did, so a wait on either
-					// handle finalizes it.
+					// Still loading (Pump): this request pins the slot and its closure, so a wait on either handle finalizes it. Pinned
+					// as they stand, never walked: the slot's own registration walked its imports, and a walk now could restart one (a
+					// Failed import whose build may run again) under this later request's key, after the slot's own, which deterministic
+					// finalization would wait for behind the slot for ever. Only the priorities rise.
 					const std::vector<HAsset> deps = kept->Deps;
-					(void)pinClosure(*request, deps);
+					(void)pinClosure(*request, deps, false);
 					impl.Table.AddRef(candidate, ESlotCount::InFlight);
 					request->Pins.push_back(candidate);
 					request->bPinsHeld = true;
-					impl.RaiseSlotPriority(candidate, Priority);
+					for (const HAsset pin : request->Pins)
+					{
+						impl.RaiseSlotPriority(pin, Priority);
+					}
 				}
 				(void)impl.UpdateRequests();   // a settled slot's handle is complete on return
 				return shared;
@@ -3616,7 +3624,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	request->Entries.push_back(std::move(entry));
 	request->Flags.store(0u, std::memory_order_release);
 	impl.Table.AddRef(slot, ESlotCount::Public);
-	const uint32 walked = pinClosure(*request, load.Deps);
+	const uint32 walked = pinClosure(*request, load.Deps, Publish == ETransientPublish::Pump);
 	impl.Table.AddRef(slot, ESlotCount::InFlight);
 	request->Pins.push_back(slot);
 	request->bPinsHeld = true;
