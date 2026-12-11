@@ -2941,7 +2941,7 @@ void CEditorSmokeTest::CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine)
 {
 	// M9a decision 45: the play world (CWorldScene::Clone) after its first rendered frame - its first extraction and GPU scene
 	// Update ran - against the edit world: every cloned Comp_RenderModel names the edit world's model slot (the portal quad too,
-	// which the edit world's first extraction stored in its entity's component and the clone copied), each model slot's public
+	// which BuildPortalMeshes stored in its entity's component at BuildWorld and the clone copied), each model slot's public
 	// refs rose by exactly its copies, and the slots are those of the edit world's first idle (no load, no transient made).
 	SPlaySmoke& play = GetPlaySmoke();
 	const CPlaySession& session = Editor.GetPlaySession();
