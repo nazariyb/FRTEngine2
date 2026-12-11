@@ -64,8 +64,8 @@ struct SSceneStats
 	uint32 Materials = 0u;
 	uint32 AnalyticLights = 0u;
 	uint32 EmissiveTriangles = 0u;
-	uint64 BlasBytes = 0u;
-	uint32 BlasCompacted = 0u;
+	uint64 BlasBytes = 0u;       // the GpuGeometry pool's BLAS records' (measured, in no charge)
+	uint32 BlasCompacted = 0u;   // of them, the compacted ones: one per record, whatever its model count (M9b decision 15)
 	uint32 TexturesResident = 0u;
 	uint32 TexturesPending = 0u;
 	uint64 TextureBytes = 0u;
@@ -316,7 +316,6 @@ private:
 		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (its record's, read after the queue was served:
 		                                               // ServeBlases), null when it has none
 		uint64 BlasBytes = 0u;
-		bool bBlasCompacted = false;
 	};
 
 	// The HAsset keys' hash and equality (index and generation): a slot freed and reused is another key (decision 31).

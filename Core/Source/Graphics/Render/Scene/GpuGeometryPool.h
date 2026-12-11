@@ -284,6 +284,9 @@ public:
 	// Model's BLAS as the pool holds it now (M9b decision 16): the entry of the record Model names when that record is built,
 	// else null (none, queued, failed, or an unknown model). Reads only: the GPU scene's refresh after ServeBlasQueue.
 	[[nodiscard]] const SBlasEntry* FindBlas (assets::HAsset Model) const;
+	// Now: the BLAS records whose structure was compacted (UpdateCompaction ran for it), one per record whatever its model
+	// count (M9b decision 15): the GPU scene's SSceneStats::BlasCompacted, beside the pool's BlasBytes.
+	[[nodiscard]] uint32 CountCompactedBlases () const;
 	// The compactions that are due (request frame + MaxFramesInFlight + 1), in use order.
 	void UpdateCompaction (CRenderContext& Render);
 	// The publications since the last call (a tick that published anything dirties the geometry table).

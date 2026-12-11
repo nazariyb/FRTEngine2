@@ -532,7 +532,6 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 	{
 		entry.Blas = blas->Gpu.AccelStruct;
 		entry.BlasBytes = blas->Gpu.Bytes;
-		entry.bBlasCompacted = blas->bCompacted;
 	}
 	return entry;
 }
@@ -555,7 +554,6 @@ void CGpuScene::ServeBlases (CRenderContext& Context)
 		{
 			entry.Blas = blas->Gpu.AccelStruct;
 			entry.BlasBytes = blas->Gpu.Bytes;
-			entry.bBlasCompacted = blas->bCompacted;
 		}
 	}
 }
@@ -1371,12 +1369,10 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats = {};
 	Stats.Instances = static_cast<uint32>(FrameInstances.size());
 	Stats.Models = static_cast<uint32>(Models.size());
-	// From the published versions and the pool's BLASes (decision 33).
+	// From the published versions and the pool's BLASes (decision 33): its records, so a record two models share counts once
+	// (M9b decision 15).
 	Stats.BlasBytes = Geometry.GetStats().BlasBytes;
-	for (const auto& [model, entry] : Models)
-	{
-		Stats.BlasCompacted += entry.bBlasCompacted ? 1u : 0u;
-	}
+	Stats.BlasCompacted = Geometry.CountCompactedBlases();
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		Stats.Triangles += Models[instance.ModelHandle].TriangleCount;

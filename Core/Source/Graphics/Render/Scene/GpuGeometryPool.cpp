@@ -2490,6 +2490,13 @@ const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const
 	return it != impl.BlasByModel.end() && it->second->Entry.Gpu.IsValid() ? &it->second->Entry : nullptr;
 }
 
+uint32 CGpuGeometryPool::CountCompactedBlases () const
+{
+	const SImpl& impl = *Impl;
+	return static_cast<uint32>(std::count_if(impl.Blases.begin(), impl.Blases.end(),
+		[] (const std::unique_ptr<SBlasRecord>& Record) { return Record->Entry.Gpu.IsValid() && Record->Entry.bCompacted; }));
+}
+
 void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
 {
 	SImpl& impl = *Impl;

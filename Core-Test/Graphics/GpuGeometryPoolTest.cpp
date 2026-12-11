@@ -2512,8 +2512,9 @@ TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheSharedRecordsOverIt)
 }
 
 // Compaction runs once per record (decision 15: at its build's frame + MaxFramesInFlight + 1), however many models name it:
-// one query, one compaction, and both models see the compacted entry. Seen failing with the lookup never finding a record:
-// two queries and two compactions.
+// one query, one compaction, and both models see the compacted entry; the pool counts one compacted BLAS (the GPU scene's
+// SSceneStats::BlasCompacted). Seen failing with the lookup never finding a record: two queries and two compactions; and
+// with the count taken per model naming a compacted record (the scene's count before the fix): 2.
 TEST(GpuGeometryPoolTest, CompactionIsCountedOncePerRecordWhateverItsModelCount)
 {
 	CGeometryWorld world;
@@ -2531,6 +2532,7 @@ TEST(GpuGeometryPoolTest, CompactionIsCountedOncePerRecordWhateverItsModelCount)
 	ASSERT_NE(entry, nullptr);
 	EXPECT_EQ(entry->RequestFrame, world.Frame) << "its build's frame";
 	const uint64 built = entry->Gpu.Bytes;
+	EXPECT_EQ(world.Pool.CountCompactedBlases(), 0u);
 	for (uint64 frame = world.Frame; frame <= world.Frame + graphics::rhi::MaxFramesInFlight + 2u; ++frame)
 	{
 		world.Render.FrameNumber = frame;
@@ -2542,7 +2544,13 @@ TEST(GpuGeometryPoolTest, CompactionIsCountedOncePerRecordWhateverItsModelCount)
 	EXPECT_EQ(world.Pool.GetStats().BlasBytes, built / 2u);
 	EXPECT_EQ(world.Pool.FindBlas(m1), world.Pool.FindBlas(m2));
 	EXPECT_TRUE(world.Pool.FindBlas(m2)->bCompacted);
+	EXPECT_EQ(world.Pool.CountCompactedBlases(), 1u) << "one compacted BLAS, named by two models";
 	EXPECT_EQ(world.Device.GetLiveBlasCount(), 1u) << "the source released";
+	world.Pool.ReleaseBlas(m1);
+	EXPECT_EQ(world.Pool.CountCompactedBlases(), 1u) << "M2 keeps it";
+	world.Pool.ReleaseBlas(m2);
+	EXPECT_EQ(world.Pool.CountCompactedBlases(), 0u) << "gone with its last model";
+	world.Tick();
 	ExpectClean(world);
 }
 
