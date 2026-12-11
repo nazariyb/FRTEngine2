@@ -756,7 +756,8 @@ TEST(GeometryBudgetPressureTest, OverBudgetAnEntryUndrawnForOneUpdateGoesWhileOn
 
 // A drawn model whose payload comes to name another mesh (a model reload's swap) releases its BLAS before its old mesh's use,
 // as ReleaseUndrawnModels does, so the old mesh, kept now, has no BLAS record, whatever the new mesh builds: here it publishes
-// its sections but has no RT stream, so EnsureModel builds nothing over it (and the model is no instance). The LRU then
+// its sections but has no RT stream, so EnsureModel builds nothing over it (the model is drawn in raster, an inactive TLAS
+// instance: M9b decision 17, sub-piece K2; before K2 it was no instance). The LRU then
 // releases the kept buffers. Seen failing at L's first code, which dropped the old mesh's use alone: the model's record over
 // the kept mesh stayed (FindBlas non-null, its bytes still counted), and the LRU's release of that mesh would then hit
 // decision 6's assertion (assertion builds) or leave the record over released buffers (Release).
@@ -777,7 +778,9 @@ TEST(GeometryBudgetPressureTest, AModelWhoseMeshChangesReleasesItsBlasBeforeTheO
 	// A's slot drawn with the other payload: its mesh moves to one with no RT stream.
 	graphics::SSceneInstance swapped = Instance(a);
 	swapped.Model = noRt.Get();
-	EXPECT_EQ(world.Frame({ swapped }).TlasInstances, 0u) << "a mesh with no RT stream builds no BLAS: no instance";
+	const CGpuSceneTestAccess::SModelUpdate update = world.Frame({ swapped });
+	EXPECT_EQ(update.TlasInstances, 1u) << "drawn in raster";
+	EXPECT_EQ(update.InactiveInstances, 1u) << "a mesh with no RT stream builds no BLAS: an inactive TLAS instance (M9b decision 17)";
 	EXPECT_TRUE(pool.GetSlotState(MeshOf(noRt)).bPublished) << "its sections published";
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(world.Scene, a.GetSlot()).Mesh, MeshOf(noRt));
 	ASSERT_TRUE(pool.GetSlotState(meshA).bKept) << "A's mesh lost its last use";

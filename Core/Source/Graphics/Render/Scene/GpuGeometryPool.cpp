@@ -39,6 +39,10 @@
  * GpuGeometry charge of its published version), the write queue (the versions that wait for their write, in use order), the
  * batches in flight in issue order, each its own completion sink, the BLAS records (M9b decision 15) in the order they were
  * made, found by key and by model (each model's HAsset names one), and the BLAS queue (decision 16), first in first out.
+ * Whether a mesh has an RT stream is its version's flag (SGeometryStreams::bHasRtStream, decision 18), never its CPU copy's
+ * emptiness: the RT stream's GPU bytes are the vertex count's (assets::SRtVertexBytes each) when the flag is set, written
+ * from the CPU copy, the one source until M12's file-source writes; a version whose copy is missing or of another size
+ * fails at its issue, one LOAD001 line, rather than write past it.
  *
  * Residency follows GPU uses (decision 25): Admit keeps a version's CPU streams and creates nothing; the first GPU use of a
  * mesh queues its newest version (the replacement when one is pending, else the current one; an empty mesh never), and Remove
@@ -91,14 +95,16 @@
  * whose key changed) or with its mesh (Remove), its BLAS released at the next tick. EnsureBlas never builds: it finds the
  * model's record for its key, or makes one and appends it, unbuilt, to the BLAS queue's tail (first-ask order: instance
  * order within an Update, Update order across Updates), and answers the record's entry once built. ServeBlasQueue is the one
- * build site (first builds and rebuilds alike: a rebuild is the new key's record), unlimited per frame, from the queue's
- * head in order; a record whose last model released it left the queue then, and one whose mesh's published version is not
+ * build site (first builds and rebuilds alike: a rebuild is the new key's record), from the queue's head in order, at most
+ * [Assets] BlasBuildsPerFrame builds a call (0: unlimited; the count is the call's own), the rest first at the next call
+ * (decision 16; a build that waited past the call after its record joined the queue counts in BlasDeferred, decision 34);
+ * a record whose last model released it left the queue then, and one whose mesh's published version is not
  * its PublishSerial any more (the mesh removed, its buffers released by the LRU or a replacement) leaves it unbuilt when
  * served, so no build reads released buffers. Nor is one built over a mesh with no GPU use (a kept version never has a BLAS,
  * decision 6; no GPU scene path asks for one: a model lets its record go before its use): asked for again once a use is
- * back, it joins the queue again. A build that failed (one line per record: its model is not drawn, as the GPU
- * scene emits no raster draw and no TLAS instance for a model without its BLAS, decision 36) is settled, not queued, and not
- * tried again for its key. UpdateCompaction walks the records in the order they were made and compacts each once, at its
+ * back, it joins the queue again. A build that failed (one line per record: its model is drawn but not ray traced, as
+ * the GPU scene draws a model with published buffers in raster and gives one without its BLAS an inactive TLAS instance,
+ * M9b decision 17) is settled, not queued, and not tried again for its key. UpdateCompaction walks the records in the order they were made and compacts each once, at its
  * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
  * Idle (M9b decision 18): nothing queued, no batch in flight, and no record in the BLAS queue that serving would build; a
@@ -174,6 +180,10 @@ struct SVersion
 	DirectX::XMFLOAT3 BoundsMin = { 0.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 	bool bTransient = false;
+	// M9b decision 18: whether the mesh has an RT stream (SGeometryStreams::bHasRtStream, SMesh::Flags' MeshFlagHasRtStream),
+	// which the pool sizes, writes and builds BLASes from: never inferred from RtVertices, the stream's CPU copy, which M12's
+	// file-source writes may leave empty.
+	bool bHasRtStream = false;
 	FString Name;
 	assets::SIssueOrder Order;
 	uint64 QueueSequence = 0u;       // its place in the write queue (kept across a barrier cancel)
@@ -195,17 +205,20 @@ struct SVersion
 
 	[[nodiscard]] bool IsEmpty () const noexcept { return Vertices.empty() || Indices.empty(); }
 
+	// A stream's bytes on the GPU: the RT stream's from the flag and the vertex count (assets::SRtVertexBytes a vertex), never
+	// from its CPU copy (M9b decision 18).
 	[[nodiscard]] uint64 GetStreamBytes (EGeometryStream Stream) const noexcept
 	{
 		switch (Stream)
 		{
 			case EGeometryStream::Vertices: return static_cast<uint64>(Vertices.size()) * sizeof(SVertex);
 			case EGeometryStream::Indices: return static_cast<uint64>(Indices.size()) * sizeof(uint32);
-			case EGeometryStream::RtVertices: return static_cast<uint64>(RtVertices.size());
+			case EGeometryStream::RtVertices: return bHasRtStream ? static_cast<uint64>(Vertices.size()) * assets::SRtVertexBytes : 0u;
 		}
 		return 0u;
 	}
 
+	// What a stream is written from: its resident CPU copy (the one source until M12's file-source writes).
 	[[nodiscard]] const void* GetStreamData (EGeometryStream Stream) const noexcept
 	{
 		switch (Stream)
@@ -215,6 +228,13 @@ struct SVersion
 			case EGeometryStream::RtVertices: return RtVertices.Data;
 		}
 		return nullptr;
+	}
+
+	// Whether every stream it writes has a CPU copy of exactly its GPU bytes to be written from: the RT stream's copy can be
+	// missing (the flag set, RtVertices empty: M12's case) or another size; the vertex and index streams are their copies.
+	[[nodiscard]] bool HasWriteSources () const noexcept
+	{
+		return !bHasRtStream || GetStreamBytes(EGeometryStream::RtVertices) == static_cast<uint64>(RtVertices.size());
 	}
 
 	[[nodiscard]] uint64 GetTotalBytes () const noexcept
@@ -336,8 +356,9 @@ struct SMeshEntry
  * (OpaqueSections: one flag per section of that version), found through Lookup, the hash of the mesh key, the PublishSerial
  * and the opacity signature (Entry.OpacitySignature, the first asker's), and shared by the models that ask for that key
  * (Models, in the order they first named it). Unbuilt while queued (bQueued) or once serving dropped it; built, or failed
- * (bAttempted with Entry.Gpu invalid: settled, never built again), by ServeBlasQueue alone. DebugName is the first asker's
- * (the build's and its failure line's).
+ * (bAttempted with Entry.Gpu invalid: settled, never built again), by ServeBlasQueue alone. QueuedAtServe is the count of
+ * ServeBlasQueue calls when it last joined the queue: a build by a later call than the next one waited (BlasDeferred, M9b
+ * decision 34). DebugName is the first asker's (the build's and its failure line's).
  */
 struct SBlasRecord
 {
@@ -345,6 +366,7 @@ struct SBlasRecord
 	uint64 MeshKey = 0u;
 	uint64 PublishSerial = 0u;
 	uint64 Lookup = 0u;
+	uint64 QueuedAtServe = 0u;
 	std::vector<uint8> OpaqueSections;
 	std::vector<assets::HAsset> Models;
 	FString DebugName;
@@ -977,6 +999,7 @@ struct CGpuGeometryPool::SImpl
 	std::unordered_map<uint64, std::vector<SBlasRecord*>> BlasByLookup;
 	std::unordered_map<uint64, SBlasRecord*> BlasByModel;
 	std::deque<SBlasRecord*> BlasQueue;
+	uint64 ServeSerial = 0u;     // + 1 at every ServeBlasQueue: the count a record's QueuedAtServe is (M9b decision 34)
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
 	uint64 KeptBytes = 0u;       // of them, the kept entries' (M9b decision 4: published at zero GPU uses; SyncKept)
@@ -1614,6 +1637,14 @@ struct CGpuGeometryPool::SImpl
 				PublishVersion(version, platform::SNativeFence {}, Render);
 				continue;
 			}
+			if (!version->HasWriteSources())
+			{
+				// M9b decision 18: the RT stream is sized by the flag, and its only source until M12's file-source writes is its CPU
+				// copy; one that is missing or of another size cannot be written (no write ever reads past a copy).
+				FailVersion(version, nullptr, nullptr, FString::Format("its RT stream ({} bytes) has no CPU copy of its size to be written "
+					"from ({} bytes resident)", version->GetStreamBytes(EGeometryStream::RtVertices), version->RtVertices.size()));
+				continue;
+			}
 			if (!version->Gpu.IsValid())
 			{
 				SGeometryCreateDesc create;
@@ -1717,7 +1748,7 @@ struct CGpuGeometryPool::SImpl
 	}
 
 	// Whether serving builds Record now: its mesh still holds the version it was keyed by, published with buffers, with an RT
-	// stream, and a GPU use. Otherwise (the mesh removed, its buffers released by the LRU, a replacement published) it leaves
+	// stream (the version's flag, M9b decision 18), and a GPU use. Otherwise (the mesh removed, its buffers released by the LRU, a replacement published) it leaves
 	// the queue unbuilt, so no build reads released buffers (decision 16's queue lifetimes; a record its last model released
 	// left the queue then). A mesh with no GPU use is kept, and a kept version never has a BLAS (decision 6): no GPU scene path
 	// gets here (a model holds a use of its mesh while it names a record, and lets the record go before the use), so a record
@@ -1731,7 +1762,7 @@ struct CGpuGeometryPool::SImpl
 			return false;
 		}
 		const SVersion* const current = it->second.Current;
-		return current != nullptr && current->IsVisible() && current->PublishSerial == Record.PublishSerial && !current->RtVertices.empty();
+		return current != nullptr && current->IsVisible() && current->PublishSerial == Record.PublishSerial && current->bHasRtStream;
 	}
 
 	// Model lets its record go (ReleaseBlas, or a key that changed): the record goes with its last model.
@@ -1800,8 +1831,8 @@ struct CGpuGeometryPool::SImpl
 
 	// The one build (decision 16: ServeBlasQueue's): Record's BLAS over its mesh's published version, a new object, recorded
 	// on Render's list. Settled either way: a failed build, like a failed write, holds up no idle and is not tried again for
-	// its key (its line says the model is not drawn: the GPU scene skips a model without its BLAS, no raster draw and no TLAS
-	// instance).
+	// its key (its line says the model is drawn but not ray traced: the GPU scene draws a model with published buffers in
+	// raster whatever its BLAS, and its TLAS instance names none, an inactive instance, M9b decision 17).
 	void BuildRecord (SBlasRecord& Record, CRenderContext& Render)
 	{
 		const SVersion& version = *Entries.at(Record.MeshKey).Current;
@@ -1819,7 +1850,7 @@ struct CGpuGeometryPool::SImpl
 			{
 				Record.bBuildFailureLogged = true;
 				const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
-				log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not drawn (no raster draw, no TLAS instance)",
+				log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is drawn but not ray traced",
 					Record.DebugName, version.Name, detail);
 			}
 			return;
@@ -2084,8 +2115,9 @@ uint64 CGpuGeometryPool::Trim (uint64 BytesToFree, assets::ETrimReason Reason)
 bool CGpuGeometryPool::IsIdle () const
 {
 	// M9b decision 18: no write waits or is in flight, and the BLAS queue holds no record serving would build (one whose mesh's
-	// version went leaves it unbuilt: no work). A failed build is settled, and a pending compaction is not work. G4-6's count
-	// of the models drawn in the latest Update is gone with it: shared records count no models.
+	// version went, or whose mesh has no GPU use, leaves it unbuilt: no work), records BlasBuildsPerFrame left for a later
+	// Update included. A failed build is settled, and a pending compaction is not work. G4-6's count of the models drawn in
+	// the latest Update is gone with it: shared records count no models.
 	const SImpl& impl = *Impl;
 	if (!impl.Queue.empty() || !impl.Batches.empty())
 	{
@@ -2112,6 +2144,7 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	version->BoundsMin = Streams.BoundsMin;
 	version->BoundsMax = Streams.BoundsMax;
 	version->bTransient = Streams.bTransient;
+	version->bHasRtStream = Streams.bHasRtStream;
 	version->Order = Order;
 	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
 	const FStringView slotName = table != nullptr ? table->GetDebugName(Owner) : FStringView();
@@ -2307,8 +2340,8 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 		stats.BlasBytes += record->Entry.Gpu.IsValid() ? record->Entry.Gpu.Bytes : 0u;
 	}
 	// M9b decision 34's figures now: the kept entries' charges (kept up to date as they move, checked against the walk above),
-	// and the BLAS queue's records serving would build (IsIdle's). LruReleases and BlasDeferred are counted in Stats;
-	// BlasDeferred stays 0 while the queue is served unlimited.
+	// and the BLAS queue's records serving would build (IsIdle's), those BlasBuildsPerFrame left for a later Update among
+	// them. LruReleases and BlasDeferred (the builds that waited: ServeBlasQueue's) are counted in Stats.
 	frt_assert(keptBytes == impl.KeptBytes);
 	stats.KeptBytes = impl.KeptBytes;
 	stats.BlasQueued = static_cast<uint32>(std::count_if(impl.BlasQueue.begin(), impl.BlasQueue.end(),
@@ -2394,10 +2427,10 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	}
 	const uint64 modelKey = KeyOf(Model);
 	SMeshEntry* const mesh = impl.FindEntry(Inputs.Mesh);
-	if (mesh == nullptr || mesh->Current == nullptr || !mesh->Current->IsVisible() || mesh->Current->RtVertices.empty())
+	if (mesh == nullptr || mesh->Current == nullptr || !mesh->Current->IsVisible() || !mesh->Current->bHasRtStream)
 	{
-		// No published buffers (not yet, empty, failed, released or unknown), or no RT stream: no record for these inputs, so
-		// the model's record (of other inputs) goes.
+		// No published buffers (not yet, empty, failed, released or unknown), or no RT stream (the version's flag, M9b decision
+		// 18): no record for these inputs, so the model's record (of other inputs) goes.
 		impl.UnbindModel(modelKey);
 		return nullptr;
 	}
@@ -2447,6 +2480,7 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 	if (!record->bQueued && !record->bAttempted)
 	{
 		record->bQueued = true;
+		record->QueuedAtServe = impl.ServeSerial;
 		impl.BlasQueue.push_back(record);
 	}
 	return record->Entry.Gpu.IsValid() ? &record->Entry : nullptr;
@@ -2463,22 +2497,34 @@ void CGpuGeometryPool::ReleaseBlas (assets::HAsset Model)
 
 void CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
 {
-	// M9b decision 16: the one build site, from the queue's head in order. Each record is checked first: one whose mesh's
-	// published version is not the one it was keyed by any more leaves the queue unbuilt. Unlimited in every Update (the count
-	// of [Assets] BlasBuildsPerFrame is read by Attach and not applied yet); compactions are no builds.
+	// M9b decision 16: the one build site, from the queue's head in order, while this call's builds are under N, [Assets]
+	// BlasBuildsPerFrame as Attach gave it (0: unlimited). The count is this call's own: no tick serial, so a scene Update with
+	// no residency tick still serves, and what is left goes first at the next call, in order. Each record is checked first:
+	// one whose mesh's published version is not the one it was keyed by any more, or whose mesh has no GPU use, leaves the
+	// queue unbuilt and counts nothing; every build tried counts, a failed one too. Compactions are no builds. A build that
+	// waited past the call after its record joined the queue is deferred (decision 34's count).
 	SImpl& impl = *Impl;
 	if (impl.Ops == nullptr)
 	{
 		return;
 	}
-	while (!impl.BlasQueue.empty())
+	const uint64 serve = ++impl.ServeSerial;
+	const uint32 most = impl.Desc.BlasBuildsPerFrame;
+	uint32 builds = 0u;
+	while (!impl.BlasQueue.empty() && (most == 0u || builds < most))
 	{
 		SBlasRecord* const record = impl.BlasQueue.front();
 		impl.BlasQueue.pop_front();
 		record->bQueued = false;
-		if (impl.IsBuildable(*record))
+		if (!impl.IsBuildable(*record))
 		{
-			impl.BuildRecord(*record, Render);
+			continue;
+		}
+		impl.BuildRecord(*record, Render);
+		++builds;
+		if (record->Entry.Gpu.IsValid() && record->QueuedAtServe + 1u < serve)
+		{
+			++impl.Stats.BlasDeferred;
 		}
 	}
 }

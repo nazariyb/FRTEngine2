@@ -1,9 +1,10 @@
 // The GpuGeometry pool's BLAS queue (Graphics/Render/Scene/GpuGeometryPool.h; AssetManager-Design §8.5, §8.7, §8.10; M9b
-// decisions 15, 16 and 18, sub-piece K1): every BLAS build goes through one first-in-first-out queue with one build site,
-// ServeBlasQueue, which the GPU scene's Update calls once, right after its EnsureModel loop; K1 serves it in full every
-// Update. Two worlds: the pool over Core-Test's FakeGeometryDevice and CFakeIoBackend with a slot table of the test's own,
+// decisions 15-18, sub-pieces K1 and K2): every BLAS build goes through one first-in-first-out queue with one build site,
+// ServeBlasQueue, which the GPU scene's Update calls once, right after its EnsureModel loop, and which builds at most
+// [Assets] BlasBuildsPerFrame records a call (16 by default, 0 unlimited; K2). Two worlds: the pool over Core-Test's
+// FakeGeometryDevice and CFakeIoBackend with a slot table of the test's own, attached with a count of the case's choosing,
 // and the GPU scene over the same device with a streamable test world and cooked models (Graphics/GpuSceneWorld.h).
-// Invariants:
+// Invariants (K1's):
 // - EnsureBlas never builds; ServeBlasQueue builds the queue in first-ask order (the order the models asked, not the meshes'
 //   use order), and a record asked for in a later Update after the ones of an earlier one.
 // - A BLAS ServeBlasQueue built is named by the same Update's TLAS instance: the GPU scene reads each frame instance's BLAS
@@ -19,6 +20,21 @@
 // - No BLAS over a kept version (decision 6), whatever the caller's order: a record queued over a mesh whose last use went is
 //   not built while the mesh is kept, holds no idle, and is built once a use is back and its model asks again.
 // - The detach drain drops the BLAS queue with the write queue, so the pool is idle once its batches report.
+// Invariants (K2's, decisions 16 and 18):
+// - The count: a call builds at most N records from the queue's head (five asked in one Update at N = 2 build 2, 2 and 1
+//   over three Updates, in first-ask order); what is left goes before the records a later Update asks for; N = 0 builds every
+//   queued record in one call, and the default (16) at most 16. A build that waited past the call after its record joined
+//   the queue counts in BlasDeferred, and BlasQueued and IsIdle count the records left.
+// - A rebuild (a model's opacity flipped: a new key's record) is queued and counted like a first build; the model names no
+//   BLAS until its new record is built.
+// - A record whose model still holds it but was not drawn this Update is built all the same.
+// - Compactions do not count against N.
+// - 100 seeded runs (the slots' indices, the meshes' intake and use orders and the fake backend's report delays drawn from
+//   the seed) build in the one sequence of the asks: no order depends on time, completion or map iteration.
+// - The RT stream is the version's flag, never its CPU copy: bHasRtStream false with a non-empty RtVertices span makes no
+//   RT buffer, writes no RT byte and builds no BLAS (the model is drawn in raster); bHasRtStream true with an empty span is
+//   an RT stream the pool sizes from the vertex count and cannot write until M12's file-source writes, so its mesh fails in
+//   one LOAD001 line and nothing is built over it; with its copy it builds.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 (no BLAS over unpublished or released
 // buffers). How each was seen to fail is in the case's comment. Not in Headless, whose Core compiles no pool.
 #include <gtest/gtest.h>
@@ -29,6 +45,7 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "Assets/Runtime/FakeIoBackend.h"
@@ -46,6 +63,8 @@
 #include "BuildConfig.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/GpuHeapAllocator.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Jobs/WorkerPool.h"
@@ -67,6 +86,22 @@ using EOp = frt::test::CFakeGeometryDevice::EOp;
 namespace
 {
 constexpr double WaitSeconds = 10.0;
+constexpr uint32 DefaultBlasBuildsPerFrame = SGpuResidencyDesc {}.BlasBuildsPerFrame;
+
+CFakeIoBackend::SDesc FakeDesc (uint64 Seed, double MaxDelayMs)
+{
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = Seed;
+	desc.MaxDelayMs = MaxDelayMs;
+	return desc;
+}
+
+SGpuResidencyDesc WithBlasBuildsPerFrame (uint32 Count)
+{
+	SGpuResidencyDesc desc;
+	desc.BlasBuildsPerFrame = Count;
+	return desc;
+}
 
 // The dispatcher's chunk source: the pool's writes come from memory, so nothing resolves.
 class CNoChunkSource final : public IChunkSource
@@ -78,7 +113,8 @@ public:
 };
 
 /**
- * The pool as the renderer sets it up, over the fake device and the fake backend, attached with the renderer's defaults,
+ * The pool as the renderer sets it up, over the fake device and the fake backend (its writes report after a delay drawn from
+ * Seed, up to MaxDelayMs), attached with the renderer's defaults but BlasBuildsPerFrame (16 unless the case says otherwise),
  * installed; a slot table of the test's own, current, whose slots are the owners. Tick() is one GPU tick of a new frame;
  * Ask() is EnsureBlas as the GPU scene's EnsureModel calls it (every section opaque unless Opaque says otherwise). The
  * destructor is the renderer's detach.
@@ -86,13 +122,14 @@ public:
 class CQueueWorld
 {
 public:
-	CQueueWorld ()
-		: Dispatcher(Fake, Source, Workers, &Heap)
+	explicit CQueueWorld (uint32 BlasBuildsPerFrame = DefaultBlasBuildsPerFrame, uint64 Seed = 1u, double MaxDelayMs = 0.0)
+		: Fake(FakeDesc(Seed, MaxDelayMs))
+		, Dispatcher(Fake, Source, Workers, &Heap)
 	{
 		Table.StartUp();
 		Pool.Initialize(Device);
 		Fake.AttachGpuDevice(&DeviceToken);
-		Pool.Attach(Dispatcher, SGpuResidencyDesc {});
+		Pool.Attach(Dispatcher, WithBlasBuildsPerFrame(BlasBuildsPerFrame));
 		Installed.emplace(Pool);
 		Render.ExternalWaits = &Waits;
 #if FRT_WITH_DEV_TOOLS
@@ -113,9 +150,9 @@ public:
 	CQueueWorld (const CQueueWorld&) = delete;
 	CQueueWorld& operator= (const CQueueWorld&) = delete;
 
-	[[nodiscard]] SSyntheticMesh Mesh (uint32 Vertices, uint32 Indices, uint32 Sections, uint32 Seed)
+	[[nodiscard]] SSyntheticMesh Mesh (uint32 Vertices, uint32 Indices, uint32 Sections, uint32 Seed, bool bRtStream = true)
 	{
-		return MakeSyntheticMesh(Vertices, Indices, Sections, Seed, true, &Heap);
+		return MakeSyntheticMesh(Vertices, Indices, Sections, Seed, bRtStream, &Heap);
 	}
 
 	// A slot named Name, published once (ContentVersion 1).
@@ -532,6 +569,412 @@ TEST(BlasQueueTest, TheDetachDrainDropsTheBlasQueue)
 	ExpectClean(world);
 }
 
+
+// ---------------- K2: the count (M9b decision 16), the flag (decision 18) ----------------
+
+// The count: five models asked for in one Update at BlasBuildsPerFrame = 2 build 2, 2 and 1 over three Updates (each asking
+// again, as the scene's Update does), in first-ask order (C, A, E, B, D, against the meshes' use order); BlasQueued and IsIdle
+// count what is left, BlasDeferred the three builds that waited, and each record is built in the Update that served it. Seen
+// failing with the count not applied (K1's serve, unlimited): all five in the first Update, nothing deferred.
+TEST(BlasQueueTest, AtTwoBuildsPerUpdateFiveRecordsAskedInOneUpdateBuildTwoTwoAndOneInFirstAskOrder)
+{
+	CQueueWorld world(2u);
+	const char* const names[] = { "A", "B", "C", "D", "E" };
+	std::vector<HAsset> meshes;
+	std::vector<HAsset> models;
+	std::vector<SSyntheticMesh> data;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		data.push_back(world.Mesh(20u + 4u * i, 60u + 12u * i, 1u, i + 1u));
+	}
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		meshes.push_back(world.AddMesh(names[i], data[i]));
+		models.push_back(world.NewSlot(FString::Format("Model {}", names[i]).View()));
+		world.Pool.AddGpuUse(meshes.back());
+	}
+	world.Tick();
+	const uint32 askOrder[] = { 2u, 0u, 4u, 1u, 3u };   // C, A, E, B, D
+	const auto update = [&] ()
+	{
+		for (const uint32 i : askOrder)
+		{
+			(void)world.Ask(models[i], meshes[i], FString::Format("Model {}", names[i]).View());
+		}
+		world.Pool.ServeBlasQueue(world.Render);
+	};
+	update();
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model C", "Model A" }));
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 3u);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "three records wait";
+	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 0u);
+	EXPECT_NE(world.Pool.FindBlas(models[2]), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(models[4]), nullptr) << "queued past this Update";
+	world.Tick();
+	update();
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model C", "Model A", "Model E", "Model B" }));
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 1u);
+	EXPECT_FALSE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 2u);
+	world.Tick();
+	update();
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model C", "Model A", "Model E", "Model B", "Model D" }));
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, 5u);
+	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 3u) << "E, B and D waited";
+	const uint64 frames[] = { 1u, 1u, 2u, 2u, 3u };
+	for (size_t b = 0u; b < world.Device.Blases.size(); ++b)
+	{
+		EXPECT_EQ(world.Device.Blases[b].BuildFrame, frames[b]) << "build " << b;
+	}
+	world.Tick();
+	update();
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 5u) << "nothing left";
+	for (const HAsset model : models)
+	{
+		EXPECT_NE(world.Pool.FindBlas(model), nullptr);
+	}
+	ExpectClean(world);
+}
+
+// What a count leaves goes first in the next Update, before the records that Update asks for: at N = 2, A, B and C asked for in
+// one Update build A and B; the next Update asks for a new D first, then A, B and C again: C builds before D. Seen failing
+// with the queue served from its tail (D, then C) and with a left record put back at the queue's tail when the count was
+// reached (the order of the next Update then D before C).
+TEST(BlasQueueTest, WhatTheCountLeftIsBuiltBeforeTheRecordsALaterUpdateAsksFor)
+{
+	CQueueWorld world(2u);
+	std::vector<SSyntheticMesh> data;
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		data.push_back(world.Mesh(20u + 4u * i, 60u + 12u * i, 1u, 10u + i));
+	}
+	const HAsset meshA = world.AddMesh("A", data[0]);
+	const HAsset meshB = world.AddMesh("B", data[1]);
+	const HAsset meshC = world.AddMesh("C", data[2]);
+	const HAsset meshD = world.AddMesh("D", data[3]);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	const HAsset modelC = world.NewSlot("Model C");
+	const HAsset modelD = world.NewSlot("Model D");
+	for (const HAsset mesh : { meshA, meshB, meshC, meshD })
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+	(void)world.Ask(modelA, meshA, "Model A");
+	(void)world.Ask(modelB, meshB, "Model B");
+	(void)world.Ask(modelC, meshC, "Model C");
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model B" }));
+	world.Tick();
+	(void)world.Ask(modelD, meshD, "Model D");
+	(void)world.Ask(modelA, meshA, "Model A");
+	(void)world.Ask(modelB, meshB, "Model B");
+	(void)world.Ask(modelC, meshC, "Model C");
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model B", "Model C", "Model D" })) << "C, left, before D, new";
+	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 1u) << "C waited; D was built in the Update that asked for it";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// N = 0 is unlimited: twenty records asked for in one Update are built in that Update, none deferred; at the default (16) the
+// same twenty build 16, then 4 in the next Update (deferred 4). Seen failing with 0 read as a count (nothing built, the queue
+// never served) and with the count ignored (twenty at the default).
+TEST(BlasQueueTest, ZeroBuildsEveryQueuedRecordInOneUpdateAndTheDefaultSixteenAtMost)
+{
+	for (const uint32 count : { 0u, DefaultBlasBuildsPerFrame })
+	{
+		CQueueWorld world(count);
+		std::vector<HAsset> meshes;
+		std::vector<HAsset> models;
+		std::vector<SSyntheticMesh> data;
+		for (uint32 i = 0u; i < 20u; ++i)
+		{
+			data.push_back(world.Mesh(12u, 36u, 1u, 100u + i));
+		}
+		for (uint32 i = 0u; i < 20u; ++i)
+		{
+			meshes.push_back(world.AddMesh(FString::Format("M{}", i).View(), data[i]));
+			models.push_back(world.NewSlot(FString::Format("Model {}", i).View()));
+			world.Pool.AddGpuUse(meshes.back());
+		}
+		world.Tick();
+		const auto update = [&] ()
+		{
+			for (size_t i = 0u; i < models.size(); ++i)
+			{
+				(void)world.Ask(models[i], meshes[i], FString::Format("Model {}", i).View());
+			}
+			world.Pool.ServeBlasQueue(world.Render);
+		};
+		update();
+		const uint32 first = count == 0u ? 20u : 16u;
+		EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), first) << "BlasBuildsPerFrame " << count;
+		EXPECT_EQ(world.Pool.GetStats().BlasQueued, 20u - first) << "BlasBuildsPerFrame " << count;
+		EXPECT_EQ(world.Pool.IsIdle(), count == 0u) << "BlasBuildsPerFrame " << count;
+		world.Tick();
+		update();
+		EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 20u) << "BlasBuildsPerFrame " << count;
+		EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 20u - first) << "BlasBuildsPerFrame " << count;
+		EXPECT_TRUE(world.Pool.IsIdle());
+		ExpectClean(world);
+	}
+}
+
+// A rebuild is queued and counted as a first build is (decision 16: one rule): at N = 1, model A built; then A's opacity
+// flips (a new key's record) and a new model B asks in the same Update: A's new record is built (first asked), B's waits for
+// the next Update. A names no BLAS from the flip until its new record is built (its old record went at once, released at the
+// next tick). Seen failing with a rebuild built at EnsureBlas outside the count (M9a's in-place rebuild): two builds in the
+// flip's Update.
+TEST(BlasQueueTest, ARebuildIsQueuedAndCountedAgainstTheCount)
+{
+	CQueueWorld world(1u);
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	(void)world.Ask(modelA, meshA, "Model A");
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_NE(world.Pool.FindBlas(modelA), nullptr);
+
+	world.Tick();
+	EXPECT_EQ(world.Ask(modelA, meshA, "Model A", { 0u, 1u }), nullptr) << "the flip: a new key's record, queued";
+	EXPECT_EQ(world.Pool.FindBlas(modelA), nullptr) << "its old record went at once";
+	(void)world.Ask(modelB, meshB, "Model B");
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 2u);
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "the rebuild alone in this Update: it counts";
+	ASSERT_NE(world.Pool.FindBlas(modelA), nullptr);
+	EXPECT_EQ(world.Device.Blases.back().OpaqueSections, (std::vector<uint8> { 0u, 1u })) << "the new key's";
+	EXPECT_EQ(world.Pool.FindBlas(modelB), nullptr) << "B waits";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::ReleaseBlas), 1u) << "the old record's BLAS, released at this tick";
+	(void)world.Ask(modelA, meshA, "Model A", { 0u, 1u });
+	(void)world.Ask(modelB, meshB, "Model B");
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model A", "Model B" }));
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, 3u) << "the rebuild counts as a build";
+	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 1u) << "B's";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// A record whose model still holds it but was not drawn this Update is built all the same (decision 16: the queue builds what
+// it holds, whoever asks): at N = 1, A and B asked for in one Update build A; the next Update draws A alone, and B's record is
+// built. Seen failing with serving limited to the records asked for in the serving Update: B never built while undrawn.
+TEST(BlasQueueTest, ARecordWhoseModelHoldsItButWasNotDrawnThisUpdateIsBuilt)
+{
+	CQueueWorld world(1u);
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	(void)world.Ask(modelA, meshA, "Model A");
+	(void)world.Ask(modelB, meshB, "Model B");
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_EQ(world.Pool.FindBlas(modelB), nullptr);
+	world.Tick();
+	EXPECT_NE(world.Ask(modelA, meshA, "Model A"), nullptr);   // B is not drawn this Update
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_NE(world.Pool.FindBlas(modelB), nullptr) << "built though its model was not drawn";
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model A", "Model B" }));
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// Compactions are copies, not builds ([88]): at N = 1, the Update in which A's BLAS is compacted (its build frame +
+// MaxFramesInFlight + 1, before the asks, as the scene runs UpdateCompaction) still builds B's record, asked for in it. Seen
+// failing with the count started at the compactions this Update made: B waited one Update.
+TEST(BlasQueueTest, CompactionsDoNotCountAgainstTheCount)
+{
+	CQueueWorld world(1u);
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	(void)world.Ask(modelA, meshA, "Model A");
+	world.Pool.ServeBlasQueue(world.Render);
+	const uint64 builtAt = world.Frame;
+	while (world.Frame + 1u < builtAt + graphics::rhi::MaxFramesInFlight + 1u)
+	{
+		world.Tick();
+		world.Pool.UpdateCompaction(world.Render);
+		(void)world.Ask(modelA, meshA, "Model A");
+		world.Pool.ServeBlasQueue(world.Render);
+	}
+	ASSERT_EQ(world.Pool.GetStats().Compacted, 0u) << "not before its frame";
+	world.Tick();
+	world.Pool.UpdateCompaction(world.Render);
+	ASSERT_EQ(world.Pool.GetStats().Compacted, 1u) << "compacted in this Update";
+	(void)world.Ask(modelA, meshA, "Model A");
+	(void)world.Ask(modelB, meshB, "Model B");
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_NE(world.Pool.FindBlas(modelB), nullptr) << "the compaction took nothing of the count";
+	EXPECT_EQ(world.Device.Blases.back().BuildFrame, world.Frame);
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, 2u);
+	world.Pool.ReleaseBlas(modelA);
+	world.Pool.ReleaseBlas(modelB);
+	ExpectClean(world);
+}
+
+// Decision 16's determinism: 100 seeded runs at N = 2, each with the slots' indices moved by a seeded number of other slots
+// made first, the meshes' slots made, admitted and used in seeded orders, and the fake backend's writes reporting after a
+// seeded delay, build in the one order of the asks (M3, M1, M6, M2, M5, M4) over three Updates, with the same deferred count.
+// Seen failing with the queue served in the meshes' key order: the sequence followed the seed.
+TEST(BlasQueueTest, HundredSeededRunsBuildTheOneSequenceOfTheAsks)
+{
+	uint64 differentUseOrders = 0u;
+	for (uint64 seed = 1u; seed <= 100u; ++seed)
+	{
+		CQueueWorld world(2u, seed, 0.2);
+		uint64 state = seed;
+		for (uint64 filler = 0u; filler < seed % 7u; ++filler)
+		{
+			(void)world.NewSlot("Filler");
+		}
+		std::vector<uint32> order { 0u, 1u, 2u, 3u, 4u, 5u };
+		std::vector<HAsset> meshes(6u);
+		std::vector<SSyntheticMesh> data;
+		for (uint32 i = 0u; i < 6u; ++i)
+		{
+			data.push_back(world.Mesh(16u + 4u * i, 48u + 12u * i, 1u, 50u + i));
+		}
+		const auto shuffle = [&state] (std::vector<uint32>& Items)
+		{
+			for (size_t i = Items.size(); i > 1u; --i)
+			{
+				state += 0x9E3779B97F4A7C15ull;
+				uint64 z = state;
+				z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+				z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+				z ^= z >> 31u;
+				std::swap(Items[i - 1u], Items[static_cast<size_t>(z % i)]);
+			}
+		};
+		shuffle(order);
+		for (const uint32 i : order)
+		{
+			meshes[i] = world.NewSlot(FString::Format("M{}", i + 1u).View());
+		}
+		shuffle(order);
+		for (const uint32 i : order)
+		{
+			world.Admit(meshes[i], FString::Format("M{}", i + 1u).View(), data[i]);
+		}
+		shuffle(order);
+		differentUseOrders += order != std::vector<uint32> { 0u, 1u, 2u, 3u, 4u, 5u } ? 1u : 0u;
+		for (const uint32 i : order)
+		{
+			world.Pool.AddGpuUse(meshes[i]);
+		}
+		std::vector<HAsset> models(6u);
+		for (uint32 i = 0u; i < 6u; ++i)
+		{
+			models[i] = world.NewSlot(FString::Format("Model M{}", i + 1u).View());
+		}
+		world.Tick();
+		const uint32 asks[] = { 2u, 0u, 5u, 1u, 4u, 3u };
+		for (uint32 update = 0u; update < 4u; ++update)
+		{
+			for (const uint32 i : asks)
+			{
+				(void)world.Ask(models[i], meshes[i], FString::Format("Model M{}", i + 1u).View());
+			}
+			world.Pool.ServeBlasQueue(world.Render);
+			world.Tick();
+		}
+		ASSERT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model M3", "Model M1", "Model M6", "Model M2", "Model M5", "Model M4" }))
+			<< "seed " << seed;
+		EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 4u) << "seed " << seed;
+		ExpectClean(world);
+	}
+	EXPECT_GT(differentUseOrders, 50u) << "the seeds did not move the use order";
+}
+
+// Decision 18: the RT stream is the version's flag, never its CPU copy. (a) bHasRtStream false with a non-empty RtVertices
+// span: the mesh is published with no RT buffer and no RT write (its charge the vertex and index buffers'), and its model asks
+// for no record: nothing queued, nothing built, the pool idle - the model is drawn in raster. (b) bHasRtStream true with an
+// empty span: the pool sizes the RT stream from the vertex count and has no CPU copy to write it from (the one source until
+// M12's file-source writes), so the mesh fails at its issue in one LOAD001 line naming the missing copy, makes no buffer and
+// has nothing built over it. (c) The flag with its copy builds. Seen failing at K1's code (the stream read from the span):
+// (a) made an RT buffer, wrote it and built a BLAS; (b) published with no RT buffer.
+TEST(BlasQueueTest, TheRtStreamIsTheFlagNeverTheCpuCopy)
+{
+	CQueueWorld world;
+	const test::CLogCapture capture;
+	SSyntheticMesh noFlag = world.Mesh(40u, 120u, 2u, 1u, true);
+	noFlag.Streams.bHasRtStream = false;
+	SSyntheticMesh noCopy = world.Mesh(30u, 90u, 1u, 2u, false);
+	noCopy.Streams.bHasRtStream = true;
+	const SSyntheticMesh both = world.Mesh(20u, 60u, 1u, 3u, true);
+	ASSERT_FALSE(noFlag.Streams.RtVertices.empty());
+	ASSERT_TRUE(noCopy.Streams.RtVertices.empty());
+	const HAsset meshNoFlag = world.AddMesh("No flag", noFlag);
+	const HAsset meshNoCopy = world.AddMesh("No copy", noCopy);
+	const HAsset meshBoth = world.AddMesh("Both", both);
+	const HAsset modelNoFlag = world.NewSlot("Model no flag");
+	const HAsset modelNoCopy = world.NewSlot("Model no copy");
+	const HAsset modelBoth = world.NewSlot("Model both");
+	for (const HAsset mesh : { meshNoFlag, meshNoCopy, meshBoth })
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+
+	// (a)
+	const graphics::SGeometryBuffers* const published = world.Pool.GetBuffers(meshNoFlag);
+	ASSERT_NE(published, nullptr) << "drawn in raster";
+	const CFakeGeometryDevice::SBufferSet& set = world.Device.Sets[published->Gpu.Index];
+	EXPECT_EQ(set.Sizes[static_cast<uint32>(graphics::EGeometryStream::RtVertices)], 0u) << "no RT buffer";
+	EXPECT_EQ(set.Buffers[static_cast<uint32>(graphics::EGeometryStream::RtVertices)], nullptr);
+	EXPECT_EQ(published->Gpu.RtVertexSrv, ~0u);
+	const auto placed = [] (uint64 Bytes)
+	{
+		const uint64 alignment = graphics::rhi::GpuBufferPlacementAlignment;
+		return (Bytes + alignment - 1u) / alignment * alignment;
+	};
+	EXPECT_EQ(world.Pool.GetSlotState(meshNoFlag).Bytes, placed(noFlag.VertexBytes.size()) + placed(noFlag.IndexBytes.size()))
+		<< "charged for the raster streams alone";
+	EXPECT_EQ(world.Ask(modelNoFlag, meshNoFlag, "Model no flag"), nullptr);
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 0u) << "no record asked for";
+	EXPECT_TRUE(world.Pool.IsIdle());
+
+	// (b)
+	EXPECT_EQ(world.Pool.GetBuffers(meshNoCopy), nullptr);
+	EXPECT_TRUE(world.Pool.GetSlotState(meshNoCopy).bFailed);
+	EXPECT_EQ(CountLines(capture, "has no CPU copy of its size"), 1u);
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "No flag", "Both" })) << "no buffer made for the mesh that cannot be written";
+	EXPECT_EQ(world.Ask(modelNoCopy, meshNoCopy, "Model no copy"), nullptr);
+
+	// (c)
+	EXPECT_EQ(world.Ask(modelBoth, meshBoth, "Model both"), nullptr);
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Model both" })) << "the flag with its copy builds, alone";
+	EXPECT_NE(world.Pool.FindBlas(modelBoth), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(modelNoFlag), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(modelNoCopy), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	world.Pool.ReleaseBlas(modelBoth);
+	ExpectClean(world);
+}
 
 // ---------------- The GPU scene's read after serving ----------------
 

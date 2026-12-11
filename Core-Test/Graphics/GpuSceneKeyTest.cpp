@@ -21,6 +21,13 @@
 //   bounds and dirties the geometry table, and so does the model's own ContentVersion moving (a swap that remaps a section
 //   to another material keeps the mesh); a drawn model whose mesh no longer publishes anything (replaced by an empty mesh)
 //   releases its BLAS at once instead of keeping it alive while it is drawn.
+// - M9b decision 17 (sub-piece K2): a model whose mesh is published and whose BLAS waits in the pool's queue (at
+//   BlasBuildsPerFrame = 1, the second of two models published in one Update) is in that Update's draw list and TLAS, its
+//   instance naming no BLAS (inactive), and names its BLAS from the Update that builds it; a model whose BLAS build failed is
+//   drawn the same way in every Update, an inactive instance; and the queue moves no instance: five models drawn at
+//   BlasBuildsPerFrame = 1 and at 0 (unlimited) give the same TLAS instances in the same order in every Update, only which of
+//   them name a BLAS differs. Seen failing with the erase's BLAS clause put back (M9a's and K1's): the waiting and failed
+//   models were no instance, and the count at 1 followed the builds.
 // How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
 // build's 3. How the rows cases were seen to fail: with EnsureModel's refresh keyed on the mesh version and section count
 // alone (before this check), the mesh swap kept A's 1 triangle and left the table clean, and the version bump left it clean;
@@ -32,6 +39,7 @@
 #if !defined(FRT_HEADLESS)
 #include <chrono>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <initializer_list>
 #include <optional>
@@ -43,6 +51,7 @@
 #include "Graphics/GpuSceneTestAccess.h"
 #include "Graphics/GpuSceneWorld.h"
 #include "Graphics/ModelTestWorld.h"
+#include "Log/LogCapture.h"
 
 #include "Assets/AssetId.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -446,4 +455,156 @@ TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMe
 	std::printf("[ key      ] cooked mesh uploads: 3 at the build, +0 on a redraw, +%u after the entries were dropped\n",
 		world.Stats().UploadsCooked - 3u);
 }
+
+
+// ---------------- M9b decision 17: a model without its BLAS is drawn and an inactive TLAS instance ----------------
+
+namespace
+{
+assets::SGpuResidencyDesc WithBlasBuildsPerFrame (uint32 Count)
+{
+	assets::SGpuResidencyDesc gpu;
+	gpu.BlasBuildsPerFrame = Count;
+	return gpu;
+}
+
+// The keys of an Update's TLAS instances, in order.
+std::vector<uint64> KeysOf (const CGpuSceneTestAccess::SModelUpdate& Update)
+{
+	std::vector<uint64> keys;
+	for (const CGpuSceneTestAccess::STlasInstanceView& instance : Update.Instances)
+	{
+		keys.push_back(instance.Key);
+	}
+	return keys;
+}
+
+// Five fans of 1 to 5 triangles drawn as instances of keys 3, 1, 5, 2, 4 for eight Updates over a scene whose pool is attached
+// at BlasBuildsPerFrame Count: per Update, the TLAS instances' keys in order and how many named no BLAS.
+struct SFiveFans
+{
+	std::vector<std::vector<uint64>> Keys;
+	std::vector<uint32> Inactive;
+};
+
+SFiveFans DrawFiveFans (uint32 Count)
+{
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(Count));
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 30u);
+	std::vector<assets::TAssetPtr<graphics::SRenderModel>> models;
+	for (uint32 triangles = 1u; triangles <= 5u; ++triangles)
+	{
+		models.push_back(graphics::SRenderModel::FromMesh(MakeFan(triangles, 1.0f), material));
+		EXPECT_TRUE(models.back().IsReady());
+	}
+	std::vector<graphics::SSceneInstance> instances;
+	for (const uint64 key : { 3u, 1u, 5u, 2u, 4u })
+	{
+		instances.push_back(InstanceOf(models[key - 1u], key));
+	}
+	SFiveFans drawn;
+	for (uint32 frame = 0u; frame < 8u; ++frame)
+	{
+		const CGpuSceneTestAccess::SModelUpdate update = world.Frame(instances);
+		drawn.Keys.push_back(KeysOf(update));
+		drawn.Inactive.push_back(update.InactiveInstances);
+	}
+	EXPECT_EQ(world.Device.Violations, 0u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle()) << "BlasBuildsPerFrame " << Count;
+	return drawn;
+}
+}
+
+// At BlasBuildsPerFrame = 1, two models published in one Update: the first asked builds, the second waits, and both are drawn,
+// two TLAS instances in instance order, the second naming no BLAS; the next Update builds the second's, which its instance
+// names from then on, and the landing changes the scene (the path tracer's accumulation restarts).
+TEST(GpuSceneKeyTest, AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(1u));
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 31u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(1u, 1.0f), material);
+	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(2u, 1.0f), material);
+	ASSERT_TRUE(a.IsReady() && b.IsReady());
+	const std::vector<graphics::SSceneInstance> both { InstanceOf(a, 1u), InstanceOf(b, 2u) };
+	CGpuSceneTestAccess::SModelUpdate first;
+	for (uint32 frame = 0u; frame < 50u && first.TlasInstances == 0u; ++frame)
+	{
+		first = world.Frame(both);
+	}
+	ASSERT_EQ(first.TlasInstances, 2u) << "both published in one Update, both drawn";
+	ASSERT_EQ(first.Instances.size(), 2u);
+	EXPECT_EQ(KeysOf(first), (std::vector<uint64> { 1u, 2u })) << "instance order";
+	EXPECT_TRUE(first.Instances[0].bBlas) << "the first asked is built";
+	EXPECT_FALSE(first.Instances[1].bBlas) << "the second waits: an inactive instance";
+	EXPECT_EQ(first.InactiveInstances, 1u);
+	EXPECT_EQ(world.Stats().BlasBuilt, 1u);
+	EXPECT_FALSE(CGpuSceneTestAccess::ModelEntry(world.Scene, b.GetSlot()).bBlas);
+	EXPECT_TRUE(CGpuSceneTestAccess::ModelEntry(world.Scene, b.GetSlot()).bPublished);
+	EXPECT_FALSE(world.Scene.GetGeometry().IsIdle()) << "its record waits";
+
+	const CGpuSceneTestAccess::SModelUpdate next = world.Frame(both);
+	EXPECT_EQ(KeysOf(next), (std::vector<uint64> { 1u, 2u }));
+	EXPECT_EQ(next.InactiveInstances, 0u) << "the second's BLAS landed";
+	EXPECT_TRUE(next.bChanged) << "a landing changes the scene";
+	EXPECT_EQ(world.Stats().BlasBuilt, 2u);
+	EXPECT_EQ(world.Stats().BlasDeferred, 1u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle());
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// A model whose BLAS build failed is drawn the same way (decision 17: one rule for a pending and a failed BLAS): in every
+// Update after its mesh published, one TLAS instance naming no BLAS, the failure settled (logged once, not built again, no
+// idle held).
+TEST(GpuSceneKeyTest, AModelWhoseBlasBuildFailedIsDrawnAndItsTlasInstanceNamesNoBlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world;
+	const test::CLogCapture capture;
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 32u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(3u, 1.0f), material);
+	ASSERT_TRUE(a.IsReady());
+	world.Device.FailBuilds = 1u;
+	const graphics::SSceneInstance instance = InstanceOf(a, 7u);
+	ASSERT_TRUE(world.FramesUntilDrawn(std::span<const graphics::SSceneInstance>(&instance, 1u), 1u));
+	for (uint32 frame = 0u; frame < 4u; ++frame)
+	{
+		const CGpuSceneTestAccess::SModelUpdate update = world.Frame({ instance });
+		EXPECT_EQ(update.TlasInstances, 1u) << "frame " << frame << ": drawn";
+		EXPECT_EQ(update.InactiveInstances, 1u) << "frame " << frame << ": its instance names no BLAS";
+	}
+	EXPECT_EQ(world.Device.CountOps(test::CFakeGeometryDevice::EOp::BuildBlas), 1u) << "settled: not built again";
+	EXPECT_EQ(world.Stats().BlasBuilt, 0u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle());
+	uint32 lines = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		lines += entry.Line.Contains("could not be built") && entry.Line.Contains(": its model is drawn but not ray traced") ? 1u : 0u;
+	}
+	EXPECT_EQ(lines, 1u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// The queue moves no instance: five models drawn at BlasBuildsPerFrame = 1 and at 0 give the same TLAS instances in the same
+// order (the instance order, 3 1 5 2 4) in each of eight Updates; at 1 their BLASes land one an Update (four instances
+// without one in the publishing Update, then 3, 2, 1, 0), at 0 all in the publishing Update.
+TEST(GpuSceneKeyTest, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	const SFiveFans one = DrawFiveFans(1u);
+	const SFiveFans unlimited = DrawFiveFans(0u);
+	EXPECT_EQ(one.Keys, unlimited.Keys) << "the instances and their order";
+	const auto published = std::find_if(unlimited.Keys.begin(), unlimited.Keys.end(), [] (const std::vector<uint64>& Keys) { return !Keys.empty(); });
+	ASSERT_NE(published, unlimited.Keys.end()) << "nothing drawn in eight Updates";
+	EXPECT_EQ(*published, (std::vector<uint64> { 3u, 1u, 5u, 2u, 4u }));
+	const size_t from = static_cast<size_t>(published - unlimited.Keys.begin());
+	ASSERT_LE(from + 5u, one.Inactive.size());
+	for (size_t update = from; update < one.Inactive.size(); ++update)
+	{
+		const uint32 left = update - from < 4u ? static_cast<uint32>(4u - (update - from)) : 0u;
+		EXPECT_EQ(one.Inactive[update], left) << "Update " << update << " at 1";
+		EXPECT_EQ(unlimited.Inactive[update], 0u) << "Update " << update << " at 0";
+	}
+}
+
 #endif

@@ -19,7 +19,8 @@
 // R9a's pool case admits synthetic meshes directly, as frt.Mesh's Finalize does.
 // - IdlePumpWithTwoHundredResidentMeshes: 200 small meshes published, a BLAS built over each and compacted, then the median
 //   of 1000 idle frames - the full Pump, which ticks the pool's CPU side, and the GPU tick (IdlePumpUs): what every frame
-//   pays for 200 resident meshes.
+//   pays for 200 resident meshes. Its pool is attached with BlasBuildsPerFrame 0 (unlimited, M9b decision 37), so the 200
+//   BLASes are built in the first frame, as before M9b's count.
 // - DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget (M9b decision 5's one-off figure, never a guard, not in
 //   the normal suite or the nightly: run with --gtest_also_run_disabled_tests in an orchestrator window): the same, the pool
 //   attached with a geometry budget below its 200 meshes' charge, every mesh used, so each TickCpu finds the pool over
@@ -666,13 +667,16 @@ TEST(MeshStreamingBenchmarkTest, OneLargeCookedMeshFinalizesWithoutACopy)
 
 namespace
 {
-// IdlePumpWithTwoHundredResidentMeshes' run, its pool attached with Gpu: 200 meshes published, a BLAS over each, compacted;
-// then 1000 idle frames. OutMedian: the median idle frame in microseconds.
+// IdlePumpWithTwoHundredResidentMeshes' run, its pool attached with Gpu but BlasBuildsPerFrame 0 (unlimited: M9b decision 37,
+// so its 200 BLASes are built in the first frame and the setup and the measured state stay as before M9b's count): 200
+// meshes published, a BLAS over each, compacted; then 1000 idle frames. OutMedian: the median idle frame in microseconds.
 void MeasureIdlePump (const SGpuResidencyDesc& Gpu, bool bOverBudget, double& OutMedian)
 {
 	constexpr uint32 Count = 200u;
 	constexpr uint32 IdleCalls = 1000u;
-	CMeshRun run(Gpu);
+	SGpuResidencyDesc gpu = Gpu;
+	gpu.BlasBuildsPerFrame = 0u;
+	CMeshRun run(gpu);
 	run.AddMeshes(Count, 64u, 96u);
 	ASSERT_TRUE(run.UseAll());
 	// A BLAS over each mesh (its model's), as the GPU scene's Updates ask for them (M9b decision 16: every record asked for,

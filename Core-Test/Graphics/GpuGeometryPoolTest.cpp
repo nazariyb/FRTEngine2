@@ -48,7 +48,8 @@
 //   record is built; compaction once per record, at its build's frame + MaxFramesInFlight + 1, in the order the records were
 //   made; the pool is not idle while a record waits in the queue, and idle once it is built and while a compaction is
 //   pending; a hidden model asks for nothing, so a mesh published for its kept use leaves the pool idle; a failed build logs
-//   once (saying its model is not drawn, G4-11), is not built again for the same key and holds up no idle.
+//   once (saying its model is drawn but not ray traced: M9b decision 17, which replaced G4-11's "not drawn"), is not built
+//   again for the same key and holds up no idle.
 // - G3-5: a replacement whose first write fails leaves the version drawn reporting its own payload's ContentVersion.
 // - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
 //   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
@@ -2162,10 +2163,10 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	ASSERT_NE(world.Blas(modelB, meshB, 1u, "Model B"), nullptr) << "a neighbour's builds";
 	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
 	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains("Model A")) << FirstLineWith(capture, "could not be built").CStr();
-	// Decision 36: the GPU scene skips a model without its BLAS in raster too (no draw, no TLAS instance), so the line says so.
-	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains(": its model is not drawn (no raster draw, no TLAS instance)"))
+	// M9b decision 17: the GPU scene draws a model without its BLAS in raster, an inactive TLAS instance, so the line says so.
+	EXPECT_TRUE(FirstLineWith(capture, "could not be built").Contains(": its model is drawn but not ray traced"))
 		<< FirstLineWith(capture, "could not be built").CStr();
-	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is: its line says the model is not drawn";
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a failed build is settled, as a failed write is";
 
 	// The next frames ask for the same BLAS: nothing is built again (the device would fail it alike), nothing logged again.
 	for (uint32 frame = 0u; frame < 3u; ++frame)
