@@ -1,9 +1,17 @@
 #include "Graphics/Render/Scene/WorldExtraction.h"
 
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <utility>
 
 #include "Entity.h"
 #include "WorldScene.h"
+#if FRT_WITH_DEV_TOOLS
+#include "Assets/Runtime/StreamableManager.h"
+#endif
+#include "ECS/CoreComponents.h"
+#include "ECS/World.h"
 #include "Graphics/Camera.h"
 #include "Graphics/GeometryScript.h"
 #include "Graphics/Model.h"
@@ -107,18 +115,179 @@ Vector3f TransformDirectionDx (const DirectX::XMFLOAT4X4& RenderMatrix, const Ve
 	XMStoreFloat3(&out, v);
 	return Vector3f(out.x, out.y, out.z);
 }
+
+#if FRT_WITH_DEV_TOOLS
+// The seams (detail::SetExtractionTestHook, SetExtractionInstanceObserver). Main thread, as extraction is.
+TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
+TUniqueFunction<void (const SSceneInstance&)> GExtractionInstanceObserver;
+#endif
+
+#if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
+/**
+ * What extraction must leave as it found it (M9b decision 25 (c)): everything M9a's extraction wrote - a portal's quad
+ * model and its bVisible - and what a const world still lets a const_cast or a test hook write. The legacy list: its
+ * entity count, and per entity its address, its render model's address, the model's handle (index, generation), bVisible,
+ * its portal's address and bEnabled. The ECS: how many pools the world has, each pool's component id, size and last dense
+ * entity, and the change and structural versions of the four pools extraction reads (absent: 0). IComponentPool has no
+ * version, and giving it one is a game-ABI vtable change (M10's v11), so a pool extraction does not read is covered by its
+ * size and its last entity: a remove followed by an add that keeps the size moves the last entity (swap-and-pop fills the
+ * hole with it, the add appends) unless the two leave the pool's entities exactly as they were, while an add followed by a
+ * remove, or a write to a component's value, can keep both. Not covered: STransform's mutable matrix scratch, a cache
+ * GetMatrix recomputes from the TRS on every read.
+ */
+struct SWorldDigest
+{
+	uint32 Entities = 0u;
+	uint32 Pools = 0u;
+	uint64 EntityHash = 0u;
+	uint64 PoolHash = 0u;
+
+	bool operator== (const SWorldDigest&) const = default;
+};
+
+uint64 MixDigest (uint64 Hash, uint64 Value)
+{
+	// splitmix64's finalizer over the running hash and the value: order-sensitive, and no field cancels another.
+	uint64 z = Hash ^ (Value + 0x9E3779B97F4A7C15ull + (Hash << 6u) + (Hash >> 2u));
+	z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+	z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+	return z ^ (z >> 31u);
+}
+
+uint64 MixAddress (uint64 Hash, const void* Address)
+{
+	return MixDigest(Hash, static_cast<uint64>(reinterpret_cast<uintptr_t>(Address)));
+}
+
+template <class T>
+uint64 MixPoolVersions (uint64 Hash, const CWorld& World)
+{
+	const TComponentPool<T>* pool = World.FindPool<T>();
+	Hash = MixDigest(Hash, pool != nullptr ? pool->GetVersion() : 0u);
+	return MixDigest(Hash, pool != nullptr ? pool->GetStructuralVersion() : 0u);
+}
+
+SWorldDigest ComputeWorldDigest (const CWorldScene& World)
+{
+	SWorldDigest digest;
+	const TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
+	digest.Entities = entities.Count();
+	for (uint32 i = 0u; i < entities.Count(); ++i)
+	{
+		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
+		digest.EntityHash = MixAddress(digest.EntityHash, entity);
+		if (entity == nullptr)
+		{
+			continue;
+		}
+		const Comp_RenderModel* renderModel = entity->RenderModel.GetRawIgnoringLifetime();
+		digest.EntityHash = MixAddress(digest.EntityHash, renderModel);
+		if (renderModel != nullptr)
+		{
+			const assets::HAsset model = renderModel->Model.GetSlot();
+			digest.EntityHash = MixDigest(digest.EntityHash, (static_cast<uint64>(model.Generation) << 32u) | model.Index);
+			digest.EntityHash = MixDigest(digest.EntityHash, renderModel->bVisible ? 1u : 0u);
+		}
+		const Comp_Portal* portal = entity->Portal.GetRawIgnoringLifetime();
+		digest.EntityHash = MixAddress(digest.EntityHash, portal);
+		if (portal != nullptr)
+		{
+			digest.EntityHash = MixDigest(digest.EntityHash, portal->bEnabled ? 1u : 0u);
+		}
+	}
+
+	const CWorld& ecs = World.GetEcsWorld();
+	ecs.ForEachPool([&digest] (const IComponentPool& Pool)
+	{
+		++digest.Pools;
+		const uint32 count = Pool.Count();
+		digest.PoolHash = MixDigest(digest.PoolHash, Pool.GetComponentId());
+		digest.PoolHash = MixDigest(digest.PoolHash, count);
+		digest.PoolHash = MixDigest(digest.PoolHash, count > 0u ? Pool.EntityAt(count - 1u).Value : 0u);
+	});
+	digest.PoolHash = MixPoolVersions<Comp_WorldTransform>(digest.PoolHash, ecs);
+	digest.PoolHash = MixPoolVersions<Comp_Light>(digest.PoolHash, ecs);
+	digest.PoolHash = MixPoolVersions<Comp_Portal>(digest.PoolHash, ecs);
+	digest.PoolHash = MixPoolVersions<Comp_RenderModel>(digest.PoolHash, ecs);
+	return digest;
+}
+
+// Names the digest on stderr, then asserts - as RegisterTransient names its scope - so a child-process test reads both.
+void CheckWorldDigest (const SWorldDigest& Before, const SWorldDigest& After)
+{
+	const bool bWorldDigestUnchanged = Before == After;
+	if (!bWorldDigestUnchanged)
+	{
+		std::fprintf(stderr, "ExtractRenderScene changed the world it reads: world digest before (entities %u, pools %u, %016llx, %016llx), "
+			"after (entities %u, pools %u, %016llx, %016llx); extraction must write nothing (M9b decision 25)\n",
+			Before.Entities, Before.Pools, static_cast<unsigned long long>(Before.EntityHash), static_cast<unsigned long long>(Before.PoolHash),
+			After.Entities, After.Pools, static_cast<unsigned long long>(After.EntityHash), static_cast<unsigned long long>(After.PoolHash));
+		std::fflush(stderr);
+	}
+	frt_assert(bWorldDigestUnchanged);
+}
+#endif
 }
 
 
-void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Options, CGpuScene& Scene)
+void BuildPortalMeshes (CWorldScene& World)
 {
+	// Every portal, enabled or not (decision 23): M9a made the quad lazily for an enabled portal, so a portal enabled later
+	// still got one; decision 24's rule reads bEnabled when it draws.
+	TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
+	for (uint32 i = 0u; i < entities.Count(); ++i)
+	{
+		CEntity* entity = entities[i].GetRawIgnoringLifetime();
+		if (entity == nullptr || !entity->Portal || !entity->RenderModel || entity->RenderModel->Model)
+		{
+			continue;
+		}
+		const Comp_Portal& cp = *entity->Portal;
+		entity->RenderModel->Model = SRenderModel::FromMesh(mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal));
+	}
+}
+
+bool IsLegacyInstance (const CEntity& Entity, const SRenderExtractOptions& Options)
+{
+	// A portal's quad is shown when its portal is enabled and the option says so - read here, never written into its
+	// RenderModel->bVisible (decision 24) - and every other entity's model when its bVisible is set.
+	const Comp_RenderModel* renderModel = Entity.RenderModel.GetRawIgnoringLifetime();
+	if (renderModel == nullptr || !renderModel->Model.IsReady())
+	{
+		return false;
+	}
+	const Comp_Portal* portal = Entity.Portal.GetRawIgnoringLifetime();
+	return portal != nullptr ? portal->bEnabled && Options.bShowPortalMeshes : renderModel->bVisible;
+}
+
+void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& Options, CGpuScene& Scene)
+{
+	// Decision 25 (c), dev builds only (nothing of it in Release): a transient registered from here on asserts, naming this
+	// scope; the world's digest after the body - and the test hook - must equal the one before it.
+#if FRT_WITH_DEV_TOOLS
+	const assets::SNoTransientScope noTransients("ExtractRenderScene");
+#endif
+#if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
+	const SWorldDigest before = ComputeWorldDigest(World);
+#endif
+	const auto addInstance = [&Scene] (const SSceneInstance& Instance)
+	{
+#if FRT_WITH_DEV_TOOLS
+		if (GExtractionInstanceObserver)
+		{
+			GExtractionInstanceObserver(Instance);
+		}
+#endif
+		Scene.AddInstance(Instance);
+	};
+
 	Scene.BeginFrame();
 
 	// ---- Legacy CEntity list: instances, lights, portals ----
-	auto& entities = World.GetEntities();
+	const TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
 	for (uint32 i = 0; i < entities.Count(); ++i)
 	{
-		CEntity* entity = entities[i].GetRawIgnoringLifetime();
+		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
 		if (!entity)
 		{
 			continue;
@@ -142,17 +311,6 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			portal.Normal = n;
 			portal.Flags = cp.Shape == Comp_Portal::EShape::Ellipse ? portal_flags::Ellipse : 0u;
 			Scene.AddPortal(ConvertPortal(portal));
-
-			// Visualisation quad, built once from the component (a transient model, Ready on return: M9a decision 34); camera
-			// rays only.
-			if (entity->RenderModel)
-			{
-				if (!entity->RenderModel->Model)
-				{
-					entity->RenderModel->Model = SRenderModel::FromMesh(mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal));
-				}
-				entity->RenderModel->bVisible = Options.bShowPortalMeshes;
-			}
 		}
 
 		if (entity->Light && entity->Light->bEnabled)
@@ -170,8 +328,8 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			Scene.AddLight(ConvertLight(light));
 		}
 
-		// Only a Ready model is an instance (M9a decision 36): a placeholder never becomes a draw or a TLAS instance.
-		if (entity->RenderModel && entity->RenderModel->Model.IsReady() && entity->RenderModel->bVisible)
+		// A portal's visualisation quad (BuildPortalMeshes, at BuildWorld) is a helper: camera rays only.
+		if (IsLegacyInstance(*entity, Options))
 		{
 			SSceneInstance instance;
 			instance.Model = entity->RenderModel->Model.Get();
@@ -179,7 +337,7 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 			instance.ObjectToWorld = entity->Transform.GetRaytracingTransform();
 			instance.Key = (1ull << 62u) | entity->Id;
 			instance.bHelper = static_cast<bool>(entity->Portal);
-			Scene.AddInstance(instance);
+			addInstance(instance);
 		}
 	}
 
@@ -201,7 +359,7 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 				}
 			}
 			instance.Key = (1ull << 63u) | static_cast<uint64>(src.Entity.Value);
-			Scene.AddInstance(instance);
+			addInstance(instance);
 		}
 
 		TArray<SLight> ecsLights;
@@ -225,6 +383,18 @@ void ExtractRenderScene (CWorldScene& World, const SRenderExtractOptions& Option
 		sky.SunAngularRadius = World.Environment.SunAngularRadius;
 		Scene.SetSky(sky);
 	}
+
+#if FRT_WITH_DEV_TOOLS
+	if (GExtractionTestHook)
+	{
+		// The test's write where extraction runs (decision 25 (d)). The world is the caller's own, never a const object: a
+		// test passes one it made.
+		GExtractionTestHook(const_cast<CWorldScene&>(World));
+	}
+#endif
+#if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
+	CheckWorldDigest(before, ComputeWorldDigest(World));
+#endif
 }
 
 SCameraView MakeCameraView (const CCamera& Camera)
@@ -239,4 +409,16 @@ SCameraView MakeCameraView (const CCamera& Camera)
 	view.NearZ = Camera.NearZ;
 	return view;
 }
+
+#if FRT_WITH_DEV_TOOLS
+void detail::SetExtractionTestHook (TUniqueFunction<void (CWorldScene&)> Hook)
+{
+	GExtractionTestHook = std::move(Hook);
+}
+
+void detail::SetExtractionInstanceObserver (TUniqueFunction<void (const SSceneInstance&)> Observer)
+{
+	GExtractionInstanceObserver = std::move(Observer);
+}
+#endif
 }
