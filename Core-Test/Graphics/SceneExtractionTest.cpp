@@ -4,7 +4,8 @@
 // before it can be an improvement. Since module ABI 10 (M9a decisions 25, 36; piece R9b) a model is an asset: extraction
 // emits only Ready models (a Loading one is no instance), and a Ready model of an empty mesh, though extracted, is no TLAS
 // instance of the GPU scene (not in Headless, which has none). The Loading case was seen to fail with extraction testing
-// IsValid instead of IsReady (SceneExtraction.cpp).
+// IsValid instead of IsReady (SceneExtraction.cpp). Since M9b (decision 25) all three take a const world and read it through
+// const views: a pool they read that does not exist gives nothing and is not created.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -14,6 +15,7 @@
 #endif
 
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "ECS/CoreComponents.h"
@@ -759,6 +761,65 @@ TEST(ExtractMeshInstances, AReadyModelOfAnEmptyMeshIsExtractedButTheSceneMakesNo
 	world.Get<graphics::Comp_RenderModel>(full).Model.Reset();
 }
 #endif
+
+
+// ---------------------------------------------------------------------------------
+// Read only (M9b decision 25)
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+uint32 CountPools (const CWorld& InWorld)
+{
+	uint32 count = 0u;
+	InWorld.ForEachPool([&count] (const IComponentPool&) { ++count; });
+	return count;
+}
+}
+
+// Over a const world: the pools the three read (Comp_WorldTransform, Comp_Light, Comp_Portal, Comp_RenderModel) all missing,
+// then only the transforms present. Each gives nothing, and the world keeps its pool count. Seen failing with SceneExtraction's
+// views taken through View() (each call created the pools it named).
+TEST(SceneExtraction, AConstWorldMissingThePoolsGivesNothingAndCreatesNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CWorld world;
+	const CWorld& readOnly = world;
+	TArray<graphics::SLight> lights;
+	TArray<graphics::SPortal> portals;
+	TArray<graphics::SMeshInstance> instances;
+	const uint32 pools = CountPools(world);
+	graphics::ExtractLights(readOnly, lights);
+	graphics::ExtractPortals(readOnly, portals);
+	graphics::ExtractMeshInstances(readOnly, Vector3r::ZeroVector, instances);
+	EXPECT_EQ(lights.Count(), 0u);
+	EXPECT_EQ(portals.Count(), 0u);
+	EXPECT_EQ(instances.Count(), 0u);
+	EXPECT_EQ(CountPools(world), pools) << "no pool was created";
+	EXPECT_EQ(readOnly.FindPool<Comp_WorldTransform>(), nullptr);
+
+	// The transforms present, the components missing: the driver is an empty pool.
+	Sys_Transform transforms(world);
+	(void)SpawnAt(world, Vector3r(1, 0, 0));
+	transforms.Run();
+	const uint32 withTransforms = CountPools(world);
+	ASSERT_GT(withTransforms, pools) << "SpawnAt made the transform pools";
+	graphics::ExtractLights(readOnly, lights);
+	graphics::ExtractPortals(readOnly, portals);
+	graphics::ExtractMeshInstances(readOnly, Vector3r::ZeroVector, instances);
+	EXPECT_EQ(lights.Count() + portals.Count() + instances.Count(), 0u);
+	EXPECT_EQ(CountPools(world), withTransforms);
+	EXPECT_EQ(readOnly.FindPool<graphics::Comp_Light>(), nullptr);
+	EXPECT_EQ(readOnly.FindPool<graphics::Comp_Portal>(), nullptr);
+	EXPECT_EQ(readOnly.FindPool<graphics::Comp_RenderModel>(), nullptr);
+
+	// The check can fail: a light added is extracted through the same const world.
+	const EntityId lit = SpawnAt(world, Vector3r(2, 0, 0));
+	world.Add<graphics::Comp_Light>(lit);
+	transforms.Run();
+	graphics::ExtractLights(std::as_const(world), lights);
+	EXPECT_EQ(lights.Count(), 1u);
+}
 
 
 // ---------------------------------------------------------------------------------

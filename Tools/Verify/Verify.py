@@ -367,10 +367,10 @@ TEMPLATE_MODEL_STEPS = {'Demo': 6, 'Blank': 0}
 # Sphere: BlankGame.cpp:97). M9b (decisions 19, 22; piece DT): RegisterTransient shares the slot of an identical registration
 # still held, but no two of these calls name the same mesh and the same material (Demo's Sphere and Light 1 share a mesh and
 # differ in material), so each is a model slot of its own: the idle line's models (TEMPLATE_MODELS) and, until M9b's C4
-# shares BLAS records, one BLAS each. Demo's portal quad (WorldExtraction.cpp:147-153, registered by frame 1's extraction) is a
-# transient too, but hidden (Options.bShowPortalMeshes false): no GPU use, no buffer, no BLAS (decision 25), so it is not
-# among them. Each is drawn from frame 1, once per build of the world (a module reload's world registers them again: M9a
-# decision 44, M9b decision 21).
+# shares BLAS records, one BLAS each. Demo's portal quad (graphics::BuildPortalMeshes at BuildWorld since M9b's C1, decision
+# 23; a FromMesh with no material, so it shares the Sphere's default material) is a transient too, but hidden
+# (Options.bShowPortalMeshes false): no GPU use, no buffer, no BLAS, so it is not among them. Each is drawn from frame 1,
+# once per build of the world (a module reload's world registers them again: M9a decision 44, M9b decision 21).
 TEMPLATE_DRAWN_TRANSIENTS = {'Demo': 7, 'Blank': 4}
 # M9b (decisions 19-22; piece DT): the distinct transient meshes those models draw, derived from the same sources, never
 # recorded: one mesh slot, so one GPU use and one buffer set, per distinct generator call, since a FromMesh whose streams and
@@ -385,11 +385,14 @@ TEMPLATE_DRAWN_TRANSIENT_MESHES = {'Demo': 6, 'Blank': 4}
 # <s>), ..."), transients' slots included: the cooked glTF models the world loads (TEMPLATE_GLTF_MODELS, each one frt.Model and
 # its one frt.Mesh, mesh:#flat), the drawn transients (TEMPLATE_DRAWN_TRANSIENTS models naming TEMPLATE_DRAWN_TRANSIENT_MESHES
 # meshes since M9b's deduplication, decision 22) and the portal quad's model and mesh where the world has a portal: models Demo
-# 3 + 7 + 1 = 11, Blank 0 + 4 = 4; meshes Demo 3 + 6 + 1 = 10, Blank 0 + 4 = 4. The quad is
-# counted because its world's first extraction registers it in frame 1 and the idle line comes from the second Pump after
-# BuildWorld on (CAssetStage::NoteWorldBuilt), after that frame - in every host with a renderer; a headless host has no
-# extraction, and the only headless template run is Blank's, which has no portal. Seen as "model 11, mesh 11" and "model 4,
-# mesh 4" in R9b's in-place, capture, launcher, headless and packaged runs (stage 4).
+# 3 + 7 + 1 = 11, Blank 0 + 4 = 4; meshes Demo 3 + 6 + 1 = 10, Blank 0 + 4 = 4. M9b (decision 23; piece PQ): the quad is
+# counted because it is registered at BuildWorld - graphics::BuildPortalMeshes, which every host with a renderer (the editor's
+# BuildEditWorld, the Launcher's buildGame, a module reload's too) calls inside the "BuildWorld" loading phase, right after
+# the game's BuildWorld - and the idle line comes from the second Pump after BuildWorld on (CAssetStage::NoteWorldBuilt);
+# extraction registers nothing (decision 25). M9a registered it in frame 1's extraction, also before the idle line, so no
+# count moved. A headless host builds no quad, and the only headless template run is Blank's, which has no portal. Seen as
+# "model 11, mesh 11" and "model 4, mesh 4" in R9b's in-place, capture, launcher, headless and packaged runs (M9a stage 4),
+# and in PQ's in-place smokes; since DT, "model 11, mesh 10" for Demo.
 TEMPLATE_PORTAL_QUADS = {'Demo': 1, 'Blank': 0}
 TEMPLATE_MODELS = {name: TEMPLATE_GLTF_MODELS[name] + TEMPLATE_DRAWN_TRANSIENTS[name] + TEMPLATE_PORTAL_QUADS[name] for name in TEMPLATES}
 TEMPLATE_MESHES = {name: TEMPLATE_GLTF_MODELS[name] + TEMPLATE_DRAWN_TRANSIENT_MESHES[name] + TEMPLATE_PORTAL_QUADS[name] for name in TEMPLATES}

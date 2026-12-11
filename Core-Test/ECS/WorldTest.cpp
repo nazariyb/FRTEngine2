@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <utility>
+#include <vector>
+
 #include "TestCommon.h"
 
 #include "ECS/CoreComponents.h"
@@ -309,6 +312,151 @@ TEST(WorldView, MutableViewDirtiesThePool)
 	}
 
 	EXPECT_GT(world.Pool<Comp_LocalTransform>().GetVersion(), mark);
+}
+
+
+// ---------------------------------------------------------------------------------
+// The const view (M9b decision 25 (b)): View() const creates no pool - a missing one is an
+// empty iteration - and with every pool present it iterates as View() does; Exclude looks
+// its pools up and skips a missing one, on either view, so no view creates a pool.
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+uint32 CountPools(const CWorld& InWorld)
+{
+	uint32 count = 0u;
+	InWorld.ForEachPool([&count](const IComponentPool&) { ++count; });
+	return count;
+}
+
+template <class TViewType>
+std::vector<EntityId> SequenceOf(const TViewType& InView)
+{
+	std::vector<EntityId> sequence;
+	for (auto&& entry : InView)
+	{
+		sequence.push_back(std::get<0>(entry));
+	}
+	return sequence;
+}
+}
+
+// Three pool-size orders, so each of the three pools drives once; each pool is filled in its own order (ascending,
+// descending, odd fours then even fours), so the sequence is the driver's dense order and differs between drivers. Seen
+// failing with View() const reading the empty pool for every type (FoundPoolOrEmpty returning its empty pool).
+TEST(WorldView, ConstViewIteratesAsTheMutableViewWhenEveryPoolExists)
+{
+	FRT_TEST_MEMORY_POOL();
+
+	constexpr uint32 EntityCount = 40u;
+	// Which entities hold each component: every one, every second, every fourth - rotated per case so a different pool is
+	// the smallest, the driver.
+	const uint32 strides[3][3] = { { 1u, 2u, 4u }, { 4u, 1u, 2u }, { 2u, 4u, 1u } };
+	std::vector<std::vector<EntityId>> sequences;
+	for (uint32 order = 0u; order < 3u; ++order)
+	{
+		SCOPED_TRACE(testing::Message() << "pool-size order " << order);
+		CWorld world;
+		std::vector<EntityId> entities;
+		for (uint32 i = 0u; i < EntityCount; ++i)
+		{
+			entities.push_back(world.Spawn());
+		}
+		for (uint32 i = 0u; i < EntityCount; i += strides[order][0])
+		{
+			world.Add<Comp_LocalTransform>(entities[i]);
+		}
+		for (uint32 i = EntityCount; i-- > 0u;)
+		{
+			if (i % strides[order][1] == 0u)
+			{
+				world.Add<Comp_WorldTransform>(entities[i]);
+			}
+		}
+		for (uint32 pass = 0u; pass < 2u; ++pass)
+		{
+			for (uint32 i = 0u; i < EntityCount; ++i)
+			{
+				if (i % strides[order][2] == 0u && (i / 4u) % 2u != pass)
+				{
+					world.Add<Comp_Lifetime>(entities[i]);
+				}
+			}
+		}
+		const uint32 pools = CountPools(world);
+		const uint64 versions[3] = { world.Pool<Comp_LocalTransform>().GetVersion(), world.Pool<Comp_WorldTransform>().GetVersion(),
+			world.Pool<Comp_Lifetime>().GetVersion() };
+
+		const std::vector<EntityId> mutableSequence =
+			SequenceOf(world.View<const Comp_LocalTransform, const Comp_WorldTransform, const Comp_Lifetime>());
+		const std::vector<EntityId> constSequence =
+			SequenceOf(std::as_const(world).View<const Comp_LocalTransform, const Comp_WorldTransform, const Comp_Lifetime>());
+		EXPECT_EQ(mutableSequence.size(), EntityCount / 4u) << "the intersection: every fourth entity";
+		EXPECT_EQ(constSequence, mutableSequence) << "the same driver, the same order";
+		EXPECT_EQ(CountPools(world), pools);
+		EXPECT_EQ(world.Pool<Comp_LocalTransform>().GetVersion(), versions[0]);
+		EXPECT_EQ(world.Pool<Comp_WorldTransform>().GetVersion(), versions[1]);
+		EXPECT_EQ(world.Pool<Comp_Lifetime>().GetVersion(), versions[2]);
+		sequences.push_back(constSequence);
+	}
+	EXPECT_NE(sequences[0], sequences[1]) << "the check can fail: another driver gives another order";
+	EXPECT_NE(sequences[1], sequences[2]) << "the check can fail: another driver gives another order";
+}
+
+// Seen failing with View() const creating its pools (Pool<T>() through a cast): the pool count grew.
+TEST(WorldView, ConstViewOfAMissingPoolIsEmptyAndCreatesNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	CWorld world;
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		world.Add<Comp_LocalTransform>(world.Spawn());
+	}
+	const CWorld& readOnly = world;
+	const uint32 pools = CountPools(world);
+	ASSERT_EQ(readOnly.FindPool<Comp_Lifetime>(), nullptr);
+
+	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_Lifetime>()).empty());
+	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_LocalTransform, const Comp_Lifetime>()).empty());
+	EXPECT_TRUE(SequenceOf(readOnly.View<const Comp_Lifetime, const Comp_LocalTransform>()).empty());
+	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>()).size(), 10u) << "the check can fail: a present pool iterates";
+	EXPECT_EQ(readOnly.FindPool<Comp_Lifetime>(), nullptr);
+	EXPECT_EQ(CountPools(world), pools);
+
+	// The mutable view still creates what it names.
+	EXPECT_TRUE(SequenceOf(world.View<const Comp_Lifetime>()).empty());
+	EXPECT_NE(readOnly.FindPool<Comp_Lifetime>(), nullptr);
+	EXPECT_EQ(CountPools(world), pools + 1u);
+}
+
+// Seen failing with Exclude creating the pool (SourceWorld->Pool<T>(), M9a's code): the pool count grew on both views.
+TEST(WorldView, ExcludeOfAMissingPoolExcludesNobodyAndCreatesNothingOnEitherView)
+{
+	FRT_TEST_MEMORY_POOL();
+	CWorld world;
+	for (uint32 i = 0u; i < 30u; ++i)
+	{
+		const EntityId e = world.Spawn();
+		world.Add<Comp_LocalTransform>(e);
+		if (i % 3u == 0u)
+		{
+			world.Add<Comp_Children>(e);
+		}
+	}
+	const CWorld& readOnly = world;
+	const uint32 pools = CountPools(world);
+	ASSERT_EQ(readOnly.FindPool<Comp_Lifetime>(), nullptr);
+
+	const std::vector<EntityId> all = SequenceOf(readOnly.View<const Comp_LocalTransform>());
+	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>().Exclude<Comp_Lifetime>()), all);
+	EXPECT_EQ(SequenceOf(world.View<const Comp_LocalTransform>().Exclude<Comp_Lifetime>()), all);
+	EXPECT_EQ(readOnly.FindPool<Comp_Lifetime>(), nullptr);
+	EXPECT_EQ(CountPools(world), pools);
+
+	// A present pool still excludes: the check can fail.
+	EXPECT_EQ(SequenceOf(readOnly.View<const Comp_LocalTransform>().Exclude<Comp_Lifetime, Comp_Children>()).size(), 20u);
+	EXPECT_EQ(CountPools(world), pools);
 }
 
 
