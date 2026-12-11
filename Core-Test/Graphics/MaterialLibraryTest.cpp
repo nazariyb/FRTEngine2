@@ -360,7 +360,9 @@ TEST(MaterialLibraryTest, ReleaseRequestsDropsTheFacadesTransientsAndRequestsSoT
 }
 
 // Decision 48: every Attach starts the façade over - its transients dropped and the lines it logged forgotten - and writes
-// nothing to the stage; a path missing before is reported again, with a new transient.
+// nothing to the stage; a path missing before is reported again, and its transient registered again: since M9b's
+// deduplication (decision 19) that registration shares the identical default a caller still holds, so the slot is the
+// first's while `first` holds it.
 TEST(MaterialLibraryTest, EveryAttachStartsTheFacadeOverItsTransientsAndLinesDropped)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -378,7 +380,7 @@ TEST(MaterialLibraryTest, EveryAttachStartsTheFacadeOverItsTransientsAndLinesDro
 	assets::TAssetPtr<SMaterial> second = world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
 	ASSERT_TRUE(second.IsReady());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "reported again after the attach";
-	EXPECT_NE(second.GetSlot(), first.GetSlot()) << "a transient of its own: the façade dropped the first";
+	EXPECT_EQ(second.GetSlot(), first.GetSlot()) << "registered again and shared with the identical default `first` holds (M9b decision 19)";
 	assets::TAssetPtr<SMaterial> moss = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Мох.frt")), SMaterial {});
 	ASSERT_TRUE(moss.IsReady());
 	EXPECT_EQ(moss->Roughness, 0.6f) << "the new attach loads assets";
