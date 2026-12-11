@@ -526,7 +526,8 @@ enum class EExtractionWrite : uint8
 /**
  * "Core-Test --frt-test-child=extraction-<write>": Demo's portal setup with its quad built and bVisible (true) !=
  * bShowPortalMeshes (false), extracted once with the hook making Write. Its assert ends the process with
- * ExtractionAssertExit; 0 means extraction returned.
+ * ExtractionAssertExit; 0 means extraction returned - whatever the process's teardown does then (the fixture is not
+ * destroyed, so the asset heap's own check at unload would fail: that crash exits with 0 too).
  */
 int RunExtractionWrite (EExtractionWrite Write)
 {
@@ -558,6 +559,7 @@ int RunExtractionWrite (EExtractionWrite Write)
 	graphics::ExtractRenderScene(fixture.World, graphics::SRenderExtractOptions {}, fixture.Scene);
 	std::fputs("extraction returned: no assert fired\n", stderr);
 	std::fflush(stderr);
+	platform::ExitOnCrash(0);
 	std::_Exit(0);
 }
 
@@ -608,7 +610,7 @@ TEST(WorldExtractionReadOnly, AVisibilityFlipInsideExtractionFailsTheWorldDigest
 	const SChildResult child = RunChild("extraction-flip-visible");
 	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
-	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
 }
 
@@ -618,7 +620,7 @@ TEST(WorldExtractionReadOnly, AnotherModelHandleInsideExtractionFailsTheWorldDig
 	const SChildResult child = RunChild("extraction-other-model");
 	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
-	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
 }
 
@@ -628,7 +630,7 @@ TEST(WorldExtractionReadOnly, AnEcsPoolCreatedInsideExtractionFailsTheWorldDiges
 	const SChildResult child = RunChild("extraction-create-pool");
 	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
-	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
 }
 
@@ -638,7 +640,7 @@ TEST(WorldExtractionReadOnly, AFromMeshInsideExtractionFailsTheNoTransientScopeI
 	const SChildResult child = RunChild("extraction-register-transient");
 	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
-	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bOutsideEveryNoTransientScope")) << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("SNoTransientScope \"ExtractRenderScene\"")) << child.Errors.CStr();
 }
 #endif
