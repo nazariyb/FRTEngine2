@@ -105,13 +105,14 @@
  * failed build is settled, and a pending compaction is not work (decision 26). In an Update the residency tick publishes
  * first, then every drawn model asks for its record, then the queue is served: no window is lost.
  *
- * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
- * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
- * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch for good
- * and gives it the versions it writes from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the
- * backend never reads freed memory or reports into a freed sink and the asset heap is empty again by the process's end, and
- * abandons the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since
- * their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
+ * Detach (M8 decision 16's order): DrainForDetach drops the queue and the BLAS queue (its records go unbuilt, M9b
+ * decision 18), waits for the batches in flight and refuses Admit until the next Attach; ReleaseAll releases every
+ * buffer set and BLAS. A version a batch still writes after a drain that timed out is released when that batch reports,
+ * never published; a pool destroyed with a batch in flight keeps the batch for good and gives it the versions it writes
+ * from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the backend never reads freed
+ * memory or reports into a freed sink and the asset heap is empty again by the process's end, and abandons the buffers
+ * it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame fence
+ * orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
  * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
@@ -1861,6 +1862,19 @@ struct CGpuGeometryPool::SImpl
 		}
 	}
 
+	// The detach's half for the BLAS queue (decision 18: idle is the queue too): every queued record goes unbuilt, as with its
+	// last model, so the pool is idle once its batches report; nothing builds from here to ReleaseAll. Built and failed records
+	// stay for ReleaseAll.
+	void DropBlasQueue ()
+	{
+		const std::deque<SBlasRecord*> queued = std::exchange(BlasQueue, {});
+		for (SBlasRecord* const record : queued)
+		{
+			record->bQueued = false;
+			EraseRecord(record);
+		}
+	}
+
 	// Batches whose every group was reported leave; the versions they wrote are released unpublished (and back to Admitted
 	// when their owner keeps them).
 	void DropReportedBatches ()
@@ -2523,6 +2537,7 @@ bool CGpuGeometryPool::DrainForDetach (double TimeoutSeconds)
 		return impl.Batches.empty();
 	}
 	impl.DropQueue();
+	impl.DropBlasQueue();
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
 		std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
 	for (;;)

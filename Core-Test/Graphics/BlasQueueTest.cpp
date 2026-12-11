@@ -18,6 +18,7 @@
 //   released buffers.
 // - No BLAS over a kept version (decision 6), whatever the caller's order: a record queued over a mesh whose last use went is
 //   not built while the mesh is kept, holds no idle, and is built once a use is back and its model asks again.
+// - The detach drain drops the BLAS queue with the write queue, so the pool is idle once its batches report.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 (no BLAS over unpublished or released
 // buffers). How each was seen to fail is in the case's comment. Not in Headless, whose Core compiles no pool.
 #include <gtest/gtest.h>
@@ -489,6 +490,45 @@ TEST(BlasQueueTest, AQueuedRecordWhoseMeshLostItsLastUseIsNotBuiltUntilAUseIsBac
 	EXPECT_EQ(world.Device.Blases[0].Set, set) << "over the buffers it was keyed by";
 	EXPECT_TRUE(world.Pool.IsIdle());
 	world.Pool.ReleaseBlas(model);
+	ExpectClean(world);
+}
+
+// The detach drain (M8 decision 16's order) drops the BLAS queue with the write queue: every queued record goes unbuilt, its
+// models naming none, so the pool is idle once its batches report (decision 18: idle is the queue too) and the renderer's
+// wait for an idle manager ends; a built record stays until ReleaseAll. K1 serves the queue in full every Update, so this
+// needs a record asked for outside an Update; K2's count leaves records queued between Updates. Seen failing with the drain
+// leaving the BLAS queue: not idle after the drain.
+TEST(BlasQueueTest, TheDetachDrainDropsTheBlasQueue)
+{
+	CQueueWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset built = world.NewSlot("Built");
+	const HAsset queued = world.NewSlot("Queued");
+	const HAsset sharer = world.NewSlot("Sharer");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	(void)world.Ask(built, meshA, "Built");
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_NE(world.Pool.FindBlas(built), nullptr);
+	(void)world.Ask(queued, meshB, "Queued");
+	(void)world.Ask(sharer, meshB, "Sharer");
+	ASSERT_FALSE(world.Pool.IsIdle());
+
+	EXPECT_TRUE(world.Pool.DrainForDetach(WaitSeconds));
+	EXPECT_TRUE(world.Pool.IsIdle()) << "the queued record went with the drain";
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 0u);
+	EXPECT_EQ(world.Pool.FindBlas(queued), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(sharer), nullptr);
+	EXPECT_NE(world.Pool.FindBlas(built), nullptr) << "a built record stays until ReleaseAll";
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u) << "nothing left to build";
+	world.Pool.ReleaseBlas(sharer);   // no-ops: they name none
+	world.Pool.ReleaseBlas(queued);
+	EXPECT_NE(world.Pool.FindBlas(built), nullptr);
 	ExpectClean(world);
 }
 

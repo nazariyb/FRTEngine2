@@ -288,8 +288,9 @@ public:
 	void UpdateCompaction (CRenderContext& Render);
 	// The publications since the last call (a tick that published anything dirties the geometry table).
 	[[nodiscard]] uint32 TakePublishedCount ();
-	// Detach (M8 decision 16's order): drops queued writes, waits for issued batches (at most TimeoutSeconds) and refuses
-	// Admit until the pool is unregistered. True when nothing is left in flight.
+	// Detach (M8 decision 16's order): drops queued writes and the BLAS queue (its records go unbuilt, their models naming none:
+	// M9b decision 18), waits for issued batches (at most TimeoutSeconds) and refuses Admit until the pool is unregistered.
+	// True when nothing is left in flight.
 	bool DrainForDetach (double TimeoutSeconds);
 	// Releases every buffer and BLAS through Destroy or DeferRelease (after DrainForDetach).
 	void ReleaseAll ();
