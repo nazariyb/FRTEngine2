@@ -2507,13 +2507,15 @@ void CGpuGeometryPool::ReleaseAll ()
 		}
 	}
 	impl.Queue.clear();
-	for (SVersion* const version : versions)
-	{
-		impl.DestroyVersion(version);
-	}
+	// The charges first, while each entry's versions still exist: Uncharge's SyncKept reads a zero-use entry's current
+	// version (IsKept), which DestroyVersion frees.
 	for (auto& [key, entry] : impl.Entries)
 	{
 		impl.Uncharge(entry);   // the slots' GpuGeometry columns too (G4-7)
+	}
+	for (SVersion* const version : versions)
+	{
+		impl.DestroyVersion(version);
 	}
 	impl.Entries.clear();
 	impl.ResidentBytes = 0u;
