@@ -435,7 +435,9 @@ void CGpuScene::AddGeometryUses ()
 	// Decision 26 (2a): in instance order, so first-use order is the pool's write order and bindless SRV slots are taken in
 	// today's order. One use per mesh per model entry (decision 25): a ContentVersion change of the mesh keeps it (the pool's
 	// replacement writes the new version), a new mesh HAsset moves it. A mesh the pool does not hold yet (not admitted)
-	// gets its use in a later Update.
+	// gets its use in a later Update. When it moves, the model's BLAS (built over the old mesh) goes first, as in
+	// ReleaseUndrawnModels: the old mesh's buffers may become kept, and a kept version never has a BLAS (M9b decision 6),
+	// whatever EnsureModel then makes of the new mesh (one with no RT stream builds none, and would leave the old record).
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		SModelEntry& entry = Models[instance.ModelHandle];
@@ -447,6 +449,7 @@ void CGpuScene::AddGeometryUses ()
 		}
 		if (entry.bMeshUsed)
 		{
+			Geometry.ReleaseBlas(instance.ModelHandle);
 			Geometry.RemoveGpuUse(entry.Mesh);
 			entry.bMeshUsed = false;
 		}

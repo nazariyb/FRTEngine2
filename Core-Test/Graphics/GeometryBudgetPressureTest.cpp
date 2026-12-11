@@ -23,6 +23,8 @@
 //   stays 600 Updates while it is not; an entry drawn in the last Update keeps its use and its BLAS; the budget is read when
 //   ReleaseUndrawnModels runs, after this Update's publications, so a publication that takes the pool over releases an
 //   undrawn entry in that same Update. No BLAS names a kept or released version, and the walk moves no BLAS count or bytes.
+// - No BLAS on a kept version (decision 6) when a drawn model's mesh changes either: its BLAS goes before the old mesh's use,
+//   even when the new mesh builds none (no RT stream).
 // - The order under pressure (decision 5): kept buffers first, in the pool's TickCpu, then the manager's walk over Cached
 //   mesh slots; through TrimPool (dev seam) the pool's Trim first, then the walk for the rest.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0. How each was seen to fail is in the case's
@@ -48,7 +50,9 @@
 #include "Graphics/GpuSceneWorld.h"
 #include "Graphics/ModelTestWorld.h"
 
+#include "Assets/AssetId.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/EvictionOrder.h"
@@ -56,6 +60,8 @@
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MeshType.h"
+#include "Assets/Types/MeshTypes.h"
+#include "Assets/Types/ModelType.h"
 #include "BuildConfig.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/RenderContext.h"
@@ -249,6 +255,41 @@ assets::TAssetPtr<graphics::SRenderModel> LoadModel (CGpuSceneWorld& World, std:
 {
 	const SAssetId64 id = World.Models.AddCookedModel(test::TestGuid(300u + N), Quads);
 	CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&id, 1u)));
+	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
+	return handle.Get<graphics::SRenderModel>(0u);
+}
+
+// As LoadModel, but the model's mesh has no RT stream, as a cook for a target without an RHI writes it (RtLayout None, no
+// flag, no RtVertices chunk): its buffers publish with their sections, and EnsureBlas builds nothing over them.
+assets::TAssetPtr<graphics::SRenderModel> LoadModelWithoutRtStream (CGpuSceneWorld& World, std::vector<CStreamableHandle>& Handles, uint32 N)
+{
+	test::CModelTestWorld& models = World.Models;
+	const SGuid guid = test::TestGuid(300u + N);
+	const SAssetId64 modelId = MakeAssetId64(SAssetId { guid, 0u });
+	const SAssetId64 meshId = MakeAssetId64(SAssetId { guid, MakeSubId(FlatMeshLabel) });
+	SCookedModel model;
+	model.Imports = { { guid, MakeSubId(FlatMeshLabel) } };
+	model.MeshImport = 0u;
+	std::vector<uint8> modelHeader;
+	EXPECT_TRUE(WriteCookedModel(model, modelHeader));
+	SCookedMesh mesh;
+	mesh.VertexCount = 4u;
+	mesh.IndexCount = 6u;
+	mesh.RtLayout = ERtVertexLayout::None;
+	mesh.Flags = 0u;
+	graphics::SMeshSection& section = mesh.Sections.emplace_back();
+	section.IndexCount = mesh.IndexCount;
+	section.VertexCount = mesh.VertexCount;
+	std::vector<uint8> meshHeader;
+	EXPECT_TRUE(WriteCookedMesh(mesh, meshHeader));
+	std::vector<FString> chunks = test::CModelTestWorld::CookedQuadsChunks(1u);   // Header, Vertices, Indices, RtVertices
+	chunks[0] = test::CModelTestWorld::ChunkText(meshHeader);
+	chunks.pop_back();
+	models.World.AddAsset(meshId, models.MeshIndex, chunks, EChunkCodec::None, assets::detail::FindRefTypeId(MeshTypeName));
+	models.World.AddAsset(modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, EChunkCodec::None,
+		assets::detail::FindRefTypeId(ModelTypeName));
+	models.World.Catalog.AddHardDependency(modelId, meshId);
+	CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const SAssetId64>(&modelId, 1u)));
 	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
 	return handle.Get<graphics::SRenderModel>(0u);
 }
@@ -700,6 +741,47 @@ TEST(GeometryBudgetPressureTest, OverBudgetAnEntryUndrawnForOneUpdateGoesWhileOn
 	world.World().Pump();
 	EXPECT_EQ(world.Stats().LruReleases, 2u);
 	EXPECT_FALSE(IsOverBudget(pool));
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+
+// ---------------- No BLAS on a kept version (decision 6) ----------------
+
+// A drawn model whose payload comes to name another mesh (a model reload's swap) releases its BLAS before its old mesh's use,
+// as ReleaseUndrawnModels does, so the old mesh, kept now, has no BLAS record, whatever the new mesh builds: here it publishes
+// its sections but has no RT stream, so EnsureModel builds nothing over it (and the model is no instance). The LRU then
+// releases the kept buffers. Seen failing at L's first code, which dropped the old mesh's use alone: the model's record over
+// the kept mesh stayed (FindBlas non-null, its bytes still counted), and the LRU's release of that mesh would then hit
+// decision 6's assertion (assertion builds) or leave the record over released buffers (Release).
+TEST(GeometryBudgetPressureTest, AModelWhoseMeshChangesReleasesItsBlasBeforeTheOldMeshsUseSoTheKeptVersionHasNone)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world;
+	std::vector<CStreamableHandle> handles;
+	const auto a = LoadModel(world, handles, 21u);
+	const auto noRt = LoadModelWithoutRtStream(world, handles, 22u);
+	ASSERT_TRUE(a.IsReady() && noRt.IsReady());
+	CGpuGeometryPool& pool = world.Scene.GetGeometry();
+	const HAsset meshA = MeshOf(a);
+	ASSERT_TRUE(world.FramesUntilDrawn(Instances({ &a }), 1u));
+	ASSERT_NE(pool.FindBlas(a.GetSlot()), nullptr);
+	ASSERT_GT(world.Stats().BlasBytes, 0u);
+
+	// A's slot drawn with the other payload: its mesh moves to one with no RT stream.
+	graphics::SSceneInstance swapped = Instance(a);
+	swapped.Model = noRt.Get();
+	EXPECT_EQ(world.Frame({ swapped }).TlasInstances, 0u) << "a mesh with no RT stream builds no BLAS: no instance";
+	EXPECT_TRUE(pool.GetSlotState(MeshOf(noRt)).bPublished) << "its sections published";
+	EXPECT_EQ(CGpuSceneTestAccess::ModelEntry(world.Scene, a.GetSlot()).Mesh, MeshOf(noRt));
+	ASSERT_TRUE(pool.GetSlotState(meshA).bKept) << "A's mesh lost its last use";
+	ASSERT_EQ(pool.FindBlas(a.GetSlot()), nullptr) << "the model's BLAS over its old mesh went before that mesh's use";
+	EXPECT_EQ(world.Stats().BlasBytes, 0u);
+
+	// The LRU releases the kept buffers: no BLAS named them.
+	EXPECT_EQ(pool.Trim(1u, ETrimReason::Budget), 3u * Range);
+	EXPECT_EQ(world.Stats().LruReleases, 1u);
+	EXPECT_FALSE(pool.GetSlotState(meshA).bPublished);
+	(void)world.Frame({ swapped });
 	EXPECT_EQ(world.Device.Violations, 0u);
 }
 
