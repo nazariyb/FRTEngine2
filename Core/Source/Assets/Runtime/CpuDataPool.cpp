@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "Asserts.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/LoadPipeline.h"
 #include "Log/Log.h"
 #include "Memory/MemoryPool.h"
@@ -53,7 +54,7 @@ void CCpuDataPool::SetBudgetBytes (uint64 Bytes) noexcept
 
 bool CCpuDataPool::IsOverBudget () const noexcept
 {
-	return ResidentBytes > BudgetBytes;
+	return assets::IsOverBudget(*this);   // the one predicate (M9b decision 7)
 }
 
 void CCpuDataPool::Charge (HAsset Slot, uint64 Bytes)
@@ -188,15 +189,13 @@ uint64 CStreamableManager::SImpl::EvictCached (HAsset Slot)
 uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFunctionRef<bool (uint64 Freed)> More, ETrimReason Reason,
 	uint32* OutEvicted)
 {
-	// §8.7's order: the least wanted (load priority), the longest unused (last-used frame), the cheapest to load again
-	// (reload cost) first; the id last, so that ties never depend on where a slot happens to sit.
+	// §8.7's order (EvictionOrder.h, M9b decision 5): the least wanted (load priority), the longest unused (last-used frame),
+	// the cheapest to load again (reload cost) first; the id last, so that ties never depend on where a slot happens to sit
+	// (Cached slots' ids are unique, so the slot keys after it never decide here).
 	struct SVictim
 	{
 		HAsset Slot;
-		ELoadPriority Priority = ELoadPriority::Background;
-		uint64 LastUsed = 0u;
-		uint64 Cost = 0u;
-		uint64 Id = 0u;
+		SEvictionRank Rank;
 	};
 	const uint64 frame = CurrentFrame;
 	std::vector<SVictim> victims;
@@ -215,20 +214,9 @@ uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFuncti
 		}
 		const SSlotLoad& load = Loads[index];
 		const uint64 cost = load.Type != nullptr ? load.Type->GetReloadCost(Table.GetPayload(slot)) : 0u;
-		victims.push_back(SVictim { slot, load.Priority, lastUsed, cost, Table.GetId64(slot).Value });
+		victims.push_back(SVictim { slot, SEvictionRank { load.Priority, lastUsed, cost, Table.GetId64(slot).Value, slot.Index, slot.Generation } });
 	}
-	std::sort(victims.begin(), victims.end(), [] (const SVictim& A, const SVictim& B)
-	{
-		if (A.Priority != B.Priority)
-		{
-			return A.Priority < B.Priority;
-		}
-		if (A.LastUsed != B.LastUsed)
-		{
-			return A.LastUsed < B.LastUsed;
-		}
-		return A.Cost != B.Cost ? A.Cost < B.Cost : A.Id < B.Id;
-	});
+	std::sort(victims.begin(), victims.end(), [] (const SVictim& A, const SVictim& B) { return EvictsBefore(A.Rank, B.Rank); });
 	uint64 freed = 0u;
 	uint32 evicted = 0u;
 	for (const SVictim& victim : victims)
@@ -264,7 +252,7 @@ void CStreamableManager::SImpl::EvictOverBudget (IResidencyPool& Target)
 
 bool CStreamableManager::SImpl::IsOverBudget (const IResidencyPool& Target) noexcept
 {
-	return Target.GetResidentBytes() > Target.GetBudgetBytes();
+	return assets::IsOverBudget(Target);   // the one predicate (M9b decision 7)
 }
 
 bool CStreamableManager::SImpl::IsAnyPoolOverBudget () const noexcept

@@ -257,6 +257,15 @@ public:
 	const SBlasEntry* EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& Render);
 	// Releases Model's BLAS (today's 600-frame rule). An unknown model: nothing.
 	void ReleaseBlas (assets::HAsset Model);
+	// The one BLAS build site (M9b decision 16): builds the BLAS queue's records from its head, first in first out, while this
+	// call's builds are under SGpuResidencyDesc::BlasBuildsPerFrame (0: unlimited); what is left goes first at the next
+	// call, in order. A record whose model released it, whose mesh's buffers went or whose PublishSerial is no longer its
+	// mesh's published version leaves the queue unbuilt. CGpuScene::Update calls it once per Update, right after its
+	// EnsureModel loop, so a BLAS built this Update is in this Update's TLAS. Compactions are not builds.
+	void ServeBlasQueue (CRenderContext& Render);
+	// Model's BLAS as the pool holds it now (M9b decision 16): the entry of the record Model names when that record is built,
+	// else null (none, queued, failed, or an unknown model). Reads only: the GPU scene's refresh after ServeBlasQueue.
+	[[nodiscard]] const SBlasEntry* FindBlas (assets::HAsset Model) const;
 	// The compactions that are due (request frame + MaxFramesInFlight + 1), in use order.
 	void UpdateCompaction (CRenderContext& Render);
 	// The publications since the last call (a tick that published anything dirties the geometry table).
@@ -275,6 +284,10 @@ public:
 	bool ReadBack (assets::HAsset Mesh, EGeometryStream Stream, std::vector<uint8>& Out);
 	// Tests: Seconds replaces decision 26's 30-second bound on a batch's report; 0 restores it.
 	void SetReportTimeoutForTest (double Seconds);
+	// The smoke's geometry budget pressure (M9b decision 14), as CGpuTexturePool's seam: Bytes replaces the budget
+	// (GetBudgetBytes answers it); 0 restores assets::ComputeGpuPoolBudgets' Geometry. Core-Test's pressure cases do without
+	// it, so they run in Release too.
+	void SetBudgetBytesForTest (uint64 Bytes);
 #endif
 
 	struct SImpl;

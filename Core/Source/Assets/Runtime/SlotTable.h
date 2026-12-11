@@ -265,9 +265,21 @@ public:
 
 	[[nodiscard]] EAssetState GetState (HAsset Slot) const noexcept
 	{
-		return IsLive(Slot) ? static_cast<EAssetState>(States[Slot.Index].load(std::memory_order_acquire)) : EAssetState::Registered;
+		return IsLive(Slot) ? static_cast<EAssetState>(States[Slot.Index].load(std::memory_order_acquire) & StateMask) : EAssetState::Registered;
 	}
+	// A state other than the slot's clears its dependency-gone bit (the same state keeps it).
 	void SetState (HAsset Slot, EAssetState State) noexcept;
+	/**
+	 * G4-2's marker (M9b decision 13): one bit per slot, false for a new occupant, set when a slot the Cached owner's payload
+	 * names (its load's NamedSlots) was freed, so the slot functions answer the owner not resident and not Ready until it is
+	 * revived. Any state change and FreeSlot clear it. Set: main thread (asserted); a stale handle is a no-op. Has: any
+	 * thread through a live handle (it shares the State column's atomic byte); false for a stale one.
+	 */
+	void SetDependencyGone (HAsset Slot, bool bGone) noexcept;
+	[[nodiscard]] bool HasDependencyGone (HAsset Slot) const noexcept
+	{
+		return IsLive(Slot) && (States[Slot.Index].load(std::memory_order_acquire) & StateDependencyGone) != 0u;
+	}
 	[[nodiscard]] const void* GetPayload (HAsset Slot) const noexcept
 	{
 		return IsLive(Slot) ? Payloads[Slot.Index].load(std::memory_order_acquire) : nullptr;
@@ -330,6 +342,11 @@ private:
 		Started,
 		ShutDown,
 	};
+
+	// The State column's byte: the EAssetState in its low bits, G4-2's dependency-gone bit (M9b decision 13) in its top one,
+	// so a store of a new state clears the bit.
+	static constexpr uint8 StateMask = 0x7Fu;
+	static constexpr uint8 StateDependencyGone = 0x80u;
 
 	bool EnsureCommitted (uint32 SlotCount);
 	void InitSlot (uint32 Index, uint32 Generation, const SSlotInit& Init, bool bCooked);

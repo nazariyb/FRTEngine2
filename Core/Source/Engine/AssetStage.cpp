@@ -203,6 +203,8 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 	keys.Gpu.DeterministicGpuBudgetMB = Config.Get("Assets", "DeterministicGpuBudgetMB", defaults.DeterministicGpuBudgetMB);
 	keys.Gpu.GpuTextureShare = std::clamp(Config.Get("Assets", "GpuTextureShare", defaults.GpuTextureShare), 0.0f, 1.0f);
 	keys.Gpu.IoStagingMB = Config.Get("Assets", "IoStagingMB", defaults.IoStagingMB);
+	// M9b decision 16: the GpuGeometry pool's BLAS builds per Update (0: unlimited), which reaches the pool at its attach.
+	keys.Gpu.BlasBuildsPerFrame = Config.Get("Assets", "BlasBuildsPerFrame", defaults.BlasBuildsPerFrame);
 	const FString policy = Config.Get("Assets", "SyncLoadPolicy", FStringView("Count"));
 	if (policy.View().Equals<ESearchCase::IgnoreCaseAscii>("Fail"))
 	{
@@ -250,7 +252,7 @@ void LogTexturesLine (CAssetStage::SImpl& Stage)
 // M9a decision 44's exit line, once per stage, in every configuration (so a packaged run proves `imports 0`): the installed
 // GpuGeometry pool's figures (IGeometryPool::GetStats, so the stage needs no pool header), zeros where none is installed
 // (headless hosts), and the process's Assimp imports (decision 18). Printed where the textures line is, while the renderer
-// still has its pool installed.
+// still has its pool installed. M9b decision 34 adds the LRU's releases, the kept MiB and the deferred BLAS builds.
 void LogGeometryLine (CAssetStage::SImpl& Stage)
 {
 	if (Stage.bGeometryLinePrinted)
@@ -261,10 +263,11 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 	const assets::IGeometryPool* const pool = assets::GetInstalledGeometryPool();
 	const assets::SGeometryPoolStats stats = pool != nullptr ? pool->GetStats() : assets::SGeometryPoolStats {};
 	constexpr double MiB = 1024.0 * 1024.0;
-	log::Info(log::Assets, "geometry: used {} (cooked {}, transient {}), published {}, replaced {}, released {}, uploaded {:.1f} MiB, wait {:.1f} ms "
-		"total, {:.1f} ms max, blas built {} (cooked {}), compacted {}, blas {:.1f} MiB, imports {}, heaps {} ({:.1f} MiB placed)", stats.Used,
-		stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, static_cast<double>(stats.UploadedBytes) / MiB,
-		stats.WaitMsTotal, stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
+	log::Info(log::Assets, "geometry: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), kept {:.1f} MiB, uploaded "
+		"{:.1f} MiB, wait {:.1f} ms total, {:.1f} ms max, blas built {} (cooked {}, deferred {}), compacted {}, blas {:.1f} MiB, imports {}, heaps "
+		"{} ({:.1f} MiB placed)", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released,
+		stats.LruReleases, static_cast<double>(stats.KeptBytes) / MiB, static_cast<double>(stats.UploadedBytes) / MiB, stats.WaitMsTotal,
+		stats.WaitMsMax, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, static_cast<double>(stats.BlasBytes) / MiB,
 		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
 }
 

@@ -49,6 +49,11 @@
 // - Charges and stats follow every step (decision 23: each buffer's size rounded up to GpuBufferPlacementAlignment while
 //   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes(). The charge is also the owner
 //   slot's GpuGeometry column while published, 0 again whenever it drops (G4-7).
+// - M9b's S0: the dev budget seam (decision 14) replaces the budget, which assets::IsOverBudget then reads, and 0 restores
+//   ComputeGpuPoolBudgets' Geometry, moving no charge; FindBlas (decision 16) names the entry EnsureBlas returned for a
+//   model and null for a model with none (never asked, failed, released, a new occupant of its slot index), building and
+//   releasing nothing; the decision-34 figures not filled before L and K1 (KeptBytes, BlasQueued, LruReleases,
+//   BlasDeferred) read 0.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
 // into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
 #include <gtest/gtest.h>
@@ -75,6 +80,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MeshType.h"
@@ -2125,6 +2131,122 @@ TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheBlasBuiltFromIt)
 	EXPECT_TRUE(world.Device.Sets[0].bReleased) << "and the mesh's buffers";
 	EXPECT_TRUE(world.Pool.IsIdle());
 	ExpectClean(world);
+}
+
+// M9b decision 16's read after serving: FindBlas names the entry EnsureBlas returned for a model, and null for a model with
+// none - one never asked for, one whose build failed, one whose BLAS was released, a new occupant of a model's slot index,
+// an invalid handle. It reads only: no build, no release, no figure moves. Seen failing with FindBlas answering a failed
+// record's entry.
+TEST(GpuGeometryPoolTest, FindBlasNamesWhatEnsureBlasReturnedAndNullForAModelWithNone)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset first = world.NewSlot("First");
+	const HAsset failing = world.NewSlot("Failing");
+	const HAsset third = world.NewSlot("Third");
+	world.Pool.AddGpuUse(meshA);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	EXPECT_EQ(world.Pool.FindBlas(first), nullptr) << "never asked for";
+	EXPECT_EQ(world.Pool.FindBlas(HAsset {}), nullptr);
+
+	const SBlasEntry* const built = world.Blas(first, meshA, 1u, "First");
+	ASSERT_NE(built, nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(first), built) << "the entry EnsureBlas returned";
+	EXPECT_EQ(world.Pool.FindBlas(failing), nullptr) << "a model with none";
+	world.Device.FailBuilds = 1u;
+	EXPECT_EQ(world.Blas(failing, meshB, 1u, "Failing"), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(failing), nullptr) << "its build failed";
+	const SBlasEntry* const other = world.Blas(third, meshB, 1u, "Third");
+	ASSERT_NE(other, nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(third), other);
+
+	const SGeometryPoolStats before = world.Pool.GetStats();
+	const uint32 builds = world.Device.CountOps(EOp::BuildBlas);
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		EXPECT_EQ(world.Pool.FindBlas(first), built);
+		EXPECT_EQ(world.Pool.FindBlas(failing), nullptr);
+	}
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), builds) << "reads only";
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, before.BlasBuilt);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, before.BlasBytes);
+
+	// Built again (another opacity): the model's entry as EnsureBlas returns it now.
+	const SBlasEntry* const rebuilt = world.Blas(first, meshA, 2u, "First");
+	ASSERT_NE(rebuilt, nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(first), rebuilt);
+	EXPECT_EQ(world.Pool.FindBlas(first)->OpacitySignature, 2u);
+
+	world.Pool.ReleaseBlas(first);
+	EXPECT_EQ(world.Pool.FindBlas(first), nullptr) << "released";
+	EXPECT_EQ(world.Pool.FindBlas(third), other) << "another model's stays";
+
+	// The slot index of a model reused under a new generation: its new occupant has no BLAS.
+	world.Table.FreeSlot(third);
+	const HAsset reused = world.NewSlot("Reused");
+	ASSERT_EQ(reused.Index, third.Index);
+	EXPECT_EQ(world.Pool.FindBlas(reused), nullptr) << "a new occupant of the index";
+	world.Pool.ReleaseBlas(third);
+	world.Tick();
+	ExpectClean(world);
+}
+
+// M9b decision 14's dev seam: SetBudgetBytesForTest's Bytes replaces the budget, which assets::IsOverBudget then reads,
+// and 0 restores ComputeGpuPoolBudgets(Desc).Geometry; the seam moves no charge and releases nothing. The decision-34
+// figures not filled before M9b's L and K1 read 0 meanwhile. Dev builds (the seam is dev-only, as the texture pool's;
+// Release skips). Seen failing with GetBudgetBytes ignoring the override.
+TEST(GpuGeometryPoolTest, TheBudgetSeamReplacesTheBudgetAndZeroRestoresTheSplitsGeometry)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "SetBudgetBytesForTest is a dev seam (M9b decision 14)";
+#else
+	SGeometryWorldDesc desc;
+	desc.Gpu.DeterministicGpuBudgetMB = 256u;
+	desc.Gpu.IoStagingMB = 16u;
+	desc.Gpu.GpuTextureShare = 0.5f;
+	CGeometryWorld world(desc);
+	const uint64 split = ComputeGpuPoolBudgets(desc.Gpu).Geometry;
+	ASSERT_EQ(split, 120ull * 1024u * 1024u) << "half of 256 - 16 MB";
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), split);
+
+	const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);
+	const HAsset mesh = world.AddMesh("A", little);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	const uint64 resident = world.Pool.GetResidentBytes();
+	ASSERT_EQ(resident, PlacedOf(little));
+	EXPECT_FALSE(IsOverBudget(world.Pool));
+
+	world.Pool.SetBudgetBytesForTest(resident - 1u);
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), resident - 1u) << "the seam's budget";
+	EXPECT_TRUE(IsOverBudget(world.Pool));
+	world.TickCpu();
+	world.Tick();
+	EXPECT_EQ(world.Pool.GetResidentBytes(), resident) << "the seam moves no charge";
+	EXPECT_NE(world.Pool.GetBuffers(mesh), nullptr) << "and releases nothing";
+	world.Pool.SetBudgetBytesForTest(resident);
+	EXPECT_FALSE(IsOverBudget(world.Pool)) << "at the budget";
+
+	world.Pool.SetBudgetBytesForTest(0u);
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), split) << "0 restores the split's";
+
+	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.KeptBytes, 0u);
+	EXPECT_EQ(stats.BlasQueued, 0u);
+	EXPECT_EQ(stats.LruReleases, 0u);
+	EXPECT_EQ(stats.BlasDeferred, 0u);
+	EXPECT_FALSE(world.Pool.GetSlotState(mesh).bKept);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).KeptTick, 0u);
+
+	// The split is read from the desc attached now: the defaults' share after an attach with them.
+	world.Pool.Attach(world.Dispatcher, SGpuResidencyDesc {});
+	EXPECT_EQ(world.Pool.GetBudgetBytes(), 576ull * 1024u * 1024u);
+	ExpectClean(world);
+#endif
 }
 
 // ---------------- Detach, timeouts ----------------

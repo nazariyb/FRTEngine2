@@ -923,6 +923,7 @@ struct CGpuGeometryPool::SImpl
 	assets::SGpuResidencyDesc Desc;
 	bool bRefusingAdmit = false;
 	double ReportTimeoutOverride = 0.0;   // the test seam's bound (0: decision 26's)
+	uint64 BudgetOverride = 0u;           // SetBudgetBytesForTest's budget (0: the split's, M9b decision 14)
 
 	std::shared_ptr<SShared> Shared = std::make_shared<SShared>();
 	std::vector<std::unique_ptr<SVersion>> Versions;
@@ -1813,6 +1814,10 @@ FStringLiteral CGpuGeometryPool::GetName () const
 
 uint64 CGpuGeometryPool::GetBudgetBytes () const
 {
+	if (Impl->BudgetOverride != 0u)
+	{
+		return Impl->BudgetOverride;   // the dev seam's (M9b decision 14)
+	}
 	// Decision 24: what the one split leaves the textures, 576 MB at the defaults until M13.
 	return assets::ComputeGpuPoolBudgets(Impl->Desc).Geometry;
 }
@@ -2070,6 +2075,10 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	{
 		stats.BlasBytes += record->Entry.Gpu.IsValid() ? record->Entry.Gpu.Bytes : 0u;
 	}
+	// M9b decision 34's figures now: nothing is kept at zero uses before the LRU (sub-piece L), and nothing queued before the
+	// BLAS queue (K1). LruReleases and BlasDeferred are counted in Stats, and stay 0 until then.
+	stats.KeptBytes = 0u;
+	stats.BlasQueued = 0u;
 	// The placement figures are the device's allocator's (a range counts until its release fence passed); a fake device side
 	// places nothing.
 	stats.Heaps = 0u;
@@ -2231,6 +2240,18 @@ void CGpuGeometryPool::ReleaseBlas (assets::HAsset Model)
 	}
 }
 
+void CGpuGeometryPool::ServeBlasQueue (CRenderContext& /*Render*/)
+{
+	// S0's stub (M9b decision 16): EnsureBlas still builds at its call; M9b's K1 replaces this with the queue's one build site.
+}
+
+const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const
+{
+	const SImpl& impl = *Impl;
+	const auto it = Model.IsValid() ? impl.BlasByModel.find(KeyOf(Model)) : impl.BlasByModel.end();
+	return it != impl.BlasByModel.end() && it->second->Entry.Gpu.IsValid() ? &it->second->Entry : nullptr;
+}
+
 void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
 {
 	SImpl& impl = *Impl;
@@ -2385,6 +2406,11 @@ bool CGpuGeometryPool::ReadBack (assets::HAsset Mesh, EGeometryStream Stream, st
 void CGpuGeometryPool::SetReportTimeoutForTest (double Seconds)
 {
 	Impl->ReportTimeoutOverride = std::max(Seconds, 0.0);
+}
+
+void CGpuGeometryPool::SetBudgetBytesForTest (uint64 Bytes)
+{
+	Impl->BudgetOverride = Bytes;
 }
 #endif
 }

@@ -7,7 +7,8 @@
 //   answers a GUID constant, a path-only constant, a former path, Alias:Name and DataTable:T#Row with the same ids in dev
 //   mode and in cooked mode over a loose cook, and a stale path hint resolves by GUID and logs one line (decisions 4, 5);
 //   the [Assets] keys are read at StartUp (decision 38; M8 decision 35's GPU keys reach SStreamableDesc::Gpu, and an
-//   IoStagingMB below 16 warns once where a GPU pool runs); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
+//   IoStagingMB below 16 warns once where a GPU pool runs; M9b decision 16's BlasBuildsPerFrame reaches it too, 16 by
+//   default, a set value as set and 0 kept as 0, the unlimited value); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
 //   text while the scan runs waits (a path for its record, a name for the scan) and an unknown name logs LOAD001 once;
 // - the UI's fonts (design §14.6): CFontSet reads the four fonts through ReadRaw in a loading phase (no gameplay sync
 //   load) and keeps no asset reference; a font that does not read is left out, a missing primary is ImGui's own font;
@@ -969,6 +970,28 @@ TEST_F(AssetStageTest, TheGpuPoolKeysReachTheStreamableDescAndAnIoStagingBelowSi
 	EXPECT_EQ(CountLines(defaults, "is below 16"), 0u) << DescribeLines(defaults).CStr();
 }
 
+// M9b decision 16's key: [Assets] BlasBuildsPerFrame reaches SStreamableDesc::Gpu (GetDesc, what CRenderer::AttachAssets
+// hands the GpuGeometry pool) as read - 16 without the key, a set value as set, and 0 (unlimited, a test and escape value)
+// kept as 0 - with no warning. ReadAssetKeys is file-local: what the stage hands the manager is the seam. Seen failing with
+// ReadAssetKeys not reading the key (the set values read 16).
+TEST_F(AssetStageTest, TheBlasBuildsPerFrameKeyReachesTheStreamableDescWithItsDefaultASetValueAndZero)
+{
+	for (const auto& [value, expected] : { std::pair<const char*, uint32> { nullptr, 16u }, { "3", 3u }, { "0", 0u } })
+	{
+		SCOPED_TRACE(value != nullptr ? value : "no key");
+		World = std::make_unique<SStageWorld>(Tree->Root);
+		if (value != nullptr)
+		{
+			World->Config.SetOverride("Assets", "BlasBuildsPerFrame", value);
+		}
+		test::CLogCapture capture;
+		Start();
+		EXPECT_EQ(World->Manager().GetDesc().Gpu.BlasBuildsPerFrame, expected);
+		EXPECT_EQ(CountLines(capture, "BlasBuildsPerFrame"), 0u) << DescribeLines(capture).CStr();
+		World->Exit();
+	}
+}
+
 // IsIdle counts a quiesced registry's scan as done (S1 hand-off): an exit while the initial scan still runs leaves the
 // scan incomplete for good, and the front door is idle at once, so the renderer's exit wait does not run into its 10 s.
 TEST_F(AssetStageFontTest, AnExitDuringTheInitialScanCountsTheQuiescedRegistryAsIdle)
@@ -1573,7 +1596,8 @@ TEST_F(AssetStageTest, TheExitBarrierClearsTheGlobalSetSoASlotOnlyItHoldsIsNoLea
 
 // M9a decision 44's geometry line: the exit prints it once, in every configuration, with the installed GpuGeometry pool's
 // figures (zeros with none installed, a headless host's case) and the process's Assimp imports; ShutDown after the exit
-// does not print it again. Seen to fail with the line reading no pool's figures.
+// does not print it again. M9b decision 34's fields - the LRU's releases, the kept MiB, the deferred BLAS builds - come from
+// the same stats. Seen to fail with the line reading no pool's figures, and with lru, kept and deferred printed as zeros.
 TEST_F(AssetStageTest, TheExitPrintsTheGeometryLineOnceWithTheInstalledPoolsFiguresAndTheImports)
 {
 	class CFiguresPool final : public assets::IGeometryPool
@@ -1597,9 +1621,12 @@ TEST_F(AssetStageTest, TheExitPrintsTheGeometryLineOnceWithTheInstalledPoolsFigu
 			stats.UsedTransient = 7u;
 			stats.Published = 17u;
 			stats.Released = 2u;
+			stats.LruReleases = 1u;
+			stats.KeptBytes = 2u * 1024u * 1024u;
 			stats.UploadedBytes = 3u * 1024u * 1024u;
 			stats.BlasBuilt = 10u;
 			stats.BlasBuiltCooked = 3u;
+			stats.BlasDeferred = 4u;
 			stats.Compacted = 10u;
 			stats.Heaps = 1u;
 			stats.PlacedBytes = 4u * 1024u * 1024u;
@@ -1613,9 +1640,9 @@ TEST_F(AssetStageTest, TheExitPrintsTheGeometryLineOnceWithTheInstalledPoolsFigu
 		assets::CScopedGeometryPool installed(pool);
 		test::CLogCapture capture;
 		World->Stage->UnloadGameModuleForExit(World->Module);
-		const FString line = FString::Format("geometry: used 10 (cooked 3, transient 7), published 17, replaced 0, released 2, uploaded 3.0 MiB, "
-			"wait 0.0 ms total, 0.0 ms max, blas built 10 (cooked 3), compacted 10, blas 0.0 MiB, imports {}, heaps 1 (4.0 MiB placed)",
-			assets::GetModelImportsCount());
+		const FString line = FString::Format("geometry: used 10 (cooked 3, transient 7), published 17, replaced 0, released 2 (lru 1), kept 2.0 MiB, "
+			"uploaded 3.0 MiB, wait 0.0 ms total, 0.0 ms max, blas built 10 (cooked 3, deferred 4), compacted 10, blas 0.0 MiB, imports {}, heaps 1 "
+			"(4.0 MiB placed)", assets::GetModelImportsCount());
 		EXPECT_EQ(CountLines(capture, line.View()), 1u) << DescribeLines(capture).CStr();
 	}
 	test::CLogCapture again;
@@ -1631,9 +1658,9 @@ TEST_F(AssetStageTest, AStageWithNoGeometryPoolPrintsTheGeometryLineAtShutDownWi
 	ASSERT_EQ(assets::GetInstalledGeometryPool(), nullptr);
 	test::CLogCapture capture;
 	World->Stage->ShutDown();
-	const FString line = FString::Format("geometry: used 0 (cooked 0, transient 0), published 0, replaced 0, released 0, uploaded 0.0 MiB, "
-		"wait 0.0 ms total, 0.0 ms max, blas built 0 (cooked 0), compacted 0, blas 0.0 MiB, imports {}, heaps 0 (0.0 MiB placed)",
-		assets::GetModelImportsCount());
+	const FString line = FString::Format("geometry: used 0 (cooked 0, transient 0), published 0, replaced 0, released 0 (lru 0), kept 0.0 MiB, "
+		"uploaded 0.0 MiB, wait 0.0 ms total, 0.0 ms max, blas built 0 (cooked 0, deferred 0), compacted 0, blas 0.0 MiB, imports {}, heaps 0 "
+		"(0.0 MiB placed)", assets::GetModelImportsCount());
 	EXPECT_EQ(CountLines(capture, line.View()), 1u) << DescribeLines(capture).CStr();
 }
 
@@ -3074,7 +3101,7 @@ TEST_F(AssetStageTest, AnEngineLikeStageWithModelsWhoseWorldWentFirstExitsThroug
 	test::CLogCapture capture;
 	DrawModelsAndExit(*World, true, true, capture);
 	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
-	EXPECT_EQ(CountLines(capture, "geometry: used 2 (cooked 0, transient 2), published 0, replaced 0, released 0, uploaded 0.0 MiB"), 1u)
+	EXPECT_EQ(CountLines(capture, "geometry: used 2 (cooked 0, transient 2), published 0, replaced 0, released 0 (lru 0), kept 0.0 MiB, uploaded 0.0 MiB"), 1u)
 		<< DescribeLines(capture).CStr();
 
 	World.reset();

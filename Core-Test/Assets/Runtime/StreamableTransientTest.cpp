@@ -12,6 +12,9 @@
 // - Two identical registrations are two slots sharing one Id64, which no id lookup finds (no deduplication).
 // - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
 //   deadline, so a missing assert fails the test instead of hanging the suite).
+// - A registration inside an SNoTransientScope (M9b decisions 25, 34) asserts in dev builds, naming the innermost scope
+//   still open (a child process, as above); once every scope closed, registrations work again; in Release a scope is
+//   an empty object and changes nothing.
 // - A transient whose last ref goes is freed at the next Pump, Ready or Failed, never Cached and never found again, its
 //   imports with it;
 //   a world dropped and built again leaves the same resident counts (slots per state, CPU charged and resident bytes).
@@ -470,6 +473,82 @@ TEST(StreamableTransient, ANowRegistrationInsideFinalizeAssertsInAChildTheParent
 	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
 }
 #endif
+
+
+// ---------------- M9b decision 25: no transient inside an SNoTransientScope ----------------
+
+#if FRT_ASSERTIONS_ENABLED && FRT_WITH_DEV_TOOLS
+namespace
+{
+// The failed assert's exit code (platform::ExitOnCrash) in the child below.
+constexpr int32 TransientInScopeAssertExit = 73;
+
+// "Core-Test --frt-test-child=streamable-transient-in-no-transient-scope": opens "Test.Outer", then "Test.Inner", closes the
+// inner one and registers a transient (Pump, as a portal quad's FromMesh would) inside the outer one. Its assert ends the
+// process with TransientInScopeAssertExit; 0 means the registration returned.
+int RunTransientInNoTransientScope (std::span<const FString>)
+{
+	platform::ExitOnCrash(TransientInScopeAssertExit);
+	CStreamableTestWorld world;
+	SNoTransientScope outer("Test.Outer");
+	{
+		SNoTransientScope inner("Test.Inner");
+	}
+	(void)Register(world, 1u, test::STestAssetTypes::BlobIndex, "inside", {}, ETransientPublish::Pump);
+	std::fputs("the registration inside the scope returned\n", stderr);
+	std::fflush(stderr);
+	std::_Exit(0);
+}
+
+const bool bTransientInScopeRegistered = test::RegisterChildMode("streamable-transient-in-no-transient-scope", &RunTransientInNoTransientScope);
+}
+
+// M9b decision 25: a registration inside an SNoTransientScope asserts, naming the innermost scope open - the outer one once
+// the inner closed - in a child process the parent waits for with a deadline. Seen failing with RegisterTransient's assert
+// removed (the child returned 0), and with the destructor not restoring the outer scope's name (stderr named Test.Inner).
+TEST(StreamableTransient, ARegistrationInsideANoTransientScopeAssertsNamingTheInnermostOpenScope)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + "streamable-transient-in-no-transient-scope" };
+	test::CTestProcess child;
+	FString error;
+	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
+	child.CloseInput();
+	const int32 code = child.Wait(std::chrono::seconds(10));
+	if (code == -1)
+	{
+		child.Kill();
+		FAIL() << "the child did not end within 10 s\n" << child.ReadOutput().CStr() << child.ReadErrors().CStr();
+	}
+	const FString errors = child.ReadErrors();
+	EXPECT_EQ(code, TransientInScopeAssertExit) << child.ReadOutput().CStr() << errors.CStr();
+	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
+	EXPECT_TRUE(errors.Contains("SNoTransientScope \"Test.Outer\"")) << "names the innermost open scope: " << errors.CStr();
+	EXPECT_FALSE(errors.Contains("Test.Inner")) << "the inner scope had closed: " << errors.CStr();
+}
+#endif
+
+// Scopes that closed leave nothing behind: a registration after them is Ready (Now) and decodes once. In Release a scope is
+// an empty object, so one registered inside it is Ready too.
+TEST(StreamableTransient, ARegistrationAfterEveryNoTransientScopeClosedIsReadyAndInReleaseAScopeChangesNothing)
+{
+	CStreamableTestWorld world;
+	{
+		SNoTransientScope outer("Test.Outer");
+		SNoTransientScope inner("Test.Inner");
+	}
+	CStreamableHandle after = Register(world, 1u, test::STestAssetTypes::BlobIndex, "after");
+	ASSERT_TRUE(after.IsComplete());
+	EXPECT_EQ(world.StateOf(after.GetSlot()), EAssetState::Ready);
+	world.Handles.push_back(std::move(after));
+#if !FRT_WITH_DEV_TOOLS
+	SNoTransientScope scope("Test.Release");
+	CStreamableHandle inside = Register(world, 2u, test::STestAssetTypes::BlobIndex, "inside");
+	ASSERT_TRUE(inside.IsComplete());
+	EXPECT_EQ(world.StateOf(inside.GetSlot()), EAssetState::Ready);
+	world.Handles.push_back(std::move(inside));
+#endif
+	EXPECT_EQ(world.Types.Blob.Decodes, FRT_WITH_DEV_TOOLS ? 1u : 2u);
+}
 
 
 // ---------------- Decision 2: the revive rule for handle payloads ----------------
