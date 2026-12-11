@@ -3792,6 +3792,19 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	// The transient index too (M9b decision 19): the frees below bypass FreeSlotNow's erase, and a transient that a leaked
 	// ref keeps holds a placeholder from here on, never a registration to share.
 	impl.TransientByIdentity.clear();
+	// So does every transient's kept registration (decision 19: FreeSlotNow drops it with the slot, and the frees below bypass
+	// FreeSlotNow): the chunk blocks, the imports and the holders, of the slots freed below and of the placeholders a leaked ref
+	// keeps alike, which no registration can share any more and nothing loads again.
+	for (const HAsset slot : slots)
+	{
+		if (SSlotLoad* load = impl.LoadOf(slot); load != nullptr && load->bTransient)
+		{
+			std::vector<pipeline::SReadChunk>().swap(load->TransientChunks);
+			std::vector<STransientImport>().swap(load->TransientImports);
+			std::vector<HAsset>().swap(load->TransientHolders);
+			load->TransientHoldersFreed = 0u;
+		}
+	}
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{

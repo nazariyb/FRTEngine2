@@ -21,10 +21,10 @@
 //   Pump-form one shares it, pinning it and its closure as they stand - no walk, so no import restarts and no issue order
 //   moves, and deterministic finalization completes both - and both turn Ready together. A registration whose bytes differ
 //   from a held one of its identity registers apart with one collision line; one whose import is another slot of the same
-//   identity registers apart with none. A transient a leaked ref keeps through
-//   UnloadAll is never shared afterwards. Over budget (CpuData, or the pool its type charges), a registration, shared or
-//   not, is neither held by admission nor logged as an overrun, and a Pump-form model over a shared mesh still decoding pins
-//   it (no walk, no LOAD line) and turns Ready with it, as at M9a.
+//   identity registers apart with none. A transient a leaked ref keeps through UnloadAll is never shared afterwards, and
+//   UnloadAll gives back the kept registration of every transient it retires, as a free does. Over budget (CpuData, or
+//   the pool its type charges), a registration, shared or not, is neither held by admission nor logged as an overrun, and
+//   a Pump-form model over a shared mesh still decoding pins it (no walk, no LOAD line) and turns Ready with it, as at M9a.
 // - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
 //   deadline, so a missing assert fails the test instead of hanging the suite).
 // - A registration inside an SNoTransientScope (M9b decisions 25, 34) asserts in dev builds, naming the innermost scope
@@ -481,6 +481,25 @@ TEST(StreamableTransient, ATransientALeakedRefKeepsThroughUnloadAllIsNeverShared
 		EXPECT_EQ(world.TextOf(fresh.GetSlot()), "leaked");
 		world.Handles.push_back(std::move(fresh));
 	}
+	world.Handles.push_back(std::move(leaked));
+}
+
+// M9b decision 19's kept registration goes with every slot UnloadAll retires, as with a slot FreeSlotNow frees (UnloadAll's
+// frees bypass it): the chunk blocks of a transient it frees itself and of one a leaked ref keeps as a placeholder both go
+// back to the heap. Seen failing without UnloadAll's drop (both registrations' Test-class bytes stayed live).
+TEST(StreamableTransient, UnloadAllGivesBackTheKeptRegistrationOfEveryTransientItRetires)
+{
+	CStreamableTestWorld world;
+	const uint64 before = world.Heap.GetClassCounters(EAssetHeapClass::Test).Bytes;
+	CStreamableHandle freed = Register(world, 3u, test::STestAssetTypes::BlobIndex, "freed by UnloadAll");
+	CStreamableHandle leaked = Register(world, 4u, test::STestAssetTypes::BlobIndex, "kept by a leaked ref");
+	ASSERT_GT(world.Heap.GetClassCounters(EAssetHeapClass::Test).Bytes, before);
+	const HAsset freedSlot = freed.GetSlot();
+	freed.Release();   // no Pump: UnloadAll frees it itself
+	(void)world.Engine().UnloadAll();
+	EXPECT_FALSE(world.Table.IsLive(freedSlot));
+	ASSERT_TRUE(world.Table.IsLive(leaked.GetSlot())) << "a placeholder the leaked ref keeps";
+	EXPECT_EQ(world.Heap.GetClassCounters(EAssetHeapClass::Test).Bytes, before) << "no chunk block of either is left";
 	world.Handles.push_back(std::move(leaked));
 }
 
