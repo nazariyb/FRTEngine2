@@ -97,15 +97,16 @@
  * order within an Update, Update order across Updates), and answers the record's entry once built. ServeBlasQueue is the one
  * build site (first builds and rebuilds alike: a rebuild is the new key's record), from the queue's head in order, at most
  * [Assets] BlasBuildsPerFrame builds a call (0: unlimited; the count is the call's own), the rest first at the next call
- * (decision 16; a build that waited past the call after its record joined the queue counts in BlasDeferred, decision 34);
- * a record whose last model released it left the queue then, and one whose mesh's published version is not
+ * (decision 16; a build made by a later call than the first after its record joined the queue counts in BlasDeferred,
+ * decision 34); a record whose last model released it left the queue then, and one whose mesh's published version is not
  * its PublishSerial any more (the mesh removed, its buffers released by the LRU or a replacement) leaves it unbuilt when
  * served, so no build reads released buffers. Nor is one built over a mesh with no GPU use (a kept version never has a BLAS,
  * decision 6; no GPU scene path asks for one: a model lets its record go before its use): asked for again once a use is
- * back, it joins the queue again. A build that failed (one line per record: its model is drawn but not ray traced, as
- * the GPU scene draws a model with published buffers in raster and gives one without its BLAS an inactive TLAS instance,
- * M9b decision 17) is settled, not queued, and not tried again for its key. UpdateCompaction walks the records in the order they were made and compacts each once, at its
- * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
+ * back, it joins the queue again. A build that failed (one line per record: its model is drawn but not ray traced, as the
+ * GPU scene draws a model with published buffers in raster and gives one without its BLAS an inactive TLAS instance, M9b
+ * decision 17) is settled, not queued, and not tried again for its key. UpdateCompaction walks the records in the order they
+ * were made and compacts each once, at its build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured
+ * (GetStats().BlasBytes), never charged.
  *
  * Idle (M9b decision 18): nothing queued, no batch in flight, and no record in the BLAS queue that serving would build; a
  * failed build is settled, and a pending compaction is not work (decision 26). In an Update the residency tick publishes
@@ -2501,8 +2502,8 @@ void CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
 	// BlasBuildsPerFrame as Attach gave it (0: unlimited). The count is this call's own: no tick serial, so a scene Update with
 	// no residency tick still serves, and what is left goes first at the next call, in order. Each record is checked first:
 	// one whose mesh's published version is not the one it was keyed by any more, or whose mesh has no GPU use, leaves the
-	// queue unbuilt and counts nothing; every build tried counts, a failed one too. Compactions are no builds. A build that
-	// waited past the call after its record joined the queue is deferred (decision 34's count).
+	// queue unbuilt and counts nothing; every build tried counts, a failed one too. Compactions are no builds. A build by a
+	// later call than the first after its record joined the queue waited: it is deferred (decision 34's count).
 	SImpl& impl = *Impl;
 	if (impl.Ops == nullptr)
 	{
