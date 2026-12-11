@@ -148,8 +148,8 @@ public:
 		return MakeSyntheticMesh(Vertices, Indices, Sections, Seed, true, &Heap);
 	}
 
-	// A mesh slot named Name (id Id, or the next one), admitted as a mesh type admits it.
-	HAsset AddMesh (FStringView Name, const SSyntheticMesh& Mesh, uint64 Id = 0u, bool bTransient = false)
+	// A mesh slot named Name (id Id, or the next one), published once (ContentVersion 1), not yet admitted.
+	HAsset NewSlot (FStringView Name, uint64 Id = 0u)
 	{
 		SSlotInit init;
 		init.Id64 = SAssetId64 { Id != 0u ? Id : 1000u + ++NextId };
@@ -158,10 +158,22 @@ public:
 		const HAsset slot = Table.CreateSlot(init);
 		EXPECT_TRUE(slot.IsValid());
 		(void)Table.BumpContentVersion(slot);
+		return slot;
+	}
+
+	// Slot's mesh admitted as a mesh type admits it.
+	void Admit (HAsset Slot, FStringView Name, const SSyntheticMesh& Mesh, bool bTransient = false)
+	{
 		SGeometryStreams streams = Mesh.Streams;
 		streams.bTransient = bTransient;
 		streams.DebugName = Name;
-		Pool.Admit(slot, SIssueOrder { ++NextOrder, 0u }, streams);
+		Pool.Admit(Slot, SIssueOrder { ++NextOrder, 0u }, streams);
+	}
+
+	HAsset AddMesh (FStringView Name, const SSyntheticMesh& Mesh, uint64 Id = 0u, bool bTransient = false)
+	{
+		const HAsset slot = NewSlot(Name, Id);
+		Admit(slot, Name, Mesh, bTransient);
 		return slot;
 	}
 
@@ -471,9 +483,10 @@ TEST(GeometryBudgetPressureTest, TrimFreesAtLeastItsBytesOrEverythingKept)
 
 // 100 seeded runs ([52]): the writes report in an order drawn from the seed, and every run releases the same versions in the
 // same order - kept ticks are counts, the walk's ranks are unique - a collision pair included: two transients of one Id64
-// (registered apart, M9b decision 19), of equal bytes and kept tick, ordered by their slot. The budget is 0, so each TickCpu
-// releases every kept version. Seen failing with the slot keys dropped from the rank: the pair came out in the map's order,
-// which differed between runs of one seed.
+// (registered apart, M9b decision 19), of equal bytes and kept tick, ordered by their slot, though the pool took the
+// higher slot's mesh in first. The budget is 0, so each TickCpu releases every kept version. Seen failing with the slot keys
+// dropped from the rank: the pair came out in the order the pool took them in (Pair 2 first); and with the bytes key
+// dropped, K2 before K1.
 TEST(GeometryBudgetPressureTest, SeededRunsWithRandomReportOrdersReleaseTheSameSequenceACollisionPairIncluded)
 {
 	std::vector<FString> first;
@@ -485,10 +498,13 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomReportOrdersReleaseTheSameS
 		const SSyntheticMesh big = world.Mesh(1000u, 3000u, 2u, 2u);
 		const HAsset k1 = world.AddMesh("K1", little, 70u);
 		const HAsset k2 = world.AddMesh("K2", big, 60u);
-		const HAsset pairOne = world.AddMesh("Pair 1", little, 50u, true);
+		const HAsset pairOne = world.NewSlot("Pair 1", 50u);
 		const HAsset k3 = world.AddMesh("K3", little, 40u);
-		const HAsset pairTwo = world.AddMesh("Pair 2", little, 50u, true);
+		const HAsset pairTwo = world.NewSlot("Pair 2", 50u);
 		ASSERT_EQ(world.Table.GetId64(pairOne), world.Table.GetId64(pairTwo)) << "one Id64";
+		ASSERT_LT(pairOne.Index, pairTwo.Index);
+		world.Admit(pairTwo, "Pair 2", little, true);   // the higher slot's mesh taken in first
+		world.Admit(pairOne, "Pair 1", little, true);
 		for (const HAsset mesh : { k1, k2, pairOne, k3, pairTwo })
 		{
 			world.Pool.AddGpuUse(mesh);
@@ -507,8 +523,7 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomReportOrdersReleaseTheSameS
 		{
 			first = released;
 			// The first tick's pair: K1 (fewer bytes) before K2; then K3 (the lower id) and the pair in slot order.
-			EXPECT_EQ(released, Names({ "K1", "K2", "K3", pairOne.Index < pairTwo.Index ? "Pair 1" : "Pair 2",
-				pairOne.Index < pairTwo.Index ? "Pair 2" : "Pair 1" }));
+			EXPECT_EQ(released, Names({ "K1", "K2", "K3", "Pair 1", "Pair 2" }));
 		}
 		ASSERT_EQ(released, first) << "seed " << seed;
 		EXPECT_EQ(world.Pool.GetStats().LruReleases, 5u) << "seed " << seed;
@@ -518,8 +533,8 @@ TEST(GeometryBudgetPressureTest, SeededRunsWithRandomReportOrdersReleaseTheSameS
 
 // Re-use after release ([44]): the LRU released the version; a use writes it again, from the same CPU blocks (the version's
 // streams still hold them: no new block), and its model's BLAS is built once over the new buffers (the fake's build input is
-// the new set) - a second ask builds nothing. Seen failing: with the LRU's release leaving the version Published, the use
-// wrote nothing and drew from released buffers (the fake's Violations).
+// the new set) - a second ask builds nothing. Seen failing with S0's Trim (releasing nothing): the use re-used the old set,
+// no new buffers, no new BLAS.
 TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSameBlocksAndItsModelsBlasBuiltOnceOverTheNewBuffers)
 {
 	CPressurePool world(SGpuResidencyDesc {});
@@ -702,8 +717,9 @@ struct SOrderWorld
 
 // Pump step 8 under GpuGeometry pressure: the pool's TickCpu releases kept buffers first, least recently used first (B),
 // and stops within the budget, so the manager's walk leaves C's Cached mesh slot alone; when releasing every kept version is
-// not enough, the walk evicts the Cached mesh slot after its buffers went to the LRU. Seen failing with the LRU moved after
-// the manager's walk (EvictOverBudget first): C's slot was evicted while B's buffers stayed, LruReleases 0.
+// not enough, the walk evicts the Cached mesh slot after its buffers went to the LRU. Seen failing with S0's TickCpu (no LRU):
+// the manager's walk evicted C's slot while B's buffers stayed, LruReleases 0; and with FreeSlotNow's G4-2 marking left out,
+// C's model still answered Ready.
 TEST(GeometryBudgetPressureTest, UnderPressureTickCpuReleasesKeptBuffersFirstAndTheManagersWalkThenTakesACachedMeshSlot)
 {
 	FRT_TEST_MEMORY_POOL();
