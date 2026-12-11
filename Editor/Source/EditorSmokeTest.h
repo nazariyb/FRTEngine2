@@ -110,8 +110,8 @@ class CEditor;
  * And the models (asset-manager M9a decisions 25, 33, 44, 45, 47, 63; pieces R9b and V9). In every run, once the texture checks
  * are done: the GpuGeometry pool's figures ("[smoke] ok geometry at the first idle: used <u> (cooked <k>, transient <t>), <b>
  * buffers, published <p>, blas built <bb> (cooked <bk>); ...; drawn models <m>": every drawn mesh used, published, in three
- * buffers - once per distinct mesh since M9b's deduplication (decision 19) - and one BLAS per drawn model until M9b's C4
- * shares BLAS records), and - read-only runs only - every published mesh read back from the GPU ("[smoke] mesh contents: <model mount path> vb
+ * buffers - once per distinct mesh since M9b's deduplication (decision 19) - and one BLAS per distinct record, shared by the
+ * models over one mesh with equal opacity since M9b's C4 (decision 15): on the templates the used meshes), and - read-only runs only - every published mesh read back from the GPU ("[smoke] mesh contents: <model mount path> vb
  * <h> ib <h> rt <h> sec <h> stats <h>", "transient" for a transient), which verify compares with
  * Core-Test/Assets/Golden/MeshKernel-Demo.txt. After each module reload, once the rebuilt world's fourth frame rendered (decision
  * 44's line closed): "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes <t>,
