@@ -305,9 +305,12 @@ TEST(TransientDedupeTest, AWorldDroppedAndBuiltAgainUsesEveryTransientMeshAgainW
 
 // Decision 37's one-off figure, run alone on request (--gtest_also_run_disabled_tests), never a guard and never in the
 // nightly: 1000 FromMesh calls of distinct meshes, then 1000 of one mesh while the first is held (each shares it), in µs per
-// call - the dedupe lookup is one index probe and a memcmp of bytes already resident - and the kept registration's bytes per
-// FromMesh: the Header blocks the mesh and the model keep for their life (the stream blocks are the payload's own), read as
-// the asset heap's Decode-class bytes the calls left live.
+// call - the dedupe lookup is one index probe and a memcmp of bytes already resident - and the kept registrations' heap
+// bytes: the Header blocks the meshes and the models keep for their life, and the one default material's chunk (the stream
+// blocks are the payload's own). They are the asset heap's Decode-class bytes the distinct calls left live less the
+// payloads' own Decode-class blocks, which M9a kept too (each mesh's decoded sections, each model's material handles),
+// reported per FromMesh and per kept registration (two per call, and the default's). Each record's vectors come on top:
+// per FromMesh five chunk records, two imports and two holder entries.
 TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -333,11 +336,17 @@ TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 		distinct.push_back(SRenderModel::FromMesh(quad(i + 1u)));
 	}
 	const double distinctUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - distinctStart).count() / Count;
-	const uint64 keptBytes = CAssetHeap::Get().GetClassCounters(EAssetHeapClass::Decode).Bytes - decodeBefore;
+	const uint64 decodeLive = CAssetHeap::Get().GetClassCounters(EAssetHeapClass::Decode).Bytes - decodeBefore;
+	uint64 payloadBytes = 0u;
 	for (const TAssetPtr<SRenderModel>& model : distinct)
 	{
 		ASSERT_TRUE(model.IsReady());
+		const TAssetPtr<SMesh> mesh = model->Mesh.Resolve();
+		ASSERT_TRUE(mesh.IsReady());
+		payloadBytes += model->Materials.Block.GetSize() + mesh->Sections.Block.GetSize();
 	}
+	ASSERT_GE(decodeLive, payloadBytes);
+	const uint64 keptBytes = decodeLive - payloadBytes;
 	std::vector<TAssetPtr<SRenderModel>> identical;
 	identical.reserve(Count);
 	const auto identicalStart = std::chrono::steady_clock::now();
@@ -351,6 +360,9 @@ TEST(TransientDedupeTest, DISABLED_RegistrationCost)
 		ASSERT_EQ(model.GetSlot(), identical.front().GetSlot()) << "every identical call shares the first's model";
 	}
 	std::printf("[ dedupe   ] FromMesh: %.2f us per call over %u distinct meshes, %.2f us per call over %u identical ones; kept "
-		"registration %.1f bytes per FromMesh (mesh and model Headers, Decode class)\n", distinctUs, Count, identicalUs, Count,
-		static_cast<double>(keptBytes) / Count);
+		"registrations %.1f heap bytes per FromMesh, %.1f per kept registration (%u: mesh and model Headers, the default "
+		"material's chunk; the payloads' own %.1f bytes per FromMesh excluded), plus per FromMesh 5 chunk records, 2 imports of "
+		"%zu bytes and 2 holder entries of %zu bytes in the records\n", distinctUs, Count, identicalUs, Count,
+		static_cast<double>(keptBytes) / Count, static_cast<double>(keptBytes) / (2u * Count + 1u), 2u * Count + 1u,
+		static_cast<double>(payloadBytes) / Count, sizeof(STransientImport), sizeof(HAsset));
 }
