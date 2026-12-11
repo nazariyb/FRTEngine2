@@ -424,7 +424,9 @@ public:
 		// Pool.Trim(Bytes, Reason) first - a GPU pool's release of its own copies of Ready slots (none before M9b's
 		// GpuGeometry LRU), CpuData's own walk - then the manager's eviction walk over Pool's Cached slots, in §8.7's order
 		// (EvictionOrder.h), until Bytes are freed in all (~0ull with Budget: every Cached slot of the pool); returns the bytes
-		// freed. Each eviction is a real slot unload. Main thread, outside Finalize, Unload and the pool ticks.
+		// freed. Reason goes to Pool.Trim as given, so it is the pool's: with ETrimReason::Shutdown, CpuData's Trim takes
+		// every Cached slot whatever Bytes says. Each eviction is a real slot unload. Main thread, outside Finalize, Unload
+		// and the pool ticks.
 		uint64 TrimPool (IResidencyPool& Pool, uint64 Bytes, ETrimReason Reason);
 #endif
 		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.
