@@ -1263,12 +1263,17 @@ TEST(GpuGeometryPoolTest, AReplacementAdmittedOverAKeptVersionReleasesItAndIsWri
 }
 
 // M9b decision 4 with a write in flight ([44]): a version whose last use goes while its batch writes it publishes as usual
-// and is kept from then on, with the TickSerial of that RemoveGpuUse as its kept tick, whatever tick it publishes in; over
-// budget meanwhile (a pool whose budget is 0: every TickCpu walks), the walk skips it while it is Writing or Written, and
-// releases it only once it published. A queued version whose last use goes is unqueued: nothing is created or written. The
-// budget comes from the attached desc, not the dev budget seam; but only the dev report-timeout seam lets a batch outlive
-// its tick (decision 26's 30 s otherwise), so Release skips this case, as it skips this file's other in-flight cases. How it
-// was seen to fail: at M9a's code the write in flight was released at its report (bReleaseOnReport), never published.
+// and is kept from then on, with the TickSerial of that RemoveGpuUse as its kept tick, whatever tick it publishes in; the
+// walk skips it while it is Writing or Written, and releases it only once it published. A queued version whose last use goes
+// is unqueued: nothing is created or written. The walk really runs in both windows: the budget is 0 and B, another mesh,
+// is kept (charged) in each, so every TickCpu there is over budget with something kept, and releases B alone; A ranks
+// before B (the same kept tick and no charge in the Writing window, the older tick in the Written one), so a walk that took
+// a version not yet published would take A first. The budget comes from the attached desc, not the dev budget seam; but
+// only the dev report-timeout seam lets a batch outlive its tick (decision 26's 30 s otherwise), so Release skips this
+// case, as it skips this file's other in-flight cases (Release covers the unqueued version in GeometryBudgetPressureTest's
+// walk case). How it was seen to fail: at M9a's code the write in flight was released at its report (bReleaseOnReport),
+// never published; with the walk's candidate test made "no use and a current version" (published or not), A went in the
+// Writing window's walk.
 TEST(GpuGeometryPoolTest, AVersionWhoseLastUseWentWhileItsWriteWasInFlightPublishesThenIsKeptWithThatTick)
 {
 	SGeometryWorldDesc desc;
@@ -1284,42 +1289,61 @@ TEST(GpuGeometryPoolTest, AVersionWhoseLastUseWentWhileItsWriteWasInFlightPublis
 	const test::CLogCapture capture;
 	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
 	const SSyntheticMesh queued = world.Mesh(30u, 90u, 1u, 2u);
+	const SSyntheticMesh other = world.Mesh(20u, 60u, 1u, 3u);
 	const HAsset meshA = world.AddMesh("A", a);
 	const HAsset meshQ = world.AddMesh("Q", queued);
+	const HAsset meshB = world.AddMesh("B", other);
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();   // TickSerial 2: B published
+	ASSERT_TRUE(world.Pool.GetSlotState(meshB).bPublished);
 	world.Gate.HoldNext(1u);
 	world.Pool.AddGpuUse(meshA);
-	world.TickPastTheSeam();   // TickSerial 2: A's write in flight
+	world.TickPastTheSeam();   // TickSerial 3: A's write in flight
 	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
 	world.Pool.AddGpuUse(meshQ);
 	world.Pool.RemoveGpuUse(meshQ);
 	EXPECT_FALSE(world.Pool.GetSlotState(meshQ).bQueued) << "a queued version is unqueued";
 
-	world.Pool.RemoveGpuUse(meshA);   // its kept tick: 2
+	// The Writing window: A's last use goes (its kept tick: 3), and B's, so B is kept and the pool over budget.
+	world.Pool.RemoveGpuUse(meshA);
+	world.Pool.RemoveGpuUse(meshB);
 	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "still being written";
 	EXPECT_FALSE(world.Pool.GetSlotState(meshA).bKept) << "not kept before it publishes";
+	ASSERT_EQ(world.Pool.GetStats().KeptBytes, PlacedOf(other));
+	ASSERT_GT(world.Pool.GetResidentBytes(), world.Pool.GetBudgetBytes()) << "the walk runs";
 	world.TickCpu();
-	EXPECT_EQ(world.Pool.GetStats().LruReleases, 0u) << "over budget, nothing kept yet: the walk skips a version being written";
-	world.Tick();
-	world.Tick();   // TickSerial 4: still held
-	ASSERT_TRUE(world.Gate.Release(0u));
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 1u) << "the walk ran and took B alone: it skips a version being written";
+	EXPECT_FALSE(world.Pool.GetSlotState(meshB).bPublished);
+	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "A still being written";
+
+	// The Written window: B used again (written again in a tick of its own while A's batch is held) and kept again at 4.
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();   // TickSerial 4: B published again, A's batch still held
+	ASSERT_TRUE(world.Pool.GetSlotState(meshB).bPublished);
+	world.Pool.RemoveGpuUse(meshB);
+	ASSERT_EQ(world.Pool.GetStats().KeptBytes, PlacedOf(other));
+	ASSERT_TRUE(world.Gate.Release(1u));   // A's batch: the second issued (B's first write the first)
 	world.TickCpu();   // the report taken in (Written), then the walk
 	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "written, not yet published";
-	EXPECT_EQ(world.Pool.GetStats().LruReleases, 0u) << "nor one written and not yet published";
-	world.Tick();   // TickSerial 5: published
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 2u) << "the walk ran and took B alone: nor one written and not yet published";
+	EXPECT_FALSE(world.Pool.GetSlotState(meshB).bPublished);
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
+
+	world.Tick();   // TickSerial 5: A published
 	const SGeometryPoolSlotState state = world.Pool.GetSlotState(meshA);
 	EXPECT_TRUE(state.bPublished) << "published as usual";
 	EXPECT_TRUE(state.bKept);
-	EXPECT_EQ(state.KeptTick, 2u) << "the tick of the RemoveGpuUse, not of its publication";
+	EXPECT_EQ(state.KeptTick, 3u) << "the tick of the RemoveGpuUse, not of its publication";
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, PlacedOf(a));
-	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "A" }));
-	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "A" })) << "Q never created";
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "B", "B", "A" }));
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "B", "A", "B" })) << "Q never created";
 
 	world.TickCpu();
-	EXPECT_EQ(world.Pool.GetStats().LruReleases, 1u) << "published: the walk releases it now";
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 3u) << "published: the walk releases it now";
 	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
 	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
 	world.Tick();
-	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "A" }));
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "B", "B", "A" }));
 	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
 	ExpectClean(world);
 }
