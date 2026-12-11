@@ -282,10 +282,12 @@ struct SSlotLoad
 	                                         // pool's epoch moved, a refused submit) decodes them again
 	std::vector<STransientImport> TransientImports;      // its imports as registered, the live ones (its Deps, by slot), in
 	                                         // order: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
-	std::vector<HAsset> TransientHolders;    // the transients registered importing it, appended at each one's registration
-	                                         // and removed when that one is freed: decision 19's held test walks them (a
-	                                         // payload's handles are weak, so their private refs are the only refs one
-	                                         // transient holds on another)
+	std::vector<HAsset> TransientHolders;    // the transients registered importing it, appended at each one's registration:
+	                                         // decision 19's held test walks them (a payload's handles are weak, so their
+	                                         // private refs are the only refs one transient holds on another). A holder freed
+	                                         // stays as a stale handle LoadOf answers null for, until the list is compacted
+	uint32 TransientHoldersFreed = 0u;       // its holders freed since the last compaction, which runs once they are half of
+	                                         // the list: a free costs O(1) amortized however many models share one import
 	bool bTransientCollisionLogged = false;  // its identity's collision line was logged (dev builds: once per indexed slot)
 	std::vector<HAsset> NamedSlots;          // the slots its Finalize took through FindSlot (its payload names them: M9a
 	                                         // decision 2's revive rule), cleared when a load starts

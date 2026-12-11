@@ -1142,18 +1142,23 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 			{
 				TransientByIdentity.erase(it);
 			}
-			// Decision 19's kept registration goes with the slot, and each transient it imports forgets it as a holder (its
-			// imports are still live here: the private refs it dropped above are handled in a Pump's step 1).
+			// Decision 19's kept registration goes with the slot. Each transient it imports (still live here: the private refs
+			// dropped above are handled in a Pump's step 1) forgets it lazily - its handle goes stale with this free - and
+			// compacts its holder list once half of it is freed holders, so a world of N models over one shared import (every
+			// material-less FromMesh's default) frees in O(N), not O(N^2).
 			for (const STransientImport& import : load->TransientImports)
 			{
-				if (SSlotLoad* const imported = LoadOf(import.Slot); imported != nullptr && imported->bTransient)
+				SSlotLoad* const imported = LoadOf(import.Slot);
+				if (imported != nullptr && imported->bTransient && ++imported->TransientHoldersFreed * 2u > imported->TransientHolders.size())
 				{
-					std::erase(imported->TransientHolders, Slot);
+					std::erase_if(imported->TransientHolders, [&] (HAsset Holder) { return Holder == Slot || LoadOf(Holder) == nullptr; });
+					imported->TransientHoldersFreed = 0u;
 				}
 			}
 			std::vector<pipeline::SReadChunk>().swap(load->TransientChunks);
 			std::vector<STransientImport>().swap(load->TransientImports);
 			std::vector<HAsset>().swap(load->TransientHolders);
+			load->TransientHoldersFreed = 0u;
 		}
 		const bool bUnloads = (state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr;
 		if (bUnloads)

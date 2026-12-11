@@ -14,10 +14,12 @@
 //   transient index; no id lookup finds it all the same. Held means a public or an in-flight ref, or a private ref from a
 //   held transient that imports it, so a doomed transient (its holders released, waiting for the next Pump) is never shared:
 //   the new registration takes its identity over and the doomed slot is freed at the next Pump, outside the index - a world
-//   dropped and built again registers every transient anew, Pump or no Pump between. A Now registration shares only a
-//   settled (Ready or Failed) slot: one identical to a Pump-form slot still decoding registers apart, outside the index, with
-//   no collision line, while a Pump-form one shares it, pinning it as its own registration did, and both turn Ready
-//   together. A registration whose bytes differ from a held one of its identity registers apart with one collision line;
+//   dropped and built again registers every transient anew, Pump or no Pump between. A transient many others import stays
+//   shared while any of them is held, through their frees in waves (a freed holder is forgotten lazily). A Now
+//   registration shares only a settled (Ready or Failed) slot: one identical to a Pump-form slot still decoding registers
+//   apart, outside the index, with no collision line, while a Pump-form one shares it, pinning it as its own registration
+//   did, and both turn Ready together. A registration whose bytes differ from a held one of its identity registers apart
+//   with one collision line;
 //   one whose import is another slot of the same identity registers apart with none. A transient a leaked ref keeps through
 //   UnloadAll is never shared afterwards. Over budget (CpuData, or the pool its type charges), a registration, shared or
 //   not, is neither held by admission nor logged as an overrun, and a Pump-form model over a shared mesh still decoding pins
@@ -660,6 +662,43 @@ TEST(StreamableTransient, AMeshALiveModelHoldsIsSharedWhileAnotherDoomedModelAls
 	EXPECT_EQ(last.GetSlot(), anew.GetSlot());
 	world.Handles.push_back(std::move(anew));
 	world.Handles.push_back(std::move(last));
+}
+
+// The held test over a long holder list (M9b decision 19): a mesh many models import - as every material-less FromMesh's
+// model imports the one default material - stays shared while any of them is held, through their frees in waves, oldest
+// first, with a Pump after each (a freed holder is forgotten lazily: its handle goes stale, and the list is compacted once
+// half of it names freed holders, so a free costs O(1) amortized); the last wave's Pump frees the mesh with its last model.
+// Seen failing with the compaction dropping every holder (the mesh taken over while 24 models still held it).
+TEST(StreamableTransient, AMeshManyModelsImportStaysSharedWhileAnyHoldsItThroughWavesOfFrees)
+{
+	CStreamableTestWorld world;
+	CStreamableHandle mesh = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+	const HAsset meshSlot = mesh.GetSlot();
+	const SAssetId authored = world.Table.GetAssetId(meshSlot);
+	const STransientImport imports[] = { { authored, meshSlot } };
+	std::vector<CStreamableHandle> models;
+	for (uint64 i = 0u; i < 64u; ++i)
+	{
+		models.push_back(Register(world, 100u + i, test::STestAssetTypes::ModelIndex, ModelText(FString::Format("model {}", i), { authored.Guid }),
+			imports));
+		ASSERT_TRUE(models.back().IsComplete());
+	}
+	mesh.Release();
+	while (!models.empty())
+	{
+		models.erase(models.begin(), models.begin() + 8);   // the oldest holders released
+		world.Pump();
+		SCOPED_TRACE(FString::Format("{} models left", models.size()).CStr());
+		CStreamableHandle again = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+		if (models.empty())
+		{
+			EXPECT_FALSE(world.Table.IsLive(meshSlot)) << "freed with its last holder";
+			EXPECT_NE(again.GetSlot(), meshSlot);
+			continue;
+		}
+		EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::Private), models.size());
+		EXPECT_EQ(again.GetSlot(), meshSlot) << "held through the models still live";
+	}
 }
 
 // A pin of M9a's behaviour (M9b [51]): a Pump-form model whose mesh import is a deduplicated Pump-form mesh still decoding.
