@@ -7,7 +7,9 @@
 
 #include "Entity.h"
 #include "WorldScene.h"
+#if FRT_WITH_DEV_TOOLS
 #include "Assets/Runtime/StreamableManager.h"
+#endif
 #include "ECS/CoreComponents.h"
 #include "ECS/World.h"
 #include "Graphics/Camera.h"
@@ -256,9 +258,11 @@ void BuildPortalMeshes (CWorldScene& World)
 
 void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& Options, CGpuScene& Scene)
 {
-	// Decision 25 (c): a transient registered from here on asserts (dev builds), naming this scope; the world's digest after the
-	// body - and the test hook - must equal the one before it.
+	// Decision 25 (c), dev builds only (nothing of it in Release): a transient registered from here on asserts, naming this
+	// scope; the world's digest after the body - and the test hook - must equal the one before it.
+#if FRT_WITH_DEV_TOOLS
 	const assets::SNoTransientScope noTransients("ExtractRenderScene");
+#endif
 #if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
 	const SWorldDigest before = ComputeWorldDigest(World);
 #endif
