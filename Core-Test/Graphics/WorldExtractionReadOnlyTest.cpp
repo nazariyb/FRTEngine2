@@ -16,10 +16,12 @@
 // - A world clone made after BuildPortalMeshes shares the quad's slot (M9a decision 45: no slot more), and extracting the clone
 //   registers nothing.
 // - Dev builds with assertions: a write to the world inside extraction - the test hook (detail::SetExtractionTestHook)
-//   flipping a portal's bVisible, assigning another model, creating an ECS pool through the mutable View() - fails the world
-//   digest's assert, named on stderr ("world digest"), and a FromMesh there fails the SNoTransientScope's ("ExtractRenderScene"),
-//   each in a child process the parent waits for with a 10 s deadline; an equal write fires nothing (in-process, started with
-//   bVisible != bShowPortalMeshes, so M9a's write would fire it: seen failing with M9a's two lines put back).
+//   flipping a portal's bVisible, assigning another model, creating an ECS pool through the mutable View(), removing and adding
+//   again a component of a pool extraction does not read (its size kept), taking one of a pool it reads through the mutable
+//   Get - fails the world digest's assert, named on stderr ("world digest"), and a FromMesh there fails the
+//   SNoTransientScope's ("ExtractRenderScene"), each in a child process the parent waits for with a 10 s deadline; an equal
+//   write fires nothing (in-process, started with bVisible != bShowPortalMeshes, so M9a's write would fire it: seen failing
+//   with M9a's two lines put back).
 // The instance lists are read through the dev-only observer (detail::SetExtractionInstanceObserver), so those checks are dev
 // builds' (CGpuScene's frame instances are private and CGpuSceneTestAccess, GP's, exposes none); the slot, handle, bVisible,
 // pool and mesh checks run in every configuration. Not in Headless, whose Core has no WorldExtraction.
@@ -113,10 +115,10 @@ struct SPortalWorld
 		(void)spawn("After", graphics::mesh::GenerateCube(Vector3f(.5f), 1u), Vector3f(3.f, 0.f, 0.f));
 
 		CWorld& ecs = World.GetEcsWorld();
-		const EntityId floor = ecs.Spawn();
-		ecs.Add<Comp_LocalTransform>(floor, Vector3r::DownVector * 1.f);
-		ecs.Add<Comp_WorldTransform>(floor);
-		ecs.Add<graphics::Comp_RenderModel>(floor, graphics::SRenderModel::FromMesh(graphics::mesh::GenerateGrid(10.f, 10.f, 4u, 4u)));
+		Floor = ecs.Spawn();
+		ecs.Add<Comp_LocalTransform>(Floor, Vector3r::DownVector * 1.f);
+		ecs.Add<Comp_WorldTransform>(Floor);
+		ecs.Add<graphics::Comp_RenderModel>(Floor, graphics::SRenderModel::FromMesh(graphics::mesh::GenerateGrid(10.f, 10.f, 4u, 4u)));
 		World.Update(0.0f);   // Finalize: the ECS floor's world transform
 	}
 
@@ -134,6 +136,7 @@ struct SPortalWorld
 	CWorldScene World;
 	graphics::CGpuScene Scene;
 	memory::TRefShared<CEntity> Portal;
+	EntityId Floor;   // the ECS floor
 };
 
 uint32 CountPools (const CWorld& World)
@@ -545,17 +548,20 @@ constexpr int32 ExtractionAssertExit = 74;
 
 enum class EExtractionWrite : uint8
 {
-	FlipVisible,      // the portal's RenderModel->bVisible
-	OtherModel,       // the portal's RenderModel->Model, another model's handle
-	CreatePool,       // an ECS pool, through the mutable View()
-	RegisterTransient // a FromMesh
+	FlipVisible,       // the portal's RenderModel->bVisible
+	OtherModel,        // the portal's RenderModel->Model, another model's handle
+	CreatePool,        // an ECS pool, through the mutable View()
+	RegisterTransient, // a FromMesh
+	ReAddUnread,       // a pool extraction does not read: the floor's Comp_LocalTransform removed and added again (same size)
+	WriteRead          // a pool extraction reads: the floor's Comp_RenderModel through the mutable Get (a write by its rule)
 };
 
 /**
  * "Core-Test --frt-test-child=extraction-<write>": Demo's portal setup with its quad built and bVisible (true) !=
- * bShowPortalMeshes (false), extracted once with the hook making Write. Its assert ends the process with
- * ExtractionAssertExit; 0 means extraction returned - whatever the process's teardown does then (the fixture is not
- * destroyed, so the asset heap's own check at unload would fail: that crash exits with 0 too).
+ * bShowPortalMeshes (false), and a second ECS entity with a Comp_LocalTransform after the floor's, extracted once with the
+ * hook making Write. Its assert ends the process with ExtractionAssertExit; 0 means extraction returned - whatever the
+ * process's teardown does then (the fixture is not destroyed, so the asset heap's own check at unload would fail: that
+ * crash exits with 0 too).
  */
 int RunExtractionWrite (EExtractionWrite Write)
 {
@@ -564,9 +570,12 @@ int RunExtractionWrite (EExtractionWrite Write)
 	SPortalWorld fixture;
 	graphics::BuildPortalMeshes(fixture.World);
 	fixture.Portal->RenderModel->bVisible = true;
+	CWorld& ecs = fixture.World.GetEcsWorld();
+	ecs.Add<Comp_LocalTransform>(ecs.Spawn(), Vector3r::UpVector * 1.f);   // so the floor's is not the pool's last
 	CEntity* const portal = fixture.Portal.GetRawIgnoringLifetime();
+	const EntityId floor = fixture.Floor;
 	const assets::TAssetPtr<graphics::SRenderModel> other = fixture.World.GetEntities()[0]->RenderModel->Model;
-	graphics::detail::SetExtractionTestHook([Write, portal, &other] (CWorldScene& World)
+	graphics::detail::SetExtractionTestHook([Write, portal, floor, &other] (CWorldScene& World)
 	{
 		switch (Write)
 		{
@@ -582,6 +591,16 @@ int RunExtractionWrite (EExtractionWrite Write)
 			case EExtractionWrite::RegisterTransient:
 				(void)graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal));
 				break;
+			case EExtractionWrite::ReAddUnread:
+			{
+				const Comp_LocalTransform local = World.GetEcsWorld().ConstPool<Comp_LocalTransform>().Get(floor);
+				World.GetEcsWorld().Remove<Comp_LocalTransform>(floor);
+				World.GetEcsWorld().Add<Comp_LocalTransform>(floor, local);
+				break;
+			}
+			case EExtractionWrite::WriteRead:
+				(void)World.GetEcsWorld().Get<graphics::Comp_RenderModel>(floor);
+				break;
 		}
 	});
 	graphics::ExtractRenderScene(fixture.World, graphics::SRenderExtractOptions {}, fixture.Scene);
@@ -595,11 +614,15 @@ int RunFlipVisible (std::span<const FString>) { return RunExtractionWrite(EExtra
 int RunOtherModel (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::OtherModel); }
 int RunCreatePool (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::CreatePool); }
 int RunRegisterTransient (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::RegisterTransient); }
+int RunReAddUnread (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::ReAddUnread); }
+int RunWriteRead (std::span<const FString>) { return RunExtractionWrite(EExtractionWrite::WriteRead); }
 
 const bool bFlipVisibleRegistered = test::RegisterChildMode("extraction-flip-visible", &RunFlipVisible);
 const bool bOtherModelRegistered = test::RegisterChildMode("extraction-other-model", &RunOtherModel);
 const bool bCreatePoolRegistered = test::RegisterChildMode("extraction-create-pool", &RunCreatePool);
 const bool bRegisterTransientRegistered = test::RegisterChildMode("extraction-register-transient", &RunRegisterTransient);
+const bool bReAddUnreadRegistered = test::RegisterChildMode("extraction-re-add-unread", &RunReAddUnread);
+const bool bWriteReadRegistered = test::RegisterChildMode("extraction-write-read", &RunWriteRead);
 
 struct SChildResult
 {
@@ -670,6 +693,28 @@ TEST(WorldExtractionReadOnly, AFromMeshInsideExtractionFailsTheNoTransientScopeI
 	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bOutsideEveryNoTransientScope")) << child.Errors.CStr();
 	EXPECT_TRUE(child.Errors.Contains("SNoTransientScope \"ExtractRenderScene\"")) << child.Errors.CStr();
+}
+
+// Beyond decision 25 (d)'s four: a pool extraction does not read, its size kept - the floor's Comp_LocalTransform removed and
+// added again, which moves the pool's last entity - fails the world digest's assert (IComponentPool has no version to read).
+TEST(WorldExtractionReadOnly, ARemoveAndAddInAPoolExtractionDoesNotReadFailsTheWorldDigestInAChild)
+{
+	const SChildResult child = RunChild("extraction-re-add-unread");
+	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
+}
+
+// And a write to a pool extraction reads - the floor's Comp_RenderModel taken through the mutable Get, which bumps the pool's
+// version, its size and entities kept - fails it through the read pools' versions.
+TEST(WorldExtractionReadOnly, AMutableGetFromAPoolExtractionReadsFailsTheWorldDigestInAChild)
+{
+	const SChildResult child = RunChild("extraction-write-read");
+	ASSERT_NE(child.Code, -1) << "the child did not end within 10 s\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(child.Code, ExtractionAssertExit) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("ASSERT FAILED: bWorldDigestUnchanged")) << child.Errors.CStr();
+	EXPECT_TRUE(child.Errors.Contains("world digest")) << child.Errors.CStr();
 }
 #endif
 #endif
