@@ -64,6 +64,7 @@
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Graphics/Render/Scene/WorldExtraction.h"
 #include "Graphics/Render/TextureAsset.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -926,9 +927,10 @@ void AddExpectedClaims (const graphics::SRenderModel& Model, std::unordered_set<
 }
 
 /**
- * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity's visible
- * render model, then the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into
- * OutOthers. A material another drawn model also uses counts among the others' (its entry stays drawn).
+ * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity
+ * graphics::IsLegacyInstance accepts with the default options - a smoke never shows portal meshes, M9b decision 24 - then
+ * the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into OutOthers. A material
+ * another drawn model also uses counts among the others' (its entry stays drawn).
  */
 void CollectExpectedClaims (CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
 	std::unordered_set<uint64>& OutOthers)
@@ -937,7 +939,7 @@ void CollectExpectedClaims (CWorldScene& World, int64 Index, std::unordered_set<
 	for (uint32 i = 0u; i < entities.Count(); ++i)
 	{
 		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
-		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model.IsReady() && entity->RenderModel->bVisible)
+		if (entity != nullptr && graphics::IsLegacyInstance(*entity, graphics::SRenderExtractOptions {}))
 		{
 			AddExpectedClaims(*entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
 		}
