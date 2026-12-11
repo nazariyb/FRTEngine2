@@ -313,7 +313,8 @@ private:
 		DirectX::XMFLOAT3 BoundsMax = {};
 		uint64 LastUsedFrame = 0u;
 		const SGeometryBuffers* Published = nullptr;   // this Update's: GetBuffers of Mesh (valid until the pool's next tick)
-		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (EnsureBlas), null when it has none
+		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (its record's, read after the queue was served:
+		                                               // ServeBlases), null when it has none
 		uint64 BlasBytes = 0u;
 		bool bBlasCompacted = false;
 	};
@@ -381,9 +382,14 @@ private:
 	// HAsset changed or its use was released. A changed mesh HAsset releases the model's BLAS, then the old mesh's use, so
 	// that mesh, kept if it was its last use, has no BLAS (M9b decision 6).
 	void AddGeometryUses ();
-	// After the tick: the entry's published buffers and BLAS for this Update (decisions 30, 33), its geometry facts taken
-	// from the published version when it changed; nothing published leaves Published null (no draw, no TLAS instance).
+	// After the tick: the entry's published buffers for this Update (decisions 30, 33), its geometry facts taken from the
+	// published version when it changed, and its BLAS record asked of the pool (EnsureBlas: found or queued, never built:
+	// ServeBlases builds and reads it); nothing published leaves Published null (no draw, no TLAS instance).
 	SModelEntry& EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged);
+	// Right after the EnsureModel loop (M9b decision 16): the pool's one BLAS build site (ServeBlasQueue), then each frame
+	// instance's model entry given its record's BLAS as the pool holds it now (FindBlas), so a BLAS built this Update is in
+	// this Update's TLAS, and the BlasBuilt check and the erase that follow see it.
+	void ServeBlases (CRenderContext& Context);
 	// createAccelStruct, and the structure joins the backend's guard as "acceleration structure '<debugName>'". A
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.

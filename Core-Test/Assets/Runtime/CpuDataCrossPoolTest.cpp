@@ -11,7 +11,8 @@
 //   CpuData's own; a GPU pool's walk keeps to its own; an eviction counts the target's bytes, so a mesh-like slot with large
 //   GPU bytes and few CPU bytes does not end CpuData's walk early.
 // - A Cached mesh inside its model entry's 600 Updates (GPU use and BLAS held) is evicted with its Cached model under
-//   CpuData pressure: Remove releases its BLAS and buffers, and the entry's later ReleaseBlas and RemoveGpuUse are no-ops.
+//   CpuData pressure: Remove releases its BLAS and buffers, and the entry's later ReleaseBlas and RemoveGpuUse are no-ops;
+//   so with two Cached models sharing one BLAS record over it (M9b decision 15): the shared record goes with the mesh.
 // - Admission (decision 11): CpuData over budget holds a Normal request of a GPU pool's type; a High one passes with one
 //   overrun line naming CpuData; the held one is admitted once the walk brought CpuData under its budget.
 // - Decision 12: a budget walk that ends still over budget logs one warning line per crossing, again only after an
@@ -552,6 +553,91 @@ TEST(CpuDataCrossPoolTest, ACachedMeshInsideItsModelEntrysWaitIsEvictedUnderCpuD
 	EXPECT_EQ(world.Stats().BlasBuilt, builtBefore);
 	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u) << "its buffers released";
 	EXPECT_EQ(world.Device.GetLiveBlasCount(), 0u) << "its BLAS released";
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+namespace
+{
+// A cooked model of GUID ModelGuid over the cooked mesh of MeshGuid's model (its `mesh:#flat`, CModelTestWorld::AddCookedModel's),
+// the mesh a hard dependency of it: a second model of one mesh. The model's id.
+SAssetId64 AddCookedModelOver (test::CModelTestWorld& Models, const SGuid& ModelGuid, const SGuid& MeshGuid)
+{
+	const SAssetId64 modelId = MakeAssetId64(SAssetId { ModelGuid, 0u });
+	const SAssetId64 meshId = MakeAssetId64(SAssetId { MeshGuid, MakeSubId(FlatMeshLabel) });
+	SCookedModel model;
+	model.Imports = { { MeshGuid, MakeSubId(FlatMeshLabel) } };
+	model.MeshImport = 0u;
+	std::vector<uint8> header;
+	EXPECT_TRUE(WriteCookedModel(model, header));
+	Models.World.AddAsset(modelId, Models.ModelIndex, { test::CModelTestWorld::ChunkText(header) }, EChunkCodec::None,
+		assets::detail::FindRefTypeId(ModelTypeName));
+	Models.World.Catalog.AddHardDependency(modelId, meshId);
+	return modelId;
+}
+}
+
+// [47] with a shared record (M9b decision 15, sub-piece K1): two Cached models over one Cached mesh, inside their entries' 600
+// Updates (each entry holds a GPU use of the mesh, and both models name one BLAS record), are evicted under CpuData pressure:
+// the mesh's Unload (IGeometryPool::Remove) releases the shared record and the buffers whatever the two entries hold; no
+// instance names them, and both entries' later ReleaseBlas and RemoveGpuUse are no-ops. Seen failing with Remove leaving the
+// records over its mesh: the shared record's BLAS stayed counted and named by both models.
+TEST(CpuDataCrossPoolTest, TwoCachedModelsSharingABlasRecordAreEvictedWithTheirCachedMeshAndTheRecordUnderCpuDataPressure)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CGpuSceneWorld world;
+	const SAssetId64 firstId = world.Models.AddCookedModel(TestGuid(411u), 2u);
+	const SAssetId64 secondId = AddCookedModelOver(world.Models, TestGuid(412u), TestGuid(411u));
+	graphics::CGpuGeometryPool& pool = world.Scene.GetGeometry();
+	HAsset first;
+	HAsset second;
+	HAsset meshSlot;
+	{
+		const SAssetId64 ids[] = { firstId, secondId };
+		CStreamableHandle handle = world.World().Get().Request(std::span<const SAssetId64>(ids));
+		ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+		const TAssetPtr<graphics::SRenderModel> a = handle.Get<graphics::SRenderModel>(0u);
+		const TAssetPtr<graphics::SRenderModel> b = handle.Get<graphics::SRenderModel>(1u);
+		ASSERT_TRUE(a.IsReady() && b.IsReady());
+		ASSERT_EQ(a->Mesh.Handle, b->Mesh.Handle) << "one mesh";
+		first = a.GetSlot();
+		second = b.GetSlot();
+		meshSlot = a->Mesh.Handle;
+		const graphics::SSceneInstance instances[] = { test::InstanceOf(a, 1u), test::InstanceOf(b, 2u) };
+		ASSERT_TRUE(world.FramesUntilDrawn(std::span<const graphics::SSceneInstance>(instances), 2u));
+		ASSERT_NE(pool.FindBlas(first), nullptr);
+		ASSERT_EQ(pool.FindBlas(second), pool.FindBlas(first)) << "one record";
+		ASSERT_EQ(world.Stats().BlasBuilt, 1u);
+	}
+	(void)world.Frame();   // undrawn: both entries keep their use and the record; the Pump made the models and the mesh Cached
+	ASSERT_EQ(assets::detail::GetState(first), EAssetState::Cached);
+	ASSERT_EQ(assets::detail::GetState(second), EAssetState::Cached);
+	ASSERT_EQ(assets::detail::GetState(meshSlot), EAssetState::Cached);
+	ASSERT_EQ(pool.GetSlotState(meshSlot).Uses, 2u);
+	ASSERT_GT(world.Stats().BlasBytes, 0u);
+
+	CCpuDataPool& cpu = GetCpuDataPool(world.World().Get());
+	cpu.SetBudgetBytes(0u);
+	(void)world.Frame();   // step 8: CpuData's walk evicts the models and the mesh
+	cpu.SetBudgetBytes(512ull * 1024u * 1024u);
+	EXPECT_FALSE(world.World().Table.IsLive(first));
+	EXPECT_FALSE(world.World().Table.IsLive(second));
+	EXPECT_FALSE(world.World().Table.IsLive(meshSlot));
+	EXPECT_FALSE(pool.GetSlotState(meshSlot).bAdmitted) << "Remove forgot it, whatever its two uses";
+	EXPECT_EQ(world.Stats().BlasBytes, 0u) << "the shared record went with its mesh";
+	EXPECT_EQ(pool.FindBlas(first), nullptr);
+	EXPECT_EQ(pool.FindBlas(second), nullptr);
+	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first)) << "the entries wait for their 600 Updates";
+	ASSERT_TRUE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, second));
+
+	const uint32 builtBefore = world.Stats().BlasBuilt;
+	test::CGpuSceneTestAccess::SkipUpdates(world.Scene, 600u);
+	EXPECT_EQ(world.Frame().TlasInstances, 0u) << "no instance names the freed buffers";
+	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, first)) << "the rule's ReleaseBlas and RemoveGpuUse: no-ops";
+	EXPECT_FALSE(test::CGpuSceneTestAccess::HasModelEntry(world.Scene, second));
+	EXPECT_EQ(world.Stats().BlasBuilt, builtBefore);
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u) << "its buffers released";
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 0u) << "the shared BLAS released, once";
+	EXPECT_EQ(world.Device.CountOps(test::CFakeGeometryDevice::EOp::ReleaseBlas), 1u);
 	EXPECT_EQ(world.Device.Violations, 0u);
 }
 #endif

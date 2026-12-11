@@ -234,7 +234,7 @@ public:
 	}
 
 	// A GPU use of every mesh, then frames until all are published and nothing waits to be written; false after WaitSeconds.
-	// (The pool is not idle until each drawn model has its BLAS, which this does not build.)
+	// (No BLAS is asked for: the pool is idle once they are published, M9b decision 18.)
 	bool UseAll ()
 	{
 		for (const HAsset mesh : MeshSlots)
@@ -675,7 +675,8 @@ void MeasureIdlePump (const SGpuResidencyDesc& Gpu, bool bOverBudget, double& Ou
 	CMeshRun run(Gpu);
 	run.AddMeshes(Count, 64u, 96u);
 	ASSERT_TRUE(run.UseAll());
-	// A BLAS over each mesh (its model's), then the frames up to their compaction (the build's frame + MaxFramesInFlight + 1).
+	// A BLAS over each mesh (its model's), as the GPU scene's Updates ask for them (M9b decision 16: every record asked for,
+	// then the queue served), then the frames up to their compaction (the build's frame + MaxFramesInFlight + 1).
 	std::vector<uint8> opaque(1u, uint8 { 1u });
 	for (uint32 frame = 0u; frame <= graphics::rhi::MaxFramesInFlight + 1u; ++frame)
 	{
@@ -687,6 +688,7 @@ void MeasureIdlePump (const SGpuResidencyDesc& Gpu, bool bOverBudget, double& Ou
 			inputs.OpacitySignature = 1u;
 			(void)run.Pool.EnsureBlas(run.ModelSlots[i], inputs, run.Render);
 		}
+		run.Pool.ServeBlasQueue(run.Render);
 		run.Pool.UpdateCompaction(run.Render);
 		run.Frame();
 	}

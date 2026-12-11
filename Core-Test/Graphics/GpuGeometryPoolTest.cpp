@@ -40,12 +40,15 @@
 //   from its batch's report on, before a tick takes the report in (the cutoff judges in a full Pump's step 3, the pool
 //   takes reports in at its step 8 or the GPU tick).
 // - Empty meshes: used with no Create, no write, null buffers and no BLAS; an empty replacement takes the buffers away.
-// - BLAS (decision 30): EnsureBlas builds once per (model, mesh, published version, opacity) and again on each change, its
-//   opacity flags and section count the build's; compaction at the build's frame + MaxFramesInFlight + 1, in use order;
-//   the pool is not idle while a drawn model lacks its BLAS, and idle while a compaction is pending; a hidden model's kept
-//   use asks for no BLAS, so a mesh published for it leaves the pool idle (G4-6); Remove(mesh) releases the BLAS built from
-//   it; a failed build logs once (saying its model is not drawn, G4-11), is not built again for the same inputs and holds up
-//   no idle.
+// - BLAS (decision 30; M9b decisions 15, 16, 18): a record per (mesh, published version, per-section opacity), built once by
+//   ServeBlasQueue (EnsureBlas only finds or queues it) and again for each new key, its opacity flags and section count the
+//   build's; the models that ask for one key share its record (one build, one entry, released with the last of them; a
+//   mesh replacement rebuilds each record once, whatever its model count; Remove(mesh) releases every record over it;
+//   unequal opacity, even under one signature, is another record); a model whose key changes names no BLAS until its new
+//   record is built; compaction once per record, at its build's frame + MaxFramesInFlight + 1, in the order the records were
+//   made; the pool is not idle while a record waits in the queue, and idle once it is built and while a compaction is
+//   pending; a hidden model asks for nothing, so a mesh published for its kept use leaves the pool idle; a failed build logs
+//   once (saying its model is not drawn, G4-11), is not built again for the same key and holds up no idle.
 // - G3-5: a replacement whose first write fails leaves the version drawn reporting its own payload's ContentVersion.
 // - Detach: the drain waits for the batch in flight, refuses a late Admit, and ReleaseAll leaves no batch, buffer set or
 //   BLAS (placed ranges are the nvrhi device side's: GpuGeometryPoolGpuTest's); a batch never reported counts one timeout
@@ -55,9 +58,9 @@
 //   slot's GpuGeometry column while published, 0 again whenever it drops (G4-7).
 // - M9b's S0: the dev budget seam (decision 14) replaces the budget, which assets::IsOverBudget then reads, and 0 restores
 //   ComputeGpuPoolBudgets' Geometry, moving no charge, and over it a used mesh is never released (nothing kept: KeptBytes
-//   and LruReleases 0; BlasQueued and BlasDeferred read 0 until K1 and K2); FindBlas (decision 16) names the entry
-//   EnsureBlas returned for a model and null for a model with none (never asked, failed, released, a new occupant of its
-//   slot index), building and releasing nothing.
+//   and LruReleases 0; BlasQueued 0 with nothing queued, BlasDeferred 0 until K2); FindBlas (decision 16) names the entry
+//   of the record a model names once it is built and null for a model with none (never asked, failed, released, a new
+//   occupant of its slot index), building and releasing nothing.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
 // into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
 #include <gtest/gtest.h>
@@ -489,8 +492,9 @@ public:
 		Pool.TickCpu(SResidencyContext { Frame + 1u, false, 120u });
 	}
 
-	// EnsureBlas of Model over Mesh's published version, every section opaque but those Transparent names.
-	const SBlasEntry* Blas (HAsset Model, HAsset Mesh, uint64 Signature = 1u, FStringView Name = "Blas", std::vector<uint8> Opaque = {})
+	// EnsureBlas of Model over Mesh's published version (every section opaque unless Opaque says otherwise): its record found
+	// or queued, never built (M9b decision 16); its entry when the record is built already.
+	const SBlasEntry* Ask (HAsset Model, HAsset Mesh, uint64 Signature = 1u, FStringView Name = "Blas", std::vector<uint8> Opaque = {})
 	{
 		const SGeometryBuffers* const buffers = Pool.GetBuffers(Mesh);
 		if (Opaque.empty())
@@ -503,6 +507,15 @@ public:
 		inputs.OpacitySignature = Signature;
 		inputs.DebugName = Name;
 		return Pool.EnsureBlas(Model, inputs, Render);
+	}
+
+	// What the GPU scene's Update does for one drawn model (M9b decision 16): Ask, then the queue served (ServeBlasQueue, the
+	// one build site), then the model's BLAS as the pool holds it now (FindBlas): its entry once built, null otherwise.
+	const SBlasEntry* Blas (HAsset Model, HAsset Mesh, uint64 Signature = 1u, FStringView Name = "Blas", std::vector<uint8> Opaque = {})
+	{
+		(void)Ask(Model, Mesh, Signature, Name, std::move(Opaque));
+		Pool.ServeBlasQueue(Render);
+		return Pool.FindBlas(Model);
 	}
 
 	// The dev seam can shorten decision 26's bound, so a batch can outlive its tick. False in builds without dev tools.
@@ -1566,9 +1579,13 @@ TEST(GpuGeometryPoolTest, AUseThatComesBackBeforeALateReportPublishesKeepsTheMes
 		EXPECT_FALSE(state.bQueued);
 	}
 	EXPECT_EQ(world.Pool.GetResidentBytes(), PlacedOf(a) + PlacedOf(b));
-	EXPECT_FALSE(world.Pool.IsIdle()) << "two drawn models without their BLASes";
-	ASSERT_NE(world.Blas(world.NewSlot("Model A"), meshA), nullptr);
-	ASSERT_NE(world.Blas(world.NewSlot("Model B"), meshB), nullptr);
+	const HAsset modelA = world.NewSlot("Model A");
+	const HAsset modelB = world.NewSlot("Model B");
+	(void)world.Ask(modelA, meshA);
+	(void)world.Ask(modelB, meshB);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "two BLAS records queued (M9b decision 18)";
+	ASSERT_NE(world.Blas(modelA, meshA), nullptr);
+	ASSERT_NE(world.Blas(modelB, meshB), nullptr);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
 	ExpectClean(world);
@@ -2062,7 +2079,7 @@ TEST(GpuGeometryPoolTest, AnEmptyMeshIsUsedWithNoCreateNoWriteNoBuffersAndNoBlas
 
 // ---------------- BLAS (decision 30) ----------------
 
-TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAgainOnEachChange)
+TEST(GpuGeometryPoolTest, ABlasIsBuiltOncePerMeshVersionAndOpacityAndAgainForEachNewKeyAModelAsksFor)
 {
 	CGeometryWorld world;
 	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
@@ -2091,9 +2108,9 @@ TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAg
 	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
 
 	EXPECT_NE(world.Blas(model, meshA, 12u, "Model", { 0u, 0u }), nullptr);
-	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "the opacity changed";
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "the opacity changed: another key's record";
 	world.Tick();
-	EXPECT_EQ(world.Device.CountOps(EOp::ReleaseBlas), 1u) << "a new object per build, the old one released";
+	EXPECT_EQ(world.Device.CountOps(EOp::ReleaseBlas), 1u) << "a new object per key, the old record released with its one model";
 
 	world.Replace(meshA, a2);
 	world.Tick();
@@ -2123,7 +2140,7 @@ TEST(GpuGeometryPoolTest, EnsureBlasBuildsOncePerModelMeshVersionAndOpacityAndAg
 	const SGeometryPoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.BlasBuilt, 5u);
 	EXPECT_EQ(stats.BlasBuiltCooked, 4u) << "the transient's apart";
-	EXPECT_EQ(stats.BlasBytes, world.Device.Blases.back().Bytes) << "one BLAS a model";
+	EXPECT_EQ(stats.BlasBytes, world.Device.Blases.back().Bytes) << "one record a model names";
 	ExpectClean(world);
 }
 
@@ -2169,10 +2186,12 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
 	EXPECT_TRUE(world.Pool.IsIdle());
 
-	// Released (the 600-frame rule) with its use kept: the drawn model lacks its BLAS again, so the pool is not idle; a
-	// failed build of it after that settles again.
+	// Released (the 600-frame rule) with its use kept: no record is asked for, so the pool is idle (M9b decision 18); asked
+	// for again, the new record is queued (not idle), and its failed build settles again.
 	world.Pool.ReleaseBlas(modelA);
-	EXPECT_FALSE(world.Pool.IsIdle());
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Ask(modelA, meshA, 2u, "Model A"), nullptr);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "its record is queued";
 	world.Device.FailBuilds = 1u;
 	EXPECT_EQ(world.Blas(modelA, meshA, 2u, "Model A"), nullptr);
 	EXPECT_TRUE(world.Pool.IsIdle());
@@ -2186,10 +2205,10 @@ TEST(GpuGeometryPoolTest, AFailedBlasBuildLogsOnceIsNotBuiltAgainForTheSameInput
 
 TEST(GpuGeometryPoolTest, AHiddenModelsKeptUseAsksForNoBlasSoAMeshPublishedForItLeavesThePoolIdle)
 {
-	// Cross-piece finding G4-6: decision 26's idle counts the BLASes of the models drawn in the latest Update, not every GPU
-	// use. A model drawn once while its mesh had no published buffers (its write refused: no BLAS can be built) and hidden
-	// since keeps its use until today's 600-Update rule; its mesh published by a reload is used by no drawn model, so the pool
-	// is idle at once. Drawn again, the model gets its BLAS in that Update.
+	// Cross-piece finding G4-6, kept by M9b decision 18: idle asks only that the BLAS queue be empty, never counts GPU uses. A
+	// model drawn once while its mesh had no published buffers (its write refused: no BLAS can be built) and hidden since
+	// keeps its use until today's 600-Update rule; its mesh published by a reload is asked for by no drawn model, so the pool
+	// is idle at once. Drawn again, the model's record is queued and built in that Update.
 	CGeometryWorld world;
 	const test::CLogCapture capture;
 	const SSyntheticMesh first = world.Mesh(60u, 180u, 3u, 1u);
@@ -2208,7 +2227,7 @@ TEST(GpuGeometryPoolTest, AHiddenModelsKeptUseAsksForNoBlasSoAMeshPublishedForIt
 	world.Tick();
 	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
 	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 1u);
-	EXPECT_TRUE(world.Pool.IsIdle()) << "the only use is a hidden model's: no drawn model lacks its BLAS";
+	EXPECT_TRUE(world.Pool.IsIdle()) << "the only use is a hidden model's: nothing is queued";
 	for (uint32 frame = 0u; frame < 3u; ++frame)
 	{
 		world.Tick();
@@ -2235,10 +2254,13 @@ TEST(GpuGeometryPoolTest, CompactionRunsAtTheBuildFramePlusThreeInUseOrderAndThe
 	world.Pool.AddGpuUse(meshA);
 	world.Pool.AddGpuUse(meshB);
 	world.Tick();
-	EXPECT_FALSE(world.Pool.IsIdle()) << "two drawn models without their BLASes";
-	ASSERT_NE(world.Blas(model2, meshB, 1u, "M2"), nullptr);
-	EXPECT_FALSE(world.Pool.IsIdle()) << "one still lacks its BLAS";
-	ASSERT_NE(world.Blas(model1, meshA, 1u, "M1"), nullptr);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "published, and no record asked for yet";
+	(void)world.Ask(model2, meshB, 1u, "M2");
+	(void)world.Ask(model1, meshA, 1u, "M1");
+	EXPECT_FALSE(world.Pool.IsIdle()) << "two records queued";
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_NE(world.Pool.FindBlas(model2), nullptr);
+	ASSERT_NE(world.Pool.FindBlas(model1), nullptr);
 	EXPECT_TRUE(world.Pool.IsIdle()) << "a pending compaction is not work";
 	const uint64 built = world.Pool.GetStats().BlasBytes;
 	const uint64 buildFrame = world.Frame;
@@ -2263,11 +2285,11 @@ TEST(GpuGeometryPoolTest, CompactionRunsAtTheBuildFramePlusThreeInUseOrderAndThe
 	EXPECT_FALSE(entry->bCompactionQueried);
 	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "a compacted BLAS is not built again";
 
-	// A structure that would not shrink stays as built.
+	// A structure that would not shrink stays as built (M3 asks for another opacity than M1's: a record of its own).
 	world.Device.CompactedPercent = 100u;
 	const HAsset model3 = world.NewSlot("M3");
 	world.Pool.AddGpuUse(meshA);   // a second model entry
-	ASSERT_NE(world.Blas(model3, meshA, 1u, "M3"), nullptr);
+	ASSERT_NE(world.Blas(model3, meshA, 2u, "M3", { 0u, 1u }), nullptr);
 	world.Render.FrameNumber += graphics::rhi::MaxFramesInFlight + 1u;
 	world.Pool.UpdateCompaction(world.Render);
 	world.Render.FrameNumber += 1u;
@@ -2307,10 +2329,297 @@ TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheBlasBuiltFromIt)
 	ExpectClean(world);
 }
 
-// M9b decision 16's read after serving: FindBlas names the entry EnsureBlas returned for a model, and null for a model with
-// none - one never asked for, one whose build failed, one whose BLAS was released, a new occupant of a model's slot index,
-// an invalid handle. It reads only: no build, no release, no figure moves. Seen failing with FindBlas answering a failed
-// record's entry.
+// ---------------- Shared BLAS records (M9b decision 15) ----------------
+
+// Two models over one mesh with equal opacity (Demo's Sphere and Light 1 after M9b's deduplication) name one record: one
+// build, for its first asker, one entry both EnsureBlas calls return, released only when both models released it. Seen
+// failing with the lookup never finding a record (a record per model, as before M9b): two builds, two entries.
+TEST(GpuGeometryPoolTest, TwoModelsOverOneMeshWithEqualOpacityShareOneRecordBuiltOnceAndReleasedWithTheLastModel)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("Sphere mesh", a, true);
+	const HAsset sphere = world.AddModel("Sphere", mesh);
+	const HAsset light = world.AddModel("Light 1", mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Pool.AddGpuUse(mesh);   // one use per model entry
+	world.Tick();
+
+	EXPECT_EQ(world.Ask(sphere, mesh, 5u, "Sphere"), nullptr) << "queued: EnsureBlas never builds";
+	EXPECT_EQ(world.Ask(light, mesh, 5u, "Light 1"), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 0u);
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 1u) << "one record for both";
+	world.Pool.ServeBlasQueue(world.Render);
+	const SBlasEntry* const shared = world.Pool.FindBlas(sphere);
+	ASSERT_NE(shared, nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(light), shared) << "one record, one entry";
+	EXPECT_EQ(world.Ask(sphere, mesh, 5u, "Sphere"), shared);
+	EXPECT_EQ(world.Ask(light, mesh, 5u, "Light 1"), shared) << "both EnsureBlas return the same entry";
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "Sphere" })) << "built once, for its first asker";
+	SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.BlasBuilt, 1u);
+	EXPECT_EQ(stats.BlasBuiltCooked, 0u) << "a transient mesh's";
+	EXPECT_EQ(stats.BlasBytes, world.Device.Blases[0].Bytes);
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 1u);
+
+	world.Pool.ReleaseBlas(sphere);
+	EXPECT_EQ(world.Pool.FindBlas(sphere), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(light), shared) << "the other model keeps it";
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::ReleaseBlas), 0u);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, world.Device.Blases[0].Bytes);
+	world.Pool.ReleaseBlas(light);
+	EXPECT_EQ(world.Pool.FindBlas(light), nullptr);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, 0u) << "gone with its last model";
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::ReleaseBlas), Names({ "Sphere" }));
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	ExpectClean(world);
+}
+
+// Unequal opacity over one mesh is two records, and so is unequal opacity under one signature (a signature only finds a
+// record; its bytes confirm it): three builds, each with its model's flags. Seen failing with the bytes left out of the
+// comparison: the third model shared the second's record (opaque flags { 1, 1 } built for { 0, 0 }).
+TEST(GpuGeometryPoolTest, UnequalOpacityOverOneMeshIsTwoRecordsEvenUnderOneSignature)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset opaque = world.AddModel("Opaque", mesh);
+	const HAsset cutout = world.AddModel("Cutout", mesh);
+	const HAsset collision = world.AddModel("Collision", mesh);
+	for (uint32 use = 0u; use < 3u; ++use)
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+	(void)world.Ask(opaque, mesh, 1u, "Opaque", { 1u, 1u });
+	(void)world.Ask(cutout, mesh, 2u, "Cutout", { 1u, 0u });
+	(void)world.Ask(collision, mesh, 1u, "Collision", { 0u, 0u });   // Opaque's signature, other bytes
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
+	EXPECT_EQ(world.Device.Blases[0].OpaqueSections, (std::vector<uint8> { 1u, 1u }));
+	EXPECT_EQ(world.Device.Blases[1].OpaqueSections, (std::vector<uint8> { 1u, 0u }));
+	EXPECT_EQ(world.Device.Blases[2].OpaqueSections, (std::vector<uint8> { 0u, 0u }));
+	const SBlasEntry* const first = world.Pool.FindBlas(opaque);
+	ASSERT_NE(first, nullptr);
+	EXPECT_NE(world.Pool.FindBlas(cutout), first);
+	EXPECT_NE(world.Pool.FindBlas(collision), first);
+	EXPECT_NE(world.Pool.FindBlas(collision), world.Pool.FindBlas(cutout));
+	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, 3u);
+	ExpectClean(world);
+}
+
+// A mesh replacement gives every record over it a new key: each key the models ask for again is built once, whatever its
+// model count (two models sharing one record, a third with other opacity: two builds, not three), each over the new
+// buffers, and the old records go with their models. Seen failing with the lookup never finding a record: three builds.
+TEST(GpuGeometryPoolTest, AMeshReplacementRebuildsEachRecordOnceWhateverItsModelCount)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh a2 = world.Mesh(44u, 132u, 2u, 2u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset m1 = world.AddModel("M1", mesh);
+	const HAsset m2 = world.AddModel("M2", mesh);
+	const HAsset m3 = world.AddModel("M3", mesh);
+	for (uint32 use = 0u; use < 3u; ++use)
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+	const auto askAll = [&world, mesh, m1, m2, m3] ()
+	{
+		(void)world.Ask(m1, mesh, 1u, "M1");
+		(void)world.Ask(m2, mesh, 1u, "M2");
+		(void)world.Ask(m3, mesh, 2u, "M3", { 0u, 1u });
+		world.Pool.ServeBlasQueue(world.Render);
+	};
+	askAll();
+	ASSERT_EQ(world.Device.CountOps(EOp::BuildBlas), 2u) << "two keys";
+	EXPECT_EQ(world.Pool.FindBlas(m1), world.Pool.FindBlas(m2));
+
+	world.Replace(mesh, a2);
+	world.Tick();
+	const uint32 newSet = world.Pool.GetBuffers(mesh)->Gpu.Index;
+	askAll();
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 4u) << "each record rebuilt once";
+	EXPECT_EQ(world.Device.NamesOf(EOp::BuildBlas), Names({ "M1", "M3", "M1", "M3" }));
+	for (size_t blas = 2u; blas < 4u; ++blas)
+	{
+		EXPECT_EQ(world.Device.Blases[blas].Set, newSet) << "built over the new buffers";
+	}
+	ASSERT_NE(world.Pool.FindBlas(m1), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(m1), world.Pool.FindBlas(m2));
+	EXPECT_EQ(world.Pool.FindBlas(m1)->MeshContentVersion, 2u);
+	EXPECT_EQ(world.Pool.FindBlas(m3)->MeshContentVersion, 2u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::ReleaseBlas), Names({ "M1", "M3" })) << "the old records, with their last models";
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 2u);
+	ExpectClean(world);
+}
+
+// Remove(mesh) releases every record over it, shared or not, built or queued: nothing names a BLAS of it, the BLAS bytes
+// drop at once, the structures go at the next tick, a queued record is never built, and the models' later ReleaseBlas are
+// no-ops. Seen failing with Remove leaving the records (EraseBlasesOf a no-op): the shared record's bytes stayed counted.
+TEST(GpuGeometryPoolTest, RemovingAMeshReleasesTheSharedRecordsOverIt)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshB = world.AddMesh("B", b);
+	const HAsset m1 = world.AddModel("M1", meshA);
+	const HAsset m2 = world.AddModel("M2", meshA);
+	const HAsset m3 = world.AddModel("M3", meshA);
+	const HAsset m4 = world.AddModel("M4", meshA);
+	const HAsset other = world.AddModel("Other", meshB);
+	for (uint32 use = 0u; use < 4u; ++use)
+	{
+		world.Pool.AddGpuUse(meshA);
+	}
+	world.Pool.AddGpuUse(meshB);
+	world.Tick();
+	(void)world.Ask(m1, meshA, 1u, "M1");
+	(void)world.Ask(m2, meshA, 1u, "M2");
+	(void)world.Ask(m3, meshA, 2u, "M3", { 1u, 0u });
+	(void)world.Ask(other, meshB, 1u, "Other");
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
+	(void)world.Ask(m4, meshA, 3u, "M4", { 0u, 0u });   // queued when its mesh goes
+	EXPECT_FALSE(world.Pool.IsIdle());
+
+	world.Pool.Remove(meshA);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, world.Device.Blases[2].Bytes) << "only Other's record is left";
+	for (const HAsset model : { m1, m2, m3, m4 })
+	{
+		EXPECT_EQ(world.Pool.FindBlas(model), nullptr);
+	}
+	EXPECT_TRUE(world.Pool.IsIdle()) << "the queued record went with its mesh";
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u) << "never built";
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::ReleaseBlas), Names({ "M1", "M3" }));
+	const size_t ops = world.Device.Ops.size();
+	for (const HAsset model : { m1, m2, m3, m4 })
+	{
+		world.Pool.ReleaseBlas(model);   // the GPU scene's 600-Update rule, later
+	}
+	world.Tick();
+	EXPECT_EQ(world.Device.Ops.size(), ops) << "no-ops";
+	EXPECT_NE(world.Pool.FindBlas(other), nullptr);
+	ExpectClean(world);
+}
+
+// Compaction runs once per record (decision 15: at its build's frame + MaxFramesInFlight + 1), however many models name it:
+// one query, one compaction, and both models see the compacted entry. Seen failing with the lookup never finding a record:
+// two queries and two compactions.
+TEST(GpuGeometryPoolTest, CompactionIsCountedOncePerRecordWhateverItsModelCount)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset m1 = world.AddModel("M1", mesh);
+	const HAsset m2 = world.AddModel("M2", mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	(void)world.Ask(m1, mesh, 1u, "M1");
+	(void)world.Ask(m2, mesh, 1u, "M2");
+	world.Pool.ServeBlasQueue(world.Render);
+	const SBlasEntry* const entry = world.Pool.FindBlas(m1);
+	ASSERT_NE(entry, nullptr);
+	EXPECT_EQ(entry->RequestFrame, world.Frame) << "its build's frame";
+	const uint64 built = entry->Gpu.Bytes;
+	for (uint64 frame = world.Frame; frame <= world.Frame + graphics::rhi::MaxFramesInFlight + 2u; ++frame)
+	{
+		world.Render.FrameNumber = frame;
+		world.Pool.UpdateCompaction(world.Render);
+	}
+	EXPECT_EQ(world.Device.CountOps(EOp::RequestCompaction), 1u);
+	EXPECT_EQ(world.Device.CountOps(EOp::Compact), 1u);
+	EXPECT_EQ(world.Pool.GetStats().Compacted, 1u);
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, built / 2u);
+	EXPECT_EQ(world.Pool.FindBlas(m1), world.Pool.FindBlas(m2));
+	EXPECT_TRUE(world.Pool.FindBlas(m2)->bCompacted);
+	EXPECT_EQ(world.Device.GetLiveBlasCount(), 1u) << "the source released";
+	ExpectClean(world);
+}
+
+// [75]: the pool's idle over two models sharing a record goes true once the record is built, and stays true while both ask
+// for it again (G4-6's per-Update demand, which counts models against built records, would never be idle here). Seen
+// failing with EnsureBlas building at once (M9a's): the pool was idle while the models had asked and nothing was served.
+TEST(GpuGeometryPoolTest, IsIdleOverTwoModelsSharingARecordGoesTrueOnceTheirRecordIsBuilt)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset m1 = world.AddModel("M1", mesh);
+	const HAsset m2 = world.AddModel("M2", mesh);
+	world.Pool.AddGpuUse(mesh);
+	world.Pool.AddGpuUse(mesh);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "two uses' mesh waits to be written";
+	world.Tick();
+	EXPECT_TRUE(world.Pool.IsIdle()) << "published; no record asked for";
+	(void)world.Ask(m1, mesh, 1u, "M1");
+	EXPECT_FALSE(world.Pool.IsIdle());
+	(void)world.Ask(m2, mesh, 1u, "M2");
+	EXPECT_FALSE(world.Pool.IsIdle());
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "their record is built";
+	for (uint32 frame = 0u; frame < 3u; ++frame)
+	{
+		world.Tick();
+		EXPECT_NE(world.Ask(m1, mesh, 1u, "M1"), nullptr);
+		EXPECT_NE(world.Ask(m2, mesh, 1u, "M2"), nullptr);
+		EXPECT_TRUE(world.Pool.IsIdle()) << "frame " << frame;
+	}
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
+	ExpectClean(world);
+}
+
+// A model whose key changes (here its opacity) lets its old record go at once and names no BLAS until its new record is
+// built - an inactive instance in between (decision 16); a model sharing the old record keeps it. Seen failing with the old
+// binding kept until the new record is built: FindBlas still named the old record, and its bytes stayed counted.
+TEST(GpuGeometryPoolTest, AModelWhoseKeyChangesNamesNoBlasUntilItsNewRecordIsBuilt)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset alone = world.AddModel("Alone", mesh);
+	const HAsset shared = world.AddModel("Shared", mesh);
+	const HAsset keeper = world.AddModel("Keeper", mesh);
+	for (uint32 use = 0u; use < 3u; ++use)
+	{
+		world.Pool.AddGpuUse(mesh);
+	}
+	world.Tick();
+	ASSERT_NE(world.Blas(alone, mesh, 1u, "Alone", { 1u, 1u }), nullptr);
+	ASSERT_NE(world.Blas(shared, mesh, 2u, "Shared", { 1u, 0u }), nullptr);
+	ASSERT_NE(world.Blas(keeper, mesh, 2u, "Shared", { 1u, 0u }), nullptr);
+	const SBlasEntry* const kept = world.Pool.FindBlas(keeper);
+	const uint64 sharedBytes = kept->Gpu.Bytes;
+
+	EXPECT_EQ(world.Ask(alone, mesh, 3u, "Alone", { 0u, 1u }), nullptr) << "its new record is queued";
+	EXPECT_EQ(world.Pool.FindBlas(alone), nullptr) << "no BLAS until it is built";
+	EXPECT_EQ(world.Ask(shared, mesh, 3u, "Shared", { 0u, 1u }), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(shared), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(keeper), kept) << "the other model of the old record keeps it";
+	EXPECT_EQ(world.Pool.GetStats().BlasBytes, sharedBytes) << "Alone's old record went at once";
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_NE(world.Pool.FindBlas(alone), nullptr);
+	EXPECT_EQ(world.Pool.FindBlas(shared), world.Pool.FindBlas(alone)) << "both asked for one new key";
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::ReleaseBlas), Names({ "Alone" }));
+	ExpectClean(world);
+}
+
+// M9b decision 16's read after serving: FindBlas names the entry of the record a model names once it is built (what
+// EnsureBlas returns from then on), and null for a model with none - one never asked for, one whose record's build failed
+// (another model asking for that key shares the failure), one whose BLAS was released, a new occupant of a model's slot
+// index, an invalid handle. It reads only: no build, no release, no figure moves. Seen failing with FindBlas answering a
+// failed record's entry.
 TEST(GpuGeometryPoolTest, FindBlasNamesWhatEnsureBlasReturnedAndNullForAModelWithNone)
 {
 	CGeometryWorld world;
@@ -2334,7 +2643,8 @@ TEST(GpuGeometryPoolTest, FindBlasNamesWhatEnsureBlasReturnedAndNullForAModelWit
 	world.Device.FailBuilds = 1u;
 	EXPECT_EQ(world.Blas(failing, meshB, 1u, "Failing"), nullptr);
 	EXPECT_EQ(world.Pool.FindBlas(failing), nullptr) << "its build failed";
-	const SBlasEntry* const other = world.Blas(third, meshB, 1u, "Third");
+	EXPECT_EQ(world.Blas(third, meshB, 1u, "Third"), nullptr) << "Failing's key: its record, failed and settled, is Third's too";
+	const SBlasEntry* const other = world.Blas(third, meshB, 3u, "Third", { 0u });
 	ASSERT_NE(other, nullptr);
 	EXPECT_EQ(world.Pool.FindBlas(third), other);
 
@@ -2371,7 +2681,7 @@ TEST(GpuGeometryPoolTest, FindBlasNamesWhatEnsureBlasReturnedAndNullForAModelWit
 
 // M9b decision 14's dev seam: SetBudgetBytesForTest's Bytes replaces the budget, which assets::IsOverBudget then reads,
 // and 0 restores ComputeGpuPoolBudgets(Desc).Geometry; the seam moves no charge, and the walk over it releases no used mesh
-// (nothing kept: KeptBytes and LruReleases 0; BlasQueued and BlasDeferred read 0 until K1 and K2). Dev builds (the seam is
+// (nothing kept: KeptBytes and LruReleases 0; nothing queued: BlasQueued 0; BlasDeferred 0 until K2). Dev builds (the seam is
 // dev-only, as the texture pool's; Release skips). Seen failing with GetBudgetBytes ignoring the override.
 TEST(GpuGeometryPoolTest, TheBudgetSeamReplacesTheBudgetAndZeroRestoresTheSplitsGeometry)
 {

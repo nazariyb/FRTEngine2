@@ -260,7 +260,7 @@ assets::TAssetPtr<graphics::SRenderModel> LoadModel (CGpuSceneWorld& World, std:
 }
 
 // As LoadModel, but the model's mesh has no RT stream, as a cook for a target without an RHI writes it (RtLayout None, no
-// flag, no RtVertices chunk): its buffers publish with their sections, and EnsureBlas builds nothing over them.
+// flag, no RtVertices chunk): its buffers publish with their sections, and no BLAS record is made over them.
 assets::TAssetPtr<graphics::SRenderModel> LoadModelWithoutRtStream (CGpuSceneWorld& World, std::vector<CStreamableHandle>& Handles, uint32 N)
 {
 	test::CModelTestWorld& models = World.Models;
@@ -627,9 +627,16 @@ TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSame
 	inputs.OpaqueSections = opaque;
 	inputs.OpacitySignature = 1u;
 	inputs.DebugName = "Model A";
+	// The GPU scene's Update for the model (M9b decision 16): its record asked for, the queue served, its BLAS read.
+	const auto blas = [&world, model, &inputs] ()
+	{
+		(void)world.Pool.EnsureBlas(model, inputs, world.Render);
+		world.Pool.ServeBlasQueue(world.Render);
+		return world.Pool.FindBlas(model);
+	};
 	world.Pool.AddGpuUse(mesh);
 	world.Tick();
-	ASSERT_NE(world.Pool.EnsureBlas(model, inputs, world.Render), nullptr);
+	ASSERT_NE(blas(), nullptr);
 	const uint32 firstSet = world.Pool.GetBuffers(mesh)->Gpu.Index;
 	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 3u) << "the test's span, the version's and the published view's";
 
@@ -651,10 +658,10 @@ TEST(GeometryBudgetPressureTest, AVersionTheLruReleasedIsWrittenAgainFromTheSame
 	EXPECT_TRUE(set.AtPublish[1] == a.IndexBytes);
 	EXPECT_TRUE(set.AtPublish[2] == a.RtVertexBytes);
 	const uint32 built = world.Pool.GetStats().BlasBuilt;
-	ASSERT_NE(world.Pool.EnsureBlas(model, inputs, world.Render), nullptr);
+	ASSERT_NE(blas(), nullptr);
 	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, built + 1u) << "built once over the new buffers";
 	EXPECT_EQ(world.Device.Blases.back().Set, buffers->Gpu.Index) << "the build's input: the new set";
-	ASSERT_NE(world.Pool.EnsureBlas(model, inputs, world.Render), nullptr);
+	ASSERT_NE(blas(), nullptr);
 	EXPECT_EQ(world.Pool.GetStats().BlasBuilt, built + 1u) << "a second ask builds nothing";
 	world.Pool.ReleaseBlas(model);
 	ExpectClean(world);
