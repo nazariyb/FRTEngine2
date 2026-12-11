@@ -271,6 +271,16 @@ class StepsNameSteps(unittest.TestCase):
         code, ran, _, failed = self.run_gate('--steps=captures with SyncLoadPolicy=Fail')
         self.assertEqual((code, ran, failed), (0, [], []))
 
+    def test_the_blas_deferred_capture_is_a_step_of_the_full_modes_development_captures_alone(self):
+        """M9b decision 43 item 1 (sub-piece K2): BLAS_DEFERRED_CAPTURE's step follows its template's captures in its
+        configuration, its name holding no comma (which --steps splits at), and no other configuration has one."""
+        code, ran, _, failed = self.run_gate('--steps=capture Demo raster*(Development)')
+        self.assertEqual((code, failed), (0, []))
+        self.assertEqual(ran, ['capture Demo raster (Development)', 'capture Demo raster at BlasBuildsPerFrame=1 (Development)'])
+        code, _, _, failed = self.run_gate('--steps=capture Demo raster at BlasBuildsPerFrame=1 (Debug)')
+        self.assertEqual(code, 1)
+        self.assertEqual([name for name, _ in failed], ["--steps 'capture Demo raster at BlasBuildsPerFrame=1 (Debug)'"])
+
 
 class DocsPlaceholders(unittest.TestCase):
     """The docs step fails on any [[ in Docs/Assets.md, naming its line (M9a decision 56)."""
@@ -1531,6 +1541,88 @@ class GeometryLines(unittest.TestCase):
                                                           'log')
             scratch = verify.Gate.MODULE_RELOAD_FIGURES_LINE.search(reload_line(builds=2, transient=transients))
             self.assertEqual(self.gate.check_module_reload_figures(name, scratch, 'log', scratch=True)[2], 2, 'a scratch copy\'s unsaved edit builds')
+
+
+class BlasDeferredCapture(unittest.TestCase):
+    """M9b decisions 17, 34 and 43 (sub-piece K2): the geometry line's deferred BLAS builds are 0 in every template run at the
+    default BlasBuildsPerFrame (check_asset_loads' geometry line, check_geometry_line, check_packaged_geometry), and the full
+    verify's BLAS_DEFERRED_CAPTURE step - Demo's raster capture in place at BlasBuildsPerFrame=1, byte-equal to the default
+    capture of the same run - reads the derived deferred count (blas_deferred_at_one: the template's BLAS records less one)
+    with blas built unchanged, and the default capture's frame (check_capture_frames), its spp count never compared."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+
+    @staticmethod
+    def counts(name):
+        cooked, meshes = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+        return cooked, meshes, cooked + meshes
+
+    def run_text(self, name, deferred, blas=None):
+        """A dev host's run of Name with a renderer (its idle, textures, geometry and exit lines), the world built once."""
+        cooked, meshes, drawn = self.counts(name)
+        return ('[assets] idle at frame 7: loaded 133 (data 0, raw 4, material 34, texture 73, model 11, mesh 10), failed 0, sync loads 0\n'
+                '[assets] textures: claimed 73 (distinct), published 73 (distinct), replaced 0, failed 0, issue-order breaks 0, '
+                'claim-order breaks 0, uploaded 120.0 MiB, peak staging 64.0 MiB\n'
+                + geometry_line(drawn, cooked, meshes, blas=blas, deferred=deferred)
+                + '[assets] exit: released 0 game payloads, 0 leaked\n')
+
+    def test_the_step_has_its_own_constant_and_the_derived_figure_is_the_blas_records_less_one(self):
+        self.assertEqual(verify.BLAS_DEFERRED_CAPTURE, ('Demo', 'Raster', 'Development'))
+        self.assertEqual(verify.BLAS_DEFERRED_ARGUMENTS, ('-Assets:BlasBuildsPerFrame=1',))
+        self.assertIn(verify.BLAS_DEFERRED_CAPTURE[0], verify.CAPTURED_IN_PLACE)
+        self.assertIn(verify.BLAS_DEFERRED_CAPTURE[2], verify.CAPTURE_CONFIGS)
+        self.assertIn((verify.BLAS_DEFERRED_CAPTURE[1], True), [(kind, exact) for kind, _, exact in verify.CAPTURE_KINDS], 'a byte-exact kind')
+        self.assertFalse(any('BlasBuildsPerFrame' in argument for argument in verify.CAPTURE_ARGUMENTS), 'decision 40: the one recipe stays')
+        self.assertEqual((verify.Gate.blas_deferred_at_one('Demo'), verify.Gate.blas_deferred_at_one('Blank')), (8, 3))
+        for name in verify.TEMPLATES:
+            self.assertEqual(verify.Gate.blas_deferred_at_one(name), self.counts(name)[2] - 1, name)
+
+    def test_deferred_is_zero_at_the_default_in_every_geometry_check(self):
+        for name in verify.TEMPLATES:
+            cooked, meshes, drawn = self.counts(name)
+            with self.subTest(name=name):
+                self.assertNotIn('deferred', self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes), 'log', name, 0))
+                self.assertIn('blas built', self.gate.check_asset_loads(self.run_text(name, 0), 'log', textures_line=True))
+                self.assertIn('imports 0', self.gate.check_packaged_geometry(geometry_line(drawn, cooked, meshes), 'log', name, renderer=True))
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes, deferred=1), 'log', name, 0)
+                self.assertIn('deferred 1, not 0', str(failure.exception))
+                with self.assertRaises(verify.StepFailed):
+                    self.gate.check_asset_loads(self.run_text(name, 1), 'log', textures_line=True)
+                with self.assertRaises(verify.StepFailed):
+                    self.gate.check_packaged_geometry(geometry_line(drawn, cooked, meshes, deferred=1), 'log', name, renderer=True)
+
+    def test_the_deferred_run_reads_the_derived_count_with_blas_built_unchanged(self):
+        for name in verify.TEMPLATES:
+            cooked, meshes, drawn = self.counts(name)
+            deferred = verify.Gate.blas_deferred_at_one(name)
+            with self.subTest(name=name):
+                self.assertIn(f'blas built {drawn} (deferred {deferred})',
+                              self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes, deferred=deferred), 'log', name, 0, deferred=deferred))
+                self.assertIn(f'blas built {drawn}', self.gate.check_asset_loads(self.run_text(name, deferred), 'log', textures_line=True,
+                                                                                 geometry_of=(name, 0), deferred=deferred))
+                for wrong in (0, deferred - 1, deferred + 1):
+                    with self.subTest(deferred=wrong), self.assertRaises(verify.StepFailed) as failure:
+                        self.gate.check_asset_loads(self.run_text(name, wrong), 'log', textures_line=True, geometry_of=(name, 0), deferred=deferred)
+                    self.assertIn(f'deferred {wrong}, not {deferred}', str(failure.exception))
+                with self.assertRaises(verify.StepFailed, msg='blas built moved'):
+                    self.gate.check_asset_loads(self.run_text(name, deferred, blas=drawn - 1), 'log', textures_line=True, geometry_of=(name, 0),
+                                                deferred=deferred)
+
+    def test_the_capture_frames_must_be_equal_and_the_spp_count_is_reported_only(self):
+        def line(frame, spp):
+            return (f'[automation] capture requested at frame {frame} ({spp} spp accumulated) camera 4.900000,2.200000,-1.500000 '
+                    f'rotation 0.000000,0.000000,0.000000\n')
+        detail = self.gate.check_capture_frames(line(400, 401), line(400, 393), 'default.log', 'deferred.log')
+        self.assertIn('frame 400 in both', detail)
+        self.assertIn('401 spp at the default, 393 at BlasBuildsPerFrame=1, not compared', detail)
+        with self.assertRaises(verify.StepFailed) as failure:
+            self.gate.check_capture_frames(line(400, 401), line(401, 401), 'default.log', 'deferred.log')
+        self.assertIn('captured at frame 401 at BlasBuildsPerFrame=1, at frame 400 at the default', str(failure.exception))
+        for default, deferred in ((line(400, 1), ''), ('', line(400, 1))):
+            with self.assertRaises(verify.StepFailed):
+                self.gate.check_capture_frames(default, deferred, 'default.log', 'deferred.log')
 
 
 class ModuleReloadStep(unittest.TestCase):

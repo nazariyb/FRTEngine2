@@ -844,6 +844,16 @@ CAPTURE_KINDS = (
     ('Raster', ('-Render:RenderMode=Raster',), True),
     ('PathTraced', ('-Render:RenderMode=Raytracing',), False),
 )
+# M9b decisions 17 and 43 (sub-piece K2): the full verify's permanent guard that a BLAS waiting in the GpuGeometry pool's queue
+# moves no raster pixel. One more capture of BLAS_DEFERRED_CAPTURE's template, raster kind and configuration, over the run's
+# shared DDC, warm from that template's captures, with BLAS_DEFERRED_ARGUMENTS after the recipe: one BLAS build per Update, so
+# every BLAS of the first Updates but one waits while its model is drawn in raster, an inactive TLAS instance. It must equal
+# the captures step's default capture of the same run byte for byte, at the same frame (the capture line's spp count, which
+# each landing BLAS resets in every render mode, is not compared), and its geometry line read blas built as at the default
+# and deferred = that count less one (one build an Update, every record asked for before the queue first runs dry: Demo 8,
+# blas_deferred_at_one). Its own constant: CAPTURE_ARGUMENTS and CAPTURE_KINDS stay decision 40's one recipe.
+BLAS_DEFERRED_CAPTURE = ('Demo', 'Raster', 'Development')
+BLAS_DEFERRED_ARGUMENTS = ('-Assets:BlasBuildsPerFrame=1',)
 
 # cl.exe crashes now and then on some machines with these, and a retry builds (internal compiler errors,
 # corrupt PCH reads); any other error fails the build at once.
@@ -2179,7 +2189,7 @@ class Gate:
         return note
 
     def check_asset_loads(self, text, log, data=None, raw=None, released=None, materials=None, textures=None, textures_line=False,
-                          deterministic=False, line_textures=None, models=None, meshes=None, geometry_of=None):
+                          deterministic=False, line_textures=None, models=None, meshes=None, geometry_of=None, deferred=0):
         """What one editor or game run of a template whose output is Text loaded (M6 verification V12, V21, V23, V24): no
         LOAD00x line; the "[assets] idle at frame" line with failed 0 and sync loads 0 (M7 decision 5: every load of a
         template run, its materials included, ran inside a loading phase), and with Data data assets and tables, Raw raw
@@ -2188,10 +2198,11 @@ class Gate:
         dev host with a renderer, M8 decision 31) the GpuTextures pool's exit line, claimed and published equal to
         Line_textures (a run that claimed more after its first idle: a scratch copy's texture edits) or else to Textures when
         given, failed 0, issue-order breaks 0 and, Deterministic (a scripted capture run), claim-order breaks 0, and the
-        GpuGeometry pool's, its imports the builds line's - with Geometry_of ((template, module reloads): an in-place run
-        that edits nothing, M9a decision 44) its counts exactly (check_geometry_line); no MIG002 line (check_no_mig002); the exit
-        line with 0 leaked, and at least Released game payloads released when given. Returns the idle line's counts as a
-        detail text, or raises StepFailed."""
+        GpuGeometry pool's, its imports the builds line's and its deferred BLAS builds Deferred (M9b decision 34: 0 in every run
+        at the default BlasBuildsPerFrame, where no template asks for more than 16 BLASes in an Update; the BLAS_DEFERRED_CAPTURE
+        run gives its own) - with Geometry_of ((template, module reloads): an in-place run that edits nothing, M9a decision 44)
+        its counts exactly (check_geometry_line); no MIG002 line (check_no_mig002); the exit line with 0 leaked, and at least
+        Released game payloads released when given. Returns the idle line's counts as a detail text, or raises StepFailed."""
         problem = next((line.strip() for line in text.splitlines() if self.LOAD_PROBLEM.search(line)), None)
         if problem:
             raise StepFailed(f'a load failed: {problem[:160]} (log: {log})')
@@ -2228,9 +2239,10 @@ class Gate:
             builds = self.ASSETS_BUILDS_LINE.search(text)
             if builds and int(geometry['imports']) != int(builds.group(8)):
                 raise StepFailed(f'{geometry.group(0)}: imports {geometry["imports"]}, not the builds line\'s {builds.group(8)} (log: {log})')
+            self.check_deferred_blas(geometry, log, deferred)
             pool += f'; geometry: used {geometry["used"]}, published {geometry["published"]}, blas built {geometry["blas"]}, imports {geometry["imports"]}'
         if geometry_of is not None:
-            pool += '; ' + self.check_geometry_line(text, log, *geometry_of)
+            pool += '; ' + self.check_geometry_line(text, log, *geometry_of, deferred=deferred)
         ended_line = self.ASSETS_EXIT_LINE.search(text)
         if not ended_line:
             raise StepFailed(f'no "[assets] exit: released" line: the asset stage did not report its exit (log: {log})')
@@ -2241,7 +2253,7 @@ class Gate:
         return (f'loaded {loaded} (data {data_count}, raw {raw_count}, material {material_count}, texture {texture_count}, model {model_count}, '
                 f'mesh {mesh_count}), failed 0, sync loads 0, {payloads} released at exit, 0 leaked' + pool)
 
-    def check_geometry_line(self, text, log, name, reloads):
+    def check_geometry_line(self, text, log, name, reloads, deferred=0):
         """M9a decision 44 (piece V9): the GpuGeometry pool's exit line of a run of Name with a renderer that edits nothing (in
         place, read-only; a packaged run's is check_packaged_geometry's) and whose world was built 1 + Reloads times (each
         module reload builds it again, decision 44): every mesh the world draws used and published, each exactly once per
@@ -2253,8 +2265,9 @@ class Gate:
         its transients' buffers; the hidden portal quad never had any); and one BLAS per BLAS record, which since M9b's C4
         (decision 15: a record per mesh, published version and per-section opacity, shared by the models over one mesh with
         equal opacity) follows the meshes on the templates: blas built = used, its cooked ones TEMPLATE_GLTF_MODELS (Demo with
-        one reload: published and blas built 3 + 6 + 6 = 15; 17 before C4, one per drawn model). Returns a detail text, or
-        raises StepFailed."""
+        one reload: published and blas built 3 + 6 + 6 = 15; 17 before C4, one per drawn model), of them Deferred deferred
+        (M9b decision 34: the builds that waited in the queue; 0 at the default BlasBuildsPerFrame, the BLAS_DEFERRED_CAPTURE
+        run's blas_deferred_at_one). Returns a detail text, or raises StepFailed."""
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
@@ -2271,7 +2284,26 @@ class Gate:
             raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(wrong) + f' ({name}\'s {models} cooked meshes and {TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0)} '
                              f'drawn transient meshes, one BLAS record each, its world built {1 + reloads} time(s): TEMPLATE_GLTF_MODELS, '
                              f'TEMPLATE_DRAWN_TRANSIENT_MESHES; log: {log})')
-        return f'geometry exact for {1 + reloads} world build(s): used {used} (cooked {cooked}, transient {transient}), blas built {blas}'
+        self.check_deferred_blas(geometry, log, deferred)
+        return (f'geometry exact for {1 + reloads} world build(s): used {used} (cooked {cooked}, transient {transient}), blas built {blas}'
+                + (f' (deferred {deferred})' if deferred else ''))
+
+    @staticmethod
+    def check_deferred_blas(geometry, log, expected):
+        """M9b decision 34 (sub-piece K2): the geometry line's deferred BLAS builds (Geometry, an ASSETS_GEOMETRY_LINE match) are
+        Expected - 0 in every template run at the default BlasBuildsPerFrame (16: no template asks for more BLASes in one Update),
+        or the BLAS_DEFERRED_CAPTURE run's derived figure; StepFailed otherwise."""
+        if int(geometry['deferred']) != expected:
+            raise StepFailed(f'{geometry.group(0)}: deferred {geometry["deferred"]}, not {expected} ('
+                             + ('BlasBuildsPerFrame=1 builds one BLAS an Update: every BLAS record of the template but the first waits'
+                                if expected else 'at the default BlasBuildsPerFrame no BLAS of a template waits') + f'; log: {log})')
+
+    @staticmethod
+    def blas_deferred_at_one(name):
+        """M9b decision 43: the deferred BLAS builds of Name's run in place at BlasBuildsPerFrame=1 - its BLAS records (one per drawn
+        mesh, decision 15: TEMPLATE_GLTF_MODELS + TEMPLATE_DRAWN_TRANSIENT_MESHES) less the first, built in the Update that asked:
+        the world's records are all asked for before the one-a-Update queue runs dry (Demo 3 + 6 - 1 = 8, Blank 0 + 4 - 1 = 3)."""
+        return TEMPLATE_GLTF_MODELS.get(name, 0) + TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) - 1
 
     def build_counts(self, text, log):
         """(run, ddc hits, state hits, state appends, main-thread state hits, images decoded) of the "[assets] builds:" line
@@ -3512,8 +3544,76 @@ class Gate:
                 label = f'capture {name} {"raster" if exact else "path traced"} ({config})'
                 complete &= self.step(label, self.capture_step, config, name, exe, arguments, cwd, kind,
                                       kind_arguments, exact, needs=needs)
+            # M9b decision 43 item 1 (sub-piece K2): the BLAS queue at one build an Update moves no raster pixel. Not a
+            # baseline: judged against the default capture the step above took in this run.
+            if (name, config) == (BLAS_DEFERRED_CAPTURE[0], BLAS_DEFERRED_CAPTURE[2]):
+                self.step(f'capture {name} raster at BlasBuildsPerFrame=1 ({config})', self.blas_deferred_capture, config, name, exe,
+                          arguments, cwd, needs=needs)
         if self.record:
             self.store_baselines(config, complete)
+
+    # The capture line every scripted capture prints (Engine/Automation.cpp): the frame it was taken at and the samples the
+    # path tracer had accumulated by then.
+    CAPTURE_REQUESTED_LINE = re.compile(r'^\[automation\] capture requested at frame (\d+) \((\d+) spp accumulated\)', re.MULTILINE)
+
+    def check_capture_frames(self, default_text, deferred_text, default_log, deferred_log):
+        """M9b decision 43 item 1: the BLAS_DEFERRED_CAPTURE run's capture line names the frame of the default capture's of
+        the same run (Default Text, Deferred Text: their outputs); its spp count, which each BLAS landing later resets in every
+        render mode (a scene change), is reported, never compared. Returns a detail text, or raises StepFailed."""
+        lines = [self.CAPTURE_REQUESTED_LINE.search(text) for text in (default_text, deferred_text)]
+        for line, log in zip(lines, (default_log, deferred_log)):
+            if not line:
+                raise StepFailed(f'no "[automation] capture requested at frame" line (log: {log})')
+        default, deferred = lines
+        if default.group(1) != deferred.group(1):
+            raise StepFailed(f'captured at frame {deferred.group(1)} at BlasBuildsPerFrame=1, at frame {default.group(1)} at the default: '
+                             f'a capture waits for idle and the frame, never the queue, decides when (logs: {default_log}, {deferred_log})')
+        return (f'frame {default.group(1)} in both ({default.group(2)} spp at the default, {deferred.group(2)} at BlasBuildsPerFrame=1, '
+                f'not compared)')
+
+    def blas_deferred_capture(self, log, config, name, exe, arguments, cwd):
+        """M9b decisions 17 and 43 item 1 (sub-piece K2), BLAS_DEFERRED_CAPTURE: Name's raster capture in place in Config at
+        BlasBuildsPerFrame=1 (BLAS_DEFERRED_ARGUMENTS after the recipe), over the run's shared DDC, warm from the captures step's
+        runs of Name, judged against that step's default capture of the same run (its first take; when that step left none -
+        left out by --steps, or its run failed before writing - this step takes the default capture first): the PNG and PFM
+        byte for byte (agree's exact rule), the capture line's frame equal (check_capture_frames: the spp count reported only),
+        the loads, textures and geometry exact as at the default (check_asset_loads, check_geometry_line: blas built unchanged)
+        but deferred blas_deferred_at_one(Name), and a warm DDC's builds (check_shared_ddc_builds). Returns a detail text, or
+        raises StepFailed."""
+        del log   # each capture has its own log
+        if not Path(exe).exists():
+            raise StepFailed(f'no {exe}')
+        kind = BLAS_DEFERRED_CAPTURE[1]
+        kind_arguments = next(arguments_ for kind_, arguments_, _ in CAPTURE_KINDS if kind_ == kind)
+        captures = self.run_dir / 'Captures' / config
+        default = captures / f'{name}-{kind}-1'
+        default_log = self.logs / f'capture-{log_name(f"{name} {kind} ({config})")}.log'
+        notes = []
+        if not all(path.exists() for path in (default.with_suffix('.png'), default.with_suffix('.pfm'), default_log)):
+            default = captures / f'{name}-{kind}-default'
+            warmth = self.take_ddc_warmth(name)
+            gpu, default_log = self.take_capture(config, exe, arguments, cwd, default, kind_arguments, f'{name} {kind} ({config}) beside BlasBuildsPerFrame=1')
+            self.note_gpu(gpu)
+            self.check_shared_ddc_builds(name, Path(default_log).read_bytes().decode('utf-8', errors='replace'), default_log, warmth)
+            notes.append('the default capture taken by this step (the captures step left none in this run)')
+        deferred = self.blas_deferred_at_one(name)
+        base = captures / f'{name}-{kind}-BlasBuildsPerFrame1'
+        warmth = self.take_ddc_warmth(name)
+        gpu, deferred_log = self.take_capture(config, exe, arguments, cwd, base, kind_arguments, f'{name} {kind} ({config}) at BlasBuildsPerFrame=1',
+                                              extra_arguments=BLAS_DEFERRED_ARGUMENTS)
+        self.note_gpu(gpu)
+        text = Path(deferred_log).read_bytes().decode('utf-8', errors='replace')
+        loaded = self.check_asset_loads(text, deferred_log, data=TEMPLATE_DATA.get(name), raw=ENGINE_FONTS, materials=TEMPLATE_MATERIALS.get(name),
+                                        textures=TEMPLATE_TEXTURES.get(name), textures_line=True, deterministic=True,
+                                        models=TEMPLATE_MODELS.get(name), meshes=TEMPLATE_MESHES.get(name), geometry_of=(name, 0),
+                                        deferred=deferred)
+        builds = self.check_shared_ddc_builds(name, text, deferred_log, warmth)
+        frames = self.check_capture_frames(Path(default_log).read_bytes().decode('utf-8', errors='replace'), text, default_log, deferred_log)
+        same, detail = self.agree(base, default, True)
+        if not same:
+            raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; a model '
+                             f'whose BLAS waits must be drawn in raster as at the default (M9b decision 17; logs: {default_log}, {deferred_log})')
+        return '; '.join([f'identical to the default capture ({detail}), {frames}, deferred {deferred}', loaded, f'builds {builds}'] + notes)
 
     def note_gpu(self, gpu):
         """Every capture of a run comes from one GPU, the one its baselines are judged by."""
@@ -4198,10 +4298,12 @@ class Gate:
         """M9a (decisions 38, 44, 52; piece R9b): a packaged run's GpuGeometry exit line, which every configuration prints
         (zeros where no pool is installed, as in a headless host): imports 0, since packaged Release reads cooked meshes and
         runs no Assimp, and with a renderer the template's cooked meshes used, one per glTF model its world loads
-        (TEMPLATE_GLTF_MODELS), none without one. Returns a detail text, or raises StepFailed."""
+        (TEMPLATE_GLTF_MODELS), none without one, and no deferred BLAS build (M9b decision 34: the default BlasBuildsPerFrame).
+        Returns a detail text, or raises StepFailed."""
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the asset stage did not report its geometry at exit (log: {log})')
+        self.check_deferred_blas(geometry, log, 0)
         cooked, transient, imports = int(geometry['cooked']), int(geometry['transient']), int(geometry['imports'])
         expected = TEMPLATE_GLTF_MODELS.get(name, 0) if renderer else 0
         if imports or cooked != expected:
