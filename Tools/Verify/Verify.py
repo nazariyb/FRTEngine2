@@ -373,11 +373,14 @@ TEMPLATE_DRAWN_TRANSIENTS = {'Demo': 7, 'Blank': 4}
 # M9a (decision 44; piece V9): the models and the meshes the idle line counts ("[assets] idle at frame ... model <o>, mesh
 # <s>), ..."), transients' slots included: the cooked glTF models the world loads (TEMPLATE_GLTF_MODELS, each one frt.Model and
 # its one frt.Mesh, mesh:#flat), the drawn transients (TEMPLATE_DRAWN_TRANSIENTS, each a transient frt.Model naming a transient
-# frt.Mesh) and the portal quad's model and mesh where the world has a portal: Demo 3 + 7 + 1 = 11, Blank 0 + 4 = 4. The quad is
-# counted because its world's first extraction registers it in frame 1 and the idle line comes from the second Pump after
-# BuildWorld on (CAssetStage::NoteWorldBuilt), after that frame - in every host with a renderer; a headless host has no
-# extraction, and the only headless template run is Blank's, which has no portal. Seen as "model 11, mesh 11" and "model 4,
-# mesh 4" in R9b's in-place, capture, launcher, headless and packaged runs (stage 4).
+# frt.Mesh) and the portal quad's model and mesh where the world has a portal: Demo 3 + 7 + 1 = 11, Blank 0 + 4 = 4. M9b
+# (decision 23; piece PQ): the quad is counted because it is registered at BuildWorld - graphics::BuildPortalMeshes, which
+# every host with a renderer (the editor's BuildEditWorld, the Launcher's buildGame, a module reload's too) calls inside the
+# "BuildWorld" loading phase, right after the game's BuildWorld - and the idle line comes from the second Pump after BuildWorld
+# on (CAssetStage::NoteWorldBuilt); extraction registers nothing (decision 25). M9a registered it in frame 1's extraction, also
+# before the idle line, so no count moved. A headless host builds no quad, and the only headless template run is Blank's, which
+# has no portal. Seen as "model 11, mesh 11" and "model 4, mesh 4" in R9b's in-place, capture, launcher, headless and packaged
+# runs (M9a stage 4), and in PQ's in-place smokes.
 TEMPLATE_PORTAL_QUADS = {'Demo': 1, 'Blank': 0}
 TEMPLATE_MODELS = {name: TEMPLATE_GLTF_MODELS[name] + TEMPLATE_DRAWN_TRANSIENTS[name] + TEMPLATE_PORTAL_QUADS[name] for name in TEMPLATES}
 TEMPLATE_MESHES = dict(TEMPLATE_MODELS)

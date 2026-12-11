@@ -51,19 +51,18 @@ struct SRenderModel;
  *     Lights.Add(sky);
  *     // ... existing CEntity scan ...
  *     ExtractLights(World, Lights);
+ *
+ * All three read only (M9b decision 25): they take a const world, whose views (CWorld::View()
+ * const) create no pool - a missing one is an empty iteration - and reach each pool's const
+ * accessor, so neither the world's pool count nor any pool's change version moves and
+ * downstream change detection stays meaningful.
  */
 
-/**
- * Appends one SLight per enabled entity holding Comp_WorldTransform + Comp_Light.
- *
- * Takes a non-const world only because pools are created on demand. Nothing is written:
- * the views request their components by const reference, so the pools' change versions
- * are left alone and downstream change detection stays meaningful.
- */
-FRT_CORE_API void ExtractLights (CWorld& InWorld, TArray<SLight>& OutLights);
+/** Appends one SLight per enabled entity holding Comp_WorldTransform + Comp_Light. */
+FRT_CORE_API void ExtractLights (const CWorld& InWorld, TArray<SLight>& OutLights);
 
 /** Appends one SPortal per enabled entity holding Comp_WorldTransform + Comp_Portal. */
-FRT_CORE_API void ExtractPortals (CWorld& InWorld, TArray<SPortal>& OutPortals);
+FRT_CORE_API void ExtractPortals (const CWorld& InWorld, TArray<SPortal>& OutPortals);
 
 
 /** One drawable, in the form the acceleration-structure build needs. */
@@ -105,7 +104,8 @@ struct SMeshInstance
  *
  * So the caller decides refit-versus-rebuild from the pool's structural version:
  *
- *     const uint64 structural = World.Pool<Comp_RenderModel>().GetStructuralVersion();
+ *     const TComponentPool<Comp_RenderModel>* pool = World.FindPool<Comp_RenderModel>();
+ *     const uint64 structural = pool != nullptr ? pool->GetStructuralVersion() : 0u;
  *     if (structural != LastStructural) { rebuild; LastStructural = structural; }
  *     else                             { refit transforms in place; }
  *
@@ -121,7 +121,7 @@ struct SMeshInstance
  * far from the origin.
  */
 FRT_CORE_API void ExtractMeshInstances (
-	CWorld& InWorld,
+	const CWorld& InWorld,
 	const Vector3r& InOrigin,
 	TArray<SMeshInstance>& OutInstances);
 
