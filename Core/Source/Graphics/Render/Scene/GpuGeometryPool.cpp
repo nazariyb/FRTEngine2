@@ -94,7 +94,9 @@
  * build site (first builds and rebuilds alike: a rebuild is the new key's record), unlimited per frame, from the queue's
  * head in order; a record whose last model released it left the queue then, and one whose mesh's published version is not
  * its PublishSerial any more (the mesh removed, its buffers released by the LRU or a replacement) leaves it unbuilt when
- * served, so no build reads released buffers. A build that failed (one line per record: its model is not drawn, as the GPU
+ * served, so no build reads released buffers. Nor is one built over a mesh with no GPU use (a kept version never has a BLAS,
+ * decision 6; no GPU scene path asks for one: a model lets its record go before its use): asked for again once a use is
+ * back, it joins the queue again. A build that failed (one line per record: its model is not drawn, as the GPU
  * scene emits no raster draw and no TLAS instance for a model without its BLAS, decision 36) is settled, not queued, and not
  * tried again for its key. UpdateCompaction walks the records in the order they were made and compacts each once, at its
  * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
@@ -1201,8 +1203,8 @@ struct CGpuGeometryPool::SImpl
 	 * to PendingReleases (destroyed at the next TickGpu, behind the fences), the version is Admitted again with its CPU
 	 * streams, so the slot stays Ready and the next use writes it again from them. No built (or failed) BLAS record names a
 	 * kept version (decision 6: the GPU scene releases a model's BLAS before its use, and a shared record goes with its last
-	 * model), so none goes with it; a record still queued over it is dropped unbuilt when served (decision 16). Returns the
-	 * bytes freed.
+	 * model; serving builds none over a mesh with no GPU use, IsBuildable), so none goes with it; a record still queued over
+	 * it is dropped unbuilt when served (decision 16). Returns the bytes freed.
 	 */
 	template <typename TMore>
 	uint64 ReleaseKept (TMore&& More)
@@ -1714,13 +1716,16 @@ struct CGpuGeometryPool::SImpl
 	}
 
 	// Whether serving builds Record now: its mesh still holds the version it was keyed by, published with buffers, with an RT
-	// stream. Otherwise (the mesh removed, its buffers released by the LRU, a replacement published) it leaves the queue
-	// unbuilt, so no build reads released buffers (decision 16's queue lifetimes; a record its last model released left the
-	// queue then).
+	// stream, and a GPU use. Otherwise (the mesh removed, its buffers released by the LRU, a replacement published) it leaves
+	// the queue unbuilt, so no build reads released buffers (decision 16's queue lifetimes; a record its last model released
+	// left the queue then). A mesh with no GPU use is kept, and a kept version never has a BLAS (decision 6): no GPU scene path
+	// gets here (a model holds a use of its mesh while it names a record, and lets the record go before the use), so a record
+	// over a kept version is a caller's that dropped the last use first; it is not built, and joins the queue again when asked
+	// for once a use is back (EnsureBlas).
 	[[nodiscard]] bool IsBuildable (const SBlasRecord& Record) const
 	{
 		const auto it = Entries.find(Record.MeshKey);
-		if (it == Entries.end())
+		if (it == Entries.end() || it->second.Uses == 0u)
 		{
 			return false;
 		}
@@ -2418,11 +2423,17 @@ const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBla
 			std::copy_n(Inputs.OpaqueSections.begin(), std::min(Inputs.OpaqueSections.size(), sections), record->OpaqueSections.begin());
 			record->DebugName = FString(!Inputs.DebugName.IsEmpty() ? Inputs.DebugName : FStringView(version.Name));
 			impl.BlasByLookup[lookup].push_back(record);
-			record->bQueued = true;
-			impl.BlasQueue.push_back(record);
 		}
 		record->Models.push_back(Model);
 		impl.BlasByModel[modelKey] = record;
+	}
+	// A record neither built, failed nor queued goes to the queue's tail: a new one, or one serving dropped unbuilt while its
+	// mesh had no GPU use (IsBuildable) and asked for again. Serving drops a record for no other reason a key still asked for
+	// names: the others change the key (a new PublishSerial) or leave no published buffers (no record, above).
+	if (!record->bQueued && !record->bAttempted)
+	{
+		record->bQueued = true;
+		impl.BlasQueue.push_back(record);
 	}
 	return record->Entry.Gpu.IsValid() ? &record->Entry : nullptr;
 }

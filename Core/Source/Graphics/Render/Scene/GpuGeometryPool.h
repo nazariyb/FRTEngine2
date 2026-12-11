@@ -237,8 +237,9 @@ public:
 	void TickGpu (const assets::SResidencyContext& Context, CRenderContext& Render) override;
 	uint64 Trim (uint64 BytesToFree, assets::ETrimReason Reason) override;
 	// No used mesh waits to be issued, no batch is in flight and the BLAS queue is empty (M9b decision 18): it holds no record
-	// ServeBlasQueue would build (one whose mesh's version went is dropped unbuilt, no work). A failed build is settled, and a
-	// pending compaction is not work (decision 26). Nothing counts drawn models: a hidden model asks for nothing.
+	// ServeBlasQueue would build (one whose mesh's version went, or whose mesh has no GPU use, is dropped unbuilt: no work). A
+	// failed build is settled, and a pending compaction is not work (decision 26). Nothing counts drawn models: a hidden model
+	// asks for nothing.
 	[[nodiscard]] bool IsIdle () const override;
 	// False from a failed write of Owner's version (from its batch's report on, before a tick takes it in), or the cancel of
 	// a replacement that had superseded its pending one, until another replacement is admitted (true while that one is on
@@ -265,19 +266,20 @@ public:
 	[[nodiscard]] const SGeometryBuffers* GetBuffers (assets::HAsset Mesh) const;
 	// Model's BLAS record for Inputs (M9b decisions 15, 16): never builds. The record of Inputs' mesh, that mesh's published
 	// version (its PublishSerial) and the per-section opaque bytes - found by the opacity signature, confirmed by the bytes,
-	// shared with every model that asks for that key - or a new one, unbuilt, at the BLAS queue's tail; Model names it from
-	// now on, and the record it named before (another key) goes at once with its last model. Its entry once built (by
-	// ServeBlasQueue), else null: queued, failed (settled: never built again for its key), or no published buffers with an
-	// RT stream (then Model names none).
+	// shared with every model that asks for that key - or a new one, unbuilt, at the BLAS queue's tail (so is a record serving
+	// dropped unbuilt while its mesh had no GPU use, asked for again); Model names it from now on, and the record it named
+	// before (another key) goes at once with its last model. Its entry once built (by ServeBlasQueue), else null: queued,
+	// failed (settled: never built again for its key), or no published buffers with an RT stream (then Model names none).
 	const SBlasEntry* EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& Render);
 	// Model names no BLAS record any more (the GPU scene's 600-Update rule, or a model whose mesh changed); the record goes
 	// with its last model (queued: out of the queue; built: its BLAS released at the next tick). An unknown model: nothing.
 	void ReleaseBlas (assets::HAsset Model);
 	// The one BLAS build site (M9b decision 16): builds the BLAS queue's records from its head, first in first out, while this
 	// call's builds are under SGpuResidencyDesc::BlasBuildsPerFrame (0: unlimited; until M9b's sub-piece K2 applies that
-	// count, every call builds the whole queue); what is left goes first at the next call, in order. A record whose model released it, whose mesh's buffers went or whose PublishSerial is no longer its
-	// mesh's published version leaves the queue unbuilt. CGpuScene::Update calls it once per Update, right after its
-	// EnsureModel loop, so a BLAS built this Update is in this Update's TLAS. Compactions are not builds.
+	// count, every call builds the whole queue); what is left goes first at the next call, in order. A record whose model
+	// released it, whose mesh's buffers went or whose PublishSerial is no longer its mesh's published version leaves the
+	// queue unbuilt, as does one whose mesh has no GPU use (decision 6). CGpuScene::Update calls it once per Update, right
+	// after its EnsureModel loop, so a BLAS built this Update is in this Update's TLAS. Compactions are not builds.
 	void ServeBlasQueue (CRenderContext& Render);
 	// Model's BLAS as the pool holds it now (M9b decision 16): the entry of the record Model names when that record is built,
 	// else null (none, queued, failed, or an unknown model). Reads only: the GPU scene's refresh after ServeBlasQueue.

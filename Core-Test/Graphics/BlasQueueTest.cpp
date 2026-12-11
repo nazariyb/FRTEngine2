@@ -16,6 +16,8 @@
 //   record is queued builds only the new key's record (the old one, still named by a model that did not ask again, leaves
 //   the queue unbuilt); a queued record whose mesh's buffers the LRU released is dropped unbuilt, and builds nothing over
 //   released buffers.
+// - No BLAS over a kept version (decision 6), whatever the caller's order: a record queued over a mesh whose last use went is
+//   not built while the mesh is kept, holds no idle, and is built once a use is back and its model asks again.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 (no BLAS over unpublished or released
 // buffers). How each was seen to fail is in the case's comment. Not in Headless, whose Core compiles no pool.
 #include <gtest/gtest.h>
@@ -441,6 +443,51 @@ TEST(BlasQueueTest, AQueuedRecordWhoseMeshTheLruReleasedIsDropped)
 	ASSERT_NE(world.Pool.FindBlas(model), nullptr);
 	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
 	EXPECT_EQ(world.Device.Blases[0].Set, newSet);
+	world.Pool.ReleaseBlas(model);
+	ExpectClean(world);
+}
+
+// Decision 6 against the queue: a record queued over a mesh whose last use then went is not built while the mesh is kept,
+// so no BLAS names a kept version (the LRU's walk asserts it before it releases one); it holds no idle. With the use back
+// (the kept buffers re-used, no write), the same key asked for again joins the queue again and is built once over those
+// buffers. No GPU scene path drops a use before its model's record (the scene releases the BLAS first); the pool's rule
+// holds for any caller. Seen failing with serving blind to the use count: the record was built over the kept version; and
+// with a dropped record left out of the queue when asked for again: never built.
+TEST(BlasQueueTest, AQueuedRecordWhoseMeshLostItsLastUseIsNotBuiltUntilAUseIsBack)
+{
+	CQueueWorld world;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const HAsset mesh = world.AddMesh("A", a);
+	const HAsset model = world.NewSlot("Model");
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	const uint32 set = world.Pool.GetBuffers(mesh)->Gpu.Index;
+	(void)world.Ask(model, mesh, "Model");
+	ASSERT_FALSE(world.Pool.IsIdle());
+	world.Pool.RemoveGpuUse(mesh);
+	ASSERT_TRUE(world.Pool.GetSlotState(mesh).bKept);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a record over a kept version is no work";
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 0u);
+	world.Pool.ServeBlasQueue(world.Render);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 0u) << "no BLAS over a kept version";
+	EXPECT_EQ(world.Pool.FindBlas(model), nullptr);
+	EXPECT_EQ(world.Ask(model, mesh, "Model"), nullptr) << "asked for while still kept";
+	EXPECT_TRUE(world.Pool.IsIdle());
+	world.Pool.ServeBlasQueue(world.Render);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 0u);
+
+	world.Pool.AddGpuUse(mesh);
+	EXPECT_FALSE(world.Pool.GetSlotState(mesh).bKept);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh)->Gpu.Index, set) << "the kept buffers re-used";
+	EXPECT_EQ(world.Ask(model, mesh, "Model"), nullptr);
+	EXPECT_FALSE(world.Pool.IsIdle()) << "the same key, asked for again: queued again";
+	EXPECT_EQ(world.Pool.GetStats().BlasQueued, 1u);
+	world.Pool.ServeBlasQueue(world.Render);
+	ASSERT_NE(world.Pool.FindBlas(model), nullptr);
+	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 1u);
+	EXPECT_EQ(world.Device.Blases[0].Set, set) << "over the buffers it was keyed by";
+	EXPECT_TRUE(world.Pool.IsIdle());
 	world.Pool.ReleaseBlas(model);
 	ExpectClean(world);
 }
