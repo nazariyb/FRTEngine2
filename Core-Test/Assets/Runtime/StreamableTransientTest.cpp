@@ -1,6 +1,6 @@
 // Transients and handle payloads in the streamable manager (Assets/Runtime/StreamableManager.h; AssetManager-Design §8.5,
-// §8.7, §8.11, §8.14; M9a decisions 2 and 34; piece S0c) over the fake catalog, the fake I/O backend and the test asset
-// types (FakeCatalog.h, TestAssetTypes.h). Invariants:
+// §8.7, §8.11, §8.14; M9a decisions 2 and 34; piece S0c; M9b decisions 19-22, piece DT) over the fake catalog, the fake I/O
+// backend and the test asset types (FakeCatalog.h, TestAssetTypes.h). Invariants:
 // - ETransientPublish::Now: RegisterTransient decodes and finalizes on the calling thread, so its handle is complete when
 //   the call returns - Ready, with no I/O, no Pump and no wait - and each import (STransientImport) is a hard dependency
 //   pinned with a private ref while the transient lives, answered to its Finalize by its authored id (ResolveId, FindSlot)
@@ -9,7 +9,19 @@
 //   read load's owner, and its request walks each import's closure when it registers, as a request's walk does - an
 //   import admission held starts - so a wait on its handle finalizes the imports' dependencies too. An import whose slot Failed reaches the type, which decides (the test model keeps it); a Now
 //   transient whose Decode or Finalize fails publishes its Failed placeholder with one LOAD001 line, as a read load fails.
-// - Two identical registrations are two slots sharing one Id64, which no id lookup finds (no deduplication).
+// - Deduplication (M9b decision 19): a registration identical to one still held - its identity, its type, its chunk bytes
+//   and its imports (authored id and slot, in order) - shares that live slot, Now and Pump alike, through the manager's one
+//   transient index; no id lookup finds it all the same. Held means a public or an in-flight ref, or a private ref from a
+//   held transient that imports it, so a doomed transient (its holders released, waiting for the next Pump) is never shared:
+//   the new registration takes its identity over and the doomed slot is freed at the next Pump, outside the index - a world
+//   dropped and built again registers every transient anew, Pump or no Pump between. A Now registration shares only a
+//   settled (Ready or Failed) slot: one identical to a Pump-form slot still decoding registers apart, outside the index, with
+//   no collision line, while a Pump-form one shares it, pinning it as its own registration did, and both turn Ready
+//   together. A registration whose bytes differ from a held one of its identity registers apart with one collision line;
+//   one whose import is another slot of the same identity registers apart with none. A transient a leaked ref keeps through
+//   UnloadAll is never shared afterwards. Over budget (CpuData, or the pool its type charges), a registration, shared or
+//   not, is neither held by admission nor logged as an overrun, and a Pump-form model over a shared mesh still decoding pins
+//   it (no walk, no LOAD line) and turns Ready with it, as at M9a.
 // - A Now registration inside Finalize asserts (§8.11's nested rule; in a child process the parent waits for with a
 //   deadline, so a missing assert fails the test instead of hanging the suite).
 // - A registration inside an SNoTransientScope (M9b decisions 25, 34) asserts in dev builds, naming the innermost scope
@@ -296,29 +308,177 @@ TEST(StreamableTransient, AnImportWhoseSlotFailedReachesItsTypeWhichDecidesAndAN
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "going logs nothing";
 }
 
-// No deduplication (§8.14; M9b's): two registrations of one identity are two slots sharing its Id64, Now and Pump alike, and
-// neither is found by that id.
-TEST(StreamableTransient, TwoIdenticalRegistrationsAreTwoSlotsSharingAnId64ThatNoIdLookupFinds)
+// M9b decision 19: a registration identical to one still held shares its live slot, Now and Pump alike (the Pump one while it
+// still decodes) - one decode, one Finalize, one payload, a public ref per handle - and no id lookup finds it. Released by
+// one handle it stays; released by both, the next Pump frees it. Seen failing at M9a's RegisterTransient (two slots).
+TEST(StreamableTransient, TwoIdenticalRegistrationsShareOneLiveSlot)
 {
 	CStreamableTestWorld world;
+	uint64 params = 7u;
 	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
 	{
 		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
-		CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same", {}, publish);
-		CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same", {}, publish);
+		world.Types.ResetCounters();
+		CStreamableHandle first = Register(world, params, test::STestAssetTypes::BlobIndex, "same", {}, publish);
+		CStreamableHandle second = Register(world, params, test::STestAssetTypes::BlobIndex, "same", {}, publish);
+		++params;
 		ASSERT_TRUE(first.WaitUntilComplete(10.0));
 		ASSERT_TRUE(second.WaitUntilComplete(10.0));
-		EXPECT_NE(first.GetSlot(), second.GetSlot()) << "one slot per call";
+		const HAsset slot = first.GetSlot();
+		EXPECT_EQ(second.GetSlot(), slot) << "one live slot";
 		EXPECT_EQ(first.GetId(), second.GetId()) << "one derived identity";
-		EXPECT_EQ(world.Table.GetId64(first.GetSlot()), first.GetId());
-		EXPECT_EQ(world.Table.GetId64(second.GetSlot()), first.GetId());
-		EXPECT_FALSE(world.Table.Find(first.GetId()).IsValid());
+		EXPECT_EQ(world.Table.GetId64(slot), first.GetId());
+		EXPECT_FALSE(world.Table.Find(first.GetId()).IsValid()) << "transients stay out of the id map";
 		EXPECT_FALSE(assets::detail::FindResident(first.GetId()).IsValid());
-		EXPECT_EQ(world.TextOf(first.GetSlot()), "same");
-		EXPECT_EQ(world.TextOf(second.GetSlot()), "same");
-		world.Handles.push_back(std::move(first));
-		world.Handles.push_back(std::move(second));
+		EXPECT_EQ(world.TextOf(slot), "same");
+		EXPECT_EQ(world.Types.Blob.Decodes, 1u) << "the second registration decodes nothing";
+		EXPECT_EQ(world.Types.Blob.Finalizes, 1u);
+		EXPECT_EQ(world.CountOf(slot, ESlotCount::Public), 2u) << "one public ref per handle";
+		first.Release();
+		world.Pump();
+		ASSERT_TRUE(world.Table.IsLive(slot)) << "the other handle holds it";
+		EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+		second.Release();
+		world.Pump();
+		EXPECT_FALSE(world.Table.IsLive(slot)) << "freed at the next Pump once neither holds it";
 	}
+}
+
+// M9b decision 19's confirmation: a registration whose identity matches a held one but whose chunks differ in one byte (a
+// 64-bit collision, or equal streams with other sections) gets a slot of its own, outside the index, with one collision line
+// in dev builds; a third registration, identical to the first, still shares the first (the index kept naming it). Two
+// registrations whose imports differ only by slot - the same authored id, another slot of that identity - register apart
+// too, with no collision line. Seen failing with the byte comparison removed (the "samf" registration shared "same").
+TEST(StreamableTransient, ARegistrationThatDiffersFromAHeldOneRegistersApartWithOneCollisionLine)
+{
+	CStreamableTestWorld world;
+	test::CLogCapture capture;
+	CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same");
+	CStreamableHandle other = Register(world, 7u, test::STestAssetTypes::BlobIndex, "samf");
+	ASSERT_TRUE(other.IsComplete());
+	EXPECT_NE(other.GetSlot(), first.GetSlot()) << "its own slot";
+	EXPECT_EQ(other.GetId(), first.GetId()) << "the same identity";
+	EXPECT_EQ(world.TextOf(other.GetSlot()), "samf");
+	EXPECT_EQ(CountLines(capture, "transient identity collision: Test.Transient"), FRT_WITH_DEV_TOOLS ? 1u : 0u);
+	CStreamableHandle third = Register(world, 7u, test::STestAssetTypes::BlobIndex, "same");
+	EXPECT_EQ(third.GetSlot(), first.GetSlot()) << "the index still names the first";
+	CStreamableHandle fourth = Register(world, 7u, test::STestAssetTypes::BlobIndex, "samf");
+	EXPECT_NE(fourth.GetSlot(), other.GetSlot()) << "a slot registered apart is outside the index: never shared";
+	EXPECT_NE(fourth.GetSlot(), first.GetSlot());
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "once per indexed slot";
+
+	// Imports differing by slot alone: two meshes of one identity (the second registered apart: other bytes), each imported
+	// by a model of one identity and one text, under the same authored id.
+	const SAssetId authored = world.Table.GetAssetId(first.GetSlot());
+	const STransientImport ofFirst[] = { { authored, first.GetSlot() } };
+	const STransientImport ofOther[] = { { authored, other.GetSlot() } };
+	const FString text = ModelText("model", { authored.Guid });
+	CStreamableHandle model = Register(world, 8u, test::STestAssetTypes::ModelIndex, text, ofFirst);
+	CStreamableHandle apart = Register(world, 8u, test::STestAssetTypes::ModelIndex, text, ofOther);
+	CStreamableHandle same = Register(world, 8u, test::STestAssetTypes::ModelIndex, text, ofFirst);
+	ASSERT_TRUE(apart.IsComplete());
+	EXPECT_NE(apart.GetSlot(), model.GetSlot()) << "another import slot: registered apart";
+	EXPECT_EQ(ModelOf(apart.GetSlot()).Deps, std::vector<HAsset>({ other.GetSlot() }));
+	EXPECT_EQ(same.GetSlot(), model.GetSlot()) << "the same import slot: shared";
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), FRT_WITH_DEV_TOOLS ? 1u : 0u) << "another import slot is no collision";
+	for (CStreamableHandle* handle : { &first, &other, &third, &fourth, &model, &apart, &same })
+	{
+		world.Handles.push_back(std::move(*handle));
+	}
+}
+
+// M9b decision 19 ([80]): a Pump-form registration identical to a Pump-form slot still decoding shares it, its request pinning
+// the slot as the first's did, and both handles turn Ready in the same round - one decode, one Finalize; released at once,
+// the first leaves the second's wait to finalize it. A Now registration identical to a slot still decoding is Ready on return
+// in a slot of its own, outside the index, with no collision line (its caller expects it complete); a later Now registration
+// shares the indexed Pump-form slot once it is Ready, never the one registered apart. Seen failing with the Now form allowed
+// to match a loading slot (the Now handle was not complete on return).
+TEST(StreamableTransient, APumpRegistrationSharesASlotStillDecodingWhileANowOneRegistersApart)
+{
+	CStreamableTestWorld world;
+	test::CLogCapture capture;
+	world.Types.ResetCounters();
+	CStreamableHandle first = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
+	const HAsset slot = first.GetSlot();
+	ASSERT_FALSE(first.IsComplete());
+	CStreamableHandle second = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump);
+	EXPECT_EQ(second.GetSlot(), slot) << "a Pump registration shares the slot still decoding";
+	EXPECT_FALSE(second.IsComplete());
+	EXPECT_EQ(world.CountOf(slot, ESlotCount::InFlight), 2u) << "each request pins it";
+	CStreamableHandle now = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Now);
+	EXPECT_TRUE(now.IsComplete()) << "Ready on return";
+	EXPECT_NE(now.GetSlot(), slot) << "a slot of its own: the indexed one still decodes";
+	EXPECT_EQ(world.StateOf(now.GetSlot()), EAssetState::Ready);
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u);
+	ASSERT_TRUE(WaitFor(world, [&] { return first.IsComplete() || second.IsComplete(); }));
+	EXPECT_TRUE(first.IsComplete() && second.IsComplete()) << "both turn Ready together";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the shared slot's decode and the Now slot's";
+	CStreamableHandle later = Register(world, 7u, test::STestAssetTypes::BlobIndex, "pumped");
+	EXPECT_EQ(later.GetSlot(), slot) << "the index names the Pump-form slot, not the one registered apart";
+	world.Handles.push_back(std::move(later));
+	world.Handles.push_back(std::move(now));
+
+	// The first handle released before anything finalized: the second's request pins the slot, so its wait finalizes it.
+	CStreamableHandle lone = Register(world, 9u, test::STestAssetTypes::BlobIndex, "lone", {}, ETransientPublish::Pump);
+	CStreamableHandle sharing = Register(world, 9u, test::STestAssetTypes::BlobIndex, "lone", {}, ETransientPublish::Pump);
+	const HAsset loneSlot = lone.GetSlot();
+	EXPECT_EQ(sharing.GetSlot(), loneSlot);
+	lone.Release();
+	ASSERT_TRUE(sharing.WaitUntilComplete(10.0)) << "its own request's pins: the wait finalized the shared slot";
+	EXPECT_EQ(world.StateOf(loneSlot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(loneSlot), "lone");
+	world.Handles.push_back(std::move(first));
+	world.Handles.push_back(std::move(second));
+	world.Handles.push_back(std::move(sharing));
+}
+
+// M9b decision 19: a Failed transient still held is shared like a Ready one - the handle complete on return with its
+// failure, no second decode, no second LOAD001 - Now and Pump alike.
+TEST(StreamableTransient, AnIdenticalRegistrationSharesAHeldFailedTransientWithoutASecondLoad001)
+{
+	CStreamableTestWorld world;
+	test::CLogCapture capture;
+	world.Types.ResetCounters();
+	CStreamableHandle broken = Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh");
+	ASSERT_TRUE(broken.IsComplete());
+	ASSERT_EQ(world.StateOf(broken.GetSlot()), EAssetState::Failed);
+	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+	{
+		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
+		CStreamableHandle again = Register(world, 1u, test::STestAssetTypes::BlobIndex, "fail-decode mesh", {}, publish);
+		EXPECT_EQ(again.GetSlot(), broken.GetSlot()) << "the held Failed slot, shared";
+		EXPECT_TRUE(again.IsComplete());
+		EXPECT_TRUE(again.HasFailures());
+		world.Handles.push_back(std::move(again));
+	}
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "one failed load, one line";
+	world.Handles.push_back(std::move(broken));
+}
+
+// S0's hand-off request 4 (M9b decision 19): UnloadAll leaves a transient a leaked ref holds as a placeholder and forgets the
+// transient index, so an identical registration afterwards gets a new slot, Ready, never the placeholder - Now and Pump.
+TEST(StreamableTransient, ATransientALeakedRefKeepsThroughUnloadAllIsNeverSharedAfterwards)
+{
+	CStreamableTestWorld world;
+	CStreamableHandle leaked = Register(world, 3u, test::STestAssetTypes::BlobIndex, "leaked");
+	const HAsset slot = leaked.GetSlot();
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+	(void)world.Engine().UnloadAll();
+	ASSERT_TRUE(world.Table.IsLive(slot)) << "the leaked ref keeps the slot, a placeholder";
+	EXPECT_NE(world.StateOf(slot), EAssetState::Ready);
+	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+	{
+		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
+		CStreamableHandle fresh = Register(world, 3u, test::STestAssetTypes::BlobIndex, "leaked", {}, publish);
+		ASSERT_TRUE(fresh.WaitUntilComplete(10.0));
+		EXPECT_NE(fresh.GetSlot(), slot) << "a slot of its own";
+		EXPECT_EQ(world.StateOf(fresh.GetSlot()), EAssetState::Ready);
+		EXPECT_EQ(world.TextOf(fresh.GetSlot()), "leaked");
+		world.Handles.push_back(std::move(fresh));
+	}
+	world.Handles.push_back(std::move(leaked));
 }
 
 
@@ -353,11 +513,11 @@ void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expecte
 }
 }
 
-// What a world's BuildWorld does with FromMesh (M9a decision 34): per model a transient mesh (two of the three alike), then a
-// transient model importing it and a catalog material the world holds, the mesh's own handle dropped once the model holds
-// it. The world drops its models: the next Pump frees every transient - none Cached, none found by its id again - and the
-// counts are what they were before the build; the rebuild registers them again with the same resident counts as before
-// the drop (a module reload's rebuild, decision 44).
+// What a world's BuildWorld does with FromMesh (M9a decision 34): per model a transient mesh (two of the three alike, so one
+// slot since M9b's deduplication, decision 19), then a transient model importing it and a catalog material the world holds,
+// the mesh's own handle dropped once the model holds it. The world drops its models: the next Pump frees every transient -
+// none Cached, none found by its id again - and the counts are what they were before the build; the rebuild registers them
+// again with the same resident counts as before the drop (a module reload's rebuild, M9a decision 44, M9b decision 21).
 TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuildLeavesTheSameResidentCounts)
 {
 	CStreamableTestWorld world;
@@ -389,7 +549,7 @@ TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuild
 	std::vector<CStreamableHandle> scene = build();
 	world.Pump();
 	const SResidentCounts built = CountResident(world);
-	EXPECT_EQ(built.Live, empty.Live + 6u) << "three meshes, two of them alike, and three models: one slot each";
+	EXPECT_EQ(built.Live, empty.Live + 5u) << "three meshes, two of them alike (one slot), and three models";
 	EXPECT_GT(built.Charged, empty.Charged);
 	EXPECT_EQ(world.CountOf(materialSlot, ESlotCount::Private), 3u);
 
@@ -397,7 +557,7 @@ TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuild
 	world.Pump();
 	ExpectCounts(CountResident(world), empty, "after the drop");
 	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u) << "never Cached";
-	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 6u);
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 5u);
 	for (const SAssetId64 id : ids)
 	{
 		EXPECT_FALSE(assets::detail::FindResident(id).IsValid()) << "never found again";
@@ -411,6 +571,124 @@ TEST(StreamableTransient, AWorldDropFreesItsTransientsAtTheNextPumpAndItsRebuild
 	{
 		world.Handles.push_back(std::move(handle));
 	}
+}
+
+// M9b decisions 19 and 21's held rule ([73]): a world of FromMesh-like transients (a mesh, a model importing it) dropped and
+// built again with no Pump between registers every transient in a new slot, exactly as with one Pump between - the dropped
+// world's transients are doomed (their holders released), so none is shared - and the two orders end with the same slots
+// live. The old slots are freed at the next Pump, outside the index (the new registrations took their identities over), and
+// a third identical registration shares the newest. Seen failing with every candidate counted as held (the rebuild shared the
+// doomed slots).
+TEST(StreamableTransient, AWorldDroppedAndBuiltAgainWithOrWithoutAPumpBetweenRegistersEveryTransientAnew)
+{
+	struct SBuilt
+	{
+		HAsset Mesh;
+		HAsset Model;
+		CStreamableHandle Handle;
+	};
+	const auto build = [] (CStreamableTestWorld& World)
+	{
+		SBuilt built;
+		CStreamableHandle mesh = Register(World, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+		const SAssetId authored = World.Table.GetAssetId(mesh.GetSlot());
+		const STransientImport imports[] = { { authored, mesh.GetSlot() } };
+		built.Handle = Register(World, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports);
+		built.Mesh = mesh.GetSlot();
+		built.Model = built.Handle.GetSlot();
+		return built;   // the mesh's own handle goes: the model's private ref holds it
+	};
+	uint32 liveAfter[2] = {};
+	for (const bool bPumpBetween : { false, true })
+	{
+		SCOPED_TRACE(bPumpBetween ? "one Pump between" : "no Pump between");
+		CStreamableTestWorld world;
+		const uint32 liveBefore = world.Table.GetLiveCount();
+		SBuilt first = build(world);
+		world.Pump();
+		first.Handle.Release();   // the world drops
+		if (bPumpBetween)
+		{
+			world.Pump();
+			EXPECT_FALSE(world.Table.IsLive(first.Model));
+			EXPECT_FALSE(world.Table.IsLive(first.Mesh));
+		}
+		SBuilt second = build(world);
+		EXPECT_NE(second.Mesh, first.Mesh) << "a new mesh slot";
+		EXPECT_NE(second.Model, first.Model) << "a new model slot";
+		EXPECT_EQ(world.StateOf(second.Model), EAssetState::Ready);
+		EXPECT_EQ(ModelOf(second.Model).Deps, std::vector<HAsset>({ second.Mesh }));
+		world.Pump();
+		EXPECT_FALSE(world.Table.IsLive(first.Model)) << "the old slots are freed at the next Pump";
+		EXPECT_FALSE(world.Table.IsLive(first.Mesh));
+		liveAfter[bPumpBetween ? 1 : 0] = world.Table.GetLiveCount() - liveBefore;
+		CStreamableHandle third = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+		EXPECT_EQ(third.GetSlot(), second.Mesh) << "the index names the newest";
+		world.Handles.push_back(std::move(third));
+		world.Handles.push_back(std::move(second.Handle));
+	}
+	EXPECT_EQ(liveAfter[0], 2u);
+	EXPECT_EQ(liveAfter[0], liveAfter[1]) << "both orders end alike";
+}
+
+// M9b decision 19's held test walks holders: a mesh two models import is shared while one of them is held, even after the
+// other was released (doomed, no Pump yet); once both are released it is doomed too, and an identical registration takes
+// its identity over in a new slot.
+TEST(StreamableTransient, AMeshALiveModelHoldsIsSharedWhileAnotherDoomedModelAlsoHoldsIt)
+{
+	CStreamableTestWorld world;
+	CStreamableHandle mesh = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+	const HAsset meshSlot = mesh.GetSlot();
+	const SAssetId authored = world.Table.GetAssetId(meshSlot);
+	const STransientImport imports[] = { { authored, meshSlot } };
+	CStreamableHandle doomed = Register(world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model a", { authored.Guid }), imports);
+	CStreamableHandle live = Register(world, 21u, test::STestAssetTypes::ModelIndex, ModelText("model b", { authored.Guid }), imports);
+	const HAsset doomedSlot = doomed.GetSlot();
+	mesh.Release();
+	doomed.Release();
+	ASSERT_TRUE(world.Table.IsLive(doomedSlot)) << "no Pump: it waits in the zero queue";
+	EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::Private), 2u) << "both models still hold it";
+	CStreamableHandle again = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+	EXPECT_EQ(again.GetSlot(), meshSlot) << "held through the live model";
+	again.Release();
+	live.Release();   // both holders doomed now
+	CStreamableHandle anew = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+	EXPECT_NE(anew.GetSlot(), meshSlot) << "doomed: a new slot takes its identity over";
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(meshSlot));
+	CStreamableHandle last = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere");
+	EXPECT_EQ(last.GetSlot(), anew.GetSlot());
+	world.Handles.push_back(std::move(anew));
+	world.Handles.push_back(std::move(last));
+}
+
+// A pin of M9a's behaviour (M9b [51]): a Pump-form model whose mesh import is a deduplicated Pump-form mesh still decoding.
+// The model's request pins the import - one in-flight ref more, no walk: no id lookup finds a transient, so no LOAD line -
+// and a wait on the model finalizes the mesh with it, both handles of the shared mesh completing in that wait.
+TEST(StreamableTransient, APumpModelOverASharedMeshStillDecodingPinsItAndTurnsReadyWithIt)
+{
+	CStreamableTestWorld world;
+	test::CLogCapture capture;
+	CStreamableHandle first = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
+	CStreamableHandle shared = Register(world, 10u, test::STestAssetTypes::BlobIndex, "sphere", {}, ETransientPublish::Pump);
+	const HAsset meshSlot = first.GetSlot();
+	ASSERT_EQ(shared.GetSlot(), meshSlot);
+	ASSERT_FALSE(shared.IsComplete());
+	const uint32 pinsBefore = world.CountOf(meshSlot, ESlotCount::InFlight);
+	const SAssetId authored = world.Table.GetAssetId(meshSlot);
+	const STransientImport imports[] = { { authored, meshSlot } };
+	CStreamableHandle model = Register(world, 20u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), imports,
+		ETransientPublish::Pump);
+	EXPECT_EQ(world.CountOf(meshSlot, ESlotCount::InFlight), pinsBefore + 1u) << "pinned, not walked";
+	ASSERT_TRUE(model.WaitUntilComplete(10.0));
+	EXPECT_FALSE(model.HasFailures());
+	EXPECT_EQ(world.StateOf(meshSlot), EAssetState::Ready);
+	EXPECT_TRUE(first.IsComplete() && shared.IsComplete()) << "the mesh's handles completed in the same wait";
+	EXPECT_EQ(ModelOf(model.GetSlot()).Deps, std::vector<HAsset>({ meshSlot }));
+	EXPECT_EQ(CountLines(capture, "LOAD"), 0u);
+	world.Handles.push_back(std::move(first));
+	world.Handles.push_back(std::move(shared));
+	world.Handles.push_back(std::move(model));
 }
 
 
@@ -948,4 +1226,65 @@ TEST(StreamableTransient, APumpTransientsRequestWalksAnAdmissionHeldImportSoAWai
 	EXPECT_FALSE(held.HasFailures());
 	world.Handles.push_back(std::move(held));
 	world.Handles.push_back(std::move(transient));
+}
+
+
+// ---------------- M9b: registrations over budget ----------------
+
+// A pin of M9a's behaviour (M9b [51]), before and after L: a transient registration while CpuData or the pool its type
+// charges (CDependencyPool, as GpuGeometry is a mesh's) is over budget is neither held by admission nor logged as an overrun
+// - its request is admitted before it holds an entry - at Normal and at High, in either form, and so is a registration that
+// shares a slot.
+TEST(StreamableTransient, ARegistrationWhileAPoolIsOverBudgetIsNeitherHeldNorLoggedAsAnOverrun)
+{
+	CDependencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 filler = TestId(1u);
+	world.AddAsset(filler, test::STestAssetTypes::ModelIndex, { "filler model" });   // the model type names no pool: CpuData
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&filler, 1u), ELoadPriority::High));
+	ASSERT_TRUE(world.Handles.back().WaitUntilComplete(10.0));
+	world.Handles.push_back(Register(world, 1u, test::STestAssetTypes::BlobIndex, "charged to the pool"));
+	ASSERT_EQ(pool.Resident, CDependencyPool::ChargePerSlot);
+	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	ASSERT_GT(cpu.GetResidentBytes(), 0u);
+	cpu.SetBudgetBytes(cpu.GetResidentBytes() - 1u);
+	pool.Budget = 0u;
+	ASSERT_TRUE(cpu.IsOverBudget());
+	ASSERT_GT(pool.GetResidentBytes(), pool.GetBudgetBytes());
+
+	test::CLogCapture capture;
+	const uint64 waits = world.Get().GetStats().AdmissionWaitsTotal;
+	uint64 params = 10u;
+	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
+	{
+		for (const ELoadPriority priority : { ELoadPriority::Normal, ELoadPriority::High })
+		{
+			for (const EAssetTypeIndex type : { test::STestAssetTypes::BlobIndex, test::STestAssetTypes::ModelIndex })
+			{
+				SCOPED_TRACE(FString::Format("{} {} {}", publish == ETransientPublish::Now ? "Now" : "Pump",
+					priority == ELoadPriority::High ? "High" : "Normal", type == test::STestAssetTypes::BlobIndex ? "pool" : "CpuData").CStr());
+				const auto registerOne = [&] (uint64 Params)
+				{
+					SAssetHeapBlock bytes = world.Heap.Allocate(5u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+					std::memcpy(bytes.GetData(), "bytes", 5u);
+					return world.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, type, reflect::InvalidTypeId,
+						std::span<const SAssetHeapBlock>(&bytes, 1u), {}, publish, priority);
+				};
+				CStreamableHandle first = registerOne(params);
+				CStreamableHandle second = registerOne(params);
+				++params;
+				EXPECT_EQ(second.GetSlot(), first.GetSlot()) << "shared";
+				ASSERT_TRUE(first.WaitUntilComplete(10.0));
+				ASSERT_TRUE(second.WaitUntilComplete(10.0));
+				EXPECT_EQ(world.StateOf(first.GetSlot()), EAssetState::Ready);
+				EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u);
+				world.Handles.push_back(std::move(first));
+				world.Handles.push_back(std::move(second));
+			}
+		}
+	}
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaitsTotal, waits) << "never held by admission";
+	EXPECT_EQ(CountLines(capture, "is over its budget"), 0u) << "never logged as an overrun";
 }
