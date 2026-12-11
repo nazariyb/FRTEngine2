@@ -144,9 +144,10 @@ struct SAssetStageFigures
  *   manager over CRegistryCatalog or the cooked registry with the stage's Global and Module sets, CAssetManager over both,
  *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, and the
  *   [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count |
- *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), and M8 decision 35's UploadBudgetMB (96),
- *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), which SStreamableDesc::Gpu carries to the renderer's
- *   GpuTextures pool; a host with a GPU pool (not Headless) warns once when IoStagingMB is below 16. It logs `[assets]
+ *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), M8 decision 35's UploadBudgetMB (96),
+ *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), and M9b decision 16's BlasBuildsPerFrame (16; 0 unlimited),
+ *   which SStreamableDesc::Gpu carries to the renderer's GpuTextures and GpuGeometry pools; a host with a GPU pool (not
+ *   Headless) warns once when IoStagingMB is below 16. It logs `[assets]
  *   stage: backend=<name> target=<T> source=ddc|loose`.
  *
  * Pump(Frame), once per frame from CEngine::BeginFrame after input and the worker completions: the manager's full Pump,
