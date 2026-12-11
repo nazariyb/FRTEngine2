@@ -271,11 +271,11 @@ void LogGeometryLine (CAssetStage::SImpl& Stage)
 		assets::GetModelImportsCount(), stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB);
 }
 
-// M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool (the resident figure the
-// manager's admission reads stays the CpuData pool's slots').
+// M9a decision 23's honest CPU total for the exit line: every slot's CPU charge, whatever its pool, which from M9b is the
+// CpuData pool's one sum, its budget's input too (decision 9).
 double ChargedMiB (CStreamableManager& Manager)
 {
-	return static_cast<double>(assets::GetCpuDataPool(Manager).GetChargedBytes()) / (1024.0 * 1024.0);
+	return static_cast<double>(assets::GetCpuDataPool(Manager).GetResidentBytes()) / (1024.0 * 1024.0);
 }
 
 // The leak report's lines ("[assets] leaked ..."), each logged once as a warning of its own; a line Reported holds already

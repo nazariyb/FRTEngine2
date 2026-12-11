@@ -146,10 +146,9 @@ public:
 	void SetFilter (FStringView Text, bool bFailedOnly);
 	void SetSort (ELoadedAssetsSort Sort, bool bDescending);
 
+	// The manager's stats; CpuDataResidentBytes is every slot's CPU charge, what the CpuData budget acts on (M9a decision 23, one
+	// figure from M9b decision 9).
 	[[nodiscard]] const assets::SStreamingStats& GetStats () const noexcept;
-	// Every slot's CPU charge (CCpuDataPool::GetChargedBytes, M9a decision 23), beside the stats' CpuDataResidentBytes (the CpuData
-	// pool's own slots, what its budget acts on).
-	[[nodiscard]] uint64 GetCpuDataChargedBytes () const noexcept;
 	[[nodiscard]] std::span<const SLoadedAssetSet> GetSets () const noexcept;
 	// The "file:line" of each synchronous load counted outside a loading phase, sorted.
 	[[nodiscard]] std::span<const FString> GetSyncLoadLocations () const noexcept;

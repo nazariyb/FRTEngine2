@@ -17,9 +17,13 @@
 // - Failure: a failed or refused group, and buffers that cannot be created (or lack a native resource for I/O), fail their
 //   mesh alone (one LOAD001 line naming it and the model whose mesh it is), with no write issued for buffers never made;
 //   its neighbours publish, its buffers are released and it is not written again before a replacement, which publishes.
-// - Use counts: the last RemoveGpuUse releases the buffers at the next tick (Destroy, behind the frame's fence), and a new
-//   use writes again from the same CPU blocks; a second use and a replacement keep the count and write one set each; a use
-//   that comes back while a late batch is written but not yet published keeps it, and it publishes.
+// - Use counts (M9b decisions 4 and 8): the last RemoveGpuUse keeps the published buffers charged ("kept", with the tick of
+//   that call), and a new use re-uses them with no create and no write; released by the LRU (Trim), they go at the next tick
+//   (Destroy, behind the frame's fence) and a new use writes again from the same CPU blocks; a second use and a replacement
+//   keep the count and write one set each, the replaced set released; a use that comes back while a late batch is written
+//   but not yet published keeps it, and it publishes; a version whose last use went while its write was in flight
+//   publishes, then is kept with that call's tick, and a replacement's Admit releases a kept version (it is stale) and
+//   stays unwritten until a use asks for it.
 // - Unknown owners and stale generations are no-ops for AddGpuUse, RemoveGpuUse, ReleaseBlas, GetBuffers and
 //   GetSlotState; Remove with a write in flight releases only after its report; the ABA: a slot index reused by mesh B
 //   while mesh A's write is in flight: A's report publishes nothing, B publishes its own bytes, A's buffers go after it.
@@ -50,10 +54,10 @@
 //   published; dropped synchronously in Remove); BlasBytes stays out of GetResidentBytes(). The charge is also the owner
 //   slot's GpuGeometry column while published, 0 again whenever it drops (G4-7).
 // - M9b's S0: the dev budget seam (decision 14) replaces the budget, which assets::IsOverBudget then reads, and 0 restores
-//   ComputeGpuPoolBudgets' Geometry, moving no charge; FindBlas (decision 16) names the entry EnsureBlas returned for a
-//   model and null for a model with none (never asked, failed, released, a new occupant of its slot index), building and
-//   releasing nothing; the decision-34 figures not filled before L and K1 (KeptBytes, BlasQueued, LruReleases,
-//   BlasDeferred) read 0.
+//   ComputeGpuPoolBudgets' Geometry, moving no charge, and over it a used mesh is never released (nothing kept: KeptBytes
+//   and LruReleases 0; BlasQueued and BlasDeferred read 0 until K1 and K2); FindBlas (decision 16) names the entry
+//   EnsureBlas returned for a model and null for a model with none (never asked, failed, released, a new occupant of its
+//   slot index), building and releasing nothing.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 throughout (no source freed early, no write
 // into released buffers, no BLAS over unpublished buffers). Headless builds compile no pool.
 #include <gtest/gtest.h>
@@ -1137,7 +1141,12 @@ TEST(GpuGeometryPoolTest, BuffersThatCannotBeCreatedFailTheirMeshAloneWithOneLin
 	ExpectClean(world);
 }
 
-TEST(GpuGeometryPoolTest, TheLastRemoveGpuUseReleasesTheBuffersAtTheNextTickAndANewUseWritesAgainFromTheSameBlocks)
+// M9b decision 4: the last use keeps the published buffers, charged, with the pool's TickSerial of that RemoveGpuUse as its kept
+// tick; a new use re-uses them as they are (no create, no write, the stats' published, uploaded and cooked uploads unmoved)
+// and takes them out of the kept set; the LRU (Trim) releases a kept version - the charge at once, its buffers at the next
+// tick - and a new use then writes it again from the same CPU blocks. How it was seen to fail: at M9a's code the last use
+// released the buffers (GetBuffers null, the charge 0, a Release at the next tick).
+TEST(GpuGeometryPoolTest, TheLastRemoveGpuUseKeepsThePublishedBuffersCharged)
 {
 	CGeometryWorld world;
 	const SSyntheticMesh a = world.Mesh(50u, 150u, 2u, 1u);
@@ -1145,15 +1154,52 @@ TEST(GpuGeometryPoolTest, TheLastRemoveGpuUseReleasesTheBuffersAtTheNextTickAndA
 	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 2u) << "the test's span and the pool's copy";
 	world.Pool.AddGpuUse(mesh);
 	world.Tick();
-	ASSERT_NE(world.Pool.GetBuffers(mesh), nullptr);
+	const SGeometryBuffers* const published = world.Pool.GetBuffers(mesh);
+	ASSERT_NE(published, nullptr);
 	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 3u) << "and the published version's copy";
 	const void* const firstSource = world.Gate.GetIssued()[0].Writes[0].SourceMemory;
+	const uint32 firstSrv = published->Gpu.IndexSrv;
+	const SGeometryPoolStats before = world.Pool.GetStats();
 
+	world.Tick();
+	world.Tick();
+	world.Pool.RemoveGpuUse(mesh);   // the pool's TickSerial: 1 at Attach, + 1 at each of the 3 ticks
+	SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), published) << "still drawable from the same version";
+	EXPECT_TRUE(state.bPublished);
+	EXPECT_TRUE(state.bKept);
+	EXPECT_EQ(state.KeptTick, 4u);
+	EXPECT_EQ(state.Uses, 0u);
+	EXPECT_EQ(state.Bytes, PlacedOf(a)) << "still charged";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), PlacedOf(a));
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, PlacedOf(a));
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u) << "RemoveGpuUse never releases";
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 1u);
+	EXPECT_TRUE(world.Pool.IsIdle()) << "a kept version is no work";
+
+	world.Pool.AddGpuUse(mesh);   // re-used: no write
+	world.Tick();
+	state = world.Pool.GetSlotState(mesh);
+	EXPECT_FALSE(state.bKept);
+	EXPECT_EQ(state.KeptTick, 0u);
+	EXPECT_EQ(state.IndexSrv, firstSrv) << "the same buffers";
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u) << "no create";
+	EXPECT_EQ(world.Gate.GetIssuedCount(), 1u) << "no write";
+	SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Published, before.Published);
+	EXPECT_EQ(stats.UploadedBytes, before.UploadedBytes);
+	EXPECT_EQ(stats.UploadsCooked, before.UploadsCooked);
+	EXPECT_EQ(stats.KeptBytes, 0u);
+
+	// Kept again, then released by the LRU: the charge at once, the buffers at the next tick; written again on a use.
 	world.Pool.RemoveGpuUse(mesh);
-	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr) << "nothing to draw from at once";
-	EXPECT_EQ(world.Pool.GetSlotState(mesh).Bytes, 0u);
-	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u) << "the charge drops at once";
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).KeptTick, 6u) << "a new kept tick: the last one counts";
+	EXPECT_EQ(world.Pool.Trim(1u, ETrimReason::Budget), PlacedOf(a));
+	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
 	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bAdmitted) << "the CPU streams stay";
+	EXPECT_FALSE(world.Pool.GetSlotState(mesh).bKept);
 	EXPECT_EQ(a.Streams.Vertices.Block.GetRefCount(), 2u);
 	EXPECT_EQ(world.Device.CountOps(EOp::Release), 0u) << "released by the next tick, behind its frame's fence";
 	world.Tick();
@@ -1166,14 +1212,115 @@ TEST(GpuGeometryPoolTest, TheLastRemoveGpuUseReleasesTheBuffersAtTheNextTickAndA
 	ExpectSetHolds(world.PublishedSet(mesh), a);
 	const std::vector<CGpuWriteGate::SIssued> issued = world.Gate.GetIssued();
 	ASSERT_EQ(issued.size(), 2u);
-	EXPECT_EQ(issued[1].Writes[0].SourceMemory, firstSource) << "from the same CPU blocks (today's re-upload)";
-	const SGeometryPoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(issued[1].Writes[0].SourceMemory, firstSource) << "from the same CPU blocks";
+	stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.Used, 1u);
 	EXPECT_EQ(stats.Published, 1u) << "distinct meshes";
 	EXPECT_EQ(stats.BuffersCreated, 6u);
 	EXPECT_EQ(stats.Released, 1u);
+	EXPECT_EQ(stats.LruReleases, 1u);
 	EXPECT_EQ(stats.UploadedBytes, 2u * (a.VertexBytes.size() + a.IndexBytes.size() + a.RtVertexBytes.size()));
 	EXPECT_EQ(CheckWrites(world, world.Gate.GetMaxReadBytes()), FString());
+	ExpectClean(world);
+}
+
+// M9b decision 8: Admit of an owner whose current version is kept (a reload) releases it - it is stale - and the replacement
+// stays Admitted, unwritten, until a use asks for it: no write for an unused mesh. A use then writes the replacement alone.
+// How it was seen to fail: without the release in Admit the stale version stayed published and charged (kept) beside the
+// replacement.
+TEST(GpuGeometryPoolTest, AReplacementAdmittedOverAKeptVersionReleasesItAndIsWrittenOnlyWhenAUseAsks)
+{
+	CGeometryWorld world;
+	const SSyntheticMesh first = world.Mesh(20u, 60u, 1u, 1u);
+	const SSyntheticMesh second = world.Mesh(24u, 72u, 1u, 2u);
+	const HAsset mesh = world.AddMesh("A", first);
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	world.Pool.RemoveGpuUse(mesh);
+	ASSERT_TRUE(world.Pool.GetSlotState(mesh).bKept);
+
+	world.Replace(mesh, second);
+	SGeometryPoolSlotState state = world.Pool.GetSlotState(mesh);
+	EXPECT_FALSE(state.bKept);
+	EXPECT_FALSE(state.bPublished) << "the stale version is released at once";
+	EXPECT_FALSE(state.bQueued) << "nothing is written for an unused mesh";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
+	world.Tick();
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "A" }));
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 1u) << "the replacement is not written";
+	EXPECT_EQ(world.Gate.GetIssuedCount(), 1u);
+
+	world.Pool.AddGpuUse(mesh);
+	world.Tick();
+	EXPECT_EQ(world.Device.CountOps(EOp::Create), 2u);
+	ExpectSetHolds(world.PublishedSet(mesh), second);
+	EXPECT_EQ(world.Pool.GetSlotState(mesh).PublishedContentVersion, 2u);
+	EXPECT_EQ(world.Pool.GetStats().Replaced, 0u) << "nothing visible was replaced: the kept version went at the Admit";
+	EXPECT_EQ(world.Pool.GetStats().Released, 1u);
+	ExpectClean(world);
+}
+
+// M9b decision 4 with a write in flight ([44]): a version whose last use goes while its batch writes it publishes as usual
+// and is kept from then on, with the TickSerial of that RemoveGpuUse as its kept tick, whatever tick it publishes in; over
+// budget meanwhile (a pool whose budget is 0: every TickCpu walks), the walk skips it while it is Writing or Written, and
+// releases it only once it published. A queued version whose last use goes is unqueued: nothing is created or written. The
+// budget comes from the attached desc, not the dev budget seam; but only the dev report-timeout seam lets a batch outlive
+// its tick (decision 26's 30 s otherwise), so Release skips this case, as it skips this file's other in-flight cases. How it
+// was seen to fail: at M9a's code the write in flight was released at its report (bReleaseOnReport), never published.
+TEST(GpuGeometryPoolTest, AVersionWhoseLastUseWentWhileItsWriteWasInFlightPublishesThenIsKeptWithThatTick)
+{
+	SGeometryWorldDesc desc;
+	desc.Gpu.DeterministicGpuBudgetMB = 1u;   // a 1 MiB total, all of it the textures' share: geometry's budget is 0
+	desc.Gpu.IoStagingMB = 0u;
+	desc.Gpu.GpuTextureShare = 1.0f;
+	CGeometryWorld world(desc);
+	if (!world.HasSeam())
+	{
+		GTEST_SKIP() << "needs the dev seam: a batch outlives its tick only past decision 26's 30 s otherwise";
+	}
+	ASSERT_EQ(world.Pool.GetBudgetBytes(), 0u);
+	const test::CLogCapture capture;
+	const SSyntheticMesh a = world.Mesh(40u, 120u, 2u, 1u);
+	const SSyntheticMesh queued = world.Mesh(30u, 90u, 1u, 2u);
+	const HAsset meshA = world.AddMesh("A", a);
+	const HAsset meshQ = world.AddMesh("Q", queued);
+	world.Gate.HoldNext(1u);
+	world.Pool.AddGpuUse(meshA);
+	world.TickPastTheSeam();   // TickSerial 2: A's write in flight
+	ASSERT_EQ(world.Pool.GetStats().ReportTimeouts, 1u);
+	world.Pool.AddGpuUse(meshQ);
+	world.Pool.RemoveGpuUse(meshQ);
+	EXPECT_FALSE(world.Pool.GetSlotState(meshQ).bQueued) << "a queued version is unqueued";
+
+	world.Pool.RemoveGpuUse(meshA);   // its kept tick: 2
+	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "still being written";
+	EXPECT_FALSE(world.Pool.GetSlotState(meshA).bKept) << "not kept before it publishes";
+	world.TickCpu();
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 0u) << "over budget, nothing kept yet: the walk skips a version being written";
+	world.Tick();
+	world.Tick();   // TickSerial 4: still held
+	ASSERT_TRUE(world.Gate.Release(0u));
+	world.TickCpu();   // the report taken in (Written), then the walk
+	EXPECT_TRUE(world.Pool.GetSlotState(meshA).bQueued) << "written, not yet published";
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 0u) << "nor one written and not yet published";
+	world.Tick();   // TickSerial 5: published
+	const SGeometryPoolSlotState state = world.Pool.GetSlotState(meshA);
+	EXPECT_TRUE(state.bPublished) << "published as usual";
+	EXPECT_TRUE(state.bKept);
+	EXPECT_EQ(state.KeptTick, 2u) << "the tick of the RemoveGpuUse, not of its publication";
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, PlacedOf(a));
+	EXPECT_EQ(world.Device.NamesOf(EOp::Publish), Names({ "A" }));
+	EXPECT_EQ(world.Device.NamesOf(EOp::Create), Names({ "A" })) << "Q never created";
+
+	world.TickCpu();
+	EXPECT_EQ(world.Pool.GetStats().LruReleases, 1u) << "published: the walk releases it now";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
+	world.Tick();
+	EXPECT_EQ(world.Device.NamesOf(EOp::Release), Names({ "A" }));
+	EXPECT_EQ(CountLines(capture, "GPU geometry writes not reported"), 1u);
 	ExpectClean(world);
 }
 
@@ -1199,14 +1346,17 @@ TEST(GpuGeometryPoolTest, ASecondUseAndAReplacementKeepTheUseCountAndWriteOneBuf
 
 	world.Pool.RemoveGpuUse(mesh);
 	EXPECT_NE(world.Pool.GetBuffers(mesh), nullptr) << "one use left";
+	EXPECT_FALSE(world.Pool.GetSlotState(mesh).bKept);
 	world.Pool.RemoveGpuUse(mesh);
-	EXPECT_EQ(world.Pool.GetBuffers(mesh), nullptr);
+	EXPECT_NE(world.Pool.GetBuffers(mesh), nullptr) << "kept at zero uses (M9b decision 4)";
+	EXPECT_TRUE(world.Pool.GetSlotState(mesh).bKept);
 	world.Pool.RemoveGpuUse(mesh);   // none left: nothing
 	EXPECT_EQ(world.Pool.GetSlotState(mesh).Uses, 0u);
 	world.Tick();
-	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 1u) << "the replaced version's set went; the kept one stays";
 	EXPECT_EQ(world.Pool.GetStats().Used, 1u);
 	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
+	EXPECT_EQ(world.Pool.GetStats().Released, 1u);
 	ExpectClean(world);
 }
 
@@ -2196,9 +2346,9 @@ TEST(GpuGeometryPoolTest, FindBlasNamesWhatEnsureBlasReturnedAndNullForAModelWit
 }
 
 // M9b decision 14's dev seam: SetBudgetBytesForTest's Bytes replaces the budget, which assets::IsOverBudget then reads,
-// and 0 restores ComputeGpuPoolBudgets(Desc).Geometry; the seam moves no charge and releases nothing. The decision-34
-// figures not filled before M9b's L and K1 read 0 meanwhile. Dev builds (the seam is dev-only, as the texture pool's;
-// Release skips). Seen failing with GetBudgetBytes ignoring the override.
+// and 0 restores ComputeGpuPoolBudgets(Desc).Geometry; the seam moves no charge, and the walk over it releases no used mesh
+// (nothing kept: KeptBytes and LruReleases 0; BlasQueued and BlasDeferred read 0 until K1 and K2). Dev builds (the seam is
+// dev-only, as the texture pool's; Release skips). Seen failing with GetBudgetBytes ignoring the override.
 TEST(GpuGeometryPoolTest, TheBudgetSeamReplacesTheBudgetAndZeroRestoresTheSplitsGeometry)
 {
 #if !FRT_WITH_DEV_TOOLS
@@ -2413,17 +2563,24 @@ TEST(GpuGeometryPoolTest, ChargesAndStatsFollowEveryStep)
 	EXPECT_EQ(world.Pool.GetStats().Replaced, 1u);
 
 	world.Pool.RemoveGpuUse(transient);
-	EXPECT_EQ(world.Pool.GetResidentBytes(), 4u * range) << "the last use's release drops the charge at once";
-	EXPECT_EQ(world.Pool.GetStats().Released, 0u + 1u + 1u) << "the replaced version's and the transient's";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 7u * range) << "the last use keeps the transient's buffers charged (M9b decision 4)";
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 3u * range);
+	EXPECT_EQ(world.Pool.GetStats().ResidentCount, 2u);
+	EXPECT_EQ(world.Pool.GetStats().Released, 1u) << "the replaced version's";
 
 	world.Pool.Remove(mesh);
-	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u) << "Remove drops the charge synchronously";
-	EXPECT_EQ(world.Pool.GetStats().ResidentCount, 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 3u * range) << "Remove drops the charge synchronously";
+	EXPECT_EQ(world.Pool.GetStats().ResidentCount, 1u);
 	EXPECT_EQ(world.Pool.GetStats().BlasBytes, 0u);
+	EXPECT_EQ(world.Pool.Trim(1u, ETrimReason::Budget), 3u * range) << "the LRU's release of the kept transient";
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	EXPECT_EQ(world.Pool.GetStats().KeptBytes, 0u);
+	EXPECT_EQ(world.Pool.Trim(~0ull, ETrimReason::Budget), 0u) << "nothing kept is left";
 	world.Tick();
 	EXPECT_EQ(world.Device.GetLiveSetCount(), 0u);
 	stats = world.Pool.GetStats();
-	EXPECT_EQ(stats.Released, 3u) << "the replaced version's, the transient's and the removed mesh's";
+	EXPECT_EQ(stats.Released, 3u) << "the replaced version's, the removed mesh's and the transient's";
+	EXPECT_EQ(stats.LruReleases, 1u) << "the transient's";
 	EXPECT_EQ(stats.BlasBuilt, 1u);
 	EXPECT_EQ(stats.BlasBuiltCooked, 1u);
 	EXPECT_EQ(stats.Failed, 0u);
@@ -2435,8 +2592,8 @@ TEST(GpuGeometryPoolTest, APublishedMeshsChargeIsInItsSlotsGpuGeometryColumnWhil
 {
 	// Decision 23 (cross-piece finding G4-7): a mesh's GPU bytes are recorded in its owner slot's GpuGeometry column while
 	// published - the column the Loaded assets window's Bytes and sort add up with the CPU one - set as it publishes (a
-	// replacement's when it does), and back to 0 whenever the charge drops: the last use's release, Remove, the detach's
-	// ReleaseAll. Admitted or queued, nothing.
+	// replacement's when it does), kept with a kept version (M9b decision 4), and back to 0 whenever the charge drops: the
+	// LRU's release, Remove, the detach's ReleaseAll. Admitted or queued, nothing.
 	constexpr uint32 GpuGeometryColumn = 2u;   // SlotTable.h: CpuData 0, GpuTextures 1, GpuGeometry 2, Audio 3
 	const uint64 range = graphics::rhi::GpuBufferPlacementAlignment;
 	CGeometryWorld world;
@@ -2459,7 +2616,9 @@ TEST(GpuGeometryPoolTest, APublishedMeshsChargeIsInItsSlotsGpuGeometryColumnWhil
 	EXPECT_EQ(column(mesh), world.Pool.GetSlotState(mesh).Bytes);
 
 	world.Pool.RemoveGpuUse(mesh);
-	EXPECT_EQ(column(mesh), 0u) << "the last use's release drops the charge at once";
+	EXPECT_EQ(column(mesh), 4u * range) << "kept: still charged";
+	EXPECT_EQ(world.Pool.Trim(1u, ETrimReason::Budget), 4u * range);
+	EXPECT_EQ(column(mesh), 0u) << "the LRU's release drops the charge at once";
 	world.Pool.AddGpuUse(mesh);
 	world.Tick();
 	EXPECT_EQ(column(mesh), 4u * range) << "written again from the same blocks";

@@ -191,8 +191,14 @@ struct SBlasEntry
  * reports the batch (30 s, decision 26: past it one `[assets] error: GPU geometry writes not reported after 30 s` line and
  * ReportTimeouts + 1) and publishes in use order, all in the same tick; then EnsureModel builds the model's BLAS from the
  * published version (EnsureBlas: unlimited per frame, today's flags, compaction at + 3, committed, decision 30). A use
- * count that reaches zero (today's 600-frame rule) and Remove release through CDevice::Destroy. Owned by CGpuScene;
- * registered, attached and installed by CRenderer::AttachAssets after the GpuTextures pool. Main thread.
+ * count that reaches zero (the GPU scene's 600-Update rule, or 1 Update under budget pressure) releases nothing (M9b
+ * decision 4): the published buffers stay, charged ("kept"), and a new use re-uses them with no write. The pool's LRU (M9b
+ * decision 5) releases kept buffers only under budget pressure - in TickCpu while the pool is over budget, before the
+ * manager's walk over Cached mesh slots, and in Trim up to the bytes asked - least recently used first through EvictsBefore
+ * (Assets/Runtime/EvictionOrder.h), the slot staying Ready with its CPU streams, which the next use writes again. Remove, a
+ * replacement's Admit over a kept version (M9b decision 8) and the detach release kept buffers too; every release goes
+ * through CDevice::Destroy at the next GPU tick. Owned by CGpuScene; registered, attached and installed by
+ * CRenderer::AttachAssets after the GpuTextures pool. Main thread.
  *
  * Unknown owners (a stale scene entry after Remove, a transient freed with its world): AddGpuUse, RemoveGpuUse, ReleaseBlas
  * and GetBuffers of an owner the pool does not hold, or holds under another generation, do nothing (null). An empty mesh is
@@ -247,7 +253,9 @@ public:
 	// A GPU use of Mesh (one per mesh per model entry; first-use order is the write order): its buffers are made and written
 	// at the next GPU tick. An unknown owner: nothing.
 	void AddGpuUse (assets::HAsset Mesh);
-	// Drops one use; at zero the mesh's buffers are released (after any write in flight reported). An unknown owner: nothing.
+	// Drops one use; at zero the mesh is kept (M9b decision 4): its published buffers stay, charged, with the pool's TickSerial
+	// now as its kept tick (a version being written is kept once it publishes; a queued one is unqueued), until the LRU
+	// releases them under budget pressure or a new use re-uses them. It never releases. An unknown owner: nothing.
 	void RemoveGpuUse (assets::HAsset Mesh);
 	// Mesh's published version (decision 33), valid until the pool's next tick or a call that changes Mesh; null when it is
 	// not published, empty, failed or unknown.

@@ -253,9 +253,8 @@ public:
 
 	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
 	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
-	// The bytes of the slots whose pool this is: the input of its budget, eviction and admission. CpuData's counts only the
-	// slots whose type's GetPool() is null; every slot's CPU bytes, a GPU pool's slots' included, are its separate charged
-	// figure (CCpuDataPool::GetChargedBytes, M9a decision 23).
+	// The bytes the pool charges: the input of its budget, eviction and admission. A GPU pool's are its slots' GPU bytes;
+	// CpuData's are every slot's CPU bytes, a GPU pool's slots' included (M9a decision 23; one sum from M9b decision 9).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
 	/**
 	 * Whether the pool's copy of Owner's payload (a GPU pool's resource, written from what its type's Finalize admitted)

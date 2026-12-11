@@ -1143,6 +1143,18 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 				TransientByIdentity.erase(it);
 			}
 		}
+		// M9b decision 13 (G4-2): each Cached owner whose payload names this slot (NamedSlots: what its Finalize took through
+		// FindSlot, NamesAGoneSlot's test, M9a decision 2) answers not Ready, and not resident, from now until revived: the slot
+		// table's dependency-gone bit, which the slot functions read with the state from one load and the revival's state
+		// change clears. A Ready owner holds private refs on what it names, so only Cached ones can be here.
+		for (const uint32 index : CachedSlots)
+		{
+			const SSlotLoad& owner = Loads[index];
+			if (index != Slot.Index && owner.Type != nullptr && std::find(owner.NamedSlots.begin(), owner.NamedSlots.end(), Slot) != owner.NamedSlots.end())
+			{
+				Table.SetDependencyGone(Table.GetHandle(index), true);
+			}
+		}
 		const bool bUnloads = (state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr;
 		if (bUnloads)
 		{

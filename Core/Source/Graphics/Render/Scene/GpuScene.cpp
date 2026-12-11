@@ -13,6 +13,7 @@
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Meta/MigrateTextures.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/TextureType.h"
@@ -533,12 +534,18 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 
 void CGpuScene::ReleaseUndrawnModels ()
 {
-	// Today's rule (decision 25): a model entry no instance drew for 600 Updates releases its BLAS and its GPU use (the pool
-	// releases the mesh's buffers once its last use goes), and goes; a redraw makes a new entry, which adds a use again and
-	// writes again from the resident CPU blocks.
+	// M9a decision 25's rule: a model entry no instance drew for UndrawnModelFrames (600) Updates releases its BLAS, then its
+	// GPU use, and goes; a redraw makes a new entry, which adds a use again and builds its BLAS again. From M9b a mesh's last use
+	// keeps its buffers (the pool's LRU releases them under budget pressure, decision 5), so a redraw within the budget writes
+	// nothing. The BLAS goes first, so a kept version never has one (decision 6). Budget pressure overrides the wait (M9b
+	// decision 7): while the GpuGeometry pool is over budget (assets::IsOverBudget, read here, at the end of Update, after
+	// this Update's publications), an entry no instance drew in this Update goes at once, so its mesh's buffers become kept
+	// and the next TickCpu can release them; an entry drawn in this Update never goes. A count of Updates and the budget's
+	// bytes: deterministic.
+	const uint64 undrawnUpdates = assets::IsOverBudget(Geometry) ? 0u : UndrawnModelFrames;
 	for (auto it = Models.begin(); it != Models.end();)
 	{
-		if (FrameNumber > it->second.LastUsedFrame + UndrawnModelFrames)
+		if (FrameNumber > it->second.LastUsedFrame + undrawnUpdates)
 		{
 			Geometry.ReleaseBlas(it->first);
 			if (it->second.bMeshUsed)

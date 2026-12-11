@@ -95,7 +95,9 @@ bool IsLoadedState (EAssetState State, bool bFailedToo) noexcept
 	return State == EAssetState::Ready || State == EAssetState::Cached || (bFailedToo && State == EAssetState::Failed);
 }
 
-// FindResident and FindLoaded: an id lookup, main thread only (decision 21).
+// FindResident and FindLoaded: an id lookup, main thread only (decision 21). A Cached owner whose payload names a slot that
+// was freed is neither (M9b decision 13, G4-2: the slot table's dependency-gone bit, read with the state from one load) until
+// a request or a revival loads it again.
 HAsset FindInState (SAssetId64 Id, bool bFailedToo) noexcept
 {
 	CSlotTable* const table = GetActive();
@@ -105,7 +107,13 @@ HAsset FindInState (SAssetId64 Id, bool bFailedToo) noexcept
 	}
 	frt_assert(table->IsMainThread());
 	const HAsset slot = table->Find(Id);
-	return slot.IsValid() && IsLoadedState(table->GetState(slot), bFailedToo) ? slot : HAsset {};
+	if (!slot.IsValid())
+	{
+		return {};
+	}
+	bool bDependencyGone = false;
+	const EAssetState state = table->GetState(slot, bDependencyGone);
+	return IsLoadedState(state, bFailedToo) && !bDependencyGone ? slot : HAsset {};
 }
 }
 
@@ -174,8 +182,16 @@ const void* GetPayload (HAsset Slot) noexcept
 
 bool IsReady (HAsset Slot) noexcept
 {
+	// Any thread: the state and the dependency-gone bit from one load (M9b decision 13, G4-2: a Cached owner whose payload
+	// names a freed slot is not Ready; a stale handle reads Registered).
 	CSlotTable* const table = GetActive();
-	return table != nullptr && table->IsLive(Slot) && IsLoadedState(table->GetState(Slot), false);
+	if (table == nullptr)
+	{
+		return false;
+	}
+	bool bDependencyGone = false;
+	const EAssetState state = table->GetState(Slot, bDependencyGone);
+	return IsLoadedState(state, false) && !bDependencyGone;
 }
 
 bool HasFailed (HAsset Slot) noexcept

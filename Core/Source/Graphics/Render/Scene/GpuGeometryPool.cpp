@@ -11,10 +11,12 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Graphics/Render/RenderContext.h"
@@ -39,15 +41,24 @@
  * records keyed by their model's HAsset, kept in use order (the order they were first built).
  *
  * Residency follows GPU uses (decision 25): Admit keeps a version's CPU streams and creates nothing; the first GPU use of a
- * mesh queues its newest version (the replacement when one is pending, else the current one; an empty mesh never), a use
- * count reaching zero releases its buffers (they are written again from the same CPU blocks at its next use), and Remove
- * releases everything the owner has, its BLASes included, whatever its uses.
+ * mesh queues its newest version (the replacement when one is pending, else the current one; an empty mesh never), and Remove
+ * releases everything the owner has, its BLASes included, whatever its uses. A use count reaching zero releases nothing (M9b
+ * decision 4): the published version stays published and charged, kept, with the TickSerial of that RemoveGpuUse as its
+ * kept tick (a version still being written is kept once it publishes, with that tick; a queued one is unqueued), and a new
+ * use re-uses it with no write. The pool's LRU (decision 5) releases kept versions only under budget pressure, in TickCpu
+ * while the pool is over budget and in Trim up to the bytes asked, least recently used first through EvictsBefore
+ * (Assets/Runtime/EvictionOrder.h: { Background, kept tick, charged bytes, owner id, slot index and generation }), each a
+ * pool-only release (the charge drops at once, the buffers go at the next GPU tick, the slot stays Ready with its CPU
+ * streams, written again from them at its next use). A replacement's Admit releases a kept version (it is stale, decision
+ * 8), and so do Remove and the detach. A kept version has no BLAS (decision 6): the GPU scene releases a model's BLAS before
+ * its use. KeptBytes and the entries' kept charges follow every change of uses, state and charge (SyncKept).
  *
  * The GPU tick (TickGpu, after the GpuTextures pool's, inside CGpuScene::Update):
  *  1. the batches reported since the last tick (a batch only outlives its tick past decision 26's bound): each written
  *     version publishes as in 4, a failed or refused group fails its mesh alone, a group the barrier's CancelAll cancelled
- *     goes back into the queue at its place with its buffers kept (unless a replacement admitted since is its owner's
- *     newest version, which alone is ever queued: then its buffers go), and a version its owner let go is released;
+ *     goes back into the queue at its place with its buffers kept (unless no use wants it any more, or a replacement admitted
+ *     since is its owner's newest version, which alone is ever queued: then its buffers go), and a version its owner let go
+ *     is released;
  *  2. the buffer sets and BLASes let go since the last tick are released (IGeometryDeviceOps::Release and ReleaseBlas:
  *     Destroy and DeferRelease, which retire them with the frame's fence);
  *  3. issue: every queued version in use order (but a reload's replacement whose payload has not taken the owner's slot
@@ -161,7 +172,8 @@ struct SVersion
 	SGeometryGpu Gpu;
 	EVersionState State = EVersionState::Admitted;
 	bool bDropped = false;           // its owner let it go while a batch writes it: released when the batch reports
-	bool bReleaseOnReport = false;   // its uses went to zero while a batch writes it: its buffers go when the batch reports
+	bool bReleaseOnReport = false;   // stale at zero uses while a batch writes it (a replacement's Admit, M9b decision 8): its
+	                                 // buffers go when the batch reports, never published
 	bool bAwaitsSwap = false;        // a replacement: not written while its owner's ContentVersion is AdmittedContentVersion
 	bool bSupersedes = false;        // a replacement admitted while another was pending, which it dropped
 	uint32 AdmittedContentVersion = 0u;
@@ -299,6 +311,10 @@ struct SMeshEntry
 	SVersion* Replacement = nullptr;
 	uint32 Uses = 0u;
 	uint64 Charge = 0u;     // the published version's GpuGeometry charge, also its owner slot's GpuGeometry column
+	// M9b decision 4: the pool's TickSerial at the RemoveGpuUse that dropped the last use (0 while a use holds it): the LRU's
+	// last-used key while the entry is kept (IsKept), whatever tick its version publishes in.
+	uint64 KeptTick = 0u;
+	uint64 KeptCharge = 0u; // what it adds to SImpl::KeptBytes now: its Charge while kept, else 0 (SyncKept)
 	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
 	// The models drawn in the latest Update that ask for a BLAS of this mesh (IsIdle, G4-6), by the pool's TickSerial: the
 	// uses added at AddedSerial (AddedNow) and at the serial before it (AddedBefore, while AddedSerial is the pool's), and the
@@ -936,6 +952,7 @@ struct CGpuGeometryPool::SImpl
 	std::unordered_map<uint64, SBlasRecord*> BlasByModel;
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
+	uint64 KeptBytes = 0u;       // of them, the kept entries' (M9b decision 4: published at zero GPU uses; SyncKept)
 	uint32 PublishedSinceTake = 0u;
 	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the Update the BLAS demand is counted in (IsIdle, G4-6)
 	uint64 NextQueue = 0u;
@@ -1112,6 +1129,7 @@ struct CGpuGeometryPool::SImpl
 		Entry.Charge = Bytes;
 		ResidentBytes += Bytes;
 		SetColumn(Entry.Owner, Bytes);
+		SyncKept(Entry);
 	}
 
 	void Uncharge (SMeshEntry& Entry)
@@ -1122,6 +1140,94 @@ struct CGpuGeometryPool::SImpl
 			SetColumn(Entry.Owner, 0u);
 		}
 		Entry.Charge = 0u;
+		SyncKept(Entry);
+	}
+
+	// ---- Kept versions and the LRU (M9b decisions 4, 5, 8) ----
+
+	// Entry is kept: no GPU use holds it and its current version is published with buffers, charged. A version still being
+	// written when its last use went is not kept yet (the walk never releases it before it publishes); it is from its
+	// publication on, with the kept tick of that RemoveGpuUse.
+	[[nodiscard]] static bool IsKept (const SMeshEntry& Entry) noexcept
+	{
+		return Entry.Uses == 0u && Entry.Current != nullptr && Entry.Current->IsVisible();
+	}
+
+	// KeptBytes follows Entry: after any change of its uses, its current version's state or its charge (Charge and Uncharge
+	// call it; AddGpuUse and RemoveGpuUse too).
+	void SyncKept (SMeshEntry& Entry) noexcept
+	{
+		const uint64 bytes = IsKept(Entry) ? Entry.Charge : 0u;
+		KeptBytes = KeptBytes - std::min(KeptBytes, Entry.KeptCharge) + bytes;
+		Entry.KeptCharge = bytes;
+	}
+
+	// The owner's SAssetId64 value for the eviction order (0 with no slot table current or the slot gone: the slot keys then
+	// decide alone).
+	[[nodiscard]] static uint64 IdOf (assets::HAsset Owner) noexcept
+	{
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		return table != nullptr && table->IsLive(Owner) ? table->GetId64(Owner).Value : 0u;
+	}
+
+	/**
+	 * Decision 5's walk: the kept entries ranked by EvictsBefore ({ Background, kept tick, charged bytes, owner id, owner
+	 * slot index and generation }: a GPU use carries no priority, and writing a version again costs its bytes, no I/O),
+	 * each released while More(bytes freed so far) holds. A release is a pool-only one: the charge drops now, the buffers go
+	 * to PendingReleases (destroyed at the next TickGpu, behind the fences), the version is Admitted again with its CPU
+	 * streams, so the slot stays Ready and the next use writes it again from them. No BLAS record names a kept version
+	 * (decision 6: the GPU scene releases a model's BLAS before its use), so none goes with it. Returns the bytes freed.
+	 */
+	template <typename TMore>
+	uint64 ReleaseKept (TMore&& More)
+	{
+		if (KeptBytes == 0u)
+		{
+			return 0u;
+		}
+		struct SCandidate
+		{
+			SMeshEntry* Entry = nullptr;
+			assets::SEvictionRank Rank;
+		};
+		std::vector<SCandidate> candidates;
+		for (auto& [key, entry] : Entries)
+		{
+			if (IsKept(entry))
+			{
+				candidates.push_back(SCandidate { &entry, assets::SEvictionRank { assets::ELoadPriority::Background, entry.KeptTick, entry.Charge,
+					IdOf(entry.Owner), entry.Owner.Index, entry.Owner.Generation } });
+			}
+		}
+		// Ranks are unique (an owner's slot index and generation are its key), so the order is a function of ticks and data
+		// alone, never of the map's.
+		std::sort(candidates.begin(), candidates.end(), [] (const SCandidate& A, const SCandidate& B) { return assets::EvictsBefore(A.Rank, B.Rank); });
+		uint64 freed = 0u;
+		for (const SCandidate& candidate : candidates)
+		{
+			if (!More(freed))
+			{
+				break;
+			}
+			SMeshEntry& entry = *candidate.Entry;
+			SVersion& version = *entry.Current;
+#if FRT_ASSERTIONS_ENABLED
+			const uint64 meshKey = KeyOf(entry.Owner);
+			[[maybe_unused]] const bool bNoBlasNamesAKeptVersion = std::none_of(Blases.begin(), Blases.end(), [&] (const std::unique_ptr<SBlasRecord>& Record)
+			{
+				return Record->MeshKey == meshKey && Record->PublishSerial == version.PublishSerial;
+			});
+			frt_assert(bNoBlasNamesAKeptVersion);   // decision 6: the GPU scene released the model's BLAS before its use
+#endif
+			const uint64 bytes = entry.Charge;
+			ReleaseGpu(version);
+			version.State = EVersionState::Admitted;
+			version.QueueSequence = 0u;
+			Uncharge(entry);
+			++Stats.LruReleases;
+			freed += bytes;
+		}
+		return freed;
 	}
 
 	// ---- Diagnostics ----
@@ -1286,13 +1392,15 @@ struct CGpuGeometryPool::SImpl
 				else if (WasCancelled(status))
 				{
 					// The barrier cancelled it: back into the queue at its place, its buffers (still in COMMON) kept, unless
-					// nothing uses it any more, or a replacement admitted since is its owner's newest version (one version of
-					// an owner is queued at most: the newest, which its use already queued): then it waits, admitted and
+					// nothing uses it any more (M9b decision 4: nothing was written, so nothing is kept), it is a stale version
+					// a replacement's Admit let go, or a replacement admitted since is its owner's newest version (one version
+					// of an owner is queued at most: the newest, which its use already queued): then it waits, admitted and
 					// without buffers, for the replacement to publish (and drop it) or to go (and queue it again).
 					batch.Versions[group] = nullptr;
 					const SMeshEntry* const entry = FindEntry(version->Owner);
 					const bool bSuperseded = entry != nullptr && entry->Replacement != nullptr && entry->Replacement != version;
-					if (version->bReleaseOnReport || bSuperseded)
+					const bool bUnused = entry != nullptr && entry->Uses == 0u;
+					if (version->bReleaseOnReport || bSuperseded || bUnused)
 					{
 						version->bReleaseOnReport = false;
 						ReleaseGpu(*version);
@@ -1364,7 +1472,8 @@ struct CGpuGeometryPool::SImpl
 	}
 
 	// The batches reported since the last call, in issue order: each written version publishes (in its batch's group
-	// order, the use order), unless its uses went to zero meanwhile.
+	// order, the use order; at zero uses it is kept from then on, M9b decision 4), unless a replacement's Admit made it stale
+	// meanwhile (bReleaseOnReport).
 	void PublishReported (CRenderContext& Render)
 	{
 		DrainReports();
@@ -1829,11 +1938,19 @@ uint64 CGpuGeometryPool::GetResidentBytes () const
 
 void CGpuGeometryPool::TickCpu (const assets::SResidencyContext& /*Context*/)
 {
-	// Its own bookkeeping: the reports of a batch that outlived its tick. Eviction and admission are the manager's (M8
-	// decision 49).
-	if (Impl->Ops != nullptr)
+	// Its own bookkeeping: the reports of a batch that outlived its tick. Then the first step of the one pressure sequence (M9b
+	// decision 5): while the pool is over budget and keeps buffers at zero uses, the LRU releases them, least recently used
+	// first, until it is within its budget. Over budget with nothing kept costs one comparison more, never a sort. The
+	// manager's walk over Cached mesh slots follows in Pump step 8 (M8 decision 49).
+	SImpl& impl = *Impl;
+	if (impl.Ops == nullptr)
 	{
-		Impl->DrainReports();
+		return;
+	}
+	impl.DrainReports();
+	if (impl.KeptBytes != 0u && assets::IsOverBudget(*this))
+	{
+		(void)impl.ReleaseKept([this] (uint64) { return assets::IsOverBudget(*this); });
 	}
 }
 
@@ -1863,10 +1980,21 @@ void CGpuGeometryPool::TickGpu (const assets::SResidencyContext& /*Context*/, CR
 	}
 }
 
-uint64 CGpuGeometryPool::Trim (uint64 /*BytesToFree*/, assets::ETrimReason /*Reason*/)
+uint64 CGpuGeometryPool::Trim (uint64 BytesToFree, assets::ETrimReason Reason)
 {
-	// Eviction is the manager's (M8 decision 49); the LRU over a zero use count is M9b's. The pool frees nothing on its own.
-	return 0u;
+	// M9b decision 5: the LRU's walk until BytesToFree are freed or nothing kept is left (Shutdown: every kept version),
+	// lowest rank first; the bytes freed. CEngineAccess::TrimPool runs the manager's walk over the pool's Cached mesh slots for
+	// the rest. Only kept versions go: a used mesh is never released here.
+	SImpl& impl = *Impl;
+	if (impl.Ops == nullptr)
+	{
+		return 0u;
+	}
+	if (Reason == assets::ETrimReason::Shutdown)
+	{
+		return impl.ReleaseKept([] (uint64) { return true; });
+	}
+	return impl.ReleaseKept([BytesToFree] (uint64 Freed) { return Freed < BytesToFree; });
 }
 
 bool CGpuGeometryPool::IsIdle () const
@@ -1957,6 +2085,24 @@ void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, c
 	{
 		impl.Unqueue(entry.Current);   // the newest version is the one written
 	}
+	if (entry.Uses == 0u)
+	{
+		// M9b decision 8: a kept version is stale once a replacement is admitted (a reload): released now (its charge drops, its
+		// buffers go at the next tick), or, still being written, once its batch reports, never published. The replacement
+		// stays Admitted, unwritten, until a use asks for it: no write is issued for an unused mesh.
+		SVersion& current = *entry.Current;
+		if (current.State == EVersionState::Published)
+		{
+			impl.ReleaseGpu(current);
+			current.State = EVersionState::Admitted;
+			current.QueueSequence = 0u;
+			impl.Uncharge(entry);
+		}
+		else if (current.State == EVersionState::Writing || current.State == EVersionState::Written)
+		{
+			current.bReleaseOnReport = true;
+		}
+	}
 	if (entry.Uses > 0u)
 	{
 		impl.QueueNewest(entry);
@@ -2045,6 +2191,11 @@ assets::SGeometryPoolSlotState CGpuGeometryPool::GetSlotState (assets::HAsset Ow
 		state.IndexSrv = entry->Current->Gpu.IndexSrv;
 		state.RtVertexSrv = entry->Current->Gpu.RtVertexSrv;
 	}
+	if (SImpl::IsKept(*entry))
+	{
+		state.bKept = true;   // M9b decision 8: published at zero uses, until the LRU, a use, a replacement or Remove
+		state.KeptTick = entry->KeptTick;
+	}
 	return state;
 }
 
@@ -2055,6 +2206,7 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	stats.ResidentCount = 0u;
 	stats.ResidentBytes = 0u;
 	stats.PendingCount = 0u;
+	[[maybe_unused]] uint64 keptBytes = 0u;
 	for (const auto& [key, entry] : impl.Entries)
 	{
 		if (entry.Current != nullptr && entry.Current->IsVisible())
@@ -2062,6 +2214,7 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 			++stats.ResidentCount;
 			stats.ResidentBytes += entry.Charge;
 		}
+		keptBytes += SImpl::IsKept(entry) ? entry.Charge : 0u;
 		bool bPending = false;
 		for (const SVersion* version : { entry.Current, entry.Replacement })
 		{
@@ -2075,9 +2228,11 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	{
 		stats.BlasBytes += record->Entry.Gpu.IsValid() ? record->Entry.Gpu.Bytes : 0u;
 	}
-	// M9b decision 34's figures now: nothing is kept at zero uses before the LRU (sub-piece L), and nothing queued before the
-	// BLAS queue (K1). LruReleases and BlasDeferred are counted in Stats, and stay 0 until then.
-	stats.KeptBytes = 0u;
+	// M9b decision 34's figures now: the kept entries' charges (kept up to date as they move, checked against the walk above),
+	// and nothing queued before the BLAS queue (K1). LruReleases and BlasDeferred are counted in Stats; BlasDeferred stays 0
+	// until K2.
+	frt_assert(keptBytes == impl.KeptBytes);
+	stats.KeptBytes = impl.KeptBytes;
 	stats.BlasQueued = 0u;
 	// The placement figures are the device's allocator's (a range counts until its release fence passed); a fake device side
 	// places nothing.
@@ -2105,6 +2260,11 @@ void CGpuGeometryPool::AddGpuUse (assets::HAsset Mesh)
 	{
 		return;
 	}
+	// M9b decision 4: a kept version is re-used as it is (it leaves the kept set now, and is kept again, with a new kept tick,
+	// only when its last use goes again): QueueNewest queues only an Admitted version, so it writes nothing, and the stats'
+	// published and uploaded and the cooked uploads stay.
+	entry->KeptTick = 0u;
+	impl.SyncKept(*entry);
 	if (impl.UsedKeys.insert(KeyOf(Mesh)).second)
 	{
 		++impl.Stats.Used;
@@ -2121,33 +2281,20 @@ void CGpuGeometryPool::RemoveGpuUse (assets::HAsset Mesh)
 	{
 		return;
 	}
-	// Decision 25: the last use went (today's 600-frame rule): the buffers go; the CPU streams stay, written again at the next
-	// use.
+	// M9b decision 4: the last use went (the GPU scene's 600-Update rule, or budget pressure's 1 Update): nothing is released.
+	// A published version stays published and charged, kept, its kept tick this call's TickSerial (a count, never a time); a
+	// version being written publishes as usual and is kept from then on with the same tick, so report timing never moves the
+	// LRU's order; a queued one is unqueued (nothing was written, so nothing is kept). Kept buffers go only by the LRU under
+	// budget pressure (decision 5), Remove, a replacement's Admit (decision 8) and the detach.
+	entry->KeptTick = impl.TickSerial;
 	for (SVersion* const version : { entry->Replacement, entry->Current })
 	{
-		if (version == nullptr)
+		if (version != nullptr && version->State == EVersionState::Queued)
 		{
-			continue;
-		}
-		switch (version->State)
-		{
-			case EVersionState::Queued:
-				impl.Unqueue(version);
-				break;
-			case EVersionState::Writing:
-			case EVersionState::Written:
-				version->bReleaseOnReport = true;
-				break;
-			case EVersionState::Published:
-				impl.ReleaseGpu(*version);
-				version->State = EVersionState::Admitted;
-				impl.Uncharge(*entry);
-				break;
-			case EVersionState::Admitted:
-			case EVersionState::Failed:
-				break;
+			impl.Unqueue(version);
 		}
 	}
+	impl.SyncKept(*entry);
 }
 
 const SGeometryBuffers* CGpuGeometryPool::GetBuffers (assets::HAsset Mesh) const
@@ -2370,6 +2517,7 @@ void CGpuGeometryPool::ReleaseAll ()
 	}
 	impl.Entries.clear();
 	impl.ResidentBytes = 0u;
+	impl.KeptBytes = 0u;   // kept versions went with the rest (M9b decision 8): the exit's "0 leaked" holds
 	for (const std::unique_ptr<SBlasRecord>& record : impl.Blases)
 	{
 		if (record->Entry.Gpu.IsValid())

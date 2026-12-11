@@ -386,8 +386,10 @@ private:
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.
 	nvrhi::rt::AccelStructHandle CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc);
-	// The 600-frame rule over model entries (today's, decision 25): an entry undrawn for 600 Updates releases its BLAS and
-	// its GPU use and goes.
+	// The 600-frame rule over model entries (decision 25): an entry undrawn for UndrawnModelFrames Updates releases its BLAS,
+	// then its GPU use (the pool keeps the mesh's buffers, M9b decision 4), and goes. While the GpuGeometry pool is over
+	// budget (assets::IsOverBudget, read when this runs, at the end of Update), the wait is none: an entry this Update did not
+	// draw goes at once, one this Update drew never (M9b decision 7).
 	void ReleaseUndrawnModels ();
 	uint32 EnsureMaterial (assets::HAsset Material, bool& bOutChanged);
 	// The material payload Material names now (its placeholder while it loads or failed), and the slot's ContentVersion;
