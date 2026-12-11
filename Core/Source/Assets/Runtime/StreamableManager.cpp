@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -29,6 +30,13 @@ namespace frt::assets
 namespace
 {
 std::atomic<CStreamableManager*> GCurrentManager { nullptr };
+
+#if FRT_WITH_DEV_TOOLS
+// SNoTransientScope's state (M9b decisions 25, 34): the open scopes and the innermost one's Where. Main thread only, as
+// the scopes and RegisterTransient are.
+uint32 GNoTransientScopes = 0u;
+FStringLiteral GNoTransientScopeWhere;
+#endif
 
 [[nodiscard]] double NowSeconds () noexcept
 {
@@ -226,6 +234,29 @@ HAsset FindFinalizeSlot (void* Manager, SAssetId64 Canonical)
 	return slot;
 }
 }
+
+
+// ---------------- SNoTransientScope (M9b decisions 25, 34) ----------------
+
+#if FRT_WITH_DEV_TOOLS
+SNoTransientScope::SNoTransientScope (FStringLiteral Where)
+	: Outer(GNoTransientScopeWhere)
+{
+	++GNoTransientScopes;
+	GNoTransientScopeWhere = Where;
+}
+
+SNoTransientScope::~SNoTransientScope ()
+{
+	frt_assert(GNoTransientScopes > 0u);
+	--GNoTransientScopes;
+	GNoTransientScopeWhere = Outer;
+}
+#else
+SNoTransientScope::SNoTransientScope (FStringLiteral /*Where*/) {}
+
+SNoTransientScope::~SNoTransientScope () {}
+#endif
 
 
 // ---------------- Construction ----------------
@@ -1101,6 +1132,15 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 			if (const auto it = UnknownPaths.find(load->UnknownPath); it != UnknownPaths.end() && it->second == Slot)
 			{
 				UnknownPaths.erase(it);
+			}
+		}
+		if (load->bTransient)
+		{
+			// The transient index (M9b decision 19) forgets the slot it named; a newer registration that took its identity over
+			// keeps its own entry.
+			if (const auto it = TransientByIdentity.find(Table.GetId64(Slot).Value); it != TransientByIdentity.end() && it->second == Slot)
+			{
+				TransientByIdentity.erase(it);
 			}
 		}
 		const bool bUnloads = (state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr;
@@ -3204,7 +3244,11 @@ uint64 CStreamableManager::CEngineAccess::TrimPool (IResidencyPool& Pool, uint64
 	SImpl& impl = *Manager.Impl;
 	frt_assert(impl.IsMainThread());
 	frt_assert(impl.NoWaitDepth == 0u);
-	return impl.EvictCachedOf(Pool, [Bytes] (uint64 Freed) { return Freed < Bytes; }, Reason);
+	// M9b decision 5's one pressure sequence: the pool's own copies first (a GPU pool's Trim; CpuData's Trim is the walk
+	// below already, which then finds nothing more), then the manager's walk over its Cached slots for the rest.
+	const uint64 own = Pool.Trim(Bytes, Reason);
+	const uint64 rest = Bytes > own ? Bytes - own : 0u;
+	return own + impl.EvictCachedOf(Pool, [rest] (uint64 Freed) { return Freed < rest; }, Reason);
 }
 #endif
 
@@ -3244,6 +3288,19 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	// tick or a registry callback would nest one Finalize in another.
 	[[maybe_unused]] const bool bNowAllowedHere = Publish != ETransientPublish::Now || impl.NoWaitDepth == 0u;
 	frt_assert(bNowAllowedHere);
+#if FRT_WITH_DEV_TOOLS
+	// M9b decision 25: no registration inside an SNoTransientScope (render extraction's): the innermost scope is named on
+	// stderr before the assert fires.
+	if (GNoTransientScopes != 0u)
+	{
+		const FString message = FString::Format("RegisterTransient of {} inside SNoTransientScope \"{}\": no transient may be registered there "
+			"(M9b decision 25)\n", Identity.Generator, GNoTransientScopeWhere);
+		std::fputs(message.CStr(), stderr);
+		std::fflush(stderr);
+	}
+	[[maybe_unused]] const bool bOutsideEveryNoTransientScope = GNoTransientScopes == 0u;
+	frt_assert(bOutsideEveryNoTransientScope);
+#endif
 	// §8.14: a derived UUIDv8 identity, an ordinary slot no id lookup finds (never deduplicated), decoded and finalized
 	// like a read load, without I/O; the handle holds it.
 	const SGuid guid = MakeDerivedGuid(SGuid {}, Identity.Generator, FString::Format("{:016x}", Identity.ParamsHash));
@@ -3496,6 +3553,9 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	}
 	impl.UnknownPaths.clear();
 	impl.UnboundSlots.clear();
+	// The transient index too (M9b decision 19): the frees below bypass FreeSlotNow's erase, and a transient that a leaked
+	// ref keeps holds a placeholder from here on, never a registration to share.
+	impl.TransientByIdentity.clear();
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{

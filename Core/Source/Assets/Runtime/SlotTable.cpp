@@ -39,6 +39,9 @@ constexpr uint8 ZeroArmed = 1u;
 constexpr uint8 ZeroQueued = 2u;
 constexpr uint8 ZeroStale = 3u;
 
+// The State column holds an EAssetState below its dependency-gone bit (M9b decision 13).
+static_assert(AssetStateCapacity <= 0x80u, "EAssetState must leave the State column's top bit free");
+
 // Flags column.
 constexpr uint8 FlagAllocated = 1u << 0u;
 constexpr uint8 FlagCooked = 1u << 1u;
@@ -1049,8 +1052,23 @@ void CSlotTable::SetState (HAsset Slot, EAssetState State) noexcept
 	frt_assert(IsMainThread() && IsLive(Slot));
 	if (IsLive(Slot))
 	{
-		States[Slot.Index].store(static_cast<uint8>(State), std::memory_order_release);
+		// Another state stores the state alone, which clears the dependency-gone bit (M9b decision 13); the same one keeps the
+		// byte. The main thread is the column's only writer.
+		const uint8 current = States[Slot.Index].load(std::memory_order_relaxed);
+		const uint8 next = (current & StateMask) == static_cast<uint8>(State) ? current : static_cast<uint8>(State);
+		States[Slot.Index].store(next, std::memory_order_release);
 	}
+}
+
+void CSlotTable::SetDependencyGone (HAsset Slot, bool bGone) noexcept
+{
+	frt_assert(IsMainThread());
+	if (!IsLive(Slot))
+	{
+		return;   // a stale handle: the slot's next occupant starts clear
+	}
+	const uint8 current = States[Slot.Index].load(std::memory_order_relaxed);
+	States[Slot.Index].store(static_cast<uint8>(bGone ? current | StateDependencyGone : current & StateMask), std::memory_order_release);
 }
 
 void CSlotTable::SetPayload (HAsset Slot, const void* Payload) noexcept

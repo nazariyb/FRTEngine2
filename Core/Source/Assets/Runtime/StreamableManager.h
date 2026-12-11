@@ -179,6 +179,26 @@ enum class ETransientPublish : uint8
 };
 
 /**
+ * A stretch of main-thread code that must register no transient (M9b decisions 25, 34), RAII: render extraction opens one
+ * around its body, so a FromMesh there (a portal quad made while extracting) is caught. Dev builds keep a main-thread count
+ * of the open scopes and the innermost one's Where, and CEngineAccess::RegisterTransient asserts that none is open, naming
+ * it; Release compiles it to an empty object. Scopes nest. Engine-only, not module ABI.
+ */
+struct FRT_CORE_API SNoTransientScope
+{
+	explicit SNoTransientScope (FStringLiteral Where);
+	~SNoTransientScope ();
+
+	SNoTransientScope (const SNoTransientScope&) = delete;
+	SNoTransientScope& operator= (const SNoTransientScope&) = delete;
+
+#if FRT_WITH_DEV_TOOLS
+private:
+	FStringLiteral Outer;   // the enclosing scope's Where (empty: none), the innermost again when this one closes
+#endif
+};
+
+/**
  * A request's handle (§8.4): { uint32 Index; uint32 Generation; } into the manager's request table, 8 bytes, module ABI
  * v9, every member out of line. Move-only; destruction releases. An empty request is a completed handle, never null.
  * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
@@ -274,6 +294,8 @@ struct SGpuResidencyDesc
 	uint32 DeterministicGpuBudgetMB = 2048u;  // [Assets] DeterministicGpuBudgetMB
 	float GpuTextureShare = 0.7f;             // [Assets] GpuTextureShare
 	uint32 IoStagingMB = 128u;                // [Assets] IoStagingMB
+	uint32 BlasBuildsPerFrame = 16u;          // [Assets] BlasBuildsPerFrame: BLAS builds per Update through the GpuGeometry
+	                                          // pool's FIFO; 0 = unlimited (M9b decision 16)
 };
 
 // The GPU pools' budgets in bytes (M9a decision 24): what ComputeGpuPoolBudgets gives the GpuTextures and GpuGeometry
@@ -398,9 +420,13 @@ public:
 		void RegisterPool (IResidencyPool& Pool);
 		void UnregisterPool (IResidencyPool& Pool);
 #if FRT_WITH_DEV_TOOLS
-		// Dev seam for tests and the smoke (M8 decision 49): the manager's eviction walk over Pool's Cached slots, in §8.7's
-		// order, until Bytes are freed (~0ull with Budget: every Cached slot of the pool); returns the bytes freed. Each is a
-		// real slot unload. Main thread, outside Finalize, Unload and the pool ticks.
+		// Dev seam for tests and the smoke (M8 decision 49), the one pressure sequence of every pool (M9b decision 5):
+		// Pool.Trim(Bytes, Reason) first - a GPU pool's release of its own copies of Ready slots (none before M9b's
+		// GpuGeometry LRU), CpuData's own walk - then the manager's eviction walk over Pool's Cached slots, in §8.7's order
+		// (EvictionOrder.h), until Bytes are freed in all (~0ull with Budget: every Cached slot of the pool); returns the bytes
+		// freed. Reason goes to Pool.Trim as given, so it is the pool's: with ETrimReason::Shutdown, CpuData's Trim takes
+		// every Cached slot whatever Bytes says. Each eviction is a real slot unload. Main thread, outside Finalize, Unload
+		// and the pool ticks.
 		uint64 TrimPool (IResidencyPool& Pool, uint64 Bytes, ETrimReason Reason);
 #endif
 		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.

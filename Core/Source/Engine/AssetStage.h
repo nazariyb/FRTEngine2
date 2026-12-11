@@ -157,8 +157,9 @@ struct SAssetStageFigures
  * M8 decision 31's `[assets] textures: claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>,
  * issue-order breaks <o>, claim-order breaks <k>, uploaded <u> MiB, peak staging <s> MiB` from ITexturePool::GetStats;
  * then in every configuration M9a decision 44's `[assets] geometry: used <c> (cooked <k>, transient <t>), published <p>,
- * replaced <r>, released <l>, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b> (cooked <bk>), compacted
- * <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` from IGeometryPool::GetStats, zeros without a pool;
+ * replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b>
+ * (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` (M9b decision 34
+ * added lru, kept and deferred) from IGeometryPool::GetStats, zeros without a pool;
  * CEngine has had the GPU scene drop its claims already): the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
  * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
