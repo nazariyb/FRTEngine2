@@ -10,6 +10,7 @@
 
 namespace frt
 {
+class CEntity;
 class CWorldScene;
 }
 
@@ -36,6 +37,14 @@ struct SRenderExtractOptions
 FRT_CORE_API void BuildPortalMeshes (CWorldScene& World);
 
 /**
+ * Whether ExtractRenderScene makes the legacy entity Entity an instance under Options (M9b decision 24): its model is Ready
+ * (M9a decision 36: a placeholder never becomes a draw or a TLAS instance) and, for an entity with a portal, the portal is
+ * enabled and Options.bShowPortalMeshes is set - its RenderModel->bVisible is not read - else its RenderModel->bVisible is
+ * set. The one rule: extraction reads it, and so may a check that predicts what extraction draws. Reads only.
+ */
+[[nodiscard]] FRT_CORE_API bool IsLegacyInstance (const CEntity& Entity, const SRenderExtractOptions& Options);
+
+/**
  * Describes one world to the renderer for this frame: every drawable instance (legacy entity
  * list and ECS), lights, sky portals and the sky. Immediate mode - the GPU scene is rebuilt from
  * this every frame and diffs it against the last one itself - so the renderer never holds a
@@ -43,9 +52,9 @@ FRT_CORE_API void BuildPortalMeshes (CWorldScene& World);
  * extracted. Call once per frame, after the world's update, before CRenderer::PrepareScene.
  *
  * Reads only (M9b decisions 24, 25): the world is const, and the ECS is read through const views, which create no pool.
- * A legacy entity is an instance when its model is Ready (M9a decision 36) and, for an entity with a portal, when the
- * portal is enabled and Options.bShowPortalMeshes is set - its RenderModel->bVisible is not read - else when its
- * RenderModel->bVisible is set. No transient may be registered inside it (an assets::SNoTransientScope, dev builds), and in
+ * A legacy entity is an instance when IsLegacyInstance says so: its model is Ready (M9a decision 36) and, for an entity
+ * with a portal, the portal is enabled and Options.bShowPortalMeshes is set - its RenderModel->bVisible is not read - else
+ * its RenderModel->bVisible is set. No transient may be registered inside it (an assets::SNoTransientScope, dev builds), and in
  * dev builds with assertions a digest of the world - the legacy entity count; per entity its render model and portal, the
  * model's handle, bVisible and bEnabled; the ECS pools, their sizes and last entities, and the versions of the pools
  * extraction reads - is asserted equal before and after. STransform's mutable matrix scratch, recomputed from its TRS on every read, is no state

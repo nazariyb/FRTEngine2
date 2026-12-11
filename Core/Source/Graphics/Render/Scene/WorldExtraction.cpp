@@ -116,20 +116,6 @@ Vector3f TransformDirectionDx (const DirectX::XMFLOAT4X4& RenderMatrix, const Ve
 	return Vector3f(out.x, out.y, out.z);
 }
 
-// Decision 24's rule for a legacy entity (M9a decision 36: only a Ready model is an instance, so a placeholder never becomes
-// a draw or a TLAS instance): a portal's quad is shown when its portal is enabled and the option says so - read here, never
-// written into its RenderModel->bVisible - and every other entity's model when its bVisible is set.
-bool IsInstance (const CEntity& Entity, const SRenderExtractOptions& Options)
-{
-	const Comp_RenderModel* renderModel = Entity.RenderModel.GetRawIgnoringLifetime();
-	if (renderModel == nullptr || !renderModel->Model.IsReady())
-	{
-		return false;
-	}
-	const Comp_Portal* portal = Entity.Portal.GetRawIgnoringLifetime();
-	return portal != nullptr ? portal->bEnabled && Options.bShowPortalMeshes : renderModel->bVisible;
-}
-
 #if FRT_WITH_DEV_TOOLS
 // The seams (detail::SetExtractionTestHook, SetExtractionInstanceObserver). Main thread, as extraction is.
 TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
@@ -261,6 +247,19 @@ void BuildPortalMeshes (CWorldScene& World)
 	}
 }
 
+bool IsLegacyInstance (const CEntity& Entity, const SRenderExtractOptions& Options)
+{
+	// A portal's quad is shown when its portal is enabled and the option says so - read here, never written into its
+	// RenderModel->bVisible (decision 24) - and every other entity's model when its bVisible is set.
+	const Comp_RenderModel* renderModel = Entity.RenderModel.GetRawIgnoringLifetime();
+	if (renderModel == nullptr || !renderModel->Model.IsReady())
+	{
+		return false;
+	}
+	const Comp_Portal* portal = Entity.Portal.GetRawIgnoringLifetime();
+	return portal != nullptr ? portal->bEnabled && Options.bShowPortalMeshes : renderModel->bVisible;
+}
+
 void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& Options, CGpuScene& Scene)
 {
 	// Decision 25 (c), dev builds only (nothing of it in Release): a transient registered from here on asserts, naming this
@@ -330,7 +329,7 @@ void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& 
 		}
 
 		// A portal's visualisation quad (BuildPortalMeshes, at BuildWorld) is a helper: camera rays only.
-		if (IsInstance(*entity, Options))
+		if (IsLegacyInstance(*entity, Options))
 		{
 			SSceneInstance instance;
 			instance.Model = entity->RenderModel->Model.Get();

@@ -24,7 +24,8 @@
 //   with M9a's two lines put back).
 // The instance lists are read through the dev-only observer (detail::SetExtractionInstanceObserver), so those checks are dev
 // builds' (CGpuScene's frame instances are private and CGpuSceneTestAccess, GP's, exposes none); the slot, handle, bVisible,
-// pool and mesh checks run in every configuration. Not in Headless, whose Core has no WorldExtraction.
+// pool and mesh checks run in every configuration, and so does decision 24's rule itself (graphics::IsLegacyInstance, which
+// extraction reads), over Demo's setup against M9a's. Not in Headless, whose Core has no WorldExtraction.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -467,6 +468,74 @@ TEST(WorldExtractionReadOnly, OverDemosPortalSetupWithTheOptionOnTheInstancesAre
 		}
 	}
 #endif
+}
+
+// Decision 24's rule itself (graphics::IsLegacyInstance, which extraction reads), in every configuration: the cases above see
+// extraction's instances through the dev-only observer, so this is the rule's Release run (decision 36). Seen failing with
+// the rule reading a portal's bVisible too.
+TEST(WorldExtractionReadOnly, TheInstanceRuleShowsAnEnabledPortalsQuadByTheOptionAloneAndEveryOtherEntityByItsBVisible)
+{
+	FRT_TEST_MEMORY_POOL();
+	SPortalWorld fixture;
+	graphics::BuildPortalMeshes(fixture.World);
+	ASSERT_TRUE(fixture.Portal->RenderModel->Model.IsReady());
+	graphics::SRenderExtractOptions shown;
+	shown.bShowPortalMeshes = true;
+	const graphics::SRenderExtractOptions hidden;
+
+	CEntity& portal = *fixture.Portal;
+	for (const bool bVisible : { true, false })
+	{
+		SCOPED_TRACE(testing::Message() << "the portal's bVisible " << bVisible);
+		portal.RenderModel->bVisible = bVisible;
+		EXPECT_TRUE(graphics::IsLegacyInstance(portal, shown)) << "the option shows an enabled portal's quad, whatever its bVisible";
+		EXPECT_FALSE(graphics::IsLegacyInstance(portal, hidden));
+		portal.Portal->bEnabled = false;
+		EXPECT_FALSE(graphics::IsLegacyInstance(portal, shown)) << "a disabled portal's quad never";
+		EXPECT_FALSE(graphics::IsLegacyInstance(portal, hidden));
+		portal.Portal->bEnabled = true;
+	}
+	portal.RenderModel->bVisible = true;
+
+	CEntity& pillar = *fixture.World.GetEntities()[0];
+	ASSERT_FALSE(pillar.Portal);
+	for (const graphics::SRenderExtractOptions& options : { shown, hidden })
+	{
+		SCOPED_TRACE(testing::Message() << "bShowPortalMeshes " << options.bShowPortalMeshes);
+		pillar.RenderModel->bVisible = true;
+		EXPECT_TRUE(graphics::IsLegacyInstance(pillar, options)) << "any other entity by its bVisible, whatever the option";
+		pillar.RenderModel->bVisible = false;
+		EXPECT_FALSE(graphics::IsLegacyInstance(pillar, options));
+	}
+	pillar.RenderModel->bVisible = true;
+
+	memory::TRefShared<CEntity> noModel = fixture.World.SpawnEntity("No model");
+	EXPECT_FALSE(graphics::IsLegacyInstance(*noModel, shown)) << "only a Ready model";
+	memory::TRefShared<CEntity> noRenderModel = fixture.World.SpawnEntity("No render model");
+	noRenderModel->RenderModel.Release();
+	EXPECT_FALSE(graphics::IsLegacyInstance(*noRenderModel, shown));
+
+	// Over Demo's portal setup, the entities it accepts are the ones M9a's extraction made instances, in the same order.
+	for (const bool bShow : { true, false })
+	{
+		graphics::SRenderExtractOptions options;
+		options.bShowPortalMeshes = bShow;
+		std::vector<uint64> accepted;
+		for (const memory::TRefShared<CEntity>& entity : fixture.World.GetEntities())
+		{
+			if (graphics::IsLegacyInstance(*entity, options))
+			{
+				accepted.push_back(KeyOf(*entity));
+			}
+		}
+		std::vector<uint64> m9a;
+		for (const graphics::SSceneInstance& instance : M9aLegacyInstances(fixture.World, bShow))
+		{
+			m9a.push_back(instance.Key);
+		}
+		EXPECT_EQ(accepted, m9a) << "bShowPortalMeshes " << bShow;
+		EXPECT_EQ(accepted.size(), bShow ? 6u : 5u) << "Pillar, Cube, Light 1, Ceiling, After, and the quad when shown";
+	}
 }
 
 // M9a decision 45 over a portal ([11]): a clone made after BuildPortalMeshes shares the quad's slot - its component is its
