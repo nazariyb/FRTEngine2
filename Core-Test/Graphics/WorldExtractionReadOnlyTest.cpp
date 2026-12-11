@@ -4,8 +4,9 @@
 // (Graphics/ModelTestWorld.h) and a GPU scene that is only described (no device: extraction calls BeginFrame and the Add*
 // functions alone). Invariants:
 // - BuildPortalMeshes gives every legacy entity with a portal, enabled or not, and a render model with no model a Ready quad
-//   model (mesh, model and default material: three slots); an entity with a model keeps it, one without a portal or a render
-//   model gets none, and a second call makes nothing.
+//   model (a mesh and a model of its own, and a default material); an entity with a model keeps it, one without a portal or
+//   a render model gets none, and a second call makes nothing. Counted by type, over portals with edges of their own, so the
+//   counts hold whether identical transients share a slot (M9b decision 19) or not.
 // - ExtractRenderScene reads only (decisions 24, 25): a portal's quad is an instance when its portal is enabled and
 //   bShowPortalMeshes is set, whatever its RenderModel->bVisible says, and a disabled portal's never; it writes neither the
 //   quad nor bVisible, registers no slot and creates no ECS pool (a world without an ECS Comp_Portal pool keeps its count).
@@ -69,8 +70,9 @@ const Vector3f PortalNormal(0.f, 0.f, -1.f);
 const Vector3f PortalEdge1(0.75f, 0.f, 0.f);
 const Vector3f PortalEdge2(0.f, 0.8f, 0.f);
 
-// FromMesh's slots per call: the mesh, the model and its default material.
-constexpr uint32 SlotsPerQuad = 3u;
+// FromMesh's slots per call at most: the mesh, the model and its default material. Fewer once identical transients share a
+// slot (decision 19: every default material is one).
+constexpr uint32 MaxSlotsPerQuad = 3u;
 
 /**
  * A world as Demo's BuildWorld leaves it around its portal (DemoGame.cpp:68-153; its drawn transients, not its cooked
@@ -119,6 +121,14 @@ struct SPortalWorld
 	}
 
 	[[nodiscard]] uint32 LiveSlots () const { return Models.World.Table.GetLiveCount(); }
+
+	// The live slots of one asset type (the slot table's type column).
+	[[nodiscard]] uint32 LiveSlotsOf (assets::EAssetTypeIndex Type) const
+	{
+		uint32 count = 0u;
+		Models.World.Table.ForEachLive([this, Type, &count] (assets::HAsset Slot) { count += Models.World.Table.GetAssetType(Slot) == Type ? 1u : 0u; });
+		return count;
+	}
 
 	test::CModelTestWorld Models;
 	CWorldScene World;
@@ -275,35 +285,53 @@ std::vector<graphics::SSceneInstance> M9aLegacyInstances (const CWorldScene& Wor
 }
 
 
+// Each portal entity has edges of its own, so each quad BuildPortalMeshes could make is a mesh of its own: the mesh and model
+// counts are exact whether identical transients share a slot (decision 19) or not, and only the default material's count
+// depends on that (one shared slot, or one per call).
 TEST(WorldExtractionReadOnly, BuildPortalMeshesGivesEveryPortalWithARenderModelAReadyQuadEnabledOrNotAndASecondCallMakesNothing)
 {
 	FRT_TEST_MEMORY_POOL();
 	SPortalWorld fixture;
-	memory::TRefShared<CEntity> disabled = fixture.World.SpawnEntity("Disabled portal");
-	disabled->Portal = memory::NewShared<graphics::Comp_Portal>(*fixture.Portal->Portal);
+	const auto addPortal = [&fixture] (FStringView Name, float EdgeScale)
+	{
+		memory::TRefShared<CEntity> entity = fixture.World.SpawnEntity(Name);
+		entity->Portal = memory::NewShared<graphics::Comp_Portal>(*fixture.Portal->Portal);
+		entity->Portal->Edge1 = PortalEdge1 * EdgeScale;
+		entity->Portal->Edge2 = PortalEdge2 * EdgeScale;
+		return entity;
+	};
+	memory::TRefShared<CEntity> disabled = addPortal("Disabled portal", 1.5f);
 	disabled->Portal->bEnabled = false;
-	memory::TRefShared<CEntity> withModel = fixture.World.SpawnEntity("Portal with a model");
-	withModel->Portal = memory::NewShared<graphics::Comp_Portal>(*fixture.Portal->Portal);
+	memory::TRefShared<CEntity> withModel = addPortal("Portal with a model", 2.f);
 	withModel->RenderModel->Model = graphics::SRenderModel::FromMesh(graphics::mesh::GenerateCube(Vector3f(.25f), 1u));
 	const assets::HAsset ownModel = withModel->RenderModel->Model.GetSlot();
-	memory::TRefShared<CEntity> noRenderModel = fixture.World.SpawnEntity("Portal without a render model");
-	noRenderModel->Portal = memory::NewShared<graphics::Comp_Portal>(*fixture.Portal->Portal);
+	memory::TRefShared<CEntity> noRenderModel = addPortal("Portal without a render model", 2.5f);
 	noRenderModel->RenderModel.Release();
 	memory::TRefShared<CEntity> plain = fixture.World.SpawnEntity("No portal, no model");
 	ASSERT_FALSE(fixture.Portal->RenderModel->Model.IsValid());
 
 	const uint32 before = fixture.LiveSlots();
+	const uint32 meshesBefore = fixture.LiveSlotsOf(fixture.Models.MeshIndex);
+	const uint32 modelsBefore = fixture.LiveSlotsOf(fixture.Models.ModelIndex);
 	graphics::BuildPortalMeshes(fixture.World);
-	EXPECT_EQ(fixture.LiveSlots(), before + 2u * SlotsPerQuad) << "a quad for the enabled and the disabled portal, nothing else";
+	EXPECT_EQ(fixture.LiveSlotsOf(fixture.Models.MeshIndex), meshesBefore + 2u) << "a quad mesh for the enabled and the disabled portal, for no other entity";
+	EXPECT_EQ(fixture.LiveSlotsOf(fixture.Models.ModelIndex), modelsBefore + 2u) << "and a quad model each";
+	EXPECT_GE(fixture.LiveSlots(), before + 4u);
+	EXPECT_LE(fixture.LiveSlots(), before + 2u * MaxSlotsPerQuad) << "and at most a default material each: nothing else";
 	ASSERT_TRUE(fixture.Portal->RenderModel->Model.IsReady()) << "the enabled portal's quad, Ready on return";
 	ASSERT_TRUE(disabled->RenderModel->Model.IsReady()) << "the disabled portal's quad too (decision 23, [86])";
 	EXPECT_NE(fixture.Portal->RenderModel->Model.GetSlot(), disabled->RenderModel->Model.GetSlot());
 	EXPECT_EQ(withModel->RenderModel->Model.GetSlot(), ownModel) << "a portal with a model keeps it";
+	EXPECT_FALSE(noRenderModel->RenderModel) << "a portal without a render model gets none";
 	EXPECT_FALSE(plain->RenderModel->Model.IsValid()) << "an entity without a portal gets none";
-	const FString quadLine = MeshLineOf(graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal)));
-	ASSERT_FALSE(quadLine.IsEmpty());
-	EXPECT_EQ(MeshLineOf(fixture.Portal->RenderModel->Model).View(), quadLine.View()) << "BuildPortalQuad of the portal's edges and normal";
-	EXPECT_EQ(MeshLineOf(disabled->RenderModel->Model).View(), quadLine.View());
+	for (const memory::TRefShared<CEntity>& portal : { fixture.Portal, disabled })
+	{
+		SCOPED_TRACE(portal->Name.CStr());
+		const graphics::Comp_Portal& cp = *portal->Portal;
+		const FString quadLine = MeshLineOf(graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(cp.Edge1, cp.Edge2, cp.Normal)));
+		ASSERT_FALSE(quadLine.IsEmpty());
+		EXPECT_EQ(MeshLineOf(portal->RenderModel->Model).View(), quadLine.View()) << "BuildPortalQuad of the portal's edges and normal";
+	}
 
 	const assets::HAsset quad = fixture.Portal->RenderModel->Model.GetSlot();
 	const assets::HAsset disabledQuad = disabled->RenderModel->Model.GetSlot();
