@@ -27,7 +27,8 @@
 //   drawn the same way in every Update, an inactive instance; and the queue moves no instance: five models drawn at
 //   BlasBuildsPerFrame = 1 and at 0 (unlimited) give the same TLAS instances in the same order in every Update, only which of
 //   them name a BLAS differs. Seen failing with the erase's BLAS clause put back (M9a's and K1's): the waiting and failed
-//   models were no instance, and the count at 1 followed the builds.
+//   models were no instance, and the count at 1 followed the builds; and with the pool's count not applied, or 0 read as
+//   a count: the waiting model had its BLAS, or no instance ever named one.
 // How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
 // build's 3. How the rows cases were seen to fail: with EnsureModel's refresh keyed on the mesh version and section count
 // alone (before this check), the mesh swap kept A's 1 triangle and left the table clean, and the version bump left it clean;

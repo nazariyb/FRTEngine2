@@ -640,8 +640,8 @@ TEST(BlasQueueTest, AtTwoBuildsPerUpdateFiveRecordsAskedInOneUpdateBuildTwoTwoAn
 
 // What a count leaves goes first in the next Update, before the records that Update asks for: at N = 2, A, B and C asked for in
 // one Update build A and B; the next Update asks for a new D first, then A, B and C again: C builds before D. Seen failing
-// with the queue served from its tail (D, then C) and with a left record put back at the queue's tail when the count was
-// reached (the order of the next Update then D before C).
+// with the queue served from its tail (C and B first, then D) and with the count not applied (all three in the first
+// Update).
 TEST(BlasQueueTest, WhatTheCountLeftIsBuiltBeforeTheRecordsALaterUpdateAsksFor)
 {
 	CQueueWorld world(2u);
@@ -681,8 +681,8 @@ TEST(BlasQueueTest, WhatTheCountLeftIsBuiltBeforeTheRecordsALaterUpdateAsksFor)
 }
 
 // N = 0 is unlimited: twenty records asked for in one Update are built in that Update, none deferred; at the default (16) the
-// same twenty build 16, then 4 in the next Update (deferred 4). Seen failing with 0 read as a count (nothing built, the queue
-// never served) and with the count ignored (twenty at the default).
+// same twenty build 16, then 4 in the next Update (deferred 4). Seen failing with 0 read as a count (nothing built at 0) and
+// with the count not applied (twenty at the default, nothing deferred).
 TEST(BlasQueueTest, ZeroBuildsEveryQueuedRecordInOneUpdateAndTheDefaultSixteenAtMost)
 {
 	for (const uint32 count : { 0u, DefaultBlasBuildsPerFrame })
@@ -727,8 +727,8 @@ TEST(BlasQueueTest, ZeroBuildsEveryQueuedRecordInOneUpdateAndTheDefaultSixteenAt
 // A rebuild is queued and counted as a first build is (decision 16: one rule): at N = 1, model A built; then A's opacity
 // flips (a new key's record) and a new model B asks in the same Update: A's new record is built (first asked), B's waits for
 // the next Update. A names no BLAS from the flip until its new record is built (its old record went at once, released at the
-// next tick). Seen failing with a rebuild built at EnsureBlas outside the count (M9a's in-place rebuild): two builds in the
-// flip's Update.
+// next tick). Seen failing with the count not applied (two builds in the flip's Update, B's too) and with the queue served
+// from its tail (B before the rebuild).
 TEST(BlasQueueTest, ARebuildIsQueuedAndCountedAgainstTheCount)
 {
 	CQueueWorld world(1u);
@@ -769,7 +769,8 @@ TEST(BlasQueueTest, ARebuildIsQueuedAndCountedAgainstTheCount)
 
 // A record whose model still holds it but was not drawn this Update is built all the same (decision 16: the queue builds what
 // it holds, whoever asks): at N = 1, A and B asked for in one Update build A; the next Update draws A alone, and B's record is
-// built. Seen failing with serving limited to the records asked for in the serving Update: B never built while undrawn.
+// built. Seen failing with the count not applied (B built in the first Update) and with the queue served from its tail (B
+// first).
 TEST(BlasQueueTest, ARecordWhoseModelHoldsItButWasNotDrawnThisUpdateIsBuilt)
 {
 	CQueueWorld world(1u);
@@ -797,7 +798,7 @@ TEST(BlasQueueTest, ARecordWhoseModelHoldsItButWasNotDrawnThisUpdateIsBuilt)
 
 // Compactions are copies, not builds ([88]): at N = 1, the Update in which A's BLAS is compacted (its build frame +
 // MaxFramesInFlight + 1, before the asks, as the scene runs UpdateCompaction) still builds B's record, asked for in it. Seen
-// failing with the count started at the compactions this Update made: B waited one Update.
+// failing with the count started at 1 once a compaction had run (as if compactions counted): B waited.
 TEST(BlasQueueTest, CompactionsDoNotCountAgainstTheCount)
 {
 	CQueueWorld world(1u);
