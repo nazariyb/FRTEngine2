@@ -3294,35 +3294,76 @@ void CStreamableManager::CEngineAccess::SetDirtyDocumentsHook (TUniqueFunction<v
 
 namespace
 {
-// How deep decision 19's held test follows holders: imports register before their holders, so the walk ends by itself (one
-// level for FromMesh: a mesh or a default material, held by its model); the bound only guards against a record that lies.
-constexpr uint32 MaxTransientHolderDepth = 16u;
-
 /**
  * M9b decision 19's held test: a transient is held while it has a public or an in-flight ref, or a private ref from a held
  * transient that imports it (TransientHolders, whose private refs are its Deps' while bPrivateRefsHeld: a payload's handles
  * are weak, so these are the only refs one transient holds on another). One whose every count is zero, or whose holders are
- * all doomed, is doomed itself: the next Pump's step 1 frees it, so nothing may share it.
+ * all doomed, is doomed itself: the next Pump's step 1 frees it, so nothing may share it. The walk goes up through the
+ * holders without recursion and expands each transient once (one two paths reach), so it ends for a chain of any length:
+ * imports register before their holders. A holder freed since is a stale handle LoadOf answers null for. FromMesh needs one
+ * level (a mesh or a default material, held by its model), which allocates nothing.
  */
-[[nodiscard]] bool IsHeldTransient (const CStreamableManager::SImpl& Impl, HAsset Slot, uint32 Depth = 0u)
+[[nodiscard]] bool IsHeldTransient (const CStreamableManager::SImpl& Impl, HAsset Slot)
 {
-	if (!Impl.Table.IsLive(Slot))
+	const CSlotTable& table = Impl.Table;
+	const auto refHeld = [&table] (HAsset Of)
+	{
+		return table.GetCount(Of, ESlotCount::Public) != 0u || table.GetCount(Of, ESlotCount::InFlight) != 0u;
+	};
+	// The holders of From whose private refs are held, each either held by a ref of its own (true) or, when it has private
+	// refs of its own, appended to Pending for the next level.
+	const auto holdersOf = [&Impl, &table, &refHeld] (const SSlotLoad& From, std::vector<HAsset>& Pending)
+	{
+		for (const HAsset holder : From.TransientHolders)
+		{
+			const SSlotLoad* const holding = Impl.LoadOf(holder);
+			if (holding == nullptr || !holding->bPrivateRefsHeld)
+			{
+				continue;
+			}
+			if (refHeld(holder))
+			{
+				return true;
+			}
+			if (table.GetCount(holder, ESlotCount::Private) != 0u)
+			{
+				Pending.push_back(holder);
+			}
+		}
+		return false;
+	};
+	if (!table.IsLive(Slot))
 	{
 		return false;
 	}
-	if (Impl.Table.GetCount(Slot, ESlotCount::Public) != 0u || Impl.Table.GetCount(Slot, ESlotCount::InFlight) != 0u)
+	if (refHeld(Slot))
 	{
 		return true;
 	}
 	const SSlotLoad* const load = Impl.LoadOf(Slot);
-	if (load == nullptr || Impl.Table.GetCount(Slot, ESlotCount::Private) == 0u || Depth >= MaxTransientHolderDepth)
+	if (load == nullptr || table.GetCount(Slot, ESlotCount::Private) == 0u)
 	{
 		return false;
 	}
-	for (const HAsset holder : load->TransientHolders)
+	std::vector<HAsset> pending;
+	if (holdersOf(*load, pending))
 	{
-		const SSlotLoad* const holding = Impl.LoadOf(holder);
-		if (holding != nullptr && holding->bPrivateRefsHeld && IsHeldTransient(Impl, holder, Depth + 1u))
+		return true;
+	}
+	if (pending.empty())
+	{
+		return false;
+	}
+	std::unordered_set<uint32> expanded;
+	while (!pending.empty())
+	{
+		const HAsset holder = pending.back();
+		pending.pop_back();
+		if (!expanded.insert(holder.Index).second)
+		{
+			continue;
+		}
+		if (const SSlotLoad* const holding = Impl.LoadOf(holder); holding != nullptr && holdersOf(*holding, pending))
 		{
 			return true;
 		}

@@ -14,8 +14,9 @@
 //   transient index; no id lookup finds it all the same. Held means a public or an in-flight ref, or a private ref from a
 //   held transient that imports it, so a doomed transient (its holders released, waiting for the next Pump) is never shared:
 //   the new registration takes its identity over and the doomed slot is freed at the next Pump, outside the index - a world
-//   dropped and built again registers every transient anew, Pump or no Pump between. A transient many others import stays
-//   shared while any of them is held, through their frees in waves (a freed holder is forgotten lazily). A Now
+//   dropped and built again registers every transient anew, Pump or no Pump between. The held test follows a chain of
+//   holders of any length; a transient many others import stays shared while any of them is held, through their frees in
+//   waves (a freed holder is forgotten lazily). A Now
 //   registration shares only a settled (Ready or Failed) slot: one identical to a Pump-form slot still decoding registers
 //   apart, outside the index, with no collision line, while a Pump-form one shares it, pinning it as its own registration
 //   did, and both turn Ready together. A registration whose bytes differ from a held one of its identity registers apart
@@ -662,6 +663,50 @@ TEST(StreamableTransient, AMeshALiveModelHoldsIsSharedWhileAnotherDoomedModelAls
 	EXPECT_EQ(last.GetSlot(), anew.GetSlot());
 	world.Handles.push_back(std::move(anew));
 	world.Handles.push_back(std::move(last));
+}
+
+// The held test walks a chain of holders of any length (M9b decision 19): 24 transients, each importing the one before, with
+// only the top one's handle left. Every one below it is held through the chain, so an identical registration of the bottom
+// one, or of one in the middle, shares its slot; the top released, the whole chain is doomed and the bottom's identity is
+// taken over. Seen failing with the walk bounded at 16 levels (the bottom one taken over while the chain still held it).
+TEST(StreamableTransient, ATransientAtTheBottomOfALongChainOfHoldersIsSharedWhileItsTopIsHeld)
+{
+	CStreamableTestWorld world;
+	constexpr uint32 Length = 24u;
+	std::vector<CStreamableHandle> chain;
+	std::vector<FString> texts;
+	std::vector<std::vector<STransientImport>> imports;
+	chain.push_back(Register(world, 1000u, test::STestAssetTypes::BlobIndex, "bottom"));
+	texts.push_back(FString("bottom"));
+	imports.emplace_back();
+	for (uint32 i = 1u; i < Length; ++i)
+	{
+		const SAssetId below = world.Table.GetAssetId(chain.back().GetSlot());
+		imports.push_back({ STransientImport { below, chain.back().GetSlot() } });
+		texts.push_back(ModelText(FString::Format("link {}", i), { below.Guid }));
+		chain.push_back(Register(world, 1000u + i, test::STestAssetTypes::ModelIndex, texts.back(), imports.back()));
+		ASSERT_EQ(world.StateOf(chain.back().GetSlot()), EAssetState::Ready);
+	}
+	std::vector<HAsset> slots;
+	for (CStreamableHandle& handle : chain)
+	{
+		slots.push_back(handle.GetSlot());
+	}
+	for (uint32 i = 0u; i + 1u < Length; ++i)
+	{
+		chain[i].Release();   // only the top's handle is left
+	}
+	CStreamableHandle bottom = Register(world, 1000u, test::STestAssetTypes::BlobIndex, "bottom");
+	EXPECT_EQ(bottom.GetSlot(), slots[0]) << "held through 23 holders";
+	const uint32 middle = Length / 2u;
+	CStreamableHandle halfway = Register(world, 1000u + middle, test::STestAssetTypes::ModelIndex, texts[middle], imports[middle]);
+	EXPECT_EQ(halfway.GetSlot(), slots[middle]);
+	bottom.Release();
+	halfway.Release();
+	chain.back().Release();   // the top goes: every link is doomed
+	CStreamableHandle anew = Register(world, 1000u, test::STestAssetTypes::BlobIndex, "bottom");
+	EXPECT_NE(anew.GetSlot(), slots[0]) << "doomed: taken over";
+	world.Handles.push_back(std::move(anew));
 }
 
 // The held test over a long holder list (M9b decision 19): a mesh many models import - as every material-less FromMesh's
