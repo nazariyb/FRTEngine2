@@ -168,7 +168,10 @@ struct CMaterialLibrary::SImpl
 	SMaterialLibraryAttach Attached;
 	std::shared_ptr<assets::SManagerLink> AttachedLink;       // the attached manager's link (GetAssets)
 	std::vector<assets::CStreamableHandle> Requests;          // loading-phase requests, held until they complete
-	TPathMap<assets::TAssetPtr<SMaterial>> Transients;       // by MakeKey: a missing material's transient
+	// By MakeKey: a missing material's transient - the façade's "one per path" memo until M10 removes the façade with
+	// LoadOrCreateMaterial (M9b decision 19). It holds a handle; RegisterTransient does the deduplication, so paths whose
+	// defaults are identical share one slot.
+	TPathMap<assets::TAssetPtr<SMaterial>> Transients;
 	TPathMap<bool> Reported;                                 // missing paths and former spellings already logged
 	std::unordered_set<FString> DefaultsReported;            // (path, default) pairs MIG002 named
 #if FRT_WITH_DEV_TOOLS
@@ -214,7 +217,9 @@ assets::TAssetPtr<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
 	if (!slot.IsValid())
 	{
 		// Decision 5: a path that resolves to no material renders a transient built from the caller's default (its factors and
-		// the textures the catalog knows), one per path; LoadAsset logged LOAD001 once.
+		// the textures the catalog knows), remembered per path; LoadAsset logged LOAD001 once. Its identity is the default's
+		// differences from SMaterial{} (M9b decision 20), and RegisterTransient shares the slot of an identical default still
+		// held (decision 19): another path's, or FromMesh's SMaterial{} when its bytes are the same.
 		if (const auto it = s.Transients.find(key); it != s.Transients.end() && it->second.IsValid())
 		{
 			return it->second;
