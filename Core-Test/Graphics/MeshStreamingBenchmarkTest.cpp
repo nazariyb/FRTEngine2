@@ -20,6 +20,10 @@
 // - IdlePumpWithTwoHundredResidentMeshes: 200 small meshes published, a BLAS built over each and compacted, then the median
 //   of 1000 idle frames - the full Pump, which ticks the pool's CPU side, and the GPU tick (IdlePumpUs): what every frame
 //   pays for 200 resident meshes.
+// - DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget (M9b decision 5's one-off figure, never a guard, not in
+//   the normal suite or the nightly: run with --gtest_also_run_disabled_tests in an orchestrator window): the same, the pool
+//   attached with a geometry budget below its 200 meshes' charge, every mesh used, so each TickCpu finds the pool over
+//   budget with nothing kept (the LRU's one comparison more, never a sort); IdlePumpUs reported beside the unpressured one.
 //
 // Clocks: IdlePumpUs is wall time. The Finalize, Issue and Device figures use main-thread CPU time (QueryThreadCycleTime,
 // test::dataset::GetThreadCpuSeconds), excluding time spent waiting for fake backend completions or preempted by other
@@ -63,6 +67,7 @@
 #include "Assets/Io/LooseChunkSource.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetType.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -161,13 +166,15 @@ public:
 class CMeshRun
 {
 public:
-	CMeshRun ()
+	// Gpu: the pool's attach settings (its budget: ComputeGpuPoolBudgets' Geometry), the renderer's defaults unless a case
+	// asks for budget pressure.
+	explicit CMeshRun (const SGpuResidencyDesc& Gpu = SGpuResidencyDesc {})
 		: World(MakeWorldDesc())
 	{
 		Pool.Initialize(Device);
 		World.Engine().RegisterPool(Pool);
 		World.Engine().AttachGpuDevice(&DeviceToken);
-		Pool.Attach(World.Engine().GetIoDispatcher(), SGpuResidencyDesc {});
+		Pool.Attach(World.Engine().GetIoDispatcher(), Gpu);
 		Installed.emplace(Pool);
 		Render.ExternalWaits = &Waits;
 	}
@@ -657,12 +664,15 @@ TEST(MeshStreamingBenchmarkTest, OneLargeCookedMeshFinalizesWithoutACopy)
 		"(median of 5 passes: frt.Mesh's Finalize for one mesh of 192000 vertices, including the pool's Admit)");
 }
 
-TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
+namespace
 {
-	FRT_TEST_MEMORY_POOL();
+// IdlePumpWithTwoHundredResidentMeshes' run, its pool attached with Gpu: 200 meshes published, a BLAS over each, compacted;
+// then 1000 idle frames. OutMedian: the median idle frame in microseconds.
+void MeasureIdlePump (const SGpuResidencyDesc& Gpu, bool bOverBudget, double& OutMedian)
+{
 	constexpr uint32 Count = 200u;
 	constexpr uint32 IdleCalls = 1000u;
-	CMeshRun run;
+	CMeshRun run(Gpu);
 	run.AddMeshes(Count, 64u, 96u);
 	ASSERT_TRUE(run.UseAll());
 	// A BLAS over each mesh (its model's), then the frames up to their compaction (the build's frame + MaxFramesInFlight + 1).
@@ -697,11 +707,41 @@ TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
 	const SGeometryPoolStats after = run.Pool.GetStats();
 	EXPECT_EQ(after.Released, settled.Released) << "an idle frame releases nothing";
 	EXPECT_EQ(after.BuffersCreated, settled.BuffersCreated);
+	EXPECT_EQ(after.LruReleases, 0u) << "every mesh used: nothing kept, nothing for the LRU";
+	EXPECT_EQ(IsOverBudget(run.Pool), bOverBudget);
 	EXPECT_TRUE(run.Pool.IsIdle());
+	OutMedian = Median(idle);
+}
+}
+
+TEST(MeshStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentMeshes)
+{
+	FRT_TEST_MEMORY_POOL();
 	// Guard (decision 59, the merge's runs on ae450903): the formula gives 2.4 us in Development and 2.2 us in Release, at
 	// the timer's 0.1 us steps -> 3 us in both builds.
-	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
+	double idlePumpUs = 0.0;
+	MeasureIdlePump(SGpuResidencyDesc {}, false, idlePumpUs);
+	CheckBudget(Prefix, "IdlePumpUs", idlePumpUs, SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 meshes published with their BLASes, nothing to do)");
+}
+
+// M9b decision 5's one-off figure (decision 37: never a guard): the same idle frames with the pool over its geometry budget -
+// a 32 MiB total, half of it geometry's (16 MiB), below the 200 meshes' 37.5 MiB charge - every mesh used, so each TickCpu
+// compares and finds nothing kept. Reported, not budgeted.
+TEST(MeshStreamingBenchmarkTest, DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget)
+{
+	FRT_TEST_MEMORY_POOL();
+	SGpuResidencyDesc gpu;
+	gpu.DeterministicGpuBudgetMB = 32u;
+	gpu.IoStagingMB = 0u;
+	gpu.GpuTextureShare = 0.5f;
+	double unpressured = 0.0;
+	double pressured = 0.0;
+	MeasureIdlePump(SGpuResidencyDesc {}, false, unpressured);
+	MeasureIdlePump(gpu, true, pressured);
+	CheckBudget(Prefix, "IdlePumpUsUnpressured", unpressured, SBudget {}, "us", "(median of 1000 frames, the defaults' budget)", false);
+	CheckBudget(Prefix, "IdlePumpUsOverBudget", pressured, SBudget {}, "us",
+		"(median of 1000 frames, the pool over a 16 MiB geometry budget with every mesh used: the LRU's comparison, nothing kept)", false);
 }
 
 #endif

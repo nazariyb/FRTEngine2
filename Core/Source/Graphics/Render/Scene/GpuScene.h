@@ -288,8 +288,9 @@ private:
 	 * A model's entry (M9a decisions 25, 30, 31, 33), keyed by the model slot's HAsset: the ContentVersion it was built for,
 	 * the mesh it holds a GPU use of (one use per mesh per entry; a mesh HAsset change or a released use adds one again), the
 	 * published mesh version its geometry rows and BLAS were made from, and this Update's published buffers (null: nothing
-	 * published, so no draw and no TLAS instance) and BLAS. Undrawn for 600 Updates (today's rule), it releases its BLAS and
-	 * its use and goes.
+	 * published, so no draw and no TLAS instance) and BLAS. Undrawn for 600 Updates (today's rule; for one Update while the
+	 * GpuGeometry pool is over budget, M9b decision 7), it releases its BLAS, then its use, and goes; the use's mesh keeps
+	 * its buffers until the pool's LRU takes them (M9b decision 4), with no BLAS (decision 6).
 	 */
 	struct SModelEntry
 	{
@@ -377,7 +378,8 @@ private:
 
 	// Decision 26's geometry-use pass, before the residency tick: each frame instance's model entry (made when new, its
 	// ContentVersion recorded) holds a GPU use of its model's mesh, added in instance order when the entry is new, its mesh
-	// HAsset changed or its use was released.
+	// HAsset changed or its use was released. A changed mesh HAsset releases the model's BLAS, then the old mesh's use, so
+	// that mesh, kept if it was its last use, has no BLAS (M9b decision 6).
 	void AddGeometryUses ();
 	// After the tick: the entry's published buffers and BLAS for this Update (decisions 30, 33), its geometry facts taken
 	// from the published version when it changed; nothing published leaves Published null (no draw, no TLAS instance).
@@ -386,8 +388,10 @@ private:
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.
 	nvrhi::rt::AccelStructHandle CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc);
-	// The 600-frame rule over model entries (today's, decision 25): an entry undrawn for 600 Updates releases its BLAS and
-	// its GPU use and goes.
+	// The 600-frame rule over model entries (decision 25): an entry undrawn for UndrawnModelFrames Updates releases its BLAS,
+	// then its GPU use (the pool keeps the mesh's buffers, M9b decision 4), and goes. While the GpuGeometry pool is over
+	// budget (assets::IsOverBudget, read when this runs, at the end of Update), the wait is none: an entry this Update did not
+	// draw goes at once, one this Update drew never (M9b decision 7).
 	void ReleaseUndrawnModels ();
 	uint32 EnsureMaterial (assets::HAsset Material, bool& bOutChanged);
 	// The material payload Material names now (its placeholder while it loads or failed), and the slot's ContentVersion;

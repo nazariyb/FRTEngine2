@@ -61,8 +61,9 @@
 //
 // A mesh slot (frt.Mesh, M9a; piece V9) shows its payload - graphics::SMesh: counts, sections, bounds, the vertex and RT layouts,
 // whether it has an RT stream, its CPU bytes - and, in the note's last line, the installed GpuGeometry pool's state for it through
-// assets::IGeometryPool::GetSlotState (admitted, GPU uses, queued, published and the ContentVersion its buffers were written from,
-// failed, the GPU bytes it charges, the raw SRVs), the way the texture view shows its pool's; a reload's shadow asks for its
+// assets::IGeometryPool::GetSlotState (admitted, GPU uses, queued, kept at zero uses with its kept tick (M9b decision 8), published
+// and the ContentVersion its buffers were written from, failed, the GPU bytes it charges, the raw SRVs), the way the texture view
+// shows its pool's; a reload's shadow asks for its
 // owner's entry (the pool admits a shadow's mesh as its owner's replacement, decision 33). A model slot (frt.Model) shows its
 // mesh and its materials, each a link (GetPayloadLinks) the window draws as a button that selects its slot. A material slot's
 // view also lists its textures by id and mount path (links too) and the leaves its payload holds away from SMaterial{}'s
@@ -199,7 +200,8 @@ constexpr FStringView RawTypeName = "frt.Raw";
 [[nodiscard]] bool IsSameGeometryState (const assets::SGeometryPoolSlotState& A, const assets::SGeometryPoolSlotState& B) noexcept
 {
 	return A.bAdmitted == B.bAdmitted && A.Uses == B.Uses && A.bQueued == B.bQueued && A.bPublished == B.bPublished && A.bFailed == B.bFailed
-		&& A.PublishedContentVersion == B.PublishedContentVersion && A.Bytes == B.Bytes && A.IndexSrv == B.IndexSrv && A.RtVertexSrv == B.RtVertexSrv;
+		&& A.PublishedContentVersion == B.PublishedContentVersion && A.Bytes == B.Bytes && A.IndexSrv == B.IndexSrv && A.RtVertexSrv == B.RtVertexSrv
+		&& A.bKept == B.bKept && A.KeptTick == B.KeptTick;
 }
 
 // How many of a mesh's sections the view lists, one line each; a larger table ends with how many more it has.
@@ -234,7 +236,8 @@ constexpr uint32 MaxListedSections = 8u;
 
 // The pool's line: "GpuGeometry: admitted, 1 GPU use(s), published from content version 2; 393216 GPU bytes charged; index SRV 7,
 // RT vertex SRV 8", or why there is none - as DescribeTexturePoolState says the texture pool's. A mesh admitted and never drawn
-// (decision 25: no use, no buffer) says so; one whose writes failed says failed.
+// (decision 25: no use, no buffer) says so; one whose writes failed says failed; one published at zero uses says "kept since
+// tick <t>" (M9b decision 8: charged until the LRU releases it under budget pressure or a use re-uses it).
 [[nodiscard]] FString DescribeGeometryPoolState (const assets::IGeometryPool* Pool, const assets::SGeometryPoolSlotState& State, bool bFinalized)
 {
 	constexpr assets::SGeometryPoolSlotState empty {};
@@ -255,6 +258,10 @@ constexpr uint32 MaxListedSections = 8u;
 	if (State.bFailed)
 	{
 		states += ", failed";
+	}
+	if (State.bKept)
+	{
+		states.AppendFormat(", kept since tick {}", State.KeptTick);
 	}
 	const FString published = State.bPublished ? FString::Format("published from content version {}", State.PublishedContentVersion)
 		: State.Uses == 0u ? FString("not published (no GPU use: it has no buffer until a model that names it is drawn)") : FString("not published");
@@ -445,7 +452,6 @@ struct CLoadedAssetsModel::SImpl
 	CStreamableManager* Manager = nullptr;
 	std::shared_ptr<assets::SManagerLink> Link;
 	assets::SStreamingStats Stats;
-	uint64 ChargedBytes = 0u;   // the CpuData pool's charge of every slot (M9a decision 23)
 	std::vector<SLoadedAssetSet> Sets;
 	std::vector<FString> SyncLoads;
 	std::vector<HAsset> Rows;
@@ -837,7 +843,6 @@ void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
 	}
 	const CSlotTable& table = impl.Table;
 	self.Stats = Manager.GetStats();
-	self.ChargedBytes = impl.CpuPool != nullptr ? impl.CpuPool->GetChargedBytes() : 0u;
 
 	// One walk over the live slots: the sets they list, and the ones the filter lets through (in slot order).
 	std::unordered_map<uint32, SLoadedAssetSet> sets;
@@ -954,7 +959,6 @@ void CLoadedAssetsModel::Clear ()
 	self.Manager = nullptr;
 	self.Link.reset();
 	self.Stats = assets::SStreamingStats {};
-	self.ChargedBytes = 0u;
 	self.Sets.clear();
 	self.SyncLoads.clear();
 	self.Rows.clear();
@@ -985,11 +989,6 @@ void CLoadedAssetsModel::SetSort (ELoadedAssetsSort Sort, bool bDescending)
 const assets::SStreamingStats& CLoadedAssetsModel::GetStats () const noexcept
 {
 	return Impl->Stats;
-}
-
-uint64 CLoadedAssetsModel::GetCpuDataChargedBytes () const noexcept
-{
-	return Impl->ChargedBytes;
 }
 
 std::span<const SLoadedAssetSet> CLoadedAssetsModel::GetSets () const noexcept
@@ -1278,9 +1277,8 @@ void DrawStats (const CLoadedAssetsModel& Model)
 	ui::TextUnformatted(FString::Format("Slots: {} live ({})", Model.GetLiveCount(), FormatSlotsPerState(stats)));
 	ui::TextUnformatted(FString::Format("Requests: {} open; reads in flight {} ({:.2f} MiB); decodes {}; finalize pending {}", stats.Requests,
 		stats.ReadsInFlight, ToMiB(stats.BytesInFlight), stats.DecodesQueued, stats.FinalizePending));
-	ui::TextUnformatted(FString::Format("CpuData: {:.2f} of {:.2f} MiB resident, {:.2f} MiB charged (every slot's CPU bytes); soft cache {} slot(s), {:.2f} MiB; "
-		"evictions {}", ToMiB(stats.CpuDataResidentBytes), ToMiB(stats.CpuDataBudgetBytes), ToMiB(Model.GetCpuDataChargedBytes()), stats.SoftCacheCount,
-		ToMiB(stats.SoftCacheBytes), stats.EvictionsTotal));
+	ui::TextUnformatted(FString::Format("CpuData: {:.2f} of {:.2f} MiB charged (every slot's CPU bytes); soft cache {} slot(s), {:.2f} MiB; evictions {}",
+		ToMiB(stats.CpuDataResidentBytes), ToMiB(stats.CpuDataBudgetBytes), stats.SoftCacheCount, ToMiB(stats.SoftCacheBytes), stats.EvictionsTotal));
 	ui::TextUnformatted(FString::Format("Admission: {} waiting, {} waits in all; published {}, failed {}, read failures {}", stats.AdmissionWaiting,
 		stats.AdmissionWaitsTotal, stats.PublishedTotal, stats.FailedTotal, stats.ReadFailuresTotal));
 	ui::TextUnformatted(FString::Format("Serial LoadNow calls {}; sync loads in gameplay {}; deterministic waits {}", stats.LoadNowTotal,
@@ -1316,8 +1314,10 @@ void DrawTexturePool ()
 		stats.IssueOrderBreaks, stats.ClaimOrderBreaks, stats.ReportTimeouts));
 }
 
-// The installed GpuGeometry pool's figures (M9a decision 44's geometry line; piece V9): what is published now and its bytes, what
-// waits, the pool's charge against its budget, its heaps, and the counts since it was attached.
+// The installed GpuGeometry pool's figures (M9a decision 44's geometry line, extended by M9b decision 34; piece V9): what is
+// published now and its bytes, of them what is kept at zero uses, what waits (meshes, BLAS records queued), the pool's charge
+// against its budget, its heaps, and the counts since it was attached, the LRU's releases and the deferred BLAS builds among
+// them.
 void DrawGeometryPool ()
 {
 	const assets::IGeometryPool* const pool = assets::GetInstalledGeometryPool();
@@ -1327,13 +1327,14 @@ void DrawGeometryPool ()
 		return;
 	}
 	const assets::SGeometryPoolStats stats = pool->GetStats();
-	ui::TextUnformatted(FString::Format("GpuGeometry: {} published ({:.2f} MiB), {} pending; charged {:.2f} of {:.2f} MiB; {} heap(s), {:.2f} MiB placed; BLASes "
-		"{:.2f} MiB", stats.ResidentCount, ToMiB(stats.ResidentBytes), stats.PendingCount, ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes()),
-		stats.Heaps, ToMiB(stats.PlacedBytes), ToMiB(stats.BlasBytes)));
-	ui::TextUnformatted(FString::Format("Meshes since attach: used {} (cooked {}, transient {}), published {}, replaced {}, released {}, failed {}; uploaded "
-		"{:.2f} MiB ({} cooked uploads); BLAS built {} (cooked {}), compacted {}; geometry wait {:.1f} ms total, {:.1f} ms max; report timeouts {}", stats.Used,
-		stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, stats.Failed, ToMiB(stats.UploadedBytes), stats.UploadsCooked,
-		stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, stats.WaitMsTotal, stats.WaitMsMax, stats.ReportTimeouts));
+	ui::TextUnformatted(FString::Format("GpuGeometry: {} published ({:.2f} MiB, of which kept {:.2f} MiB), {} pending; charged {:.2f} of {:.2f} MiB; {} heap(s), "
+		"{:.2f} MiB placed; BLASes {:.2f} MiB, {} queued", stats.ResidentCount, ToMiB(stats.ResidentBytes), ToMiB(stats.KeptBytes), stats.PendingCount,
+		ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes()), stats.Heaps, ToMiB(stats.PlacedBytes), ToMiB(stats.BlasBytes), stats.BlasQueued));
+	ui::TextUnformatted(FString::Format("Meshes since attach: used {} (cooked {}, transient {}), published {}, replaced {}, released {} (lru {}), failed {}; "
+		"uploaded {:.2f} MiB ({} cooked uploads); BLAS built {} (cooked {}, deferred {}), compacted {}; geometry wait {:.1f} ms total, {:.1f} ms max; report "
+		"timeouts {}", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.Published, stats.Replaced, stats.Released, stats.LruReleases, stats.Failed,
+		ToMiB(stats.UploadedBytes), stats.UploadsCooked, stats.BlasBuilt, stats.BlasBuiltCooked, stats.BlasDeferred, stats.Compacted, stats.WaitMsTotal,
+		stats.WaitMsMax, stats.ReportTimeouts));
 }
 
 void DrawSets (const CLoadedAssetsModel& Model)

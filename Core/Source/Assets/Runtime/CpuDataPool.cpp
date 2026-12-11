@@ -59,22 +59,15 @@ bool CCpuDataPool::IsOverBudget () const noexcept
 
 void CCpuDataPool::Charge (HAsset Slot, uint64 Bytes)
 {
-	// M9a decision 23: every slot's CPU bytes in the column and in ChargedBytes; in ResidentBytes only while the slot's pool
-	// is this one, as decided now and kept with the charge, so a pool installed or removed in between moves nothing.
+	// M9a decision 23, M9b decision 9: every slot's CPU bytes, whatever its pool, in the column and in the one sum.
 	CSlotTable& table = Manager.Table;
-	SSlotLoad* const load = Manager.LoadOf(Slot);
-	if (load == nullptr)
+	if (Manager.LoadOf(Slot) == nullptr)
 	{
 		return;
 	}
 	const uint64 old = table.GetResidentBytes(Slot, CpuDataPoolColumn);
-	frt_assert(ChargedBytes >= old);
-	ChargedBytes = ChargedBytes - old + Bytes;
-	const uint64 oldResident = load->bResidentCharge ? old : 0u;
-	const bool bResident = Bytes != 0u && Manager.PoolOf(*load) == this;
-	frt_assert(ResidentBytes >= oldResident);
-	ResidentBytes = ResidentBytes - oldResident + (bResident ? Bytes : 0u);
-	load->bResidentCharge = bResident;
+	frt_assert(ResidentBytes >= old);
+	ResidentBytes = ResidentBytes - std::min(ResidentBytes, old) + Bytes;
 	table.SetResidentBytes(Slot, CpuDataPoolColumn, Bytes);
 }
 
@@ -85,15 +78,30 @@ uint64 CCpuDataPool::GetCharge (HAsset Slot) const noexcept
 
 uint64 CCpuDataPool::GetSoftCacheBytes () const
 {
+	// M9b decision 9: the charges of every Cached slot, whatever its pool.
 	uint64 bytes = 0u;
 	for (const uint32 index : Manager.CachedSlots)
 	{
-		if (Manager.Loads[index].bResidentCharge)
-		{
-			bytes += GetCharge(Manager.Table.GetHandle(index));
-		}
+		bytes += GetCharge(Manager.Table.GetHandle(index));
 	}
 	return bytes;
+}
+
+void CCpuDataPool::NoteBudgetWalkEnded (TFunctionRef<uint64 ()> MeshBytes)
+{
+	if (!assets::IsOverBudget(*this))
+	{
+		bOverBudgetLogged = false;   // under budget: the next crossing logs again
+		return;
+	}
+	if (bOverBudgetLogged)
+	{
+		return;
+	}
+	bOverBudgetLogged = true;
+	constexpr double MiB = 1024.0 * 1024.0;
+	log::Warning(log::Assets, "warning: CpuData is over its budget with nothing evictable ({:.1f} MiB held, of which meshes {:.1f} MiB): Background "
+		"and Normal requests wait; raise [Assets] CpuDataBudgetMB", static_cast<double>(ResidentBytes) / MiB, static_cast<double>(MeshBytes()) / MiB);
 }
 
 void CCpuDataPool::WatchHighWater (memory::CMemoryPool* Pool, uint64 ThresholdBytes)
@@ -151,8 +159,8 @@ IResidencyPool* CStreamableManager::SImpl::PoolOf (const SSlotLoad& Load) const 
 
 void CStreamableManager::SImpl::ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes)
 {
-	// M9a decision 23: every slot's CPU bytes, whatever its pool; the CpuData pool counts them as resident only for its own
-	// slots (CCpuDataPool::Charge). A GPU pool's own charge is its type's (the texture type sets its column itself).
+	// M9a decision 23: every slot's CPU bytes, whatever its pool, all in the CpuData pool's resident bytes (M9b decision 9).
+	// A GPU pool's own charge is its type's (the texture type sets its column itself).
 	(void)Load;
 	if (CpuPool != nullptr)
 	{
@@ -173,16 +181,16 @@ bool CStreamableManager::SImpl::IsEvictable (HAsset Slot) const noexcept
 		&& Table.GetCount(Slot, ESlotCount::Private) == 0u && Table.GetCount(Slot, ESlotCount::InFlight) == 0u;
 }
 
-uint64 CStreamableManager::SImpl::EvictCached (HAsset Slot)
+uint64 CStreamableManager::SImpl::EvictCached (HAsset Slot, const IResidencyPool& Target)
 {
 	// A Cached slot holds no private refs (§8.7), so nothing else goes with it: unloaded (its type's Unload drops its pool's
 	// charge; FreeSlotNow drops the CpuData one), Unloaded listed, freed. A later request loads it anew: Decode and Finalize
-	// run again, so no pool keeps a revived slot Ready without what its pool held for it (a GPU texture's resource).
-	const SSlotLoad* load = LoadOf(Slot);
-	IResidencyPool* const pool = load != nullptr ? PoolOf(*load) : nullptr;
-	const uint64 before = pool != nullptr ? pool->GetResidentBytes() : 0u;
+	// run again, so no pool keeps a revived slot Ready without what its pool held for it (a GPU texture's resource). The
+	// bytes freed are the target's (M9b decision 10): a mesh evicted for CpuData's pressure frees its CPU charge there, and
+	// its GPU bytes, which are not CpuData's, never end the walk early.
+	const uint64 before = Target.GetResidentBytes();
 	FreeSlotNow(Slot);
-	const uint64 after = pool != nullptr ? pool->GetResidentBytes() : 0u;
+	const uint64 after = Target.GetResidentBytes();
 	return before > after ? before - after : 0u;
 }
 
@@ -197,13 +205,23 @@ uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFuncti
 		HAsset Slot;
 		SEvictionRank Rank;
 	};
+	// M9b decision 10: for CpuData's budget and its Trim the candidates are its own Cached slots and every other pool's whose
+	// CPU charge keeps heap bytes (a mesh: its decode output keeps its streams), in the one order; a texture keeps none, so
+	// it is never evicted for a few bytes. The high-water trim keeps to CpuData's own (its stop condition is the TLSF arena's
+	// count, which a mesh's eviction is not shown to lower), and a GPU pool's walk to its own.
+	const bool bCrossPool = CpuPool != nullptr && &Target == CpuPool.get() && Reason != ETrimReason::HighWater;
 	const uint64 frame = CurrentFrame;
 	std::vector<SVictim> victims;
 	victims.reserve(CachedSlots.size());
 	for (const uint32 index : CachedSlots)
 	{
 		const HAsset slot = Table.GetHandle(index);
-		if (!IsEvictable(slot) || PoolOf(Loads[index]) != &Target)
+		if (!IsEvictable(slot))
+		{
+			continue;
+		}
+		const IResidencyPool* const pool = PoolOf(Loads[index]);
+		if (pool != &Target && !(bCrossPool && Loads[index].HeapBytes > 0u))
 		{
 			continue;
 		}
@@ -227,7 +245,7 @@ uint64 CStreamableManager::SImpl::EvictCachedOf (IResidencyPool& Target, TFuncti
 		}
 		if (IsEvictable(victim.Slot))
 		{
-			freed += EvictCached(victim.Slot);
+			freed += EvictCached(victim.Slot, Target);
 			++evicted;
 		}
 	}
@@ -247,6 +265,25 @@ void CStreamableManager::SImpl::EvictOverBudget (IResidencyPool& Target)
 	if (IsOverBudget(Target))
 	{
 		(void)EvictCachedOf(Target, [&Target] (uint64) { return IsOverBudget(Target); }, ETrimReason::Budget);
+	}
+	if (CpuPool != nullptr && &Target == CpuPool.get())
+	{
+		// M9b decision 12: CpuData still over budget once its walk evicted what it could - held CPU bytes, a mesh's included,
+		// which no walk can evict - logs once per crossing; an under-budget Pump arms the line again. The meshes' share (other
+		// pools' slots that keep heap bytes) is summed only for the line.
+		CpuPool->NoteBudgetWalkEnded([this] ()
+		{
+			uint64 meshBytes = 0u;
+			Table.ForEachLive([&] (HAsset Slot)
+			{
+				const SSlotLoad* const load = LoadOf(Slot);
+				if (load != nullptr && load->HeapBytes > 0u && PoolOf(*load) != CpuPool.get())
+				{
+					meshBytes += CpuPool->GetCharge(Slot);
+				}
+			});
+			return meshBytes;
+		});
 	}
 }
 
@@ -286,6 +323,11 @@ IResidencyPool* CStreamableManager::SImpl::FindOverBudgetPool (const SRequest& R
 	if (!IsAnyPoolOverBudget())
 	{
 		return nullptr;   // the common case: no catalog lookup
+	}
+	// M9b decision 11: every slot charges CpuData, so CpuData over budget holds a request of any pool's assets.
+	if (CpuPool != nullptr && !Request.Entries.empty() && IsOverBudget(*CpuPool))
+	{
+		return CpuPool.get();
 	}
 	for (const SRequestEntry& entry : Request.Entries)
 	{

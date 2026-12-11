@@ -166,7 +166,7 @@ struct SAssetStageFigures
  * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
  * through the full barrier, whose ReleaseImage destroys
  * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked, cpu data charged <c> MiB`
- * (M9a decision 23: every slot's CPU bytes, CCpuDataPool::GetChargedBytes). Nothing is destroyed and
+ * (M9a decision 23: every slot's CPU bytes, CCpuDataPool::GetResidentBytes since M9b decision 9). Nothing is destroyed and
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining

@@ -987,7 +987,8 @@ struct STextureSmoke
 		Idle, AwaitOthers,
 		Reload,
 		LeakEdit, LeakSettle, LeakTrim, LeakTrimmed,
-		BudgetUndrawn, BudgetEvicting, BudgetRestoring, BudgetReloading,
+		KeptUndrawn, KeptRestoring, KeptReused,
+		BudgetUndrawn, BudgetEvicting, BudgetLruReleasing, BudgetRestoring, BudgetReloading, BudgetReadBack,
 		Done,
 	};
 	EEdit Edit = EEdit::Idle;
@@ -1028,8 +1029,9 @@ struct STextureSmoke
 	uint32 BudgetFailed = 0u;
 	// M9a (decisions 2, 25, 33 (b) with models as assets; piece V9): the destroyed entity's model by its id and slot, its component
 	// keeping no handle (a kept one would hold the model Ready), its mesh and that mesh's GPU state before the destroy, the
-	// counters its return must leave as they were (no load, no Translate, no import) or move by one (its buffers written again),
-	// and the request that brings the model back by its id.
+	// counters its return must leave as they were (no load, no Translate, no import; M9b decision 14 (a): no upload either) or
+	// move by one (its buffers written again after the LRU released them, (b)), and the request that brings the model back by
+	// its id. Recorded again at each of the step's two destroys.
 	assets::SAssetId64 BudgetModelId;
 	assets::HAsset BudgetModelSlot;
 	assets::HAsset BudgetMeshSlot;
@@ -1037,7 +1039,7 @@ struct STextureSmoke
 	FString BudgetModelAfter;                  // its state and public refs once the component let it go
 	assets::SGeometryPoolSlotState BudgetMesh; // the mesh's pool state before the destroy (published, its bytes)
 	assets::SGeometryPoolStats BudgetGeometry; // the pool's figures before the destroy
-	uint64 BudgetGeometryResident = 0u;        // the pool's published bytes once the undrawn model's buffers went
+	uint64 BudgetGeometryResident = 0u;        // the pool's published bytes once the undrawn model's use went (its buffers kept)
 	uint64 BudgetTranslated = 0u;
 	uint64 BudgetImports = 0u;
 	uint32 BudgetModelVersion = 0u;            // the model's and the mesh's slots' ContentVersions before the destroy: the return must
@@ -1050,6 +1052,14 @@ struct STextureSmoke
 	uint32 BudgetBlasBuilt = 0u;
 	uint32 BudgetBlasCompacted = 0u;
 	uint64 BudgetHeldUpdates = 0u;             // the last Update count after the destroy at which the mesh and BLAS were seen held
+	// M9b decision 14: the kept mesh's kept tick, the pool's figures before the geometry budget was lowered (one byte below its
+	// charge), that budget, the published bytes once the LRU released the kept buffers, and the Update count when the mesh was
+	// seen written again (its readback waits for that frame to run).
+	uint64 BudgetKeptTick = 0u;
+	assets::SGeometryPoolStats BudgetLruBefore;
+	uint64 BudgetGeometryBytes = 0u;
+	assets::SGeometryPoolStats BudgetLruAfter;
+	uint64 BudgetReloadedUpdates = 0u;
 	assets::CStreamableHandle BudgetRequest;
 	bool bWatching = false;                    // the steps turned the copy's file watcher on (off again at Done)
 };
@@ -1446,13 +1456,17 @@ std::optional<std::filesystem::path> FindAssetFile (CEngine& Engine, const asset
  * edits (§16.2, decision 12): a drawn material document's albedo switched between textures A and B LeakEdits times, ending
  * on A, each reloaded and settled; then no stale claim, every texture slot's public refs those of its claims' requests, the
  * manager's open requests as before, B freed by the manager's eviction walk and the pool's residency as before ("texture
- * leak: ..."); 3. the budget pressure (decision 33 (b)): BudgetEntity destroyed through the edit world (kept), its materials
- * undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed drop to the soft cache - exactly those, as
- * decision 10's rule over what the scene drew gives them before the destroy (CollectExpectedClaims), while every texture a
- * drawn material claims stays held; the pool's budget
- * lowered below its charge by exactly those textures' bytes, so the manager's eviction walk, which stops as soon as the pool
- * is within its budget, must evict every one of them whatever decision 8's order puts last, and nothing else; the budget
- * restored and the entity brought back, they load again from the DDC ("texture budget: ..."). A step not done within
+ * leak: ..."); 3. the budget pressure (decision 33 (b); M9b decision 14), BudgetEntity destroyed through the edit world (kept)
+ * twice: (a) its model undrawn for UndrawnReleaseUpdates Updates releases its BLAS and its mesh's GPU use, and the mesh's
+ * buffers stay published and charged (kept); brought back, they are re-used with no upload, its BLAS built again ("geometry
+ * kept: ..."); (b) destroyed again, its materials undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed
+ * drop to the soft cache - exactly those, as decision 10's rule over what the scene drew gives them before the destroy
+ * (CollectExpectedClaims), while every texture a drawn material claims stays held; the texture pool's budget lowered below
+ * its charge by exactly those textures' bytes, so the manager's eviction walk, which stops as soon as the pool is within its
+ * budget, must evict every one of them whatever decision 8's order puts last, and nothing else; then, its mesh the one kept
+ * (the step's premise), the geometry pool's budget one byte below its charge, so the next Pump's LRU releases exactly its
+ * buffers; the budgets restored and the entity brought back, its textures load again from the DDC ("texture budget: ...")
+ * and its mesh is written again from its CPU blocks and read back ("geometry budget: ..."). A step not done within
  * TextureStepTimeoutSeconds fails and ends the sequence.
  */
 void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, TFunctionRef<void (bool, FStringView)> Check,
@@ -1472,6 +1486,7 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 	}
 	graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
 	graphics::CGpuTexturePool& pool = GetTexturePool(Engine);
+	graphics::CGpuGeometryPool& geometry = scene.GetGeometry();
 	assets::CStreamableManager& manager = Engine.GetAssets().GetStreamableManager();
 	const bool bLate = platform::ReadTimestamp() >= state.EditDeadline;
 	const uint64 frames = Engine.GetFrameIndex() - state.EditFrame;
@@ -1485,6 +1500,7 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 	{
 		Check(false, What);
 		pool.SetBudgetBytesForTest(0u);
+		geometry.SetBudgetBytesForTest(0u);
 		// The destroyed entity goes back where it was (its component holds engine memory, which must not outlive the engine in
 		// this file-scope state), with its model handle again when the step had let it go (M9a), and the request that was
 		// bringing the model back is dropped (a handle of this file-scope state must not outlive the manager either).
@@ -1500,11 +1516,121 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		state.BudgetEvicted.clear();
 		state.Edit = EEdit::Done;
 	};
-	graphics::CGpuGeometryPool& geometry = scene.GetGeometry();
 	const auto translated = [&Engine] () -> uint64
 	{
 		const assets::CBuildService* const service = Engine.GetAssetStage() != nullptr ? Engine.GetAssetStage()->GetBuildService() : nullptr;
 		return service != nullptr ? service->GetCounters().Translated : 0u;
+	};
+	// Decision 14's destroy (the step destroys the entity twice): BudgetEntity found in the edit world - a project without one
+	// skips the step and ends it (false) - its model's id and slot, its mesh and that mesh's GPU state and the pool's figures
+	// recorded, then the entity removed from the edit world and kept for the undo, its component holding no handle (a kept one
+	// would hold the model Ready: only what else holds it, the world's load set its BuildWorld preloads it into, keeps the slot).
+	// bTextures (the second destroy, whose textures the lowered texture budget evicts): first, by decision 10's rule over what the
+	// scene draws (CollectExpectedClaims), the textures only its materials claim and those the others claim, worked out from what
+	// the scene draws, not from what the pool holds afterwards - a release of only some of the entity's claims, or of a drawn
+	// material's, then fails the step; the rule must account for every texture the pool holds now (none is cached), or the
+	// expectation itself is wrong and the step ends.
+	const auto destroyBudgetEntity = [&] (bool bTextures) -> bool
+	{
+		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
+		state.BudgetIndex = -1;
+		for (uint32 i = 0u; i < entities.Count(); ++i)
+		{
+			if (entities[i]->Name == BudgetEntity && entities[i]->RenderModel)
+			{
+				state.BudgetIndex = static_cast<int64>(i);
+				break;
+			}
+		}
+		if (state.BudgetIndex < 0)
+		{
+			Log(FString::Format("  skip  texture budget: this project has no {} entity", BudgetEntity));
+			state.Edit = EEdit::Done;
+			return false;
+		}
+		const FStringView what = bTextures ? FStringView("geometry budget") : FStringView("geometry kept");
+		if (bTextures)
+		{
+			state.BudgetOnly.clear();
+			state.BudgetDrawn.clear();
+			CollectExpectedClaims(Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
+			uint32 heldBefore = 0u;
+			FString unexpected;
+			for (const STextureSlot& slot : ListTextureSlots(Engine))
+			{
+				const bool bClaimed = state.BudgetOnly.contains(slot.Id.Value) || state.BudgetDrawn.contains(slot.Id.Value);
+				heldBefore += slot.State == assets::EAssetState::Ready && bClaimed ? 1u : 0u;
+				if (unexpected.IsEmpty() && IsResidentState(slot.State) && (slot.State != assets::EAssetState::Ready || !bClaimed))
+				{
+					unexpected = FString::Format("; first apart: {} ({}, {})", slot.Name, slot.State == assets::EAssetState::Ready ? "Ready" : "Cached",
+						bClaimed ? "claimed" : "claimed by no drawn material");
+				}
+			}
+			const size_t claimedBefore = state.BudgetOnly.size() + state.BudgetDrawn.size();
+			Check(!state.BudgetOnly.empty() && heldBefore == claimedBefore && unexpected.IsEmpty(), FString::Format("texture budget: by decision 10's "
+				"rule {} texture(s) only {}'s materials claim and {} the other drawn materials claim, {} of those {} held by the pool and nothing else "
+				"resident{}", state.BudgetOnly.size(), BudgetEntity, state.BudgetDrawn.size(), heldBefore, claimedBefore, unexpected));
+			if (state.BudgetOnly.empty() || heldBefore != claimedBefore || !unexpected.IsEmpty())
+			{
+				state.Edit = EEdit::Done;
+				return false;
+			}
+		}
+		state.BudgetKept = entities[state.BudgetIndex];
+		// M9a (decisions 2, 25; piece V9): models are assets. The model's id and slot, its mesh and that mesh's GPU state.
+		const assets::TAssetPtr<graphics::SRenderModel>& model = state.BudgetKept->RenderModel->Model;   // no copy: no ref of its own
+		state.BudgetModelId = model.GetId();
+		state.BudgetModelSlot = model.GetSlot();
+		state.BudgetMeshSlot = model.IsReady() ? model->Mesh.Handle : assets::HAsset {};
+		state.BudgetModelPublic = DescribeAsset(Engine, state.BudgetModelId).PublicRefs;
+		state.BudgetMesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		state.BudgetGeometry = geometry.GetStats();
+		state.BudgetTranslated = translated();
+		state.BudgetImports = assets::GetModelImportsCount();
+		state.BudgetModelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
+		state.BudgetMeshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
+		state.bBudgetBlasBase = false;
+		state.BudgetHeldUpdates = 0u;
+		Check(state.BudgetModelSlot.IsValid() && state.BudgetMesh.bPublished && state.BudgetMesh.Bytes > 0u && state.BudgetMesh.Uses == 1u
+			&& !state.BudgetMesh.bKept, FString::Format("{}: {}'s model (slot {}) draws its mesh (slot {}) from published buffers, {:.1f} MiB charged, {} "
+				"GPU use(s)", what, BudgetEntity, state.BudgetModelSlot.Index, state.BudgetMeshSlot.Index, state.BudgetMesh.Bytes / MiB, state.BudgetMesh.Uses));
+		entities.RemoveAt(state.BudgetIndex);
+		state.BudgetKept->RenderModel->Model.Reset();
+		state.BudgetUpdates = scene.GetUpdateCount();
+		Log(FString::Format("  {}: {} destroyed through the edit world (kept with a Comp_RenderModel that holds no handle; model {:016x} slot {} "
+			"recorded); waiting {} Updates", what, BudgetEntity, state.BudgetModelId.Value, state.BudgetModelSlot.Index, UndrawnReleaseUpdates));
+		return true;
+	};
+	// Decision 25 (piece V9's refix): through the window's last Update (UndrawnReleaseUpdates - 1 after the destroy: the model was
+	// last drawn in the Update the destroy followed, and the rule releases in the 601st Update after it) the undrawn model keeps
+	// its mesh's GPU use and its BLAS - nothing released early - and nothing builds or compacts a BLAS meanwhile; checked every
+	// frame of the window, its figures taken once a compaction requested before the destroy has run. False once it failed.
+	const auto holdUndrawn = [&] (FStringView What) -> bool
+	{
+		const uint64 updates = scene.GetUpdateCount() - state.BudgetUpdates;
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		if (!state.bBudgetBlasBase && updates >= BudgetBlasFrom && updates < UndrawnReleaseUpdates)
+		{
+			state.bBudgetBlasBase = true;
+			state.BudgetBlasBytes = stats.BlasBytes;
+			state.BudgetBlasBuilt = stats.BlasBuilt;
+			state.BudgetBlasCompacted = stats.Compacted;
+		}
+		if (state.bBudgetBlasBase && updates < UndrawnReleaseUpdates)
+		{
+			const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+			if (!mesh.bPublished || mesh.Uses != 1u || stats.BlasBytes != state.BudgetBlasBytes || stats.BlasBuilt != state.BudgetBlasBuilt
+				|| stats.Compacted != state.BudgetBlasCompacted)
+			{
+				fail(FString::Format("{}: {} Updates without {} (fewer than {}): its mesh {} with {} GPU use(s), the pool's BLASes {} -> {} bytes, built {} -> "
+					"{}, compacted {} -> {}: released or rebuilt before the 600-Update rule", What, updates, BudgetEntity, UndrawnReleaseUpdates,
+					mesh.bPublished ? "published" : "not published", mesh.Uses, state.BudgetBlasBytes, stats.BlasBytes, state.BudgetBlasBuilt, stats.BlasBuilt,
+					state.BudgetBlasCompacted, stats.Compacted));
+				return false;
+			}
+			state.BudgetHeldUpdates = updates;
+		}
+		return true;
 	};
 
 	switch (state.Edit)
@@ -1740,120 +1866,85 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 				"eviction walk", state.LeakEdit, state.LeakHandles, handles, state.LeakStats.ResidentCount, state.LeakStats.ResidentBytes / MiB,
 				stats.ResidentCount, stats.ResidentBytes / MiB, DemoLeakTextures[1].Path));
 
-		// 3. The budget pressure: the entity destroyed through the edit world, kept for the undo.
-		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
-		state.BudgetIndex = -1;
-		for (uint32 i = 0u; i < entities.Count(); ++i)
+		// 3. The budget pressure (M9b decision 14), the entity destroyed through the edit world twice, kept for the undo each
+		// time. (a) Kept: its model entry undrawn for 600 Updates releases its BLAS and its use; the mesh's buffers stay
+		// published and charged, and on its return they are re-used with no upload, its BLAS built again. (b) Released under
+		// pressure: destroyed again, the textures only its materials claim evicted under a lowered texture budget (M8 decision
+		// 33 (b)), then a geometry budget one byte below the pool's charge, whose next Pump's LRU releases its kept buffers and
+		// nothing else; the budgets restored and the entity back, its mesh is written again and read back.
+		if (!destroyBudgetEntity(false))
 		{
-			if (entities[i]->Name == BudgetEntity && entities[i]->RenderModel)
-			{
-				state.BudgetIndex = static_cast<int64>(i);
-				break;
-			}
-		}
-		if (state.BudgetIndex < 0)
-		{
-			Log(FString::Format("  skip  texture budget: this project has no {} entity", BudgetEntity));
-			state.Edit = EEdit::Done;
 			return;
 		}
-		// What the destroy must release, worked out from what the scene draws, not from what the pool holds afterwards: a release
-		// of only some of the entity's claims, or of a drawn material's, then fails the step. The rule must account for every
-		// texture the pool holds now (none is cached since the leak step's eviction), or the expectation itself is wrong.
-		state.BudgetOnly.clear();
-		state.BudgetDrawn.clear();
-		CollectExpectedClaims(Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
-		uint32 heldBefore = 0u;
-		FString unexpected;
-		for (const STextureSlot& slot : ListTextureSlots(Engine))
-		{
-			const bool bClaimed = state.BudgetOnly.contains(slot.Id.Value) || state.BudgetDrawn.contains(slot.Id.Value);
-			heldBefore += slot.State == assets::EAssetState::Ready && bClaimed ? 1u : 0u;
-			if (unexpected.IsEmpty() && IsResidentState(slot.State) && (slot.State != assets::EAssetState::Ready || !bClaimed))
-			{
-				unexpected = FString::Format("; first apart: {} ({}, {})", slot.Name, slot.State == assets::EAssetState::Ready ? "Ready" : "Cached",
-					bClaimed ? "claimed" : "claimed by no drawn material");
-			}
-		}
-		const size_t claimedBefore = state.BudgetOnly.size() + state.BudgetDrawn.size();
-		Check(!state.BudgetOnly.empty() && heldBefore == claimedBefore && unexpected.IsEmpty(), FString::Format("texture budget: by decision 10's "
-			"rule {} texture(s) only {}'s materials claim and {} the other drawn materials claim, {} of those {} held by the pool and nothing else "
-			"resident{}", state.BudgetOnly.size(), BudgetEntity, state.BudgetDrawn.size(), heldBefore, claimedBefore, unexpected));
-		if (state.BudgetOnly.empty() || heldBefore != claimedBefore || !unexpected.IsEmpty())
-		{
-			state.Edit = EEdit::Done;
-			return;
-		}
-		state.BudgetKept = entities[state.BudgetIndex];
-		// M9a (decisions 2, 25; piece V9): models are assets. The step records the model's id and slot, its mesh and that mesh's
-		// GPU state, and the component keeps no handle of it (a kept one would hold the model Ready): only what else holds it
-		// (the world's load set: its BuildWorld preloads it) keeps the slot, else it drops to the soft cache.
-		const assets::TAssetPtr<graphics::SRenderModel>& model = state.BudgetKept->RenderModel->Model;   // no copy: no ref of its own
-		state.BudgetModelId = model.GetId();
-		state.BudgetModelSlot = model.GetSlot();
-		state.BudgetMeshSlot = model.IsReady() ? model->Mesh.Handle : assets::HAsset {};
-		state.BudgetModelPublic = DescribeAsset(Engine, state.BudgetModelId).PublicRefs;
-		state.BudgetMesh = geometry.GetSlotState(state.BudgetMeshSlot);
-		state.BudgetGeometry = geometry.GetStats();
-		state.BudgetTranslated = translated();
-		state.BudgetImports = assets::GetModelImportsCount();
-		state.BudgetModelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
-		state.BudgetMeshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
-		state.bBudgetBlasBase = false;
-		state.BudgetHeldUpdates = 0u;
-		Check(state.BudgetModelSlot.IsValid() && state.BudgetMesh.bPublished && state.BudgetMesh.Bytes > 0u && state.BudgetMesh.Uses == 1u,
-			FString::Format("geometry release: {}'s model (slot {}) draws its mesh (slot {}) from published buffers, {:.1f} MiB charged, {} GPU use(s)",
-				BudgetEntity, state.BudgetModelSlot.Index, state.BudgetMeshSlot.Index, state.BudgetMesh.Bytes / MiB, state.BudgetMesh.Uses));
-		entities.RemoveAt(state.BudgetIndex);
-		state.BudgetKept->RenderModel->Model.Reset();
-		state.BudgetUpdates = scene.GetUpdateCount();
-		Log(FString::Format("  texture budget: {} destroyed through the edit world (kept with a Comp_RenderModel that holds no handle; model {:016x} "
-			"slot {} recorded); waiting {} Updates", BudgetEntity, state.BudgetModelId.Value, state.BudgetModelSlot.Index, UndrawnReleaseUpdates));
-		next(EEdit::BudgetUndrawn);
+		next(EEdit::KeptUndrawn);
 		state.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 3.0);
 		return;
 	}
+	case EEdit::KeptUndrawn:
 	case EEdit::BudgetUndrawn:
 	{
-		// Decision 25 (piece V9's refix): through the window's last Update (UndrawnReleaseUpdates - 1 after the destroy: the model was
-		// last drawn in the Update the destroy followed, and the rule releases in the 601st Update after it) the undrawn model keeps
-		// its mesh's GPU use and its BLAS - nothing released early - and nothing builds or compacts a BLAS meanwhile; checked every
-		// frame of the window, its figures taken once a compaction requested before the destroy has run.
+		const bool bKeptStep = state.Edit == EEdit::KeptUndrawn;
+		const FStringView what = bKeptStep ? FStringView("geometry kept") : FStringView("geometry budget");
+		if (!holdUndrawn(what))
 		{
-			const uint64 updates = scene.GetUpdateCount() - state.BudgetUpdates;
-			const assets::SGeometryPoolStats stats = geometry.GetStats();
-			if (!state.bBudgetBlasBase && updates >= BudgetBlasFrom && updates < UndrawnReleaseUpdates)
-			{
-				state.bBudgetBlasBase = true;
-				state.BudgetBlasBytes = stats.BlasBytes;
-				state.BudgetBlasBuilt = stats.BlasBuilt;
-				state.BudgetBlasCompacted = stats.Compacted;
-			}
-			if (state.bBudgetBlasBase && updates < UndrawnReleaseUpdates)
-			{
-				const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
-				if (!mesh.bPublished || mesh.Uses != 1u || stats.BlasBytes != state.BudgetBlasBytes || stats.BlasBuilt != state.BudgetBlasBuilt
-					|| stats.Compacted != state.BudgetBlasCompacted)
-				{
-					fail(FString::Format("geometry release: {} Updates without {} (fewer than {}): its mesh {} with {} GPU use(s), the pool's BLASes {} -> {} "
-						"bytes, built {} -> {}, compacted {} -> {}: released or rebuilt before the 600-Update rule", updates, BudgetEntity,
-						UndrawnReleaseUpdates, mesh.bPublished ? "published" : "not published", mesh.Uses, state.BudgetBlasBytes, stats.BlasBytes,
-						state.BudgetBlasBuilt, stats.BlasBuilt, state.BudgetBlasCompacted, stats.Compacted));
-					return;
-				}
-				state.BudgetHeldUpdates = updates;
-			}
+			return;
 		}
 		if (scene.GetUpdateCount() < state.BudgetUpdates + UndrawnReleaseUpdates + 1u || !scene.IsStreamingIdle())
 		{
 			if (bLate)
 			{
-				fail(FString::Format("texture budget: {} Updates without {} within {} s", UndrawnReleaseUpdates, BudgetEntity, TextureStepTimeoutSeconds * 3.0));
+				fail(FString::Format("{}: {} Updates without {} within {} s", what, UndrawnReleaseUpdates, BudgetEntity, TextureStepTimeoutSeconds * 3.0));
 			}
 			return;
 		}
-		// Its materials released their claims (decision 12 (b)): exactly the textures only they claimed (BudgetOnly) are in the soft
-		// cache, and every texture a drawn material claims (BudgetDrawn) stays held.
+		// M9b decision 4: the model entry undrawn for 600 Updates released its BLAS and removed its mesh's GPU use, the last one,
+		// and the mesh's buffers stay published and charged ("kept"): the pool's published bytes and its released count as before
+		// the destroy, the mesh's bytes all of KeptBytes, while its CPU payload stays (the slot is still the model's).
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		const bool bKept = mesh.bPublished && mesh.bKept && mesh.Uses == 0u && mesh.Bytes == state.BudgetMesh.Bytes
+			&& stats.ResidentBytes == state.BudgetGeometry.ResidentBytes && stats.Released == state.BudgetGeometry.Released
+			&& stats.KeptBytes == state.BudgetMesh.Bytes && IsResidentState(assets::detail::GetState(state.BudgetMeshSlot));
+		// Its BLAS went with the rule (the pool's BLAS bytes down, nothing built or compacted since the window's figures), seen held
+		// up to the window's last Update or within a few Updates of it.
+		const bool bBlasReleased = state.bBudgetBlasBase && stats.BlasBytes < state.BudgetBlasBytes && stats.BlasBuilt == state.BudgetBlasBuilt
+			&& stats.Compacted == state.BudgetBlasCompacted && state.BudgetHeldUpdates + BudgetHeldSlack >= UndrawnReleaseUpdates - 1u;
+		Check(bBlasReleased, FString::Format("{}: {}'s BLAS and mesh held through {} Updates without it (seen up to Update {}), then its BLAS released by "
+			"the 600-Update rule (the pool's BLASes {} -> {} bytes, built {} -> {}, compacted {} -> {})", what, BudgetEntity, UndrawnReleaseUpdates - 1u,
+			state.BudgetHeldUpdates, state.BudgetBlasBytes, stats.BlasBytes, state.BudgetBlasBuilt, stats.BlasBuilt, state.BudgetBlasCompacted, stats.Compacted));
+		// The model's slot once its entity let it go: Ready while a load set still holds it - Demo's World set, which its BuildWorld
+		// preloads it into (DemoGame.cpp), so on Demo the Cached revive of decision 2 is not reached - else Cached, which the return
+		// then revives in its slot.
+		FString residency;
+		Engine.GetAssets().ExplainResidency(state.BudgetModelId, residency);
+		state.bBudgetModelHeld = IsHeldBySet(residency.View(), "World");
+		const assets::EAssetState expected = state.bBudgetModelHeld ? assets::EAssetState::Ready : assets::EAssetState::Cached;
+		const ui::SLoadedAssetRow row = DescribeAsset(Engine, state.BudgetModelId);
+		state.BudgetModelAfter = FString::Format("{} with {} public ref(s), {} before{}", ui::GetAssetStateName(row.State), row.PublicRefs,
+			state.BudgetModelPublic, state.bBudgetModelHeld ? ", held by the World set" : "");
+		if (!bKept || !bBlasReleased || row.Slot != state.BudgetModelSlot || row.PublicRefs + 1u != state.BudgetModelPublic || row.State != expected)
+		{
+			fail(FString::Format("{}: {} Updates without {}: its mesh {}{} ({} use(s), {} bytes charged), the pool's published bytes {} -> {}, kept {} "
+				"(its {}), released {} -> {}, the mesh slot {}; its model's slot {} ({}): not the mesh's buffers kept, its BLAS released and the model's "
+				"slot the same with one public ref less, {}", what, UndrawnReleaseUpdates, BudgetEntity, mesh.bPublished ? "published" : "not published",
+				mesh.bKept ? ", kept" : "", mesh.Uses, mesh.Bytes, state.BudgetGeometry.ResidentBytes, stats.ResidentBytes, stats.KeptBytes,
+				state.BudgetMesh.Bytes, state.BudgetGeometry.Released, stats.Released, ui::GetAssetStateName(assets::detail::GetState(state.BudgetMeshSlot)),
+				row.Slot == state.BudgetModelSlot ? "the same" : "another", state.BudgetModelAfter, state.bBudgetModelHeld ? "Ready (a load set holds it)"
+				: "Cached (nothing holds it)"));
+			return;
+		}
+		state.BudgetKeptTick = mesh.KeptTick;
+		if (bKeptStep)
+		{
+			// (a): the model requested again by the id the step recorded, the entity back once it completes (KeptRestoring).
+			Log(FString::Format("  geometry kept: {}'s mesh buffers kept at zero uses after {} Updates ({:.1f} MiB, kept tick {}); its model's slot {}: {}",
+				BudgetEntity, UndrawnReleaseUpdates, state.BudgetMesh.Bytes / MiB, mesh.KeptTick, state.BudgetModelSlot.Index, state.BudgetModelAfter));
+			state.BudgetRequest = manager.Request(std::span<const assets::SAssetId64>(&state.BudgetModelId, 1u), assets::ELoadPriority::High);
+			next(EEdit::KeptRestoring);
+			return;
+		}
+		// (b): its materials released their claims (decision 12 (b)): exactly the textures only they claimed (BudgetOnly) are in the
+		// soft cache, and every texture a drawn material claims (BudgetDrawn) stays held.
 		state.BudgetEvicted.clear();
 		uint64 cachedBytes = 0u;
 		uint32 held = 0u;
@@ -1892,46 +1983,9 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 				state.BudgetOnly.size(), held, state.BudgetDrawn.size(), apart, firstApart));
 			return;
 		}
-		// M9a decision 25 (piece V9): the model entry undrawn for 600 Updates released its BLAS and removed its mesh's GPU use, the
-		// last one, so the mesh's buffers went (S1-52: at the next GPU tick): the pool's published bytes down by exactly the mesh's,
-		// one buffer set released, nothing published for it, while its CPU payload stays (the slot is still the model's).
-		{
-			const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
-			const assets::SGeometryPoolStats stats = geometry.GetStats();
-			const bool bReleased = !mesh.bPublished && mesh.Uses == 0u && mesh.Bytes == 0u && stats.ResidentBytes + state.BudgetMesh.Bytes == state.BudgetGeometry.ResidentBytes
-				&& stats.Released == state.BudgetGeometry.Released + 1u && IsResidentState(assets::detail::GetState(state.BudgetMeshSlot));
-			// Its BLAS went with the rule (the pool's BLAS bytes down, nothing built or compacted since the window's figures), seen held
-			// up to the window's last Update or within a few Updates of it.
-			const bool bBlasReleased = state.bBudgetBlasBase && stats.BlasBytes < state.BudgetBlasBytes && stats.BlasBuilt == state.BudgetBlasBuilt
-				&& stats.Compacted == state.BudgetBlasCompacted && state.BudgetHeldUpdates + BudgetHeldSlack >= UndrawnReleaseUpdates - 1u;
-			Check(bBlasReleased, FString::Format("geometry release: {}'s BLAS and mesh held through {} Updates without it (seen up to Update {}), then its BLAS "
-				"released by the 600-Update rule (the pool's BLASes {} -> {} bytes, built {} -> {}, compacted {} -> {})", BudgetEntity, UndrawnReleaseUpdates - 1u,
-				state.BudgetHeldUpdates, state.BudgetBlasBytes, stats.BlasBytes, state.BudgetBlasBuilt, stats.BlasBuilt, state.BudgetBlasCompacted, stats.Compacted));
-			// The model's slot once its entity let it go: Ready while a load set still holds it - Demo's World set, which its BuildWorld
-			// preloads it into (DemoGame.cpp), so on Demo the Cached revive of decision 2 is not reached - else Cached, which the return
-			// then revives in its slot.
-			FString residency;
-			Engine.GetAssets().ExplainResidency(state.BudgetModelId, residency);
-			state.bBudgetModelHeld = IsHeldBySet(residency.View(), "World");
-			const assets::EAssetState expected = state.bBudgetModelHeld ? assets::EAssetState::Ready : assets::EAssetState::Cached;
-			const ui::SLoadedAssetRow row = DescribeAsset(Engine, state.BudgetModelId);
-			state.BudgetModelAfter = FString::Format("{} with {} public ref(s), {} before{}", ui::GetAssetStateName(row.State), row.PublicRefs,
-				state.BudgetModelPublic, state.bBudgetModelHeld ? ", held by the World set" : "");
-			if (!bReleased || !bBlasReleased || row.Slot != state.BudgetModelSlot || row.PublicRefs + 1u != state.BudgetModelPublic || row.State != expected)
-			{
-				fail(FString::Format("geometry release: {} Updates without {}: its mesh {} ({} use(s), {} bytes charged), the pool's published bytes "
-					"{} -> {} (its {}), released {} -> {}, the mesh slot {}; its model's slot {} ({}): not the mesh's buffers and BLAS released and the "
-					"model's slot the same with one public ref less, {}", UndrawnReleaseUpdates, BudgetEntity, mesh.bPublished ? "still published" : "not published",
-					mesh.Uses, mesh.Bytes, state.BudgetGeometry.ResidentBytes, stats.ResidentBytes, state.BudgetMesh.Bytes, state.BudgetGeometry.Released,
-					stats.Released, ui::GetAssetStateName(assets::detail::GetState(state.BudgetMeshSlot)), row.Slot == state.BudgetModelSlot ? "the same"
-					: "another", state.BudgetModelAfter, state.bBudgetModelHeld ? "Ready (a load set holds it)" : "Cached (nothing holds it)"));
-				return;
-			}
-			state.BudgetGeometryResident = stats.ResidentBytes;
-			Log(FString::Format("  geometry release: {}'s mesh buffers released after {} Updates ({:.1f} MiB; the pool's published bytes {:.1f} -> {:.1f} MiB); "
-				"its model's slot {}: {}", BudgetEntity, UndrawnReleaseUpdates, state.BudgetMesh.Bytes / MiB, state.BudgetGeometry.ResidentBytes / MiB,
-				stats.ResidentBytes / MiB, state.BudgetModelSlot.Index, state.BudgetModelAfter));
-		}
+		state.BudgetGeometryResident = stats.ResidentBytes;
+		Log(FString::Format("  geometry budget: {}'s mesh buffers kept at zero uses after {} Updates ({:.1f} MiB, kept tick {}); its model's slot {}: {}",
+			BudgetEntity, UndrawnReleaseUpdates, state.BudgetMesh.Bytes / MiB, mesh.KeptTick, state.BudgetModelSlot.Index, state.BudgetModelAfter));
 		state.BudgetDecoded = assets::GetImagesDecodedCount();
 		state.BudgetFailed = pool.GetStats().Failed;
 		// No slack: EvictCachedOf stops once the pool's charge is within its budget, so a budget above the held textures' bytes
@@ -1944,6 +1998,86 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			"budget lowered to {:.1f} MiB from a charge of {:.1f} MiB", state.BudgetEvicted.size(), BudgetEntity, cachedBytes / MiB, held,
 			state.BudgetBytes / MiB, charge / MiB));
 		next(EEdit::BudgetEvicting);
+		return;
+	}
+	case EEdit::KeptRestoring:
+	case EEdit::BudgetRestoring:
+	{
+		const bool bKeptStep = state.Edit == EEdit::KeptRestoring;
+		const FStringView what = bKeptStep ? FStringView("geometry kept") : FStringView("geometry budget");
+		if (!state.BudgetRequest.IsComplete())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("{}: the request of {}'s model by its id completed within {} s", what, BudgetEntity, TextureStepTimeoutSeconds));
+			}
+			return;
+		}
+		// The model requested again by the id the step recorded - its slot, Cached or still held by the world's load set, revives
+		// under the same HAsset with no load (decision 2's revive rule loads it again in its slot only when a dependency went, which
+		// a pool-only release never causes) - and the entity back where it was, its component holding the model again.
+		const assets::HAsset slot = state.BudgetRequest.GetSlot();
+		assets::TAssetPtr<graphics::SRenderModel> model = state.BudgetRequest.Get<graphics::SRenderModel>();
+		state.BudgetRequest.Release();
+		const bool bSame = slot == state.BudgetModelSlot && model.IsReady() && model->Mesh.Handle == state.BudgetMeshSlot && !state.BudgetRequest.IsValid();
+		Check(bSame, FString::Format("{}: {}'s model requested by its id {:016x} is Ready in its slot (slot {}, {} before; its mesh slot {}, {} before)",
+			what, BudgetEntity, state.BudgetModelId.Value, slot.Index, state.BudgetModelSlot.Index, model.IsReady() ? model->Mesh.Handle.Index : ~0u,
+			state.BudgetMeshSlot.Index));
+		if (!bSame)
+		{
+			fail(FString::Format("{}: {}'s model came back in another slot or not at all", what, BudgetEntity));
+			return;
+		}
+		state.BudgetKept->RenderModel->Model = std::move(model);
+		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
+		entities.Insert(std::move(state.BudgetKept), state.BudgetIndex);
+		state.BudgetUpdates = scene.GetUpdateCount();
+		next(bKeptStep ? EEdit::KeptReused : EEdit::BudgetReloading);
+		return;
+	}
+	case EEdit::KeptReused:
+	{
+		// (a) on the return: the model entry adds a GPU use of its mesh again, which re-uses the kept buffers - no write, no upload -
+		// and its BLAS is built again over them; the textures its materials claim are taken again. No load: the model's and the
+		// mesh's slots and ContentVersions the destroy's, nothing translated or imported.
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		const bool bDrawn = mesh.bPublished && mesh.Uses == 1u && stats.BlasBuiltCooked > state.BudgetGeometry.BlasBuiltCooked;
+		if (!bDrawn || scene.GetUpdateCount() < state.BudgetUpdates + 2u || !scene.IsStreamingIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("geometry kept: {} drawn again within {} s of its return (its mesh {}, {} use(s), cooked blas builds +{})", BudgetEntity,
+					TextureStepTimeoutSeconds, mesh.bPublished ? "published" : "not published", mesh.Uses, stats.BlasBuiltCooked - state.BudgetGeometry.BlasBuiltCooked));
+			}
+			return;
+		}
+		const uint32 modelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
+		const uint32 meshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
+		const bool bReused = !mesh.bKept && mesh.Bytes == state.BudgetMesh.Bytes && stats.UploadsCooked == state.BudgetGeometry.UploadsCooked
+			&& stats.BlasBuiltCooked == state.BudgetGeometry.BlasBuiltCooked + 1u && stats.Released == state.BudgetGeometry.Released
+			&& stats.ResidentBytes == state.BudgetGeometry.ResidentBytes && stats.KeptBytes == 0u && translated() == state.BudgetTranslated
+			&& assets::GetModelImportsCount() == state.BudgetImports && modelVersion == state.BudgetModelVersion && meshVersion == state.BudgetMeshVersion
+			&& assets::detail::FindResident(state.BudgetModelId) == state.BudgetModelSlot;
+		Check(bReused, FString::Format("geometry kept: {:.1f} MiB kept at zero use after 600 Updates, re-used on respawn with {} uploads, its BLAS rebuilt "
+			"({}'s model slot {}: {} once its entity let it go; kept tick {}; cooked mesh uploads +{}, cooked blas builds +{}, released +{}, translated +{}, "
+			"imports +{}; content versions: model {} -> {}, mesh {} -> {}; the pool's published bytes {:.1f} -> {:.1f} MiB)", state.BudgetMesh.Bytes / MiB,
+			stats.UploadsCooked - state.BudgetGeometry.UploadsCooked, BudgetEntity, state.BudgetModelSlot.Index, state.BudgetModelAfter, state.BudgetKeptTick,
+			stats.UploadsCooked - state.BudgetGeometry.UploadsCooked, stats.BlasBuiltCooked - state.BudgetGeometry.BlasBuiltCooked,
+			stats.Released - state.BudgetGeometry.Released, translated() - state.BudgetTranslated, assets::GetModelImportsCount() - state.BudgetImports,
+			state.BudgetModelVersion, modelVersion, state.BudgetMeshVersion, meshVersion, state.BudgetGeometry.ResidentBytes / MiB, stats.ResidentBytes / MiB));
+		if (!bReused)
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
+		// (b): destroyed again, the textures' expectations worked out first (decision 10's rule over what the scene draws).
+		if (!destroyBudgetEntity(true))
+		{
+			return;
+		}
+		next(EEdit::BudgetUndrawn);
+		state.EditDeadline = platform::MakeDeadline(TextureStepTimeoutSeconds * 3.0);
 		return;
 	}
 	case EEdit::BudgetEvicting:
@@ -1971,42 +2105,73 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		Check(state.BudgetResident <= state.BudgetBytes && held == state.BudgetDrawn.size(), FString::Format("texture budget: the manager evicted the {} "
 			"texture(s) only {}'s materials claimed; the pool's charge {:.1f} MiB <= its budget {:.1f} MiB; {} of the drawn materials' {} texture(s) "
 			"still published", evicted, BudgetEntity, state.BudgetResident / MiB, state.BudgetBytes / MiB, held, state.BudgetDrawn.size()));
-		// The budget restored first, then the undo (M9a, piece V9): the model requested again by the id the step recorded - its slot,
-		// Cached or still held by the world's load set, revives under the same HAsset with no load (decision 2's revive rule loads
-		// it again in its slot only when a dependency went, which the templates' budgets never cause) - and the entity back where
-		// it was, its component holding the model again.
-		pool.SetBudgetBytesForTest(0u);
-		state.BudgetRequest = manager.Request(std::span<const assets::SAssetId64>(&state.BudgetModelId, 1u), assets::ELoadPriority::High);
-		next(EEdit::BudgetRestoring);
+		// M9b decision 14 (b), [46]: the premise first - the kept mesh is the budget entity's alone: the pool's KeptBytes are its
+		// bytes and its slot state says kept. Any other kept mesh fails the step, named with its kept tick.
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		FString others;
+		ui::CLoadedAssetsModel loaded;
+		loaded.Refresh(manager);
+		for (uint32 i = 0u; i < loaded.GetRowCount(); ++i)
+		{
+			const ui::SLoadedAssetRow row = loaded.DescribeRow(i);
+			const assets::SGeometryPoolSlotState other = row.Slot.IsValid() && row.AssetType == "frt.Mesh" ? geometry.GetSlotState(row.Slot)
+				: assets::SGeometryPoolSlotState {};
+			if (other.bKept && row.Slot != state.BudgetMeshSlot)
+			{
+				others.AppendFormat("{}{} (kept tick {}, {:.1f} MiB)", others.IsEmpty() ? "" : ", ", row.Name, other.KeptTick, other.Bytes / MiB);
+			}
+		}
+		if (!mesh.bKept || stats.KeptBytes != mesh.Bytes || !others.IsEmpty())
+		{
+			fail(FString::Format("geometry budget: the kept mesh is {}'s alone ({}: {}kept, {:.1f} MiB; the pool keeps {:.1f} MiB{}{})", BudgetEntity,
+				BudgetEntity, mesh.bKept ? "" : "not ", mesh.Bytes / MiB, stats.KeptBytes / MiB, others.IsEmpty() ? "" : "; also kept: ", others));
+			return;
+		}
+		// Then the geometry budget one byte below the pool's charge: the next Pump's TickCpu runs the LRU, which must release exactly
+		// the kept mesh's buffers - lowest rank first, and it is the one kept - and stop within the budget.
+		state.BudgetLruBefore = stats;
+		state.BudgetGeometryBytes = geometry.GetResidentBytes() - 1u;
+		geometry.SetBudgetBytesForTest(state.BudgetGeometryBytes);
+		Log(FString::Format("  geometry budget: {}'s {:.1f} MiB the only kept buffers (kept tick {}); the budget lowered to {:.1f} MiB, one byte below "
+			"the pool's charge of {:.1f} MiB", BudgetEntity, mesh.Bytes / MiB, mesh.KeptTick, state.BudgetGeometryBytes / MiB, stats.ResidentBytes / MiB));
+		next(EEdit::BudgetLruReleasing);
 		return;
 	}
-	case EEdit::BudgetRestoring:
+	case EEdit::BudgetLruReleasing:
 	{
-		if (!state.BudgetRequest.IsComplete())
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		if (mesh.bPublished || frames < 2u)
 		{
 			if (bLate)
 			{
-				fail(FString::Format("geometry release: the request of {}'s model by its id completed within {} s", BudgetEntity, TextureStepTimeoutSeconds));
+				fail(FString::Format("geometry budget: the LRU released {}'s kept buffers under a {:.1f} MiB budget within {} s (lru {} -> {})", BudgetEntity,
+					state.BudgetGeometryBytes / MiB, TextureStepTimeoutSeconds, state.BudgetLruBefore.LruReleases, stats.LruReleases));
 			}
 			return;
 		}
-		const assets::HAsset slot = state.BudgetRequest.GetSlot();
-		assets::TAssetPtr<graphics::SRenderModel> model = state.BudgetRequest.Get<graphics::SRenderModel>();
-		state.BudgetRequest.Release();
-		const bool bSame = slot == state.BudgetModelSlot && model.IsReady() && model->Mesh.Handle == state.BudgetMeshSlot && !state.BudgetRequest.IsValid();
-		Check(bSame, FString::Format("geometry release: {}'s model requested by its id {:016x} is Ready in its slot (slot {}, {} before; its mesh slot {}, {} "
-			"before)", BudgetEntity, state.BudgetModelId.Value, slot.Index, state.BudgetModelSlot.Index, model.IsReady() ? model->Mesh.Handle.Index : ~0u,
-			state.BudgetMeshSlot.Index));
-		if (!bSame)
+		// Exactly its buffers: one buffer set released, by the LRU; nothing kept any more; every other published mesh still published.
+		const bool bExactly = stats.Released == state.BudgetLruBefore.Released + 1u && stats.LruReleases == state.BudgetLruBefore.LruReleases + 1u
+			&& stats.KeptBytes == 0u && stats.ResidentCount + 1u == state.BudgetLruBefore.ResidentCount
+			&& stats.ResidentBytes + state.BudgetMesh.Bytes == state.BudgetLruBefore.ResidentBytes && !mesh.bKept
+			&& IsResidentState(assets::detail::GetState(state.BudgetMeshSlot));
+		state.BudgetLruAfter = stats;
+		if (!bExactly)
 		{
-			fail(FString::Format("geometry release: {}'s model came back in another slot or not at all", BudgetEntity));
+			fail(FString::Format("geometry budget: under a {:.1f} MiB budget the LRU released {} -> {} buffer set(s) (lru {} -> {}), {} -> {} meshes "
+				"published ({:.1f} -> {:.1f} MiB), kept {:.1f} MiB: not {}'s alone", state.BudgetGeometryBytes / MiB, state.BudgetLruBefore.Released,
+				stats.Released, state.BudgetLruBefore.LruReleases, stats.LruReleases, state.BudgetLruBefore.ResidentCount, stats.ResidentCount,
+				state.BudgetLruBefore.ResidentBytes / MiB, stats.ResidentBytes / MiB, stats.KeptBytes / MiB, BudgetEntity));
 			return;
 		}
-		state.BudgetKept->RenderModel->Model = std::move(model);
-		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
-		entities.Insert(std::move(state.BudgetKept), state.BudgetIndex);
-		state.BudgetUpdates = scene.GetUpdateCount();
-		next(EEdit::BudgetReloading);
+		Log(FString::Format("  geometry budget: the LRU released {}'s {:.1f} MiB (released +1, lru +1, kept 0.0 MiB); the budgets restored", BudgetEntity,
+			state.BudgetMesh.Bytes / MiB));
+		// The budgets restored first, then the undo: the model requested again by its id (BudgetRestoring).
+		pool.SetBudgetBytesForTest(0u);
+		geometry.SetBudgetBytesForTest(0u);
+		state.BudgetRequest = manager.Request(std::span<const assets::SAssetId64>(&state.BudgetModelId, 1u), assets::ELoadPriority::High);
+		next(EEdit::BudgetRestoring);
 		return;
 	}
 	case EEdit::BudgetReloading:
@@ -2017,8 +2182,8 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			const assets::HAsset resident = assets::detail::FindResident(slot.Id);
 			reloaded += resident.IsValid() && pool.GetSlotState(resident).bPublished ? 1u : 0u;
 		}
-		// Drawn again, the model entry adds a GPU use of its mesh, which the pool writes again from its CPU blocks (today's
-		// re-upload, decision 25) and publishes; then the model's BLAS is built again.
+		// Drawn again, the model entry adds a GPU use of its mesh, which the pool writes again from its CPU blocks (the LRU released
+		// its buffers) and publishes; then the model's BLAS is built again.
 		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
 		const assets::SGeometryPoolStats stats = geometry.GetStats();
 		const bool bRewritten = mesh.bPublished && stats.UploadsCooked > state.BudgetGeometry.UploadsCooked && stats.BlasBuiltCooked > state.BudgetGeometry.BlasBuiltCooked;
@@ -2038,27 +2203,59 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 				"failed {} -> {}, images decoded {} -> {} (the evicted textures came back from the DDC)", state.BudgetEvicted.size(),
 				state.BudgetResident / MiB, state.BudgetBytes / MiB, reloaded, pool.GetResidentBytes() / MiB, pool.GetBudgetBytes() / MiB,
 				state.BudgetFailed, textures.Failed, state.BudgetDecoded, decoded));
-		// M9a decisions 2, 25 (piece V9): the mesh's buffers released after its model's 600 undrawn Updates and written again from
-		// its CPU blocks on the model's return - one cooked upload and one cooked BLAS build more, its bytes the same as before -
-		// with no load: the model's and the mesh's slots the same, nothing translated or imported.
+		// Its readback once the frame that carried the publication's transitions has run (CGpuGeometryPool::ReadBack's rule): a
+		// frame later.
+		state.BudgetReloadedUpdates = scene.GetUpdateCount();
+		next(EEdit::BudgetReadBack);
+		return;
+	}
+	case EEdit::BudgetReadBack:
+	{
+		if (scene.GetUpdateCount() < state.BudgetReloadedUpdates + 2u)
+		{
+			return;
+		}
+		// M9b decision 14 (b): the mesh's buffers released by the LRU and written again from its CPU blocks on the model's return -
+		// one cooked upload and one cooked BLAS build more than before the second destroy, its bytes the same - with no load: the
+		// model's and the mesh's slots the same, nothing translated or imported. Its readback, printed as the mesh contents step
+		// prints one, is what verify compares with MeshKernel-Demo.txt's line for its model.
+		const assets::SGeometryPoolSlotState mesh = geometry.GetSlotState(state.BudgetMeshSlot);
+		const assets::SGeometryPoolStats stats = geometry.GetStats();
+		const auto* payload = static_cast<const graphics::SMesh*>(assets::detail::GetPayload(state.BudgetMeshSlot));
+		std::vector<uint8> vertices;
+		std::vector<uint8> indices;
+		std::vector<uint8> rtVertices;
+		const bool bRead = payload != nullptr && geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::Vertices, vertices)
+			&& geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::Indices, indices)
+			&& geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::RtVertices, rtVertices);
+		const ui::SLoadedAssetRow meshRow = DescribeAsset(Engine, assets::detail::GetSlotId(state.BudgetMeshSlot));
+		const FStringView meshName = meshRow.Name.View();   // the row outlives the view
+		const uint32 label = meshName.Find('#');
+		const FString mountPath(label != FStringView::NotFound ? meshName.Left(label) : meshName);
+		if (bRead)
+		{
+			const assets::SMeshContents contents { vertices, indices, rtVertices, payload->Sections.AsSpan(), payload->BoundsMin, payload->BoundsMax };
+			Log(FString::Format("geometry budget contents: {} {}", mountPath, assets::FormatMeshContentsLine(contents)));
+		}
 		const uint64 translatedNow = translated();
 		const uint64 importsNow = assets::GetModelImportsCount();
-		// No load either (piece V9's refix): a load into the same slot (decision 2's reload of an owner whose dependency went) would move
-		// its ContentVersion, which nothing translated or imported does not rule out - the model's and the mesh's are the destroy's.
 		const uint32 modelVersion = assets::detail::GetContentVersion(state.BudgetModelSlot);
 		const uint32 meshVersion = assets::detail::GetContentVersion(state.BudgetMeshSlot);
-		const bool bKept = assets::detail::FindResident(state.BudgetModelId) == state.BudgetModelSlot && mesh.Bytes == state.BudgetMesh.Bytes
+		const bool bKept = bRead && assets::detail::FindResident(state.BudgetModelId) == state.BudgetModelSlot && mesh.Bytes == state.BudgetMesh.Bytes
 			&& stats.UploadsCooked == state.BudgetGeometry.UploadsCooked + 1u && stats.BlasBuiltCooked == state.BudgetGeometry.BlasBuiltCooked + 1u
 			&& translatedNow == state.BudgetTranslated && importsNow == state.BudgetImports && stats.ResidentBytes == state.BudgetGeometry.ResidentBytes
 			&& modelVersion == state.BudgetModelVersion && meshVersion == state.BudgetMeshVersion;
-		Check(bKept, FString::Format("geometry release: {:.1f} MiB released after 600 frames, re-uploaded on respawn, model handle kept ({}'s model slot {}: {} "
-			"once its entity let it go{}; content versions: model {} -> {}, mesh {} -> {}; cooked mesh uploads +{}, cooked blas builds +{}, translated +{}, "
-			"imports +{}; the pool's published bytes {:.1f} -> {:.1f} -> {:.1f} MiB)", state.BudgetMesh.Bytes / MiB, BudgetEntity, state.BudgetModelSlot.Index,
-			state.BudgetModelAfter, state.bBudgetModelHeld ? " (Ready throughout: no Cached revive here)" : " (Cached, revived in its slot)",
-			state.BudgetModelVersion, modelVersion, state.BudgetMeshVersion, meshVersion,
-			stats.UploadsCooked - state.BudgetGeometry.UploadsCooked, stats.BlasBuiltCooked - state.BudgetGeometry.BlasBuiltCooked,
-			translatedNow - state.BudgetTranslated, importsNow - state.BudgetImports, state.BudgetGeometry.ResidentBytes / MiB,
-			state.BudgetGeometryResident / MiB, stats.ResidentBytes / MiB));
+		Check(bKept, FString::Format("geometry budget: {:.1f} MiB released by the LRU under a {:.1f} MiB budget, nothing else released, re-uploaded on "
+			"respawn, model handle kept (the pool's charge {} bytes, its budget {} bytes; released +{}, lru +{}, kept {:.1f} MiB after the release; "
+			"resident {:.1f} -> {:.1f} -> {:.1f} MiB; cooked mesh uploads +{}, cooked blas builds +{}, translated +{}, imports +{}; {}'s model slot {}: {} "
+			"once its entity let it go{}; content versions: model {} -> {}, mesh {} -> {}; {})", state.BudgetMesh.Bytes / MiB, state.BudgetGeometryBytes / MiB,
+			state.BudgetLruBefore.ResidentBytes, state.BudgetGeometryBytes, state.BudgetLruAfter.Released - state.BudgetLruBefore.Released,
+			state.BudgetLruAfter.LruReleases - state.BudgetLruBefore.LruReleases, state.BudgetLruAfter.KeptBytes / MiB, state.BudgetLruBefore.ResidentBytes / MiB,
+			state.BudgetLruAfter.ResidentBytes / MiB, stats.ResidentBytes / MiB, stats.UploadsCooked - state.BudgetGeometry.UploadsCooked,
+			stats.BlasBuiltCooked - state.BudgetGeometry.BlasBuiltCooked, translatedNow - state.BudgetTranslated, importsNow - state.BudgetImports, BudgetEntity,
+			state.BudgetModelSlot.Index, state.BudgetModelAfter, state.bBudgetModelHeld ? " (Ready throughout: no Cached revive here)"
+			: " (Cached, revived in its slot)", state.BudgetModelVersion, modelVersion, state.BudgetMeshVersion, meshVersion,
+			bRead ? FString::Format("{} read back", mountPath) : FString::Format("{} could not be read back", mountPath)));
 		state.BudgetEvicted.clear();
 		state.Edit = EEdit::Done;
 		return;

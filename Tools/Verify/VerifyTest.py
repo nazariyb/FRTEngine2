@@ -1625,14 +1625,57 @@ class SmokeLines(unittest.TestCase):
     def test_the_model_and_geometry_lines_on_a_scratch_copy(self):
         reload_text = ('[smoke]   ok    model reloaded: Duck version 1 -> 2, after 9 frames; translated +1, imports +1, replaced +1, blas built +1, '
                        'cooked mesh uploads +1, the other 2 published meshes untouched\n')
-        release_text = '[smoke]   ok    geometry release: 21.9 MiB released after 600 frames, re-uploaded on respawn, model handle kept (slot 12)\n'
-        model, release = (pattern for _, pattern in verify.Gate.SCRATCH_MODEL_CHECKS)
+        model, kept, budget = (pattern for _, pattern in verify.Gate.SCRATCH_MODEL_CHECKS)
         self.assertTrue(model.search(reload_text))
-        self.assertTrue(release.search(release_text))
         for broken in (reload_text.replace('translated +1', 'translated +0'), reload_text.replace('replaced +1', 'replaced +2'),
                        reload_text.replace('ok   ', 'FAIL ')):
             self.assertFalse(model.search(broken), broken)
-        self.assertFalse(release.search(release_text.replace('model handle kept', 'model handle lost')))
+        # M9b decision 14 (piece GP, sub-piece L): (a) kept and re-used with no upload, (b) released by the LRU and written again.
+        kept_text = ("[smoke]   ok    geometry kept: 21.5 MiB kept at zero use after 600 Updates, re-used on respawn with 0 uploads, its BLAS rebuilt "
+                     "(Sponza's model slot 12: Ready with 1 public ref(s), 2 before, held by the World set once its entity let it go; kept tick 640; "
+                     "cooked mesh uploads +0, cooked blas builds +1, released +0, translated +0, imports +0; content versions: model 1 -> 1, mesh 1 -> 1; "
+                     "the pool's published bytes 31.2 -> 31.2 MiB)\n")
+        budget_text = ("[smoke]   ok    geometry budget: 21.5 MiB released by the LRU under a 31.2 MiB budget, nothing else released, re-uploaded on "
+                       "respawn, model handle kept (the pool's charge 32768000 bytes, its budget 32767999 bytes; released +1, lru +1, kept 0.0 MiB after "
+                       "the release; resident 31.2 -> 9.7 -> 31.2 MiB; cooked mesh uploads +1, cooked blas builds +1, translated +0, imports +0; Sponza's "
+                       "model slot 12: Ready with 1 public ref(s), 2 before, held by the World set once its entity let it go (Ready throughout: no Cached "
+                       "revive here); content versions: model 1 -> 1, mesh 1 -> 1; /Project/Models/Sponza/Sponza.gltf read back)\n")
+        self.assertTrue(kept.search(kept_text))
+        self.assertTrue(budget.search(budget_text))
+        for broken in (kept_text.replace('with 0 uploads', 'with 1 uploads'), kept_text.replace('uploads +0', 'uploads +1'),
+                       kept_text.replace('released +0', 'released +1'), kept_text.replace('ok   ', 'FAIL ')):
+            self.assertFalse(kept.search(broken), broken)
+        for broken in (budget_text.replace('lru +1', 'lru +0'), budget_text.replace('released +1', 'released +2'),
+                       budget_text.replace('kept 0.0 MiB', 'kept 9.7 MiB'), budget_text.replace('uploads +1', 'uploads +0'),
+                       budget_text.replace('nothing else released', 'more released'), budget_text.replace('ok   ', 'FAIL ')):
+            self.assertFalse(budget.search(broken), broken)
+
+    def test_the_geometry_budget_figures_on_a_scratch_copy(self):
+        """M9b decision 14's figures (check_scratch_geometry): Sponza's charge derived from MESH_GOLDEN's line (its vertex and index
+        counts, each stream rounded up to 64 KiB: 21.5 MiB) in both halves, the LRU's budget one byte below the pool's charge, and
+        the readback after the LRU's release equal to MESH_GOLDEN's line for Sponza."""
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        self.assertEqual(verify.Gate.golden_geometry_bytes(verify.Gate.SCRATCH_GEOMETRY_MODEL), 22544384, 'Sponza: 192496 vertices, 786801 indices')
+        models, _ = verify.Gate.mesh_golden()
+        hashes = models[verify.Gate.SCRATCH_GEOMETRY_MODEL]
+        contents = f'[smoke] geometry budget contents: {verify.Gate.SCRATCH_GEOMETRY_MODEL} ' + ' '.join(
+            f'{key} {value}' for key, value in zip(verify.Gate.MESH_CONTENTS_KEYS, hashes)) + '\n'
+        kept = ("[smoke]   ok    geometry kept: 21.5 MiB kept at zero use after 600 Updates, re-used on respawn with 0 uploads, its BLAS rebuilt "
+                "(kept tick 640; cooked mesh uploads +0, cooked blas builds +1, released +0, translated +0, imports +0)\n")
+        budget = ("[smoke]   ok    geometry budget: 21.5 MiB released by the LRU under a 31.2 MiB budget, nothing else released, re-uploaded on respawn, "
+                  "model handle kept (the pool's charge 32768000 bytes, its budget 32767999 bytes; released +1, lru +1, kept 0.0 MiB after the release; "
+                  "resident 31.2 -> 9.7 -> 31.2 MiB; cooked mesh uploads +1, cooked blas builds +1, translated +0, imports +0)\n")
+        self.assertIn('21.5 MiB', gate.check_scratch_geometry(kept + budget + contents))
+        other = models['/Project/Models/Duck/Duck.gltf']
+        for what, text in (('another MiB kept', kept.replace('21.5 MiB kept', '21.9 MiB kept') + budget + contents),
+                           ('another MiB released', kept + budget.replace('21.5 MiB released', '9.7 MiB released') + contents),
+                           ('a budget not one byte below the charge', kept + budget.replace('32767999 bytes', '32767000 bytes') + contents),
+                           ('no contents line', kept + budget),
+                           ('another model read back', kept + budget + contents.replace('Sponza/Sponza.gltf', 'Duck/Duck.gltf')),
+                           ('bytes that differ', kept + budget + contents.replace(hashes[0], other[0])),
+                           ('no kept line', budget + contents)):
+            with self.subTest(what=what), self.assertRaises(verify.StepFailed):
+                gate.check_scratch_geometry(text)
 
     def test_the_smoke_tests_module_reload_lines(self):
         line = '[smoke]   ok    module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes 7, frames 4 (in edit mode)\n'

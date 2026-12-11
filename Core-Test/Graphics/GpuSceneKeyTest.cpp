@@ -12,9 +12,10 @@
 // - the check can fail (dev builds): with the key seam set (the scene's maps keyed by the slot index alone, as a scene keyed
 //   by slot index would be), each scenario fails - B is drawn through A's entry, with A's row or A's geometry;
 // - the module-reload counter (decision 44's `cooked mesh uploads`) counts: three cooked models drawn upload one cooked mesh
-//   each; drawn again while their entries live, nothing uploads; once the entries were dropped (the 600-update rule) a
-//   rebuild that draws them again uploads exactly one more per cooked mesh, and a transient model drawn beside them never
-//   counts there.
+//   each; drawn again while their entries live, nothing uploads; once the entries were dropped (the 600-update rule) their
+//   meshes are kept (M9b decision 4), so a rebuild that draws them again within the budget re-uses the buffers and uploads
+//   nothing; dropped again and released by the pool's LRU (Trim), a rebuild uploads exactly one more per cooked mesh, and a
+//   transient model drawn beside them never counts there.
 // - a model entry's geometry rows follow what they are built from (decision 31's in-place refresh, decision 33): a payload
 //   that names another published mesh - same ContentVersion, same section count - refreshes the entry's triangle count and
 //   bounds and dirties the geometry table, and so does the model's own ContentVersion moving (a swap that remaps a section
@@ -375,8 +376,10 @@ TEST(GpuSceneKeyTest, ADrawnModelWhoseMeshPublishesNothingReleasesItsBlas)
 }
 
 // Decision 44's module-reload counter can fail: the line's `cooked mesh uploads` is the pool's UploadsCooked difference, and
-// a rebuild after the scene's entries were dropped uploads one cooked mesh per cooked model again - so the reload's
-// required 0 means the entries and the uses survived it.
+// a rebuild after the scene's entries were dropped and the pool's LRU released their kept buffers uploads one cooked mesh per
+// cooked model again - so the reload's required 0 means the entries and the uses survived it, or the buffers were kept (M9b
+// decision 4: a rebuild within the budget re-uses them). How the kept half was seen to fail: at M9a's code the rebuild after
+// the 600-update drop uploaded 3 more.
 TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMeshPerCookedModelAndATransientNever)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -414,11 +417,26 @@ TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMe
 	}
 	EXPECT_EQ(world.Stats().UploadsCooked, 3u) << "a redraw with the entries kept uploads nothing";
 
-	// The scene's entries dropped (no instance for 600 updates: the rule releases each use, and the pool each mesh's buffers).
+	// The scene's entries dropped (no instance for 600 updates: the rule releases each BLAS and use); the pool keeps each mesh's
+	// buffers, and a rebuild within the budget re-uses them: nothing uploads, no buffer is made.
 	CGpuSceneTestAccess::SkipUpdates(world.Scene, 600u);
 	(void)world.Frame();
 	EXPECT_EQ(CGpuSceneTestAccess::ModelEntryCount(world.Scene), 0u);
-	const size_t sets = world.Device.Sets.size();
+	size_t sets = world.Device.Sets.size();
+	EXPECT_EQ(world.Device.GetLiveSetCount(), 4u) << "kept (M9b decision 4)";
+	EXPECT_GT(world.Stats().KeptBytes, 0u);
+	ASSERT_TRUE(world.FramesUntilDrawn(instances, 4u));
+	EXPECT_EQ(world.Stats().UploadsCooked, 3u) << "a rebuild that re-uses kept buffers uploads nothing";
+	EXPECT_EQ(world.Device.Sets.size(), sets) << "and makes no buffer";
+	EXPECT_EQ(world.Stats().KeptBytes, 0u);
+
+	// Dropped again, and the pool's LRU releases the kept buffers (Trim, as budget pressure would).
+	CGpuSceneTestAccess::SkipUpdates(world.Scene, 600u);
+	(void)world.Frame();
+	EXPECT_EQ(CGpuSceneTestAccess::ModelEntryCount(world.Scene), 0u);
+	EXPECT_GT(world.Scene.GetGeometry().Trim(~0ull, assets::ETrimReason::Budget), 0u);
+	EXPECT_EQ(world.Stats().KeptBytes, 0u);
+	sets = world.Device.Sets.size();
 
 	// The rebuild draws them again: one more upload per cooked mesh, exactly, and the transient's upload counted apart.
 	ASSERT_TRUE(world.FramesUntilDrawn(instances, 4u));

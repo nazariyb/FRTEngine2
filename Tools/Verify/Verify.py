@@ -2722,15 +2722,47 @@ class Gate:
     # M9a (piece V9): the smoke test's model edits on a scratch copy of SCRATCH_TEMPLATE (EditorSmokeTest.h), each run of the copy:
     # decision 33's model reload - Duck's buffer (Duck0.bin) rewritten with one vertex moved through the copy's asset writer, polled
     # until its mesh's ContentVersion moved and the pool published the replacement: Translate and Assimp once more, the mesh
-    # replaced, Duck's BLAS built again, no other mesh's buffers touched - and decision 25's geometry release inside the M8 budget
-    # step (decision 33 (b) with models as assets): Sponza's buffers released after its 600 undrawn Updates, written again from
-    # its CPU blocks when it is back, the model's slot the same.
+    # replaced, Duck's BLAS built again, no other mesh's buffers touched - and inside the M8 budget step (decision 33 (b) with
+    # models as assets) M9b decision 14's two halves on Sponza (piece GP, sub-piece L), its model's slot the same throughout:
+    # (a) its 600 undrawn Updates release its BLAS and its use, its mesh's buffers kept (released +0), and on its return
+    # re-used with 0 cooked uploads and its BLAS built once more; (b) destroyed again, after the texture eviction, its kept
+    # buffers - the only ones (the step checks it) - released by the GpuGeometry pool's LRU under a budget one byte below the
+    # pool's charge (released +1, lru +1, nothing kept after), and on its return written again once (1 cooked upload, its
+    # BLAS built once more).
     SCRATCH_MODEL_CHECKS = (
         ('the model reload', re.compile(r'^\[smoke\]\s+ok\s+model reloaded: Duck version (\d+) -> (\d+), after (\d+) frames; translated \+1, imports \+1, '
                                         r'replaced \+1, blas built \+1, cooked mesh uploads \+1, ', re.MULTILINE)),
-        ('the geometry release', re.compile(r'^\[smoke\]\s+ok\s+geometry release: ([\d.]+) MiB released after 600 frames, re-uploaded on respawn, model '
-                                            r'handle kept', re.MULTILINE)),
+        ('the geometry kept', re.compile(r'^\[smoke\]\s+ok\s+geometry kept: ([\d.]+) MiB kept at zero use after 600 Updates, re-used on respawn with 0 '
+                                         r'uploads, its BLAS rebuilt \(.*?; cooked mesh uploads \+0, cooked blas builds \+1, released \+0, ', re.MULTILINE)),
+        ('the geometry budget', re.compile(r'^\[smoke\]\s+ok\s+geometry budget: ([\d.]+) MiB released by the LRU under a ([\d.]+) MiB budget, '
+                                           r'nothing else released, re-uploaded on respawn, model handle kept \(the pool\'s charge (\d+) bytes, its '
+                                           r'budget (\d+) bytes; released \+1, lru \+1, kept 0\.0 MiB after the release; .*?; cooked mesh uploads \+1, '
+                                           r'cooked blas builds \+1, ', re.MULTILINE)),
     )
+    # M9b decision 14 (b)'s readback of Sponza's mesh, written again after the LRU's release: the mesh contents step's hashes
+    # ("[smoke] geometry budget contents: <model mount path> vb <h> ib <h> rt <h> sec <h> stats <h>"), equal to MESH_GOLDEN's line
+    # for SCRATCH_GEOMETRY_MODEL; and the bytes its mesh is charged, derived from that line's vertex and index counts: each
+    # stream (GEOMETRY_STREAM_BYTES per vertex, 4 per index) rounded up to the 64 KiB placement alignment (21.5 MiB).
+    SCRATCH_GEOMETRY_CONTENTS_LINE = re.compile(r'^\[smoke\] geometry budget contents: (\S+) vb ([0-9a-f]{40}) ib ([0-9a-f]{40}) rt ([0-9a-f]{40}) '
+                                                r'sec ([0-9a-f]{40}) stats ([0-9a-f]{40})\s*$', re.MULTILINE)
+    SCRATCH_GEOMETRY_MODEL = '/Project/Models/Sponza/Sponza.gltf'
+    GEOMETRY_STREAM_BYTES = (72, 28)          # a raster vertex (Vertex72) and an RT vertex (Rt28)
+    GEOMETRY_PLACEMENT_BYTES = 64 * 1024      # rhi::GpuBufferPlacementAlignment
+
+    @classmethod
+    def golden_geometry_bytes(cls, model):
+        """The GpuGeometry charge of Model's mesh as MESH_GOLDEN's line for it gives it: its vertex and index counts, each stream's
+        bytes rounded up to GEOMETRY_PLACEMENT_BYTES (M9a decision 23). StepFailed when the line is not there."""
+        try:
+            lines = (GOLDEN_DIR / MESH_GOLDEN).read_text(encoding='utf-8').splitlines()
+        except OSError as error:
+            raise StepFailed(f'the mesh golden {MESH_GOLDEN} cannot be read: {error}') from None
+        tokens = next((line.split(' ') for line in lines if line.startswith(model + ' vertices ')), None)
+        if tokens is None:
+            raise StepFailed(f'{MESH_GOLDEN} has no line for {model}')
+        vertices, indices = int(tokens[tokens.index('vertices') + 1]), int(tokens[tokens.index('indices') + 1])
+        placed = lambda size: -(-size // cls.GEOMETRY_PLACEMENT_BYTES) * cls.GEOMETRY_PLACEMENT_BYTES
+        return placed(vertices * cls.GEOMETRY_STREAM_BYTES[0]) + placed(indices * 4) + placed(vertices * cls.GEOMETRY_STREAM_BYTES[1])
     # M8 decision 25 (piece V8): an owner start of the scratch copy, closed through its window once idle (EditorSmokeTest.h,
     # [Editor] SmokeTestOwnerRestart).
     OWNER_RESTART_LINE = re.compile(r'^\[smoke\]\s+ok\s+owner restart: idle at frame (\d+); closing through its window \(WM_CLOSE\)',
@@ -3031,14 +3063,41 @@ class Gate:
     def scratch_texture_detail(self, text):
         """The scratch run's texture and model edits (SCRATCH_TEXTURE_CHECKS, SCRATCH_MODEL_CHECKS) as the step's detail: the texture
         reload's versions and frames, the leak edits' open requests and residency, the budget pressure's evicted textures, the
-        model reload's mesh versions and frames and the MiB the geometry release freed."""
+        model reload's mesh versions and frames, and M9b decision 14's figures (check_scratch_geometry)."""
         reload_line, leak, budget = (pattern.search(text) for _, pattern in self.SCRATCH_TEXTURE_CHECKS)
-        model, release = (pattern.search(text) for _, pattern in self.SCRATCH_MODEL_CHECKS)
+        model = dict(self.SCRATCH_MODEL_CHECKS)['the model reload'].search(text)
+        geometry = self.check_scratch_geometry(text)
         return (f'a texture reloaded (version {reload_line.group(1)} -> {reload_line.group(2)} after {reload_line.group(3)} frames), 10 '
                 f'texture edits with {leak.group(1)} open requests and {leak.group(2)} published textures before and after, {budget.group(1)} '
                 f'textures evicted under a lowered budget and loaded again; Duck\'s mesh reloaded (version {model.group(1)} -> {model.group(2)} '
-                f'after {model.group(3)} frames: translated, imported, replaced and given a BLAS once more), Sponza\'s {release.group(1)} MiB of '
-                f'geometry released after 600 undrawn frames and written again on its return')
+                f'after {model.group(3)} frames: translated, imported, replaced and given a BLAS once more), {geometry}')
+
+    def check_scratch_geometry(self, text):
+        """M9b decision 14's figures on the scratch run's output Text (piece GP, sub-piece L), beyond what SCRATCH_MODEL_CHECKS'
+        lines hold: both halves name SCRATCH_GEOMETRY_MODEL's mesh's charge as MESH_GOLDEN gives it (golden_geometry_bytes, in
+        MiB to one place); the LRU's budget is one byte below the pool's charge; and the mesh written again after the LRU's release
+        reads back as MESH_GOLDEN's line for its model (SCRATCH_GEOMETRY_CONTENTS_LINE). Returns a detail text, or raises
+        StepFailed."""
+        checks = dict(self.SCRATCH_MODEL_CHECKS)
+        kept, budget = checks['the geometry kept'].search(text), checks['the geometry budget'].search(text)
+        if not kept or not budget:
+            raise StepFailed('no "[smoke] ok geometry kept:" and "[smoke] ok geometry budget:" lines (M9b decision 14)')
+        expected = f'{self.golden_geometry_bytes(self.SCRATCH_GEOMETRY_MODEL) / (1024 * 1024):.1f}'
+        charge, limit = int(budget.group(3)), int(budget.group(4))
+        wrong = [f'{what} {mib} MiB, not {expected} ({MESH_GOLDEN}\'s {self.SCRATCH_GEOMETRY_MODEL})'
+                 for what, mib in (('kept', kept.group(1)), ('released by the LRU', budget.group(1))) if mib != expected]
+        if limit + 1 != charge:
+            wrong.append(f'the LRU\'s budget {limit} bytes, not one below the pool\'s charge {charge}')
+        contents = self.SCRATCH_GEOMETRY_CONTENTS_LINE.search(text)
+        models, _ = self.mesh_golden()
+        if not contents or contents.group(1) != self.SCRATCH_GEOMETRY_MODEL:
+            wrong.append(f'no "[smoke] geometry budget contents: {self.SCRATCH_GEOMETRY_MODEL} ..." line')
+        elif tuple(contents.group(i) for i in range(2, 7)) != models.get(self.SCRATCH_GEOMETRY_MODEL):
+            wrong.append(f'{self.SCRATCH_GEOMETRY_MODEL}\'s mesh read back after its LRU release differs from {MESH_GOLDEN}')
+        if wrong:
+            raise StepFailed('geometry budget pressure (M9b decision 14): ' + '; '.join(wrong) + f' (the copy is kept: {self.scratch_root})')
+        return (f'Sponza\'s {expected} MiB of geometry kept after 600 undrawn Updates and re-used with no upload, then released by the LRU '
+                f'under a budget one byte below the pool\'s {charge} bytes, nothing else, and written again equal to {MESH_GOLDEN}')
 
     def owner_restart(self, log, env, config, project, project_dir, shaders, root):
         """M8 decision 25's evidence (piece V8): the scratch copy started twice as its owner - the editor with -Editor:SmokeTestEdits=1

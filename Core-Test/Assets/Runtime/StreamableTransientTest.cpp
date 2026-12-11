@@ -508,13 +508,13 @@ TEST(StreamableTransient, UnloadAllGivesBackTheKeptRegistrationOfEveryTransientI
 
 namespace
 {
+// The slots per state and the CPU bytes charged: the CpuData pool's one figure, every slot's charge (M9b decision 9).
 struct SResidentCounts
 {
 	uint32 Live = 0u;
 	uint32 Ready = 0u;
 	uint32 Cached = 0u;
 	uint64 Charged = 0u;
-	uint64 Resident = 0u;
 };
 
 SResidentCounts CountResident (CStreamableTestWorld& World)
@@ -522,7 +522,7 @@ SResidentCounts CountResident (CStreamableTestWorld& World)
 	const SStreamingStats stats = World.Get().GetStats();
 	const CCpuDataPool& cpu = GetCpuDataPool(World.Get());
 	return SResidentCounts { World.Table.GetLiveCount(), stats.SlotsPerState[static_cast<uint32>(EAssetState::Ready)],
-		stats.SlotsPerState[static_cast<uint32>(EAssetState::Cached)], cpu.GetChargedBytes(), cpu.GetResidentBytes() };
+		stats.SlotsPerState[static_cast<uint32>(EAssetState::Cached)], cpu.GetResidentBytes() };
 }
 
 void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expected, const char* What)
@@ -530,8 +530,7 @@ void ExpectCounts (const SResidentCounts& Actual, const SResidentCounts& Expecte
 	EXPECT_EQ(Actual.Live, Expected.Live) << What << ": live slots";
 	EXPECT_EQ(Actual.Ready, Expected.Ready) << What << ": Ready slots";
 	EXPECT_EQ(Actual.Cached, Expected.Cached) << What << ": Cached slots";
-	EXPECT_EQ(Actual.Charged, Expected.Charged) << What << ": CPU bytes charged";
-	EXPECT_EQ(Actual.Resident, Expected.Resident) << What << ": CpuData's resident bytes";
+	EXPECT_EQ(Actual.Charged, Expected.Charged) << What << ": CPU bytes charged (CpuData's resident bytes)";
 }
 }
 

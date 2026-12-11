@@ -12,8 +12,9 @@
 //   the device's allocator placed for those buffers (decision 28: deterministic, no device query).
 // - A BLAS built over each mesh's published buffers (one geometry per section, a section's opacity its flag), compacted at
 //   its build's frame + MaxFramesInFlight + 1 and not before (decision 30); the compacted structures take fewer bytes.
-// - A mesh whose last use went (today's 600-frame rule) releases its buffers and its model's BLAS through the device's
-//   Destroy; once the release fence passed, the next mesh of its size is placed in the same ranges (each buffer at the same
+// - A mesh whose model's BLAS and last use went (the 600-frame rule) is kept (M9b decision 4), and the pool's LRU (Trim of its
+//   bytes, as budget pressure would: LruReleases 1, KeptBytes 0) releases its buffers through the device's Destroy; once the
+//   release fence passed, the next mesh of its size is placed in the same ranges (each buffer at the same
 //   GPU virtual address), written through DirectStorage over the stale bytes and reads back equal (port R15: placed memory
 //   is not zeroed, so a gap in the writes would show).
 // - The D3D12 debug layer and GPU-based validation raise no CORRUPTION, ERROR or WARNING message for any of it (placement,
@@ -515,14 +516,21 @@ bool RunCase (graphics::rhi::IGpuBackend& Backend)
 				line += FString::Format(" blas_built={} compacted={} compacted_at_frame={} blas_bytes={}->{}", stats.BlasBuilt, stats.Compacted, compactedAtFrame,
 					builtBytes, stats.BlasBytes);
 
-				// Frame 5: C's last use goes and its model's BLAS with it (the 600-frame rule): Destroy, behind frame 5's fence.
+				// Frame 5: C's model's BLAS goes, then its last use (the 600-frame rule): its buffers are kept (M9b decision 4), and the
+				// pool's LRU releases them (Trim of C's bytes, as budget pressure would): Destroy, behind frame 5's fence.
 				const SCaseMesh& released = meshes[2];
 				const std::vector<uint64> releasedAddresses = addressesOf(released.Mesh);
 				pool.ReleaseBlas(released.Model);
 				pool.RemoveGpuUse(released.Mesh);
+				const uint64 releasedBytes = pool.GetSlotState(released.Mesh).Bytes;
+				check(pool.GetSlotState(released.Mesh).bKept && pool.GetStats().KeptBytes == releasedBytes, FString::Format("C kept: {} of {} bytes",
+					pool.GetStats().KeptBytes, releasedBytes));
+				const uint64 trimmed = pool.Trim(releasedBytes, ETrimReason::Budget);
 				rig.Frame([&] (graphics::CRenderContext& Render) { tick(Render); });
 				stats = pool.GetStats();
-				check(pool.GetBuffers(released.Mesh) == nullptr && stats.Released == 1u, FString::Format("{} set(s) released", stats.Released));
+				check(pool.GetBuffers(released.Mesh) == nullptr && stats.Released == 1u && stats.LruReleases == 1u && stats.KeptBytes == 0u
+					&& trimmed == releasedBytes, FString::Format("{} set(s) released, {} by the LRU, {} bytes kept, {} of {} bytes trimmed", stats.Released,
+					stats.LruReleases, stats.KeptBytes, trimmed, releasedBytes));
 
 				// Frame 6: D, of C's size, used once C's ranges returned: placed at C's addresses, written over C's bytes.
 				meshes.push_back(addMesh("/GpuTest/D.mesh", MakeSyntheticMesh(2000u, 6000u, 1u, 14u, true, &heap)));
