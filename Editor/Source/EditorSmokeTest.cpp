@@ -2219,7 +2219,8 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		const bool bRead = payload != nullptr && geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::Vertices, vertices)
 			&& geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::Indices, indices)
 			&& geometry.ReadBack(state.BudgetMeshSlot, graphics::EGeometryStream::RtVertices, rtVertices);
-		const FStringView meshName = DescribeAsset(Engine, assets::detail::GetSlotId(state.BudgetMeshSlot)).Name.View();
+		const ui::SLoadedAssetRow meshRow = DescribeAsset(Engine, assets::detail::GetSlotId(state.BudgetMeshSlot));
+		const FStringView meshName = meshRow.Name.View();   // the row outlives the view
 		const uint32 label = meshName.Find('#');
 		const FString mountPath(label != FStringView::NotFound ? meshName.Left(label) : meshName);
 		if (bRead)
