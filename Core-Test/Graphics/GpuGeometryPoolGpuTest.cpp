@@ -20,6 +20,11 @@
 // - The D3D12 debug layer and GPU-based validation raise no CORRUPTION, ERROR or WARNING message for any of it (placement,
 //   DirectStorage's buffer writes, the external waits, the Common -> final transitions, the BLAS builds and compactions, the
 //   readbacks, the release and the reuse).
+// - M9b decision 17 (sub-piece K2), a case and a child of its own: a TLAS of two instances built as CGpuScene::BuildTlas
+//   builds it (AllowEmptyInstances ORed in at the call), the first with no BLAS (an inactive instance, as a model whose BLAS
+//   waits in the queue or failed) in front of the second, raises no debug-layer, GPU-based-validation or nvrhi message, and a
+//   1x1 compute dispatch with inline RayQuery finds the second at instance index 1 - the inactive one keeps index 0, so the
+//   TLAS instance index stays the instance buffer's - and never hits the first, also where it alone lies.
 //
 // A *GpuTest*: the hardware adapter, only with FRT_GPU_TESTS=1 (verify's "Core-Test GPU tests" step), under the GPU lock the
 // caller holds (GpuRun.py). The case runs in a child process that turns the debug layer and GPU-based validation on before it
@@ -47,10 +52,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <vector>
 
 #include <nvrhi/nvrhi.h>
@@ -71,10 +79,12 @@
 #include "Graphics/Render/RHI/GpuHeapAllocator.h"
 #include "Graphics/Render/RHI/GpuTestSupport.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
+#include "Graphics/Render/RHI/ShaderCompiler.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -638,6 +648,231 @@ TEST(GpuGeometryPoolGpuTest, OnTheHardwareAdapterThreeMeshesOneSplitReadBackEqua
 	EXPECT_FALSE(line.Contains(" split_writes=0 ")) << "the large mesh was not split: " << line.CStr();
 	EXPECT_TRUE(line.Contains(" problems=0 ")) << child.Output.CStr();
 	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer reported:\n" << child.Output.CStr();
+}
+
+
+// ---------------- M9b decision 17 on the hardware adapter: a TLAS with an inactive instance (sub-piece K2) ----------------
+
+namespace
+{
+constexpr FStringLiteral TlasChildMode = "gpu-tlas-inactive-instance";
+
+// The query's compute program: two rays along +z, from z = -1, each through the TLAS at t0 with inline RayQuery (no shader
+// table), each writing four words to u0 - committed status (1: a triangle hit), instance index, instance ID, ray T's bits.
+// Ray 0 (x 0.25, y 0.25) crosses both instances' regions: the inactive one's at z = 2, then the real one's at z = 5. Ray 1
+// (x 15, y 0.25) crosses the inactive one's region alone.
+constexpr FStringLiteral TlasQuerySource =
+	"RaytracingAccelerationStructure Scene : register(t0);\n"
+	"RWStructuredBuffer<uint> Output : register(u0);\n"
+	"void Trace (uint Slot, float3 Origin)\n"
+	"{\n"
+	"\tRayDesc ray;\n"
+	"\tray.Origin = Origin;\n"
+	"\tray.Direction = float3(0.0, 0.0, 1.0);\n"
+	"\tray.TMin = 0.0;\n"
+	"\tray.TMax = 100.0;\n"
+	"\tRayQuery<RAY_FLAG_NONE> query;\n"
+	"\tquery.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);\n"
+	"\twhile (query.Proceed())\n"
+	"\t{\n"
+	"\t}\n"
+	"\tconst bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;\n"
+	"\tOutput[Slot * 4u + 0u] = hit ? 1u : 0u;\n"
+	"\tOutput[Slot * 4u + 1u] = hit ? query.CommittedInstanceIndex() : 0xFFFFFFFFu;\n"
+	"\tOutput[Slot * 4u + 2u] = hit ? query.CommittedInstanceID() : 0xFFFFFFFFu;\n"
+	"\tOutput[Slot * 4u + 3u] = hit ? asuint(query.CommittedRayT()) : 0u;\n"
+	"}\n"
+	"[numthreads(1, 1, 1)]\n"
+	"void main ()\n"
+	"{\n"
+	"\tTrace(0u, float3(0.25, 0.25, -1.0));\n"
+	"\tTrace(1u, float3(15.0, 0.25, -1.0));\n"
+	"}\n";
+
+/**
+ * The case on Backend (the hardware adapter, the debug layer and GPU-based validation on): one opaque triangle's BLAS, a TLAS
+ * of two instances built as BuildTlas builds it (PreferFastTrace with AllowEmptyInstances ORed in at the call), instance 0
+ * with no BLAS (inactive), scaled 10x and at z = 2, instance 1 the real BLAS at z = 5, behind it; then a 1x1 compute dispatch
+ * whose two rays read what each hit, read back. Prints one "tlas ..." line of what it saw, one "problem: ..." line per failed
+ * check, then the debug layer's and nvrhi's messages, one "message: ..." line each. True when no check failed.
+ */
+bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
+{
+	std::vector<FString> problems;
+	const auto check = [&problems] (bool bHolds, const FString& What)
+	{
+		if (!bHolds)
+		{
+			problems.push_back(What);
+		}
+		return bHolds;
+	};
+	FString line("tlas");
+	std::vector<FString> messages;
+	const test::CLogCapture capture;   // nvrhi's own messages (CNvrhiMessageCallback writes them to the log)
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / FString::Format("FRT TlasGpuTest {}", platform::GetCurrentProcessId()).ToPath();
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		std::filesystem::create_directories(dir, ec);
+		graphics::rhi::CShaderCompiler compiler;
+		graphics::rhi::SShaderBinary program;
+		if (check(compiler.Init(dir) && platform::WriteFileText(dir / "TlasQuery.hlsl", TlasQuerySource), FString("the query program's source could not be written")))
+		{
+			graphics::rhi::SShaderCompileDesc desc;
+			desc.SourcePath = dir / "TlasQuery.hlsl";
+			desc.EntryPoint = "main";
+			desc.Profile = "cs_6_6";
+			program = compiler.Compile(desc);
+			check(program.bSuccess && program.Blob, FString::Format("the query program does not compile: {}", program.Log));
+		}
+
+		nvrhi::IDevice& device = *Backend.GetDevice();
+		uint32 words[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+		if (problems.empty())
+		{
+			// One opaque triangle in the z = 0 plane over x, y in [-1, 3], x + y <= 2.
+			const float vertices[9] = { -1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f };
+			const uint32 indices[3] = { 0u, 1u, 2u };
+			const auto input = [&device] (uint64 Bytes, const char* Name)
+			{
+				return device.createBuffer(nvrhi::BufferDesc().setByteSize(Bytes).setIsAccelStructBuildInput(true).setDebugName(Name)
+					.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(true));
+			};
+			nvrhi::BufferHandle vertexBuffer = input(sizeof(vertices), "TlasGpuTest vertices");
+			nvrhi::BufferHandle indexBuffer = input(sizeof(indices), "TlasGpuTest indices");
+			nvrhi::rt::GeometryDesc geometry;
+			geometry.setTriangles(nvrhi::rt::GeometryTriangles().setVertexBuffer(vertexBuffer).setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+				.setVertexStride(3u * sizeof(float)).setVertexCount(3u).setIndexBuffer(indexBuffer).setIndexFormat(nvrhi::Format::R32_UINT)
+				.setIndexCount(3u)).setFlags(nvrhi::rt::GeometryFlags::Opaque);
+			nvrhi::rt::AccelStructHandle blas = device.createAccelStruct(nvrhi::rt::AccelStructDesc().addBottomLevelGeometry(geometry)
+				.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName("TlasGpuTest BLAS"));
+			// BuildTlas's: the description without AllowEmptyInstances (its prebuild), the call with it.
+			nvrhi::rt::AccelStructHandle tlas = device.createAccelStruct(nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(2u)
+				.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName("TlasGpuTest TLAS"));
+			nvrhi::BufferHandle output = device.createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(words)).setStructStride(sizeof(uint32))
+				.setCanHaveUAVs(true).setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(true).setDebugName("TlasGpuTest output"));
+			nvrhi::BufferHandle readback = device.createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(words)).setCpuAccess(nvrhi::CpuAccessMode::Read)
+				.setInitialState(nvrhi::ResourceStates::CopyDest).setKeepInitialState(true).setDebugName("TlasGpuTest readback"));
+			nvrhi::ShaderHandle shader = device.createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Compute).setEntryName("main"),
+				program.Blob->GetBufferPointer(), program.Blob->GetBufferSize());
+			nvrhi::BindingLayoutHandle layout = device.createBindingLayout(nvrhi::BindingLayoutDesc().setVisibility(nvrhi::ShaderType::Compute)
+				.addItem(nvrhi::BindingLayoutItem::RayTracingAccelStruct(0u)).addItem(nvrhi::BindingLayoutItem::StructuredBuffer_UAV(0u)));
+			nvrhi::BindingSetHandle set = device.createBindingSet(nvrhi::BindingSetDesc().addItem(nvrhi::BindingSetItem::RayTracingAccelStruct(0u, tlas))
+				.addItem(nvrhi::BindingSetItem::StructuredBuffer_UAV(0u, output)), layout);
+			nvrhi::ComputePipelineHandle pipeline = device.createComputePipeline(nvrhi::ComputePipelineDesc().setComputeShader(shader).addBindingLayout(layout));
+			if (check(vertexBuffer && indexBuffer && blas && tlas && output && readback && shader && layout && set && pipeline,
+				FString("an object of the case could not be made")))
+			{
+				nvrhi::rt::InstanceDesc instances[2];
+				const nvrhi::rt::AffineTransform inactive = { 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 2.0f };
+				const nvrhi::rt::AffineTransform behind = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 5.0f };
+				instances[0].setTransform(inactive).setInstanceID(7u).setInstanceMask(0xFFu).setFlags(nvrhi::rt::InstanceFlags::TriangleCullDisable)
+					.setBLAS(nullptr);
+				instances[1].setTransform(behind).setInstanceID(9u).setInstanceMask(0xFFu).setFlags(nvrhi::rt::InstanceFlags::TriangleCullDisable)
+					.setBLAS(blas);
+				nvrhi::CommandListHandle list = device.createCommandList();
+				list->open();
+				list->writeBuffer(vertexBuffer, vertices, sizeof(vertices));
+				list->writeBuffer(indexBuffer, indices, sizeof(indices));
+				list->buildBottomLevelAccelStruct(blas, &geometry, 1u, nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
+				list->buildTopLevelAccelStruct(tlas, instances, 2u, tlas->getDesc().buildFlags | nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances);
+				list->setComputeState(nvrhi::ComputeState().setPipeline(pipeline).addBindingSet(set));
+				list->dispatch(1u, 1u, 1u);
+				list->copyBuffer(readback, 0u, output, 0u, sizeof(words));
+				list->close();
+				device.executeCommandList(list);
+				check(device.waitForIdle(), FString("the device did not go idle"));
+				if (const void* const mapped = device.mapBuffer(readback, nvrhi::CpuAccessMode::Read); check(mapped != nullptr, FString("no readback")))
+				{
+					std::memcpy(words, mapped, sizeof(words));
+					device.unmapBuffer(readback);
+				}
+			}
+			device.waitForIdle();
+		}
+		device.runGarbageCollection();
+		std::filesystem::remove_all(dir, ec);
+		float t0 = 0.0f;
+		std::memcpy(&t0, &words[3], sizeof(t0));
+		// Ray 0: the real instance, index 1 (the inactive one keeps index 0), its ID, at t 6 (z -1 to 5); never the inactive one
+		// in front (index 0, ID 7, t 3). Ray 1: nothing (the inactive one's region alone).
+		line += FString::Format(" ray0_hit={} ray0_index={} ray0_id={} ray0_t={:.3f} ray1_hit={} ray1_index={}", words[0], static_cast<int32>(words[1]),
+			static_cast<int32>(words[2]), t0, words[4], static_cast<int32>(words[5]));
+		check(words[0] == 1u && words[1] == 1u && words[2] == 9u && t0 > 5.99f && t0 < 6.01f,
+			FString::Format("ray 0 hit {} instance {} (ID {}) at t {}: not the real instance 1 (ID 9) at t 6", words[0], words[1], words[2], t0));
+		check(words[4] == 0u, FString::Format("ray 1 hit instance {} (ID {}): the inactive instance was hit", words[5], words[6]));
+	}
+	for (FString& message : graphics::rhi::gputest::TakePlacementTestBackendMessages(Backend))
+	{
+		messages.push_back(std::move(message));
+	}
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		if (entry.Category == "nvrhi" && entry.Level != log::ELevel::Verbose)
+		{
+			messages.push_back(entry.Line.TrimEnd());
+		}
+	}
+	line += FString::Format(" problems={} messages={}\n", problems.size(), messages.size());
+	for (const FString& problem : problems)
+	{
+		line += FString::Format("problem: {}\n", problem);
+	}
+	for (const FString& message : messages)
+	{
+		line += FString::Format("message: {}\n", message);
+	}
+	WriteOutput(line);
+	return problems.empty();
+}
+
+int RunTlasChild (std::span<const FString> /*Arguments*/)
+{
+	FString error;
+	std::unique_ptr<graphics::rhi::IGpuBackend> backend = graphics::rhi::gputest::CreatePlacementTestBackend(true, true, true, &error);
+	if (backend == nullptr)
+	{
+		WriteOutput(FString::Format("error={}\n", error));
+		return 1;
+	}
+	const bool bOk = RunTlasCase(*backend);
+	backend.reset();
+	return bOk ? 0 : 1;
+}
+
+const bool bTlasChildRegistered = test::RegisterChildMode(TlasChildMode, &RunTlasChild);
+}
+
+// M9b decision 17 on the hardware adapter, under the D3D12 debug layer and GPU-based validation (nvrhi's validation layer,
+// which the test's device lacks, is the engine's: Debug runs, where a null BLAS without AllowEmptyInstances is an [nvrhi]
+// error): a TLAS of two instances built as BuildTlas builds it, the first naming no BLAS (inactive) and covering a ray in front
+// of the second, a real BLAS, raises no message; a ray-query compute dispatch then finds the real instance at index 1 (the
+// inactive one keeps index 0, so the TLAS instance index stays the instance buffer's) and never the inactive one, also where
+// it alone lies. Seen failing with the inactive instance given the real BLAS (ray 0 hit instance 0 at t 3, ray 1 hit it too).
+TEST(GpuGeometryPoolGpuTest, OnTheHardwareAdapterATlasInstanceWithNoBlasIsInactiveKeepsItsIndexAndRaisesNoDebugLayerMessage)
+{
+	if (!AreGpuTestsOn())
+	{
+		GTEST_SKIP() << "the hardware adapter's tests run with FRT_GPU_TESTS=1, under the GPU lock (M8 decision 40)";
+	}
+	const FString arguments[] = { FString(test::ChildModeSwitch) + TlasChildMode };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	FString line;
+	for (const FStringView text : child.Output.View().Lines())
+	{
+		if (text.TrimEnd().StartsWith("tlas "))
+		{
+			line = FString(text.TrimEnd());
+		}
+	}
+	std::printf("[          ] %s\n", line.CStr());
+	ASSERT_FALSE(line.IsEmpty()) << "exit code " << child.ExitCode << " (-1 is the timeout)\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(line.Contains(" ray0_hit=1 ray0_index=1 ray0_id=9 ray0_t=6.000 ")) << line.CStr();
+	EXPECT_TRUE(line.Contains(" ray1_hit=0 ")) << line.CStr();
+	EXPECT_TRUE(line.Contains(" problems=0 ")) << child.Output.CStr();
+	EXPECT_TRUE(line.EndsWith(" messages=0")) << "the debug layer or nvrhi reported:\n" << child.Output.CStr();
 }
 
 TEST(GpuGeometryPoolWarpTest, BuffersTheDeviceCannotCreateFailTheirMeshInOneLineThatSaysWhyAndTheNextMeshPublishes)
