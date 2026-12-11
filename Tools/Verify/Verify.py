@@ -360,48 +360,62 @@ TEMPLATE_GLTF_MODELS = {'Demo': 3, 'Blank': 0}
 # models and default materials FromMesh registers (decision 34: Demo's Floor, Pillar, Mirror, Cube, Sphere, Light 1 and
 # Ceiling, the portal quad) are no build-service steps.
 TEMPLATE_MODEL_STEPS = {'Demo': 6, 'Blank': 0}
-# M9a (decisions 25, 34, 44; piece V9): the transient meshes each template's world draws, one slot per SRenderModel::FromMesh
-# call its BuildWorld makes (decision 34: never deduplicated, so Demo's Sphere and Light 1 are two slots of one call), derived
-# from its game module and content, never recorded from a run: Demo 7 - the ECS Floor (DemoGame.cpp:65, GenerateGrid), Pillar
-# (:71), Mirror (:80), Cube (:88), Sphere (:97, no material: a transient default material of its own), Light 1 (:117) and
-# Ceiling (:137, BuildFromScript); Blank 4, one per BlankShapes.frt row (Cube, Floor, Light, Sphere: BlankGame.cpp:97). Demo's
-# portal quad (WorldExtraction.cpp:147-153, registered by frame 1's extraction) is a transient too, but hidden
-# (Options.bShowPortalMeshes false): no GPU use, no buffer, no BLAS (decision 25), so it is not among them. Each is drawn from
-# frame 1, so every run with a renderer gives each a GPU use: the geometry line's "transient" count once per build of the
-# world (a module reload's world registers them again, decision 44), its "[module] reload:" line's "transient meshes".
+# M9a (decisions 25, 34, 44; piece V9): the transient models each template's world draws, one per SRenderModel::FromMesh call
+# its BuildWorld makes, derived from its game module and content, never recorded from a run: Demo 7 - the ECS Floor
+# (DemoGame.cpp:65, GenerateGrid), Pillar (:71), Mirror (:80), Cube (:88), Sphere (:97, no material: the transient default
+# material), Light 1 (:117) and Ceiling (:137, BuildFromScript); Blank 4, one per BlankShapes.frt row (Cube, Floor, Light,
+# Sphere: BlankGame.cpp:97). M9b (decisions 19, 22; piece DT): RegisterTransient shares the slot of an identical registration
+# still held, but no two of these calls name the same mesh and the same material (Demo's Sphere and Light 1 share a mesh and
+# differ in material), so each is a model slot of its own: the idle line's models (TEMPLATE_MODELS) and, until M9b's C4
+# shares BLAS records, one BLAS each. Demo's portal quad (graphics::BuildPortalMeshes at BuildWorld since M9b's C1, decision
+# 23; a FromMesh with no material, so it shares the Sphere's default material) is a transient too, but hidden
+# (Options.bShowPortalMeshes false): no GPU use, no buffer, no BLAS, so it is not among them. Each is drawn from frame 1,
+# once per build of the world (a module reload's world registers them again: M9a decision 44, M9b decision 21).
 TEMPLATE_DRAWN_TRANSIENTS = {'Demo': 7, 'Blank': 4}
+# M9b (decisions 19-22; piece DT): the distinct transient meshes those models draw, derived from the same sources, never
+# recorded: one mesh slot, so one GPU use and one buffer set, per distinct generator call, since a FromMesh whose streams and
+# sections equal a mesh still held shares its slot (RegisterTransient's deduplication, confirmed byte for byte) - Demo 6, its
+# Sphere (:97) and Light 1 (:117) both GenerateSphere(.3f, 30u, 30u), the other five calls distinct; Blank 4, its four rows'
+# meshes all distinct (a unit cube, a 12x12 grid, spheres of radius 0.2 and 0.6). The geometry line's "transient" count once
+# per build of the world and "released" once per module reload (a rebuilt world registers its transients in new slots, Pump or
+# no Pump between: decision 21), its "[module] reload:" line's "transient meshes", and the smoke test's first-idle
+# "transient" with its buffers.
+TEMPLATE_DRAWN_TRANSIENT_MESHES = {'Demo': 6, 'Blank': 4}
 # M9a (decision 44; piece V9): the models and the meshes the idle line counts ("[assets] idle at frame ... model <o>, mesh
 # <s>), ..."), transients' slots included: the cooked glTF models the world loads (TEMPLATE_GLTF_MODELS, each one frt.Model and
-# its one frt.Mesh, mesh:#flat), the drawn transients (TEMPLATE_DRAWN_TRANSIENTS, each a transient frt.Model naming a transient
-# frt.Mesh) and the portal quad's model and mesh where the world has a portal: Demo 3 + 7 + 1 = 11, Blank 0 + 4 = 4. M9b
-# (decision 23; piece PQ): the quad is counted because it is registered at BuildWorld - graphics::BuildPortalMeshes, which
-# every host with a renderer (the editor's BuildEditWorld, the Launcher's buildGame, a module reload's too) calls inside the
-# "BuildWorld" loading phase, right after the game's BuildWorld - and the idle line comes from the second Pump after BuildWorld
-# on (CAssetStage::NoteWorldBuilt); extraction registers nothing (decision 25). M9a registered it in frame 1's extraction, also
-# before the idle line, so no count moved. A headless host builds no quad, and the only headless template run is Blank's, which
-# has no portal. Seen as "model 11, mesh 11" and "model 4, mesh 4" in R9b's in-place, capture, launcher, headless and packaged
-# runs (M9a stage 4), and in PQ's in-place smokes.
+# its one frt.Mesh, mesh:#flat), the drawn transients (TEMPLATE_DRAWN_TRANSIENTS models naming TEMPLATE_DRAWN_TRANSIENT_MESHES
+# meshes since M9b's deduplication, decision 22) and the portal quad's model and mesh where the world has a portal: models Demo
+# 3 + 7 + 1 = 11, Blank 0 + 4 = 4; meshes Demo 3 + 6 + 1 = 10, Blank 0 + 4 = 4. M9b (decision 23; piece PQ): the quad is
+# counted because it is registered at BuildWorld - graphics::BuildPortalMeshes, which every host with a renderer (the editor's
+# BuildEditWorld, the Launcher's buildGame, a module reload's too) calls inside the "BuildWorld" loading phase, right after
+# the game's BuildWorld - and the idle line comes from the second Pump after BuildWorld on (CAssetStage::NoteWorldBuilt);
+# extraction registers nothing (decision 25). M9a registered it in frame 1's extraction, also before the idle line, so no
+# count moved. A headless host builds no quad, and the only headless template run is Blank's, which has no portal. Seen as
+# "model 11, mesh 11" and "model 4, mesh 4" in R9b's in-place, capture, launcher, headless and packaged runs (M9a stage 4),
+# and in PQ's in-place smokes; since DT, "model 11, mesh 10" for Demo.
 TEMPLATE_PORTAL_QUADS = {'Demo': 1, 'Blank': 0}
 TEMPLATE_MODELS = {name: TEMPLATE_GLTF_MODELS[name] + TEMPLATE_DRAWN_TRANSIENTS[name] + TEMPLATE_PORTAL_QUADS[name] for name in TEMPLATES}
-TEMPLATE_MESHES = dict(TEMPLATE_MODELS)
+TEMPLATE_MESHES = {name: TEMPLATE_GLTF_MODELS[name] + TEMPLATE_DRAWN_TRANSIENT_MESHES[name] + TEMPLATE_PORTAL_QUADS[name] for name in TEMPLATES}
 # M9a (decisions 24, 30; piece V9): a drawn mesh's GPU buffers - its RT vertices, raster vertices and indices
-# (CGpuGeometryPool's ops, S1-57: today's three buffers in today's order) - and its one BLAS. So a template's first idle has
-# GEOMETRY_BUFFERS_PER_MESH x (TEMPLATE_GLTF_MODELS + TEMPLATE_DRAWN_TRANSIENTS) buffers (Demo 30, Blank 12) and as many BLAS
-# builds as drawn meshes (Demo 10, cooked 3; Blank 4), which the smoke test prints once the first idle came ("[smoke] ok
-# geometry at the first idle: ...").
+# (CGpuGeometryPool's ops, S1-57: today's three buffers in today's order) - one set per mesh slot, which M9b's deduplication
+# makes one per distinct mesh (decision 22). So a template's first idle has GEOMETRY_BUFFERS_PER_MESH x (TEMPLATE_GLTF_MODELS
+# + TEMPLATE_DRAWN_TRANSIENT_MESHES) buffers (Demo 27, Blank 12), and, until M9b's C4 shares BLAS records, one BLAS build per
+# drawn model (TEMPLATE_GLTF_MODELS + TEMPLATE_DRAWN_TRANSIENTS: Demo 10, cooked 3; Blank 4), which the smoke test prints once
+# the first idle came ("[smoke] ok geometry at the first idle: ...").
 GEOMETRY_BUFFERS_PER_MESH = 3
 # M9a decision 47 (piece V9): the meshes a read-only smoke run of each template reads back from the GPU ("[smoke] mesh contents:
 # <model mount path> vb <h> ib <h> rt <h> sec <h> stats <h>", "transient" in the path's place for a transient), each compared
 # with its line of MESH_GOLDEN (Core-Test/Assets/Golden/MeshKernel-Demo.txt, recorded from the pre-M9a runtime, K9a): the cooked
 # meshes the world draws by their model's mount path (Demo's three FRT_ASSET models, DemoGame.cpp:32-34; Blank none), and the
-# drawn transients by their five hashes, one golden "transient <generator call>" line each, as many of each call as the world
-# makes (TEMPLATE_DRAWN_TRANSIENTS: Demo's Sphere and Light 1 are two of GenerateSphere(0.3,30,30); Demo's unit cube and
-# Blank's Cube one line, S1-35). The hidden portal quad publishes nothing and has no line.
+# drawn transient meshes by their five hashes, one golden "transient <generator call>" line each, one per mesh slot the pool
+# published (TEMPLATE_DRAWN_TRANSIENT_MESHES: since M9b's deduplication Demo's Sphere and Light 1 are one GenerateSphere(0.3,30,30)
+# mesh, so one line; Demo's unit cube and Blank's Cube one golden line, S1-35). The hidden portal quad publishes nothing and has
+# no line.
 MESH_GOLDEN = 'MeshKernel-Demo.txt'
 MESH_CONTENTS = {
     'Demo': (('/Project/Models/Duck/Duck.gltf', '/Project/Models/Skull/scene.gltf', '/Project/Models/Sponza/Sponza.gltf'),
              ('GenerateGrid(10,10,16,16)', 'GenerateCube((0.65,1.8,0.65),1)', 'GenerateQuad(3,3)', 'GenerateCube((1,1,1),1)',
-              'GenerateSphere(0.3,30,30)', 'GenerateSphere(0.3,30,30)', 'BuildFromScript(Rect:AddBase:(0,0):(5.1,3);Rect:Cut:(-1.5,0):(0.5,0.8))')),
+              'GenerateSphere(0.3,30,30)', 'BuildFromScript(Rect:AddBase:(0,0):(5.1,3);Rect:Cut:(-1.5,0):(0.5,0.8))')),
     'Blank': ((), ('GenerateCube((1,1,1),1)', 'GenerateGrid(12,12,16,16)', 'GenerateSphere(0.2,24,24)', 'GenerateSphere(0.6,32,32)')),
 }
 # M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
@@ -2227,28 +2241,33 @@ class Gate:
     def check_geometry_line(self, text, log, name, reloads):
         """M9a decision 44 (piece V9): the GpuGeometry pool's exit line of a run of Name with a renderer that edits nothing (in
         place, read-only; a packaged run's is check_packaged_geometry's) and whose world was built 1 + Reloads times (each
-        module reload builds it again, decision 44): every mesh the world draws used, published and given a BLAS, each
-        exactly once per build, by today's rules - its TEMPLATE_GLTF_MODELS cooked meshes once (a reload uploads none again:
-        their scene entries survive, decision 31), its TEMPLATE_DRAWN_TRANSIENTS transients once per build (registered again
-        by each BuildWorld, decision 34) - so used = published = blas built = cooked + transient, cooked and its BLAS builds
-        TEMPLATE_GLTF_MODELS, transient TEMPLATE_DRAWN_TRANSIENTS x (1 + Reloads), replaced 0 (nothing reloads) and released
-        TEMPLATE_DRAWN_TRANSIENTS x Reloads (each reload's dropped world frees its transients' buffers; the hidden portal quad
-        never had any). Returns a detail text, or raises StepFailed."""
+        module reload builds it again, decision 44): every mesh the world draws used and published, each exactly once per
+        build, by today's rules - its TEMPLATE_GLTF_MODELS cooked meshes once (a reload uploads none again: their scene entries
+        survive, decision 31), its TEMPLATE_DRAWN_TRANSIENT_MESHES transient meshes once per build (registered again by each
+        BuildWorld in new slots, M9a decision 34, M9b decision 21; one slot per distinct mesh, M9b decision 19) - so used =
+        published = cooked + transient, cooked TEMPLATE_GLTF_MODELS, transient TEMPLATE_DRAWN_TRANSIENT_MESHES x (1 + Reloads),
+        replaced 0 (nothing reloads) and released TEMPLATE_DRAWN_TRANSIENT_MESHES x Reloads (each reload's dropped world frees
+        its transients' buffers; the hidden portal quad never had any); and, until M9b's C4 shares BLAS records, one BLAS per
+        drawn model: blas built = TEMPLATE_GLTF_MODELS + TEMPLATE_DRAWN_TRANSIENTS x (1 + Reloads), its cooked ones
+        TEMPLATE_GLTF_MODELS (Demo with one reload: published 3 + 6 + 6 = 15, blas built 3 + 7 x 2 = 17). Returns a detail
+        text, or raises StepFailed."""
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
         used, cooked, transient, published, replaced, released = (int(geometry[name]) for name in
                                                                   ('used', 'cooked', 'transient', 'published', 'replaced', 'released'))
         blas, blas_cooked = int(geometry['blas']), int(geometry['blas_cooked'])
-        models, transients = TEMPLATE_GLTF_MODELS.get(name, 0), TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) * (1 + reloads)
+        models, transients = TEMPLATE_GLTF_MODELS.get(name, 0), TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) * (1 + reloads)
         drawn = models + transients
+        drawn_models = models + TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) * (1 + reloads)
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
                  (('used', used, drawn), ('cooked', cooked, models), ('transient', transient, transients), ('published', published, drawn),
-                  ('replaced', replaced, 0), ('released', released, TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) * reloads), ('blas built', blas, drawn),
-                  ('blas built cooked', blas_cooked, models)) if count != expected]
+                  ('replaced', replaced, 0), ('released', released, TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) * reloads),
+                  ('blas built', blas, drawn_models), ('blas built cooked', blas_cooked, models)) if count != expected]
         if wrong:
-            raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(wrong) + f' ({name}\'s {models} cooked meshes and {TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)} '
-                             f'drawn transients, its world built {1 + reloads} time(s): TEMPLATE_GLTF_MODELS, TEMPLATE_DRAWN_TRANSIENTS; log: {log})')
+            raise StepFailed(f'{geometry.group(0)}: ' + ', '.join(wrong) + f' ({name}\'s {models} cooked meshes, {TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0)} '
+                             f'drawn transient meshes and {TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)} drawn transient models, its world built {1 + reloads} '
+                             f'time(s): TEMPLATE_GLTF_MODELS, TEMPLATE_DRAWN_TRANSIENT_MESHES, TEMPLATE_DRAWN_TRANSIENTS; log: {log})')
         return f'geometry exact for {1 + reloads} world build(s): used {used} (cooked {cooked}, transient {transient}), blas built {blas}'
 
     def build_counts(self, text, log):
@@ -2573,9 +2592,10 @@ class Gate:
         """M9a decision 47 (piece V9): the GPU's mesh bytes of a read-only smoke run over Name (its output Text), which the captures
         cannot show: one "[smoke] mesh contents:" line per mesh the pool published, each equal to MESH_GOLDEN - a cooked mesh's
         line (vb, ib and rt over the read-back buffers, sec and stats over the live payload) its model's golden line, the
-        transients' lines matched by their five hashes to the golden's "transient <call>" lines, exactly the calls the world makes
-        (MESH_CONTENTS: Demo's two GenerateSphere(0.3,30,30) twice) - checked = the cooked models and transients the world draws, 0
-        differ, and the count line after them. Returns a detail text, or raises StepFailed."""
+        transients' lines matched by their five hashes to the golden's "transient <call>" lines, exactly the distinct meshes the
+        world draws (MESH_CONTENTS: Demo's GenerateSphere(0.3,30,30) once, its Sphere and Light 1 sharing one mesh since M9b's
+        deduplication) - checked = the cooked models and transient meshes the world draws, 0 differ, and the count line after
+        them. Returns a detail text, or raises StepFailed."""
         cooked, calls = MESH_CONTENTS.get(name, ((), ()))
         done = self.SMOKE_MESH_CONTENTS_DONE.search(text)
         if not done:
@@ -2603,21 +2623,24 @@ class Gate:
         """M9a decisions 24, 25, 30 (piece V9): the smoke test's "[smoke] ok geometry at the first idle: used <u> (cooked <k>,
         transient <t>), <b> buffers, published <p>, blas built <bb> (cooked <bk>)" line, the GpuGeometry pool's figures once the
         world's first loads settled: every mesh the world draws used and published - its TEMPLATE_GLTF_MODELS cooked meshes and
-        TEMPLATE_DRAWN_TRANSIENTS transients (the hidden portal quad none) - with today's GEOMETRY_BUFFERS_PER_MESH buffers and
-        one BLAS each. Returns a detail text, or raises StepFailed."""
+        TEMPLATE_DRAWN_TRANSIENT_MESHES transient meshes (M9b decision 22: one slot per distinct mesh; the hidden portal quad
+        none) - with today's GEOMETRY_BUFFERS_PER_MESH buffers each, and, until M9b's C4 shares BLAS records, one BLAS per drawn
+        model (TEMPLATE_GLTF_MODELS + TEMPLATE_DRAWN_TRANSIENTS; Demo: used 9, 27 buffers, published 9, blas built 10 (cooked
+        3)). Returns a detail text, or raises StepFailed."""
         line = self.SMOKE_GEOMETRY_IDLE_LINE.search(text)
         if not line:
             raise StepFailed(f'no "[smoke] ok geometry at the first idle:" line: the GpuGeometry pool was not checked at the first idle (log: {log})')
         used, cooked, transient, buffers, published, blas, blas_cooked = (int(group) for group in line.groups())
-        models, transients = TEMPLATE_GLTF_MODELS.get(name, 0), TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)
+        models, transients = TEMPLATE_GLTF_MODELS.get(name, 0), TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0)
         drawn = models + transients
+        drawn_models = models + TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
                  (('used', used, drawn), ('cooked', cooked, models), ('transient', transient, transients),
-                  ('buffers', buffers, GEOMETRY_BUFFERS_PER_MESH * drawn), ('published', published, drawn), ('blas built', blas, drawn),
+                  ('buffers', buffers, GEOMETRY_BUFFERS_PER_MESH * drawn), ('published', published, drawn), ('blas built', blas, drawn_models),
                   ('blas built cooked', blas_cooked, models)) if count != expected]
         if wrong:
-            raise StepFailed(f'{line.group(0).strip()}: ' + ', '.join(wrong) + f' (TEMPLATE_GLTF_MODELS, TEMPLATE_DRAWN_TRANSIENTS, '
-                             f'GEOMETRY_BUFFERS_PER_MESH; log: {log})')
+            raise StepFailed(f'{line.group(0).strip()}: ' + ', '.join(wrong) + f' (TEMPLATE_GLTF_MODELS, TEMPLATE_DRAWN_TRANSIENT_MESHES, '
+                             f'TEMPLATE_DRAWN_TRANSIENTS, GEOMETRY_BUFFERS_PER_MESH; log: {log})')
         return f'geometry at the first idle: {drawn} meshes, {buffers} buffers, {blas} BLASes'
 
     SMOKE_REGISTRY_LINE = re.compile(r'^\[smoke\]\s+ok\s+registry: (\d+) records, initial scan (\d+) ms', re.MULTILINE)
@@ -2849,16 +2872,17 @@ class Gate:
         for reload in reloads:
             self.check_module_reload_figures(name, reload, log, scratch=allowed)
         # M9a decision 44 (piece V9): the smoke test's own reading of each reload, once its line closed: as many "[smoke] ok module
-        # reload:" lines as reloads, each with the template's transients drawn again and at least MODULE_RELOAD_FRAMES frames.
+        # reload:" lines as reloads, each with the template's transient meshes drawn again (TEMPLATE_DRAWN_TRANSIENT_MESHES since
+        # M9b's deduplication) and at least MODULE_RELOAD_FRAMES frames.
         smoke_reloads = [(int(match.group(1)), int(match.group(2))) for match in self.SMOKE_MODULE_RELOAD_LINE.finditer(text)]
-        if len(smoke_reloads) != len(reloads) or any(transient != TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) or frames < self.MODULE_RELOAD_FRAMES
+        if len(smoke_reloads) != len(reloads) or any(transient != TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) or frames < self.MODULE_RELOAD_FRAMES
                                                       for transient, frames in smoke_reloads):
             raise StepFailed(f'{len(smoke_reloads)} "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes '
                              f'<t>, frames <f>" line(s) ({smoke_reloads}) for {len(reloads)} module reload(s): not one per reload with transient '
-                             f'meshes {TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)} (TEMPLATE_DRAWN_TRANSIENTS) and frames >= {self.MODULE_RELOAD_FRAMES} '
-                             f'(log: {log})')
+                             f'meshes {TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0)} (TEMPLATE_DRAWN_TRANSIENT_MESHES) and frames >= '
+                             f'{self.MODULE_RELOAD_FRAMES} (log: {log})')
         detail = (f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before, no import, no cooked '
-                  f'mesh uploaded or given a BLAS again and {TEMPLATE_DRAWN_TRANSIENTS.get(name, 0)} transient meshes drawn again; '
+                  f'mesh uploaded or given a BLAS again and {TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0)} transient meshes drawn again; '
                   f'{len(entries)} material entries check(s), {entries[0][0]} each, '
                   f'{"/".join(str(undrawn) for _, _, undrawn in entries)} undrawn')
         if name != DATA_SMOKE_TEMPLATE:
@@ -3794,16 +3818,17 @@ class Gate:
         """M9a decision 44 (piece V9): one "[module] reload:" line (Figures, a MODULE_RELOAD_FIGURES_LINE match) of a run of Name:
         as many assets resident after the reload as before, nothing built (in place; an unsaved edit of a scratch copy builds in
         memory), no Assimp import, no upload and no BLAS build of a cooked mesh (their scene entries and buffers survive the
-        world, decision 31), the world's TEMPLATE_DRAWN_TRANSIENTS transient meshes drawn again (registered again by its
-        BuildWorld, decision 34), and at least MODULE_RELOAD_FRAMES frames counted with a renderer (1 without). Returns the
-        figures (before, after, builds, reads, imports, uploads, blas, transient, revived, frames), or raises StepFailed."""
+        world, decision 31), the world's TEMPLATE_DRAWN_TRANSIENT_MESHES transient meshes drawn again (registered again by its
+        BuildWorld in new slots, M9a decision 34 and M9b decision 21: one per distinct mesh, M9b decision 19), and at least
+        MODULE_RELOAD_FRAMES frames counted with a renderer (1 without). Returns the figures (before, after, builds, reads,
+        imports, uploads, blas, transient, revived, frames), or raises StepFailed."""
         values = tuple(int(group) for group in figures.groups())
         before, after, builds, _, imports, uploads, blas, transient, _, frames = values
-        transients = TEMPLATE_DRAWN_TRANSIENTS.get(name, 0) if renderer else 0
+        transients = TEMPLATE_DRAWN_TRANSIENT_MESHES.get(name, 0) if renderer else 0
         wrong = [what for what, bad in ((f'{after} resident after the reload, {before} before', before != after),
                                         (f'{builds} built', builds != 0 and not scratch), (f'imports {imports}, not 0', imports != 0),
                                         (f'cooked mesh uploads {uploads}, not 0', uploads != 0), (f'cooked blas builds {blas}, not 0', blas != 0),
-                                        (f'transient meshes {transient}, not {transients} (TEMPLATE_DRAWN_TRANSIENTS)', transient != transients),
+                                        (f'transient meshes {transient}, not {transients} (TEMPLATE_DRAWN_TRANSIENT_MESHES)', transient != transients),
                                         (f'frames {frames}, not at least {self.MODULE_RELOAD_FRAMES if renderer else 1}',
                                          frames < (self.MODULE_RELOAD_FRAMES if renderer else 1))) if bad]
         if wrong:
@@ -3819,10 +3844,10 @@ class Gate:
         after the reload as before, the template's data among them (TEMPLATE_DATA), and nothing built: the barrier's
         payloads come back without a build. Its loads fail nothing and leak nothing. M9a (decision 44; piece V9): the line
         closes after the rebuilt world's fourth rendered frame (the reload at GAME_SMOKE_FRAMES // 2 leaves as many) with no
-        import, no cooked mesh uploaded or given a BLAS again and the world's TEMPLATE_DRAWN_TRANSIENTS transient meshes drawn
-        again (check_module_reload_figures), and, so that those counters are seen to count, the run's exit geometry line
-        exact for a world built twice (check_geometry_line: published = the cooked meshes + the transients at start + the
-        transients again at the reload, Demo 3 + 7 + 7 = 17, Blank 0 + 4 + 4 = 8)."""
+        import, no cooked mesh uploaded or given a BLAS again and the world's TEMPLATE_DRAWN_TRANSIENT_MESHES transient meshes
+        drawn again (check_module_reload_figures), and, so that those counters are seen to count, the run's exit geometry line
+        exact for a world built twice (check_geometry_line: published = the cooked meshes + the transient meshes at start + the
+        transient meshes again at the reload, Demo 3 + 6 + 6 = 15, Blank 0 + 4 + 4 = 8; M9b decisions 19-22)."""
         exe = BINARIES / f'Launcher-{config}-Default.exe'
         if not exe.exists():
             raise StepFailed(f'no {exe}')

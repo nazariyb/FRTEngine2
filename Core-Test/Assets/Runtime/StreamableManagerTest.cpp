@@ -2055,7 +2055,7 @@ TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "no I/O";
-	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: no deduplication";
+	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: transients stay out of the id map (M9b decision 19)";
 	world.Handles.push_back(std::move(transient));
 }
 

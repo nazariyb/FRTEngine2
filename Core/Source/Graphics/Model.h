@@ -48,9 +48,12 @@ struct SRenderModel
 	/**
 	 * A model of Mesh with one material (decision 34): the mesh completed through ComputeMeshDerived (its RT stream, bounds
 	 * and section data) and registered as a transient frt.Mesh, then a transient frt.Model naming it and Material - with no
-	 * material, a transient default SMaterial{} of its own - Ready on return (Failed with LOAD001 when it cannot load). One
-	 * slot per call, never deduplicated, freed once nothing holds it. Main thread, while an asset stage runs; a null handle
-	 * when none does.
+	 * material, a transient default SMaterial{} - Ready on return (Failed with LOAD001 when it cannot load). Each of the three
+	 * shares the slot of an identical registration still held (asset-manager M9b decision 19: the same identity, bytes and
+	 * imports), so calls with equal streams and sections share one mesh slot and its GPU buffers, every default material is
+	 * one slot, and calls with the same mesh and material share one model; a shared payload never changes once loaded. A slot
+	 * is freed once nothing holds it, so a world built again after its drop registers its transients anew. Main thread, while
+	 * an asset stage runs; a null handle when none does.
 	 */
 	FRT_CORE_API static assets::TAssetPtr<SRenderModel> FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material = {});
 };

@@ -249,10 +249,11 @@ public:
 	/**
 	 * The engine's door to CStreamableManager::CEngineAccess::RegisterTransient (M9a decision 34) for engine code outside the
 	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials, the material
-	 * façade's missing-material transient: one slot of the asset type named AssetType in Manager's type registry (its index
-	 * there; its reflected type the one of the same name) over Chunks (the Header first) with Imports, published Now (Ready or
-	 * Failed on return). The same registration, not a second one. An empty handle when the registry has no such type. Main
-	 * thread; never inside Finalize, Unload, a pool tick or a registry callback.
+	 * façade's missing-material transient: a slot of the asset type named AssetType in Manager's type registry (its index
+	 * there; its reflected type the one of the same name) over Chunks (the Header first, handed over: never written after the
+	 * call) with Imports, published Now (Ready or Failed on return) - the slot of an identical registration still held when
+	 * there is one (M9b decision 19). The same registration, not a second one. An empty handle when the registry has no such
+	 * type. Main thread; never inside Finalize, Unload, a pool tick or a registry callback.
 	 */
 	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
 		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});

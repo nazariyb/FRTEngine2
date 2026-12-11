@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1105,8 +1106,7 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 	}
 	Load.Payload = nullptr;
 	DiscardLoadOutput(Slot, Load);
-	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
-	std::vector<STransientImport>().swap(Load.TransientImports);
+	// A transient's kept registration stays (M9b decision 19): FreeSlotNow drops it with the slot.
 	Load.bPendingFailure = false;
 	RemoveActive(Slot.Index);
 }
@@ -1142,6 +1142,23 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 			{
 				TransientByIdentity.erase(it);
 			}
+			// Decision 19's kept registration goes with the slot. Each transient it imports (still live here: the private refs
+			// dropped above are handled in a Pump's step 1) forgets it lazily - its handle goes stale with this free - and
+			// compacts its holder list once half of it is freed holders, so a world of N models over one shared import (every
+			// material-less FromMesh's default) frees in O(N), not O(N^2).
+			for (const STransientImport& import : load->TransientImports)
+			{
+				SSlotLoad* const imported = LoadOf(import.Slot);
+				if (imported != nullptr && imported->bTransient && ++imported->TransientHoldersFreed * 2u > imported->TransientHolders.size())
+				{
+					std::erase_if(imported->TransientHolders, [&] (HAsset Holder) { return Holder == Slot || LoadOf(Holder) == nullptr; });
+					imported->TransientHoldersFreed = 0u;
+				}
+			}
+			std::vector<pipeline::SReadChunk>().swap(load->TransientChunks);
+			std::vector<STransientImport>().swap(load->TransientImports);
+			std::vector<HAsset>().swap(load->TransientHolders);
+			load->TransientHoldersFreed = 0u;
 		}
 		// M9b decision 13 (G4-2): each Cached owner whose payload names this slot (NamedSlots: what its Finalize took through
 		// FindSlot, NamesAGoneSlot's test, M9a decision 2) answers not Ready, and not resident, from now until revived: the slot
@@ -1950,8 +1967,7 @@ void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 	const uint32 version = Table.BumpContentVersion(Slot);
 	TakeDepRefs(Load);
 	Load.Output.reset();   // consumed: Finalize built the payload from it, or adopted its worker-built one
-	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
-	std::vector<STransientImport>().swap(Load.TransientImports);   // its Deps keep the slots; only Finalize asked by id
+	// A transient keeps its registration (TransientChunks, TransientImports) until its slot is freed (M9b decision 19).
 	Load.Failed = EFailCause::None;
 	Load.PublishFrame = CurrentFrame;
 	Table.SetLastUsedFrame(Slot, CurrentFrame);
@@ -1985,8 +2001,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	Table.SetState(Slot, EAssetState::Failed);
 	const uint32 version = Table.BumpContentVersion(Slot);
 	DropDepRefs(Load);   // a Failed owner needs none of its dependencies
-	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
-	std::vector<STransientImport>().swap(Load.TransientImports);
+	// A Failed transient keeps its registration too (M9b decision 19): an identical one shares the Failed slot while it is held.
 	Load.Failed = Load.FailCause != EFailCause::None ? Load.FailCause : EFailCause::Load;
 	Load.bPendingFailure = false;
 	Load.bChanged = Load.Failed == EFailCause::Changed;   // freed at zero refs, made again by the next request (WalkClosure)
@@ -2326,8 +2341,7 @@ void CStreamableManager::SImpl::FinishShadow (HAsset Shadow, SSlotLoad& Load)
 	// inside a wait or mid-frame.
 	Load.ShadowBytes = GetLoadBytes(Load);
 	Load.bSwapReady = true;
-	Load.Output.reset();
-	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
+	Load.Output.reset();   // a shadow is never a transient's (a transient never reloads): it has no registration to keep
 	Table.SetState(Shadow, EAssetState::Ready);
 	RemoveActive(Shadow.Index);
 	PendingSwaps.push_back(Shadow);
@@ -3290,6 +3304,141 @@ void CStreamableManager::CEngineAccess::SetDirtyDocumentsHook (TUniqueFunction<v
 	Manager.Impl->DirtyDocumentsHook = std::move(Hook);
 }
 
+namespace
+{
+/**
+ * M9b decision 19's held test: a transient is held while it has a public or an in-flight ref, or a private ref from a held
+ * transient that imports it (TransientHolders, whose private refs are its Deps' while bPrivateRefsHeld: a payload's handles
+ * are weak, so these are the only refs one transient holds on another). One whose every count is zero, or whose holders are
+ * all doomed, is doomed itself: the next Pump's step 1 frees it, so nothing may share it. The walk goes up through the
+ * holders without recursion and expands each transient once (one two paths reach), so it ends for a chain of any length:
+ * imports register before their holders. A holder freed since is a stale handle LoadOf answers null for. FromMesh needs one
+ * level (a mesh or a default material, held by its model), which allocates nothing.
+ */
+[[nodiscard]] bool IsHeldTransient (const CStreamableManager::SImpl& Impl, HAsset Slot)
+{
+	const CSlotTable& table = Impl.Table;
+	const auto refHeld = [&table] (HAsset Of)
+	{
+		return table.GetCount(Of, ESlotCount::Public) != 0u || table.GetCount(Of, ESlotCount::InFlight) != 0u;
+	};
+	// The holders of From whose private refs are held, each either held by a ref of its own (true) or, when it has private
+	// refs of its own, appended to Pending for the next level.
+	const auto holdersOf = [&Impl, &table, &refHeld] (const SSlotLoad& From, std::vector<HAsset>& Pending)
+	{
+		for (const HAsset holder : From.TransientHolders)
+		{
+			const SSlotLoad* const holding = Impl.LoadOf(holder);
+			if (holding == nullptr || !holding->bPrivateRefsHeld)
+			{
+				continue;
+			}
+			if (refHeld(holder))
+			{
+				return true;
+			}
+			if (table.GetCount(holder, ESlotCount::Private) != 0u)
+			{
+				Pending.push_back(holder);
+			}
+		}
+		return false;
+	};
+	if (!table.IsLive(Slot))
+	{
+		return false;
+	}
+	if (refHeld(Slot))
+	{
+		return true;
+	}
+	const SSlotLoad* const load = Impl.LoadOf(Slot);
+	if (load == nullptr || table.GetCount(Slot, ESlotCount::Private) == 0u)
+	{
+		return false;
+	}
+	std::vector<HAsset> pending;
+	if (holdersOf(*load, pending))
+	{
+		return true;
+	}
+	if (pending.empty())
+	{
+		return false;
+	}
+	std::unordered_set<uint32> expanded;
+	while (!pending.empty())
+	{
+		const HAsset holder = pending.back();
+		pending.pop_back();
+		if (!expanded.insert(holder.Index).second)
+		{
+			continue;
+		}
+		if (const SSlotLoad* const holding = Impl.LoadOf(holder); holding != nullptr && holdersOf(*holding, pending))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// How a transient's kept registration compares with a new one (M9b decision 19).
+enum class ERegistrationMatch : uint8
+{
+	Identical,        // the same chunk bytes and the same imports, by authored id and slot, in order: the slot may be shared
+	OtherImportSlots, // the same bytes and import ids, but an import is another slot of the same identity (itself registered
+	                  // apart): no collision, but not the same registration either
+	Different,        // other bytes, another chunk or import count, or another import id: an identity collision
+};
+
+/**
+ * How Kept, a transient's kept registration, compares with a new registration of Chunks and Imports (M9b decision 19): the
+ * chunk count and each chunk's bytes (a memcmp of bytes already resident), then the imports - the live ones, the ones a
+ * registration keeps - by authored id and slot, in order.
+ */
+[[nodiscard]] ERegistrationMatch CompareRegistration (const CStreamableManager::SImpl& Impl, const SSlotLoad& Kept,
+	std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports)
+{
+	if (Kept.TransientChunks.size() != Chunks.size())
+	{
+		return ERegistrationMatch::Different;
+	}
+	for (size_t i = 0u; i < Chunks.size(); ++i)
+	{
+		const SAssetHeapBlock& kept = Kept.TransientChunks[i].Block;
+		const uint64 size = Chunks[i].GetSize();
+		if (kept.GetSize() != size)
+		{
+			return ERegistrationMatch::Different;
+		}
+		if (size != 0u && kept.GetData() != Chunks[i].GetData() && std::memcmp(kept.GetData(), Chunks[i].GetData(), static_cast<size_t>(size)) != 0)
+		{
+			return ERegistrationMatch::Different;
+		}
+	}
+	ERegistrationMatch match = ERegistrationMatch::Identical;
+	size_t matched = 0u;
+	for (const STransientImport& import : Imports)
+	{
+		if (!Impl.Table.IsLive(import.Slot))
+		{
+			continue;
+		}
+		if (matched == Kept.TransientImports.size() || !(Kept.TransientImports[matched].Authored == import.Authored))
+		{
+			return ERegistrationMatch::Different;
+		}
+		if (Kept.TransientImports[matched].Slot != import.Slot)
+		{
+			match = ERegistrationMatch::OtherImportSlots;
+		}
+		++matched;
+	}
+	return matched == Kept.TransientImports.size() ? match : ERegistrationMatch::Different;
+}
+}
+
 CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType,
 	reflect::TypeId Type, std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
 	ELoadPriority Priority)
@@ -3313,11 +3462,126 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	[[maybe_unused]] const bool bOutsideEveryNoTransientScope = GNoTransientScopes == 0u;
 	frt_assert(bOutsideEveryNoTransientScope);
 #endif
-	// §8.14: a derived UUIDv8 identity, an ordinary slot no id lookup finds (never deduplicated), decoded and finalized
-	// like a read load, without I/O; the handle holds it.
+	// §8.14: a derived UUIDv8 identity, an ordinary slot no id lookup finds (transients stay out of the slot table's id map; only
+	// the transient index below finds one), decoded and finalized like a read load, without I/O; the handle holds it.
 	const SGuid guid = MakeDerivedGuid(SGuid {}, Identity.Generator, FString::Format("{:016x}", Identity.ParamsHash));
 	const SAssetId64 id = MakeAssetId64(SAssetId { guid, 0u });
 	const IAssetType* type = impl.GetRuntime(AssetType);
+	// A request pins its hard closure, as a request's walk pins a read asset's (§8.7), so a wait on it finalizes what it waits
+	// for too (a wait round finalizes only its requests' pins, §8.4). With bWalk (a Pump transient's registration), an import
+	// that an id lookup finds is walked as a root of that request, keyed before the transient: the closure it has now is
+	// pinned however it got there - a reserved (admission-held) import starts, a Cached one revives, each with its
+	// dependencies - so no later walk of its own request adds what this one lacks. An import no id lookup finds (another
+	// transient: its imports are fixed) is pinned with its imports the same way. Without (a Now transient's request, which
+	// completes before this returns; a Pump registration that shares a slot still loading, M9b decision 19) the closure is
+	// pinned as it stands: nothing starts or restarts and no issue order moves, each import's state left for its type to judge.
+	// Returns the walks made (the transient's key follows them).
+	const auto pinClosure = [&impl] (SRequest& Request, const std::vector<HAsset>& Deps, bool bWalk) -> uint32
+	{
+		std::vector<HAsset> toPin(Deps.rbegin(), Deps.rend());
+		std::vector<HAsset> pinned;
+		std::vector<HAsset> started;
+		uint32 walked = 0u;
+		while (!toPin.empty())
+		{
+			const HAsset dep = toPin.back();
+			toPin.pop_back();
+			if (!impl.Table.IsLive(dep) || std::find(pinned.begin(), pinned.end(), dep) != pinned.end())
+			{
+				continue;
+			}
+			pinned.push_back(dep);
+			const SAssetId64 depId = impl.Table.GetId64(dep);
+			if (bWalk && !impl.bGated && impl.Table.Find(depId) == dep)
+			{
+				(void)impl.WalkClosure(Request, walked++, depId, started);
+				continue;
+			}
+			impl.Table.AddRef(dep, ESlotCount::InFlight);
+			Request.Pins.push_back(dep);
+			if (const SSlotLoad* depLoad = impl.LoadOf(dep))
+			{
+				toPin.insert(toPin.end(), depLoad->Deps.rbegin(), depLoad->Deps.rend());
+			}
+		}
+		if (!started.empty())
+		{
+			(void)impl.AdvanceLoads(started);
+		}
+		return walked;
+	};
+
+	// M9b decision 19: an identical registration that is still held shares its slot - every registration, of every type, in
+	// either form. Its identity is looked up in the one transient index; the slot it names must be a live transient of the same
+	// asset type and reflected type, held (IsHeldTransient), and registered from the same chunk bytes and imports
+	// (CompareRegistration). A Now registration shares only a settled slot (Ready or Failed), since its caller expects the
+	// handle complete on return; a Pump one also shares a slot that still loads, and both handles turn Ready together. Sharing
+	// registers, decodes, finalizes and starts nothing (a slot still loading is pinned with its closure as it stands): the
+	// caller's chunks go back to the heap with its blocks. Anything else gets a
+	// slot of its own: when the indexed slot is gone or no longer held (doomed: the next Pump frees it), the new slot takes the
+	// identity over in the index, so a world dropped and built again registers every transient anew, Pump or no Pump between;
+	// when it differs from a held one (a 64-bit collision, equal streams with other sections: one collision line; an import
+	// that is another slot of its identity: none) or still loads under a Now registration (none), the new slot registers
+	// apart, outside the index, as every registration did in M9a.
+	bool bIndexed = true;
+	if (const auto found = impl.TransientByIdentity.find(id.Value); found != impl.TransientByIdentity.end())
+	{
+		const HAsset candidate = found->second;
+		SSlotLoad* const kept = impl.LoadOf(candidate);
+		if (kept != nullptr && kept->bTransient && IsHeldTransient(impl, candidate))
+		{
+			const EAssetState state = impl.Table.GetState(candidate);
+			const ERegistrationMatch match = impl.Table.GetAssetType(candidate) == AssetType && impl.Table.GetType(candidate) == Type
+				? CompareRegistration(impl, *kept, Chunks, Imports) : ERegistrationMatch::Different;
+			const bool bSettled = state == EAssetState::Ready || state == EAssetState::Failed;
+			if (match == ERegistrationMatch::Identical && (bSettled || (Publish == ETransientPublish::Pump && IsLoadingState(state))))
+			{
+				CStreamableHandle shared = impl.MakeRequest({}, Priority, "RegisterTransient", 0u);
+				SRequest* const request = impl.FindRequest(shared);
+				if (request == nullptr)
+				{
+					return {};
+				}
+				SRequestEntry entry;
+				entry.Id = id;
+				entry.Slot = candidate;
+				entry.bResolved = true;
+				entry.bRefHeld = true;   // the public ref below
+				request->Entries.push_back(std::move(entry));
+				request->Flags.store(0u, std::memory_order_release);
+				impl.Table.AddRef(candidate, ESlotCount::Public);
+				if (!bSettled)
+				{
+					// Still loading (Pump): this request pins the slot and its closure, so a wait on either handle finalizes it. Pinned
+					// as they stand, never walked: the slot's own registration walked its imports, and a walk now could restart one (a
+					// Failed import whose build may run again) under this later request's key, after the slot's own, which deterministic
+					// finalization would wait for behind the slot for ever. Only the priorities rise.
+					const std::vector<HAsset> deps = kept->Deps;
+					(void)pinClosure(*request, deps, false);
+					impl.Table.AddRef(candidate, ESlotCount::InFlight);
+					request->Pins.push_back(candidate);
+					request->bPinsHeld = true;
+					for (const HAsset pin : request->Pins)
+					{
+						impl.RaiseSlotPriority(pin, Priority);
+					}
+				}
+				(void)impl.UpdateRequests();   // a settled slot's handle is complete on return
+				return shared;
+			}
+			bIndexed = false;
+#if FRT_WITH_DEV_TOOLS
+			if (match == ERegistrationMatch::Different && !kept->bTransientCollisionLogged)
+			{
+				// A log line, not a code (decision 35): once per indexed slot. A registration that differs only by an import's slot
+				// (its import itself registered apart: a model over such a mesh) is no collision of its own.
+				kept->bTransientCollisionLogged = true;
+				log::Info(log::Assets, "transient identity collision: {} {:016x}: registered apart", Identity.Generator, id.Value);
+			}
+#endif
+		}
+	}
+
 	SSlotInit init;
 	init.Id64 = id;
 	init.Id = SAssetId { guid, 0u };
@@ -3337,7 +3601,8 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	load.bDepsKnown = true;
 	load.bTransient = true;
 	// Its imports are its hard dependencies by slot (M9a decision 34): held with private refs from now until it unloads (or
-	// fails), so they outlive the caller's own handles; a slot that is not live names nothing.
+	// fails), so they outlive the caller's own handles; a slot that is not live names nothing. An imported transient lists it
+	// among its holders until it is freed (decision 19's held test).
 	for (const STransientImport& import : Imports)
 	{
 		if (impl.Table.IsLive(import.Slot))
@@ -3345,6 +3610,10 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 			load.Deps.push_back(import.Slot);
 			load.DepIds.push_back(impl.Table.GetId64(import.Slot));
 			load.TransientImports.push_back(import);
+			if (SSlotLoad* const imported = impl.LoadOf(import.Slot); imported != nullptr && imported->bTransient)
+			{
+				imported->TransientHolders.push_back(slot);
+			}
 		}
 	}
 	impl.TakeDepRefs(load);
@@ -3355,6 +3624,10 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 		impl.FreeSlotNow(slot);
 		return {};
 	}
+	if (bIndexed)
+	{
+		impl.TransientByIdentity.insert_or_assign(impl.Table.GetId64(slot).Value, slot);   // a new identity, or a take-over
+	}
 	SRequestEntry entry;
 	entry.Id = id;
 	entry.Slot = slot;
@@ -3363,43 +3636,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	request->Entries.push_back(std::move(entry));
 	request->Flags.store(0u, std::memory_order_release);
 	impl.Table.AddRef(slot, ESlotCount::Public);
-	// Its request pins its hard closure, as a request's walk pins a read asset's (§8.7), so a wait on it finalizes what it
-	// waits for too (a wait round finalizes only its requests' pins, §8.4). A Pump transient's import that an id lookup finds
-	// is walked as a root of that request, keyed before the transient: the closure it has now is pinned however it got
-	// there - a reserved (admission-held) import starts, a Cached one revives, each with its dependencies - so no later walk
-	// of its own request adds what this one lacks. An import no id lookup finds (another transient: its imports are fixed)
-	// is pinned with its imports the same way. A Now transient's request completes before this returns: it pins its imports'
-	// closures as they are and starts nothing, its type judging each import's state.
-	std::vector<HAsset> toPin(load.Deps.rbegin(), load.Deps.rend());
-	std::vector<HAsset> pinned;
-	std::vector<HAsset> started;
-	uint32 walked = 0u;
-	while (!toPin.empty())
-	{
-		const HAsset dep = toPin.back();
-		toPin.pop_back();
-		if (!impl.Table.IsLive(dep) || std::find(pinned.begin(), pinned.end(), dep) != pinned.end())
-		{
-			continue;
-		}
-		pinned.push_back(dep);
-		const SAssetId64 depId = impl.Table.GetId64(dep);
-		if (Publish == ETransientPublish::Pump && !impl.bGated && impl.Table.Find(depId) == dep)
-		{
-			(void)impl.WalkClosure(*request, walked++, depId, started);
-			continue;
-		}
-		impl.Table.AddRef(dep, ESlotCount::InFlight);
-		request->Pins.push_back(dep);
-		if (const SSlotLoad* depLoad = impl.LoadOf(dep))
-		{
-			toPin.insert(toPin.end(), depLoad->Deps.rbegin(), depLoad->Deps.rend());
-		}
-	}
-	if (!started.empty())
-	{
-		(void)impl.AdvanceLoads(started);
-	}
+	const uint32 walked = pinClosure(*request, load.Deps, Publish == ETransientPublish::Pump);
 	impl.Table.AddRef(slot, ESlotCount::InFlight);
 	request->Pins.push_back(slot);
 	request->bPinsHeld = true;
@@ -3407,22 +3644,21 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	self.OrderKey = SIssueOrder { request->Sequence, static_cast<uint64>(walked) << 32u };   // after the walks' keys
 	self.IssueFrame = request->IssueFrame;
 	impl.StartLoad(slot, Priority);   // no runtime type: a pending LOAD001, failed at the next finalize pass (Now: below)
-	if (type != nullptr)
+	std::vector<pipeline::SReadChunk> chunks;
+	for (const SAssetHeapBlock& block : Chunks)
 	{
-		std::vector<pipeline::SReadChunk> chunks;
-		for (const SAssetHeapBlock& block : Chunks)
-		{
-			const uint32 size = static_cast<uint32>(block.GetSize());
-			chunks.push_back(pipeline::SReadChunk { block, size, size, EChunkCodec::None, hash::SContentHash {}, true });
-		}
-		self.TransientChunks = chunks;   // kept (refcounted blocks) until it publishes: a restart decodes them again
-		if (Publish == ETransientPublish::Pump || impl.bGated)
-		{
-			// A Now registration during a module barrier (none is expected: nothing may decode then) publishes once it is over.
-			frt_assert(Publish == ETransientPublish::Pump);
-			impl.SubmitDecode(slot, self, std::move(chunks));
-			return handle;
-		}
+		const uint32 size = static_cast<uint32>(block.GetSize());
+		chunks.push_back(pipeline::SReadChunk { block, size, size, EChunkCodec::None, hash::SContentHash {}, true });
+	}
+	// Decision 19's kept registration (refcounted blocks), for the slot's life: what an identical registration is compared
+	// with, and what a restart decodes again.
+	self.TransientChunks = chunks;
+	if (type != nullptr && (Publish == ETransientPublish::Pump || impl.bGated))
+	{
+		// A Now registration during a module barrier (none is expected: nothing may decode then) publishes once it is over.
+		frt_assert(Publish == ETransientPublish::Pump);
+		impl.SubmitDecode(slot, self, std::move(chunks));
+		return handle;
 	}
 	if (Publish == ETransientPublish::Now && !impl.bGated)
 	{
@@ -3568,6 +3804,19 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	// The transient index too (M9b decision 19): the frees below bypass FreeSlotNow's erase, and a transient that a leaked
 	// ref keeps holds a placeholder from here on, never a registration to share.
 	impl.TransientByIdentity.clear();
+	// So does every transient's kept registration (decision 19: FreeSlotNow drops it with the slot, and the frees below bypass
+	// FreeSlotNow): the chunk blocks, the imports and the holders, of the slots freed below and of the placeholders a leaked ref
+	// keeps alike, which no registration can share any more and nothing loads again.
+	for (const HAsset slot : slots)
+	{
+		if (SSlotLoad* load = impl.LoadOf(slot); load != nullptr && load->bTransient)
+		{
+			std::vector<pipeline::SReadChunk>().swap(load->TransientChunks);
+			std::vector<STransientImport>().swap(load->TransientImports);
+			std::vector<HAsset>().swap(load->TransientHolders);
+			load->TransientHoldersFreed = 0u;
+		}
+	}
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{
