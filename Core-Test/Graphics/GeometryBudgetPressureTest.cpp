@@ -14,8 +14,9 @@
 // - LRU, not FIFO: a version kept, re-used and kept again ranks by its last kept tick, after a version kept in between;
 //   while re-used it is not kept, so no walk can take it.
 // - Trim(Bytes) frees whole kept versions until at least Bytes are freed, or every kept one, and returns the bytes.
-// - 100 seeded runs whose writes report in a seeded order release the same versions in the same order, a collision pair
-//   included: two transients of one Id64, equal bytes and kept tick, ordered by their slot.
+// - 100 seeded runs, each with its intake, use, RemoveGpuUse and report orders drawn from its seed, release the same versions
+//   in the same order, a collision pair included: two transients of one Id64, equal bytes and kept tick, ordered by their
+//   slot whichever the pool took in first.
 // - A version the LRU released and a use asks for again is written again from the same CPU blocks, its model's BLAS built
 //   once over the new buffers (the fake's build input: the new set), and a second ask builds nothing.
 // - The GPU scene's pressure override (decision 7): an entry undrawn for one Update goes while the pool is over budget, and
@@ -31,11 +32,13 @@
 #include "TestCommon.h"
 
 #if !defined(FRT_HEADLESS)
+#include <algorithm>
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Assets/Runtime/FakeCatalog.h"
@@ -481,54 +484,90 @@ TEST(GeometryBudgetPressureTest, TrimFreesAtLeastItsBytesOrEverythingKept)
 	ExpectClean(world);
 }
 
-// 100 seeded runs ([52]): the writes report in an order drawn from the seed, and every run releases the same versions in the
-// same order - kept ticks are counts, the walk's ranks are unique - a collision pair included: two transients of one Id64
-// (registered apart, M9b decision 19), of equal bytes and kept tick, ordered by their slot, though the pool took the
-// higher slot's mesh in first. The budget is 0, so each TickCpu releases every kept version. Seen failing with the slot keys
-// dropped from the rank: the pair came out in the order the pool took them in (Pair 2 first); and with the bytes key
-// dropped, K2 before K1.
-TEST(GeometryBudgetPressureTest, SeededRunsWithRandomReportOrdersReleaseTheSameSequenceACollisionPairIncluded)
+namespace
 {
-	std::vector<FString> first;
+// Fisher-Yates over Items, its draws a splitmix64 stream advanced in State: an order of the seed's own, the same on every
+// standard library.
+void ShuffleBySeed (std::vector<HAsset>& Items, uint64& State)
+{
+	for (size_t i = Items.size(); i > 1u; --i)
+	{
+		State += 0x9E3779B97F4A7C15ull;
+		uint64 z = State;
+		z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ull;
+		z = (z ^ (z >> 27u)) * 0x94D049BB133111EBull;
+		z ^= z >> 31u;
+		std::swap(Items[i - 1u], Items[static_cast<size_t>(z % i)]);
+	}
+}
+}
+
+// 100 seeded runs ([52]): what the release order must not depend on is drawn from the seed - the pool's intake order (its
+// write order and the insertion order of its entry map, which the walk collects its candidates from), the use order, the
+// order of each tick's RemoveGpuUse calls, and the order the writes report in - and every run releases the same versions in
+// the same order: kept ticks are counts, the walk's ranks are unique. A collision pair included: two transients of one Id64
+// (registered apart, M9b decision 19), of equal bytes and kept tick, ordered by their slot, whichever the pool took in first
+// (both orders occur over the seeds). The budget is 0, so the TickCpu releases every kept version. Seen failing with the slot
+// keys dropped from the rank: seed 1 passed (its draws happened to leave the pair in slot order), seed 2 released Pair 2
+// before Pair 1; with the bytes key dropped, seed 1 released K2 before K1.
+TEST(GeometryBudgetPressureTest, SeededRunsWithRandomIntakeUseAndReportOrdersReleaseTheSameSequenceACollisionPairIncluded)
+{
+	uint32 pairTwoFirst = 0u;   // runs whose pool took Pair 2's mesh in before Pair 1's
 	for (uint64 seed = 1u; seed <= 100u; ++seed)
 	{
 		CPressurePool world(GeometryBudget(1.0f), seed, 0.2);
 		ASSERT_EQ(world.Pool.GetBudgetBytes(), 0u);
 		const SSyntheticMesh little = world.Mesh(100u, 300u, 1u, 1u);
 		const SSyntheticMesh big = world.Mesh(1000u, 3000u, 2u, 2u);
-		const HAsset k1 = world.AddMesh("K1", little, 70u);
-		const HAsset k2 = world.AddMesh("K2", big, 60u);
+		const HAsset k1 = world.NewSlot("K1", 70u);
+		const HAsset k2 = world.NewSlot("K2", 60u);
 		const HAsset pairOne = world.NewSlot("Pair 1", 50u);
-		const HAsset k3 = world.AddMesh("K3", little, 40u);
+		const HAsset k3 = world.NewSlot("K3", 40u);
 		const HAsset pairTwo = world.NewSlot("Pair 2", 50u);
 		ASSERT_EQ(world.Table.GetId64(pairOne), world.Table.GetId64(pairTwo)) << "one Id64";
 		ASSERT_LT(pairOne.Index, pairTwo.Index);
-		world.Admit(pairTwo, "Pair 2", little, true);   // the higher slot's mesh taken in first
-		world.Admit(pairOne, "Pair 1", little, true);
-		for (const HAsset mesh : { k1, k2, pairOne, k3, pairTwo })
+		const auto nameOf = [&] (HAsset Mesh) -> FStringView
+		{
+			return Mesh == k1 ? FStringView("K1") : Mesh == k2 ? FStringView("K2") : Mesh == k3 ? FStringView("K3")
+				: Mesh == pairOne ? FStringView("Pair 1") : FStringView("Pair 2");
+		};
+		uint64 state = seed;
+		std::vector<HAsset> intake { k1, k2, pairOne, k3, pairTwo };
+		ShuffleBySeed(intake, state);
+		for (const HAsset mesh : intake)
+		{
+			world.Admit(mesh, nameOf(mesh), mesh == k2 ? big : little, mesh == pairOne || mesh == pairTwo);
+		}
+		pairTwoFirst += std::find(intake.begin(), intake.end(), pairTwo) < std::find(intake.begin(), intake.end(), pairOne) ? 1u : 0u;
+		std::vector<HAsset> uses = intake;
+		ShuffleBySeed(uses, state);
+		for (const HAsset mesh : uses)
 		{
 			world.Pool.AddGpuUse(mesh);
 		}
 		world.Tick();
-		world.Pool.RemoveGpuUse(k2);
-		world.Pool.RemoveGpuUse(k1);
+		std::vector<HAsset> going { k1, k2 };   // kept at TickSerial 2
+		ShuffleBySeed(going, state);
+		for (const HAsset mesh : going)
+		{
+			world.Pool.RemoveGpuUse(mesh);
+		}
 		world.Tick();
-		world.Pool.RemoveGpuUse(pairTwo);
-		world.Pool.RemoveGpuUse(k3);
-		world.Pool.RemoveGpuUse(pairOne);
+		going = { k3, pairOne, pairTwo };   // kept at TickSerial 3
+		ShuffleBySeed(going, state);
+		for (const HAsset mesh : going)
+		{
+			world.Pool.RemoveGpuUse(mesh);
+		}
 		world.TickCpu();
 		world.Tick();
-		const std::vector<FString> released = world.Device.NamesOf(EOp::Release);
-		if (seed == 1u)
-		{
-			first = released;
-			// The first tick's pair: K1 (fewer bytes) before K2; then K3 (the lower id) and the pair in slot order.
-			EXPECT_EQ(released, Names({ "K1", "K2", "K3", "Pair 1", "Pair 2" }));
-		}
-		ASSERT_EQ(released, first) << "seed " << seed;
+		// The first tick's pair: K1 (fewer bytes) before K2; then K3 (the lower id) and the pair in slot order.
+		ASSERT_EQ(world.Device.NamesOf(EOp::Release), Names({ "K1", "K2", "K3", "Pair 1", "Pair 2" })) << "seed " << seed;
 		EXPECT_EQ(world.Pool.GetStats().LruReleases, 5u) << "seed " << seed;
 		ExpectClean(world);
 	}
+	EXPECT_GT(pairTwoFirst, 0u) << "no seed took Pair 2's mesh in first";
+	EXPECT_LT(pairTwoFirst, 100u) << "no seed took Pair 1's mesh in first";
 }
 
 // Re-use after release ([44]): the LRU released the version; a use writes it again, from the same CPU blocks (the version's
