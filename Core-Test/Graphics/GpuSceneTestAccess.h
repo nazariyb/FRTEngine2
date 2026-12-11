@@ -152,6 +152,10 @@ public:
 
 	// ---------------- models ----------------
 
+	// The instances the scene was given since its last BeginFrame (ExtractRenderScene's), in order: for tests that check
+	// extraction's instance list in every configuration.
+	static const std::vector<graphics::SSceneInstance>& FrameInstances (const graphics::CGpuScene& Scene) { return Scene.FrameInstances; }
+
 	// The scene's GpuGeometry pool over DeviceOps (Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops.
 	static void InitGeometry (graphics::CGpuScene& Scene, graphics::IGeometryDeviceOps& DeviceOps)
 	{
