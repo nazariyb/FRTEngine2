@@ -501,9 +501,10 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		bOutChanged = true;
 	}
 
-	// The BLAS (decision 30), built by the pool when the model has none or its mesh, that mesh's published version or the
-	// opacity signature over the model's materials changed: one geometry per section, opaque unless the section's material
-	// is not (MaterialIndex bounds-checked: out of range is the default material, opaque).
+	// The BLAS (decision 30): the pool's record for the mesh, that mesh's published version and the per-section opacity over
+	// the model's materials (M9b decision 15: shared by every model that asks for the same key), found or queued here and
+	// built by ServeBlases after the loop: one geometry per section, opaque unless the section's material is not
+	// (MaterialIndex bounds-checked: out of range is the default material, opaque).
 	std::vector<uint8> opaque(published.Sections.size());
 	uint64 signature = kHashSeed;
 	for (size_t s = 0; s < published.Sections.size(); ++s)
@@ -525,14 +526,36 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		inputs.DebugName = table->GetDebugName(Instance.ModelHandle);
 	}
 #endif
-	// A build changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
+	// Its record's BLAS when built already; one built this Update is read after the queue is served (ServeBlases). A build
+	// changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
 	if (const SBlasEntry* const blas = Geometry.EnsureBlas(Instance.ModelHandle, inputs, Context))
 	{
 		entry.Blas = blas->Gpu.AccelStruct;
 		entry.BlasBytes = blas->Gpu.Bytes;
-		entry.bBlasCompacted = blas->bCompacted;
 	}
 	return entry;
+}
+
+void CGpuScene::ServeBlases (CRenderContext& Context)
+{
+	// M9b decision 16: the queue the EnsureModel loop filled is built (first-ask order: instance order, as M9a built in
+	// EnsureModel), then each frame instance's entry with published buffers reads its record's BLAS as the pool holds it now.
+	// An entry whose record is not built (queued past this Update, or failed) keeps no BLAS; one with nothing published asked
+	// for none (EnsureModel released its record).
+	Geometry.ServeBlasQueue(Context);
+	for (const SSceneInstance& instance : FrameInstances)
+	{
+		SModelEntry& entry = Models[instance.ModelHandle];
+		if (entry.Published == nullptr)
+		{
+			continue;
+		}
+		if (const SBlasEntry* const blas = Geometry.FindBlas(instance.ModelHandle))
+		{
+			entry.Blas = blas->Gpu.AccelStruct;
+			entry.BlasBytes = blas->Gpu.Bytes;
+		}
+	}
 }
 
 void CGpuScene::ReleaseUndrawnModels ()
@@ -1018,17 +1041,20 @@ bool CGpuScene::Update (CRenderContext& Context)
 		}
 	}
 
-	// Compactions due this Update (request frame + MaxFramesInFlight + 1, decision 30), in use order, before the builds, so
-	// each model's BLAS read below (EnsureBlas) is the one the TLAS names.
+	// Compactions due this Update (a record's build frame + MaxFramesInFlight + 1, decision 30; once per record, M9b decision
+	// 15), in the order the records were made, before the builds, so each model's BLAS read below is the one the TLAS names.
 	Geometry.UpdateCompaction(Context);
-	// Models: each drawn model's published buffers and BLAS (decisions 30, 33). A model whose mesh has no published buffers
-	// (empty, failed, not yet published) or no BLAS is no instance this frame: no draw, no TLAS instance (decision 25).
-	// A BLAS built this Update changes the scene (its count read once here: GetStats walks every mesh and BLAS).
+	// Models: each drawn model's published buffers and BLAS record (decisions 30, 33; M9b decisions 15, 16), the records asked
+	// for in instance order and the queue served right after the loop, then each entry's BLAS read from the pool. A model whose
+	// mesh has no published buffers (empty, failed, not yet published) or no BLAS is no instance this frame: no draw, no TLAS
+	// instance (decision 25). A BLAS built this Update changes the scene (its count read once here: GetStats walks every mesh
+	// and BLAS).
 	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		EnsureModel(Context, instance, bChanged);
 	}
+	ServeBlases(Context);
 	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
 	{
 		bChanged = true;
@@ -1343,12 +1369,10 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats = {};
 	Stats.Instances = static_cast<uint32>(FrameInstances.size());
 	Stats.Models = static_cast<uint32>(Models.size());
-	// From the published versions and the pool's BLASes (decision 33).
+	// From the published versions and the pool's BLASes (decision 33): its records, so a record two models share counts once
+	// (M9b decision 15).
 	Stats.BlasBytes = Geometry.GetStats().BlasBytes;
-	for (const auto& [model, entry] : Models)
-	{
-		Stats.BlasCompacted += entry.bBlasCompacted ? 1u : 0u;
-	}
+	Stats.BlasCompacted = Geometry.CountCompactedBlases();
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		Stats.Triangles += Models[instance.ModelHandle].TriangleCount;
@@ -1518,9 +1542,10 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 
 	// One instance per frame instance, in order, field by field as the native descs were (brief 4.6, R32): the 3x4
 	// transform, instance ID 0, the mask, hit group contribution 0, no culling, and the model's BLAS, which every frame
-	// instance has (EnsureModel built it this frame or before). nvrhi copies the 64 bytes into D3D12's desc, writes the
-	// BLAS's data-buffer address over the pointer and keeps a reference to the BLAS (d3d12-raytracing.cpp:2709-2735;
-	// nvrhi.h:1783); each BLAS was built or compacted into behind its bracket's closing UAV barrier.
+	// instance has (its record's, built by the pool's queue this Update or before: ServeBlases; two models of one record name
+	// the same BLAS, M9b decision 15). nvrhi copies the 64 bytes into D3D12's desc, writes the BLAS's data-buffer address
+	// over the pointer and keeps a reference to the BLAS (d3d12-raytracing.cpp:2709-2735; nvrhi.h:1783); each BLAS was built
+	// or compacted into behind its bracket's closing UAV barrier.
 	static_assert(sizeof(DirectX::XMFLOAT3X4) == sizeof(nvrhi::rt::AffineTransform), "a 3x4 row-major transform");
 	const uint32 count = static_cast<uint32>(FrameInstances.size());
 	TlasInstances.clear();

@@ -64,6 +64,7 @@
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Graphics/Render/Scene/GpuTexturePool.h"
+#include "Graphics/Render/Scene/WorldExtraction.h"
 #include "Graphics/Render/TextureAsset.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -926,9 +927,10 @@ void AddExpectedClaims (const graphics::SRenderModel& Model, std::unordered_set<
 }
 
 /**
- * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity's visible
- * render model, then the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into
- * OutOthers. A material another drawn model also uses counts among the others' (its entry stays drawn).
+ * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity
+ * graphics::IsLegacyInstance accepts with the default options - a smoke never shows portal meshes, M9b decision 24 - then
+ * the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into OutOthers. A material
+ * another drawn model also uses counts among the others' (its entry stays drawn).
  */
 void CollectExpectedClaims (CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
 	std::unordered_set<uint64>& OutOthers)
@@ -937,7 +939,7 @@ void CollectExpectedClaims (CWorldScene& World, int64 Index, std::unordered_set<
 	for (uint32 i = 0u; i < entities.Count(); ++i)
 	{
 		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
-		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model.IsReady() && entity->RenderModel->bVisible)
+		if (entity != nullptr && graphics::IsLegacyInstance(*entity, graphics::SRenderExtractOptions {}))
 		{
 			AddExpectedClaims(*entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
 		}
@@ -1293,9 +1295,9 @@ struct SMeshSmoke
 	uint32 ReadBack = 0u;
 	uint32 ReadFailed = 0u;
 	// The drawn models at the first idle: the GPU scene's model entries, one per drawn model slot (each with a mesh on both
-	// templates; nothing is undrawn yet). Until shared BLAS records (M9b's C4) each asks for its own BLAS, while M9b's
-	// deduplication (C2, decision 22) gives two of them one mesh (Demo's Sphere and Light 1), so the BLAS count follows these
-	// and no longer the used meshes.
+	// templates; nothing is undrawn yet), printed beside the counts. M9b's deduplication (C2, decision 22) gives two of them one
+	// mesh (Demo's Sphere and Light 1), and shared BLAS records (C4, decision 15) give them one BLAS, so the BLAS count follows
+	// the distinct records - on the templates the used meshes, one opacity each - and not these.
 	uint32 DrawnModels = 0u;
 };
 
@@ -1331,12 +1333,13 @@ void UpdateMeshChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)> C
 		}
 		// Every run, once the world's first loads settled (V9; decisions 24, 25, 30): every mesh the world draws used, published
 		// and written into today's three buffers, once per distinct mesh (M9b decision 19: identical FromMesh meshes share one
-		// slot, Demo's Sphere and Light 1), and every drawn model given its BLAS (SMeshSmoke::DrawnModels: one per model until
-		// M9b's C4 shares BLAS records) - what verify holds to the template's counts; the hidden portal quad, admitted and
-		// never drawn, has none.
+		// slot, Demo's Sphere and Light 1), and one BLAS per distinct record (M9b decision 15: the models over one mesh with
+		// equal opacity share it - Sphere and Light 1 again - and every mesh of the templates is drawn with one opacity, so the
+		// records are the used meshes) - what verify holds to the template's counts; the hidden portal quad, admitted and
+		// never drawn, has none. SMeshSmoke::DrawnModels is printed beside them.
 		const assets::SGeometryPoolStats stats = pool.GetStats();
 		state.DrawnModels = Engine.GetRenderer()->GetScene().GetStats().Models;
-		Check(stats.BuffersCreated == BuffersPerMesh * stats.Used && stats.Published == stats.Used && stats.BlasBuilt == state.DrawnModels
+		Check(stats.BuffersCreated == BuffersPerMesh * stats.Used && stats.Published == stats.Used && stats.BlasBuilt == stats.Used
 			&& stats.Failed == 0u && stats.PendingCount == 0u, FString::Format("geometry at the first idle: used {} (cooked {}, transient {}), {} buffers, "
 				"published {}, blas built {} (cooked {}); compacted {}, failed {}, pending {}, {:.1f} MiB uploaded, {} heap(s) ({:.1f} MiB placed); drawn "
 				"models {}", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.BuffersCreated, stats.Published, stats.BlasBuilt, stats.BlasBuiltCooked,
@@ -2940,7 +2943,7 @@ void CEditorSmokeTest::CheckPlaySharesHandles (CEditor& Editor, CEngine& Engine)
 {
 	// M9a decision 45: the play world (CWorldScene::Clone) after its first rendered frame - its first extraction and GPU scene
 	// Update ran - against the edit world: every cloned Comp_RenderModel names the edit world's model slot (the portal quad too,
-	// which the edit world's first extraction stored in its entity's component and the clone copied), each model slot's public
+	// which BuildPortalMeshes stored in its entity's component at BuildWorld and the clone copied), each model slot's public
 	// refs rose by exactly its copies, and the slots are those of the edit world's first idle (no load, no transient made).
 	SPlaySmoke& play = GetPlaySmoke();
 	const CPlaySession& session = Editor.GetPlaySession();

@@ -14,11 +14,13 @@
 // shows (Update's return). Entries are keyed by the material's slot (M9a decision 31).
 //
 // Models. UpdateModels is an Update's model work, in its order (decision 26): the next update number, which the render
-// context's frame follows (EnsureBlas and UpdateCompaction read it: compaction at build frame + 3), the frame's instances,
-// the geometry-use pass, then Tick (the test's residency tick: the streamable manager's TickGpu, which ticks the scene's
-// GpuGeometry pool), the pool's publications, the due compactions, EnsureModel for each instance, the instances without
-// published buffers or a BLAS dropped (no draw, no TLAS instance: decision 25; a BLAS over the fake device, which hands out
-// no nvrhi structure, is one the pool built: its bytes), and the 600-frame rule over the model entries. Its result counts the TLAS instances left. The scene's GpuGeometry pool runs over the test's device side
+// context's frame follows (the BLAS queue's builds and UpdateCompaction read it: compaction at build frame + 3), the frame's
+// instances, the geometry-use pass, then Tick (the test's residency tick: the streamable manager's TickGpu, which ticks the
+// scene's GpuGeometry pool; a no-op Tick is an Update without one), the pool's publications, the due compactions, EnsureModel
+// for each instance (its BLAS record found or queued), the scene's ServeBlases (M9b decision 16: the pool's one build site,
+// then each entry's BLAS read again), the instances without published buffers or a BLAS dropped (no draw, no TLAS instance:
+// decision 25; a BLAS over the fake device, which hands out no nvrhi structure, is one the pool built: its bytes), and the
+// 600-frame rule over the model entries. Its result counts the TLAS instances left. The scene's GpuGeometry pool runs over the test's device side
 // (InitGeometry: Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops; the test registers, attaches and
 // installs it as CRenderer::AttachAssets does, and DropModelEntries before it releases the pool (CGpuScene::Shutdown's
 // order, which a scene with no device skips).
@@ -150,6 +152,10 @@ public:
 
 	// ---------------- models ----------------
 
+	// The instances the scene was given since its last BeginFrame (ExtractRenderScene's), in order: for tests that check
+	// extraction's instance list in every configuration.
+	static const std::vector<graphics::SSceneInstance>& FrameInstances (const graphics::CGpuScene& Scene) { return Scene.FrameInstances; }
+
 	// The scene's GpuGeometry pool over DeviceOps (Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops.
 	static void InitGeometry (graphics::CGpuScene& Scene, graphics::IGeometryDeviceOps& DeviceOps)
 	{
@@ -191,6 +197,7 @@ public:
 		{
 			(void)Scene.EnsureModel(Render, instance, result.bChanged);
 		}
+		Scene.ServeBlases(Render);
 		result.bChanged = result.bChanged || Scene.Geometry.GetStats().BlasBuilt != blasBuiltBefore;
 		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
 		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
@@ -219,6 +226,7 @@ public:
 		uint64 LastUsedFrame = 0u;
 		bool bPublished = false;   // the last UpdateModels found published buffers
 		bool bBlas = false;        // and a BLAS
+		uint64 BlasBytes = 0u;     // that BLAS's bytes as the entry holds them (over the fake device, what names the structure)
 	};
 
 	static bool HasModelEntry (const graphics::CGpuScene& Scene, assets::HAsset Model) { return Scene.Models.contains(Model); }
@@ -239,6 +247,7 @@ public:
 		view.LastUsedFrame = entry.LastUsedFrame;
 		view.bPublished = entry.Published != nullptr;
 		view.bBlas = HasBlas(entry);
+		view.BlasBytes = entry.BlasBytes;
 		return view;
 	}
 

@@ -35,10 +35,10 @@
  *
  * Its state, behind Impl: one version per admitted mesh payload (its CPU streams and section table as TAssetSpan copies, its
  * GPU side once created, its state Admitted -> Queued -> Writing -> Written -> Published, or Failed), one entry per owner slot
- * keyed by the owner's HAsset, generation included (its Current version and a reload's Replacement, its GPU use count, the
- * GpuGeometry charge of its published version and how many BLASes were built from it), the write queue (the versions that
- * wait for their write, in use order), the batches in flight in issue order, each its own completion sink, and the BLAS
- * records keyed by their model's HAsset, kept in use order (the order they were first built).
+ * keyed by the owner's HAsset, generation included (its Current version and a reload's Replacement, its GPU use count and the
+ * GpuGeometry charge of its published version), the write queue (the versions that wait for their write, in use order), the
+ * batches in flight in issue order, each its own completion sink, the BLAS records (M9b decision 15) in the order they were
+ * made, found by key and by model (each model's HAsset names one), and the BLAS queue (decision 16), first in first out.
  *
  * Residency follows GPU uses (decision 25): Admit keeps a version's CPU streams and creates nothing; the first GPU use of a
  * mesh queues its newest version (the replacement when one is pending, else the current one; an empty mesh never), and Remove
@@ -82,29 +82,37 @@
  * device's own reason: the nvrhi ops log nothing of their own), its buffers released; its uses draw nothing until a
  * replacement publishes. A failed replacement leaves the published version as it was ("the mesh loaded before stays").
  *
- * The BLAS code (decision 30) is the GPU scene's of before M9a, moved here: EnsureBlas builds a model's BLAS from its mesh's
- * published version (one geometry per section, opaque unless the model's material is not), unlimited per frame, a new
- * object per build with the old one released; it builds again when the mesh, the published version (its ContentVersion,
- * or the publication itself, which also tells two publications apart where no slot table is current and every version
- * records 0) or the opacity signature changes. A build that failed (one line: its model is not drawn, as the GPU scene emits
- * no raster draw and no TLAS instance for a model without its BLAS, decision 36) is not tried again until one of those
- * changes. UpdateCompaction walks the records in use order and compacts each at its build's frame +
- * MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
+ * The BLAS code (decision 30) is the GPU scene's of before M9a, moved here, with M9b's shared records and one queue
+ * (decisions 15 and 16). A BLAS is a record keyed by its mesh, the publication of the mesh it is built over (PublishSerial,
+ * which also tells two publications apart where no slot table is current and every version records 0) and the per-section
+ * opaque bytes (one geometry per section, opaque unless the model's material is not): the opacity signature only finds the
+ * record (the lookup's hash), the bytes, kept in the record, confirm it. A model names at most one record, and the models
+ * that ask for one key share it (Demo's Sphere and Light 1); the record goes with its last model (ReleaseBlas, or a model
+ * whose key changed) or with its mesh (Remove), its BLAS released at the next tick. EnsureBlas never builds: it finds the
+ * model's record for its key, or makes one and appends it, unbuilt, to the BLAS queue's tail (first-ask order: instance
+ * order within an Update, Update order across Updates), and answers the record's entry once built. ServeBlasQueue is the one
+ * build site (first builds and rebuilds alike: a rebuild is the new key's record), unlimited per frame, from the queue's
+ * head in order; a record whose last model released it left the queue then, and one whose mesh's published version is not
+ * its PublishSerial any more (the mesh removed, its buffers released by the LRU or a replacement) leaves it unbuilt when
+ * served, so no build reads released buffers. Nor is one built over a mesh with no GPU use (a kept version never has a BLAS,
+ * decision 6; no GPU scene path asks for one: a model lets its record go before its use): asked for again once a use is
+ * back, it joins the queue again. A build that failed (one line per record: its model is not drawn, as the GPU
+ * scene emits no raster draw and no TLAS instance for a model without its BLAS, decision 36) is settled, not queued, and not
+ * tried again for its key. UpdateCompaction walks the records in the order they were made and compacts each once, at its
+ * build's frame + MaxFramesInFlight + 1, as before. BLAS bytes are measured (GetStats().BlasBytes), never charged.
  *
- * Idle: nothing queued, no batch in flight, and every published mesh with an RT stream has at least as many BLASes built from
- * it as models drawn in the latest Update ask of it (no drawn model lacks its BLAS; a build that failed counts, settled as a
- * failed write is); a pending compaction is not work (decision 26). The models drawn are counted per GPU tick, not from the
- * GPU uses, which a hidden model keeps for 600 Updates (cross-piece finding G4-6): a use added since the tick before (the GPU
- * scene adds one only for a model it draws, in its geometry-use pass before the tick) and every model EnsureBlas names after
- * the tick, at most as many as the mesh has uses.
+ * Idle (M9b decision 18): nothing queued, no batch in flight, and no record in the BLAS queue that serving would build; a
+ * failed build is settled, and a pending compaction is not work (decision 26). In an Update the residency tick publishes
+ * first, then every drawn model asks for its record, then the queue is served: no window is lost.
  *
- * Detach (M8 decision 16's order): DrainForDetach drops the queue, waits for the batches in flight and refuses Admit until
- * the next Attach; ReleaseAll releases every buffer set and BLAS. A version a batch still writes after a drain that timed out
- * is released when that batch reports, never published; a pool destroyed with a batch in flight keeps the batch for good
- * and gives it the versions it writes from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the
- * backend never reads freed memory or reports into a freed sink and the asset heap is empty again by the process's end, and
- * abandons the buffers it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since
- * their frame fence orders nothing against a DirectStorage write (cross-piece finding G3-1).
+ * Detach (M8 decision 16's order): DrainForDetach drops the queue and the BLAS queue (its records go unbuilt, M9b
+ * decision 18), waits for the batches in flight and refuses Admit until the next Attach; ReleaseAll releases every
+ * buffer set and BLAS. A version a batch still writes after a drain that timed out is released when that batch reports,
+ * never published; a pool destroyed with a batch in flight keeps the batch for good and gives it the versions it writes
+ * from, whose source blocks go at its last report (LeakInFlight, SBatch::Orphan), so the backend never reads freed
+ * memory or reports into a freed sink and the asset heap is empty again by the process's end, and abandons the buffers
+ * it writes into (CDevice::Abandon: kept for the process, their placed ranges never reused), since their frame fence
+ * orders nothing against a DirectStorage write (cross-piece finding G3-1).
  *
  * The device side the renderer gives it (Initialize(CDevice&, IGpuBackend&)) is CNvrhiGeometryDeviceOps below: buffers through
  * CDevice::CreateBuffer, placed in the heaps of the allocator the device made for the pool (CreateHeapAllocator("GpuGeometry"),
@@ -315,15 +323,6 @@ struct SMeshEntry
 	// last-used key while the entry is kept (IsKept), whatever tick its version publishes in.
 	uint64 KeptTick = 0u;
 	uint64 KeptCharge = 0u; // what it adds to SImpl::KeptBytes now: its Charge while kept, else 0 (SyncKept)
-	uint32 BlasRefs = 0u;   // built BLASes whose mesh this is (IsIdle)
-	// The models drawn in the latest Update that ask for a BLAS of this mesh (IsIdle, G4-6), by the pool's TickSerial: the
-	// uses added at AddedSerial (AddedNow) and at the serial before it (AddedBefore, while AddedSerial is the pool's), and the
-	// models EnsureBlas named at DrawnSerial.
-	uint64 AddedSerial = 0u;
-	uint32 AddedNow = 0u;
-	uint32 AddedBefore = 0u;
-	uint64 DrawnSerial = 0u;
-	uint32 DrawnModels = 0u;
 	bool bTransient = false;
 	// The version the owner's payload describes is not the one its uses draw, nor on its way (IsCopyCurrent, M9a amendment
 	// G4): its write failed, or a replacement that superseded its pending one was cancelled. Cleared when a replacement
@@ -331,20 +330,43 @@ struct SMeshEntry
 	bool bCopyLost = false;
 };
 
-// One model's BLAS: what EnsureBlas answers, and what it was built from. After a failed build Entry.Gpu is invalid while
-// Entry's mesh, ContentVersion and opacity signature, MeshKey and PublishSerial are still that build's inputs.
+/**
+ * One BLAS record (M9b decision 15): what EnsureBlas and FindBlas answer, keyed by its mesh (MeshKey, Entry.Mesh), the
+ * publication it is built over (PublishSerial; Entry.MeshContentVersion is that version's) and the per-section opaque bytes
+ * (OpaqueSections: one flag per section of that version), found through Lookup, the hash of the mesh key, the PublishSerial
+ * and the opacity signature (Entry.OpacitySignature, the first asker's), and shared by the models that ask for that key
+ * (Models, in the order they first named it). Unbuilt while queued (bQueued) or once serving dropped it; built, or failed
+ * (bAttempted with Entry.Gpu invalid: settled, never built again), by ServeBlasQueue alone. DebugName is the first asker's
+ * (the build's and its failure line's).
+ */
 struct SBlasRecord
 {
-	assets::HAsset Model;
 	SBlasEntry Entry;
 	uint64 MeshKey = 0u;
 	uint64 PublishSerial = 0u;
-	bool bAttempted = false;   // built, or failed, for those inputs: not built again until one of them changes
-	bool bCounted = false;     // counted in its mesh's BlasRefs (IsIdle): a failed build is settled too
+	uint64 Lookup = 0u;
+	std::vector<uint8> OpaqueSections;
+	std::vector<assets::HAsset> Models;
+	FString DebugName;
+	bool bQueued = false;
+	bool bAttempted = false;
 	bool bBuildFailureLogged = false;
-	uint64 DrawnSerial = 0u;   // the tick serial EnsureBlas last named it at, and the mesh it named (its mesh's DrawnModels)
-	uint64 DrawnMeshKey = 0u;
 };
+
+// A record's lookup hash (M9b decision 15): its mesh key, its PublishSerial and the opacity signature, mixed (splitmix64's
+// finalizer). Only finds: a record is shared only when its bytes confirm the key.
+[[nodiscard]] uint64 BlasLookup (uint64 MeshKey, uint64 PublishSerial, uint64 Signature) noexcept
+{
+	uint64 hash = 0x9E3779B97F4A7C15ull;
+	for (const uint64 value : { MeshKey, PublishSerial, Signature })
+	{
+		hash ^= value + 0x9E3779B97F4A7C15ull + (hash << 6u) + (hash >> 2u);
+		hash = (hash ^ (hash >> 30u)) * 0xBF58476D1CE4E5B9ull;
+		hash = (hash ^ (hash >> 27u)) * 0x94D049BB133111EBull;
+		hash ^= hash >> 31u;
+	}
+	return hash;
+}
 
 // Every BLAS's flags (brief 4.6; the GPU scene's kBlasBuildFlags before M9a, decision 30), in its description and so in its
 // build call, which passes the description's: the fastest traversal, and compaction, which the build's compacted-size output
@@ -948,13 +970,18 @@ struct CGpuGeometryPool::SImpl
 	std::deque<std::unique_ptr<SBatch>> Batches;        // in issue order
 	std::vector<SGeometryGpu> PendingReleases;
 	std::vector<SBlasGpu> PendingBlasReleases;
-	std::vector<std::unique_ptr<SBlasRecord>> Blases;   // in use order
+	// The BLAS records (M9b decisions 15, 16): owned in the order they were made (first-ask order: UpdateCompaction's), found
+	// by lookup hash (each bucket in the order its records were made) and by model (the one record a model names), and the
+	// queue of the unbuilt ones, first in first out. Only the vector and the queue are ever walked.
+	std::vector<std::unique_ptr<SBlasRecord>> Blases;
+	std::unordered_map<uint64, std::vector<SBlasRecord*>> BlasByLookup;
 	std::unordered_map<uint64, SBlasRecord*> BlasByModel;
+	std::deque<SBlasRecord*> BlasQueue;
 
 	uint64 ResidentBytes = 0u;   // the published versions' charges (GetResidentBytes)
 	uint64 KeptBytes = 0u;       // of them, the kept entries' (M9b decision 4: published at zero GPU uses; SyncKept)
 	uint32 PublishedSinceTake = 0u;
-	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the Update the BLAS demand is counted in (IsIdle, G4-6)
+	uint64 TickSerial = 1u;      // + 1 at every GPU tick: the count a kept tick is (M9b decision 4)
 	uint64 NextQueue = 0u;
 	uint64 NextIssue = 0u;
 	uint64 NextPublish = 0u;
@@ -1175,8 +1202,10 @@ struct CGpuGeometryPool::SImpl
 	 * slot index and generation }: a GPU use carries no priority, and writing a version again costs its bytes, no I/O),
 	 * each released while More(bytes freed so far) holds. A release is a pool-only one: the charge drops now, the buffers go
 	 * to PendingReleases (destroyed at the next TickGpu, behind the fences), the version is Admitted again with its CPU
-	 * streams, so the slot stays Ready and the next use writes it again from them. No BLAS record names a kept version
-	 * (decision 6: the GPU scene releases a model's BLAS before its use), so none goes with it. Returns the bytes freed.
+	 * streams, so the slot stays Ready and the next use writes it again from them. No built (or failed) BLAS record names a
+	 * kept version (decision 6: the GPU scene releases a model's BLAS before its use, and a shared record goes with its last
+	 * model; serving builds none over a mesh with no GPU use, IsBuildable), so none goes with it; a record still queued over
+	 * it is dropped unbuilt when served (decision 16). Returns the bytes freed.
 	 */
 	template <typename TMore>
 	uint64 ReleaseKept (TMore&& More)
@@ -1215,7 +1244,7 @@ struct CGpuGeometryPool::SImpl
 			const uint64 meshKey = KeyOf(entry.Owner);
 			[[maybe_unused]] const bool bNoBlasNamesAKeptVersion = std::none_of(Blases.begin(), Blases.end(), [&] (const std::unique_ptr<SBlasRecord>& Record)
 			{
-				return Record->MeshKey == meshKey && Record->PublishSerial == version.PublishSerial;
+				return Record->bAttempted && Record->MeshKey == meshKey && Record->PublishSerial == version.PublishSerial;
 			});
 			frt_assert(bNoBlasNamesAKeptVersion);   // decision 6: the GPU scene released the model's BLAS before its use
 #endif
@@ -1660,88 +1689,96 @@ struct CGpuGeometryPool::SImpl
 		}
 	}
 
-	// ---- BLAS ----
+	// ---- BLAS records and the queue (M9b decisions 15, 16, 18) ----
 
-	// G4-6: a GPU use of Entry added now. The GPU scene adds one only for a model it draws in this Update, in its geometry-use
-	// pass before the GPU tick, so it counts as BLAS demand for that tick (and, made after it, for the next one too).
-	void NoteUseAdded (SMeshEntry& Entry) const
+	// Whether Record's bytes are the key's: Given's flag for each of Sections sections (a short list leaves the rest opaque,
+	// 1; extra flags are ignored), compared without copying them.
+	[[nodiscard]] static bool SameOpacity (const SBlasRecord& Record, std::span<const uint8> Given, size_t Sections) noexcept
 	{
-		if (Entry.AddedSerial != TickSerial)
+		if (Record.OpaqueSections.size() != Sections)
 		{
-			Entry.AddedBefore = Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
-			Entry.AddedNow = 0u;
-			Entry.AddedSerial = TickSerial;
+			return false;
 		}
-		++Entry.AddedNow;
+		const size_t given = std::min(Given.size(), Sections);
+		if (given != 0u && std::memcmp(Record.OpaqueSections.data(), Given.data(), given) != 0)
+		{
+			return false;
+		}
+		return std::all_of(Record.OpaqueSections.begin() + static_cast<std::ptrdiff_t>(given), Record.OpaqueSections.end(),
+			[] (uint8 Flag) { return Flag == 1u; });
 	}
 
-	// G4-6: EnsureBlas named Record's model over Mesh in this Update: a model drawn now that asks Mesh for a BLAS (each model
-	// once per tick and mesh).
-	void NoteDrawn (SBlasRecord& Record, SMeshEntry& Mesh, uint64 MeshKey) const
+	// Whether Record is the one for this key: its mesh, its publication, its signature (what found it) and its bytes.
+	[[nodiscard]] static bool IsRecordFor (const SBlasRecord& Record, uint64 MeshKey, uint64 PublishSerial, uint64 Signature,
+		std::span<const uint8> Given, size_t Sections) noexcept
 	{
-		if (Record.DrawnSerial == TickSerial && Record.DrawnMeshKey == MeshKey)
+		return Record.MeshKey == MeshKey && Record.PublishSerial == PublishSerial && Record.Entry.OpacitySignature == Signature
+			&& SameOpacity(Record, Given, Sections);
+	}
+
+	// Whether serving builds Record now: its mesh still holds the version it was keyed by, published with buffers, with an RT
+	// stream, and a GPU use. Otherwise (the mesh removed, its buffers released by the LRU, a replacement published) it leaves
+	// the queue unbuilt, so no build reads released buffers (decision 16's queue lifetimes; a record its last model released
+	// left the queue then). A mesh with no GPU use is kept, and a kept version never has a BLAS (decision 6): no GPU scene path
+	// gets here (a model holds a use of its mesh while it names a record, and lets the record go before the use), so a record
+	// over a kept version is a caller's that dropped the last use first; it is not built, and joins the queue again when asked
+	// for once a use is back (EnsureBlas).
+	[[nodiscard]] bool IsBuildable (const SBlasRecord& Record) const
+	{
+		const auto it = Entries.find(Record.MeshKey);
+		if (it == Entries.end() || it->second.Uses == 0u)
+		{
+			return false;
+		}
+		const SVersion* const current = it->second.Current;
+		return current != nullptr && current->IsVisible() && current->PublishSerial == Record.PublishSerial && !current->RtVertices.empty();
+	}
+
+	// Model lets its record go (ReleaseBlas, or a key that changed): the record goes with its last model.
+	void UnbindModel (uint64 ModelKey)
+	{
+		const auto it = BlasByModel.find(ModelKey);
+		if (it == BlasByModel.end())
 		{
 			return;
 		}
-		Record.DrawnSerial = TickSerial;
-		Record.DrawnMeshKey = MeshKey;
-		if (Mesh.DrawnSerial != TickSerial)
+		SBlasRecord* const record = it->second;
+		BlasByModel.erase(it);
+		std::erase_if(record->Models, [ModelKey] (assets::HAsset Model) { return KeyOf(Model) == ModelKey; });
+		if (record->Models.empty())
 		{
-			Mesh.DrawnSerial = TickSerial;
-			Mesh.DrawnModels = 0u;
-		}
-		++Mesh.DrawnModels;
-	}
-
-	// G4-6: how many models drawn in the latest Update ask Entry for a BLAS: the uses added for this tick or since it, or the
-	// models EnsureBlas named since it, whichever is more (a model whose use was added is named too once EnsureModel reaches
-	// it), and never more than its uses. A hidden model's kept use counts in neither.
-	[[nodiscard]] uint32 GetBlasDemand (const SMeshEntry& Entry) const
-	{
-		const uint32 added = Entry.AddedSerial == TickSerial ? Entry.AddedNow + Entry.AddedBefore
-			: Entry.AddedSerial + 1u == TickSerial ? Entry.AddedNow : 0u;
-		const uint32 drawn = Entry.DrawnSerial == TickSerial ? Entry.DrawnModels : 0u;
-		return std::min(Entry.Uses, std::max(added, drawn));
-	}
-
-	// Record's build (or its failure) counts for its mesh: one drawn model the less that lacks its BLAS (IsIdle).
-	void AttachBlasRef (SBlasRecord& Record)
-	{
-		if (!Record.bCounted)
-		{
-			if (const auto it = Entries.find(Record.MeshKey); it != Entries.end())
-			{
-				++it->second.BlasRefs;
-				Record.bCounted = true;
-			}
+			EraseRecord(record);
 		}
 	}
 
-	void DetachBlasRef (SBlasRecord& Record)
+	// Record goes: its BLAS released at the next tick's start, out of the queue and the lookup, and every model that named it
+	// names none (Remove of its mesh: their later ReleaseBlas is a no-op). The others keep their order.
+	void EraseRecord (SBlasRecord* Record)
 	{
-		if (Record.bCounted)
-		{
-			if (const auto it = Entries.find(Record.MeshKey); it != Entries.end() && it->second.BlasRefs > 0u)
-			{
-				--it->second.BlasRefs;
-			}
-			Record.bCounted = false;
-		}
-	}
-
-	// Record's BLAS goes (released at the next tick's start) and the record with it.
-	void EraseBlas (SBlasRecord* Record)
-	{
-		DetachBlasRef(*Record);
 		if (Record->Entry.Gpu.IsValid())
 		{
 			PendingBlasReleases.push_back(Record->Entry.Gpu);
 		}
-		BlasByModel.erase(KeyOf(Record->Model));
+		for (const assets::HAsset model : Record->Models)
+		{
+			BlasByModel.erase(KeyOf(model));
+		}
+		if (const auto bucket = BlasByLookup.find(Record->Lookup); bucket != BlasByLookup.end())
+		{
+			std::erase(bucket->second, Record);
+			if (bucket->second.empty())
+			{
+				BlasByLookup.erase(bucket);
+			}
+		}
+		if (Record->bQueued)
+		{
+			std::erase(BlasQueue, Record);
+		}
 		const auto it = std::find_if(Blases.begin(), Blases.end(), [Record] (const std::unique_ptr<SBlasRecord>& Owned) { return Owned.get() == Record; });
 		if (it != Blases.end())
 		{
-			Blases.erase(it);   // keeps the use order of the others
+			Blases.erase(it);
 		}
 	}
 
@@ -1757,8 +1794,42 @@ struct CGpuGeometryPool::SImpl
 		}
 		for (SBlasRecord* const record : doomed)
 		{
-			EraseBlas(record);
+			EraseRecord(record);
 		}
+	}
+
+	// The one build (decision 16: ServeBlasQueue's): Record's BLAS over its mesh's published version, a new object, recorded
+	// on Render's list. Settled either way: a failed build, like a failed write, holds up no idle and is not tried again for
+	// its key (its line says the model is not drawn: the GPU scene skips a model without its BLAS, no raster draw and no TLAS
+	// instance).
+	void BuildRecord (SBlasRecord& Record, CRenderContext& Render)
+	{
+		const SVersion& version = *Entries.at(Record.MeshKey).Current;
+		SBlasBuildDesc desc;
+		desc.Geometry = version.Gpu;
+		desc.Sections = version.Sections.AsSpan();
+		desc.OpaqueSections = Record.OpaqueSections;
+		desc.DebugName = Record.DebugName;
+		const SBlasGpu built = Ops->BuildBlas(desc, Render);
+		Record.bAttempted = true;
+		if (!built.IsValid())
+		{
+			const FString why = TakeDeviceFailure();
+			if (!Record.bBuildFailureLogged)
+			{
+				Record.bBuildFailureLogged = true;
+				const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
+				log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not drawn (no raster draw, no TLAS instance)",
+					Record.DebugName, version.Name, detail);
+			}
+			return;
+		}
+		Record.Entry.Gpu = built;
+		Record.Entry.RequestFrame = Render.FrameNumber;
+		Record.Entry.bCompacted = false;
+		Record.Entry.bCompactionQueried = true;   // the build writes its compacted size
+		++Stats.BlasBuilt;
+		Stats.BlasBuiltCooked += version.bTransient ? 0u : 1u;
 	}
 
 	// ---- Detach and teardown ----
@@ -1788,6 +1859,19 @@ struct CGpuGeometryPool::SImpl
 		for (SVersion* const version : queued)
 		{
 			Unqueue(version);
+		}
+	}
+
+	// The detach's half for the BLAS queue (decision 18: idle is the queue too): every queued record goes unbuilt, as with its
+	// last model, so the pool is idle once its batches report; nothing builds from here to ReleaseAll. Built and failed records
+	// stay for ReleaseAll.
+	void DropBlasQueue ()
+	{
+		const std::deque<SBlasRecord*> queued = std::exchange(BlasQueue, {});
+		for (SBlasRecord* const record : queued)
+		{
+			record->bQueued = false;
+			EraseRecord(record);
 		}
 	}
 
@@ -1961,7 +2045,7 @@ void CGpuGeometryPool::TickGpu (const assets::SResidencyContext& /*Context*/, CR
 	{
 		return;
 	}
-	++impl.TickSerial;   // a new Update's BLAS demand (G4-6)
+	++impl.TickSerial;   // the kept ticks' count (M9b decision 4)
 	const uint32 published = impl.PublishedSinceTake;
 	impl.PublishReported(Render);
 	impl.ReleasePending();
@@ -1999,21 +2083,15 @@ uint64 CGpuGeometryPool::Trim (uint64 BytesToFree, assets::ETrimReason Reason)
 
 bool CGpuGeometryPool::IsIdle () const
 {
+	// M9b decision 18: no write waits or is in flight, and the BLAS queue holds no record serving would build (one whose mesh's
+	// version went leaves it unbuilt: no work). A failed build is settled, and a pending compaction is not work. G4-6's count
+	// of the models drawn in the latest Update is gone with it: shared records count no models.
 	const SImpl& impl = *Impl;
 	if (!impl.Queue.empty() || !impl.Batches.empty())
 	{
 		return false;
 	}
-	for (const auto& [key, entry] : impl.Entries)
-	{
-		// A drawn model lacks its BLAS: a published mesh with an RT stream has fewer BLASes built from it than the models drawn
-		// in the latest Update ask of it (G4-6: not its uses, which a hidden model keeps).
-		if (entry.Current != nullptr && entry.Current->IsVisible() && !entry.Current->RtVertices.empty() && impl.GetBlasDemand(entry) > entry.BlasRefs)
-		{
-			return false;
-		}
-	}
-	return true;
+	return std::none_of(impl.BlasQueue.begin(), impl.BlasQueue.end(), [&impl] (const SBlasRecord* Record) { return impl.IsBuildable(*Record); });
 }
 
 void CGpuGeometryPool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, const assets::SGeometryStreams& Streams)
@@ -2229,11 +2307,12 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 		stats.BlasBytes += record->Entry.Gpu.IsValid() ? record->Entry.Gpu.Bytes : 0u;
 	}
 	// M9b decision 34's figures now: the kept entries' charges (kept up to date as they move, checked against the walk above),
-	// and nothing queued before the BLAS queue (K1). LruReleases and BlasDeferred are counted in Stats; BlasDeferred stays 0
-	// until K2.
+	// and the BLAS queue's records serving would build (IsIdle's). LruReleases and BlasDeferred are counted in Stats;
+	// BlasDeferred stays 0 while the queue is served unlimited.
 	frt_assert(keptBytes == impl.KeptBytes);
 	stats.KeptBytes = impl.KeptBytes;
-	stats.BlasQueued = 0u;
+	stats.BlasQueued = static_cast<uint32>(std::count_if(impl.BlasQueue.begin(), impl.BlasQueue.end(),
+		[&impl] (const SBlasRecord* Record) { return impl.IsBuildable(*Record); }));
 	// The placement figures are the device's allocator's (a range counts until its release fence passed); a fake device side
 	// places nothing.
 	stats.Heaps = 0u;
@@ -2255,7 +2334,6 @@ void CGpuGeometryPool::AddGpuUse (assets::HAsset Mesh)
 	{
 		return;   // decision 25: an unknown owner, or one under another generation
 	}
-	impl.NoteUseAdded(*entry);   // a model drawn in this Update (G4-6)
 	if (++entry->Uses > 1u)
 	{
 		return;
@@ -2303,93 +2381,106 @@ const SGeometryBuffers* CGpuGeometryPool::GetBuffers (assets::HAsset Mesh) const
 	return entry != nullptr && entry->Current != nullptr && entry->Current->IsVisible() ? &entry->Current->Buffers : nullptr;
 }
 
-const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& Render)
+const SBlasEntry* CGpuGeometryPool::EnsureBlas (assets::HAsset Model, const SBlasInputs& Inputs, CRenderContext& /*Render*/)
 {
+	// M9b decisions 15 and 16: finds or queues, never builds. The key is the mesh, its published version (PublishSerial) and
+	// the opaque bytes per section of that version; the signature finds the record and the bytes confirm it. The model names
+	// that record from now on (shared with every model that asks for the same key); the record it named before, of another
+	// key, goes at once with its last model. A new record joins the queue's tail unbuilt, and ServeBlasQueue builds it.
 	SImpl& impl = *Impl;
-	SMeshEntry* const mesh = impl.FindEntry(Inputs.Mesh);
-	if (impl.Ops == nullptr || !Model.IsValid() || mesh == nullptr || mesh->Current == nullptr || !mesh->Current->IsVisible()
-		|| mesh->Current->RtVertices.empty())
+	if (impl.Ops == nullptr || !Model.IsValid())
 	{
-		return nullptr;   // no published buffers (not yet, empty, failed, released or unknown), or no RT stream
-	}
-	const SVersion& version = *mesh->Current;
-	SBlasRecord*& slot = impl.BlasByModel[KeyOf(Model)];
-	if (slot == nullptr)
-	{
-		slot = impl.Blases.emplace_back(std::make_unique<SBlasRecord>()).get();
-		slot->Model = Model;
-	}
-	SBlasRecord& record = *slot;
-	const uint64 meshKey = KeyOf(Inputs.Mesh);
-	impl.NoteDrawn(record, *mesh, meshKey);   // a model drawn in this Update asks for it (IsIdle, G4-6)
-	if (record.bAttempted && record.MeshKey == meshKey && record.PublishSerial == version.PublishSerial
-		&& record.Entry.MeshContentVersion == version.Buffers.ContentVersion && record.Entry.OpacitySignature == Inputs.OpacitySignature)
-	{
-		// Built from these inputs, or failed from them (logged once; the device would fail it alike): nothing to build.
-		return record.Entry.Gpu.IsValid() ? &record.Entry : nullptr;
-	}
-	// One flag per section of the published version; a short list leaves the rest opaque.
-	std::vector<uint8> opaque(version.Sections.size(), uint8 { 1u });
-	frt_assert(Inputs.OpaqueSections.size() == opaque.size());
-	std::copy_n(Inputs.OpaqueSections.begin(), std::min(Inputs.OpaqueSections.size(), opaque.size()), opaque.begin());
-	SBlasBuildDesc desc;
-	desc.Geometry = version.Gpu;
-	desc.Sections = version.Sections.AsSpan();
-	desc.OpaqueSections = opaque;
-	desc.DebugName = !Inputs.DebugName.IsEmpty() ? Inputs.DebugName : FStringView(version.Name);
-	const SBlasGpu built = impl.Ops->BuildBlas(desc, Render);
-	// A new object per build (nvrhi refuses to build an AllowCompaction BLAS again): the old one goes.
-	impl.DetachBlasRef(record);
-	if (record.Entry.Gpu.IsValid())
-	{
-		impl.PendingBlasReleases.push_back(record.Entry.Gpu);
-	}
-	record.Entry = SBlasEntry {};
-	record.MeshKey = meshKey;
-	record.PublishSerial = version.PublishSerial;
-	record.Entry.Mesh = Inputs.Mesh;
-	record.Entry.MeshContentVersion = version.Buffers.ContentVersion;
-	record.Entry.OpacitySignature = Inputs.OpacitySignature;
-	record.bAttempted = true;
-	// Settled either way: a failed build, like a failed write, holds up no idle (its line says the model is not drawn: the GPU
-	// scene skips a model without its BLAS, no raster draw and no TLAS instance), and is tried again only when its inputs
-	// change.
-	impl.AttachBlasRef(record);
-	if (!built.IsValid())
-	{
-		const FString why = impl.TakeDeviceFailure();
-		if (!record.bBuildFailureLogged)
-		{
-			record.bBuildFailureLogged = true;
-			const FString detail = why.IsEmpty() ? FString() : FString::Format(" ({})", why);
-			log::Error(log::Assets, "error: the BLAS of {} over {} could not be built{}: its model is not drawn (no raster draw, no TLAS instance)",
-				desc.DebugName, version.Name, detail);
-		}
 		return nullptr;
 	}
-	record.bBuildFailureLogged = false;
-	record.Entry.Gpu = built;
-	record.Entry.RequestFrame = Render.FrameNumber;
-	record.Entry.bCompacted = false;
-	record.Entry.bCompactionQueried = true;   // the build writes its compacted size
-	++impl.Stats.BlasBuilt;
-	impl.Stats.BlasBuiltCooked += version.bTransient ? 0u : 1u;
-	return &record.Entry;
+	const uint64 modelKey = KeyOf(Model);
+	SMeshEntry* const mesh = impl.FindEntry(Inputs.Mesh);
+	if (mesh == nullptr || mesh->Current == nullptr || !mesh->Current->IsVisible() || mesh->Current->RtVertices.empty())
+	{
+		// No published buffers (not yet, empty, failed, released or unknown), or no RT stream: no record for these inputs, so
+		// the model's record (of other inputs) goes.
+		impl.UnbindModel(modelKey);
+		return nullptr;
+	}
+	const SVersion& version = *mesh->Current;
+	const size_t sections = version.Sections.size();
+	frt_assert(Inputs.OpaqueSections.size() == sections);
+	const uint64 meshKey = KeyOf(Inputs.Mesh);
+	const auto named = impl.BlasByModel.find(modelKey);
+	SBlasRecord* record = named != impl.BlasByModel.end() ? named->second : nullptr;
+	if (record == nullptr || !SImpl::IsRecordFor(*record, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections, sections))
+	{
+		impl.UnbindModel(modelKey);
+		const uint64 lookup = BlasLookup(meshKey, version.PublishSerial, Inputs.OpacitySignature);
+		record = nullptr;
+		if (const auto bucket = impl.BlasByLookup.find(lookup); bucket != impl.BlasByLookup.end())
+		{
+			for (SBlasRecord* const candidate : bucket->second)
+			{
+				if (SImpl::IsRecordFor(*candidate, meshKey, version.PublishSerial, Inputs.OpacitySignature, Inputs.OpaqueSections, sections))
+				{
+					record = candidate;
+					break;
+				}
+			}
+		}
+		if (record == nullptr)
+		{
+			record = impl.Blases.emplace_back(std::make_unique<SBlasRecord>()).get();
+			record->MeshKey = meshKey;
+			record->PublishSerial = version.PublishSerial;
+			record->Lookup = lookup;
+			record->Entry.Mesh = Inputs.Mesh;
+			record->Entry.MeshContentVersion = version.Buffers.ContentVersion;
+			record->Entry.OpacitySignature = Inputs.OpacitySignature;
+			// One flag per section of the published version; a short list leaves the rest opaque.
+			record->OpaqueSections.assign(sections, uint8 { 1u });
+			std::copy_n(Inputs.OpaqueSections.begin(), std::min(Inputs.OpaqueSections.size(), sections), record->OpaqueSections.begin());
+			record->DebugName = FString(!Inputs.DebugName.IsEmpty() ? Inputs.DebugName : FStringView(version.Name));
+			impl.BlasByLookup[lookup].push_back(record);
+		}
+		record->Models.push_back(Model);
+		impl.BlasByModel[modelKey] = record;
+	}
+	// A record neither built, failed nor queued goes to the queue's tail: a new one, or one serving dropped unbuilt while its
+	// mesh had no GPU use (IsBuildable) and asked for again. Serving drops a record for no other reason a key still asked for
+	// names: the others change the key (a new PublishSerial) or leave no published buffers (no record, above).
+	if (!record->bQueued && !record->bAttempted)
+	{
+		record->bQueued = true;
+		impl.BlasQueue.push_back(record);
+	}
+	return record->Entry.Gpu.IsValid() ? &record->Entry : nullptr;
 }
 
 void CGpuGeometryPool::ReleaseBlas (assets::HAsset Model)
 {
-	SImpl& impl = *Impl;
-	const auto it = Model.IsValid() ? impl.BlasByModel.find(KeyOf(Model)) : impl.BlasByModel.end();
-	if (it != impl.BlasByModel.end())
+	// The model names no record from now on; the record goes with its last model (M9b decision 15), queued or built.
+	if (Model.IsValid())
 	{
-		impl.EraseBlas(it->second);
+		Impl->UnbindModel(KeyOf(Model));
 	}
 }
 
-void CGpuGeometryPool::ServeBlasQueue (CRenderContext& /*Render*/)
+void CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
 {
-	// S0's stub (M9b decision 16): EnsureBlas still builds at its call; M9b's K1 replaces this with the queue's one build site.
+	// M9b decision 16: the one build site, from the queue's head in order. Each record is checked first: one whose mesh's
+	// published version is not the one it was keyed by any more leaves the queue unbuilt. Unlimited in every Update (the count
+	// of [Assets] BlasBuildsPerFrame is read by Attach and not applied yet); compactions are no builds.
+	SImpl& impl = *Impl;
+	if (impl.Ops == nullptr)
+	{
+		return;
+	}
+	while (!impl.BlasQueue.empty())
+	{
+		SBlasRecord* const record = impl.BlasQueue.front();
+		impl.BlasQueue.pop_front();
+		record->bQueued = false;
+		if (impl.IsBuildable(*record))
+		{
+			impl.BuildRecord(*record, Render);
+		}
+	}
 }
 
 const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const
@@ -2399,6 +2490,13 @@ const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const
 	return it != impl.BlasByModel.end() && it->second->Entry.Gpu.IsValid() ? &it->second->Entry : nullptr;
 }
 
+uint32 CGpuGeometryPool::CountCompactedBlases () const
+{
+	const SImpl& impl = *Impl;
+	return static_cast<uint32>(std::count_if(impl.Blases.begin(), impl.Blases.end(),
+		[] (const std::unique_ptr<SBlasRecord>& Record) { return Record->Entry.Gpu.IsValid() && Record->Entry.bCompacted; }));
+}
+
 void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
 {
 	SImpl& impl = *Impl;
@@ -2406,6 +2504,7 @@ void CGpuGeometryPool::UpdateCompaction (CRenderContext& Render)
 	{
 		return;
 	}
+	// Once per record (M9b decision 15), in the order the records were made, at its build's frame + MaxFramesInFlight + 1.
 	for (const std::unique_ptr<SBlasRecord>& owned : impl.Blases)
 	{
 		SBlasEntry& entry = owned->Entry;
@@ -2445,6 +2544,7 @@ bool CGpuGeometryPool::DrainForDetach (double TimeoutSeconds)
 		return impl.Batches.empty();
 	}
 	impl.DropQueue();
+	impl.DropBlasQueue();
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
 		std::chrono::duration<double>(std::max(TimeoutSeconds, 0.0)));
 	for (;;)
@@ -2528,7 +2628,9 @@ void CGpuGeometryPool::ReleaseAll ()
 		}
 	}
 	impl.Blases.clear();
+	impl.BlasByLookup.clear();
 	impl.BlasByModel.clear();
+	impl.BlasQueue.clear();
 	impl.ReleasePending();
 }
 

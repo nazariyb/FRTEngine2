@@ -2,8 +2,8 @@
 // decisions 24-28, 30, 47; piece R9a): the pool initialized as the renderer does it (CGpuGeometryPool::Initialize(CDevice&,
 // IGpuBackend&): the nvrhi device ops, the device's "GpuGeometry" allocator), over the real CDevice, the host's
 // CDirectStorageIoBackend (attached to the device, behind the real CIoDispatcher) and the D3D12 debug layer with GPU-based
-// validation, driven frame by frame as CGpuScene::Update will drive it (the GPU tick, EnsureBlas, UpdateCompaction; the
-// frame's list run after its external waits). Invariants:
+// validation, driven frame by frame as CGpuScene::Update drives it (the GPU tick, UpdateCompaction, EnsureBlas, then
+// ServeBlasQueue, M9b decision 16's one build site; the frame's list run after its external waits). Invariants:
 // - Three meshes used in one tick, one of them with streams above the backend's GetMaxReadBytes() (IoStagingMB = 1 here), are
 //   written as one batch, one group per mesh, the large streams split into writes of at most that size at increasing offsets
 //   that cover [0, size) exactly; all three publish in that tick, and each stream reads back (CGpuGeometryPool::ReadBack, an
@@ -368,7 +368,9 @@ bool RunCase (graphics::rhi::IGpuBackend& Backend)
 					pool.Admit(mesh.Mesh, SIssueOrder { ++nextOrder, 0u }, streams);
 					return mesh;
 				};
-				// The model's BLAS over Mesh's published version, a section's opacity alternating (opaque, not, ...).
+				// The model's BLAS record over Mesh's published version, a section's opacity alternating (opaque, not, ...), found or
+				// queued (M9b decision 16: EnsureBlas never builds); ServeBlasQueue builds the queue, as the GPU scene's Update does
+				// right after its EnsureModel loop.
 				const auto ensureBlas = [&pool] (const SCaseMesh& Mesh, graphics::CRenderContext& Render)
 				{
 					const SGeometryBuffers* const buffers = pool.GetBuffers(Mesh.Mesh);
@@ -436,7 +438,12 @@ bool RunCase (graphics::rhi::IGpuBackend& Backend)
 					tick(Render);
 					for (const SCaseMesh& mesh : meshes)
 					{
-						builtInFrameOne += ensureBlas(mesh, Render) != nullptr ? 1u : 0u;
+						(void)ensureBlas(mesh, Render);
+					}
+					pool.ServeBlasQueue(Render);
+					for (const SCaseMesh& mesh : meshes)
+					{
+						builtInFrameOne += pool.FindBlas(mesh.Model) != nullptr ? 1u : 0u;
 					}
 				});
 				SGeometryPoolStats stats = pool.GetStats();
@@ -495,11 +502,12 @@ bool RunCase (graphics::rhi::IGpuBackend& Backend)
 					rig.Frame([&] (graphics::CRenderContext& Render)
 					{
 						tick(Render);
+						pool.UpdateCompaction(Render);
 						for (const SCaseMesh& mesh : meshes)
 						{
 							(void)ensureBlas(mesh, Render);
 						}
-						pool.UpdateCompaction(Render);
+						pool.ServeBlasQueue(Render);
 					});
 					const SGeometryPoolStats now = pool.GetStats();
 					if (compactedAtFrame == 0u && now.Compacted != 0u)
@@ -539,7 +547,9 @@ bool RunCase (graphics::rhi::IGpuBackend& Backend)
 				rig.Frame([&] (graphics::CRenderContext& Render)
 				{
 					tick(Render);
-					check(ensureBlas(reused, Render) != nullptr, FString("no BLAS over the reused ranges"));
+					(void)ensureBlas(reused, Render);
+					pool.ServeBlasQueue(Render);
+					check(pool.FindBlas(reused.Model) != nullptr, FString("no BLAS over the reused ranges"));
 				});
 				const std::vector<uint64> reusedAddresses = addressesOf(reused.Mesh);
 				const bool bSame = reusedAddresses == releasedAddresses && releasedAddresses[0] != 0u;
