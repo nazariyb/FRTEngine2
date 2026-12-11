@@ -484,7 +484,8 @@ struct CStreamableManager::SImpl
 	// slot, silent; forgotten (and freed once unheld) when the path resolves.
 	std::unordered_map<FString, HAsset> UnknownPaths;
 	// The one transient identity index (M9b decision 19): RegisterTransient's, by derived Id64, never iterated; transients
-	// stay out of the slot table's id map. FreeSlotNow erases the entry that names the slot it frees.
+	// stay out of the slot table's id map. FreeSlotNow erases the entry that names the slot it frees; UnloadAll, whose frees
+	// bypass it, clears the index.
 	std::unordered_map<uint64 /*Id64*/, HAsset> TransientByIdentity;
 	uint32 NoWaitDepth = 0u;                          // inside Finalize, Unload, a pool tick or a registry tick
 	uint32 FullPumpDepth = 0u;

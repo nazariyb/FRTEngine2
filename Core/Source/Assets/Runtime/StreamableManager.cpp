@@ -3553,6 +3553,9 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	}
 	impl.UnknownPaths.clear();
 	impl.UnboundSlots.clear();
+	// The transient index too (M9b decision 19): the frees below bypass FreeSlotNow's erase, and a transient that a leaked
+	// ref keeps holds a placeholder from here on, never a registration to share.
+	impl.TransientByIdentity.clear();
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{
