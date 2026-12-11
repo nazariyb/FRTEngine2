@@ -15,6 +15,24 @@
 
 namespace frt
 {
+namespace detail
+{
+/**
+ * The pool a read-only view (CWorld::View() const) reads for T: the world's when it exists, else an empty pool of T's own -
+ * one per type and module, never one of a world's - so the view is empty and the world's pools stay as they were (M9b
+ * decision 25). An empty TComponentPool allocates nothing (no sparse page, no element, no block version), so it frees nothing
+ * either when it is destroyed at the module's unload, whatever the engine's memory pool is doing then. Only const accessors
+ * reach it through a const view, so it stays empty; the constness cast is sound for the same reason.
+ */
+template <class T>
+TComponentPool<T>& FoundPoolOrEmpty(const TComponentPool<T>* InPool)
+{
+	static TComponentPool<T> empty;
+	return InPool != nullptr ? const_cast<TComponentPool<T>&>(*InPool) : empty;
+}
+}
+
+
 /**
  * Owns entity identity and every component pool.
  *
@@ -138,13 +156,41 @@ public:
 		return id < Pools.Count() ? static_cast<const TComponentPool<T>*>(Pools[id]) : nullptr;
 	}
 
+	/** Calls InVisitor(const IComponentPool&) for every pool this world has, in component-id order. Creates nothing. */
+	template <class TVisitor>
+	void ForEachPool(TVisitor&& InVisitor) const
+	{
+		for (uint32 id = 0u; id < Pools.Count(); ++id)
+		{
+			if (Pools[id] != nullptr)
+			{
+				InVisitor(static_cast<const IComponentPool&>(*Pools[id]));
+			}
+		}
+	}
+
 
 	// ----- Queries -----
 
+	/** Creates every missing pool of TComponents (Pool<T>). */
 	template <class... TComponents>
 	TView<TComponents...> View()
 	{
 		return TView<TComponents...>(this, Pool<std::remove_const_t<TComponents>>()...);
+	}
+
+	/**
+	 * A read-only view (M9b decision 25): every TComponents must be const, and no pool is created - a missing one reads as an
+	 * empty pool that is not this world's (detail::FoundPoolOrEmpty), so the iteration is empty and the world's pool count
+	 * and versions stay as they were. With every pool present it is View()'s iteration: the same driver choice and order.
+	 * TView's constructor takes non-const pools; a const view reaches only their const accessors, so the casts write nothing.
+	 */
+	template <class... TComponents>
+	TView<TComponents...> View() const
+	{
+		static_assert((std::is_const_v<TComponents> && ...), "A const world's view reads only: every component type must be const");
+		return TView<TComponents...>(const_cast<CWorld*>(this),
+			detail::FoundPoolOrEmpty(FindPool<std::remove_const_t<TComponents>>())...);
 	}
 
 
@@ -176,7 +222,9 @@ private:
 
 
 // Defined here rather than in View.h because it needs CWorld to be complete: the
-// exclusion pools are looked up by type rather than passed in by the caller.
+// exclusion pools are looked up by type rather than passed in by the caller. Looked up,
+// never created (M9b decision 25): a missing pool holds nobody to exclude, so skipping it
+// leaves the iteration as it was, and no view creates a pool through Exclude.
 template <class... TComponents>
 template <class... TExcludes>
 TView<TComponents...> TView<TComponents...>::Exclude() const
@@ -185,8 +233,14 @@ TView<TComponents...> TView<TComponents...>::Exclude() const
 
 	TView<TComponents...> result = *this;
 
-	(result.Excluded.Add(static_cast<const IComponentPool*>(
-		&SourceWorld->Pool<std::remove_const_t<TExcludes>>())), ...);
+	const auto exclude = [&result](const IComponentPool* InPool)
+	{
+		if (InPool != nullptr)
+		{
+			result.Excluded.Add(InPool);
+		}
+	};
+	(exclude(SourceWorld->FindPool<std::remove_const_t<TExcludes>>()), ...);
 
 	return result;
 }

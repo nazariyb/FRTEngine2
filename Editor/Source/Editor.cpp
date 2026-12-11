@@ -550,6 +550,11 @@ bool CEditor::BuildEditWorld ()
 	{
 		assets::SLoadingPhaseScope phase = Engine.GetAssets().GetStreamableManager().BeginLoadingPhase("BuildWorld");
 		bBuilt = CallGame("BuildWorld", [&] { builder->BuildWorld(context); });
+		if (bBuilt)
+		{
+			// The portals' visualisation quads, inside the phase, so extraction makes nothing (M9b decision 23).
+			graphics::BuildPortalMeshes(*EditWorld);
+		}
 	}
 	log::Info("world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 	if (!bBuilt)

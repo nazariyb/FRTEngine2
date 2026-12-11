@@ -11,7 +11,7 @@
 
 namespace frt::graphics
 {
-void ExtractLights (CWorld& InWorld, TArray<SLight>& OutLights)
+void ExtractLights (const CWorld& InWorld, TArray<SLight>& OutLights)
 {
 	for (auto [id, transform, source] : InWorld.View<const Comp_WorldTransform, const Comp_Light>())
 	{
@@ -66,7 +66,7 @@ void ExtractLights (CWorld& InWorld, TArray<SLight>& OutLights)
 	}
 }
 
-void ExtractPortals (CWorld& InWorld, TArray<SPortal>& OutPortals)
+void ExtractPortals (const CWorld& InWorld, TArray<SPortal>& OutPortals)
 {
 	for (auto [id, transform, source] : InWorld.View<const Comp_WorldTransform, const Comp_Portal>())
 	{
@@ -102,7 +102,7 @@ void ExtractPortals (CWorld& InWorld, TArray<SPortal>& OutPortals)
 	}
 }
 
-void ExtractMeshInstances (CWorld& InWorld, const Vector3r& InOrigin, TArray<SMeshInstance>& OutInstances)
+void ExtractMeshInstances (const CWorld& InWorld, const Vector3r& InOrigin, TArray<SMeshInstance>& OutInstances)
 {
 	for (auto [id, transform, source] : InWorld.View<const Comp_WorldTransform, const Comp_RenderModel>())
 	{

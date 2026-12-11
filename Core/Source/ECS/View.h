@@ -66,7 +66,8 @@ public:
 	}
 
 	/**
-	 * Skips entities holding any of TExcludes. Chainable.
+	 * Skips entities holding any of TExcludes. Chainable. A TExcludes whose pool does not
+	 * exist excludes nobody and is skipped: Exclude creates no pool (M9b decision 25).
 	 *
 	 * Returns BY VALUE, deliberately. Returning a reference makes the natural spelling
 	 *
