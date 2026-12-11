@@ -1282,6 +1282,11 @@ struct SMeshSmoke
 	uint32 Cooked = 0u;
 	uint32 ReadBack = 0u;
 	uint32 ReadFailed = 0u;
+	// The drawn models at the first idle: the GPU scene's model entries, one per drawn model slot (each with a mesh on both
+	// templates; nothing is undrawn yet). Until shared BLAS records (M9b's C4) each asks for its own BLAS, while M9b's
+	// deduplication (C2, decision 22) gives two of them one mesh (Demo's Sphere and Light 1), so the BLAS count follows these
+	// and no longer the used meshes.
+	uint32 DrawnModels = 0u;
 };
 
 SMeshSmoke& GetMeshSmoke ()
@@ -1314,15 +1319,19 @@ void UpdateMeshChecks (CEngine& Engine, TFunctionRef<void (bool, FStringView)> C
 			state.Check = ECheck::Done;
 			return;
 		}
-		// Every run, once the world's first loads settled (V9; decisions 24, 25, 30): every mesh the world draws used, published,
-		// written into today's three buffers and given its one BLAS - what verify holds to the template's counts; the hidden
-		// portal quad, admitted and never drawn, has none.
+		// Every run, once the world's first loads settled (V9; decisions 24, 25, 30): every mesh the world draws used, published
+		// and written into today's three buffers, once per distinct mesh (M9b decision 19: identical FromMesh meshes share one
+		// slot, Demo's Sphere and Light 1), and every drawn model given its BLAS (SMeshSmoke::DrawnModels: one per model until
+		// M9b's C4 shares BLAS records) - what verify holds to the template's counts; the hidden portal quad, admitted and
+		// never drawn, has none.
 		const assets::SGeometryPoolStats stats = pool.GetStats();
-		Check(stats.BuffersCreated == BuffersPerMesh * stats.Used && stats.Published == stats.Used && stats.BlasBuilt == stats.Used && stats.Failed == 0u
-			&& stats.PendingCount == 0u, FString::Format("geometry at the first idle: used {} (cooked {}, transient {}), {} buffers, published {}, blas built "
-				"{} (cooked {}); compacted {}, failed {}, pending {}, {:.1f} MiB uploaded, {} heap(s) ({:.1f} MiB placed)", stats.Used, stats.UsedCooked,
-				stats.UsedTransient, stats.BuffersCreated, stats.Published, stats.BlasBuilt, stats.BlasBuiltCooked, stats.Compacted, stats.Failed,
-				stats.PendingCount, static_cast<double>(stats.UploadedBytes) / MiB, stats.Heaps, static_cast<double>(stats.PlacedBytes) / MiB));
+		state.DrawnModels = Engine.GetRenderer()->GetScene().GetStats().Models;
+		Check(stats.BuffersCreated == BuffersPerMesh * stats.Used && stats.Published == stats.Used && stats.BlasBuilt == state.DrawnModels
+			&& stats.Failed == 0u && stats.PendingCount == 0u, FString::Format("geometry at the first idle: used {} (cooked {}, transient {}), {} buffers, "
+				"published {}, blas built {} (cooked {}); compacted {}, failed {}, pending {}, {:.1f} MiB uploaded, {} heap(s) ({:.1f} MiB placed); drawn "
+				"models {}", stats.Used, stats.UsedCooked, stats.UsedTransient, stats.BuffersCreated, stats.Published, stats.BlasBuilt, stats.BlasBuiltCooked,
+				stats.Compacted, stats.Failed, stats.PendingCount, static_cast<double>(stats.UploadedBytes) / MiB, stats.Heaps,
+				static_cast<double>(stats.PlacedBytes) / MiB, state.DrawnModels));
 		if (!state.bContents)
 		{
 			state.Check = ECheck::Done;
