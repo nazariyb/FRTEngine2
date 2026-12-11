@@ -804,8 +804,8 @@ TEST(SlotTable, ColdColumnsKeepWhatTheLoaderStoresUntilTheSlotIsFreed)
 }
 
 // G4-2's marker (M9b decision 13): one bit per slot beside its state. A new slot starts clear; the bit is set and read on
-// the main thread and leaves the state as it was (until M9b's sub-piece L, nothing reads it: FindResident and IsReady
-// answer by the state alone); the same state set again keeps it, another state clears it (a revival), and FreeSlot clears
+// the main thread and leaves the state as it was (the slot functions read it from M9b's sub-piece L on: CpuDataCrossPoolTest
+// pins that); the same state set again keeps it, another state clears it (a revival), and FreeSlot clears
 // it, so the next occupant of the index starts clear - a cooked slot recycled in place under a new generation too. A stale
 // handle sets nothing on the next occupant and reads false. Seen failing with SetState keeping the bit through a change of
 // state, and with FreeSlot keeping it.
@@ -821,7 +821,6 @@ TEST(SlotTable, TheDependencyGoneBitIsClearedByAStateChangeAndByFreeSlotAndAStal
 		EXPECT_TRUE(table.HasDependencyGone(owner));
 		EXPECT_EQ(table.GetState(owner), EAssetState::Cached) << "the bit is not the state";
 		EXPECT_EQ(assets::detail::GetState(owner), EAssetState::Cached);
-		EXPECT_EQ(assets::detail::FindResident(TestId(1u)), owner) << "nothing reads the bit until M9b's sub-piece L reads it";
 		table.SetState(owner, EAssetState::Cached);
 		EXPECT_TRUE(table.HasDependencyGone(owner)) << "the same state again is no change of state";
 		table.SetDependencyGone(owner, false);

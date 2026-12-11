@@ -102,7 +102,8 @@ struct SGeometryPoolStats
 	uint32 UploadsCooked = 0u;        // writes of cooked meshes' buffers, re-uploads included (decision 44's reload line; S1-54)
 	uint32 Published = 0u;            // distinct meshes published (a replacement's publication counts in Replaced)
 	uint32 Replaced = 0u;             // replacements published (decision 33)
-	uint32 Released = 0u;             // buffer sets released (a use count reaching zero, Remove, a replaced version)
+	uint32 Released = 0u;             // buffer sets released (the LRU's, LruReleases; Remove; a replaced version; a kept version a
+	                                  // replacement's Admit made stale, M9b decision 8)
 	uint32 Failed = 0u;               // meshes whose writes failed or were refused
 	uint32 BlasBuilt = 0u;            // BLAS builds
 	uint32 BlasBuiltCooked = 0u;      // of them, of cooked meshes
