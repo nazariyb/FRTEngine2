@@ -1514,7 +1514,7 @@ void CStreamableManager::SImpl::SubmitDecode (HAsset Slot, SSlotLoad& Load, std:
 void CStreamableManager::SImpl::PublishTransientNow (HAsset Slot)
 {
 	// M9a decision 34: the same Decode and Finalize as a read load's, on this (main) thread and at once: no worker, no
-	// Pump, no wait - a transient made during extraction (a portal quad) is drawable in the frame that made it.
+	// Pump, no wait - a transient made outside a Pump (a portal quad at BuildWorld, M9b decision 23) is drawable at once.
 	SSlotLoad& load = Loads[Slot.Index];
 	if (!load.bPendingFailure && load.Type != nullptr)
 	{
