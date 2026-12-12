@@ -895,13 +895,13 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   high-water trims ignore `SoftCacheMinFrames`; the high-water callback, at 90% of the engine's 2 GB TLSF arena, only
   notes, and the next `Pump` trims). A Background or Normal request made over budget is held without pins (a reserved
   `Queued` slot for a new id) and admitted in issue order once under budget or escalated; a request whose assets are
-  already resident is admitted at once; High and Critical are admitted over budget with one line each. Since M9a
-  (decision 23) every slot's CPU bytes are charged in the slot table, a texture's or a mesh's too. Since M9b (decision 9)
-  that sum is the pool's one figure, `GetResidentBytes`, which its budget, its eviction and admission judge and the exit
-  line's `cpu data charged` and the Loaded assets window print (M9a's second figure, over `CpuData` slots alone, and
-  `GetChargedBytes` are gone); its walk orders by the one eviction order (`Assets/Runtime/EvictionOrder.h`: the keys
-  above, then slot index and generation) and also takes other pools' Cached slots that keep heap bytes, meshes
-  ("Geometry behaviour (M9b)").
+  all Ready or already loading is admitted at once (one naming a Cached, Failed or unloaded asset waits); High and
+  Critical are admitted over budget with one line each. Since M9a (decision 23) every slot's CPU bytes are charged in
+  the slot table, a texture's or a mesh's too. Since M9b (decision 9) that sum is the pool's one figure,
+  `GetResidentBytes`, which its budget, its eviction and admission judge and the exit line's `cpu data charged` and the
+  Loaded assets window print (M9a's second figure, over `CpuData` slots alone, and `GetChargedBytes` are gone); its walk
+  orders by the one eviction order (`Assets/Runtime/EvictionOrder.h`: the keys above, then slot index and generation)
+  and also takes other pools' Cached slots that keep heap bytes, meshes ("Geometry behaviour (M9b)").
 - **The `[Assets]` keys** (read once at stage start; decision 38): `CpuDataBudgetMB` (512), `FinalizeBudgetMs` (2;
   ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
   (`Off`, or `Auto`; `Off` until M12), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
@@ -1872,12 +1872,12 @@ references, was accepted with the limit under "Known limits".
 - **`CpuData`: one figure, and the cross-pool rule** (decisions 9-11; `Assets/Runtime/CpuDataPool.h`). Its resident bytes
   are every slot's CPU charge, whatever the slot's pool, a mesh's decoded streams and a texture's CPU part included, and
   its soft cache is every Cached slot's charge: that one figure is what its budget, its walk and admission judge. Over
-  its budget it holds Background and Normal requests of any type; High and Critical pass, with its one overrun line
-  each. Its walk (for its budget and `Trim`; the high-water trim keeps to its own slots, whose eviction lowers the TLSF
-  count) evicts, in the one order, its own Cached slots and other pools' Cached slots that keep heap bytes (`HeapBytes >
-  0`: meshes, whose decode output keeps their streams), and counts the CPU bytes it frees, so a mesh's GPU bytes never end
-  it early. A texture keeps no heap bytes and is never evicted for `CpuData`, and a GPU pool's walk still takes only its
-  own slots.
+  its budget it holds Background and Normal requests of any type, but for one whose assets are all Ready or already
+  loading, as every pool does; High and Critical pass, with its one overrun line each. Its walk (for its budget and
+  `Trim`; the high-water trim keeps to its own slots, whose eviction lowers the TLSF count) evicts, in the one order,
+  its own Cached slots and other pools' Cached slots that keep heap bytes (`HeapBytes > 0`: meshes, whose decode output
+  keeps their streams), and counts the CPU bytes it frees, so a mesh's GPU bytes never end it early. A texture keeps no
+  heap bytes and is never evicted for `CpuData`, and a GPU pool's walk still takes only its own slots.
 - **G4-2** (decision 13). When a slot is freed, each Cached owner whose payload named it is marked (one bit beside its
   state in the slot table, `CSlotTable::SetDependencyGone`, read with the state in one load): it answers `IsReady` false
   and `TryGet` and `FindResident` empty until a request revives it (a new Finalize, `ContentVersion` + 1, the mark
@@ -2019,8 +2019,9 @@ references, was accepted with the limit under "Known limits".
   - held mesh CPU bytes count against `CpuDataBudgetMB` (decision 12): if `CpuData` is over its budget with nothing
     evictable (held bytes, meshes in use included), it logs once per crossing `[assets] warning: CpuData is over its
     budget with nothing evictable (<h> MiB held, of which meshes <m> MiB): Background and Normal requests wait; raise
-    [Assets] CpuDataBudgetMB`, and every pool's Background and Normal requests wait until the key is raised; a walk
-    that ends under budget arms the line again;
+    [Assets] CpuDataBudgetMB`, and every pool's Background and Normal requests (but one whose assets are all Ready or
+    already loading) wait while it stays over its budget, until held bytes go or the key is raised; a walk that ends at
+    or under the budget arms the line again;
   - G4-2 is one level deep: an owner over a Cached dependency whose own dependency went still answers Ready;
   - in an ECS pool extraction does not read, the digest sees a change of size or of the last entity only: an add
     followed by a remove, or a value write, there goes unseen (`IComponentPool` has no version before game ABI 11); the
