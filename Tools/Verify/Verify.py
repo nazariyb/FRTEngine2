@@ -90,8 +90,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      albedo is switched between two textures ten times with no handle or residency leaked (decision 12), and an entity's
      textures are evicted under a lowered budget and loaded again (decision 33; SCRATCH_TEXTURE_CHECKS); M9a (piece V9): Duck's
      buffer rewritten with one vertex moved reloads its mesh (translated, imported, replaced and given a BLAS once more, no
-     other mesh touched) and the budget step's entity, its model let go by id, has its mesh's buffers released after 600
-     undrawn frames and written again on its return (SCRATCH_MODEL_CHECKS); then, with the
+     other mesh touched) and the budget step's entity, its model let go by id, keeps its mesh's buffers at zero use through
+     600 undrawn Updates (its BLAS released, nothing else) and re-uses them on its return with no upload, then, destroyed
+     again, has them released by the GpuGeometry pool's LRU under a budget one byte below the pool's charge and written
+     again on its return, read back equal to MESH_GOLDEN (M9b decision 14; SCRATCH_MODEL_CHECKS); then, with the
      copy's .git deleted and nothing rebuilt, the same run once more through None; then, its BuildState.log deleted, the
      copy is started twice as its owner, each closed through its window once idle (-Editor:SmokeTestOwnerRestart=1): the
      first appends an entry for every step it serves, and the second builds nothing, decodes no image and finds every
@@ -104,7 +106,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
      compared byte for byte with its baseline, and one path traced, compared by relative RMSE - path
      tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
-     path-traced capture beyond the tolerance is taken again (PATH_TRACED_ATTEMPTS). Every process of the
+     path-traced capture beyond the tolerance is taken again (PATH_TRACED_ATTEMPTS). Demo's raster capture is
+     taken once more in Development at -Assets:BlasBuildsPerFrame=1 (BLAS_DEFERRED_CAPTURE, M9b) and must equal
+     that run's default capture byte for byte at the same frame, its geometry line reading deferred 8; every other
+     run's geometry line reads deferred 0, the default capture it is compared with included. Every process of the
      run shares one derived-data cache, emptied at the start: the first editor start compiles the shaders,
      the second start of each configuration must compile none (its "[shader] cache:" line says so), and
      the captures, taken from the warm cache, must still match (step 5's scratch copy is not counted: debug
@@ -131,7 +136,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      launcher's module reload with data (V21): each of RELOAD_TEMPLATES' game module
      reloaded at a frame ([Automation] ReloadGameModuleAtFrame), as a newer build would be, with as many
      assets resident after it as before and nothing built, and since M9a (decision 44) no import, no cooked mesh uploaded or
-     given a BLAS again, the world's transients drawn again (TEMPLATE_DRAWN_TRANSIENTS) and the line closed after the rebuilt
+     given a BLAS again, the world's transient meshes drawn again (TEMPLATE_DRAWN_TRANSIENT_MESHES) and the line closed after the rebuilt
      world's fourth frame, the run's exit geometry line exact for a world built twice. And the headless host (V12): HEADLESS_TEMPLATE's
      launcher in Development-Headless loads its data from the DDC with no D3D12 device;
   7. the Release package baseline: FRT.bat package of both templates into a short scratch directory (each
@@ -638,7 +643,23 @@ SMOKE_TEXTURES = ('Demo',)
 # MigrateModelsTest is the suite MigrateModels), MIG002's _mat<N> pattern, texture-colorspaces from a glTF's slots,
 # models and meshes in the cook (CookModelTest) and the verbs that read them (CookModelVerbTest: dump asset, size --ddc,
 # cook --verify). MaterialAbaTest.* (decision 33's ABA, re-expressed over HAsset keys), MaterialBuildServiceTest.* (P9's
-# warm base: chain) and MaterialTypeTest.* hold their M9a cases by suite.
+# warm base: chain) and MaterialTypeTest.* hold their M9a cases by suite. M9b adds (piece ND, from the brief's ND section)
+# its geometry behaviour's tests: extraction reading only, with the portal quads built at BuildWorld and the dev assert's
+# child cases (WorldExtractionReadOnly: the suite of WorldExtractionReadOnlyTest.cpp; decisions 23-25), transient
+# deduplication through FromMesh and the GPU scene (TransientDedupeTest, decisions 19-22), the one eviction order
+# (EvictionOrder: the suite of EvictionOrderTest.cpp; decision 5), the geometry pool's kept buffers, its LRU, the one
+# pressure sequence and the pressure override (GeometryBudgetPressureTest, decisions 4-8 and 14), CpuData's one figure,
+# its cross-pool walk, admission, the over-budget line and G4-2 (CpuDataCrossPoolTest, decisions 9-13), and the one BLAS
+# queue with its count and the landing signal (BlasQueueTest, decisions 15-18 and 43 item 6). TransientDedupeTest's
+# DISABLED_RegistrationCost is decision 37's one-off figure, an orchestrator window's, which neither list runs. M9b's
+# changed cases stay in suites this list names already: StreamableTransient.* (the held rule), MaterialLibraryTest.* (the
+# façade's shared default), GpuGeometryPoolTest.* (kept versions, compaction per record), GpuSceneKeyTest.* (inactive
+# instances, a failed BLAS drawn in raster, no emitter over a mesh without an RT stream), LoadedAssetsPanelTest.*,
+# AssetStageTest.* (the BlasBuildsPerFrame key) and the benchmarks MeshStreamingBenchmarkTest.* and
+# StreamableBenchmarkTest.IdlePump*. Its hardware cases (L's LRU release and re-placement inside the three-mesh case, K2's
+# TLAS with an inactive instance under nvrhi's validation layer) are GpuGeometryPoolGpuTest's, which the *GpuTest* step
+# runs by GPU_TESTS_FILTER with no pattern here: that step needs every listed case run and passed, none skipped, so both
+# are held by the suite's name.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -745,6 +766,8 @@ REGISTRY_GATE_TESTS = (
     'MaterialApplyTest.DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherTheCanonicalIdHasARecord',
     'TexturePoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone',
     'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
+    'WorldExtractionReadOnly.*', 'TransientDedupeTest.*', 'EvictionOrder.*', 'GeometryBudgetPressureTest.*',
+    'CpuDataCrossPoolTest.*', 'BlasQueueTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -777,7 +800,11 @@ REGISTRY_GATE_TESTS = (
 # FinalizeUsLargeMesh: design 8.5's 0.2 ms per mesh, a design target), and the idle Pump with 200 resident meshes. They
 # are new figures at M9a, reported against their targets and judged by RelativePerf from the next milestone.
 # ModelBuildBenchmarkTest (Translate and the Mesh builder at a fixed rate) is a dev tool path that Release skips:
-# Development's Core-Test step judges it by its guards.
+# Development's Core-Test step judges it by its guards. M9b adds nothing (decision 37: no new benchmark, no new guard; a
+# moved figure is reported and its guard derived again). Its two one-off figures are an orchestrator window's, run by name
+# and never here: TransientDedupeTest.DISABLED_RegistrationCost (the dedupe lookup's cost and the kept registrations'
+# bytes per FromMesh) and MeshStreamingBenchmarkTest.DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget (the
+# idle Pump with the geometry pool over budget, decision 5), which the exact IdlePump pattern below leaves out.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -2266,8 +2293,8 @@ class Gate:
         (decision 15: a record per mesh, published version and per-section opacity, shared by the models over one mesh with
         equal opacity) follows the meshes on the templates: blas built = used, its cooked ones TEMPLATE_GLTF_MODELS (Demo with
         one reload: published and blas built 3 + 6 + 6 = 15; 17 before C4, one per drawn model), of them Deferred deferred
-        (M9b decision 34: the builds that waited in the queue; 0 at the default BlasBuildsPerFrame, the BLAS_DEFERRED_CAPTURE
-        run's blas_deferred_at_one). Returns a detail text, or raises StepFailed."""
+        (M9b decision 34: the BLASes built after waiting in the queue; 0 at the default BlasBuildsPerFrame, the
+        BLAS_DEFERRED_CAPTURE run's blas_deferred_at_one). Returns a detail text, or raises StepFailed."""
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
@@ -2499,8 +2526,8 @@ class Gate:
         """M9a decision 45 (piece V9): the smoke test's "[smoke] ok play shares handles: models <n>, slots +0" line - the play world
         (CWorldScene::Clone) after its first rendered frame against the edit world after its first idle: every cloned
         Comp_RenderModel's model handle the edit world's, n of them, which is every model the world holds, one component each
-        (TEMPLATE_MODELS: the cooked models, the transients and the portal quad its first extraction stored in its entity's
-        component, which the clone copies), and not one slot more. Returns a detail text, or raises StepFailed."""
+        (TEMPLATE_MODELS: the cooked models, the transients and the portal quad BuildPortalMeshes stored in its entity's
+        component at BuildWorld, which the clone copies), and not one slot more. Returns a detail text, or raises StepFailed."""
         line = self.SMOKE_PLAY_SHARES_LINE.search(text)
         if not line or int(line.group(1)) != TEMPLATE_MODELS.get(name):
             raise StepFailed((f'"{line.group(0).strip()}": models {line.group(1)}, not {TEMPLATE_MODELS.get(name)} (TEMPLATE_MODELS)' if line else

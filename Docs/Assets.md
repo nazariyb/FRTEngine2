@@ -1,7 +1,7 @@
 # Assets
 
 FRTEngine2's asset system is being built in milestones (M0-M13). This file describes what exists, briefly and
-structurally; every milestone updates it. Today, after **M9a (models as assets; game module ABI 10)**,
+structurally; every milestone updates it. Today, after **M9b (geometry behaviour; game module ABI 10)**,
 shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
 builds learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed
 tags, dependencies - for queries from `FRT.bat assets` and the editor's Assets, Asset problems and Data Browser panels.
@@ -30,8 +30,14 @@ step runs Assimp once per source change into an intermediate in the cache, from 
 builders make the model's cooked mesh, its import table and its materials; the streamable manager loads them like any
 asset, the renderer's `GpuGeometry` pool has DirectStorage write each drawn mesh into placed buffers, components and
 payloads hold asset handles (game module ABI 10, README's "ABI version 10"), no host imports a model at run time and no
-package ships a `.gltf` or `.bin` ("Models (M9a)"). Input files still load by path (M10), and no runtime code or package
-reads a meta.
+package ships a `.gltf` or `.bin` ("Models (M9a)"). Since M9b a mesh's GPU buffers stay when nothing draws it, until
+budget pressure releases them, least recently used first, by the one eviction order that the manager's walk uses too,
+or the mesh is unloaded or replaced; `CpuData` judges one figure, every slot's CPU bytes, and its walk takes meshes too;
+identical transients share one slot; the models that draw one mesh with equal opacity share one BLAS, built from one
+queue at most `[Assets] BlasBuildsPerFrame` an Update, and a model whose BLAS waits is drawn in raster meanwhile; portal
+quads are made at `BuildWorld`, and extraction only reads the world. No builder, golden, cook or package changed, and at
+the defaults no captured pixel moved ("Geometry behaviour (M9b)"). Input files still load by path (M10), and no runtime
+code or package reads a meta.
 
 ## Where it is going
 
@@ -889,11 +895,13 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   high-water trims ignore `SoftCacheMinFrames`; the high-water callback, at 90% of the engine's 2 GB TLSF arena, only
   notes, and the next `Pump` trims). A Background or Normal request made over budget is held without pins (a reserved
   `Queued` slot for a new id) and admitted in issue order once under budget or escalated; a request whose assets are
-  already resident is admitted at once; High and Critical are admitted over budget with one line each. Since M9a
-  (decision 23) every slot's CPU bytes are charged in the slot table, a texture's or a mesh's too, while only `CpuData`
-  slots count against its budget and admission (`GetResidentBytes`; mesh bytes join that input with M9b's cross-pool
-  rule); `GetChargedBytes` sums every charge (the exit line's `cpu data charged`, the Loaded assets window's charged
-  figure).
+  all Ready or already loading is admitted at once (one naming a Cached, Failed or unloaded asset waits); High and
+  Critical are admitted over budget with one line each. Since M9a (decision 23) every slot's CPU bytes are charged in
+  the slot table, a texture's or a mesh's too. Since M9b (decision 9) that sum is the pool's one figure,
+  `GetResidentBytes`, which its budget, its eviction and admission judge and the exit line's `cpu data charged` and the
+  Loaded assets window print (M9a's second figure, over `CpuData` slots alone, and `GetChargedBytes` are gone); its walk
+  orders by the one eviction order (`Assets/Runtime/EvictionOrder.h`: the keys above, then slot index and generation)
+  and also takes other pools' Cached slots that keep heap bytes, meshes ("Geometry behaviour (M9b)").
 - **The `[Assets]` keys** (read once at stage start; decision 38): `CpuDataBudgetMB` (512), `FinalizeBudgetMs` (2;
   ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
   (`Off`, or `Auto`; `Off` until M12), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
@@ -906,8 +914,11 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   (decision 50): the `GpuGeometry` pool's budget is `ComputeGpuPoolBudgets`' `Geometry`, the rest of the GPU total after
   the texture pool's share (576 MiB at the defaults, so 1344 + 576 = 2048 - 128), `UploadBudgetMB` stays the texture
   pool's alone, and placement's heap and alignment are code constants (`GpuHeapBlockBytes`, 64 MiB;
-  `GpuBufferPlacementAlignment`, 64 KiB: "Models (M9a)"). `GpuMemoryFraction` is M13's (the DXGI budget).
-  `Core/Config/Engine.ini` has no `[Assets]` section: every key has its code default. M7's
+  `GpuBufferPlacementAlignment`, 64 KiB: "Models (M9a)"). Since M9b one key is new (decisions 16, 33):
+  `BlasBuildsPerFrame` (16; 0 = unlimited), the BLAS builds per Update through the `GpuGeometry` pool's one queue,
+  which `SStreamableDesc::Gpu` carries to the renderer's pools with M8's (`-Assets:BlasBuildsPerFrame=1` on a command
+  line too: "Geometry behaviour (M9b)"); the geometry LRU and its pressure threshold have no key. `GpuMemoryFraction` is
+  M13's (the DXGI budget). `Core/Config/Engine.ini` has no `[Assets]` section: every key has its code default. M7's
   `Loader` key (the material bypass) is gone since M8.
 - **Fonts** (design §14.6): the UI's four fonts are `frt.Raw` assets, `CImGuiLayer::StartUp(Window, Renderer,
   CAssetManager&, IniPath)` reads them with `ReadRaw` in its "UI start-up" loading phase (`CFontSet::AddTo` takes their
@@ -935,9 +946,10 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   <m>, texture <t>, model <o>, mesh <s>), failed <x>, sync loads <k>` once, when the loads are first idle after the first
   `BuildWorld` (since M7 `m` counts the world's materials loaded through the manager: Demo 34, Blank 3; since M8 `t` the
   textures the world's materials claim: Demo 73, Blank 0; since M9a `o` and `s` its models and meshes, transients
-  included: Demo 11 and 11, its 3 glTF models, 7 drawn transients and the portal quad, Blank 4 and 4; the line waits for
-  the second `Pump` after the world's build, since the renderer's first frame takes the claims and registers the portal
-  quad);
+  included: Demo 11 models, its 3 glTF models, 7 drawn transients and the portal quad, and since M9b 10 meshes, its
+  Sphere and Light 1 sharing one (11 at M9a: decision 22), Blank 4 and 4; the line waits for the second `Pump` after the
+  world's build, since the renderer's first frame takes the claims (the portal quad is registered at `BuildWorld` since
+  M9b, decision 23);
   `[module] reload: resident <a> -> <b>, builds <n>, reads <m>` after every module reload (since M9a with its counters
   and closed after the rebuilt world's fourth rendered frame: "Module reload with data"); `[assets] exit: released <n>
   game payloads, <m> leaked` once per run (since M9a `, cpu data charged <c> MiB` after it); a leak as `[assets] leaked
@@ -953,9 +965,13 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>, issue-order breaks <o>, claim-order breaks
   <k>, uploaded <u> MiB, peak staging <s> MiB` at exit ("Textures (M8)"); since M9a, from every host in every
   configuration (Release and headless ones too, zeros where no pool is installed), `[assets] geometry: used <c> (cooked
-  <k>, transient <t>), published <p>, replaced <r>, released <l>, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas
-  built <b> (cooked <bk>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` at exit ("Models
-  (M9a)").
+  <k>, transient <t>), published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms
+  total, <wm> ms max, blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h>
+  (<hb> MiB placed)` at exit ("Models (M9a)"; M9b decision 34 added `(lru <lr>)`, `kept <kb> MiB` and `deferred <bd>`,
+  every older field keeping its text and order: "Geometry behaviour (M9b)"); and since M9b two log lines, not codes
+  (decision 35): `[assets] warning: CpuData is over its budget with nothing evictable (<h> MiB held, of which meshes <m>
+  MiB): Background and Normal requests wait; raise [Assets] CpuDataBudgetMB`, once per crossing, and in dev builds
+  `[assets] transient identity collision: <generator> <id>: registered apart`.
 - **`[Automation] ReloadGameModuleAtFrame=<n>`** (decision 27): at frame n the Launcher reloads its game module as a
   newer build would (`EndPlay`, the game and the world reset, the barrier, the load, `BuildWorld`, `BeginPlay`), with no
   file touched, logs `[launcher] reloading game module '<name>' at frame <n> ([Automation] ReloadGameModuleAtFrame)` and
@@ -1677,26 +1693,34 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   resolved to nothing: the GPU scene draws the default material for it); the model's slot holds private refs to them,
   so a Cached model does not pin them, and a Cached model whose mesh or material was evicted meanwhile loads again in
   its own slot instead of reviving (decision 2). A mesh's streams, the RT one included, stay CPU-resident with the
-  payload until M9b, charged to its slot. Placeholders: an empty mesh, and a model with no mesh.
+  payload, charged to its slot, until M12's file-source writes let the pool write a GPU-only stream from its chunk
+  instead (M9b decision 26: the copy stays through M9b). Placeholders: an empty mesh, and a model with no mesh.
 - **The `GpuGeometry` pool** (`CGpuGeometryPool`, `Graphics/Render/Scene/GpuGeometryPool.h`; decisions 24-27, 30): owned
   by the GPU scene, keyed by the mesh slot's `HAsset`, registered after `GpuTextures`, attached and installed by
-  `CRenderer::AttachAssets`; asset code sees it as `assets::IGeometryPool`. A mesh has buffers only while something draws
-  it: `CGpuScene::Update`'s geometry-use pass adds a GPU use of each newly drawn model's mesh in instance order (one per
-  mesh per model entry), and the pool's GPU tick creates its three buffers (the RT stream, the raster vertices, the
+  `CRenderer::AttachAssets`; asset code sees it as `assets::IGeometryPool`. A mesh gets buffers when something first
+  draws it: `CGpuScene::Update`'s geometry-use pass adds a GPU use of each newly drawn model's mesh in instance order (one
+  per mesh per model entry), and the pool's GPU tick creates its three buffers (the RT stream, the raster vertices, the
   indices: the pre-M9a order, so bindless indices follow) in `COMMON`, has the dispatcher write them from the resident
   CPU blocks (one batch a tick, one group a mesh, each stream split into writes covering it exactly, never an empty one),
   waits on the CPU until the backend reports the batch and publishes in use order, in the same tick: the direct queue
-  waits on the batch's fence, `CBarrierBatch` moves the buffers to their final states, and a model is drawn and ray
-  traced in the frame it first appears, as before M9a. Past 30 s a batch logs `[assets] error: GPU geometry writes not
-  reported after 30 s` once (`ReportTimeouts`, and a scripted run's exit code 1, as for textures). The scene reads only
-  a mesh's published version (its buffers, sections and CPU streams), so a mesh whose payload swapped draws from its
-  old version until the new one publishes. `EnsureModel` then builds the model's BLAS from that version: unlimited per
-  frame, the pre-M9a flags (`PreferFastTrace | AllowCompaction`), compacted at request frame + 3, committed (the exit
-  line's `blas` MiB, in no slot's charge). An entry undrawn for 600 Updates releases its BLAS and its use (the buffers go
-  with the mesh's last use), and drawn again it uses and builds anew. The budget is `ComputeGpuPoolBudgets`' `Geometry`
-  (576 MiB at the defaults). Same-tick publication costs the main thread a wait on DirectStorage in frame 1 (Demo and
-  Blank about 33-38 ms in Development, most of it the device's first GPU queue) and at every use after a 600-frame
-  release, interactive runs included: the exit line's `wait <w> ms total, <wm> ms max`.
+  waits on the batch's fence, `CBarrierBatch` moves the buffers to their final states, and a model is drawn in the frame
+  it first appears, as before M9a; since M9b it is ray traced from the Update its BLAS is built, which at the default
+  `BlasBuildsPerFrame` is that same Update on the templates (decisions 16, 17). Past 30 s a batch logs `[assets] error:
+  GPU geometry writes not reported after 30 s` once (`ReportTimeouts`, and a scripted run's exit code 1, as for
+  textures). The scene reads only a mesh's published version (its buffers, sections and CPU streams), so a mesh whose
+  payload swapped draws from its old version until the new one publishes. `EnsureModel` then asks for the model's BLAS
+  over that version; at M9a it built it at once, unlimited per frame, and since M9b the pool's one queue builds it, a
+  record shared by the models over one mesh with equal opacity ("Geometry behaviour (M9b)"): the pre-M9a flags
+  (`PreferFastTrace | AllowCompaction`), its compaction tried once at its build frame + 3, committed (the exit line's
+  `blas` MiB, in no slot's charge). An entry undrawn for 600 Updates (since M9b one Update while the pool is over
+  budget) releases its BLAS, then its use; at M9a the buffers went with the mesh's last use, and since M9b they stay,
+  kept at zero uses, until the pool's LRU takes them under budget pressure (or the mesh is unloaded or replaced), so a
+  model drawn again re-uses them with no write and builds its BLAS anew. The budget is `ComputeGpuPoolBudgets`'
+  `Geometry` (576 MiB at the defaults). Same-tick publication costs the main thread a wait on DirectStorage in frame 1
+  (Demo and Blank about 33-38 ms in Development, most of it the device's first GPU queue) and at every later tick that
+  writes buffers (a mesh used for the first time, a replacement, and since M9b buffers the LRU released and a use asked
+  for again; a use of kept buffers writes nothing and waits for nothing), interactive runs included: the exit line's
+  `wait <w> ms total, <wm> ms max`.
 - **Placement** (decisions 28, 29; `Graphics/Render/RHI/GpuHeapAllocator.h`). Asset buffers and textures are placed:
   `CDevice::CreateBuffer` and `CreateTexture` take an `SGpuPlacement` naming a `CGpuHeapAllocator` the device owns
   (`CDevice::CreateHeapAllocator`: the texture pool's `"GpuTextures"`, the geometry pool's `"GpuGeometry"`, one per
@@ -1720,13 +1744,15 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   (`MeshGeneration.h`, `GeometryScript.h`) returns through it. `SRenderModel::FromMesh(SMesh&&, TAssetPtr<SMaterial> =
   {})`
   completes the mesh through `ComputeMeshDerived` and registers it, a transient `frt.Model` and, with no material, a
-  transient default `SMaterial{}` of its own, as transient assets (`CAssetStage::RegisterTransient`): one slot per call,
-  never deduplicated (Demo's `Sphere` and `Light 1` keep two slots, buffer sets and BLASes), Ready on return through the
-  same Decode and Finalize as a cooked asset, never Cached, freed at the next `Pump` once nothing holds it. A
-  transient's identity is derived from its bytes, so a leak line names it by that id. The portal quad is still made
-  lazily in extraction and gets no GPU use while hidden. `MeshContentsLine`'s `Format*Call` functions name the
-  templates' generator calls by their argument values (`GenerateCube((0.65,1.8,0.65),1)`), as the golden and the
-  smoke's `mesh contents` lines do.
+  transient default `SMaterial{}`, as transient assets (`CAssetStage::RegisterTransient`): at M9a one slot per call,
+  never deduplicated, and since M9b a registration identical to one still held gets that slot (decisions 19-22), so
+  Demo's `Sphere` and `Light 1` share one mesh slot and one set of GPU buffers (two models, their materials differing;
+  one BLAS since C4) and every default `SMaterial{}` is one slot ("Geometry behaviour (M9b)"); Ready on return through
+  the same Decode and Finalize as a cooked asset, never Cached, freed at the next `Pump` once nothing holds it. A
+  transient's identity is derived from its bytes, so a leak line names it by that id. The portal quad was made lazily
+  in extraction until M9b, which makes it at `BuildWorld` (decision 23); one never shown gets no GPU use.
+  `MeshContentsLine`'s `Format*Call` functions name the templates' generator calls by their argument values
+  (`GenerateCube((0.65,1.8,0.65),1)`), as the golden and the smoke's `mesh contents` lines do.
 - **Overriding a model's material** (decision 16). `SubAssets.Remap` is applied in one place, the `Model` builder's
   import table: for a remapped label the model imports the target material instead of its own `material:` sub-asset.
   `base:`, `$asset` references and the alias index never follow `Remap`, so a document can be a model's override and
@@ -1757,17 +1783,28 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   whose write failed. A failed rebuild keeps what is published and logs `LOAD001` once per listed slot of the owner's
   loaded closure (Duck's model, mesh and two materials: 4 lines), besides the build service's `BUILD001` per failed
   step. After a module reload the first such edit also swaps the model and its materials once (the barrier moved the
-  worker pool's epoch, so the cutoff doubts every payload decoded before it).
+  worker pool's epoch, so the cutoff doubts every payload decoded before it). A known limit (M9a's G4-17; M9b decision
+  30): a declared companion that a `Scan.Exclude` rule keeps out of the scan has no file row, since Exclude means "not
+  an asset" and the scanner does not descend into an excluded folder, so neither the build service nor the companion
+  feed sees its edits and its owner does not reload while the host runs (M9a's review: a restart picks the edit up,
+  as the build service stats a Translate step's companions itself). The cook still lists such a companion, when it is a
+  file, with its converted owner in `Metadata/CookedSources.txt`, so a package leaves it out as it does every model
+  source ("Cooking and packages (M6)"); a warning when a declared companion resolves under `Scan.Exclude` is an option
+  for M10.
 - **Headless** (decision 37): `Development-Headless` and `Release-Headless` install no geometry pool; a mesh finalizes
   CPU-only and models load. A `Win64-Headless` cook writes its meshes without `RtVertices`.
 - **Host lines** (decision 44): the builds line's `translated` and `imports`, the idle line's `model` and `mesh`, the
   exit geometry line ("Loading at run time (M6)", stable log lines; `imports 0` in every packaged run), and the module
   reload line's counters ("Module reload with data").
-- **Known limits**: a small mesh takes three 64 KiB ranges (one per buffer); a mesh's streams stay CPU-resident until
-  M9b (the CPU copy of a GPU-only stream is M9b's to drop); no `GpuGeometry` LRU, cross-pool eviction or
-  `BlasBuildsPerFrame` limit, and the CPU data admission input leaves mesh bytes out, until M9b; same-tick publication
-  and its wait in interactive mode; Release still links Assimp until M12's link check (registered in dev only, never
-  called by a Release runtime path).
+- **Known limits**: a small mesh takes three 64 KiB ranges (one per buffer) until M13's mesh-stream sub-allocation (M9b
+  decision 28); a mesh's streams, the RT one included, stay CPU-resident beside their GPU copy until M12's file-source
+  writes (M9b decision 26); same-tick publication and its wait in interactive mode (asynchronous publication was
+  declined, M9b decision 27); Release still links Assimp until M12's link check (registered in dev only, never called
+  by a Release runtime path); and since M9b's read-only extraction a portal added after `BuildWorld` (by gameplay or an
+  editor edit) has no quad until the next `BuildWorld` (M11's add-portal command calls `BuildPortalMeshes`), an ECS
+  `Comp_Portal` has none (both affect only the debug visualization), and `STransform`'s mutable matrix scratch, which
+  reads write, is outside the extraction digest (a limit for any later extraction off the main thread). M9b's other
+  limits: "Geometry behaviour (M9b)".
 - **Tests and benchmarks.** `ModelKernelTest`, `ModelKernelGoldenTest`, `GltfLabelsTest`, `GltfImporterTest`'s label,
   build and edge cases, `GltfTranslateTest`, `GltfTranslateDirectTest`, `BuildServiceTranslateTest`, `MeshBuilderTest`,
   `MeshBuilderGoldenTest`, `ModelBuilderTest`, `MaterialFromModelTest`, `MaterialFromModelGoldenTest`, `AssetSpanTest`,
@@ -1787,6 +1824,244 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   `FinalizeUsLargeMesh` 12 us, `IdlePumpUs` 3 us; `DeviceUsPerMesh` (the fake device's cost) is reported only.
   `ModelBuildBenchmarkTest.TranslatesAndBuildsAMeshOfTwoHundredThousandVerticesAtAFixedRate` (dev builds) guards
   `TranslateMsPerMVertex` (1500 ms) and `MeshBuildMsPerMVertex` (300 ms) in Development, confirmed by the merge's runs.
+
+## Geometry behaviour (M9b)
+
+M9b changes how geometry behaves at run time, not what an asset is (design §8.5, §8.7, §8.14, §16.2; M9b decisions
+1-45). No builder row, cooked format, schema, golden, cook or package changed (decision 32; "First start after M9b"),
+the game module ABI stays 10 (decision 31: `ExtractRenderScene`, `SGpuResidencyDesc` and `EvictionOrder.h` are
+host-side), and one `[Assets]` key is new, `BlasBuildsPerFrame` ("Loading at run time (M6)"). It came as five changes,
+each merged and compared on its own: C1 portal quads at `BuildWorld` and read-only extraction, C2 transient
+deduplication, C3 the geometry LRU and the cross-pool rule, C4 shared BLAS records and the one BLAS queue, C5 the BLAS
+count and inactive TLAS instances. Every comparison (raster byte for byte in Debug and Development from an empty and
+three warm DDCs, the lit capture, path tracing between IEEE-strict builds in both orders, a motion run, GPU-based
+validation for C4 and C5, and the capture-frame, scene-statistics, idle, exit and module-reload lines) found every judged
+image identical at the defaults (plain path tracing, which the driver varies from run to run, is reported only); only the
+counts below moved, each as derived. C5 at `BlasBuildsPerFrame=1`, judged against converged
+references, was accepted with the limit under "Known limits".
+
+- **Kept buffers** (decisions 4, 6, 8; `Graphics/Render/Scene/GpuGeometryPool.h`). A mesh's buffers stay when its last
+  GPU use goes: `RemoveGpuUse` releases nothing, and the published version stays published and charged ("kept"),
+  stamped with the pool's tick at that call (its kept tick). A version still being written when its last use goes is
+  kept once it publishes, with that tick; one waiting in the write queue is taken out of it. A new use of a kept mesh
+  re-uses its buffers with no write. Its model's BLAS is built again, because a kept version holds no BLAS: the GPU scene
+  releases a model's BLAS before dropping its mesh use, both when the model goes undrawn and when the model's mesh
+  changes. A replacement admitted over a kept version releases it at once (decision 8); one admitted while the mesh is
+  in use leaves the published version drawn until it is written, so should the last use go first, that version is kept
+  until a use writes the replacement. `Remove` (the mesh unloaded) and the detach release everything, as before.
+- **The LRU and the one eviction order** (decision 5; `Assets/Runtime/EvictionOrder.h`). The pool's LRU releases kept
+  buffers only under pressure: in `TickCpu` while the pool is over its budget, and in `Trim` until the bytes asked are
+  freed, a whole kept version at a time, so it may free more (a Shutdown trim releases every kept version). It goes
+  least recently used first, by the one comparator `assets::EvictsBefore`: load priority (Background for a kept copy),
+  last used (its kept tick), cost (its charge), the owner's id, then its slot's index and generation, each ascending, so
+  the order is a function of frames and data only. The manager's walk over Cached slots sorts through it too, nothing
+  else orders evictions, and `assets::IsOverBudget` (resident bytes above the budget) is the one over-budget test. An
+  LRU release drops the charge at once and hands the buffers to the device at the next GPU tick, which destroys them
+  behind the frame's fence. It leaves the mesh's slot as it was, with its CPU streams, from which the next use writes
+  them again: Ready while something holds the mesh, or Cached (a kept mesh whose model went Cached: the GPU scene's use
+  is by handle, not a ref), which the manager's walks may then evict. Over budget with nothing kept costs one comparison
+  more, never a sort.
+- **One pressure sequence** (decision 5). The pool's LRU first (`TickCpu`, among Pump step 8's pool ticks), then the
+  manager's walk over the pool's Cached mesh slots (`EvictCachedOf`: a mesh's unload frees its buffers and BLAS records
+  with its CPU charge); `Trim` through `CEngineAccess::TrimPool` (dev) runs the same order, the pool's `Trim` first, then
+  the walk for the rest.
+- **The pressure override** (decision 7). While the geometry pool is over its budget, the GPU scene drops a model's BLAS
+  and mesh use as soon as the model goes undrawn for one Update (an entry this Update did not draw goes at once, one it
+  drew never) instead of after 600 (`CGpuScene::ReleaseUndrawnModels`). The budget is read at the end of `Update`, after
+  that Update's publications.
+- **`CpuData`: one figure, and the cross-pool rule** (decisions 9-11; `Assets/Runtime/CpuDataPool.h`). Its resident bytes
+  are every slot's CPU charge, whatever the slot's pool, a mesh's decoded streams and a texture's CPU part included, and
+  its soft cache is every Cached slot's charge: that one figure is what its budget, its walk and admission judge. Over
+  its budget it holds Background and Normal requests of any type, but for one whose assets are all Ready or already
+  loading, as every pool does; High and Critical pass, with its one overrun line each. Its walk (for its budget and
+  `Trim`; the high-water trim keeps to its own slots, whose eviction lowers the TLSF count) evicts, in the one order,
+  its own Cached slots and other pools' Cached slots that keep heap bytes (`HeapBytes > 0`: meshes, whose decode output
+  keeps their streams), and counts the CPU bytes it frees, so a mesh's GPU bytes never end it early. A texture keeps no
+  heap bytes and is never evicted for `CpuData`, and a GPU pool's walk still takes only its own slots.
+- **G4-2** (decision 13). When a slot is freed, each Cached owner whose payload named it is marked (one bit beside its
+  state in the slot table, `CSlotTable::SetDependencyGone`, read with the state in one load): it answers `IsReady` false
+  and `TryGet` and `FindResident` empty until a request revives it (a new Finalize, `ContentVersion` + 1, the mark
+  cleared, as any change of state and a free clear it). One level only ("Known limits").
+- **Shared BLAS records** (decision 15). A model's BLAS is a record of the pool, keyed by its mesh, the mesh's published
+  version and the per-section opacity under the model's materials. The opacity signature (a hash of those flags) finds the
+  record and the flags confirm it, so the models that draw one mesh with equal opacity share one BLAS: Demo's `Sphere`
+  and `Light 1` have one. A record is built once, its compaction tried once, at the first Update from its build frame +
+  3 on (the compacted copy kept only when it is smaller), and committed (the exit line's `blas` MiB, in no slot's
+  charge), with the pre-M9a flags (`PreferFastTrace | AllowCompaction`). It goes with its last model or with its mesh
+  (`Remove`). Its last model goes when an entry undrawn for 600 Updates (one Update under geometry budget pressure)
+  releases its BLAS and then its use, or when the model's key changes (another mesh, a reload's new version, other
+  opacity), which lets the record go at once. The renderer's settings' Scene section ("BLAS <x> MB (<n> compacted)",
+  `SSceneStats::BlasCompacted`) counts the pool's live records past that try (`CountCompactedBlases`, whether or not it
+  shrank them; Demo 9), not the models that name them; the exit line's `compacted` counts the tries that shrank a record
+  (Demo 9 too).
+- **The one BLAS queue and `BlasBuildsPerFrame`** (decisions 16, 18). `EnsureModel` only asks: `EnsureBlas` finds the
+  model's record, or appends a new one to the pool's first-in-first-out queue, and never builds. Right after its loop the
+  GPU scene's `Update` serves the queue (`ServeBlasQueue`, the one place a BLAS is built, in first-ask order, which is
+  instance order), then reads each drawn model's BLAS from the pool (`FindBlas`), so a BLAS built in an Update is in that
+  Update's TLAS. `ServeBlasQueue` builds at most `[Assets] BlasBuildsPerFrame` records an Update (16 by default; 0
+  unlimited) from the queue's head; what is left goes first the next Update. Every build tried counts, a failed one too;
+  a compaction does not, nor does a record dropped unbuilt. A record still queued when its mesh's version went (removed,
+  released by the LRU, replaced) or its last model let it go leaves the queue unbuilt; no BLAS is built over a mesh with
+  no GPU use (a kept version never has one: the scene always lets a model's record go before its use), and such a
+  record rejoins the queue when it is asked for again once a use is back. A failed build is logged once per record and
+  not tried again while the record lives; the record goes with its last model, so a model drawn again after its entry
+  was released asks for a new record, which is tried once more. The pool is idle when no write is queued or in
+  flight and no record in the queue would be built, so records the count left hold the idle and a scripted capture waits
+  for them; a failed build is settled, a pending compaction is not work, and M9a's per-Update count of drawn models
+  (G4-6) is gone. The detach drain drops the BLAS queue with the write queue (its records go unbuilt), so the renderer's
+  wait for an idle manager ends. The exit line's `deferred` counts the BLASes built after waiting at least one Update (a
+  failed build counts in neither `blas built` nor `deferred`). At the default no template defers a build (Demo builds 9
+  BLASes, Blank 4, in the Updates that ask for them).
+- **Inactive TLAS instances** (decision 17). A model whose mesh is published is drawn in raster from that Update,
+  whatever its BLAS. Until its BLAS is built, or when its build failed, its TLAS instance names no BLAS: an inactive
+  instance (nvrhi's `AllowEmptyInstances` at the build call only, `CGpuScene::TlasBuildCallFlags`; D3D12
+  `AccelerationStructure` 0), which no ray hits and which keeps its index, so `InstanceIndex()` still addresses the
+  instance buffer. Meanwhile path tracing sees no surface of the model. Its emissive triangles stay in the light tables,
+  which follow the draw list, so next-event estimation may sample an emitter its rays cannot hit yet. A model over a mesh
+  with no RT stream (a cook for a target without an RHI) is drawn in raster the same way, never gets a BLAS and
+  registers no emitter triangle, as the light tables read an emitter's triangle through the RT vertex buffer it lacks
+  (`CGpuScene::BuildGeometryRows`). A failed build logs `[assets] error: the BLAS of <model> over <mesh> could not be
+  built (<why>): its model is drawn but not ray traced` (the parenthesis when the device gave a reason; M9a's line said
+  the model was not drawn at all). At `-Assets:BlasBuildsPerFrame=1` Demo defers 8 builds and Blank 3, idle comes at
+  frame 10 instead of 7 (Blank 5 instead of 2), and Demo's raster capture equals the default one byte for byte: the full
+  verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`. The hardware test
+  `GpuGeometryPoolGpuTest.OnTheHardwareAdapterATlasInstanceWithNoBlasIsInactiveKeepsItsIndexAndRaisesNoDebugLayerMessage`
+  builds a TLAS with an inactive instance with `BuildTlas`'s own flags under nvrhi's validation layer, the D3D12 debug
+  layer and GPU-based validation.
+- **The landing restart** (decision 43 item 6). A BLAS built in an Update changes the scene, so it resets the path
+  tracer's accumulation like any scene change. A model that was drawn in raster as an inactive TLAS instance (its BLAS
+  waiting in the queue, or failed) also restarts the real-time state that gathered light without its surfaces, in the
+  Update its TLAS instance first names a BLAS and in path-traced views only (`CGpuScene::HasDeferredBlasLanded`, read by
+  `CRenderer::RecordRaytracing`). The denoiser's temporal history and the temporal upscaler's history start over. The
+  world-space radiance cache is not cleared: it keeps its cells, and every cell an update path samples in that Update
+  restarts its running mean (its resolve blends with a one-frame window). Such a cell's weight drops to that Update's
+  sample count, so, like a new cell, it answers no query until its weight is back at the cache's minimum sample weight
+  (`MinSampleWeight`, 8 by default). That gate is part of the restart: with it lowered to 4, Demo showed a bright wall
+  again right after the landings. The restart is partial: the landing Update's samples can still carry stale light
+  through update paths that end on a warm cell, and a cell no update path reaches in that Update keeps its light and goes
+  on answering until a path reaches it, after which the light fades over the cache's accumulation window (16 frames by
+  default), or until it is evicted after `StaleFrames` (128) frames with no sample. A cleared cache would drop all of
+  it, but it left Demo's dark, multiply-bounced corners about 3% darker for tens of frames, with or without a landing.
+  The restart follows the model: a model whose BLAS record changed key while it waited restarts them when its new record
+  is built, and a record built while its model was not drawn restarts them when the model is drawn again. Models that
+  land in consecutive Updates (one an Update at `BlasBuildsPerFrame=1`) restart them in each, so the path-traced image
+  stays noisier and darker until the last one has landed. Raster views and auto exposure keep their histories, because
+  raster reads no acceleration structure. A model whose BLAS is built in the Update it is first drawn restarts none of
+  them, so on the templates at the default 16 nothing restarts, and at `BlasBuildsPerFrame=0` only a model drawn without
+  a BLAS for another reason (its build failed, or its mesh has no RT stream) restarts them, once a new version of its
+  mesh gets one.
+- **The RT stream** (decision 18). Whether a mesh has an RT stream is `SMesh::Flags`' `HasRtStream`
+  (`SGeometryStreams::bHasRtStream`, copied into the pool's version at Admit), never its CPU copy: the pool reads the
+  flag wherever it asks (serving and the idle test, `EnsureBlas`, the RT buffer's size). The pool sizes the RT buffer
+  from the vertex count and writes it from the CPU copy until M12's file-source writes; a mesh with the flag but no CPU
+  copy of that size fails at Issue in one line, `LOAD001` (`LOAD003` in Release) `<mesh> (the mesh of <model>, first
+  requested at <file>:<line>): its RT stream (<n> bytes) has no CPU copy of its size to be written from (<m> bytes
+  resident)`, the parenthesis the referrer chain every geometry failure names (shorter, or none, when the slot table
+  knows less); a reload's replacement that fails so adds `; the mesh loaded before stays`, and the version before it
+  goes on being drawn ("Known limits").
+- **Transient deduplication** (decisions 19-22; `StreamableManager.h`'s `RegisterTransient`). A registration identical
+  to one still held - the same derived identity, asset and reflected type, chunk bytes and imports (authored id and
+  slot, in order) - gets a new handle to that slot, found through the manager's one transient index (transients stay
+  out of the slot table's id map, so no id lookup finds one). Held means a public or in-flight ref, or a private ref
+  from a held transient that imports it, followed up a chain of any length. So Demo's `Sphere` and `Light 1` share one
+  mesh slot and one set of GPU buffers (two models, their materials differing; one BLAS since C4), and every
+  `SMaterial{}` default is one slot (the portal quad's shares the `Sphere`'s). A `Now` registration shares only a Ready
+  or Failed slot, as its handle is complete on return: identical to a slot still loading, it registers apart, outside
+  the index, with no line. A `Pump` one also shares a slot still loading, pinning it and its imports as they stand
+  (nothing starts or restarts). A doomed transient (its holders released, waiting for the next `Pump`) is never shared:
+  the new registration takes its identity over, so a world dropped and built again registers its transients anew,
+  `Pump` or no `Pump` between. Equal streams with another section table, or a hash collision, register apart, with one
+  dev-build line per indexed slot, `[assets] transient identity collision: <generator> <id>: registered apart`; a
+  registration that differs only by an import that is itself another slot of its identity registers apart with none.
+  A transient keeps its registration for its life (for `FromMesh`, the mesh's and the model's Header blocks, about 230
+  bytes a call for a one-section mesh, and their records' chunk and import lists, about 280 bytes more: one run under
+  load); its chunks are handed over and never written again, and its payload never changes. It is never Cached and freed
+  at the next `Pump` once nothing holds it, or by `UnloadAll`, which gives its registration back too. On the templates
+  (decision 22): Demo's world draws 7 transient models over 6 transient meshes (the idle line's `model 11, mesh 10`; at
+  the first idle 9 meshes, 27 buffers and 9 BLASes; a module reload's `transient meshes 6` and `published 15`), and
+  Blank's 4 transient meshes are all distinct.
+- **Portal quads at `BuildWorld`** (decision 23). `graphics::BuildPortalMeshes(CWorldScene&)` (`WorldExtraction.h`) gives
+  every legacy entity with a `Comp_Portal`, enabled or not, and a render model with no model a
+  `FromMesh(BuildPortalQuad(Edge1, Edge2, Normal))` model; an entity that has a model keeps it, so a second call makes
+  nothing. Both hosts call it inside the "BuildWorld" loading phase, right after the game's `BuildWorld`: the editor's
+  `BuildEditWorld`, the Launcher's `buildGame`, and a module reload's world too. Headless hosts build none, as they
+  never extract. A play world is a clone and shares the quad's slot. While hidden the quad is no instance: one never
+  shown gets no GPU use, and one hidden after it was drawn lets its use go as any undrawn model does.
+- **Read-only extraction** (decisions 24, 25). `ExtractRenderScene(const CWorldScene&, const SRenderExtractOptions&,
+  CGpuScene&)` reads only. The rule is one function, `graphics::IsLegacyInstance(const CEntity&, const
+  SRenderExtractOptions&)`, which extraction reads: a legacy entity is an instance when its model is Ready and, for an
+  entity with a portal, the portal is enabled and `bShowPortalMeshes` is set (the Renderer panel's "Show portal meshes"
+  checkbox) - its `RenderModel->bVisible` is not read, and a disabled portal's quad is never shown - and, for every other
+  entity, its `bVisible` is set. The ECS helpers `ExtractLights`, `ExtractPortals` and `ExtractMeshInstances` take a
+  `const CWorld&` and read through `CWorld::View() const`: every component type must be const, a missing pool is an
+  empty iteration and no pool is created, and `TView::Exclude` skips a missing pool instead of creating it, with the
+  same iteration. Dev builds open `assets::SNoTransientScope("ExtractRenderScene")` around the body, so a `FromMesh`
+  there asserts and names the scope on stderr; Release has none of it. With assertions (Debug, Development) a world
+  digest is asserted equal before and after extraction, a mismatch named on stderr ("world digest"); it covers the legacy
+  entity count, per entity its render model, model handle, `bVisible`, portal and `bEnabled`, the ECS pool count with
+  each pool's id, size and last dense entity, and the versions of the four pools extraction reads. Its dev test seams are
+  `graphics::detail::SetExtractionTestHook` (called after the body, before the second digest, inside the scope) and
+  `SetExtractionInstanceObserver`. Both digests cost about 3-4 µs a frame of about 9-11 µs for the whole extraction
+  (Demo, Development, on a shared machine).
+- **The geometry line** (decision 34). The exit line reads `[assets] geometry: used <c> (cooked <k>, transient <t>),
+  published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total, <wm> ms max,
+  blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB
+  placed)`: `released` counts the buffer sets released, `lru` those the LRU released, `kept` the buffers held published
+  at zero uses at exit, and `deferred` the BLASes built after waiting at least one Update. Every older field keeps its
+  text and order, and verify reads the line by named groups; their values follow M9b's behaviour (a shared BLAS record
+  is built once, and kept buffers count in `released` only when they go). On the templates `lru 0`, `kept 0.0 MiB` and
+  `deferred 0` (their geometry is far under its 576 MiB budget); Demo reads `blas built 9`, `compacted 9`, and with one
+  module reload `published 15`, `blas built 15` (17 at M9a).
+- **The Loaded assets window** (decisions 8, 9, 34): one `CpuData` figure, a mesh slot's `kept since tick <t>`, and the
+  geometry pool's kept MiB, queued BLAS records, LRU releases and deferred builds ("The Loaded assets window").
+- **The editor smoke's geometry steps** (decision 14; the scratch copy of Demo, on Sponza, its model's slot the same
+  throughout). Two lines replace M9a's release after 600 Updates: `[smoke] ok geometry kept: 21.5 MiB kept at zero use
+  after 600 Updates, re-used on respawn with 0 uploads, its BLAS rebuilt (...)`, and, after the texture eviction,
+  `[smoke] ok geometry budget: 21.5 MiB released by the LRU under a <b> MiB budget, nothing else released,
+  re-uploaded on respawn, model handle kept (the pool's charge <c> bytes, its budget <c - 1> bytes; ...)` with
+  `[smoke] geometry budget contents: /Project/Models/Sponza/Sponza.gltf vb <h> ib <h> rt <h> sec <h> stats <h>`, its
+  mesh read back after the second upload. The budget comes from the pool's dev seam `SetBudgetBytesForTest`, one byte
+  below the pool's charge. Verify checks Sponza's MiB (derived from `MeshKernel-Demo.txt`: 22544384 bytes, each stream
+  rounded up to 64 KiB), the budget at the charge less one byte, +0 cooked uploads and released +0 on the re-use and +1
+  of each after the release, `lru +1`, nothing kept after it, and the readback's hashes against the golden.
+- **Known limits**:
+  - held mesh CPU bytes count against `CpuDataBudgetMB` (decision 12): if `CpuData` is over its budget with nothing
+    evictable (held bytes, meshes in use included), it logs once per crossing `[assets] warning: CpuData is over its
+    budget with nothing evictable (<h> MiB held, of which meshes <m> MiB): Background and Normal requests wait; raise
+    [Assets] CpuDataBudgetMB`, and every pool's Background and Normal requests (but one whose assets are all Ready or
+    already loading) wait while it stays over its budget, until held bytes go or the key is raised; a walk that ends at
+    or under the budget arms the line again;
+  - G4-2 is one level deep: an owner over a Cached dependency whose own dependency went still answers Ready;
+  - in an ECS pool extraction does not read, the digest sees a change of size or of the last entity only: an add
+    followed by a remove, or a value write, there goes unseen (`IComponentPool` has no version before game ABI 11); the
+    portal and `STransform` limits are under "Models (M9a)";
+  - at a small `BlasBuildsPerFrame` (C5 at 1, judged against converged references): models whose BLAS waits are
+    missing from path tracing until it lands, and each landing restarts the path-traced histories, partly in the cache
+    as said above, in every landing Update. Judged at 1, Demo's early-motion scene (captured at frame 64) accepts on its
+    threshold: its worst 64x64 block, on the dark red tapestry, is 1.83% darker than without the wait, and judged pair by
+    pair at the noise band's other three motion shifts 1.66%, 1.98% and 2.17%, the last over the 2% threshold (a mean of
+    1.91%), invisible at 1:1. Unpaused at frame 400 about 10 pixels of a sunlit curtain rod (x 1232-1249, y 526-529) still
+    differ, carrying almost all of Demo's difference, and agree when paused; their cause is not found. The default (16)
+    defers nothing on the templates;
+  - a mesh with the RT-stream flag but no CPU copy of that size fails at Issue and is not drawn even in raster (a
+    reload's replacement leaves the version before it drawn); unreachable before M12's file-source writes, which no
+    engine mesh needs today;
+  - a transient type whose Decode copied its chunks rather than adopting them would keep them twice for its slot's
+    life, uncharged; Core's types adopt the streams, so only Headers (and the default material's chunk) stay;
+  - BLAS bytes stay uncharged (the exit line's `blas` MiB) until M13 subtracts them from the GPU total, the CPU copies
+    stay until M12 and the 64 KiB ranges until M13 ("Models (M9a)").
+- **Tests and figures.** `WorldExtractionReadOnly` (13 cases, 6 in Release; six see the assert fire in a child process),
+  the `WorldView` const-view cases and `SceneExtraction.AConstWorldMissingThePoolsGivesNothingAndCreatesNothing` (C1);
+  `TransientDedupeTest` and `StreamableTransient`'s held-rule cases (C2); `EvictionOrder`, `GeometryBudgetPressureTest`
+  and `CpuDataCrossPoolTest` (Core-Test's pressure cases use a small `SGpuResidencyDesc` and `Trim`, never the dev
+  seam, so they run in Release), `SlotTable`'s bit cases and `GpuGeometryPoolTest`'s kept cases (C3); `BlasQueueTest`,
+  `GpuSceneKeyTest`'s inactive-instance, failed-BLAS and no-RT-stream cases and `GpuGeometryPoolTest`'s per-record
+  compaction case (C4, C5); `AssetStageTest`'s key case; and on the hardware adapter `GpuGeometryPoolGpuTest`'s LRU
+  release and re-placement and its inactive-instance TLAS (the `*GpuTest*` step). Verify's gate list names the new
+  suites ("Line endings and verification"). No benchmark or guard is new (decision 37): the one-off figures
+  `TransientDedupeTest.DISABLED_RegistrationCost` (the dedupe's µs and kept bytes per `FromMesh`) and
+  `MeshStreamingBenchmarkTest.DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget` (the idle `Pump`
+  with the pool over budget) are run by name.
 
 ## Cooking and packages (M6)
 
@@ -1963,9 +2238,10 @@ raw file's size, a material's bridge entry (since M9a its payload), since M8 a t
 GPU pool, since M9a a mesh's and a model's; a placeholder is named as one). "Dump loaded" writes `DumpLoaded` to the
 log.
 The window holds no request or ref of the manager between frames, only its link. The Stats panel itself shows one line:
-"Streaming: N slot(s), N ready, N failed; CpuData x of y MiB". Since M9a the window's `CpuData` figures add the charged
-total (`GetChargedBytes`: every slot's CPU charge, a texture's or mesh's too) beside the resident one its budget
-judges.
+"Streaming: N slot(s), N ready, N failed; CpuData x of y MiB". M9a's window showed the charged total (every slot's CPU
+charge, a texture's or mesh's too) beside the resident figure the budget judged; since M9b (decision 9) they are one
+figure, the one the budget judges: `CpuData: <x> of <y> MiB charged (every slot's CPU bytes); soft cache <n> slot(s),
+<s> MiB; evictions <e>`, and the Stats panel's line shows the same.
 
 A material slot (`frt.Material`, M7 decision 27) shows the material bridge's entry: a copy of the decoded
 `SMaterialData`'s fields, and a note with the live `SMaterial`'s `Version` and address, the leaves its present mask
@@ -1991,12 +2267,20 @@ A mesh slot (`frt.Mesh`, M9a; editor-data builds) shows its `graphics::SMesh` pa
 vertex and RT layouts, whether it has an RT stream, its CPU bytes) and the installed `GpuGeometry` pool's state for it,
 read through `assets::IGeometryPool::GetSlotState` (`GpuGeometry: admitted, 1 GPU use(s), published from content
 version 2; 393216 GPU bytes charged; ...`: GPU uses, queued, the `ContentVersion` its buffers were written from,
-failed, the raw SRVs; a reload's shadow asks for its owner's entry); a model slot (`frt.Model`) shows its mesh and its
-materials as buttons that select their slots, named as they are now (a link follows a rename), and a material's view
-links its textures the same way. The stats add the geometry pool's figures (published meshes and bytes, pending, its
-charge against the budget, heaps, placed and BLAS bytes, the counts since attach, the geometry wait and report
-timeouts), or a greyed line when none is installed. `LoadedAssetsPanelTest` covers both views and the texture view's
-"no entry for it" line.
+failed, the raw SRVs; since M9b, while its buffers are kept at zero uses, `kept since tick <t>` with its kept tick,
+decision 8; a reload's shadow asks for its owner's entry); a model slot (`frt.Model`) shows its mesh and its materials
+as buttons that select their slots, named as they are now (a link follows a rename), and a material's view links its
+textures the same way. The stats add the geometry pool's figures (published meshes and bytes, pending, its charge
+against the budget, heaps, placed and BLAS bytes, the counts since attach, the geometry wait and report timeouts), or a
+greyed line when none is installed; since M9b (decision 34) they read `GpuGeometry: <n> published (<x> MiB, of which
+kept <k> MiB), <p> pending; charged <c> of <b> MiB; <h> heap(s), <pl> MiB placed; BLASes <bb> MiB, <q> queued` and
+`Meshes since attach: used <u> (cooked <k>, transient <t>), published <p>, replaced <r>, released <l> (lru <lr>), failed
+<f>; uploaded <m> MiB (<cu> cooked uploads); BLAS built <b> (cooked <bk>, deferred <bd>), compacted <cp>; geometry wait
+<w> ms total, <wm> ms max; report timeouts <rt>`: `kept` the bytes published at zero uses, `queued` the BLAS records in
+the queue that serving would build (those `BlasBuildsPerFrame` left for a later Update; 0 between Updates while nothing
+waits), `lru` the LRU's releases and `deferred` the BLASes built after waiting ("Geometry behaviour (M9b)").
+`LoadedAssetsPanelTest` covers both views, a kept mesh's line among them, and the texture view's "no entry for it"
+line.
 
 `StreamableBenchmarkTest` (`Core-Test/Assets/Runtime/DataAssetFixture.h`'s set, built cold once per Core-Test process)
 measures the warm-DDC load of 1k small data assets (normal suite, Development; its figures guarded) and of 10k (nightly,
@@ -2032,11 +2316,13 @@ Every game-module reload and every exit runs the module barrier (design §6.7) w
   `resident <b>` read then (a host without a renderer prints it after the reload's first frame, `frames 1`; an exit
   before the fourth frame prints it with the frames so far). Verify requires, in the editor smoke and the Launcher's
   `ReloadGameModuleAtFrame` run of Blank and Demo: `frames` 4 or more, `imports 0, cooked mesh uploads 0, cooked blas
-  builds 0`, `transient meshes` the template's drawn transients (Demo 7, Blank 4: `BuildWorld` registers them again,
-  one slot per call, so they upload again), resident before = after and builds 0, and the run's exit geometry line
-  with `published` exactly cooked meshes + transients at start + transients again (Demo 3 + 7 + 7 = 17, Blank 8), so
-  the counters are shown to count. Game asset types (M9a) unload with their module at `ReleaseImage` and rebind when it
-  registers them again ("Loading at run time (M6)").
+  builds 0`, `transient meshes` the template's distinct transient meshes (since M9b's deduplication Demo 6, Blank 4;
+  Demo 7 at M9a: `BuildWorld` registers them again in new slots, the dropped world's being no longer held, so they upload
+  again), resident before = after and builds 0, and the run's exit geometry line with `published` and `blas built`
+  exactly cooked meshes + transient meshes at start + transient meshes again (Demo 3 + 6 + 6 = 15 since M9b, one BLAS
+  record per drawn mesh; 3 + 7 + 7 = 17 at M9a; Blank 8) and `deferred 0`, so the counters are shown to count. Game
+  asset types (M9a) unload with their module at `ReleaseImage` and rebind when it registers them again ("Loading at run
+  time (M6)").
 - **Asset reload** (decision 37): a committed registry change to a resident slot's source or key loads it again through
   a hidden shadow slot at High, pinning its new closure, and swaps it in at `Pump` step 7 (`Reloaded`, `ContentVersion`
   + 1); a failed reload keeps the old payload with one `LOAD001`, a reload whose build fails while its last good output
@@ -2202,6 +2488,38 @@ outliers whose cause the logs do not show (the M9a report, "Merge checks"). The 
 printed `builds: 0 run, 0 ddc hits, 150 state hits (150 main thread), 0 state appends, 0 images decoded, 0 translated,
 0 imports`; start to first frame 1.04 and 1.15 s (0.95-1.18; 44 shader cache hits), time to idle 0.27 and 0.32 s
 (0.26-0.33).
+
+## First start after M9b: nothing rebuilds
+
+M9b changes no importer, builder row, cooked format, snapshot or `BuildState` layout, schema, rule or template file
+(decision 32: `FRT.bat check-builders`, the registry goldens, `assets schemas --check --engine` and `assets schema-lock
+--engine` are unchanged), so the first start of an M9b build over a state an M9a build wrote analyzes, hashes,
+re-evaluates and builds nothing that an M9a build's own start would not. From the second start on, as before, nothing is
+hashed, re-evaluated or built, and nothing is analyzed but, in a tree whose engine has no `Engine.snapshot`, the
+engine's 4 fonts, which every scan there analyzes.
+
+Measured once on Demo (Development) in one tree, by M9a's method: a scratch copy of Demo made by M9b's `FRT.bat new`
+(M9b changes no file under `Templates/Demo`) with BASE's (`ed6c2297`) game module, BASE's AssetTool writing an M9a
+state (`assets scan`, then `assets build`: 123 assets built for `Win64-D3D12`, then `assets scan`) and its DDC, then
+M9b's module, as a checkout from M9a to M9b leaves them. The first M9b `assets scan` over that state analyzed 4 records,
+hashed none and re-evaluated none, in 6 ms (`totalMs`), and the second the same in 5 ms, as BASE's own second scan had:
+the 4 are `/Engine`'s fonts, which every scan of a tree without an `Engine.snapshot` analyzes (only the engine's owner,
+`FRT.bat assets scan --engine`, writes one). The first M9b owner start over the state (the editor on the copy, closed
+through its window once idle, as verify's owner restart runs it) analyzed the same 4 and printed `builds: 3 run, 0 ddc
+hits, 148 state hits (144 main thread), 7 state appends, 0 images decoded, 0 translated, 0 imports`; BASE's own first
+owner start over the same saved state printed `builds: 3 run, 0 ddc hits, 147 state hits (147 main thread), 3 state
+appends, 0 images decoded, 0 translated, 0 imports`, and both ran the same three steps, Demo's three `Mesh` steps for
+the D3D12 facet, which the AssetTool's `assets build` had not run (its journal holds no `Mesh` step). The one state hit
+more and the 4 appends (the engine's 4 fonts, served on a worker and recorded again) follow the checkout that wrote the
+state, whose records name its own font files, as in M9a's measurement: with the roles swapped, the state written by
+M9b's AssetTool, BASE's start printed `148 state hits (144 main thread), 7 state appends` and M9b's `147 state hits (147
+main thread), 3 state appends`. The second M9b owner start analyzed only the same 4 fonts again (`no usable
+Engine.snapshot (4 /Engine files analyzed)`), hashed nothing and printed `builds: 0 run, 0 ddc hits, 150 state hits (150
+main thread), 0 state appends, 0 images decoded, 0 translated, 0 imports`, the line of M9a's second start. Its idle line
+read `loaded 132 (..., model 11, mesh 10)` where BASE's read 133 (`mesh 11`): C2's one sphere mesh less ("Geometry
+behaviour (M9b)"). One run, under GpuRun but not alone, so the times are indications only: start to first frame 6.78 s
+for the first owner start (its initial scan, 3.6 s with the 4 analyses, ran beside compiling the 39 shaders the copy's
+DDC had no entry for) and 1.13 s for the second (44 shader cache hits), time to idle 0.38 and 0.29 s.
 
 ## Version control (M4, `Assets/Vcs/`)
 
@@ -2994,27 +3312,33 @@ folders only. Invalid patterns are reported, never guessed at.
   writes, refusals, eviction and admission for every pool, the reload contexts and the texture benchmarks), and the
   nightly's filter the pool's two Release-capable benchmarks and the kernel's exhaustive sRGB proof. M9a adds (decisions
   40, 44-47, 56; pieces S0a, R9b, V9): every host run that reads the idle line requires `model` and `mesh` equal to the
-  template's (`TEMPLATE_MODELS`, `TEMPLATE_MESHES`: Demo 11 = 3 glTF models + 7 drawn transients + the portal quad,
-  Blank 4), the builds line's `translated` equal to its `imports` (from an empty DDC the template's glTF models, Demo 3,
-  Blank 0; 0 warm, and in both owner starts), every run's exit geometry line exact for a world built N times (used =
-  published = BLASes built = cooked meshes + drawn transients × N, cooked BLASes = cooked meshes, replaced 0; every
-  Release capture's and packaged run's with `imports 0`), no `MIG002` line, and `material uses: <n> live of <m> recorded,
-  0 unseen` with every live use one of the frozen golden's (Demo `0 live of 34`, Blank `0 live of 3`); each editor smoke's
-  geometry at the first idle (3 buffers and one BLAS per drawn mesh: Demo 30 and 10, Blank 12 and 4), its `mesh
-  contents` (every published mesh read back from the GPU against its `MeshKernel-Demo.txt` line, Demo 10 = 3 cooked + 7
-  transient, Blank 4, 0 differ; again from an empty and a warm DDC of its own in Debug and Development through the
-  texture-contents step), `play shares handles` (read once the play world has rendered, two GPU scene Updates after
-  Play: the play world's models are the edit world's handles, slots +0 against the edit world's first idle), each module
-  reload line (`imports 0, cooked mesh uploads 0, cooked blas builds 0`, the drawn transients again, `frames` 4 or more,
-  resident before = after, no build but a scratch copy's reload with an unsaved edit; `RELOAD_TEMPLATES` is Blank and
-  Demo, whose launcher runs' exit lines show `published` exactly cooked + transients × 2: Demo 17, Blank 8) and the
-  inspector's `base:` line over `Duck_mat1.frt` (the smoke itself checks the line's absence over four in-memory
+  template's (`TEMPLATE_MODELS`, `TEMPLATE_MESHES`: models Demo 11 = 3 glTF models + 7 drawn transients + the portal
+  quad, Blank 4; meshes the same at M9a, and since M9b's deduplication Demo 10 = 3 + 6 distinct transient meshes + the
+  quad's, `TEMPLATE_DRAWN_TRANSIENT_MESHES`), the builds line's `translated` equal to its `imports` (from an empty DDC
+  the template's glTF models, Demo 3, Blank 0; 0 warm, and in both owner starts), every run's exit geometry line exact
+  for a world built N times (used = published = BLASes built = cooked meshes + drawn transient meshes × N, since M9b one
+  mesh slot per distinct mesh and one BLAS record per mesh and opacity, drawn transients × N at M9a; cooked BLASes =
+  cooked meshes, replaced 0; every Release capture's and packaged run's with `imports 0`), no `MIG002` line, and
+  `material uses: <n> live of <m> recorded, 0 unseen` with every live use one of the frozen golden's (Demo `0 live of
+  34`, Blank `0 live of 3`); each editor smoke's geometry at the first idle (3 buffers and one BLAS per drawn mesh: Demo
+  27 and 9 since M9b, 30 and 10 at M9a, Blank 12 and 4), its `mesh contents` (every published mesh read back from the
+  GPU against its `MeshKernel-Demo.txt` line, Demo 9 = 3 cooked + 6 transient since M9b, 10 = 3 + 7 at M9a, Blank 4, 0
+  differ; again from an empty and a warm DDC of its own in Debug and Development through the texture-contents step),
+  `play shares handles` (read once the play world has rendered, two GPU scene Updates after Play: the play world's models
+  are the edit world's handles, slots +0 against the edit world's first idle), each module reload line (`imports 0,
+  cooked mesh uploads 0, cooked blas builds 0`, the drawn transient meshes again, `frames` 4 or more, resident before =
+  after, no build but a scratch copy's reload with an unsaved edit; `RELOAD_TEMPLATES` is Blank and Demo, whose launcher
+  runs' exit lines show `published` exactly cooked + transient meshes × 2: Demo 15 since M9b, 17 at M9a, Blank 8) and
+  the inspector's `base:` line over `Duck_mat1.frt` (the smoke itself checks the line's absence over four in-memory
   documents with no base); the scratch copy's smoke reloads
   Duck through a `.bin` edit (`translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1`, the
-  other published meshes untouched, both its materials reloaded) and, with Sponza's entity gone, holds its BLAS and
-  buffers through 600 Updates, releases them and uploads them again on respawn (its model held by the World set, its
-  slot and content versions unchanged); the owner restart's start 1 needs 0 run, 0 decoded, exactly as many DDC hits as
-  the steps it serves (Demo 117 = 34 materials + 73 textures + 3 models + 3 meshes + 4 fonts) and at least that
+  other published meshes untouched, both its materials reloaded) and, with Sponza's entity gone, at M9a held its BLAS
+  and buffers through 600 Updates, released them and uploaded them again on respawn; since M9b it keeps the buffers at
+  zero use through 600 Updates (its BLAS released) and re-uses them on respawn with no upload, then, destroyed again,
+  has them released by the LRU under a budget one byte below the pool's charge and written again on respawn, read back
+  equal to the golden ("Geometry behaviour (M9b)": the smoke's two geometry lines), its model held by the World set and
+  its slot and content versions unchanged throughout; the owner restart's start 1 needs 0 run, 0 decoded, exactly as
+  many DDC hits as the steps it serves (Demo 117 = 34 materials + 73 textures + 3 models + 3 meshes + 4 fonts) and at least that
   plus its upstream-only steps in appends (`TEMPLATE_UPSTREAM_STEPS`: Demo 33 = 30 `base:` materials + 3 Translate
   steps), every state hit on the main thread (each a second serving of an entry it appended, "Builders and BuildState
   (M6)"), and start 2 every step a main-thread state hit. A package's cook converts BASE's count, the template's
@@ -3031,16 +3355,25 @@ folders only. Invalid patterns are reported, never guessed at.
   geometry pool, the mesh and model types and the revive rule, closures and zero-GUID imports, an importer's new
   `AnalyzeVersion` reaching a warm registry, a `Remap` that replaces no edge, a former GUID handed to another record,
   transients, the façade, the GPU scene's keys, companion reloads and the cutoff, world clones, game asset types, the
-  migration and models in the cook; the hardware placement and pool tests are the GPU step's). Since M9a's S0a
-  (decision 56) `FRT.bat verify
+  migration and models in the cook; the hardware placement and pool tests are the GPU step's). M9b adds (decisions 14,
+  17, 34, 43; pieces S0, PQ, DT, L, K1, K2, ND): verify reads the geometry line by named groups (S0), every run's
+  `deferred 0` at the default; the full verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`
+  (`BLAS_DEFERRED_CAPTURE`, decision 17's permanent guard): Demo's raster capture once more at
+  `-Assets:BlasBuildsPerFrame=1` over the run's warm DDC, equal byte for byte to that run's default capture at the same
+  frame (the spp count, which each landing resets, is reported, not compared), its geometry line exact with `deferred 8`
+  and the default capture's with `deferred 0`; the scratch smoke's kept and LRU steps above with their readback; and
+  the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`, `TransientDedupeTest`,
+  `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its hardware cases are
+  `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is unchanged (no new
+  benchmark, decision 37). Since M9a's S0a (decision 56) `FRT.bat verify
   --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option again or commas for several; a
   comma in a step's name is matched by `*`; a pattern that names no step of the mode fails the run, so `--steps` with
   `--quick` names quick steps), the docs step also fails on an unfilled placeholder in this file (two opening square
   brackets), every Core-Test step checks
   `REGISTRY_GATE_TESTS` (every pattern must name an enabled test) and `NIGHTLY_REGISTRY_FILTER` (every pattern must
   name a test, `DISABLED_` ones included) against one listing of its executable whether or not the suite passed, and
-  every mode runs `verify self-test` (`Tools/Verify/VerifyTest.py`, 72 cases). `--quick` runs
-  the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
+  every mode runs `verify self-test` (`Tools/Verify/VerifyTest.py`, 81 cases at M9a's merge, 90 since M9b). `--quick`
+  runs the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--update-material-uses`
   (M7) recorded the templates' material uses again into their goldens, and since M9a is refused before anything runs
   (they are frozen migration input, decision 40: record into another file); `--nightly` adds the

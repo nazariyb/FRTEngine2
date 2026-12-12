@@ -1384,7 +1384,8 @@ TEST(GameModule, FrozenV9DemoBuildsTheSameWorld)
 		const auto match = std::find_if(v9.begin(), v9.end(), [&] (const SEntityAssets& Other) { return Other.Name == entity.Name; });
 		ASSERT_NE(match, v9.end()) << "v9's world has no " << entity.Name.CStr();
 		EXPECT_EQ(match->Describe(), entity.Describe()) << "v9's entity differs from today's";
-		// A portal's entity holds no model until its first extraction builds the quad (decision 45).
+		// A portal's entity holds no model until a host's BuildPortalMeshes builds the quad at BuildWorld (M9b decision 23);
+		// this test builds the world through the module alone (M9a decision 45).
 		EXPECT_TRUE(entity.bReady || entity.Model == 0u) << entity.Describe().CStr();
 		if (entity.Name == "Skull" || entity.Name == "Duck" || entity.Name == "Sponza")
 		{
