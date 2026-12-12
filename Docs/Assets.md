@@ -1711,16 +1711,16 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   payload swapped draws from its old version until the new one publishes. `EnsureModel` then asks for the model's BLAS
   over that version; at M9a it built it at once, unlimited per frame, and since M9b the pool's one queue builds it, a
   record shared by the models over one mesh with equal opacity ("Geometry behaviour (M9b)"): the pre-M9a flags
-  (`PreferFastTrace | AllowCompaction`), compacted once at its build frame + 3, committed (the exit line's `blas` MiB, in
-  no slot's charge). An entry undrawn for 600 Updates (since M9b one Update while the pool is over budget) releases its
-  BLAS, then its use; at M9a the buffers went with the mesh's last use, and since M9b they stay, kept at zero uses, until
-  the pool's LRU takes them under budget pressure (or the mesh is unloaded or replaced), so a model drawn again re-uses
-  them with no write and builds its BLAS anew. The budget is `ComputeGpuPoolBudgets`' `Geometry` (576 MiB at the
-  defaults). Same-tick publication costs the main thread a wait on DirectStorage in frame 1 (Demo and Blank about 33-38
-  ms in Development, most of it the device's first GPU queue) and at every later tick that writes buffers (a mesh used
-  for the first time, a replacement, and since M9b buffers the LRU released and a use asked for again; a use of kept
-  buffers writes nothing and waits for nothing), interactive runs included: the exit line's `wait <w> ms total, <wm> ms
-  max`.
+  (`PreferFastTrace | AllowCompaction`), its compaction tried once at its build frame + 3, committed (the exit line's
+  `blas` MiB, in no slot's charge). An entry undrawn for 600 Updates (since M9b one Update while the pool is over
+  budget) releases its BLAS, then its use; at M9a the buffers went with the mesh's last use, and since M9b they stay,
+  kept at zero uses, until the pool's LRU takes them under budget pressure (or the mesh is unloaded or replaced), so a
+  model drawn again re-uses them with no write and builds its BLAS anew. The budget is `ComputeGpuPoolBudgets`'
+  `Geometry` (576 MiB at the defaults). Same-tick publication costs the main thread a wait on DirectStorage in frame 1
+  (Demo and Blank about 33-38 ms in Development, most of it the device's first GPU queue) and at every later tick that
+  writes buffers (a mesh used for the first time, a replacement, and since M9b buffers the LRU released and a use asked
+  for again; a use of kept buffers writes nothing and waits for nothing), interactive runs included: the exit line's
+  `wait <w> ms total, <wm> ms max`.
 - **Placement** (decisions 28, 29; `Graphics/Render/RHI/GpuHeapAllocator.h`). Asset buffers and textures are placed:
   `CDevice::CreateBuffer` and `CreateTexture` take an `SGpuPlacement` naming a `CGpuHeapAllocator` the device owns
   (`CDevice::CreateHeapAllocator`: the texture pool's `"GpuTextures"`, the geometry pool's `"GpuGeometry"`, one per
@@ -1885,13 +1885,15 @@ references, was accepted with the limit under "Known limits".
 - **Shared BLAS records** (decision 15). A model's BLAS is a record of the pool, keyed by its mesh, the mesh's published
   version and the per-section opacity under the model's materials. The opacity signature (a hash of those flags) finds the
   record and the flags confirm it, so the models that draw one mesh with equal opacity share one BLAS: Demo's `Sphere`
-  and `Light 1` have one. A record is built once, compacted once at its build frame + 3, and committed (the exit line's
-  `blas` MiB, in no slot's charge), with the pre-M9a flags (`PreferFastTrace | AllowCompaction`). It goes with its last
-  model or with its mesh (`Remove`). Its last model goes when an entry undrawn for 600 Updates (one Update under geometry
-  budget pressure) releases its BLAS and then its use, or when the model's key changes (another mesh, a reload's new
-  version, other opacity), which lets the record go at once. The renderer's settings' Scene section ("BLAS <x> MB (<n>
-  compacted)", `SSceneStats::BlasCompacted`) counts the pool's compacted records (`CountCompactedBlases`; Demo 9), not
-  the models that name them.
+  and `Light 1` have one. A record is built once, its compaction tried once, at the first Update from its build frame +
+  3 on (the compacted copy kept only when it is smaller), and committed (the exit line's `blas` MiB, in no slot's
+  charge), with the pre-M9a flags (`PreferFastTrace | AllowCompaction`). It goes with its last model or with its mesh
+  (`Remove`). Its last model goes when an entry undrawn for 600 Updates (one Update under geometry budget pressure)
+  releases its BLAS and then its use, or when the model's key changes (another mesh, a reload's new version, other
+  opacity), which lets the record go at once. The renderer's settings' Scene section ("BLAS <x> MB (<n> compacted)",
+  `SSceneStats::BlasCompacted`) counts the pool's live records past that try (`CountCompactedBlases`, whether or not it
+  shrank them; Demo 9), not the models that name them; the exit line's `compacted` counts the tries that shrank a record
+  (Demo 9 too).
 - **The one BLAS queue and `BlasBuildsPerFrame`** (decisions 16, 18). `EnsureModel` only asks: `EnsureBlas` finds the
   model's record, or appends a new one to the pool's first-in-first-out queue, and never builds. Right after its loop the
   GPU scene's `Update` serves the queue (`ServeBlasQueue`, the one place a BLAS is built, in first-ask order, which is
