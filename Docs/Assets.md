@@ -1943,8 +1943,9 @@ references, was accepted with the limit under "Known limits".
   when the model is drawn again. Models that land in consecutive Updates (one an Update at `BlasBuildsPerFrame=1`)
   restart them in each, so the path-traced image stays noisier and darker until the last one has landed. Raster views
   and auto exposure keep their histories, because raster reads no acceleration structure. A model whose BLAS is built in
-  the Update it is first drawn restarts nothing, so at `BlasBuildsPerFrame=0`, and on the templates at the default 16,
-  nothing restarts.
+  the Update it is first drawn restarts none of them, so on the templates at the default 16 nothing restarts, and at
+  `BlasBuildsPerFrame=0` only a model drawn without a BLAS for another reason (its build failed, or its mesh has no RT
+  stream) restarts them, once a new version of its mesh gets one.
 - **The RT stream** (decision 18). Whether a mesh has an RT stream is `SMesh::Flags`' `HasRtStream`
   (`SGeometryStreams::bHasRtStream`, copied into the pool's version at Admit), never its CPU copy: it is the pool's only
   reader of it (serving and the idle test, `EnsureBlas`, the RT buffer's size). The pool sizes the RT buffer from the
