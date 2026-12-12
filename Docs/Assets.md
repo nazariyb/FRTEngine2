@@ -1787,9 +1787,10 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   30): a declared companion that a `Scan.Exclude` rule keeps out of the scan has no file row, since Exclude means "not
   an asset" and the scanner does not descend into an excluded folder, so neither the build service nor the companion
   feed sees its edits and its owner does not reload while the host runs (M9a's review: a restart picks the edit up,
-  as the build service stats a Translate step's companions itself). The cook still
-  ships such a companion ("Cooking and packages (M6)"); a warning when a declared companion resolves under
-  `Scan.Exclude` is an option for M10.
+  as the build service stats a Translate step's companions itself). The cook still lists such a companion, when it is a
+  file, with its converted owner in `Metadata/CookedSources.txt`, so a package leaves it out as it does every model
+  source ("Cooking and packages (M6)"); a warning when a declared companion resolves under `Scan.Exclude` is an option
+  for M10.
 - **Headless** (decision 37): `Development-Headless` and `Release-Headless` install no geometry pool; a mesh finalizes
   CPU-only and models load. A `Win64-Headless` cook writes its meshes without `RtVertices`.
 - **Host lines** (decision 44): the builds line's `translated` and `imports`, the idle line's `model` and `mesh`, the
