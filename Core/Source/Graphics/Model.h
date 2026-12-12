@@ -70,8 +70,9 @@ struct Comp_RenderModel
 {
 	assets::TAssetPtr<SRenderModel> Model;
 
-	// When false the model is skipped by both raster draw and AS build — used for
-	// portal visualization quads so they can be toggled off and not occlude rays.
+	// When false the model is skipped by both raster draw and AS build. A portal's entity
+	// ignores it: extraction shows its quad when the portal is enabled and the debug option
+	// bShowPortalMeshes is set (graphics::IsLegacyInstance, M9b decision 24).
 	bool bVisible = true;
 
 	// TODO: material overrides, bone pose, per-instance params.
