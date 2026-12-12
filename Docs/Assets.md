@@ -1833,8 +1833,9 @@ each merged and compared on its own: C1 portal quads at `BuildWorld` and read-on
 deduplication, C3 the geometry LRU and the cross-pool rule, C4 shared BLAS records and the one BLAS queue, C5 the BLAS
 count and inactive TLAS instances. Every comparison (raster byte for byte in Debug and Development from an empty and
 three warm DDCs, the lit capture, path tracing between IEEE-strict builds in both orders, a motion run, GPU-based
-validation for C4 and C5, and the capture-frame, scene-statistics, idle, exit and module-reload lines) found every image
-identical at the defaults; only the counts below moved, each as derived. C5 at `BlasBuildsPerFrame=1`, judged against converged
+validation for C4 and C5, and the capture-frame, scene-statistics, idle, exit and module-reload lines) found every judged
+image identical at the defaults (plain path tracing, which the driver varies from run to run, is reported only); only the
+counts below moved, each as derived. C5 at `BlasBuildsPerFrame=1`, judged against converged
 references, was accepted with the limit under "Known limits".
 
 - **Kept buffers** (decisions 4, 6, 8; `Graphics/Render/Scene/GpuGeometryPool.h`). A mesh's buffers stay when its last
@@ -1882,8 +1883,9 @@ references, was accepted with the limit under "Known limits".
   `blas` MiB, in no slot's charge), with the pre-M9a flags (`PreferFastTrace | AllowCompaction`). It goes with its last
   model or with its mesh (`Remove`). Its last model goes when an entry undrawn for 600 Updates (one Update under geometry
   budget pressure) releases its BLAS and then its use, or when the model's key changes (another mesh, a reload's new
-  version, other opacity), which lets the record go at once. The editor's Scene panel's "BLAS <MiB> (<N> compacted)"
-  counts the pool's records (`CountCompactedBlases`; Demo 9), not the models that name them.
+  version, other opacity), which lets the record go at once. The renderer's settings' Scene section ("BLAS <x> MB (<n>
+  compacted)", `SSceneStats::BlasCompacted`) counts the pool's compacted records (`CountCompactedBlases`; Demo 9), not
+  the models that name them.
 - **The one BLAS queue and `BlasBuildsPerFrame`** (decisions 16, 18). `EnsureModel` only asks: `EnsureBlas` finds the
   model's record, or appends a new one to the pool's first-in-first-out queue, and never builds. Right after its loop the
   GPU scene's `Update` serves the queue (`ServeBlasQueue`, the one place a BLAS is built, in first-ask order, which is
