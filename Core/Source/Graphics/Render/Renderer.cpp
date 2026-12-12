@@ -993,7 +993,11 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	// on answering; once a path reaches it, that light fades over the usual AccumulationFrames window. Clearing the cache
 	// drops all of it, but in decision 43's early-motion run a cache cleared in any frame from the second on, with or
 	// without a landing, left the darkest block of Demo's tapestry about 3% darker at frame 64, outside the run's noise
-	// band (M9b K2G's result).
+	// band (M9b K2G's result). Models that land in consecutive Updates (one an Update at BlasBuildsPerFrame=1) restart all
+	// three in each of them, so the path-traced image stays noisier and darker until the last one has landed: after Demo's
+	// eight, in frames 2-9, frame 10's mean is 0.88 of the parent's and frame 18's 0.94. That is a known limit of a small
+	// count. The restarts are not coalesced into one: histories kept through the run would keep, until its end, the light
+	// that went through the models landed so far.
 	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
 	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
 	SRadianceCacheSettings& cacheSettings = View.PathTracer->RadianceCache.Settings;
