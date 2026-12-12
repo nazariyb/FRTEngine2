@@ -1849,14 +1849,17 @@ references, was accepted with the limit under "Known limits".
   in use leaves the published version drawn until it is written, so should the last use go first, that version is kept
   until a use writes the replacement. `Remove` (the mesh unloaded) and the detach release everything, as before.
 - **The LRU and the one eviction order** (decision 5; `Assets/Runtime/EvictionOrder.h`). The pool's LRU releases kept
-  buffers only under pressure: in `TickCpu` while the pool is over its budget, and in `Trim` up to the bytes asked (a
-  Shutdown trim releases every kept version). It goes least recently used first, by the one comparator
-  `assets::EvictsBefore`: load priority (Background for a kept copy), last used (its kept tick), cost (its charge), the
-  owner's id, then its slot's index and generation, each ascending, so the order is a function of frames and data only.
-  The manager's walk over Cached slots sorts through it too, nothing else orders evictions, and `assets::IsOverBudget`
-  (resident bytes above the budget) is the one over-budget test. An LRU release drops the charge at once and destroys
-  the buffers at the next GPU tick; the slot stays Ready with its CPU streams, and the next use writes them again from
-  those. Over budget with nothing kept costs one comparison more, never a sort.
+  buffers only under pressure: in `TickCpu` while the pool is over its budget, and in `Trim` until the bytes asked are
+  freed, a whole kept version at a time, so it may free more (a Shutdown trim releases every kept version). It goes
+  least recently used first, by the one comparator `assets::EvictsBefore`: load priority (Background for a kept copy),
+  last used (its kept tick), cost (its charge), the owner's id, then its slot's index and generation, each ascending, so
+  the order is a function of frames and data only. The manager's walk over Cached slots sorts through it too, nothing
+  else orders evictions, and `assets::IsOverBudget` (resident bytes above the budget) is the one over-budget test. An
+  LRU release drops the charge at once and hands the buffers to the device at the next GPU tick, which destroys them
+  behind the frame's fence. It leaves the mesh's slot as it was, with its CPU streams, from which the next use writes
+  them again: Ready while something holds the mesh, or Cached (a kept mesh whose model went Cached: the GPU scene's use
+  is by handle, not a ref), which the manager's walks may then evict. Over budget with nothing kept costs one comparison
+  more, never a sort.
 - **One pressure sequence** (decision 5). The pool's LRU first (`TickCpu`, among Pump step 8's pool ticks), then the
   manager's walk over the pool's Cached mesh slots (`EvictCachedOf`: a mesh's unload frees its buffers and BLAS records
   with its CPU charge); `Trim` through `CEngineAccess::TrimPool` (dev) runs the same order, the pool's `Trim` first, then
