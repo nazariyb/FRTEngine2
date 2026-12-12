@@ -23,11 +23,12 @@
 //   write fires nothing (in-process, started with bVisible != bShowPortalMeshes, so M9a's write would fire it: seen failing
 //   with M9a's two lines put back).
 // The instance lists are the scene's frame instances, read after each extraction through CGpuSceneTestAccess::FrameInstances
-// (BeginFrame clears them, AddInstance appends), so those checks run in every configuration, Release included (decision 36's
-// Release rule: no dev seam), as do the slot, handle, bVisible, pool and mesh checks and decision 24's rule itself
-// (graphics::IsLegacyInstance, which extraction reads), over Demo's setup against M9a's. Only the test hook's cases are dev
-// builds'. Seen failing in Release with extraction's legacy loop reading bVisible in place of IsLegacyInstance: the three
-// instance-list cases failed and the rule's own case passed. Not in Headless, whose Core has no WorldExtraction.
+// (BeginFrame clears them, AddInstance appends each that has a model and a valid handle), so those checks run in every
+// configuration, Release included (decision 36's Release rule: no dev seam), as do the slot, handle, bVisible, pool and mesh
+// checks and decision 24's rule itself (graphics::IsLegacyInstance, which extraction reads), over Demo's setup against
+// M9a's. Only the test hook's cases are dev builds'. Seen failing in Release with extraction's legacy loop reading bVisible
+// in place of IsLegacyInstance: the three instance-list cases failed and the rule's own case passed. Not in Headless, whose
+// Core has no WorldExtraction.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
