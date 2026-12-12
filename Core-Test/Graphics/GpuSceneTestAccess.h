@@ -210,18 +210,12 @@ public:
 			Scene.bGeometryTableDirty = true;
 			result.bChanged = true;
 		}
-		Scene.Geometry.UpdateCompaction(Render);
-		const uint32 blasBuiltBefore = Scene.Geometry.GetStats().BlasBuilt;
-		for (const graphics::SSceneInstance& instance : Scene.FrameInstances)
-		{
-			(void)Scene.EnsureModel(Render, instance, result.bChanged);
-		}
-		Scene.ServeBlases(Render);
+		// Update's own model work (compactions, the EnsureModel loop, ServeBlases, the BlasBuilt check, the undrawable
+		// instances dropped), so the order and the landing's bChanged are the production sequence's, not a copy.
+		Scene.UpdateModelEntries(Render, result.bChanged);
 		result.bDeferredBlasLanded = Scene.HasDeferredBlasLanded();
-		result.bChanged = result.bChanged || Scene.Geometry.GetStats().BlasBuilt != blasBuiltBefore;
 		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
 		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
-		Scene.DropUndrawableInstances();
 		for (const graphics::SSceneInstance& instance : Scene.FrameInstances)
 		{
 			const bool bBlas = HasBlas(Scene.Models[instance.ModelHandle]);

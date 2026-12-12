@@ -199,8 +199,9 @@ public:
 	// restarts (decision 17), nor does auto exposure. It follows the model, not its record: a model whose key changed while
 	// its record waited (a republished mesh, an opacity flip) lands through its new record, built in its first serve, and a
 	// record built while its model was not drawn lands in the Update that draws the model with it again. A model whose BLAS
-	// is built in the Update it is first an instance never raises it: no model at BlasBuildsPerFrame 0, and no model of the
-	// templates at the default 16.
+	// is built in the Update it is first an instance never raises it, so no model of the templates raises it at the default
+	// 16; at BlasBuildsPerFrame 0 only a model drawn without a BLAS for another reason (its build failed, or its mesh has no
+	// RT stream) raises it, once a new version of its mesh gets one.
 	[[nodiscard]] bool HasDeferredBlasLanded () const { return bDeferredBlasLanded; }
 	// The Updates run so far (one per rendered frame).
 	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
@@ -416,6 +417,11 @@ private:
 	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record
 	// queued past this Update, or failed), an inactive TLAS instance (M9b decision 17).
 	void DropUndrawableInstances ();
+	// Update's model work, after the residency tick's publications and before ReleaseUndrawnModels, in this order: the
+	// compactions due (UpdateCompaction), the EnsureModel loop over the frame instances, ServeBlases, the BlasBuilt check (a
+	// BLAS built this Update sets bOutChanged, so a deferred build's landing changes the scene) and DropUndrawableInstances.
+	// One member so the Core-Test seam (CGpuSceneTestAccess::UpdateModels) runs Update's own sequence, not a copy of it.
+	void UpdateModelEntries (CRenderContext& Context, bool& bOutChanged);
 	// The geometry table's rows, as Update rebuilds them when the table or a material row is dirty: one contiguous range per
 	// model of ModelOrder (the frame instances' models by first use), a row per section of the model's published version (its
 	// SRVs, offsets, material row and flags), and each entry's GeometryBase and EmissiveTriangleCount. A section registers its

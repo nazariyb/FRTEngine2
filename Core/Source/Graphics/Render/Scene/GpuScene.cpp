@@ -1053,6 +1053,34 @@ uint32 CGpuScene::EnsureMaterial (assets::HAsset MaterialSlot, bool& bOutChanged
 	return entry.Index;
 }
 
+void CGpuScene::UpdateModelEntries (CRenderContext& Context, bool& bOutChanged)
+{
+	// Compactions due this Update (a record's build frame + MaxFramesInFlight + 1, decision 30; once per record, M9b decision
+	// 15), in the order the records were made, before the builds, so each model's BLAS read below is the one the TLAS names.
+	Geometry.UpdateCompaction(Context);
+	// Models: each drawn model's published buffers and BLAS record (decisions 30, 33; M9b decisions 15, 16), the records asked
+	// for in instance order and the queue served right after the loop (at most BlasBuildsPerFrame builds), then each entry's
+	// BLAS read from the pool. A model whose mesh has no published buffers (empty, failed, not yet published) is no instance
+	// this frame: no draw, no TLAS instance (decision 25). One with published buffers and no BLAS (its record waits in the
+	// queue, or its build failed) is drawn in raster and is an inactive TLAS instance, a null BLAS that no ray hits (M9b
+	// decision 17): raster reads no acceleration structure, so no raster pixel waits for a BLAS, and the TLAS instance index
+	// stays the instance buffer's. A BLAS built this Update changes the scene (its count read once here: GetStats walks every
+	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does. A model
+	// that was an inactive instance and has its BLAS now also restarts the real-time path-traced histories
+	// (HasDeferredBlasLanded, set by ServeBlases; M9b decision 43 item 6).
+	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
+	for (const SSceneInstance& instance : FrameInstances)
+	{
+		EnsureModel(Context, instance, bOutChanged);
+	}
+	ServeBlases(Context);
+	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
+	{
+		bOutChanged = true;
+	}
+	DropUndrawableInstances();
+}
+
 bool CGpuScene::Update (CRenderContext& Context)
 {
 	++FrameNumber;
@@ -1111,30 +1139,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 		}
 	}
 
-	// Compactions due this Update (a record's build frame + MaxFramesInFlight + 1, decision 30; once per record, M9b decision
-	// 15), in the order the records were made, before the builds, so each model's BLAS read below is the one the TLAS names.
-	Geometry.UpdateCompaction(Context);
-	// Models: each drawn model's published buffers and BLAS record (decisions 30, 33; M9b decisions 15, 16), the records asked
-	// for in instance order and the queue served right after the loop (at most BlasBuildsPerFrame builds), then each entry's
-	// BLAS read from the pool. A model whose mesh has no published buffers (empty, failed, not yet published) is no instance
-	// this frame: no draw, no TLAS instance (decision 25). One with published buffers and no BLAS (its record waits in the
-	// queue, or its build failed) is drawn in raster and is an inactive TLAS instance, a null BLAS that no ray hits (M9b
-	// decision 17): raster reads no acceleration structure, so no raster pixel waits for a BLAS, and the TLAS instance index
-	// stays the instance buffer's. A BLAS built this Update changes the scene (its count read once here: GetStats walks every
-	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does. A model
-	// that was an inactive instance and has its BLAS now also restarts the real-time path-traced histories
-	// (HasDeferredBlasLanded, set by ServeBlases; M9b decision 43 item 6).
-	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
-	for (const SSceneInstance& instance : FrameInstances)
-	{
-		EnsureModel(Context, instance, bChanged);
-	}
-	ServeBlases(Context);
-	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
-	{
-		bChanged = true;
-	}
-	DropUndrawableInstances();
+	// The models' work: compactions, the EnsureModel loop, the queue served, the BlasBuilt check and the undrawable
+	// instances dropped, in that order (UpdateModelEntries; M9b decisions 15-17).
+	UpdateModelEntries(Context, bChanged);
 
 	// Evict models nobody has drawn for a while (e.g. destroyed entities).
 	ReleaseUndrawnModels();

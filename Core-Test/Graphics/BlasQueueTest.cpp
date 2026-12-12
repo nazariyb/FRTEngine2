@@ -8,7 +8,9 @@
 // - EnsureBlas never builds; ServeBlasQueue builds the queue in first-ask order (the order the models asked, not the meshes'
 //   use order), and a record asked for in a later Update after the ones of an earlier one.
 // - A BLAS ServeBlasQueue built is named by the same Update's TLAS instance: the GPU scene reads each frame instance's BLAS
-//   from the pool after serving (decision 16, [17]), so the model is an instance in the Update its BLAS was built.
+//   from the pool after serving (decision 16, [17]), so the Update that builds the BLAS is the one whose TLAS instance names
+//   it (its model entry holds the built structure); without that read the model would still be an instance (a published
+//   model is one whatever its BLAS, decision 17), an inactive one until the next Update.
 // - A scene Update with no residency tick still serves: a model drawn again over its kept mesh (its BLAS went with its
 //   entry, M9b decision 6) gets its BLAS built in that Update, with no write.
 // - IsIdle is false while a record waits in the queue and true once it is served (decision 18); BlasQueued counts it.
@@ -38,8 +40,10 @@
 // Invariants (K2F's, decision 43 item 6: the signal that restarts the path-traced histories when a model's BLAS lands):
 // - The GPU scene's HasDeferredBlasLanded is raised in an Update in which a frame instance's model gets the BLAS it lacked
 //   the last time it was an instance (an inactive instance, drawn in raster): in each Update that lands one (several in
-//   consecutive Updates each raise it), never for a model whose BLAS is built in the Update it is first an instance (so
-//   never at N = 0), never for a failed build, and not carried into the next Update.
+//   consecutive Updates each raise it), never for a model whose BLAS is built in the Update it is first an instance (so on
+//   the templates never at the default 16, and at N = 0 only for a model drawn without a BLAS for another reason - its build
+//   failed, or its mesh has no RT stream - once a new version of its mesh gets one), never for a failed build, and not
+//   carried into the next Update.
 // - It follows the model, not its record's wait: a model whose key changed while its record waited lands when its new
 //   record is built, in that record's first serve; a record built while its model is not drawn raises nothing then, and
 //   lands in the Update that draws the model with it again.
@@ -994,9 +998,13 @@ TEST(BlasQueueTest, TheRtStreamIsTheFlagNeverTheCpuCopy)
 // ---------------- The GPU scene's read after serving ----------------
 
 // [17]: a BLAS ServeBlasQueue built is named by the TLAS instance of the Update that built it: the scene reads each frame
-// instance's BLAS from the pool after serving, so the model is an instance in that Update (and its entry holds the built
-// structure: here the fake's bytes). Seen failing with that read removed (the entry keeping EnsureBlas's answer, null while
-// queued): no instance in the Update that built the BLAS, one in the next.
+// instance's BLAS from the pool after serving, so that Update's instance names it (its entry holds the built structure:
+// here the fake's bytes). Before it the model is no instance because nothing is published yet; at the default its mesh
+// publishes in the Update its record is built. Seen failing with that read removed (the entry keeping EnsureBlas's answer,
+// null while queued): the model is still an instance in the Update that built the BLAS, an inactive one (decision 17), so
+// TlasInstances is 1 all the same and the case fails on the entry's BLAS (bBlas false, BlasBytes 0). The scene's part
+// runs Update's own model sequence (CGpuScene::UpdateModelEntries through CGpuSceneTestAccess::UpdateModels): seen failing
+// too with ServeBlases moved above the EnsureModel loop in that member (nothing built in the Update that published).
 TEST(BlasQueueTest, ABlasTheQueueBuiltIsNamedByTheTlasInstanceOfTheUpdateThatBuiltIt)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1012,7 +1020,7 @@ TEST(BlasQueueTest, ABlasTheQueueBuiltIsNamedByTheTlasInstanceOfTheUpdateThatBui
 		bBuilt = world.Stats().BlasBuilt != 0u;
 		if (!bBuilt)
 		{
-			EXPECT_EQ(update.TlasInstances, 0u) << "frame " << frame << ": nothing built yet";
+			EXPECT_EQ(update.TlasInstances, 0u) << "frame " << frame << ": not published yet";
 			continue;
 		}
 		EXPECT_EQ(world.Stats().BlasBuilt, 1u);
@@ -1117,11 +1125,12 @@ struct SFanScene
 };
 
 // The same three fans drawn for eight Updates at BlasBuildsPerFrame Count (bFailTheFirstWaitingBuild: the fake fails the
-// first build after the publishing Update's): per Update, the scene's HasDeferredBlasLanded, its TLAS instance count and the
-// pool's BlasDeferred after it.
+// first build after the publishing Update's): per Update, the scene's HasDeferredBlasLanded, whether the Update changed the
+// scene (UpdateModels' bChanged, Update's own rule), its TLAS instance count and the pool's BlasDeferred after it.
 struct SThreeFans
 {
 	std::vector<bool> Landed;
+	std::vector<bool> Changed;
 	std::vector<uint32> Instances;
 	std::vector<uint32> Deferred;
 	uint32 BlasBuilt = 0u;
@@ -1136,6 +1145,7 @@ SThreeFans DrawThreeFans (uint32 Count, bool bFailTheFirstWaitingBuild)
 	{
 		const CGpuSceneTestAccess::SModelUpdate update = scene.World.Frame(scene.Instances);
 		drawn.Landed.push_back(update.bDeferredBlasLanded);
+		drawn.Changed.push_back(update.bChanged);
 		drawn.Instances.push_back(update.TlasInstances);
 		drawn.Deferred.push_back(scene.World.Stats().BlasDeferred);
 		EXPECT_EQ(update.bDeferredBlasLanded, scene.World.Scene.HasDeferredBlasLanded());
@@ -1164,9 +1174,12 @@ size_t PublishingUpdate (const SThreeFans& Drawn)
 // in the publishing Update (its one build is the first model's, an instance with its BLAS from its first Update), true in
 // each of the next two (two landings in consecutive Updates, each raising it), and false again once every model has its BLAS
 // (not carried over), every true Update one BlasDeferred increment; at 0 (unlimited) all three are built in the publishing
-// Update and it never reads true. Seen failing with the flag never raised (false in the two landing Updates), with it kept
-// from Update to Update (true after the last landing), with an entry's inactive mark never cleared (true after it), and with
-// a new entry taken for an inactive instance (true in the publishing Update, at 0 too).
+// Update and it never reads true. From the publishing Update on, an Update changes the scene (bChanged: the path tracer's
+// accumulation restarts) when it publishes or lands a BLAS, and not after the last landing. Seen failing with the flag never
+// raised (false in the two landing Updates), with it kept from Update to Update (true after the last landing), with an
+// entry's inactive mark never cleared (true after it), and with a new entry taken for an inactive instance (true in the
+// publishing Update, at 0 too); and, for bChanged, with CGpuScene::UpdateModelEntries' BlasBuilt check moved above its
+// ServeBlases (Update's own sequence, which UpdateModels runs: false in both landing Updates at 1).
 TEST(BlasQueueTest, TheSceneReportsADeferredLandingInEachUpdateThatBuildsOneAndNeverAtZero)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1182,6 +1195,11 @@ TEST(BlasQueueTest, TheSceneReportsADeferredLandingInEachUpdateThatBuildsOneAndN
 		EXPECT_EQ(one.Deferred[update], update <= published ? 0u : update == published + 1u ? 1u : 2u) << "Update " << update << " at 1";
 		EXPECT_FALSE(unlimited.Landed[update]) << "Update " << update << " at 0";
 		EXPECT_EQ(unlimited.Deferred[update], 0u) << "Update " << update << " at 0";
+		if (update >= published)
+		{
+			EXPECT_EQ(static_cast<bool>(one.Changed[update]), update == published || bLanding) << "Update " << update << " at 1: a landing changes the scene";
+			EXPECT_EQ(static_cast<bool>(unlimited.Changed[update]), update == published) << "Update " << update << " at 0";
+		}
 	}
 	EXPECT_EQ(one.BlasBuilt, 3u);
 	EXPECT_EQ(unlimited.BlasBuilt, 3u);

@@ -50,12 +50,15 @@
  * decision 4): the published version stays published and charged, kept, with the TickSerial of that RemoveGpuUse as its
  * kept tick (a version still being written is kept once it publishes, with that tick; a queued one is unqueued), and a new
  * use re-uses it with no write. The pool's LRU (decision 5) releases kept versions only under budget pressure, in TickCpu
- * while the pool is over budget and in Trim up to the bytes asked, least recently used first through EvictsBefore
+ * while the pool is over budget and in Trim until the bytes asked are freed, a whole kept version at a time, so it may free
+ * more (a Shutdown trim releases every kept version), least recently used first through EvictsBefore
  * (Assets/Runtime/EvictionOrder.h: { Background, kept tick, charged bytes, owner id, slot index and generation }), each a
- * pool-only release (the charge drops at once, the buffers go at the next GPU tick, the slot stays Ready with its CPU
- * streams, written again from them at its next use). A replacement's Admit releases a kept version (it is stale, decision
- * 8), and so do Remove and the detach. A kept version has no BLAS (decision 6): the GPU scene releases a model's BLAS before
- * its use. KeptBytes and the entries' kept charges follow every change of uses, state and charge (SyncKept).
+ * pool-only release (the charge drops at once, the buffers go at the next GPU tick) that leaves the mesh's slot as it was,
+ * with its CPU streams, written again from them at its next use: Ready while something holds the mesh, or Cached (a kept
+ * mesh whose model went Cached: the GPU scene's use is by handle, not a ref), which the manager's walks may then evict. A
+ * replacement's Admit releases a kept version (it is stale, decision 8), and so do Remove and the detach. A kept version
+ * has no BLAS (decision 6): the GPU scene releases a model's BLAS before its use. KeptBytes and the entries' kept charges
+ * follow every change of uses, state and charge (SyncKept).
  *
  * The GPU tick (TickGpu, after the GpuTextures pool's, inside CGpuScene::Update):
  *  1. the batches reported since the last tick (a batch only outlives its tick past decision 26's bound): each written
@@ -1226,10 +1229,11 @@ struct CGpuGeometryPool::SImpl
 	 * slot index and generation }: a GPU use carries no priority, and writing a version again costs its bytes, no I/O),
 	 * each released while More(bytes freed so far) holds. A release is a pool-only one: the charge drops now, the buffers go
 	 * to PendingReleases (destroyed at the next TickGpu, behind the fences), the version is Admitted again with its CPU
-	 * streams, so the slot stays Ready and the next use writes it again from them. No built (or failed) BLAS record names a
-	 * kept version (decision 6: the GPU scene releases a model's BLAS before its use, and a shared record goes with its last
-	 * model; serving builds none over a mesh with no GPU use, IsBuildable), so none goes with it; a record still queued over
-	 * it is dropped unbuilt when served (decision 16). Returns the bytes freed.
+	 * streams, and the next use writes it again from them. The owner slot is left as it was: Ready while something holds the
+	 * mesh, or Cached (a kept mesh whose model went Cached), which the manager's walks may then evict. No built (or failed)
+	 * BLAS record names a kept version (decision 6: the GPU scene releases a model's BLAS before its use, and a shared record
+	 * goes with its last model; serving builds none over a mesh with no GPU use, IsBuildable), so none goes with it; a record
+	 * still queued over it is dropped unbuilt when served (decision 16). Returns the bytes freed.
 	 */
 	template <typename TMore>
 	uint64 ReleaseKept (TMore&& More)
@@ -2342,7 +2346,8 @@ assets::SGeometryPoolStats CGpuGeometryPool::GetStats () const
 	}
 	// M9b decision 34's figures now: the kept entries' charges (kept up to date as they move, checked against the walk above),
 	// and the BLAS queue's records serving would build (IsIdle's), those BlasBuildsPerFrame left for a later Update among
-	// them. LruReleases and BlasDeferred (the builds that waited: ServeBlasQueue's) are counted in Stats.
+	// them. LruReleases and BlasDeferred (ServeBlasQueue's: the successful builds of records that waited at least one Update;
+	// a failed build counts in neither BlasBuilt nor BlasDeferred) are counted in Stats.
 	frt_assert(keptBytes == impl.KeptBytes);
 	stats.KeptBytes = impl.KeptBytes;
 	stats.BlasQueued = static_cast<uint32>(std::count_if(impl.BlasQueue.begin(), impl.BlasQueue.end(),
