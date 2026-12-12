@@ -982,12 +982,14 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	// temporal upscaler's and the world-space radiance cache's, which no history reset clears. They restart here, in
 	// path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and post, auto exposure
 	// included, keep bResetHistory. Never at the default count, which defers no build on the templates.
-	// The denoiser's and the upscaler's histories start over. The radiance cache keeps its cells and restarts their running
-	// means instead: this frame's resolve blends with a one-frame window, so every cell sampled this frame holds only this
-	// frame's light, and a cell no update path reaches keeps its value until one does or it is evicted. Clearing the cache
-	// drops the stale light too, but in decision 43's early-motion run a cache cleared in any frame from the second on, with
-	// or without a landing, left the darkest block of Demo's tapestry about 3% darker at frame 64, outside the run's noise
-	// band (M9b K2G's result).
+	// The denoiser's and the upscaler's histories start over. The radiance cache keeps its cells and restarts their
+	// running means instead: this frame's resolve blends with a one-frame window, so a cell sampled this frame keeps only
+	// this frame's samples. The restart is partial: this frame's samples can carry stale light through update paths that
+	// end on a warm cell (feedback reads the cache before the resolve), and a cell no update path reaches this frame keeps
+	// its light at full weight and goes on answering; once a path reaches it, that light fades over the usual
+	// AccumulationFrames window. Clearing the cache drops all of it, but in decision 43's early-motion run a cache cleared
+	// in any frame from the second on, with or without a landing, left the darkest block of Demo's tapestry about 3%
+	// darker at frame 64, outside the run's noise band (M9b K2G's result).
 	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
 	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
 	SRadianceCacheSettings& cacheSettings = View.PathTracer->RadianceCache.Settings;
