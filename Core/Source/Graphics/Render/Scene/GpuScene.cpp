@@ -543,8 +543,10 @@ void CGpuScene::ServeBlases (CRenderContext& Context)
 	// EnsureModel; at most BlasBuildsPerFrame records, the rest first in the next Update), then each frame instance's entry
 	// with published buffers reads its record's BLAS as the pool holds it now. An entry whose record is not built (queued past
 	// this Update, or failed) keeps no BLAS and is drawn in raster, an inactive TLAS instance (M9b decision 17); one with
-	// nothing published asked for none (EnsureModel released its record).
-	Geometry.ServeBlasQueue(Context);
+	// nothing published asked for none (EnsureModel released its record). A build that waited past the Update that asked
+	// for it lands now in a scene the path-traced histories saw without it: the renderer restarts them
+	// (HasDeferredBlasLanded, M9b decision 43 item 6). Every Update serves once, so the flag is set here, never carried over.
+	bDeferredBlasLanded = Geometry.ServeBlasQueue(Context) > 0u;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		SModelEntry& entry = Models[instance.ModelHandle];
@@ -1111,7 +1113,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 	// queue, or its build failed) is drawn in raster and is an inactive TLAS instance, a null BLAS that no ray hits (M9b
 	// decision 17): raster reads no acceleration structure, so no raster pixel waits for a BLAS, and the TLAS instance index
 	// stays the instance buffer's. A BLAS built this Update changes the scene (its count read once here: GetStats walks every
-	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does.
+	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does, and it
+	// also restarts the real-time path-traced histories (HasDeferredBlasLanded, set by ServeBlases; M9b decision 43 item 6).
 	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
 	for (const SSceneInstance& instance : FrameInstances)
 	{

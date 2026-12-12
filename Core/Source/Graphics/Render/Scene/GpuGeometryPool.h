@@ -287,8 +287,11 @@ public:
 	// the queue unbuilt and counts nothing, as does one whose mesh has no GPU use (decision 6). A build by a later call than
 	// the first after its record joined the queue waited, and counts in GetStats().BlasDeferred (decision 34). CGpuScene::Update
 	// calls it once per Update, right after its EnsureModel loop, so a BLAS built this Update is in this Update's TLAS.
-	// Compactions are not builds.
-	void ServeBlasQueue (CRenderContext& Render);
+	// Compactions are not builds. Returns this call's builds that waited and succeeded (its BlasDeferred increments): 0 at
+	// BlasBuildsPerFrame 0, for a build in the first call after its record joined the queue and for a failed build. The GPU
+	// scene reports them (CGpuScene::HasDeferredBlasLanded), so the renderer restarts the path-traced histories that
+	// gathered light while their models had no BLAS (M9b decision 43 item 6, K2F).
+	uint32 ServeBlasQueue (CRenderContext& Render);
 	// Model's BLAS as the pool holds it now (M9b decision 16): the entry of the record Model names when that record is built,
 	// else null (none, queued, failed, or an unknown model). Reads only: the GPU scene's refresh after ServeBlasQueue.
 	[[nodiscard]] const SBlasEntry* FindBlas (assets::HAsset Model) const;

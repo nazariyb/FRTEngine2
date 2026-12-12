@@ -975,6 +975,19 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	const bool bReference = Profile.Frame.Mode == EPathTracingMode::Reference;
 	SPathTracerTargets& targets = View.PathTracer->GetTargets();
 
+	// A BLAS that waited in the GpuGeometry pool's queue landed in this frame's TLAS (asset-manager M9b decision 43 item 6;
+	// set by this frame's PrepareScene, so a view not rendered this frame starts over anyway when it comes back): its model
+	// had no surface in the path-traced scene while it waited, so the real-time histories gathered light that went through
+	// it - the denoiser's, the temporal upscaler's and the world-space radiance cache's, which no history reset clears. They
+	// restart here, in path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and
+	// post, auto exposure included, keep bResetHistory. Never at the default count, which defers no build on the templates.
+	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
+	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
+	if (bBlasLanded)
+	{
+		View.PathTracer->RadianceCache.RequestClear();
+	}
+
 	const bool bTargetReached = bReference && Profile.Frame.ReferenceSampleTarget > 0u &&
 		View.AccumulationFrames > 0u && View.AccumulatedSamples > Profile.Frame.ReferenceSampleTarget;
 	if (!bTargetReached)
@@ -1008,7 +1021,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 			inputs.NormalRoughness = &targets.NormalRoughness;
 			inputs.ViewZ = &targets.ViewZ;
 			inputs.MotionVectors = &targets.MotionVectors;
-			inputs.bResetHistory = bResetHistory;
+			inputs.bResetHistory = bResetTracedHistory;
 			View.Denoiser->Execute(Context, inputs);
 			DumpTargets(*Capture, Context, View, { { "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
 				{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
@@ -1028,7 +1041,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	up.MotionVectors = &targets.MotionVectors;
 	up.JitterX = View.FrameConstants.Jitter.x;
 	up.JitterY = View.FrameConstants.Jitter.y;
-	up.bResetHistory = bResetHistory;
+	up.bResetHistory = bResetTracedHistory;
 	up.Exposure = View.PostProcess->GetLastExposure();
 	if (bReference)
 	{

@@ -190,6 +190,13 @@ public:
 	// every view's histories restart (CRenderer::PrepareScene's ResetAccumulation). An entry the Update created does not
 	// count.
 	[[nodiscard]] bool HasMaterialVersionChanged () const { return bMaterialVersionChanged; }
+	// Whether the last Update built a BLAS that had waited in the GpuGeometry pool's queue past the Update that asked for it
+	// (a deferred build, SGeometryPoolStats::BlasDeferred; M9b decision 43 item 6, K2F): never at BlasBuildsPerFrame 0, and
+	// not for a build in the first serve after its ask or a failed one. Its model was drawn in raster meanwhile but had no
+	// surface in the TLAS, so the path-traced histories hold light gathered without it - the denoiser's, the radiance
+	// cache's and, in a path-traced frame, the temporal upscaler's - and CRenderer::RecordRaytracing restarts them in this
+	// frame. Raster reads no acceleration structure, so nothing raster uses restarts (decision 17), nor does auto exposure.
+	[[nodiscard]] bool HasDeferredBlasLanded () const { return bDeferredBlasLanded; }
 	// The Updates run so far (one per rendered frame).
 	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
 #if FRT_WITH_DEV_TOOLS
@@ -391,7 +398,8 @@ private:
 	SModelEntry& EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged);
 	// Right after the EnsureModel loop (M9b decision 16): the pool's one BLAS build site (ServeBlasQueue), then each frame
 	// instance's model entry given its record's BLAS as the pool holds it now (FindBlas), so a BLAS built this Update is in
-	// this Update's TLAS, and the BlasBuilt check that follows sees it.
+	// this Update's TLAS, and the BlasBuilt check that follows sees it. Sets HasDeferredBlasLanded from what the serve built
+	// (decision 43 item 6): every Update serves, so the flag is the Update's own.
 	void ServeBlases (CRenderContext& Context);
 	// After ServeBlases: the frame instances whose model has nothing published this Update go (no draw, no TLAS instance,
 	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record
@@ -527,6 +535,7 @@ private:
 	uint64 InstanceHash = 0u;
 	bool bMaterialTableDirty = true;
 	bool bMaterialVersionChanged = false;   // HasMaterialVersionChanged, set by the Update in progress
+	bool bDeferredBlasLanded = false;       // HasDeferredBlasLanded, set by the Update in progress (ServeBlases)
 #if FRT_WITH_DEV_TOOLS
 	bool bMaterialEntriesCheckRequested = false;                        // RequestMaterialEntriesCheck, for the next Update
 	std::optional<SMaterialEntriesCheck> RequestedMaterialEntriesCheck;   // what that Update's check found

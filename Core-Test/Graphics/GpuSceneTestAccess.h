@@ -18,9 +18,10 @@
 // instances, the geometry-use pass, then Tick (the test's residency tick: the streamable manager's TickGpu, which ticks the
 // scene's GpuGeometry pool; a no-op Tick is an Update without one), the pool's publications, the due compactions, EnsureModel
 // for each instance (its BLAS record found or queued), the scene's ServeBlases (M9b decision 16: the pool's one build site,
-// then each entry's BLAS read again), the scene's DropUndrawableInstances (the instances without published buffers dropped:
-// no draw, no TLAS instance, decision 25; one with published buffers and no BLAS stays, drawn in raster and an inactive TLAS
-// instance, M9b decision 17), and the 600-frame rule over the model entries. Its result counts the TLAS instances left, and lists
+// then each entry's BLAS read again; it also sets the scene's HasDeferredBlasLanded, M9b decision 43 item 6, which the result
+// reports), the scene's DropUndrawableInstances (the instances without published buffers dropped: no draw, no TLAS
+// instance, decision 25; one with published buffers and no BLAS stays, drawn in raster and an inactive TLAS instance, M9b
+// decision 17), and the 600-frame rule over the model entries. Its result counts the TLAS instances left, and lists
 // them in the TLAS's order (each one's key and model, and whether it names a BLAS: over the fake device, which hands out no
 // nvrhi structure, a BLAS the pool built shows as its bytes). EmissiveTriangles then builds the geometry table's rows over
 // those instances with the scene's own code (BuildGeometryRows, which Update runs next): what each registers in the light
@@ -182,6 +183,9 @@ public:
 		uint32 TlasInstances = 0u;
 		bool bChanged = false;
 		bool bGeometryTableDirty = false;   // the Update would rebuild the geometry table (an entry's rows moved)
+		// The scene's HasDeferredBlasLanded after it (ServeBlases' own): a BLAS that waited past the Update that asked for it was
+		// built, so the renderer restarts the path-traced histories (M9b decision 43 item 6, K2F)
+		bool bDeferredBlasLanded = false;
 		uint32 InactiveInstances = 0u;      // of TlasInstances, those with no BLAS (its record queued past this Update, or failed)
 		std::vector<STlasInstanceView> Instances;
 	};
@@ -213,6 +217,7 @@ public:
 			(void)Scene.EnsureModel(Render, instance, result.bChanged);
 		}
 		Scene.ServeBlases(Render);
+		result.bDeferredBlasLanded = Scene.HasDeferredBlasLanded();
 		result.bChanged = result.bChanged || Scene.Geometry.GetStats().BlasBuilt != blasBuiltBefore;
 		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
 		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
