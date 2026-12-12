@@ -1548,6 +1548,11 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 	UploadTable(Context, LightBuffer, LightTable.data(), LightTable.size() * sizeof(gpu::SLightData), sizeof(gpu::SLightData), "Lights");
 }
 
+nvrhi::rt::AccelStructBuildFlags CGpuScene::TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags)
+{
+	return DescriptionFlags | nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances;
+}
+
 void CGpuScene::BuildTlas (CRenderContext& Context)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildTlas");
@@ -1606,15 +1611,15 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 	// of the TLAS or its BLASes for the build and commits nothing; it puts the instances in the frame list's upload pool
 	// and the scratch in its scratch pool, a region per build of a chunk no submission still uses
 	// (d3d12-raytracing.cpp:2736-2770; d3d12-upload.cpp:135-159). The call passes the description's flags with
-	// AllowEmptyInstances ORed in at the call only (M9b decision 17): nvrhi's validation layer refuses a null BLAS without it
+	// AllowEmptyInstances ORed in at the call only (TlasBuildCallFlags, M9b decision 17; GpuGeometryPoolGpuTest's TLAS case
+	// builds with it under nvrhi's validation layer): nvrhi's validation layer refuses a null BLAS without it
 	// (validation-commandlist.cpp:1901-1918), and every backend strips it before the driver sees the build
 	// (d3d12-raytracing.cpp:2649; vulkan-raytracing.cpp:1013), so the description, its prebuild and its assert keep
 	// kTlasBuildFlags.
 	rhi::CBarrierBatch barriers;
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructWrite);
 	barriers.Flush(Context.CommandList);
-	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(),
-		tlas->getDesc().buildFlags | nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances);
+	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(), TlasBuildCallFlags(tlas->getDesc().buildFlags));
 	// After it, the TLAS home (a UAV barrier), before anything reads it: the views' t0, the radiance cache's ray queries
 	// and DispatchRays come later in the frame.
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructRead);

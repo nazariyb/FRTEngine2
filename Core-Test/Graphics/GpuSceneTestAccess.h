@@ -266,6 +266,13 @@ public:
 		return view;
 	}
 
+	// The flags the scene's BuildTlas passes to its TLAS build call for a description's DescriptionFlags (AllowEmptyInstances
+	// ORed in, M9b decision 17): for the hardware test that builds a TLAS with an inactive instance as BuildTlas does.
+	static nvrhi::rt::AccelStructBuildFlags TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags)
+	{
+		return graphics::CGpuScene::TlasBuildCallFlags(DescriptionFlags);
+	}
+
 	// The update number (one per Update or UpdateModels/UpdateMaterials).
 	static uint64 GetUpdateNumber (const graphics::CGpuScene& Scene) { return Scene.FrameNumber; }
 

@@ -20,11 +20,12 @@
 // - The D3D12 debug layer and GPU-based validation raise no CORRUPTION, ERROR or WARNING message for any of it (placement,
 //   DirectStorage's buffer writes, the external waits, the Common -> final transitions, the BLAS builds and compactions, the
 //   readbacks, the release and the reuse).
-// - M9b decision 17 (sub-piece K2), a case and a child of its own: a TLAS of two instances built as CGpuScene::BuildTlas
-//   builds it (AllowEmptyInstances ORed in at the call), the first with no BLAS (an inactive instance, as a model whose BLAS
-//   waits in the queue or failed) in front of the second, raises no debug-layer, GPU-based-validation or nvrhi message, and a
-//   1x1 compute dispatch with inline RayQuery finds the second at instance index 1 - the inactive one keeps index 0, so the
-//   TLAS instance index stays the instance buffer's - and never hits the first, also where it alone lies.
+// - M9b decision 17 (sub-piece K2), a case and a child of its own: a TLAS of two instances built with the flags
+//   CGpuScene::BuildTlas passes (CGpuScene::TlasBuildCallFlags: AllowEmptyInstances ORed in at the call), on a device under
+//   nvrhi's validation layer as the engine's Debug runs wrap theirs, the first with no BLAS (an inactive instance, as a model
+//   whose BLAS waits in the queue or failed) in front of the second, raises no debug-layer, GPU-based-validation or nvrhi
+//   message, and a 1x1 compute dispatch with inline RayQuery finds the second at instance index 1 - the inactive one keeps
+//   index 0, so the TLAS instance index stays the instance buffer's - and never hits the first, also where it alone lies.
 //
 // A *GpuTest*: the hardware adapter, only with FRT_GPU_TESTS=1 (verify's "Core-Test GPU tests" step), under the GPU lock the
 // caller holds (GpuRun.py). The case runs in a child process that turns the debug layer and GPU-based validation on before it
@@ -62,6 +63,7 @@
 #include <vector>
 
 #include <nvrhi/nvrhi.h>
+#include <nvrhi/validation.h>
 
 #include "TestProcess.h"
 #include "Graphics/FakeGeometryDevice.h"
@@ -81,6 +83,7 @@
 #include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/RHI/ShaderCompiler.h"
 #include "Graphics/Render/Scene/GpuGeometryPool.h"
+#include "Graphics/GpuSceneTestAccess.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
@@ -689,14 +692,30 @@ constexpr FStringLiteral TlasQuerySource =
 	"\tTrace(1u, float3(15.0, 0.25, -1.0));\n"
 	"}\n";
 
+// nvrhi's error and warning lines Capture holds (its validation layer's among them: CNvrhiMessageCallback writes them to the log).
+std::vector<FString> NvrhiMessagesOf (const test::CLogCapture& Capture)
+{
+	std::vector<FString> messages;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		if (entry.Category == "nvrhi" && entry.Level != log::ELevel::Verbose)
+		{
+			messages.push_back(entry.Line.TrimEnd());
+		}
+	}
+	return messages;
+}
+
 /**
- * The case on Backend (the hardware adapter, the debug layer and GPU-based validation on): one opaque triangle's BLAS, a TLAS
- * of two instances built as BuildTlas builds it (PreferFastTrace with AllowEmptyInstances ORed in at the call), instance 0
- * with no BLAS (inactive), scaled 10x and at z = 2, instance 1 the real BLAS at z = 5, behind it; then a 1x1 compute dispatch
- * whose two rays read what each hit, read back. Prints one "tlas ..." line of what it saw, one "problem: ..." line per failed
- * check, then the debug layer's and nvrhi's messages, one "message: ..." line each. True when no check failed.
+ * The case on Device, nvrhi's validation layer over Backend's device (the hardware adapter, the D3D12 debug layer and GPU-based
+ * validation on): one opaque triangle's BLAS, a TLAS of two instances built as BuildTlas builds it (a PreferFastTrace
+ * description, the call's flags CGpuScene::TlasBuildCallFlags of it), instance 0 with no BLAS (inactive), scaled 10x and at
+ * z = 2, instance 1 the real BLAS at z = 5, behind it; then a 1x1 compute dispatch whose two rays read what each hit, read
+ * back - not when nvrhi refused the build (a TLAS never built is never traced). Prints one "tlas ..." line of what it saw, one
+ * "problem: ..." line per failed check, then the debug layer's and nvrhi's messages, one "message: ..." line each. True when no
+ * check failed.
  */
-bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
+bool RunTlasCase (graphics::rhi::IGpuBackend& Backend, nvrhi::IDevice& Device)
 {
 	std::vector<FString> problems;
 	const auto check = [&problems] (bool bHolds, const FString& What)
@@ -727,7 +746,7 @@ bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
 			check(program.bSuccess && program.Blob, FString::Format("the query program does not compile: {}", program.Log));
 		}
 
-		nvrhi::IDevice& device = *Backend.GetDevice();
+		nvrhi::IDevice& device = Device;
 		uint32 words[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
 		if (problems.empty())
 		{
@@ -747,7 +766,7 @@ bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
 				.setIndexCount(3u)).setFlags(nvrhi::rt::GeometryFlags::Opaque);
 			nvrhi::rt::AccelStructHandle blas = device.createAccelStruct(nvrhi::rt::AccelStructDesc().addBottomLevelGeometry(geometry)
 				.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName("TlasGpuTest BLAS"));
-			// BuildTlas's: the description without AllowEmptyInstances (its prebuild), the call with it.
+			// BuildTlas's: the description without AllowEmptyInstances (its prebuild), the call with it (TlasBuildCallFlags).
 			nvrhi::rt::AccelStructHandle tlas = device.createAccelStruct(nvrhi::rt::AccelStructDesc().setTopLevelMaxInstances(2u)
 				.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace).setDebugName("TlasGpuTest TLAS"));
 			nvrhi::BufferHandle output = device.createBuffer(nvrhi::BufferDesc().setByteSize(sizeof(words)).setStructStride(sizeof(uint32))
@@ -776,17 +795,27 @@ bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
 				list->writeBuffer(vertexBuffer, vertices, sizeof(vertices));
 				list->writeBuffer(indexBuffer, indices, sizeof(indices));
 				list->buildBottomLevelAccelStruct(blas, &geometry, 1u, nvrhi::rt::AccelStructBuildFlags::PreferFastTrace);
-				list->buildTopLevelAccelStruct(tlas, instances, 2u, tlas->getDesc().buildFlags | nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances);
-				list->setComputeState(nvrhi::ComputeState().setPipeline(pipeline).addBindingSet(set));
-				list->dispatch(1u, 1u, 1u);
-				list->copyBuffer(readback, 0u, output, 0u, sizeof(words));
+				// nvrhi's validation layer refuses the build in the call, before the device sees it (a null BLAS without
+				// AllowEmptyInstances: validation-commandlist.cpp:1901-1918), and the TLAS then holds no build: nothing traces it.
+				const size_t messagesBefore = NvrhiMessagesOf(capture).size();
+				list->buildTopLevelAccelStruct(tlas, instances, 2u, test::CGpuSceneTestAccess::TlasBuildCallFlags(tlas->getDesc().buildFlags));
+				const bool bBuilt = check(NvrhiMessagesOf(capture).size() == messagesBefore, FString("nvrhi refused the TLAS build (its message below)"));
+				if (bBuilt)
+				{
+					list->setComputeState(nvrhi::ComputeState().setPipeline(pipeline).addBindingSet(set));
+					list->dispatch(1u, 1u, 1u);
+					list->copyBuffer(readback, 0u, output, 0u, sizeof(words));
+				}
 				list->close();
 				device.executeCommandList(list);
 				check(device.waitForIdle(), FString("the device did not go idle"));
-				if (const void* const mapped = device.mapBuffer(readback, nvrhi::CpuAccessMode::Read); check(mapped != nullptr, FString("no readback")))
+				if (bBuilt)
 				{
-					std::memcpy(words, mapped, sizeof(words));
-					device.unmapBuffer(readback);
+					if (const void* const mapped = device.mapBuffer(readback, nvrhi::CpuAccessMode::Read); check(mapped != nullptr, FString("no readback")))
+					{
+						std::memcpy(words, mapped, sizeof(words));
+						device.unmapBuffer(readback);
+					}
 				}
 			}
 			device.waitForIdle();
@@ -807,12 +836,9 @@ bool RunTlasCase (graphics::rhi::IGpuBackend& Backend)
 	{
 		messages.push_back(std::move(message));
 	}
-	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	for (FString& message : NvrhiMessagesOf(capture))
 	{
-		if (entry.Category == "nvrhi" && entry.Level != log::ELevel::Verbose)
-		{
-			messages.push_back(entry.Line.TrimEnd());
-		}
+		messages.push_back(std::move(message));
 	}
 	line += FString::Format(" problems={} messages={}\n", problems.size(), messages.size());
 	for (const FString& problem : problems)
@@ -836,7 +862,12 @@ int RunTlasChild (std::span<const FString> /*Arguments*/)
 		WriteOutput(FString::Format("error={}\n", error));
 		return 1;
 	}
-	const bool bOk = RunTlasCase(*backend);
+	// nvrhi's validation layer over the backend's device, as the engine's Debug runs wrap theirs (D3D12Backend.cpp): what refuses
+	// a TLAS instance with no BLAS unless the build call has AllowEmptyInstances. Its messages go to the device's message callback,
+	// the log's "nvrhi" lines. Core-Test calls nvrhi here itself: useCore links nvrhi's import library where nvrhi is a DLL.
+	nvrhi::DeviceHandle validated = nvrhi::validation::createValidationLayer(backend->GetDevice());
+	const bool bOk = validated != nullptr && RunTlasCase(*backend, *validated);
+	validated = nullptr;
 	backend.reset();
 	return bOk ? 0 : 1;
 }
@@ -844,12 +875,13 @@ int RunTlasChild (std::span<const FString> /*Arguments*/)
 const bool bTlasChildRegistered = test::RegisterChildMode(TlasChildMode, &RunTlasChild);
 }
 
-// M9b decision 17 on the hardware adapter, under the D3D12 debug layer and GPU-based validation (nvrhi's validation layer,
-// which the test's device lacks, is the engine's: Debug runs, where a null BLAS without AllowEmptyInstances is an [nvrhi]
-// error): a TLAS of two instances built as BuildTlas builds it, the first naming no BLAS (inactive) and covering a ray in front
-// of the second, a real BLAS, raises no message; a ray-query compute dispatch then finds the real instance at index 1 (the
-// inactive one keeps index 0, so the TLAS instance index stays the instance buffer's) and never the inactive one, also where
-// it alone lies. Seen failing with the inactive instance given the real BLAS (ray 0 hit instance 0 at t 3, ray 1 hit it too).
+// M9b decision 17 on the hardware adapter, under nvrhi's validation layer, the D3D12 debug layer and GPU-based validation: a TLAS
+// of two instances built with the flags BuildTlas passes (CGpuScene::TlasBuildCallFlags), the first naming no BLAS (inactive)
+// and covering a ray in front of the second, a real BLAS, raises no message; a ray-query compute dispatch then finds the real
+// instance at index 1 (the inactive one keeps index 0, so the TLAS instance index stays the instance buffer's) and never the
+// inactive one, also where it alone lies. Seen failing with the inactive instance given the real BLAS (ray 0 hit instance 0 at
+// t 3, ray 1 hit it too), and with TlasBuildCallFlags returning the description's flags alone (nvrhi's validation layer: "TLAS
+// TlasGpuTest TLAS build instance 0 has a NULL bottomLevelAS", the build refused, nothing traced).
 TEST(GpuGeometryPoolGpuTest, OnTheHardwareAdapterATlasInstanceWithNoBlasIsInactiveKeepsItsIndexAndRaisesNoDebugLayerMessage)
 {
 	if (!AreGpuTestsOn())

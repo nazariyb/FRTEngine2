@@ -438,6 +438,10 @@ private:
 	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
 	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
+	// The flags BuildTlas passes to the TLAS's build call: the description's (DescriptionFlags) with AllowEmptyInstances ORed
+	// in (M9b decision 17: an inactive instance, a model whose BLAS waits or failed, names no BLAS, which nvrhi's validation
+	// layer refuses without it). One function, so the hardware test's TLAS (GpuGeometryPoolGpuTest) builds with the very flags.
+	static nvrhi::rt::AccelStructBuildFlags TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags);
 	void BuildTlas (CRenderContext& Context);
 	void BakeSky (CRenderContext& Context);
 	void BakeEnergyLut (CRenderContext& Context);
