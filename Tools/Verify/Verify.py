@@ -108,9 +108,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
      path-traced capture beyond the tolerance is taken again (PATH_TRACED_ATTEMPTS). Demo's raster capture is
      taken once more in Development at -Assets:BlasBuildsPerFrame=1 (BLAS_DEFERRED_CAPTURE, M9b) and must equal
-     that run's default capture byte for byte at the same frame, its geometry line reading deferred 8; every other
-     run's geometry line reads deferred 0, the default capture it is compared with included. Every process of the
-     run shares one derived-data cache, emptied at the start: the first editor start compiles the shaders,
+     that run's default capture byte for byte at the same frame, its geometry line reading deferred 8 and blas
+     built as at the default - the end state once every BLAS has landed, as a capture waits for idle (the frames
+     while a BLAS waits are Core-Test's GpuSceneKeyTest's); every other run's geometry line reads deferred 0, the
+     default capture it is compared with included. Every process of the run shares one derived-data cache,
+     emptied at the start: the first editor start compiles the shaders,
      the second start of each configuration must compile none (its "[shader] cache:" line says so), and
      the captures, taken from the warm cache, must still match (step 5's scratch copy is not counted: debug
      information names the shader root, a copy there, so it compiles its own). Then the captures from an
@@ -871,14 +873,20 @@ CAPTURE_KINDS = (
     ('Raster', ('-Render:RenderMode=Raster',), True),
     ('PathTraced', ('-Render:RenderMode=Raytracing',), False),
 )
-# M9b decisions 17 and 43 (sub-piece K2): the full verify's permanent guard that a BLAS waiting in the GpuGeometry pool's queue
-# moves no raster pixel. One more capture of BLAS_DEFERRED_CAPTURE's template, raster kind and configuration, over the run's
-# shared DDC, warm from that template's captures, with BLAS_DEFERRED_ARGUMENTS after the recipe: one BLAS build per Update, so
-# every BLAS of the first Updates but one waits while its model is drawn in raster, an inactive TLAS instance. It must equal
-# the captures step's default capture of the same run byte for byte, at the same frame (the capture line's spp count, which
-# each landing BLAS resets in every render mode, is not compared), and its geometry line read blas built as at the default
-# and deferred = that count less one (one build an Update, every record asked for before the queue first runs dry: Demo 8,
-# blas_deferred_at_one). Its own constant: CAPTURE_ARGUMENTS and CAPTURE_KINDS stay decision 40's one recipe.
+# M9b decisions 17 and 43 item 1 (sub-piece K2): the full verify's permanent check that the GpuGeometry pool's BLAS queue, at
+# one build an Update, leaves the end state of raster as at the default. One more capture of BLAS_DEFERRED_CAPTURE's template,
+# raster kind and configuration, over the run's shared DDC, warm from that template's captures, with BLAS_DEFERRED_ARGUMENTS
+# after the recipe: one BLAS build per Update, so every BLAS of the first Updates but one waits while its model is drawn in
+# raster, an inactive TLAS instance. It must equal the captures step's default capture of the same run byte for byte, at the
+# same frame (the capture line's spp count, which each landing BLAS resets in every render mode, is not compared), and its
+# geometry line read blas built as at the default and deferred = that count less one (one build an Update, every record
+# asked for before the queue first runs dry: Demo 8, blas_deferred_at_one). What it proves is that end state only: a
+# capture waits for idle, the queue is part of idle (decision 18), so by the capture frame every BLAS has landed, and a
+# model left out of raster while its BLAS waits (M9a's erase clause put back) would pass it (decision 43 item 3). That the
+# waiting frames move no raster pixel is held by Core-Test's GpuSceneKeyTest
+# (AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
+# and was judged by decision 43 item 3's raster dumps at frames 1, 2 and k in its one-off judged runs, never by verify. Its
+# own constant: CAPTURE_ARGUMENTS and CAPTURE_KINDS stay decision 40's one recipe.
 BLAS_DEFERRED_CAPTURE = ('Demo', 'Raster', 'Development')
 BLAS_DEFERRED_ARGUMENTS = ('-Assets:BlasBuildsPerFrame=1',)
 
@@ -3571,7 +3579,8 @@ class Gate:
                 label = f'capture {name} {"raster" if exact else "path traced"} ({config})'
                 complete &= self.step(label, self.capture_step, config, name, exe, arguments, cwd, kind,
                                       kind_arguments, exact, needs=needs)
-            # M9b decision 43 item 1 (sub-piece K2): the BLAS queue at one build an Update moves no raster pixel. Not a
+            # M9b decision 43 item 1 (sub-piece K2): the BLAS queue at one build an Update leaves raster's end state at the
+            # capture frame as at the default (the waiting frames are GpuSceneKeyTest's; see BLAS_DEFERRED_CAPTURE). Not a
             # baseline: judged against the default capture the step above took in this run.
             if (name, config) == (BLAS_DEFERRED_CAPTURE[0], BLAS_DEFERRED_CAPTURE[2]):
                 self.step(f'capture {name} raster at BlasBuildsPerFrame=1 ({config})', self.blas_deferred_capture, config, name, exe,
@@ -3607,8 +3616,9 @@ class Gate:
         a project's [Assets] BlasBuildsPerFrame, never compares two capped runs): the PNG and PFM byte for byte (agree's exact
         rule), the capture line's frame equal (check_capture_frames: the spp count reported only), the loads, textures and
         geometry exact as at the default (check_asset_loads, check_geometry_line: blas built unchanged) but deferred
-        blas_deferred_at_one(Name), and a warm DDC's builds (check_shared_ddc_builds). Returns a detail text, or raises
-        StepFailed."""
+        blas_deferred_at_one(Name), and a warm DDC's builds (check_shared_ddc_builds). Both captures wait for idle, which
+        the queue is part of, so this judges the end state once every BLAS has landed, never a frame while one waits (that
+        is GpuSceneKeyTest's, see BLAS_DEFERRED_CAPTURE). Returns a detail text, or raises StepFailed."""
         del log   # each capture has its own log
         if not Path(exe).exists():
             raise StepFailed(f'no {exe}')
