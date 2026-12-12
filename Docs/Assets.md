@@ -2483,7 +2483,8 @@ M9b changes no importer, builder row, cooked format, snapshot or `BuildState` la
 (decision 32: `FRT.bat check-builders`, the registry goldens, `assets schemas --check --engine` and `assets schema-lock
 --engine` are unchanged), so the first start of an M9b build over a state an M9a build wrote analyzes, hashes,
 re-evaluates and builds nothing that an M9a build's own start would not. From the second start on, as before, nothing is
-analyzed, hashed, re-evaluated or built.
+hashed, re-evaluated or built, and nothing is analyzed but, in a tree whose engine has no `Engine.snapshot`, the
+engine's 4 fonts, which every scan there analyzes.
 
 Measured once on Demo (Development) in one tree, by M9a's method: a scratch copy of Demo made by M9b's `FRT.bat new`
 (M9b changes no file under `Templates/Demo`) with BASE's (`ed6c2297`) game module, BASE's AssetTool writing an M9a
@@ -2500,12 +2501,13 @@ the D3D12 facet, which the AssetTool's `assets build` had not run (its journal h
 more and the 4 appends (the engine's 4 fonts, served on a worker and recorded again) follow the checkout that wrote the
 state, whose records name its own font files, as in M9a's measurement: with the roles swapped, the state written by
 M9b's AssetTool, BASE's start printed `148 state hits (144 main thread), 7 state appends` and M9b's `147 state hits (147
-main thread), 3 state appends`. The second M9b owner start analyzed nothing and printed `builds: 0 run, 0 ddc hits, 150
-state hits (150 main thread), 0 state appends, 0 images decoded, 0 translated, 0 imports`, the line of M9a's second
-start. Its idle line read `loaded 132 (..., model 11, mesh 10)` where BASE's read 133 (`mesh 11`): C2's one sphere mesh
-less ("Geometry behaviour (M9b)"). One run, under GpuRun but not alone, so the times are indications only: start to
-first frame 6.78 s for the first owner start (its initial scan, 3.6 s with the 4 analyses, ran beside compiling the 39
-shaders the copy's DDC had no entry for) and 1.13 s for the second (44 shader cache hits), time to idle 0.38 and 0.29 s.
+main thread), 3 state appends`. The second M9b owner start analyzed only the same 4 fonts again (`no usable
+Engine.snapshot (4 /Engine files analyzed)`), hashed nothing and printed `builds: 0 run, 0 ddc hits, 150 state hits (150
+main thread), 0 state appends, 0 images decoded, 0 translated, 0 imports`, the line of M9a's second start. Its idle line
+read `loaded 132 (..., model 11, mesh 10)` where BASE's read 133 (`mesh 11`): C2's one sphere mesh less ("Geometry
+behaviour (M9b)"). One run, under GpuRun but not alone, so the times are indications only: start to first frame 6.78 s
+for the first owner start (its initial scan, 3.6 s with the 4 analyses, ran beside compiling the 39 shaders the copy's
+DDC had no entry for) and 1.13 s for the second (44 shader cache hits), time to idle 0.38 and 0.29 s.
 
 ## Version control (M4, `Assets/Vcs/`)
 
