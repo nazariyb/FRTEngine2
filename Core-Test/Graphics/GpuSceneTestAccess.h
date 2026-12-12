@@ -18,9 +18,13 @@
 // instances, the geometry-use pass, then Tick (the test's residency tick: the streamable manager's TickGpu, which ticks the
 // scene's GpuGeometry pool; a no-op Tick is an Update without one), the pool's publications, the due compactions, EnsureModel
 // for each instance (its BLAS record found or queued), the scene's ServeBlases (M9b decision 16: the pool's one build site,
-// then each entry's BLAS read again), the instances without published buffers or a BLAS dropped (no draw, no TLAS instance:
-// decision 25; a BLAS over the fake device, which hands out no nvrhi structure, is one the pool built: its bytes), and the
-// 600-frame rule over the model entries. Its result counts the TLAS instances left. The scene's GpuGeometry pool runs over the test's device side
+// then each entry's BLAS read again), the scene's DropUndrawableInstances (the instances without published buffers dropped:
+// no draw, no TLAS instance, decision 25; one with published buffers and no BLAS stays, drawn in raster and an inactive TLAS
+// instance, M9b decision 17), and the 600-frame rule over the model entries. Its result counts the TLAS instances left, and lists
+// them in the TLAS's order (each one's key and model, and whether it names a BLAS: over the fake device, which hands out no
+// nvrhi structure, a BLAS the pool built shows as its bytes). EmissiveTriangles then builds the geometry table's rows over
+// those instances with the scene's own code (BuildGeometryRows, which Update runs next): what each registers in the light
+// tables. The scene's GpuGeometry pool runs over the test's device side
 // (InitGeometry: Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops; the test registers, attaches and
 // installs it as CRenderer::AttachAssets does, and DropModelEntries before it releases the pool (CGpuScene::Shutdown's
 // order, which a scene with no device skips).
@@ -33,6 +37,7 @@
 #include <initializer_list>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "Assets/Runtime/SlotTable.h"
 #include "Functional/FunctionRef.h"
@@ -162,13 +167,23 @@ public:
 		Scene.Geometry.Initialize(DeviceOps);
 	}
 
-	// What one UpdateModels did: the TLAS instances (and so the drawn instances) it left, and whether it changed what the scene
-	// shows.
+	// One TLAS instance an UpdateModels left, in the TLAS's order (which is the instance buffer's: InstanceIndex()).
+	struct STlasInstanceView
+	{
+		uint64 Key = 0u;            // its SSceneInstance::Key
+		assets::HAsset Model;
+		bool bBlas = false;         // it names a BLAS; without one it is inactive, drawn in raster only (M9b decision 17)
+	};
+
+	// What one UpdateModels did: the TLAS instances (and so the drawn instances) it left, whether it changed what the scene
+	// shows, and those instances in order.
 	struct SModelUpdate
 	{
 		uint32 TlasInstances = 0u;
 		bool bChanged = false;
 		bool bGeometryTableDirty = false;   // the Update would rebuild the geometry table (an entry's rows moved)
+		uint32 InactiveInstances = 0u;      // of TlasInstances, those with no BLAS (its record queued past this Update, or failed)
+		std::vector<STlasInstanceView> Instances;
 	};
 
 	static SModelUpdate UpdateModels (graphics::CGpuScene& Scene, graphics::CRenderContext& Render, std::span<const graphics::SSceneInstance> Instances,
@@ -201,11 +216,13 @@ public:
 		result.bChanged = result.bChanged || Scene.Geometry.GetStats().BlasBuilt != blasBuiltBefore;
 		result.bGeometryTableDirty = Scene.bGeometryTableDirty;
 		Scene.bGeometryTableDirty = false;   // the table's rebuild (Update's, which needs a device) consumed it
-		std::erase_if(Scene.FrameInstances, [&Scene] (const graphics::SSceneInstance& Instance)
+		Scene.DropUndrawableInstances();
+		for (const graphics::SSceneInstance& instance : Scene.FrameInstances)
 		{
-			const auto& entry = Scene.Models[Instance.ModelHandle];
-			return entry.Published == nullptr || !HasBlas(entry);
-		});
+			const bool bBlas = HasBlas(Scene.Models[instance.ModelHandle]);
+			result.Instances.push_back(STlasInstanceView { instance.Key, instance.ModelHandle, bBlas });
+			result.InactiveInstances += bBlas ? 0u : 1u;
+		}
 		Scene.ReleaseUndrawnModels();
 		result.TlasInstances = static_cast<uint32>(Scene.FrameInstances.size());
 		Scene.FrameInstances.clear();
@@ -249,6 +266,41 @@ public:
 		view.bBlas = HasBlas(entry);
 		view.BlasBytes = entry.BlasBytes;
 		return view;
+	}
+
+	// The emitter triangles the light tables register for each of Instances (the TLAS instances the last UpdateModels left, in
+	// its order, whose entries hold that Update's published buffers): the scene's own BuildGeometryRows over their models by
+	// first use, as Update rebuilds the geometry table after its model work (row 0 of the material table first, as Update
+	// makes it), then each instance's model entry's EmissiveTriangleCount, which is the instance's range of the emissive
+	// triangles (Update's instance pass).
+	static std::vector<uint32> EmissiveTriangles (graphics::CGpuScene& Scene, std::span<const graphics::SSceneInstance> Instances)
+	{
+		if (Scene.MaterialTable.empty())
+		{
+			Scene.MaterialTable.push_back({});
+		}
+		std::vector<const graphics::SSceneInstance*> order;
+		for (const graphics::SSceneInstance& instance : Instances)
+		{
+			if (std::none_of(order.begin(), order.end(), [&instance] (const graphics::SSceneInstance* Seen) { return Seen->ModelHandle == instance.ModelHandle; }))
+			{
+				order.push_back(&instance);
+			}
+		}
+		Scene.BuildGeometryRows(order);
+		std::vector<uint32> counts;
+		for (const graphics::SSceneInstance& instance : Instances)
+		{
+			counts.push_back(Scene.Models.at(instance.ModelHandle).EmissiveTriangleCount);
+		}
+		return counts;
+	}
+
+	// The flags the scene's BuildTlas passes to its TLAS build call for a description's DescriptionFlags (AllowEmptyInstances
+	// ORed in, M9b decision 17): for the hardware test that builds a TLAS with an inactive instance as BuildTlas does.
+	static nvrhi::rt::AccelStructBuildFlags TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags)
+	{
+		return graphics::CGpuScene::TlasBuildCallFlags(DescriptionFlags);
 	}
 
 	// The update number (one per Update or UpdateModels/UpdateMaterials).

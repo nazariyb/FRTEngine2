@@ -21,6 +21,18 @@
 //   bounds and dirties the geometry table, and so does the model's own ContentVersion moving (a swap that remaps a section
 //   to another material keeps the mesh); a drawn model whose mesh no longer publishes anything (replaced by an empty mesh)
 //   releases its BLAS at once instead of keeping it alive while it is drawn.
+// - M9b decision 17 (sub-piece K2): a model whose mesh is published and whose BLAS waits in the pool's queue (at
+//   BlasBuildsPerFrame = 1, the second of two models published in one Update) is in that Update's draw list and TLAS, its
+//   instance naming no BLAS (inactive), and names its BLAS from the Update that builds it; a model whose BLAS build failed is
+//   drawn the same way in every Update, an inactive instance; and the queue moves no instance: five models drawn at
+//   BlasBuildsPerFrame = 1 and at 0 (unlimited) give the same TLAS instances in the same order in every Update, only which of
+//   them name a BLAS differs. Seen failing with the erase's BLAS clause put back (M9a's and K1's): the waiting and failed
+//   models were no instance, and the count at 1 followed the builds; and with the pool's count not applied, or 0 read as
+//   a count: the waiting model had its BLAS, or no instance ever named one.
+// - M9b decision 17 (K2's review fix): the light tables follow the draw list - an emissive model whose BLAS waits registers
+//   its triangles - except over a mesh with no RT stream, which is drawn in raster, an inactive instance, and registers no
+//   emitter triangle (next-event estimation would read it through an RT vertex SRV no descriptor has). Seen failing with
+//   BuildGeometryRows' RT-stream clause dropped.
 // How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
 // build's 3. How the rows cases were seen to fail: with EnsureModel's refresh keyed on the mesh version and section count
 // alone (before this check), the mesh swap kept A's 1 triangle and left the table clean, and the version bump left it clean;
@@ -32,6 +44,7 @@
 #if !defined(FRT_HEADLESS)
 #include <chrono>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <initializer_list>
 #include <optional>
@@ -43,6 +56,7 @@
 #include "Graphics/GpuSceneTestAccess.h"
 #include "Graphics/GpuSceneWorld.h"
 #include "Graphics/ModelTestWorld.h"
+#include "Log/LogCapture.h"
 
 #include "Assets/AssetId.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -446,4 +460,263 @@ TEST(GpuSceneKeyTest, ARebuildAfterTheScenesEntriesWereDroppedUploadsOneCookedMe
 	std::printf("[ key      ] cooked mesh uploads: 3 at the build, +0 on a redraw, +%u after the entries were dropped\n",
 		world.Stats().UploadsCooked - 3u);
 }
+
+
+// ---------------- M9b decision 17: a model without its BLAS is drawn and an inactive TLAS instance ----------------
+
+namespace
+{
+assets::SGpuResidencyDesc WithBlasBuildsPerFrame (uint32 Count)
+{
+	assets::SGpuResidencyDesc gpu;
+	gpu.BlasBuildsPerFrame = Count;
+	return gpu;
+}
+
+// The keys of an Update's TLAS instances, in order.
+std::vector<uint64> KeysOf (const CGpuSceneTestAccess::SModelUpdate& Update)
+{
+	std::vector<uint64> keys;
+	for (const CGpuSceneTestAccess::STlasInstanceView& instance : Update.Instances)
+	{
+		keys.push_back(instance.Key);
+	}
+	return keys;
+}
+
+// Five fans of 1 to 5 triangles drawn as instances of keys 3, 1, 5, 2, 4 for eight Updates over a scene whose pool is attached
+// at BlasBuildsPerFrame Count: per Update, the TLAS instances' keys in order and how many named no BLAS.
+struct SFiveFans
+{
+	std::vector<std::vector<uint64>> Keys;
+	std::vector<uint32> Inactive;
+};
+
+SFiveFans DrawFiveFans (uint32 Count)
+{
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(Count));
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 30u);
+	std::vector<assets::TAssetPtr<graphics::SRenderModel>> models;
+	for (uint32 triangles = 1u; triangles <= 5u; ++triangles)
+	{
+		models.push_back(graphics::SRenderModel::FromMesh(MakeFan(triangles, 1.0f), material));
+		EXPECT_TRUE(models.back().IsReady());
+	}
+	std::vector<graphics::SSceneInstance> instances;
+	for (const uint64 key : { 3u, 1u, 5u, 2u, 4u })
+	{
+		instances.push_back(InstanceOf(models[key - 1u], key));
+	}
+	SFiveFans drawn;
+	for (uint32 frame = 0u; frame < 8u; ++frame)
+	{
+		const CGpuSceneTestAccess::SModelUpdate update = world.Frame(instances);
+		drawn.Keys.push_back(KeysOf(update));
+		drawn.Inactive.push_back(update.InactiveInstances);
+	}
+	EXPECT_EQ(world.Device.Violations, 0u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle()) << "BlasBuildsPerFrame " << Count;
+	return drawn;
+}
+}
+
+// At BlasBuildsPerFrame = 1, two models published in one Update: the first asked builds, the second waits, and both are drawn,
+// two TLAS instances in instance order, the second naming no BLAS; the next Update builds the second's, which its instance
+// names from then on, and the landing changes the scene (the path tracer's accumulation restarts).
+TEST(GpuSceneKeyTest, AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(1u));
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 31u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(1u, 1.0f), material);
+	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(2u, 1.0f), material);
+	ASSERT_TRUE(a.IsReady() && b.IsReady());
+	const std::vector<graphics::SSceneInstance> both { InstanceOf(a, 1u), InstanceOf(b, 2u) };
+	CGpuSceneTestAccess::SModelUpdate first;
+	for (uint32 frame = 0u; frame < 50u && first.TlasInstances == 0u; ++frame)
+	{
+		first = world.Frame(both);
+	}
+	ASSERT_EQ(first.TlasInstances, 2u) << "both published in one Update, both drawn";
+	ASSERT_EQ(first.Instances.size(), 2u);
+	EXPECT_EQ(KeysOf(first), (std::vector<uint64> { 1u, 2u })) << "instance order";
+	EXPECT_TRUE(first.Instances[0].bBlas) << "the first asked is built";
+	EXPECT_FALSE(first.Instances[1].bBlas) << "the second waits: an inactive instance";
+	EXPECT_EQ(first.InactiveInstances, 1u);
+	EXPECT_EQ(world.Stats().BlasBuilt, 1u);
+	EXPECT_FALSE(CGpuSceneTestAccess::ModelEntry(world.Scene, b.GetSlot()).bBlas);
+	EXPECT_TRUE(CGpuSceneTestAccess::ModelEntry(world.Scene, b.GetSlot()).bPublished);
+	EXPECT_FALSE(world.Scene.GetGeometry().IsIdle()) << "its record waits";
+
+	const CGpuSceneTestAccess::SModelUpdate next = world.Frame(both);
+	EXPECT_EQ(KeysOf(next), (std::vector<uint64> { 1u, 2u }));
+	EXPECT_EQ(next.InactiveInstances, 0u) << "the second's BLAS landed";
+	EXPECT_TRUE(next.bChanged) << "a landing changes the scene";
+	EXPECT_EQ(world.Stats().BlasBuilt, 2u);
+	EXPECT_EQ(world.Stats().BlasDeferred, 1u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle());
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// A model whose BLAS build failed is drawn the same way (decision 17: one rule for a pending and a failed BLAS): in every
+// Update after its mesh published, one TLAS instance naming no BLAS, the failure settled (logged once, not built again, no
+// idle held).
+TEST(GpuSceneKeyTest, AModelWhoseBlasBuildFailedIsDrawnAndItsTlasInstanceNamesNoBlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world;
+	const test::CLogCapture capture;
+	const assets::TAssetPtr<graphics::SMaterial> material = MakeMaterial(world, 0.5f, 32u);
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(3u, 1.0f), material);
+	ASSERT_TRUE(a.IsReady());
+	world.Device.FailBuilds = 1u;
+	const graphics::SSceneInstance instance = InstanceOf(a, 7u);
+	ASSERT_TRUE(world.FramesUntilDrawn(std::span<const graphics::SSceneInstance>(&instance, 1u), 1u));
+	for (uint32 frame = 0u; frame < 4u; ++frame)
+	{
+		const CGpuSceneTestAccess::SModelUpdate update = world.Frame({ instance });
+		EXPECT_EQ(update.TlasInstances, 1u) << "frame " << frame << ": drawn";
+		EXPECT_EQ(update.InactiveInstances, 1u) << "frame " << frame << ": its instance names no BLAS";
+	}
+	EXPECT_EQ(world.Device.CountOps(test::CFakeGeometryDevice::EOp::BuildBlas), 1u) << "settled: not built again";
+	EXPECT_EQ(world.Stats().BlasBuilt, 0u);
+	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle());
+	uint32 lines = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		lines += entry.Line.Contains("could not be built") && entry.Line.Contains(": its model is drawn but not ray traced") ? 1u : 0u;
+	}
+	EXPECT_EQ(lines, 1u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
+// The queue moves no instance: five models drawn at BlasBuildsPerFrame = 1 and at 0 give the same TLAS instances in the same
+// order (the instance order, 3 1 5 2 4) in each of eight Updates; at 1 their BLASes land one an Update (four instances
+// without one in the publishing Update, then 3, 2, 1, 0), at 0 all in the publishing Update.
+TEST(GpuSceneKeyTest, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
+{
+	FRT_TEST_MEMORY_POOL();
+	const SFiveFans one = DrawFiveFans(1u);
+	const SFiveFans unlimited = DrawFiveFans(0u);
+	EXPECT_EQ(one.Keys, unlimited.Keys) << "the instances and their order";
+	const auto published = std::find_if(unlimited.Keys.begin(), unlimited.Keys.end(), [] (const std::vector<uint64>& Keys) { return !Keys.empty(); });
+	ASSERT_NE(published, unlimited.Keys.end()) << "nothing drawn in eight Updates";
+	EXPECT_EQ(*published, (std::vector<uint64> { 3u, 1u, 5u, 2u, 4u }));
+	const size_t from = static_cast<size_t>(published - unlimited.Keys.begin());
+	ASSERT_LE(from + 5u, one.Inactive.size());
+	for (size_t update = from; update < one.Inactive.size(); ++update)
+	{
+		const uint32 left = update - from < 4u ? static_cast<uint32>(4u - (update - from)) : 0u;
+		EXPECT_EQ(one.Inactive[update], left) << "Update " << update << " at 1";
+		EXPECT_EQ(unlimited.Inactive[update], 0u) << "Update " << update << " at 0";
+	}
+}
+
+
+// ---------------- M9b decision 17: a model over a mesh with no RT stream lights nothing ----------------
+
+namespace
+{
+// An emissive transient material (white, intensity 1), Ready on return: MakeMaterial's way.
+assets::TAssetPtr<graphics::SMaterial> MakeEmissiveMaterial (CGpuSceneWorld& World, uint64 Identity)
+{
+	graphics::SMaterial material;
+	material.Emissive = SColor::White;
+	material.EmissiveIntensity = 1.0f;
+	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(material);
+	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity },
+		FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
+	return handle.Get<graphics::SMaterial>(0u);
+}
+
+// A cooked model of one quad (two triangles) whose mesh has no RT stream, as a cook for a target without an RHI writes it
+// (RtLayout None, no flag, no RtVertices chunk; GeometryBudgetPressureTest's LoadModelWithoutRtStream), Ready in World, its
+// handle kept in Handles; N picks its GUID.
+assets::TAssetPtr<graphics::SRenderModel> LoadQuadWithoutRtStream (CGpuSceneWorld& World, std::vector<assets::CStreamableHandle>& Handles, uint32 N)
+{
+	test::CModelTestWorld& models = World.Models;
+	const assets::SGuid guid = test::TestGuid(600u + N);
+	const assets::SAssetId64 modelId = assets::MakeAssetId64(assets::SAssetId { guid, 0u });
+	const assets::SAssetId64 meshId = assets::MakeAssetId64(assets::SAssetId { guid, assets::MakeSubId(assets::FlatMeshLabel) });
+	assets::SCookedModel model;
+	model.Imports = { { guid, assets::MakeSubId(assets::FlatMeshLabel) } };
+	model.MeshImport = 0u;
+	std::vector<uint8> modelHeader;
+	EXPECT_TRUE(assets::WriteCookedModel(model, modelHeader));
+	assets::SCookedMesh mesh;
+	mesh.VertexCount = 4u;
+	mesh.IndexCount = 6u;
+	mesh.RtLayout = assets::ERtVertexLayout::None;
+	mesh.Flags = 0u;
+	graphics::SMeshSection& section = mesh.Sections.emplace_back();
+	section.IndexCount = mesh.IndexCount;
+	section.VertexCount = mesh.VertexCount;
+	std::vector<uint8> meshHeader;
+	EXPECT_TRUE(assets::WriteCookedMesh(mesh, meshHeader));
+	std::vector<FString> chunks = test::CModelTestWorld::CookedQuadsChunks(1u);   // Header, Vertices, Indices, RtVertices
+	chunks[0] = test::CModelTestWorld::ChunkText(meshHeader);
+	chunks.pop_back();
+	models.World.AddAsset(meshId, models.MeshIndex, chunks, assets::EChunkCodec::None, assets::detail::FindRefTypeId(assets::MeshTypeName));
+	models.World.AddAsset(modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, assets::EChunkCodec::None,
+		assets::detail::FindRefTypeId(assets::ModelTypeName));
+	models.World.Catalog.AddHardDependency(modelId, meshId);
+	assets::CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
+	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
+	return handle.Get<graphics::SRenderModel>(0u);
+}
+}
+
+// The light tables follow the draw list (decision 17's accepted cost), except over a mesh with no RT stream: at
+// BlasBuildsPerFrame = 1 two emissive models published in one Update both register their triangles as emitters (3 and 4),
+// the one whose BLAS waits too; a model over a mesh with no RT stream (a cook for a target without an RHI) drawn with the same
+// emissive material is drawn in raster, an inactive TLAS instance (it never gets a BLAS), and registers none - next-event
+// estimation reads an emitter's triangle through its row's RT vertex SRV, which no descriptor has for it - while the other
+// two keep theirs. Seen failing with BuildGeometryRows' RT-stream clause dropped: the quad registered its 2 triangles.
+TEST(GpuSceneKeyTest, AModelOverAMeshWithNoRtStreamIsDrawnAndRegistersNoEmitterTriangle)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(1u));
+	std::vector<assets::CStreamableHandle> handles;
+	const assets::TAssetPtr<graphics::SMaterial> emissive = MakeEmissiveMaterial(world, 33u);
+	ASSERT_TRUE(emissive.IsReady() && emissive->IsEmissive());
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(3u, 1.0f), emissive);
+	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(4u, 1.0f), emissive);
+	const assets::TAssetPtr<graphics::SRenderModel> noRt = LoadQuadWithoutRtStream(world, handles, 1u);
+	ASSERT_TRUE(a.IsReady() && b.IsReady() && noRt.IsReady());
+
+	// A and B published in one Update: B's BLAS waits, and both are emitters.
+	const std::vector<graphics::SSceneInstance> lit { InstanceOf(a, 1u), InstanceOf(b, 3u) };
+	CGpuSceneTestAccess::SModelUpdate first;
+	for (uint32 frame = 0u; frame < 50u && first.TlasInstances == 0u; ++frame)
+	{
+		first = world.Frame(lit);
+	}
+	ASSERT_EQ(first.TlasInstances, 2u) << "both published in one Update, both drawn";
+	EXPECT_EQ(first.InactiveInstances, 1u) << "B's BLAS waits";
+	EXPECT_EQ(CGpuSceneTestAccess::EmissiveTriangles(world.Scene, lit), (std::vector<uint32> { 3u, 4u }))
+		<< "the light tables follow the draw list, a model whose BLAS waits included";
+
+	// The cooked quad drawn with its own mesh and A's materials (a payload of the test's: the scene reads an instance's mesh and
+	// materials from its payload, and keys its entry by its slot).
+	graphics::SRenderModel quad = *noRt.Get();
+	quad.Materials = a->Materials;
+	graphics::SSceneInstance quadInstance = InstanceOf(noRt, 2u);
+	quadInstance.Model = &quad;
+	const std::vector<graphics::SSceneInstance> all { InstanceOf(a, 1u), quadInstance, InstanceOf(b, 3u) };
+	CGpuSceneTestAccess::SModelUpdate drawn;
+	for (uint32 frame = 0u; frame < 50u && drawn.TlasInstances < 3u; ++frame)
+	{
+		drawn = world.Frame(all);
+	}
+	ASSERT_EQ(drawn.TlasInstances, 3u) << "the quad drawn in raster";
+	ASSERT_EQ(drawn.Instances.size(), 3u);
+	EXPECT_EQ(KeysOf(drawn), (std::vector<uint64> { 1u, 2u, 3u }));
+	EXPECT_FALSE(drawn.Instances[1].bBlas) << "no RT stream, no BLAS: an inactive instance";
+	EXPECT_EQ(world.Scene.GetGeometry().GetSlotState(CGpuSceneTestAccess::ModelEntry(world.Scene, noRt.GetSlot()).Mesh).RtVertexSrv, ~0u)
+		<< "the quad's mesh has no RT vertex buffer";
+	EXPECT_EQ(CGpuSceneTestAccess::EmissiveTriangles(world.Scene, all), (std::vector<uint32> { 3u, 0u, 4u }))
+		<< "the quad over a mesh with no RT stream is no emitter; the others keep theirs";
+	EXPECT_EQ(world.Device.Violations, 0u);
+}
+
 #endif

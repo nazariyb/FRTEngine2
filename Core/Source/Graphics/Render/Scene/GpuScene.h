@@ -132,7 +132,10 @@ struct SRasterAmbient
  *     creates its three buffers - the compact ray tracing stream (28 B), the raster vertices, the indices - placed, writes
  *     them from the mesh's resident CPU blocks and publishes them in the same Update's residency tick; the scene reads only
  *     the published version (decision 33),
- *   - one BLAS per model, built and compacted three frames later by the pool (decision 30),
+ *   - a BLAS per model's mesh, published version and per-section opacity, shared by the models that draw one mesh alike
+ *     (M9b decision 15), built by the pool's one queue, at most [Assets] BlasBuildsPerFrame an Update (M9b decision 16),
+ *     and compacted three frames later (decision 30); a model drawn before its BLAS is built (or whose build failed) is
+ *     drawn in raster and is an inactive TLAS instance, which no ray hits (M9b decision 17),
  *   - material table entries with their textures, claimed by the ids the material payload holds (M8 decision 10, M9a
  *     decision 32) and made resident by the GpuTextures pool this scene owns (Textures),
  *   - emissive triangles registered as lights, a Walker alias table over all lights,
@@ -314,7 +317,8 @@ private:
 		uint64 LastUsedFrame = 0u;
 		const SGeometryBuffers* Published = nullptr;   // this Update's: GetBuffers of Mesh (valid until the pool's next tick)
 		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (its record's, read after the queue was served:
-		                                               // ServeBlases), null when it has none
+		                                               // ServeBlases), null when it has none: published buffers with no BLAS
+		                                               // are drawn in raster, an inactive TLAS instance (M9b decision 17)
 		uint64 BlasBytes = 0u;
 	};
 
@@ -387,8 +391,19 @@ private:
 	SModelEntry& EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged);
 	// Right after the EnsureModel loop (M9b decision 16): the pool's one BLAS build site (ServeBlasQueue), then each frame
 	// instance's model entry given its record's BLAS as the pool holds it now (FindBlas), so a BLAS built this Update is in
-	// this Update's TLAS, and the BlasBuilt check and the erase that follow see it.
+	// this Update's TLAS, and the BlasBuilt check that follows sees it.
 	void ServeBlases (CRenderContext& Context);
+	// After ServeBlases: the frame instances whose model has nothing published this Update go (no draw, no TLAS instance,
+	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record
+	// queued past this Update, or failed), an inactive TLAS instance (M9b decision 17).
+	void DropUndrawableInstances ();
+	// The geometry table's rows, as Update rebuilds them when the table or a material row is dirty: one contiguous range per
+	// model of ModelOrder (the frame instances' models by first use), a row per section of the model's published version (its
+	// SRVs, offsets, material row and flags), and each entry's GeometryBase and EmissiveTriangleCount. A section registers its
+	// triangles as emitters (the light tables, whose next-event estimation reads an emitter's triangle through its row's RT
+	// vertex SRV: Lights.hlsli, LoadTriangle) only when its material is emissive and its mesh has an RT stream: a model over a
+	// mesh with none is drawn in raster and never ray traced (M9b decision 17), and lights nothing.
+	void BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder);
 	// createAccelStruct, and the structure joins the backend's guard as "acceleration structure '<debugName>'". A
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.
@@ -430,6 +445,10 @@ private:
 	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
 	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
+	// The flags BuildTlas passes to the TLAS's build call: the description's (DescriptionFlags) with AllowEmptyInstances ORed
+	// in (M9b decision 17: an inactive instance, a model whose BLAS waits or failed, names no BLAS, which nvrhi's validation
+	// layer refuses without it). One function, so the hardware test's TLAS (GpuGeometryPoolGpuTest) builds with the very flags.
+	static nvrhi::rt::AccelStructBuildFlags TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags);
 	void BuildTlas (CRenderContext& Context);
 	void BakeSky (CRenderContext& Context);
 	void BakeEnergyLut (CRenderContext& Context);
