@@ -201,10 +201,12 @@ struct SBlasEntry
  * count that reaches zero (the GPU scene's 600-Update rule, or 1 Update under budget pressure) releases nothing (M9b
  * decision 4): the published buffers stay, charged ("kept"), and a new use re-uses them with no write. The pool's LRU (M9b
  * decision 5) releases kept buffers only under budget pressure - in TickCpu while the pool is over budget, before the
- * manager's walk over Cached mesh slots, and in Trim up to the bytes asked - least recently used first through EvictsBefore
- * (Assets/Runtime/EvictionOrder.h), the slot staying Ready with its CPU streams, which the next use writes again. Remove, a
- * replacement's Admit over a kept version (M9b decision 8) and the detach release kept buffers too; every release goes
- * through CDevice::Destroy at the next GPU tick. Owned by CGpuScene; registered, attached and installed by
+ * manager's walk over Cached mesh slots, and in Trim until the bytes asked are freed, a whole kept version at a time, so it
+ * may free more - least recently used first through EvictsBefore (Assets/Runtime/EvictionOrder.h), leaving the mesh's slot
+ * as it was, with its CPU streams, which the next use writes again: Ready while something holds the mesh, or Cached (a kept
+ * mesh whose model went Cached: the GPU scene's use is by handle, not a ref), which the manager's walks may then evict.
+ * Remove, a replacement's Admit over a kept version (M9b decision 8) and the detach release kept buffers too; every release
+ * goes through CDevice::Destroy at the next GPU tick. Owned by CGpuScene; registered, attached and installed by
  * CRenderer::AttachAssets after the GpuTextures pool. Main thread.
  *
  * Unknown owners (a stale scene entry after Remove, a transient freed with its world): AddGpuUse, RemoveGpuUse, ReleaseBlas

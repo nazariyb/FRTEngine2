@@ -13,10 +13,10 @@
  * the least wanted (load priority), the longest unused (last used), the cheapest to load again (cost), then the id, then the
  * slot's index and generation, so the order is a function of frames and data only and never of where a candidate sits.
  * The manager's walk over a pool's Cached slots (CStreamableManager::SImpl::EvictCachedOf, CpuDataPool.cpp) sorts through
- * it, and so does each GPU pool's release of its own copies of Ready slots: the GpuGeometry pool's LRU over kept buffers
- * (M9b), the GpuTextures pool's high mips (M13). Nothing else orders evictions. The slot keys decide only between two
- * candidates of one Id64, which only two transients registered apart can share (M9b decision 19); Cached slots' ids are
- * unique.
+ * it, and so does each GPU pool's release of its own copies of loaded (Ready or Cached) slots, which leaves each slot as
+ * it was: the GpuGeometry pool's LRU over kept buffers (M9b), the GpuTextures pool's high mips (M13). Nothing else orders
+ * evictions. The slot keys decide only between two candidates of one Id64, which only two transients registered apart can
+ * share (M9b decision 19); Cached slots' ids are unique.
  *
  * IsOverBudget is the one test of "over budget", used by the manager's eviction and admission, the pools' own releases and
  * the GPU scene's pressure override (M9b decision 7).
