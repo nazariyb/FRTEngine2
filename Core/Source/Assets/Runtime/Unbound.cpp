@@ -336,9 +336,10 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 		if (!CanRebind(slot, *load))
 		{
 			// Why it stays Unbound, said once, and only once a module was loaded: its type is gone, it has no loader, or its
-			// asset is gone or now another type. A transient whose type is back says nothing: it is in no catalog and its
-			// chunks went when it published, so it cannot load again - the dirty-documents hook (decision 25) builds a new
-			// one, and this one goes when it is released.
+			// asset is gone or now another type. A transient whose type is back says nothing: it is in no catalog (CanRebind's
+			// MatchesCatalog fails) and no id lookup finds it, so it never loads again, although it keeps its registration
+			// (M9b decision 19) - the dirty-documents hook (decision 25) builds a new one, and this one goes when it is
+			// released.
 			const bool bTypesBound = AreTypesBound(slot);
 			if (bModuleLoaded && !load->bUnboundReported && (!bTypesBound || !load->bTransient))
 			{

@@ -461,16 +461,21 @@ TEST(StreamableTransient, AnIdenticalRegistrationSharesAHeldFailedTransientWitho
 }
 
 // S0's hand-off request 4 (M9b decision 19): UnloadAll leaves a transient a leaked ref holds as a placeholder and forgets the
-// transient index, so an identical registration afterwards gets a new slot, Ready, never the placeholder - Now and Pump.
+// transient index, so an identical registration afterwards gets a new slot, Ready, never the placeholder, and takes the
+// identity over: no collision line (the index no longer names the placeholder), and a later Pump-form registration shares
+// the Now one's slot. Seen failing without UnloadAll's index clear (one collision line, and the Pump-form registration
+// compared against the placeholder's emptied registration and got a third slot).
 TEST(StreamableTransient, ATransientALeakedRefKeepsThroughUnloadAllIsNeverSharedAfterwards)
 {
 	CStreamableTestWorld world;
+	test::CLogCapture capture;
 	CStreamableHandle leaked = Register(world, 3u, test::STestAssetTypes::BlobIndex, "leaked");
 	const HAsset slot = leaked.GetSlot();
 	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
 	(void)world.Engine().UnloadAll();
 	ASSERT_TRUE(world.Table.IsLive(slot)) << "the leaked ref keeps the slot, a placeholder";
 	EXPECT_NE(world.StateOf(slot), EAssetState::Ready);
+	HAsset nowSlot;
 	for (const ETransientPublish publish : { ETransientPublish::Now, ETransientPublish::Pump })
 	{
 		SCOPED_TRACE(publish == ETransientPublish::Now ? "Now" : "Pump");
@@ -479,8 +484,17 @@ TEST(StreamableTransient, ATransientALeakedRefKeepsThroughUnloadAllIsNeverShared
 		EXPECT_NE(fresh.GetSlot(), slot) << "a slot of its own";
 		EXPECT_EQ(world.StateOf(fresh.GetSlot()), EAssetState::Ready);
 		EXPECT_EQ(world.TextOf(fresh.GetSlot()), "leaked");
+		if (publish == ETransientPublish::Now)
+		{
+			nowSlot = fresh.GetSlot();
+		}
+		else
+		{
+			EXPECT_EQ(fresh.GetSlot(), nowSlot) << "the Now registration took the identity over: the Pump one shares its slot";
+		}
 		world.Handles.push_back(std::move(fresh));
 	}
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u) << "the index forgot the placeholder: no collision with it";
 	world.Handles.push_back(std::move(leaked));
 }
 
