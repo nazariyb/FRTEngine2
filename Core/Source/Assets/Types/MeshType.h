@@ -123,7 +123,7 @@ struct SGeometryPoolStats
 	                                  // LRU releases them (M9b decision 4): the exit line's "kept"
 	uint32 BlasDeferred = 0u;         // of BlasBuilt, the builds that waited in the BLAS queue at least one Update past the one
 	                                  // that queued them (BlasBuildsPerFrame, M9b decision 16): the exit line's "deferred"
-	uint32 BlasQueued = 0u;           // now: BLAS records in the queue, not built yet (the Loaded assets window; M9b decision 16)
+	uint32 BlasQueued = 0u;           // now: BLAS records in the queue that serving would build (the Loaded assets window; M9b decision 16)
 };
 
 /**
