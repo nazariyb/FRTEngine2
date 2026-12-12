@@ -1929,8 +1929,8 @@ references, was accepted with the limit under "Known limits".
   by the capture frame every BLAS has landed, and a model left out of raster while its BLAS waits would still pass it.
   That the waiting frames draw every model in raster is held by the unit test
   `GpuSceneKeyTest.AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas` (and
-  `TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas`), and was judged once by decision 43's raster frame dumps at
-  frames 1, 2 and the idle frame, byte-equal to the default's. The hardware test
+  `TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas`), and was judged in decision 43's one-off judged runs by its
+  raster frame dumps at frames 1, 2 and the idle frame, byte-equal to the default's. The hardware test
   `GpuGeometryPoolGpuTest.OnTheHardwareAdapterATlasInstanceWithNoBlasIsInactiveKeepsItsIndexAndRaisesNoDebugLayerMessage`
   builds a TLAS with an inactive instance with `BuildTlas`'s own flags under nvrhi's validation layer, the D3D12 debug
   layer and GPU-based validation.

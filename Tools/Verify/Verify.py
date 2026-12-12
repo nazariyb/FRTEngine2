@@ -885,8 +885,8 @@ CAPTURE_KINDS = (
 # model left out of raster while its BLAS waits (M9a's erase clause put back) would pass it (decision 43 item 3). That the
 # waiting frames move no raster pixel is held by Core-Test's GpuSceneKeyTest
 # (AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
-# and was judged once by decision 43 item 3's raster dumps at frames 1, 2 and k, never by verify. Its own constant:
-# CAPTURE_ARGUMENTS and CAPTURE_KINDS stay decision 40's one recipe.
+# and was judged by decision 43 item 3's raster dumps at frames 1, 2 and k in its one-off judged runs, never by verify. Its
+# own constant: CAPTURE_ARGUMENTS and CAPTURE_KINDS stay decision 40's one recipe.
 BLAS_DEFERRED_CAPTURE = ('Demo', 'Raster', 'Development')
 BLAS_DEFERRED_ARGUMENTS = ('-Assets:BlasBuildsPerFrame=1',)
 
