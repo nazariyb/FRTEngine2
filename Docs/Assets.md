@@ -968,10 +968,10 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   <k>, transient <t>), published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms
   total, <wm> ms max, blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h>
   (<hb> MiB placed)` at exit ("Models (M9a)"; M9b decision 34 added `(lru <lr>)`, `kept <kb> MiB` and `deferred <bd>`,
-  every older field keeping its text, order and number: "Geometry behaviour (M9b)"); and since M9b two log lines, not
-  codes (decision 35): `[assets] warning: CpuData is over its budget with nothing evictable (<h> MiB held, of which
-  meshes <m> MiB): Background and Normal requests wait; raise [Assets] CpuDataBudgetMB`, once per crossing, and in dev
-  builds `[assets] transient identity collision: <generator> <id>: registered apart`.
+  every older field keeping its text and order: "Geometry behaviour (M9b)"); and since M9b two log lines, not codes
+  (decision 35): `[assets] warning: CpuData is over its budget with nothing evictable (<h> MiB held, of which meshes <m>
+  MiB): Background and Normal requests wait; raise [Assets] CpuDataBudgetMB`, once per crossing, and in dev builds
+  `[assets] transient identity collision: <generator> <id>: registered apart`.
 - **`[Automation] ReloadGameModuleAtFrame=<n>`** (decision 27): at frame n the Launcher reloads its game module as a
   newer build would (`EndPlay`, the game and the world reset, the barrier, the load, `BuildWorld`, `BeginPlay`), with no
   file touched, logs `[launcher] reloading game module '<name>' at frame <n> ([Automation] ReloadGameModuleAtFrame)` and
@@ -1905,8 +1905,9 @@ references, was accepted with the limit under "Known limits".
   be built, so records the count left hold the idle and a scripted capture waits for them; a failed build is settled, a
   pending compaction is not work, and M9a's per-Update count of drawn models (G4-6) is gone. The detach drain drops the
   BLAS queue with the write queue (its records go unbuilt), so the renderer's wait for an idle manager ends. The exit
-  line's `deferred` counts the builds that waited at least one Update. At the default no template defers a build (Demo
-  builds 9 BLASes, Blank 4, in the Updates that ask for them).
+  line's `deferred` counts the BLASes built after waiting at least one Update (a failed build counts in neither `blas
+  built` nor `deferred`). At the default no template defers a build (Demo builds 9 BLASes, Blank 4, in the Updates that
+  ask for them).
 - **Inactive TLAS instances** (decision 17). A model whose mesh is published is drawn in raster from that Update,
   whatever its BLAS. Until its BLAS is built, or when its build failed, its TLAS instance names no BLAS: an inactive
   instance (nvrhi's `AllowEmptyInstances` at the build call only, `CGpuScene::TlasBuildCallFlags`; D3D12
@@ -1996,8 +1997,9 @@ references, was accepted with the limit under "Known limits".
   published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total, <wm> ms max,
   blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB
   placed)`: `released` counts the buffer sets released, `lru` those the LRU released, `kept` the buffers held published
-  at zero uses at exit, and `deferred` the BLAS builds that waited at least one Update. Every older field keeps its
-  text, order and number, so verify reads the line by named groups. On the templates `lru 0`, `kept 0.0 MiB` and
+  at zero uses at exit, and `deferred` the BLASes built after waiting at least one Update. Every older field keeps its
+  text and order, and verify reads the line by named groups; their values follow M9b's behaviour (a shared BLAS record
+  is built once, and kept buffers count in `released` only when they go). On the templates `lru 0`, `kept 0.0 MiB` and
   `deferred 0` (their geometry is far under its 576 MiB budget); Demo reads `blas built 9`, `compacted 9`, and with one
   module reload `published 15`, `blas built 15` (17 at M9a).
 - **The Loaded assets window** (decisions 8, 9, 34): one `CpuData` figure, a mesh slot's `kept since tick <t>`, and the
@@ -2264,7 +2266,7 @@ kept <k> MiB), <p> pending; charged <c> of <b> MiB; <h> heap(s), <pl> MiB placed
 <f>; uploaded <m> MiB (<cu> cooked uploads); BLAS built <b> (cooked <bk>, deferred <bd>), compacted <cp>; geometry wait
 <w> ms total, <wm> ms max; report timeouts <rt>`: `kept` the bytes published at zero uses, `queued` the BLAS records in
 the queue that serving would build (those `BlasBuildsPerFrame` left for a later Update; 0 between Updates while nothing
-waits), `lru` the LRU's releases and `deferred` the builds that waited ("Geometry behaviour (M9b)").
+waits), `lru` the LRU's releases and `deferred` the BLASes built after waiting ("Geometry behaviour (M9b)").
 `LoadedAssetsPanelTest` covers both views, a kept mesh's line among them, and the texture view's "no entry for it"
 line.
 

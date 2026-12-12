@@ -2293,8 +2293,8 @@ class Gate:
         (decision 15: a record per mesh, published version and per-section opacity, shared by the models over one mesh with
         equal opacity) follows the meshes on the templates: blas built = used, its cooked ones TEMPLATE_GLTF_MODELS (Demo with
         one reload: published and blas built 3 + 6 + 6 = 15; 17 before C4, one per drawn model), of them Deferred deferred
-        (M9b decision 34: the builds that waited in the queue; 0 at the default BlasBuildsPerFrame, the BLAS_DEFERRED_CAPTURE
-        run's blas_deferred_at_one). Returns a detail text, or raises StepFailed."""
+        (M9b decision 34: the BLASes built after waiting in the queue; 0 at the default BlasBuildsPerFrame, the
+        BLAS_DEFERRED_CAPTURE run's blas_deferred_at_one). Returns a detail text, or raises StepFailed."""
         geometry = self.ASSETS_GEOMETRY_LINE.search(text)
         if not geometry:
             raise StepFailed(f'no "[assets] geometry:" line: the GpuGeometry pool did not report at exit (log: {log})')
