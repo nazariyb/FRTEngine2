@@ -3367,12 +3367,12 @@ folders only. Invalid patterns are reported, never guessed at.
   (`BLAS_DEFERRED_CAPTURE`, decision 43 item 1): Demo's raster capture once more at
   `-Assets:BlasBuildsPerFrame=1` over the run's warm DDC, equal byte for byte to that run's default capture at the same
   frame (the spp count, which each landing resets, is reported, not compared), its geometry line exact with `deferred 8`
-  and `blas built` unchanged and the default capture's with `deferred 0` - the end state once every BLAS has landed,
-  as a capture waits for idle; decision 17's waiting frames are `GpuSceneKeyTest`'s; the scratch smoke's kept and LRU steps above with their readback; and
-  the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`, `TransientDedupeTest`,
-  `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its hardware cases are
-  `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is unchanged (no new
-  benchmark, decision 37). Since M9a's S0a (decision 56) `FRT.bat verify
+  and `blas built` unchanged and the default capture's with `deferred 0` - the end state once every BLAS has landed, as
+  a capture waits for idle; decision 17's waiting frames are `GpuSceneKeyTest`'s; the scratch smoke's kept and LRU steps
+  above with their readback; and the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`,
+  `TransientDedupeTest`, `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its
+  hardware cases are `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is
+  unchanged (no new benchmark, decision 37). Since M9a's S0a (decision 56) `FRT.bat verify
   --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option again or commas for several; a
   comma in a step's name is matched by `*`; a pattern that names no step of the mode fails the run, so `--steps` with
   `--quick` names quick steps), the docs step also fails on an unfilled placeholder in this file (two opening square
