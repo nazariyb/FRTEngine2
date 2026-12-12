@@ -1924,7 +1924,13 @@ references, was accepted with the limit under "Known limits".
   built (<why>): its model is drawn but not ray traced` (the parenthesis when the device gave a reason; M9a's line said
   the model was not drawn at all). At `-Assets:BlasBuildsPerFrame=1` Demo defers 8 builds and Blank 3, idle comes at
   frame 10 instead of 7 (Blank 5 instead of 2), and Demo's raster capture equals the default one byte for byte: the full
-  verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`. The hardware test
+  verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`, which also reads `deferred 8` and
+  `blas built` unchanged. That step judges only the end state: a capture waits for idle, which the queue is part of, so
+  by the capture frame every BLAS has landed, and a model left out of raster while its BLAS waits would still pass it.
+  That the waiting frames draw every model in raster is held by the unit test
+  `GpuSceneKeyTest.AModelWhoseBlasWaitsInTheQueueIsDrawnAndItsTlasInstanceNamesNoBlas` (and
+  `TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas`), and was judged once by decision 43's raster frame dumps at
+  frames 1, 2 and the idle frame, byte-equal to the default's. The hardware test
   `GpuGeometryPoolGpuTest.OnTheHardwareAdapterATlasInstanceWithNoBlasIsInactiveKeepsItsIndexAndRaisesNoDebugLayerMessage`
   builds a TLAS with an inactive instance with `BuildTlas`'s own flags under nvrhi's validation layer, the D3D12 debug
   layer and GPU-based validation.
@@ -3358,10 +3364,11 @@ folders only. Invalid patterns are reported, never guessed at.
   migration and models in the cook; the hardware placement and pool tests are the GPU step's). M9b adds (decisions 14,
   17, 34, 43; pieces S0, PQ, DT, L, K1, K2, ND): verify reads the geometry line by named groups (S0), every run's
   `deferred 0` at the default; the full verify's step `capture Demo raster at BlasBuildsPerFrame=1 (Development)`
-  (`BLAS_DEFERRED_CAPTURE`, decision 17's permanent guard): Demo's raster capture once more at
+  (`BLAS_DEFERRED_CAPTURE`, decision 43 item 1): Demo's raster capture once more at
   `-Assets:BlasBuildsPerFrame=1` over the run's warm DDC, equal byte for byte to that run's default capture at the same
   frame (the spp count, which each landing resets, is reported, not compared), its geometry line exact with `deferred 8`
-  and the default capture's with `deferred 0`; the scratch smoke's kept and LRU steps above with their readback; and
+  and `blas built` unchanged and the default capture's with `deferred 0` - the end state once every BLAS has landed,
+  as a capture waits for idle; decision 17's waiting frames are `GpuSceneKeyTest`'s; the scratch smoke's kept and LRU steps above with their readback; and
   the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`, `TransientDedupeTest`,
   `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its hardware cases are
   `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is unchanged (no new
