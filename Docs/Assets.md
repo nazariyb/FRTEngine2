@@ -3360,8 +3360,8 @@ folders only. Invalid patterns are reported, never guessed at.
   brackets), every Core-Test step checks
   `REGISTRY_GATE_TESTS` (every pattern must name an enabled test) and `NIGHTLY_REGISTRY_FILTER` (every pattern must
   name a test, `DISABLED_` ones included) against one listing of its executable whether or not the suite passed, and
-  every mode runs `verify self-test` (`Tools/Verify/VerifyTest.py`, 72 cases at M9a, 90 since M9b). `--quick` runs
-  the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
+  every mode runs `verify self-test` (`Tools/Verify/VerifyTest.py`, 81 cases at M9a's merge, 90 since M9b). `--quick`
+  runs the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--update-material-uses`
   (M7) recorded the templates' material uses again into their goldens, and since M9a is refused before anything runs
   (they are frozen migration input, decision 40: record into another file); `--nightly` adds the
