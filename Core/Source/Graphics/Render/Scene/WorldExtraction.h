@@ -18,7 +18,6 @@ namespace frt::graphics
 {
 class CCamera;
 class CGpuScene;
-struct SSceneInstance;
 
 struct SRenderExtractOptions
 {
@@ -69,14 +68,13 @@ FRT_CORE_API SCameraView MakeCameraView (const CCamera& Camera);
 namespace detail
 {
 /**
- * ExtractRenderScene's test seams (M9b decision 25 (d); dev builds, main thread; engine-only, not module ABI). The hook is
+ * ExtractRenderScene's test seam (M9b decision 25 (d); dev builds, main thread; engine-only, not module ABI). The hook is
  * called inside the extraction's SNoTransientScope, after its body and before its second world digest, with the world it
- * reads: a test's way to write that world - or register a transient - where extraction runs, and see the assert fire. The
- * observer is given every instance extraction adds to the scene, in order. An empty function clears either; a test clears
- * what it set.
+ * reads: a test's way to write that world - or register a transient - where extraction runs, and see the assert fire. An
+ * empty function clears it; a test clears what it set. The instances extraction adds need no seam: tests read the scene's
+ * frame instances after the call, in every configuration.
  */
 FRT_CORE_API void SetExtractionTestHook (TUniqueFunction<void (CWorldScene&)> Hook);
-FRT_CORE_API void SetExtractionInstanceObserver (TUniqueFunction<void (const SSceneInstance&)> Observer);
 }
 #endif
 }

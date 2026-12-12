@@ -2005,10 +2005,11 @@ references, was accepted with the limit under "Known limits".
   there asserts and names the scope on stderr; Release has none of it. With assertions (Debug, Development) a world
   digest is asserted equal before and after extraction, a mismatch named on stderr ("world digest"); it covers the legacy
   entity count, per entity its render model, model handle, `bVisible`, portal and `bEnabled`, the ECS pool count with
-  each pool's id, size and last dense entity, and the versions of the four pools extraction reads. Its dev test seams are
-  `graphics::detail::SetExtractionTestHook` (called after the body, before the second digest, inside the scope) and
-  `SetExtractionInstanceObserver`. Both digests cost about 3-4 µs a frame of about 9-11 µs for the whole extraction
-  (Demo, Development, on a shared machine).
+  each pool's id, size and last dense entity, and the versions of the four pools extraction reads. Its dev test seam is
+  `graphics::detail::SetExtractionTestHook` (called after the body, before the second digest, inside the scope); tests
+  read the instances extraction adds from the scene's frame instances (Core-Test's `CGpuSceneTestAccess::FrameInstances`),
+  in every configuration. Both digests cost about 3-4 µs a frame of about 9-11 µs for the whole extraction (Demo,
+  Development, on a shared machine).
 - **The geometry line** (decision 34). The exit line reads `[assets] geometry: used <c> (cooked <k>, transient <t>),
   published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total, <wm> ms max,
   blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB

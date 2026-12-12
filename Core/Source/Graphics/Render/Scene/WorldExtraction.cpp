@@ -117,9 +117,8 @@ Vector3f TransformDirectionDx (const DirectX::XMFLOAT4X4& RenderMatrix, const Ve
 }
 
 #if FRT_WITH_DEV_TOOLS
-// The seams (detail::SetExtractionTestHook, SetExtractionInstanceObserver). Main thread, as extraction is.
+// The seam (detail::SetExtractionTestHook). Main thread, as extraction is.
 TUniqueFunction<void (CWorldScene&)> GExtractionTestHook;
-TUniqueFunction<void (const SSceneInstance&)> GExtractionInstanceObserver;
 #endif
 
 #if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
@@ -270,17 +269,6 @@ void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& 
 #if FRT_WITH_DEV_TOOLS && FRT_ASSERTIONS_ENABLED
 	const SWorldDigest before = ComputeWorldDigest(World);
 #endif
-	const auto addInstance = [&Scene] (const SSceneInstance& Instance)
-	{
-#if FRT_WITH_DEV_TOOLS
-		if (GExtractionInstanceObserver)
-		{
-			GExtractionInstanceObserver(Instance);
-		}
-#endif
-		Scene.AddInstance(Instance);
-	};
-
 	Scene.BeginFrame();
 
 	// ---- Legacy CEntity list: instances, lights, portals ----
@@ -337,7 +325,7 @@ void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& 
 			instance.ObjectToWorld = entity->Transform.GetRaytracingTransform();
 			instance.Key = (1ull << 62u) | entity->Id;
 			instance.bHelper = static_cast<bool>(entity->Portal);
-			addInstance(instance);
+			Scene.AddInstance(instance);
 		}
 	}
 
@@ -359,7 +347,7 @@ void ExtractRenderScene (const CWorldScene& World, const SRenderExtractOptions& 
 				}
 			}
 			instance.Key = (1ull << 63u) | static_cast<uint64>(src.Entity.Value);
-			addInstance(instance);
+			Scene.AddInstance(instance);
 		}
 
 		TArray<SLight> ecsLights;
@@ -414,11 +402,6 @@ SCameraView MakeCameraView (const CCamera& Camera)
 void detail::SetExtractionTestHook (TUniqueFunction<void (CWorldScene&)> Hook)
 {
 	GExtractionTestHook = std::move(Hook);
-}
-
-void detail::SetExtractionInstanceObserver (TUniqueFunction<void (const SSceneInstance&)> Observer)
-{
-	GExtractionInstanceObserver = std::move(Observer);
 }
 #endif
 }

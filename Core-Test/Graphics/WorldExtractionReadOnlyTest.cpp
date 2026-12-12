@@ -22,10 +22,13 @@
 //   SNoTransientScope's ("ExtractRenderScene"), each in a child process the parent waits for with a 10 s deadline; an equal
 //   write fires nothing (in-process, started with bVisible != bShowPortalMeshes, so M9a's write would fire it: seen failing
 //   with M9a's two lines put back).
-// The instance lists are read through the dev-only observer (detail::SetExtractionInstanceObserver), so those checks are dev
-// builds' (CGpuScene's frame instances are private and CGpuSceneTestAccess, GP's, exposes none); the slot, handle, bVisible,
-// pool and mesh checks run in every configuration, and so does decision 24's rule itself (graphics::IsLegacyInstance, which
-// extraction reads), over Demo's setup against M9a's. Not in Headless, whose Core has no WorldExtraction.
+// The instance lists are the scene's frame instances, read after each extraction through CGpuSceneTestAccess::FrameInstances
+// (BeginFrame clears them, AddInstance appends each that has a model and a valid handle), so those checks run in every
+// configuration, Release included (decision 36's Release rule: no dev seam), as do the slot, handle, bVisible, pool and mesh
+// checks and decision 24's rule itself (graphics::IsLegacyInstance, which extraction reads), over Demo's setup against
+// M9a's. Only the test hook's cases are dev builds'. Seen failing in Release with extraction's legacy loop reading bVisible
+// in place of IsLegacyInstance: the three instance-list cases failed and the rule's own case passed. Not in Headless, whose
+// Core has no WorldExtraction.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -40,6 +43,7 @@
 #include <vector>
 
 #include "TestProcess.h"
+#include "Graphics/GpuSceneTestAccess.h"
 #include "Graphics/ModelTestWorld.h"
 
 #include "Entity.h"
@@ -200,18 +204,14 @@ bool SameTransform (const DirectX::XMFLOAT3X4& A, const DirectX::XMFLOAT3X4& B)
 	return std::memcmp(&A, &B, sizeof(A)) == 0;
 }
 
-#if FRT_WITH_DEV_TOOLS
-// The instances one extraction adds, in order (the dev-only observer), the observer cleared again when it goes.
-struct SObservedFrame
+// The instances the last extraction gave Scene, in order: a copy of its frame instances, taken right after the
+// ExtractRenderScene call (every configuration).
+struct SExtractedFrame
 {
-	SObservedFrame ()
+	explicit SExtractedFrame (const graphics::CGpuScene& Scene)
+		: Instances(test::CGpuSceneTestAccess::FrameInstances(Scene))
 	{
-		graphics::detail::SetExtractionInstanceObserver([this] (const graphics::SSceneInstance& Instance) { Instances.push_back(Instance); });
 	}
-	~SObservedFrame () { graphics::detail::SetExtractionInstanceObserver({}); }
-
-	SObservedFrame (const SObservedFrame&) = delete;
-	SObservedFrame& operator= (const SObservedFrame&) = delete;
 
 	// The legacy list's instances (Key bit 62), then the ECS's (bit 63).
 	[[nodiscard]] std::vector<graphics::SSceneInstance> Legacy () const
@@ -242,6 +242,7 @@ struct SObservedFrame
 	std::vector<graphics::SSceneInstance> Instances;
 };
 
+#if FRT_WITH_DEV_TOOLS
 // The test hook, cleared again when it goes.
 struct SHookGuard
 {
@@ -345,15 +346,13 @@ TEST(WorldExtractionReadOnly, BuildPortalMeshesGivesEveryPortalWithARenderModelA
 	EXPECT_EQ(fixture.Portal->RenderModel->Model.GetSlot(), quad);
 	EXPECT_EQ(disabled->RenderModel->Model.GetSlot(), disabledQuad);
 
-#if FRT_WITH_DEV_TOOLS
 	graphics::SRenderExtractOptions options;
 	options.bShowPortalMeshes = true;
-	SObservedFrame frame;
 	graphics::ExtractRenderScene(fixture.World, options, fixture.Scene);
+	const SExtractedFrame frame(fixture.Scene);
 	EXPECT_NE(frame.Find(KeyOf(*fixture.Portal)), nullptr) << "the enabled portal's quad is shown";
 	EXPECT_EQ(frame.Find(KeyOf(*disabled)), nullptr) << "the disabled portal's never is (decision 24)";
 	EXPECT_NE(frame.Find(KeyOf(*withModel)), nullptr) << "an enabled portal's own model follows the same rule";
-#endif
 }
 
 // Decision 24: the option is read, never written. Started with the portal's bVisible false, so M9a's rule (bVisible) would
@@ -376,16 +375,13 @@ TEST(WorldExtractionReadOnly, TheOptionShowsAnEnabledPortalsQuadWhateverItsBVisi
 		SCOPED_TRACE(testing::Message() << "bShowPortalMeshes " << bShow);
 		graphics::SRenderExtractOptions options;
 		options.bShowPortalMeshes = bShow;
-#if FRT_WITH_DEV_TOOLS
-		SObservedFrame frame;
-#endif
 		graphics::ExtractRenderScene(fixture.World, options, fixture.Scene);
+		const SExtractedFrame frame(fixture.Scene);
 		EXPECT_FALSE(fixture.Portal->RenderModel->bVisible) << "bVisible is not written";
 		EXPECT_EQ(fixture.Portal->RenderModel->Model.GetSlot(), quad) << "the quad is not replaced";
 		EXPECT_EQ(fixture.LiveSlots(), slots) << "no slot is registered";
 		EXPECT_EQ(CountPools(ecs), pools) << "no ECS pool is created";
 		EXPECT_EQ(ecs.FindPool<graphics::Comp_Portal>(), nullptr);
-#if FRT_WITH_DEV_TOOLS
 		const graphics::SSceneInstance* shown = frame.Find(KeyOf(*fixture.Portal));
 		EXPECT_EQ(shown != nullptr, bShow) << "the quad is an instance exactly when the option is set";
 		if (shown != nullptr)
@@ -395,7 +391,6 @@ TEST(WorldExtractionReadOnly, TheOptionShowsAnEnabledPortalsQuadWhateverItsBVisi
 		}
 		EXPECT_EQ(frame.Legacy().size(), bShow ? 6u : 5u) << "Pillar, Cube, Light 1, Ceiling, After, and the quad when shown";
 		EXPECT_EQ(frame.Instances.size(), frame.Legacy().size() + 1u) << "and the ECS floor";
-#endif
 	}
 }
 
@@ -437,14 +432,13 @@ TEST(WorldExtractionReadOnly, OverDemosPortalSetupWithTheOptionOnTheInstancesAre
 	EXPECT_EQ(MeshLineOf(graphics::SRenderModel::FromMesh(graphics::mesh::BuildPortalQuad(PortalEdge1, PortalEdge2, PortalNormal))).View(),
 		golden->View()) << "M9a's call gives the same line";
 
-#if FRT_WITH_DEV_TOOLS
 	for (const bool bShow : { true, false })
 	{
 		SCOPED_TRACE(testing::Message() << "bShowPortalMeshes " << bShow);
 		graphics::SRenderExtractOptions options;
 		options.bShowPortalMeshes = bShow;
-		SObservedFrame frame;
 		graphics::ExtractRenderScene(fixture.World, options, fixture.Scene);
+		const SExtractedFrame frame(fixture.Scene);
 		const std::vector<graphics::SSceneInstance> legacy = frame.Legacy();
 		const std::vector<graphics::SSceneInstance> m9a = M9aLegacyInstances(fixture.World, bShow);
 		ASSERT_EQ(legacy.size(), m9a.size());
@@ -467,12 +461,11 @@ TEST(WorldExtractionReadOnly, OverDemosPortalSetupWithTheOptionOnTheInstancesAre
 			EXPECT_EQ(MeshLineOf(fixture.Portal->RenderModel->Model).View(), golden->View()) << "the instance draws the golden quad";
 		}
 	}
-#endif
 }
 
-// Decision 24's rule itself (graphics::IsLegacyInstance, which extraction reads), in every configuration: the cases above see
-// extraction's instances through the dev-only observer, so this is the rule's Release run (decision 36). Seen failing with
-// the rule reading a portal's bVisible too.
+// Decision 24's rule itself (graphics::IsLegacyInstance, which extraction reads), in every configuration, apart from what
+// extraction emits: the cases above check extraction's instances (the scene's frame instances), this one the rule it calls.
+// Seen failing with the rule reading a portal's bVisible too.
 TEST(WorldExtractionReadOnly, TheInstanceRuleShowsAnEnabledPortalsQuadByTheOptionAloneAndEveryOtherEntityByItsBVisible)
 {
 	FRT_TEST_MEMORY_POOL();
