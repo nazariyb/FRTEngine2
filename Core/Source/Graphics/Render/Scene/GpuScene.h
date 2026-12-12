@@ -397,6 +397,13 @@ private:
 	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record
 	// queued past this Update, or failed), an inactive TLAS instance (M9b decision 17).
 	void DropUndrawableInstances ();
+	// The geometry table's rows, as Update rebuilds them when the table or a material row is dirty: one contiguous range per
+	// model of ModelOrder (the frame instances' models by first use), a row per section of the model's published version (its
+	// SRVs, offsets, material row and flags), and each entry's GeometryBase and EmissiveTriangleCount. A section registers its
+	// triangles as emitters (the light tables, whose next-event estimation reads an emitter's triangle through its row's RT
+	// vertex SRV: Lights.hlsli, LoadTriangle) only when its material is emissive and its mesh has an RT stream: a model over a
+	// mesh with none is drawn in raster and never ray traced (M9b decision 17), and lights nothing.
+	void BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder);
 	// createAccelStruct, and the structure joins the backend's guard as "acceleration structure '<debugName>'". A
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.

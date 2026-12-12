@@ -22,7 +22,9 @@
 // no draw, no TLAS instance, decision 25; one with published buffers and no BLAS stays, drawn in raster and an inactive TLAS
 // instance, M9b decision 17), and the 600-frame rule over the model entries. Its result counts the TLAS instances left, and lists
 // them in the TLAS's order (each one's key and model, and whether it names a BLAS: over the fake device, which hands out no
-// nvrhi structure, a BLAS the pool built shows as its bytes). The scene's GpuGeometry pool runs over the test's device side
+// nvrhi structure, a BLAS the pool built shows as its bytes). EmissiveTriangles then builds the geometry table's rows over
+// those instances with the scene's own code (BuildGeometryRows, which Update runs next): what each registers in the light
+// tables. The scene's GpuGeometry pool runs over the test's device side
 // (InitGeometry: Core-Test's FakeGeometryDevice) instead of the renderer's nvrhi ops; the test registers, attaches and
 // installs it as CRenderer::AttachAssets does, and DropModelEntries before it releases the pool (CGpuScene::Shutdown's
 // order, which a scene with no device skips).
@@ -264,6 +266,34 @@ public:
 		view.bBlas = HasBlas(entry);
 		view.BlasBytes = entry.BlasBytes;
 		return view;
+	}
+
+	// The emitter triangles the light tables register for each of Instances (the TLAS instances the last UpdateModels left, in
+	// its order, whose entries hold that Update's published buffers): the scene's own BuildGeometryRows over their models by
+	// first use, as Update rebuilds the geometry table after its model work (row 0 of the material table first, as Update
+	// makes it), then each instance's model entry's EmissiveTriangleCount, which is the instance's range of the emissive
+	// triangles (Update's instance pass).
+	static std::vector<uint32> EmissiveTriangles (graphics::CGpuScene& Scene, std::span<const graphics::SSceneInstance> Instances)
+	{
+		if (Scene.MaterialTable.empty())
+		{
+			Scene.MaterialTable.push_back({});
+		}
+		std::vector<const graphics::SSceneInstance*> order;
+		for (const graphics::SSceneInstance& instance : Instances)
+		{
+			if (std::none_of(order.begin(), order.end(), [&instance] (const graphics::SSceneInstance* Seen) { return Seen->ModelHandle == instance.ModelHandle; }))
+			{
+				order.push_back(&instance);
+			}
+		}
+		Scene.BuildGeometryRows(order);
+		std::vector<uint32> counts;
+		for (const graphics::SSceneInstance& instance : Instances)
+		{
+			counts.push_back(Scene.Models.at(instance.ModelHandle).EmissiveTriangleCount);
+		}
+		return counts;
 	}
 
 	// The flags the scene's BuildTlas passes to its TLAS build call for a description's DescriptionFlags (AllowEmptyInstances

@@ -29,6 +29,10 @@
 //   them name a BLAS differs. Seen failing with the erase's BLAS clause put back (M9a's and K1's): the waiting and failed
 //   models were no instance, and the count at 1 followed the builds; and with the pool's count not applied, or 0 read as
 //   a count: the waiting model had its BLAS, or no instance ever named one.
+// - M9b decision 17 (K2's review fix): the light tables follow the draw list - an emissive model whose BLAS waits registers
+//   its triangles - except over a mesh with no RT stream, which is drawn in raster, an inactive instance, and registers no
+//   emitter triangle (next-event estimation would read it through an RT vertex SRV no descriptor has). Seen failing with
+//   BuildGeometryRows' RT-stream clause dropped.
 // How the counter case was seen to fail: the pool's UploadsCooked never incremented (GpuGeometryPool.cpp) fails it at the
 // build's 3. How the rows cases were seen to fail: with EnsureModel's refresh keyed on the mesh version and section count
 // alone (before this check), the mesh swap kept A's 1 triangle and left the table clean, and the version bump left it clean;
@@ -606,6 +610,113 @@ TEST(GpuSceneKeyTest, TheQueueMovesNoTlasInstanceOnlyWhichOfThemNameABlas)
 		EXPECT_EQ(one.Inactive[update], left) << "Update " << update << " at 1";
 		EXPECT_EQ(unlimited.Inactive[update], 0u) << "Update " << update << " at 0";
 	}
+}
+
+
+// ---------------- M9b decision 17: a model over a mesh with no RT stream lights nothing ----------------
+
+namespace
+{
+// An emissive transient material (white, intensity 1), Ready on return: MakeMaterial's way.
+assets::TAssetPtr<graphics::SMaterial> MakeEmissiveMaterial (CGpuSceneWorld& World, uint64 Identity)
+{
+	graphics::SMaterial material;
+	material.Emissive = SColor::White;
+	material.EmissiveIntensity = 1.0f;
+	const assets::SAssetHeapBlock chunk = assets::MakeTransientMaterialChunk(material);
+	assets::CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), assets::SDerivedIdentity { "GpuSceneKeyTest", Identity },
+		FStringView("frt.Material"), std::span<const assets::SAssetHeapBlock>(&chunk, 1u));
+	return handle.Get<graphics::SMaterial>(0u);
+}
+
+// A cooked model of one quad (two triangles) whose mesh has no RT stream, as a cook for a target without an RHI writes it
+// (RtLayout None, no flag, no RtVertices chunk; GeometryBudgetPressureTest's LoadModelWithoutRtStream), Ready in World, its
+// handle kept in Handles; N picks its GUID.
+assets::TAssetPtr<graphics::SRenderModel> LoadQuadWithoutRtStream (CGpuSceneWorld& World, std::vector<assets::CStreamableHandle>& Handles, uint32 N)
+{
+	test::CModelTestWorld& models = World.Models;
+	const assets::SGuid guid = test::TestGuid(600u + N);
+	const assets::SAssetId64 modelId = assets::MakeAssetId64(assets::SAssetId { guid, 0u });
+	const assets::SAssetId64 meshId = assets::MakeAssetId64(assets::SAssetId { guid, assets::MakeSubId(assets::FlatMeshLabel) });
+	assets::SCookedModel model;
+	model.Imports = { { guid, assets::MakeSubId(assets::FlatMeshLabel) } };
+	model.MeshImport = 0u;
+	std::vector<uint8> modelHeader;
+	EXPECT_TRUE(assets::WriteCookedModel(model, modelHeader));
+	assets::SCookedMesh mesh;
+	mesh.VertexCount = 4u;
+	mesh.IndexCount = 6u;
+	mesh.RtLayout = assets::ERtVertexLayout::None;
+	mesh.Flags = 0u;
+	graphics::SMeshSection& section = mesh.Sections.emplace_back();
+	section.IndexCount = mesh.IndexCount;
+	section.VertexCount = mesh.VertexCount;
+	std::vector<uint8> meshHeader;
+	EXPECT_TRUE(assets::WriteCookedMesh(mesh, meshHeader));
+	std::vector<FString> chunks = test::CModelTestWorld::CookedQuadsChunks(1u);   // Header, Vertices, Indices, RtVertices
+	chunks[0] = test::CModelTestWorld::ChunkText(meshHeader);
+	chunks.pop_back();
+	models.World.AddAsset(meshId, models.MeshIndex, chunks, assets::EChunkCodec::None, assets::detail::FindRefTypeId(assets::MeshTypeName));
+	models.World.AddAsset(modelId, models.ModelIndex, { test::CModelTestWorld::ChunkText(modelHeader) }, assets::EChunkCodec::None,
+		assets::detail::FindRefTypeId(assets::ModelTypeName));
+	models.World.Catalog.AddHardDependency(modelId, meshId);
+	assets::CStreamableHandle& handle = Handles.emplace_back(World.World().Get().Request(std::span<const assets::SAssetId64>(&modelId, 1u)));
+	EXPECT_TRUE(handle.WaitUntilComplete(WaitSeconds));
+	return handle.Get<graphics::SRenderModel>(0u);
+}
+}
+
+// The light tables follow the draw list (decision 17's accepted cost), except over a mesh with no RT stream: at
+// BlasBuildsPerFrame = 1 two emissive models published in one Update both register their triangles as emitters (3 and 4),
+// the one whose BLAS waits too; a model over a mesh with no RT stream (a cook for a target without an RHI) drawn with the same
+// emissive material is drawn in raster, an inactive TLAS instance (it never gets a BLAS), and registers none - next-event
+// estimation reads an emitter's triangle through its row's RT vertex SRV, which no descriptor has for it - while the other
+// two keep theirs. Seen failing with BuildGeometryRows' RT-stream clause dropped: the quad registered its 2 triangles.
+TEST(GpuSceneKeyTest, AModelOverAMeshWithNoRtStreamIsDrawnAndRegistersNoEmitterTriangle)
+{
+	FRT_TEST_MEMORY_POOL();
+	CGpuSceneWorld world(WithBlasBuildsPerFrame(1u));
+	std::vector<assets::CStreamableHandle> handles;
+	const assets::TAssetPtr<graphics::SMaterial> emissive = MakeEmissiveMaterial(world, 33u);
+	ASSERT_TRUE(emissive.IsReady() && emissive->IsEmissive());
+	const assets::TAssetPtr<graphics::SRenderModel> a = graphics::SRenderModel::FromMesh(MakeFan(3u, 1.0f), emissive);
+	const assets::TAssetPtr<graphics::SRenderModel> b = graphics::SRenderModel::FromMesh(MakeFan(4u, 1.0f), emissive);
+	const assets::TAssetPtr<graphics::SRenderModel> noRt = LoadQuadWithoutRtStream(world, handles, 1u);
+	ASSERT_TRUE(a.IsReady() && b.IsReady() && noRt.IsReady());
+
+	// A and B published in one Update: B's BLAS waits, and both are emitters.
+	const std::vector<graphics::SSceneInstance> lit { InstanceOf(a, 1u), InstanceOf(b, 3u) };
+	CGpuSceneTestAccess::SModelUpdate first;
+	for (uint32 frame = 0u; frame < 50u && first.TlasInstances == 0u; ++frame)
+	{
+		first = world.Frame(lit);
+	}
+	ASSERT_EQ(first.TlasInstances, 2u) << "both published in one Update, both drawn";
+	EXPECT_EQ(first.InactiveInstances, 1u) << "B's BLAS waits";
+	EXPECT_EQ(CGpuSceneTestAccess::EmissiveTriangles(world.Scene, lit), (std::vector<uint32> { 3u, 4u }))
+		<< "the light tables follow the draw list, a model whose BLAS waits included";
+
+	// The cooked quad drawn with its own mesh and A's materials (a payload of the test's: the scene reads an instance's mesh and
+	// materials from its payload, and keys its entry by its slot).
+	graphics::SRenderModel quad = *noRt.Get();
+	quad.Materials = a->Materials;
+	graphics::SSceneInstance quadInstance = InstanceOf(noRt, 2u);
+	quadInstance.Model = &quad;
+	const std::vector<graphics::SSceneInstance> all { InstanceOf(a, 1u), quadInstance, InstanceOf(b, 3u) };
+	CGpuSceneTestAccess::SModelUpdate drawn;
+	for (uint32 frame = 0u; frame < 50u && drawn.TlasInstances < 3u; ++frame)
+	{
+		drawn = world.Frame(all);
+	}
+	ASSERT_EQ(drawn.TlasInstances, 3u) << "the quad drawn in raster";
+	ASSERT_EQ(drawn.Instances.size(), 3u);
+	EXPECT_EQ(KeysOf(drawn), (std::vector<uint64> { 1u, 2u, 3u }));
+	EXPECT_FALSE(drawn.Instances[1].bBlas) << "no RT stream, no BLAS: an inactive instance";
+	EXPECT_EQ(world.Scene.GetGeometry().GetSlotState(CGpuSceneTestAccess::ModelEntry(world.Scene, noRt.GetSlot()).Mesh).RtVertexSrv, ~0u)
+		<< "the quad's mesh has no RT vertex buffer";
+	EXPECT_EQ(CGpuSceneTestAccess::EmissiveTriangles(world.Scene, all), (std::vector<uint32> { 3u, 0u, 4u }))
+		<< "the quad over a mesh with no RT stream is no emitter; the others keep theirs";
+	EXPECT_EQ(world.Device.Violations, 0u);
 }
 
 #endif

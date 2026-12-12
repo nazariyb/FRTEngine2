@@ -571,6 +571,53 @@ void CGpuScene::DropUndrawableInstances ()
 	});
 }
 
+void CGpuScene::BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder)
+{
+	GeometryTable.clear();
+	for (const SSceneInstance* instance : ModelOrder)
+	{
+		const SRenderModel& model = *instance->Model;
+		SModelEntry& entry = Models[instance->ModelHandle];
+		const SGeometryBuffers& published = *entry.Published;
+		entry.GeometryBase = static_cast<uint32>(GeometryTable.size());
+		// M9b decision 17 (sub-piece K2): a mesh with no RT stream (no RT vertex buffer, so no SRV) is drawn in raster and has
+		// no BLAS, so no ray hits it, and it registers no emitter either: next-event estimation would read an emitter's triangle
+		// through this row's RT vertex SRV (Lights.hlsli, LoadTriangle), an index no descriptor has. Before K2 such a model
+		// was no instance at all. Every engine mesh drawn by a renderer has the stream (SMesh::Flags' HasRtStream).
+		const bool bRtStream = published.Gpu.RtVertexSrv != rhi::InvalidDescriptorIndex;
+		uint32 emissiveLocal = 0u;
+		for (size_t s = 0; s < published.Sections.size(); ++s)
+		{
+			const SMeshSection& section = published.Sections[s];
+			// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
+			const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+				: assets::HAsset {};
+			const SMaterial* material = GetMaterialPayload(materialSlot);
+			bool unused = false;
+			gpu::SGeometryData g = {};
+			g.VertexBufferSrv = published.Gpu.RtVertexSrv;
+			g.IndexBufferSrv = published.Gpu.IndexSrv;
+			g.VertexOffset = section.VertexOffset;
+			g.IndexOffset = section.IndexOffset;
+			g.MaterialIndex = EnsureMaterial(materialSlot, unused);
+			g.TriangleCount = section.IndexCount / 3u;
+			g.Flags = 0u;
+			if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
+			if (material && material->AlphaMode == EAlphaMode::Blend) { g.Flags |= gpu::GeometryFlag_AlphaBlend; }
+			if (material && material->bDoubleSided) { g.Flags |= gpu::GeometryFlag_DoubleSided; }
+			g.EmissiveLocalBase = FRT_INVALID_INDEX;
+			if (material && material->IsEmissive() && bRtStream)
+			{
+				g.Flags |= gpu::GeometryFlag_Emissive;
+				g.EmissiveLocalBase = emissiveLocal;
+				emissiveLocal += g.TriangleCount;
+			}
+			GeometryTable.push_back(g);
+		}
+		entry.EmissiveTriangleCount = emissiveLocal;
+	}
+}
+
 void CGpuScene::ReleaseUndrawnModels ()
 {
 	// M9a decision 25's rule: a model entry no instance drew for UndrawnModelFrames (600) Updates releases its BLAS, then its
@@ -1128,44 +1175,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 	}
 	if (bGeometryTableDirty || bMaterialTableDirty)
 	{
-		GeometryTable.clear();
-		for (const SSceneInstance* instance : modelOrder)
-		{
-			const SRenderModel& model = *instance->Model;
-			SModelEntry& entry = Models[instance->ModelHandle];
-			const SGeometryBuffers& published = *entry.Published;
-			entry.GeometryBase = static_cast<uint32>(GeometryTable.size());
-			uint32 emissiveLocal = 0u;
-			for (size_t s = 0; s < published.Sections.size(); ++s)
-			{
-				const SMeshSection& section = published.Sections[s];
-				// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
-				const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
-					: assets::HAsset {};
-				const SMaterial* material = GetMaterialPayload(materialSlot);
-				bool unused = false;
-				gpu::SGeometryData g = {};
-				g.VertexBufferSrv = published.Gpu.RtVertexSrv;
-				g.IndexBufferSrv = published.Gpu.IndexSrv;
-				g.VertexOffset = section.VertexOffset;
-				g.IndexOffset = section.IndexOffset;
-				g.MaterialIndex = EnsureMaterial(materialSlot, unused);
-				g.TriangleCount = section.IndexCount / 3u;
-				g.Flags = 0u;
-				if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
-				if (material && material->AlphaMode == EAlphaMode::Blend) { g.Flags |= gpu::GeometryFlag_AlphaBlend; }
-				if (material && material->bDoubleSided) { g.Flags |= gpu::GeometryFlag_DoubleSided; }
-				g.EmissiveLocalBase = FRT_INVALID_INDEX;
-				if (material && material->IsEmissive())
-				{
-					g.Flags |= gpu::GeometryFlag_Emissive;
-					g.EmissiveLocalBase = emissiveLocal;
-					emissiveLocal += g.TriangleCount;
-				}
-				GeometryTable.push_back(g);
-			}
-			entry.EmissiveTriangleCount = emissiveLocal;
-		}
+		BuildGeometryRows(modelOrder);
 		UploadTable(Context, GeometryBuffer, GeometryTable.data(), GeometryTable.size() * sizeof(gpu::SGeometryData), sizeof(gpu::SGeometryData), "GeometryTable");
 		bGeometryTableDirty = false;
 		bChanged = true;
