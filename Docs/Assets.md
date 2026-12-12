@@ -1951,11 +1951,14 @@ references, was accepted with the limit under "Known limits".
   a BLAS for another reason (its build failed, or its mesh has no RT stream) restarts them, once a new version of its
   mesh gets one.
 - **The RT stream** (decision 18). Whether a mesh has an RT stream is `SMesh::Flags`' `HasRtStream`
-  (`SGeometryStreams::bHasRtStream`, copied into the pool's version at Admit), never its CPU copy: it is the pool's only
-  reader of it (serving and the idle test, `EnsureBlas`, the RT buffer's size). The pool sizes the RT buffer from the
-  vertex count and writes it from the CPU copy until M12's file-source writes; a mesh with the flag but no CPU copy of
-  that size fails at Issue in one line, `LOAD001 <mesh>: its RT stream (<n> bytes) has no CPU copy of its size to be
-  written from (<m> bytes resident)` ("Known limits").
+  (`SGeometryStreams::bHasRtStream`, copied into the pool's version at Admit), never its CPU copy: the pool reads the
+  flag wherever it asks (serving and the idle test, `EnsureBlas`, the RT buffer's size). The pool sizes the RT buffer
+  from the vertex count and writes it from the CPU copy until M12's file-source writes; a mesh with the flag but no CPU
+  copy of that size fails at Issue in one line, `LOAD001` (`LOAD003` in Release) `<mesh> (the mesh of <model>, first
+  requested at <file>:<line>): its RT stream (<n> bytes) has no CPU copy of its size to be written from (<m> bytes
+  resident)`, the parenthesis the referrer chain every geometry failure names (shorter, or none, when the slot table
+  knows less); a reload's replacement that fails so adds `; the mesh loaded before stays`, and the version before it
+  goes on being drawn ("Known limits").
 - **Transient deduplication** (decisions 19-22; `StreamableManager.h`'s `RegisterTransient`). A registration identical
   to one still held - the same derived identity, asset and reflected type, chunk bytes and imports (authored id and
   slot, in order) - gets a new handle to that slot, found through the manager's one transient index (transients stay
@@ -2040,8 +2043,9 @@ references, was accepted with the limit under "Known limits".
     1.91%), invisible at 1:1. Unpaused at frame 400 about 10 pixels of a sunlit curtain rod (x 1232-1249, y 526-529) still
     differ, carrying almost all of Demo's difference, and agree when paused; their cause is not found. The default (16)
     defers nothing on the templates;
-  - a mesh with the RT-stream flag but no CPU copy of that size fails at Issue and is not drawn even in raster;
-    unreachable before M12's file-source writes, which no engine mesh needs today;
+  - a mesh with the RT-stream flag but no CPU copy of that size fails at Issue and is not drawn even in raster (a
+    reload's replacement leaves the version before it drawn); unreachable before M12's file-source writes, which no
+    engine mesh needs today;
   - a transient type whose Decode copied its chunks rather than adopting them would keep them twice for its slot's
     life, uncharged; Core's types adopt the streams, so only Headers (and the default material's chunk) stay;
   - BLAS bytes stay uncharged (the exit line's `blas` MiB) until M13 subtracts them from the GPU total, the CPU copies
