@@ -975,12 +975,13 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	const bool bReference = Profile.Frame.Mode == EPathTracingMode::Reference;
 	SPathTracerTargets& targets = View.PathTracer->GetTargets();
 
-	// A BLAS that waited in the GpuGeometry pool's queue landed in this frame's TLAS (asset-manager M9b decision 43 item 6;
-	// set by this frame's PrepareScene, so a view not rendered this frame starts over anyway when it comes back): its model
-	// had no surface in the path-traced scene while it waited, so the real-time histories gathered light that went through
-	// it - the denoiser's, the temporal upscaler's and the world-space radiance cache's, which no history reset clears. They
-	// restart here, in path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and
-	// post, auto exposure included, keep bResetHistory. Never at the default count, which defers no build on the templates.
+	// A model that was an inactive TLAS instance - drawn in raster with no BLAS while its record waited in the GpuGeometry
+	// pool's queue (or failed) - has its BLAS in this frame's TLAS (asset-manager M9b decision 43 item 6; set by this frame's
+	// PrepareScene, so a view not rendered this frame starts over anyway when it comes back): the model had no surface in the
+	// path-traced scene meanwhile, so the real-time histories gathered light that went through it - the denoiser's, the
+	// temporal upscaler's and the world-space radiance cache's, which no history reset clears. They restart here, in
+	// path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and post, auto exposure
+	// included, keep bResetHistory. Never at the default count, which defers no build on the templates.
 	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
 	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
 	if (bBlasLanded)

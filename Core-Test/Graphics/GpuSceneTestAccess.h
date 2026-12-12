@@ -183,8 +183,8 @@ public:
 		uint32 TlasInstances = 0u;
 		bool bChanged = false;
 		bool bGeometryTableDirty = false;   // the Update would rebuild the geometry table (an entry's rows moved)
-		// The scene's HasDeferredBlasLanded after it (ServeBlases' own): a BLAS that waited past the Update that asked for it was
-		// built, so the renderer restarts the path-traced histories (M9b decision 43 item 6, K2F)
+		// The scene's HasDeferredBlasLanded after it (ServeBlases' own): an instance's model that was an inactive instance the
+		// last time it was one has its BLAS now, so the renderer restarts the path-traced histories (M9b decision 43 item 6, K2F)
 		bool bDeferredBlasLanded = false;
 		uint32 InactiveInstances = 0u;      // of TlasInstances, those with no BLAS (its record queued past this Update, or failed)
 		std::vector<STlasInstanceView> Instances;

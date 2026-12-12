@@ -2496,24 +2496,22 @@ void CGpuGeometryPool::ReleaseBlas (assets::HAsset Model)
 	}
 }
 
-uint32 CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
+void CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
 {
 	// M9b decision 16: the one build site, from the queue's head in order, while this call's builds are under N, [Assets]
 	// BlasBuildsPerFrame as Attach gave it (0: unlimited). The count is this call's own: no tick serial, so a scene Update with
 	// no residency tick still serves, and what is left goes first at the next call, in order. Each record is checked first:
 	// one whose mesh's published version is not the one it was keyed by any more, or whose mesh has no GPU use, leaves the
 	// queue unbuilt and counts nothing; every build tried counts, a failed one too. Compactions are no builds. A build by a
-	// later call than the first after its record joined the queue waited: it is deferred (decision 34's count), and the call
-	// returns how many of its builds were (M9b decision 43 item 6: the landings the GPU scene reports).
+	// later call than the first after its record joined the queue waited: it is deferred (decision 34's count).
 	SImpl& impl = *Impl;
 	if (impl.Ops == nullptr)
 	{
-		return 0u;
+		return;
 	}
 	const uint64 serve = ++impl.ServeSerial;
 	const uint32 most = impl.Desc.BlasBuildsPerFrame;
 	uint32 builds = 0u;
-	uint32 deferred = 0u;
 	while (!impl.BlasQueue.empty() && (most == 0u || builds < most))
 	{
 		SBlasRecord* const record = impl.BlasQueue.front();
@@ -2528,10 +2526,8 @@ uint32 CGpuGeometryPool::ServeBlasQueue (CRenderContext& Render)
 		if (record->Entry.Gpu.IsValid() && record->QueuedAtServe + 1u < serve)
 		{
 			++impl.Stats.BlasDeferred;
-			++deferred;
 		}
 	}
-	return deferred;
 }
 
 const SBlasEntry* CGpuGeometryPool::FindBlas (assets::HAsset Model) const

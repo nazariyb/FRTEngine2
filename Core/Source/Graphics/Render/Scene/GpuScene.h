@@ -190,12 +190,17 @@ public:
 	// every view's histories restart (CRenderer::PrepareScene's ResetAccumulation). An entry the Update created does not
 	// count.
 	[[nodiscard]] bool HasMaterialVersionChanged () const { return bMaterialVersionChanged; }
-	// Whether the last Update built a BLAS that had waited in the GpuGeometry pool's queue past the Update that asked for it
-	// (a deferred build, SGeometryPoolStats::BlasDeferred; M9b decision 43 item 6, K2F): never at BlasBuildsPerFrame 0, and
-	// not for a build in the first serve after its ask or a failed one. Its model was drawn in raster meanwhile but had no
-	// surface in the TLAS, so the path-traced histories hold light gathered without it - the denoiser's, the radiance
-	// cache's and, in a path-traced frame, the temporal upscaler's - and CRenderer::RecordRaytracing restarts them in this
-	// frame. Raster reads no acceleration structure, so nothing raster uses restarts (decision 17), nor does auto exposure.
+	// Whether in the last Update a frame instance's model gained the BLAS it lacked the last time it was an instance (M9b
+	// decision 43 item 6, K2F): it had published buffers and no BLAS then, an inactive TLAS instance drawn in raster (decision
+	// 17: its record waited in the GpuGeometry pool's queue, or its build failed, or its mesh had no RT stream), and its TLAS
+	// instance names a BLAS now. The path-traced histories gathered light while raster drew the model and the TLAS lacked
+	// it - the denoiser's, the radiance cache's and, in a path-traced frame, the temporal upscaler's - so
+	// CRenderer::RecordRaytracing restarts them in this frame. Raster reads no acceleration structure, so nothing raster uses
+	// restarts (decision 17), nor does auto exposure. It follows the model, not its record: a model whose key changed while
+	// its record waited (a republished mesh, an opacity flip) lands through its new record, built in its first serve, and a
+	// record built while its model was not drawn lands in the Update that draws the model with it again. A model whose BLAS
+	// is built in the Update it is first an instance never raises it: no model at BlasBuildsPerFrame 0, and no model of the
+	// templates at the default 16.
 	[[nodiscard]] bool HasDeferredBlasLanded () const { return bDeferredBlasLanded; }
 	// The Updates run so far (one per rendered frame).
 	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
@@ -327,6 +332,11 @@ private:
 		                                               // ServeBlases), null when it has none: published buffers with no BLAS
 		                                               // are drawn in raster, an inactive TLAS instance (M9b decision 17)
 		uint64 BlasBytes = 0u;
+		// The last Update in which the entry was an instance (its model drawn with published buffers) left it an inactive TLAS
+		// instance, with no BLAS: the next Update that gives it one raises HasDeferredBlasLanded (M9b decision 43 item 6, K2F).
+		// Set and cleared by ServeBlases only, so an Update in which the model is not an instance (not drawn, or nothing
+		// published) keeps it.
+		bool bInactiveInstance = false;
 	};
 
 	// The HAsset keys' hash and equality (index and generation): a slot freed and reused is another key (decision 31).
@@ -398,8 +408,9 @@ private:
 	SModelEntry& EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged);
 	// Right after the EnsureModel loop (M9b decision 16): the pool's one BLAS build site (ServeBlasQueue), then each frame
 	// instance's model entry given its record's BLAS as the pool holds it now (FindBlas), so a BLAS built this Update is in
-	// this Update's TLAS, and the BlasBuilt check that follows sees it. Sets HasDeferredBlasLanded from what the serve built
-	// (decision 43 item 6): every Update serves, so the flag is the Update's own.
+	// this Update's TLAS, and the BlasBuilt check that follows sees it. Sets HasDeferredBlasLanded (decision 43 item 6) when
+	// an instance's entry that was an inactive instance the last time it was one has a BLAS now, and records which entries
+	// are inactive instances this Update: every Update runs it, so the flag is the Update's own.
 	void ServeBlases (CRenderContext& Context);
 	// After ServeBlases: the frame instances whose model has nothing published this Update go (no draw, no TLAS instance,
 	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record

@@ -35,14 +35,17 @@
 //   RT buffer, writes no RT byte and builds no BLAS (the model is drawn in raster); bHasRtStream true with an empty span is
 //   an RT stream the pool sizes from the vertex count and cannot write until M12's file-source writes, so its mesh fails in
 //   one LOAD001 line and nothing is built over it; with its copy it builds.
-// Invariants (K2F's, decision 43 item 6: the signal that restarts the path-traced histories when a waiting BLAS lands):
-// - ServeBlasQueue returns its builds that waited and succeeded, each one of its BlasDeferred increments: none at N = 0,
-//   none for a build in the first serve after its record joined the queue, none for a failed build.
-// - The GPU scene's HasDeferredBlasLanded is that serve's own: raised in each Update that builds a BLAS that waited (several
-//   in consecutive Updates each raise it), never in the Update that first asked or at N = 0, not for a failed build, and
-//   not carried into the next Update. What the renderer does with it (CRenderer::RecordRaytracing: the denoiser's and the
-//   temporal upscaler's histories and the radiance cache restart in path-traced frames, nothing in raster) needs a device
-//   and the whole renderer, so no case here reaches it: the engine runs of decision 43 judge it.
+// Invariants (K2F's, decision 43 item 6: the signal that restarts the path-traced histories when a model's BLAS lands):
+// - The GPU scene's HasDeferredBlasLanded is raised in an Update in which a frame instance's model gets the BLAS it lacked
+//   the last time it was an instance (an inactive instance, drawn in raster): in each Update that lands one (several in
+//   consecutive Updates each raise it), never for a model whose BLAS is built in the Update it is first an instance (so
+//   never at N = 0), never for a failed build, and not carried into the next Update.
+// - It follows the model, not its record's wait: a model whose key changed while its record waited lands when its new
+//   record is built, in that record's first serve; a record built while its model is not drawn raises nothing then, and
+//   lands in the Update that draws the model with it again.
+// - What the renderer does with it (CRenderer::RecordRaytracing: the denoiser's and the temporal upscaler's histories and
+//   the radiance cache restart in path-traced frames, nothing in raster) needs a device and the whole renderer, so no case
+//   here reaches it: the engine runs of decision 43 judge it.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 (no BLAS over unpublished or released
 // buffers). How each was seen to fail is in the case's comment. Not in Headless, whose Core compiles no pool.
 #include <gtest/gtest.h>
@@ -1064,114 +1067,56 @@ TEST(BlasQueueTest, ASceneUpdateWithNoResidencyTickStillServesTheQueue)
 
 // ---------------- K2F: the landing that restarts the path-traced histories (M9b decision 43 item 6) ----------------
 
-// ServeBlasQueue returns its builds that waited: five records asked for in one Update (C, A, E, B, D, each Update asking again
-// as the scene's does) return 0, 2, 1 and 0 at N = 2 - the first serve's two builds are no landing, E and B, then D, waited -
-// each return equal to that serve's BlasDeferred increment; a sixth record asked for once the queue is empty is built in its
-// first serve and returns 0. At N = 0 the same Updates return 0 every time. Seen failing with every build of the call returned
-// (2 at the first serve at N = 2, 5 at N = 0) and with nothing returned (0 where 2 and 1 were expected).
-TEST(BlasQueueTest, ServeBlasQueueReturnsItsBuildsThatWaitedAndNoneAtZeroOrInTheFirstServeAfterTheAsk)
-{
-	for (const uint32 count : { 2u, 0u })
-	{
-		CQueueWorld world(count);
-		const char* const names[] = { "A", "B", "C", "D", "E", "F" };
-		std::vector<SSyntheticMesh> data;
-		for (uint32 i = 0u; i < 6u; ++i)
-		{
-			data.push_back(world.Mesh(20u + 4u * i, 60u + 12u * i, 1u, 30u + i));
-		}
-		std::vector<HAsset> meshes;
-		std::vector<HAsset> models;
-		for (uint32 i = 0u; i < 6u; ++i)
-		{
-			meshes.push_back(world.AddMesh(names[i], data[i]));
-			models.push_back(world.NewSlot(FString::Format("Model {}", names[i]).View()));
-			world.Pool.AddGpuUse(meshes.back());
-		}
-		world.Tick();
-		std::vector<uint32> asking = { 2u, 0u, 4u, 1u, 3u };   // C, A, E, B, D
-		std::vector<uint32> landed;
-		for (uint32 update = 0u; update < 5u; ++update)
-		{
-			if (update > 0u)
-			{
-				world.Tick();
-			}
-			if (update == 3u)
-			{
-				asking.push_back(5u);   // F, asked once every earlier record is built (at N = 2: the Update after D's)
-			}
-			for (const uint32 i : asking)
-			{
-				(void)world.Ask(models[i], meshes[i], FString::Format("Model {}", names[i]).View());
-			}
-			const uint32 deferredBefore = world.Pool.GetStats().BlasDeferred;
-			landed.push_back(world.Pool.ServeBlasQueue(world.Render));
-			EXPECT_EQ(world.Pool.GetStats().BlasDeferred - deferredBefore, landed.back())
-				<< "BlasBuildsPerFrame " << count << ", Update " << update << ": the return is the serve's BlasDeferred increment";
-		}
-		const std::vector<uint32> expected = count == 2u ? std::vector<uint32> { 0u, 2u, 1u, 0u, 0u } : std::vector<uint32> { 0u, 0u, 0u, 0u, 0u };
-		EXPECT_EQ(landed, expected) << "BlasBuildsPerFrame " << count;
-		EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 6u) << "BlasBuildsPerFrame " << count;
-		EXPECT_EQ(world.Pool.GetStats().BlasDeferred, count == 2u ? 3u : 0u) << "BlasBuildsPerFrame " << count;
-		EXPECT_TRUE(world.Pool.IsIdle());
-		ExpectClean(world);
-	}
-}
-
-// A failed build lands nothing: at N = 1, A, B and C asked for in one Update build A in the first serve (0), then B's build,
-// which waited, fails (0: no BLAS, BlasDeferred unchanged), then C's, which waited and succeeds, returns 1. Seen failing with
-// a failed build that waited counted as a landing (1 at B's serve).
-TEST(BlasQueueTest, ServeBlasQueueReturnsNoLandingForAFailedBuildThatWaited)
-{
-	CQueueWorld world(1u);
-	const test::CLogCapture capture;
-	const SSyntheticMesh a = world.Mesh(40u, 120u, 1u, 41u);
-	const SSyntheticMesh b = world.Mesh(30u, 90u, 1u, 42u);
-	const SSyntheticMesh c = world.Mesh(20u, 60u, 1u, 43u);
-	const HAsset meshA = world.AddMesh("A", a);
-	const HAsset meshB = world.AddMesh("B", b);
-	const HAsset meshC = world.AddMesh("C", c);
-	const HAsset modelA = world.NewSlot("Model A");
-	const HAsset modelB = world.NewSlot("Model B");
-	const HAsset modelC = world.NewSlot("Model C");
-	for (const HAsset mesh : { meshA, meshB, meshC })
-	{
-		world.Pool.AddGpuUse(mesh);
-	}
-	world.Tick();
-	const auto update = [&] ()
-	{
-		(void)world.Ask(modelA, meshA, "Model A");
-		(void)world.Ask(modelB, meshB, "Model B");
-		(void)world.Ask(modelC, meshC, "Model C");
-		return world.Pool.ServeBlasQueue(world.Render);
-	};
-	EXPECT_EQ(update(), 0u) << "A, built in the first serve after its ask";
-	ASSERT_NE(world.Pool.FindBlas(modelA), nullptr);
-	world.Tick();
-	world.Device.FailBuilds = 1u;
-	EXPECT_EQ(update(), 0u) << "B waited, and its build failed: nothing landed";
-	EXPECT_EQ(world.Pool.FindBlas(modelB), nullptr);
-	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 0u);
-	world.Tick();
-	EXPECT_EQ(update(), 1u) << "C waited, and its build succeeded";
-	EXPECT_NE(world.Pool.FindBlas(modelC), nullptr);
-	EXPECT_EQ(world.Pool.GetStats().BlasDeferred, 1u);
-	world.Tick();
-	EXPECT_EQ(update(), 0u) << "nothing left; B is settled";
-	EXPECT_EQ(world.Device.CountOps(EOp::BuildBlas), 3u);
-	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
-	EXPECT_TRUE(world.Pool.IsIdle());
-	ExpectClean(world);
-}
-
 namespace
 {
-// Three fans of 1 to 3 triangles, one transient material, drawn as instances of keys 1, 2, 3 for eight Updates over a scene
-// whose pool is attached at BlasBuildsPerFrame Count (bFailTheFirstWaitingBuild: the fake fails the first build after the
-// publishing Update's): per Update, the scene's HasDeferredBlasLanded, its TLAS instance count and the pool's BlasDeferred
-// after it.
+// A transient masked material (AlphaMode Mask: its sections are not opaque, so a model of it keys another BLAS record than
+// the same mesh under an opaque material), Ready on return.
+assets::TAssetPtr<graphics::SMaterial> MakeMaskedMaterial (CGpuSceneWorld& World, uint64 Identity)
+{
+	graphics::SMaterial material;
+	material.AlphaMode = graphics::EAlphaMode::Mask;
+	const SAssetHeapBlock chunk = MakeTransientMaterialChunk(material);
+	CStreamableHandle handle = CAssetStage::RegisterTransient(World.World().Get(), SDerivedIdentity { "BlasQueueTest", Identity },
+		FStringView("frt.Material"), std::span<const SAssetHeapBlock>(&chunk, 1u));
+	return handle.Get<graphics::SMaterial>(0u);
+}
+
+// Three fans of 1 to 3 triangles (A, B, C), one transient material, as instances of keys 1, 2, 3, over a scene whose pool is
+// attached at BlasBuildsPerFrame Count.
+struct SFanScene
+{
+	explicit SFanScene (uint32 Count)
+		: World(WithBlasBuildsPerFrame(Count))
+	{
+		Material = test::MakeMaterial(World, 0.5f, 60u);
+		for (uint32 triangles = 1u; triangles <= 3u; ++triangles)
+		{
+			Models.push_back(graphics::SRenderModel::FromMesh(test::MakeFan(triangles, 1.0f), Material));
+			EXPECT_TRUE(Models.back().IsReady());
+			Instances.push_back(test::InstanceOf(Models.back(), triangles));
+		}
+	}
+
+	// Frames drawing all three until they are TLAS instances (at most eight); that Update's result.
+	CGpuSceneTestAccess::SModelUpdate Publish ()
+	{
+		CGpuSceneTestAccess::SModelUpdate update;
+		for (uint32 frame = 0u; frame < 8u && update.TlasInstances == 0u; ++frame)
+		{
+			update = World.Frame(Instances);
+		}
+		return update;
+	}
+
+	CGpuSceneWorld World;
+	assets::TAssetPtr<graphics::SMaterial> Material;
+	std::vector<assets::TAssetPtr<graphics::SRenderModel>> Models;
+	std::vector<graphics::SSceneInstance> Instances;
+};
+
+// The same three fans drawn for eight Updates at BlasBuildsPerFrame Count (bFailTheFirstWaitingBuild: the fake fails the
+// first build after the publishing Update's): per Update, the scene's HasDeferredBlasLanded, its TLAS instance count and the
+// pool's BlasDeferred after it.
 struct SThreeFans
 {
 	std::vector<bool> Landed;
@@ -1182,34 +1127,25 @@ struct SThreeFans
 
 SThreeFans DrawThreeFans (uint32 Count, bool bFailTheFirstWaitingBuild)
 {
-	CGpuSceneWorld world(WithBlasBuildsPerFrame(Count));
-	const assets::TAssetPtr<graphics::SMaterial> material = test::MakeMaterial(world, 0.5f, 60u);
-	std::vector<assets::TAssetPtr<graphics::SRenderModel>> models;
-	std::vector<graphics::SSceneInstance> instances;
-	for (uint32 triangles = 1u; triangles <= 3u; ++triangles)
-	{
-		models.push_back(graphics::SRenderModel::FromMesh(test::MakeFan(triangles, 1.0f), material));
-		EXPECT_TRUE(models.back().IsReady());
-		instances.push_back(test::InstanceOf(models.back(), triangles));
-	}
+	SFanScene scene(Count);
 	SThreeFans drawn;
 	bool bPublished = false;
 	for (uint32 frame = 0u; frame < 8u; ++frame)
 	{
-		const CGpuSceneTestAccess::SModelUpdate update = world.Frame(instances);
+		const CGpuSceneTestAccess::SModelUpdate update = scene.World.Frame(scene.Instances);
 		drawn.Landed.push_back(update.bDeferredBlasLanded);
 		drawn.Instances.push_back(update.TlasInstances);
-		drawn.Deferred.push_back(world.Stats().BlasDeferred);
-		EXPECT_EQ(update.bDeferredBlasLanded, world.Scene.HasDeferredBlasLanded());
+		drawn.Deferred.push_back(scene.World.Stats().BlasDeferred);
+		EXPECT_EQ(update.bDeferredBlasLanded, scene.World.Scene.HasDeferredBlasLanded());
 		if (!bPublished && update.TlasInstances != 0u && bFailTheFirstWaitingBuild)
 		{
-			world.Device.FailBuilds = 1u;   // the next build: the first that waited
+			scene.World.Device.FailBuilds = 1u;   // the next build: the first that waited
 		}
 		bPublished = bPublished || update.TlasInstances != 0u;
 	}
-	drawn.BlasBuilt = world.Stats().BlasBuilt;
-	EXPECT_TRUE(world.Scene.GetGeometry().IsIdle()) << "BlasBuildsPerFrame " << Count;
-	EXPECT_EQ(world.Device.Violations, 0u);
+	drawn.BlasBuilt = scene.World.Stats().BlasBuilt;
+	EXPECT_TRUE(scene.World.Scene.GetGeometry().IsIdle()) << "BlasBuildsPerFrame " << Count;
+	EXPECT_EQ(scene.World.Device.Violations, 0u);
 	return drawn;
 }
 
@@ -1221,13 +1157,14 @@ size_t PublishingUpdate (const SThreeFans& Drawn)
 }
 }
 
-// The scene reports a landing in each Update whose serve built a BLAS that waited, and only then: at BlasBuildsPerFrame = 1,
-// three models published in one Update build one BLAS an Update, so HasDeferredBlasLanded reads false in the publishing Update
-// (its build is the first serve after the ask), true in each of the next two (two landings in consecutive Updates, each
-// raising it), and false again once the queue is empty (not carried over), every true Update one BlasDeferred increment; at 0
-// (unlimited) all three are built in the publishing Update and it never reads true. Seen failing with the scene's flag never
-// raised (false in the two landing Updates), with it kept from Update to Update (true after the queue emptied), and with the
-// pool returning every build of its call (true in the publishing Update, at 0 too).
+// The scene reports a landing in each Update in which a model that was an inactive instance gets its BLAS, and only then: at
+// BlasBuildsPerFrame = 1, three models published in one Update build one BLAS an Update, so HasDeferredBlasLanded reads false
+// in the publishing Update (its one build is the first model's, an instance with its BLAS from its first Update), true in
+// each of the next two (two landings in consecutive Updates, each raising it), and false again once every model has its BLAS
+// (not carried over), every true Update one BlasDeferred increment; at 0 (unlimited) all three are built in the publishing
+// Update and it never reads true. Seen failing with the flag never raised (false in the two landing Updates), with it kept
+// from Update to Update (true after the last landing), with an entry's inactive mark never cleared (true after it), and with
+// a new entry taken for an inactive instance (true in the publishing Update, at 0 too).
 TEST(BlasQueueTest, TheSceneReportsADeferredLandingInEachUpdateThatBuildsOneAndNeverAtZero)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1250,8 +1187,8 @@ TEST(BlasQueueTest, TheSceneReportsADeferredLandingInEachUpdateThatBuildsOneAndN
 
 // A failed build lands nothing in the scene either: at BlasBuildsPerFrame = 1, the three models' second build (the first that
 // waited) fails, so the Update that tried it reads false; the third, which waited and succeeds, reads true in the next; the
-// failed model stays an inactive instance, never built again. Seen failing with a failed build that waited counted as a
-// landing (true in the failing Update).
+// failed model stays an inactive instance, never built again, and never reads as a landing. Seen failing with an inactive
+// instance's mark read without its BLAS (true in the failing Update and every one after).
 TEST(BlasQueueTest, TheSceneReportsNoLandingForAFailedBuildThatWaited)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -1266,6 +1203,88 @@ TEST(BlasQueueTest, TheSceneReportsNoLandingForAFailedBuildThatWaited)
 	}
 	EXPECT_EQ(drawn.BlasBuilt, 2u) << "the failed one is settled";
 	EXPECT_EQ(CountLines(capture, "could not be built"), 1u);
+}
+
+// The landing follows the model, not its record's wait (K2F review): at BlasBuildsPerFrame = 1, A, B and C publish in one
+// Update (A built, B and C inactive instances) and B lands in the next. In the one after, C's model flips its opacity while
+// its record still waits (its payload now names the same fan - deduplicated into C's mesh slot, decision 19 - under a masked
+// material: a new key), so that record goes unbuilt and C's new record is built in its first serve. No build waited in that
+// Update (BlasDeferred stays at B's 1), yet C enters the TLAS after Updates as an inactive instance, so the scene reports a
+// landing there. Seen failing with the flag taken from the serve's builds that waited (K2F's first rule, the pool's
+// BlasDeferred increment): false in C's Update.
+TEST(BlasQueueTest, AModelWhoseKeyChangedWhileItsRecordWaitedLandsWhenItsNewRecordIsBuiltInItsFirstServe)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFanScene scene(1u);
+	const assets::TAssetPtr<graphics::SMaterial> masked = MakeMaskedMaterial(scene.World, 61u);
+	const assets::TAssetPtr<graphics::SRenderModel> flipped = graphics::SRenderModel::FromMesh(test::MakeFan(3u, 1.0f), masked);
+	ASSERT_TRUE(flipped.IsReady());
+	ASSERT_EQ(flipped->Mesh.Handle, scene.Models[2]->Mesh.Handle) << "the same fan shares C's mesh slot: only the opacity differs";
+
+	CGpuSceneTestAccess::SModelUpdate update = scene.Publish();
+	ASSERT_EQ(update.TlasInstances, 3u);
+	EXPECT_EQ(update.InactiveInstances, 2u) << "A built in its first serve; B and C wait";
+	EXPECT_FALSE(update.bDeferredBlasLanded);
+	update = scene.World.Frame(scene.Instances);
+	EXPECT_TRUE(update.bDeferredBlasLanded) << "B lands";
+	EXPECT_EQ(update.InactiveInstances, 1u) << "C still waits";
+	EXPECT_EQ(scene.World.Stats().BlasDeferred, 1u);
+
+	// C's slot, its payload swapped for the flipped one (as a reload's payload swap hands it to extraction).
+	std::vector<graphics::SSceneInstance> swapped = scene.Instances;
+	swapped[2].Model = flipped.Get();
+	const uint32 builtBefore = scene.World.Stats().BlasBuilt;
+	update = scene.World.Frame(swapped);
+	EXPECT_EQ(scene.World.Stats().BlasBuilt, builtBefore + 1u) << "C's new record, built in its first serve";
+	EXPECT_EQ(scene.World.Stats().BlasDeferred, 1u) << "no build waited: C's old record went unbuilt";
+	ASSERT_EQ(update.TlasInstances, 3u);
+	EXPECT_EQ(update.InactiveInstances, 0u);
+	EXPECT_TRUE(update.bDeferredBlasLanded) << "C was an inactive instance and has its BLAS now";
+	update = scene.World.Frame(swapped);
+	EXPECT_FALSE(update.bDeferredBlasLanded) << "not carried over";
+	EXPECT_EQ(scene.World.Stats().BlasBuilt, 3u) << "A's, B's and C's new record; C's first went unbuilt";
+	EXPECT_EQ(scene.World.Device.CountOps(EOp::BuildBlas), 3u);
+	EXPECT_TRUE(scene.World.Scene.GetGeometry().IsIdle());
+	EXPECT_EQ(scene.World.Device.Violations, 0u);
+}
+
+// A record built while its model is not drawn lands when the model is drawn with it again (K2F review): at
+// BlasBuildsPerFrame = 1, A, B and C publish in one Update (A built, B and C inactive instances); the next two Updates draw A
+// and B only. The first lands B (true). In the second C's record is built though C is not drawn (decision 16): no instance
+// gains a BLAS, so no landing is reported while C is absent from both images. The Update that draws C again names its BLAS
+// from its first ask, and C was an inactive instance the last time it was one, so that Update reports the landing. Seen
+// failing with the flag taken from the serve's builds that waited (true while C was not drawn, false when it came back), and
+// with an entry's inactive mark dropped in an Update that does not draw its model (false when C came back).
+TEST(BlasQueueTest, ARecordBuiltWhileItsModelIsNotDrawnLandsInTheUpdateThatDrawsTheModelAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFanScene scene(1u);
+	const std::vector<graphics::SSceneInstance> withoutC = { scene.Instances[0], scene.Instances[1] };
+
+	CGpuSceneTestAccess::SModelUpdate update = scene.Publish();
+	ASSERT_EQ(update.TlasInstances, 3u);
+	EXPECT_EQ(update.InactiveInstances, 2u) << "A built in its first serve; B and C wait";
+	EXPECT_FALSE(update.bDeferredBlasLanded);
+	update = scene.World.Frame(withoutC);
+	EXPECT_TRUE(update.bDeferredBlasLanded) << "B lands";
+	EXPECT_EQ(update.TlasInstances, 2u);
+	EXPECT_EQ(scene.World.Stats().BlasDeferred, 1u);
+	const uint32 builtBefore = scene.World.Stats().BlasBuilt;
+	update = scene.World.Frame(withoutC);
+	EXPECT_EQ(scene.World.Stats().BlasBuilt, builtBefore + 1u) << "C's record, built though C is not drawn";
+	EXPECT_EQ(scene.World.Stats().BlasDeferred, 2u) << "it waited";
+	EXPECT_FALSE(update.bDeferredBlasLanded) << "no instance gained a BLAS: C is in neither image";
+	update = scene.World.Frame(withoutC);
+	EXPECT_FALSE(update.bDeferredBlasLanded);
+	update = scene.World.Frame(scene.Instances);
+	ASSERT_EQ(update.TlasInstances, 3u);
+	EXPECT_EQ(update.InactiveInstances, 0u);
+	EXPECT_TRUE(update.bDeferredBlasLanded) << "C, an inactive instance when it was last drawn, is in the TLAS now";
+	update = scene.World.Frame(scene.Instances);
+	EXPECT_FALSE(update.bDeferredBlasLanded) << "not carried over";
+	EXPECT_EQ(scene.World.Stats().BlasBuilt, 3u);
+	EXPECT_TRUE(scene.World.Scene.GetGeometry().IsIdle());
+	EXPECT_EQ(scene.World.Device.Violations, 0u);
 }
 
 #endif
