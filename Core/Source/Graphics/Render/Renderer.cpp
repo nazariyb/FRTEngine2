@@ -975,6 +975,38 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	const bool bReference = Profile.Frame.Mode == EPathTracingMode::Reference;
 	SPathTracerTargets& targets = View.PathTracer->GetTargets();
 
+	// A model that was an inactive TLAS instance - drawn in raster with no BLAS while its record waited in the GpuGeometry
+	// pool's queue (or failed) - has its BLAS in this frame's TLAS (asset-manager M9b decision 43 item 6; set by this frame's
+	// PrepareScene, so a view not rendered this frame starts over anyway when it comes back): the model had no surface in the
+	// path-traced scene meanwhile, so the real-time histories gathered light that went through it - the denoiser's, the
+	// temporal upscaler's and the world-space radiance cache's, which no history reset clears. They restart here, in
+	// path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and post, auto exposure
+	// included, keep bResetHistory. Never at the default count, which defers no build on the templates.
+	// The denoiser's and the upscaler's histories start over. The radiance cache keeps its cells and restarts their
+	// running means instead: this frame's resolve blends with a one-frame window, so a cell sampled this frame keeps only
+	// this frame's samples. Its weight drops to their count, so, like a new cell, it answers no query (RcReadEntry) until
+	// its weight is back at MinSampleWeight. That gate keeps the cell silent until later frames' samples outweigh the
+	// landing frame's, and the restart depends on it: with it at 4 instead of the default 8, K2G's runs brought a bright
+	// wall back at the paused Demo view's frame 10 (one block at 19.7 times the reference, against 6.1 at 8). The restart
+	// is partial: this frame's samples can carry stale light through update paths that end on a warm cell (feedback reads
+	// the cache before the resolve), and a cell no update path reaches this frame keeps its light at full weight and goes
+	// on answering; once a path reaches it, that light fades over the usual AccumulationFrames window. Clearing the cache
+	// drops all of it, but in decision 43's early-motion run a cache cleared in any frame from the second on, with or
+	// without a landing, left the darkest block of Demo's tapestry about 3% darker at frame 64, outside the run's noise
+	// band (M9b K2G's result). Models that land in consecutive Updates (one an Update at BlasBuildsPerFrame=1) restart all
+	// three in each of them, so the path-traced image stays noisier and darker until the last one has landed: after Demo's
+	// eight, in frames 2-9, frame 10's mean is 0.88 of the parent's and frame 18's 0.94. That is a known limit of a small
+	// count. The restarts are not coalesced into one: histories kept through the run would keep, until its end, the light
+	// that went through the models landed so far.
+	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
+	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
+	SRadianceCacheSettings& cacheSettings = View.PathTracer->RadianceCache.Settings;
+	const uint32 cacheAccumulationFrames = cacheSettings.AccumulationFrames;
+	if (bBlasLanded)
+	{
+		cacheSettings.AccumulationFrames = 1u;
+	}
+
 	const bool bTargetReached = bReference && Profile.Frame.ReferenceSampleTarget > 0u &&
 		View.AccumulationFrames > 0u && View.AccumulatedSamples > Profile.Frame.ReferenceSampleTarget;
 	if (!bTargetReached)
@@ -985,6 +1017,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		--View.AccumulationFrames; // hold the counter at the target
 	}
+	cacheSettings.AccumulationFrames = cacheAccumulationFrames;
 	DumpTargets(*Capture, Context, View, {
 		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
 		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
@@ -1008,7 +1041,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 			inputs.NormalRoughness = &targets.NormalRoughness;
 			inputs.ViewZ = &targets.ViewZ;
 			inputs.MotionVectors = &targets.MotionVectors;
-			inputs.bResetHistory = bResetHistory;
+			inputs.bResetHistory = bResetTracedHistory;
 			View.Denoiser->Execute(Context, inputs);
 			DumpTargets(*Capture, Context, View, { { "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
 				{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
@@ -1028,7 +1061,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	up.MotionVectors = &targets.MotionVectors;
 	up.JitterX = View.FrameConstants.Jitter.x;
 	up.JitterY = View.FrameConstants.Jitter.y;
-	up.bResetHistory = bResetHistory;
+	up.bResetHistory = bResetTracedHistory;
 	up.Exposure = View.PostProcess->GetLastExposure();
 	if (bReference)
 	{

@@ -544,7 +544,14 @@ void CGpuScene::ServeBlases (CRenderContext& Context)
 	// with published buffers reads its record's BLAS as the pool holds it now. An entry whose record is not built (queued past
 	// this Update, or failed) keeps no BLAS and is drawn in raster, an inactive TLAS instance (M9b decision 17); one with
 	// nothing published asked for none (EnsureModel released its record).
+	// M9b decision 43 item 6 (K2F): an instance whose entry was an inactive instance the last time it was one and has a BLAS
+	// now lands in a TLAS the path-traced histories saw without it, so the renderer restarts them (HasDeferredBlasLanded).
+	// The model's own transition, not its record's wait: a model whose key changed while its record waited (a republished
+	// mesh, an opacity flip) gets a new record, built in its first serve, and a record built while its model was not drawn
+	// reaches the TLAS only when the model is drawn again. Every Update runs this once, so the flag is set here, never
+	// carried over.
 	Geometry.ServeBlasQueue(Context);
+	bDeferredBlasLanded = false;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		SModelEntry& entry = Models[instance.ModelHandle];
@@ -552,11 +559,14 @@ void CGpuScene::ServeBlases (CRenderContext& Context)
 		{
 			continue;
 		}
-		if (const SBlasEntry* const blas = Geometry.FindBlas(instance.ModelHandle))
+		const SBlasEntry* const blas = Geometry.FindBlas(instance.ModelHandle);
+		if (blas != nullptr)
 		{
 			entry.Blas = blas->Gpu.AccelStruct;
 			entry.BlasBytes = blas->Gpu.Bytes;
 		}
+		bDeferredBlasLanded = bDeferredBlasLanded || (blas != nullptr && entry.bInactiveInstance);
+		entry.bInactiveInstance = blas == nullptr;
 	}
 }
 
@@ -1111,7 +1121,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 	// queue, or its build failed) is drawn in raster and is an inactive TLAS instance, a null BLAS that no ray hits (M9b
 	// decision 17): raster reads no acceleration structure, so no raster pixel waits for a BLAS, and the TLAS instance index
 	// stays the instance buffer's. A BLAS built this Update changes the scene (its count read once here: GetStats walks every
-	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does.
+	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does. A model
+	// that was an inactive instance and has its BLAS now also restarts the real-time path-traced histories
+	// (HasDeferredBlasLanded, set by ServeBlases; M9b decision 43 item 6).
 	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
 	for (const SSceneInstance& instance : FrameInstances)
 	{
