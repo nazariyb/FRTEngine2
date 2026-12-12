@@ -1624,6 +1624,79 @@ class BlasDeferredCapture(unittest.TestCase):
             with self.assertRaises(verify.StepFailed):
                 self.gate.check_capture_frames(default, deferred, 'default.log', 'deferred.log')
 
+    # A capture line, as every scripted capture prints it.
+    CAPTURE_LINE = ('[automation] capture requested at frame 400 (1 spp accumulated) camera 4.900000,2.200000,-1.500000 '
+                    'rotation 0.000000,0.000000,0.000000\n')
+
+    def capture_text(self, name, deferred):
+        """A scripted capture run of Name in place (its idle, textures, geometry, exit and capture lines), the world built once,
+        its geometry line reading Deferred deferred builds."""
+        cooked, meshes, drawn = self.counts(name)
+        textures = verify.TEMPLATE_TEXTURES[name]
+        return (f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+                f'{verify.TEMPLATE_MATERIALS[name]}, texture {textures}, model {verify.TEMPLATE_MODELS[name]}, mesh '
+                f'{verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
+                f'[assets] textures: claimed {textures} (distinct), published {textures} (distinct), replaced 0, failed 0, issue-order '
+                'breaks 0, claim-order breaks 0, uploaded 1.0 MiB, peak staging 1.0 MiB\n'
+                + geometry_line(drawn, cooked, meshes, deferred=deferred)
+                + '[assets] exit: released 0 game payloads, 0 leaked\n' + self.CAPTURE_LINE)
+
+    def run_step(self, default_deferred, default_from_captures_step):
+        """Gate.blas_deferred_capture over captures this test writes (take_capture replaced; the DDC's builds not judged): the
+        =1 run reads the derived deferred count, and the default capture it compares with - the captures step's, left in the run
+        directory, or else its own - reads Default Deferred. Returns (the step's detail or its StepFailed, the labels taken)."""
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        gate.run_dir, gate.logs = root / 'Last', root / 'Last' / 'Logs'
+        gate.logs.mkdir(parents=True)
+        exe = root / 'Launcher-Development-Default.exe'
+        exe.write_bytes(b'')
+        name, kind, config = verify.BLAS_DEFERRED_CAPTURE
+        taken = []
+
+        def write(base, log, text):
+            base.parent.mkdir(parents=True, exist_ok=True)
+            base.with_suffix('.png').write_bytes(b'the same PNG')
+            base.with_suffix('.pfm').write_bytes(b'PF\n1 1\n-1.0\n' + bytes(12))
+            log.write_text(text, encoding='utf-8')
+            return log
+
+        def take_capture(config_, exe_, arguments, cwd, base, kind_arguments, label, extra_arguments=()):
+            del config_, exe_, arguments, cwd, kind_arguments
+            taken.append(label)
+            deferred = verify.Gate.blas_deferred_at_one(name) if 'BlasBuildsPerFrame=1' in ' '.join(extra_arguments) else default_deferred
+            return 'the GPU', write(base, gate.logs / f'capture-{verify.log_name(label)}.log', self.capture_text(name, deferred))
+
+        if default_from_captures_step:
+            write(gate.run_dir / 'Captures' / config / f'{name}-{kind}-1', gate.logs / f'capture-{verify.log_name(f"{name} {kind} ({config})")}.log',
+                  self.capture_text(name, default_deferred))
+        with mock.patch.object(gate, 'take_capture', take_capture), \
+                mock.patch.object(gate, 'check_shared_ddc_builds', lambda *_: 'not judged here'):
+            try:
+                return gate.blas_deferred_capture(gate.logs / 'step.log', config, name, exe, [], root), taken
+            except verify.StepFailed as failure:
+                return failure, taken
+
+    def test_the_step_compares_with_a_default_run_that_reads_deferred_zero_and_fails_on_two_capped_runs(self):
+        """K2's review: whichever default capture the step compares with - the captures step's or its own - must read the default
+        (check_geometry_line: deferred 0), so a setting that already defers (a project's [Assets] BlasBuildsPerFrame=1: both runs
+        deferred 8, both images equal) fails instead of comparing two capped runs. Seen failing before the check: both passed."""
+        name = verify.BLAS_DEFERRED_CAPTURE[0]
+        capped = verify.Gate.blas_deferred_at_one(name)
+        for from_step in (True, False):
+            with self.subTest(default_from_captures_step=from_step):
+                result, taken = self.run_step(0, from_step)
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'deferred {capped}', result)
+                self.assertIn("the default run's geometry exact for 1 world build(s)", result)
+                self.assertEqual(len(taken), 1 if from_step else 2, taken)
+                result, taken = self.run_step(capped, from_step)
+                self.assertIsInstance(result, verify.StepFailed, 'two capped runs compared')
+                self.assertIn(f'deferred {capped}, not 0', str(result))
+                self.assertEqual(len(taken), 0 if from_step else 1, f'no run at BlasBuildsPerFrame=1 once the default is wrong: {taken}')
+
 
 class ModuleReloadStep(unittest.TestCase):
     """Gate.module_reload (M6 V21, M9a decision 44) over a launcher run this test writes, the launcher replaced: one reload line

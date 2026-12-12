@@ -3575,11 +3575,13 @@ class Gate:
         """M9b decisions 17 and 43 item 1 (sub-piece K2), BLAS_DEFERRED_CAPTURE: Name's raster capture in place in Config at
         BlasBuildsPerFrame=1 (BLAS_DEFERRED_ARGUMENTS after the recipe), over the run's shared DDC, warm from the captures step's
         runs of Name, judged against that step's default capture of the same run (its first take; when that step left none -
-        left out by --steps, or its run failed before writing - this step takes the default capture first): the PNG and PFM
-        byte for byte (agree's exact rule), the capture line's frame equal (check_capture_frames: the spp count reported only),
-        the loads, textures and geometry exact as at the default (check_asset_loads, check_geometry_line: blas built unchanged)
-        but deferred blas_deferred_at_one(Name), and a warm DDC's builds (check_shared_ddc_builds). Returns a detail text, or
-        raises StepFailed."""
+        left out by --steps, or its run failed before writing - this step takes the default capture first), whose geometry line
+        must read the default first (check_geometry_line: exact for the template, deferred 0 - so a setting that already defers,
+        a project's [Assets] BlasBuildsPerFrame, never compares two capped runs): the PNG and PFM byte for byte (agree's exact
+        rule), the capture line's frame equal (check_capture_frames: the spp count reported only), the loads, textures and
+        geometry exact as at the default (check_asset_loads, check_geometry_line: blas built unchanged) but deferred
+        blas_deferred_at_one(Name), and a warm DDC's builds (check_shared_ddc_builds). Returns a detail text, or raises
+        StepFailed."""
         del log   # each capture has its own log
         if not Path(exe).exists():
             raise StepFailed(f'no {exe}')
@@ -3596,6 +3598,10 @@ class Gate:
             self.note_gpu(gpu)
             self.check_shared_ddc_builds(name, Path(default_log).read_bytes().decode('utf-8', errors='replace'), default_log, warmth)
             notes.append('the default capture taken by this step (the captures step left none in this run)')
+        default_text = Path(default_log).read_bytes().decode('utf-8', errors='replace')
+        # The other half must be the default (K2's review): whichever default capture this step compares with, its run's geometry
+        # line exact with deferred 0, before this step's own run.
+        notes.insert(0, 'the default run\'s ' + self.check_geometry_line(default_text, default_log, name, 0))
         deferred = self.blas_deferred_at_one(name)
         base = captures / f'{name}-{kind}-BlasBuildsPerFrame1'
         warmth = self.take_ddc_warmth(name)
@@ -3608,7 +3614,7 @@ class Gate:
                                         models=TEMPLATE_MODELS.get(name), meshes=TEMPLATE_MESHES.get(name), geometry_of=(name, 0),
                                         deferred=deferred)
         builds = self.check_shared_ddc_builds(name, text, deferred_log, warmth)
-        frames = self.check_capture_frames(Path(default_log).read_bytes().decode('utf-8', errors='replace'), text, default_log, deferred_log)
+        frames = self.check_capture_frames(default_text, text, default_log, deferred_log)
         same, detail = self.agree(base, default, True)
         if not same:
             raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; a model '
