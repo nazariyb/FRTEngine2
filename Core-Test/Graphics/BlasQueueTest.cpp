@@ -43,9 +43,10 @@
 // - It follows the model, not its record's wait: a model whose key changed while its record waited lands when its new
 //   record is built, in that record's first serve; a record built while its model is not drawn raises nothing then, and
 //   lands in the Update that draws the model with it again.
-// - What the renderer does with it (CRenderer::RecordRaytracing: the denoiser's and the temporal upscaler's histories and
-//   the radiance cache restart in path-traced frames, nothing in raster) needs a device and the whole renderer, so no case
-//   here reaches it: the engine runs of decision 43 judge it.
+// - What the renderer does with it (CRenderer::RecordRaytracing, K2G: in path-traced frames the denoiser's and the temporal
+//   upscaler's histories start over and the radiance cache's cells restart their running means, a one-frame resolve window
+//   with every cell kept; nothing in raster) needs a device and the whole renderer, so no case here reaches it: the engine
+//   runs of decision 43 judge it.
 // The fake device's Violations and the fake backend's ViolationCount() stay 0 (no BLAS over unpublished or released
 // buffers). How each was seen to fail is in the case's comment. Not in Headless, whose Core compiles no pool.
 #include <gtest/gtest.h>

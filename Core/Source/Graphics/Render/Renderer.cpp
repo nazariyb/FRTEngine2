@@ -982,11 +982,19 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	// temporal upscaler's and the world-space radiance cache's, which no history reset clears. They restart here, in
 	// path-traced frames only: raster reads no acceleration structure (decision 17), so RecordRaster and post, auto exposure
 	// included, keep bResetHistory. Never at the default count, which defers no build on the templates.
+	// The denoiser's and the upscaler's histories start over. The radiance cache keeps its cells and restarts their running
+	// means instead: this frame's resolve blends with a one-frame window, so every cell sampled this frame holds only this
+	// frame's light, and a cell no update path reaches keeps its value until one does or it is evicted. Clearing the cache
+	// drops the stale light too, but in decision 43's early-motion run a cache cleared in any frame from the second on, with
+	// or without a landing, left the darkest block of Demo's tapestry about 3% darker at frame 64, outside the run's noise
+	// band (M9b K2G's result).
 	const bool bBlasLanded = Scene->HasDeferredBlasLanded();
 	const bool bResetTracedHistory = bResetHistory || bBlasLanded;
+	SRadianceCacheSettings& cacheSettings = View.PathTracer->RadianceCache.Settings;
+	const uint32 cacheAccumulationFrames = cacheSettings.AccumulationFrames;
 	if (bBlasLanded)
 	{
-		View.PathTracer->RadianceCache.RequestClear();
+		cacheSettings.AccumulationFrames = 1u;
 	}
 
 	const bool bTargetReached = bReference && Profile.Frame.ReferenceSampleTarget > 0u &&
@@ -999,6 +1007,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		--View.AccumulationFrames; // hold the counter at the target
 	}
+	cacheSettings.AccumulationFrames = cacheAccumulationFrames;
 	DumpTargets(*Capture, Context, View, {
 		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
 		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
