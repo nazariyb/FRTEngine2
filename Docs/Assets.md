@@ -1750,7 +1750,7 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   one BLAS since C4) and every default `SMaterial{}` is one slot ("Geometry behaviour (M9b)"); Ready on return through
   the same Decode and Finalize as a cooked asset, never Cached, freed at the next `Pump` once nothing holds it. A
   transient's identity is derived from its bytes, so a leak line names it by that id. The portal quad was made lazily
-  in extraction until M9b, which makes it at `BuildWorld` (decision 23); hidden, it gets no GPU use.
+  in extraction until M9b, which makes it at `BuildWorld` (decision 23); one never shown gets no GPU use.
   `MeshContentsLine`'s `Format*Call` functions name the templates' generator calls by their argument values
   (`GenerateCube((0.65,1.8,0.65),1)`), as the golden and the smoke's `mesh contents` lines do.
 - **Overriding a model's material** (decision 16). `SubAssets.Remap` is applied in one place, the `Model` builder's
@@ -1979,7 +1979,8 @@ references, was accepted with the limit under "Known limits".
   `FromMesh(BuildPortalQuad(Edge1, Edge2, Normal))` model; an entity that has a model keeps it, so a second call makes
   nothing. Both hosts call it inside the "BuildWorld" loading phase, right after the game's `BuildWorld`: the editor's
   `BuildEditWorld`, the Launcher's `buildGame`, and a module reload's world too. Headless hosts build none, as they
-  never extract. A play world is a clone and shares the quad's slot. While hidden the quad gets no GPU use.
+  never extract. A play world is a clone and shares the quad's slot. While hidden the quad is no instance: one never
+  shown gets no GPU use, and one hidden after it was drawn lets its use go as any undrawn model does.
 - **Read-only extraction** (decisions 24, 25). `ExtractRenderScene(const CWorldScene&, const SRenderExtractOptions&,
   CGpuScene&)` reads only. The rule is one function, `graphics::IsLegacyInstance(const CEntity&, const
   SRenderExtractOptions&)`, which extraction reads: a legacy entity is an instance when its model is Ready and, for an
