@@ -1902,13 +1902,14 @@ references, was accepted with the limit under "Known limits".
   released by the LRU, replaced) or its last model let it go leaves the queue unbuilt; no BLAS is built over a mesh with
   no GPU use (a kept version never has one: the scene always lets a model's record go before its use), and such a
   record rejoins the queue when it is asked for again once a use is back. A failed build is logged once per record and
-  not tried again for its key. The pool is idle when no write is queued or in flight and no record in the queue would
-  be built, so records the count left hold the idle and a scripted capture waits for them; a failed build is settled, a
-  pending compaction is not work, and M9a's per-Update count of drawn models (G4-6) is gone. The detach drain drops the
-  BLAS queue with the write queue (its records go unbuilt), so the renderer's wait for an idle manager ends. The exit
-  line's `deferred` counts the BLASes built after waiting at least one Update (a failed build counts in neither `blas
-  built` nor `deferred`). At the default no template defers a build (Demo builds 9 BLASes, Blank 4, in the Updates that
-  ask for them).
+  not tried again while the record lives; the record goes with its last model, so a model drawn again after its entry
+  was released asks for a new record, which is tried once more. The pool is idle when no write is queued or in
+  flight and no record in the queue would be built, so records the count left hold the idle and a scripted capture waits
+  for them; a failed build is settled, a pending compaction is not work, and M9a's per-Update count of drawn models
+  (G4-6) is gone. The detach drain drops the BLAS queue with the write queue (its records go unbuilt), so the renderer's
+  wait for an idle manager ends. The exit line's `deferred` counts the BLASes built after waiting at least one Update (a
+  failed build counts in neither `blas built` nor `deferred`). At the default no template defers a build (Demo builds 9
+  BLASes, Blank 4, in the Updates that ask for them).
 - **Inactive TLAS instances** (decision 17). A model whose mesh is published is drawn in raster from that Update,
   whatever its BLAS. Until its BLAS is built, or when its build failed, its TLAS instance names no BLAS: an inactive
   instance (nvrhi's `AllowEmptyInstances` at the build call only, `CGpuScene::TlasBuildCallFlags`; D3D12
