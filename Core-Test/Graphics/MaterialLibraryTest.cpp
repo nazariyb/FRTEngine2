@@ -360,7 +360,10 @@ TEST(MaterialLibraryTest, ReleaseRequestsDropsTheFacadesTransientsAndRequestsSoT
 }
 
 // Decision 48: every Attach starts the façade over - its transients dropped and the lines it logged forgotten - and writes
-// nothing to the stage; a path missing before is reported again, with a new transient.
+// nothing to the stage; a path missing before is reported again, with a new transient: the façade's memo no longer holds
+// the first, so once its caller dropped it too it is doomed, and the registration again takes its identity over in a slot
+// of its own (M9b decision 19; a memo kept would hand back the first's slot). Another missing path with the same default
+// shares that transient while it is held (decision 19: RegisterTransient dedupes the façade's defaults across paths).
 TEST(MaterialLibraryTest, EveryAttachStartsTheFacadeOverItsTransientsAndLinesDropped)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -373,17 +376,22 @@ TEST(MaterialLibraryTest, EveryAttachStartsTheFacadeOverItsTransientsAndLinesDro
 	ASSERT_TRUE(first.IsReady());
 	(void)world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	const assets::HAsset firstSlot = first.GetSlot();
+	first.Reset();   // the façade's memo is the only holder left
 
 	world.MaterialTestAccess().Attach(world.MakeAttach());
 	assets::TAssetPtr<SMaterial> second = world.Library.LoadOrCreateMaterial(missing, MakeDefault(0.4f));
 	ASSERT_TRUE(second.IsReady());
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "reported again after the attach";
-	EXPECT_NE(second.GetSlot(), first.GetSlot()) << "a transient of its own: the façade dropped the first";
+	EXPECT_NE(second.GetSlot(), firstSlot) << "a transient of its own: the attach dropped the façade's memo of the first";
+	assets::TAssetPtr<SMaterial> elsewhere = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Інше.frt")), MakeDefault(0.4f));
+	ASSERT_TRUE(elsewhere.IsReady());
+	EXPECT_EQ(elsewhere.GetSlot(), second.GetSlot()) << "another path's identical default, shared while held (M9b decision 19)";
 	assets::TAssetPtr<SMaterial> moss = world.Library.LoadOrCreateMaterial(world.Content(FStringView("Мох.frt")), SMaterial {});
 	ASSERT_TRUE(moss.IsReady());
 	EXPECT_EQ(moss->Roughness, 0.6f) << "the new attach loads assets";
-	first.Reset();
 	second.Reset();
+	elsewhere.Reset();
 	moss.Reset();
 }
 

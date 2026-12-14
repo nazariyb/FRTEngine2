@@ -35,21 +35,23 @@ namespace frt::test
 {
 /**
  * The GPU scene as the renderer attaches it, without a device: the scene's GpuGeometry pool over the fake device, registered
- * with the world's manager, attached to its dispatcher and installed, the fake backend given a device. Frame() is one engine
- * frame: the full Pump, then the scene's model work (CGpuSceneTestAccess::UpdateModels) with the manager's GPU tick inside.
- * Torn down as CGpuScene::Shutdown and the renderer's detach do it: the entries first, then the pool.
+ * with the world's manager, attached to its dispatcher with Gpu (its budget: ComputeGpuPoolBudgets(Gpu).Geometry; a small
+ * one is how a test makes budget pressure without the dev seam, M9b decision 14) and installed, the fake backend given a
+ * device. Frame() is one engine frame: the full Pump (step 8: the pool's TickCpu, its LRU under pressure, then the manager's
+ * walk), then the scene's model work (CGpuSceneTestAccess::UpdateModels) with the manager's GPU tick inside. Torn down as
+ * CGpuScene::Shutdown and the renderer's detach do it: the entries first, then the pool.
  */
 class CGpuSceneWorld
 {
 public:
 	static constexpr double WaitSeconds = 10.0;
 
-	CGpuSceneWorld ()
+	explicit CGpuSceneWorld (const assets::SGpuResidencyDesc& Gpu = assets::SGpuResidencyDesc {})
 	{
 		CGpuSceneTestAccess::InitGeometry(Scene, Device);
 		Engine().RegisterPool(Scene.GetGeometry());
 		Engine().AttachGpuDevice(&DeviceToken);
-		Scene.GetGeometry().Attach(Engine().GetIoDispatcher(), assets::SGpuResidencyDesc {});
+		Scene.GetGeometry().Attach(Engine().GetIoDispatcher(), Gpu);
 		Installed.emplace(Scene.GetGeometry());
 		Render.ExternalWaits = &Waits;
 	}

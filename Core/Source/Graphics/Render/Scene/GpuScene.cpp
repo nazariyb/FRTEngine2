@@ -13,6 +13,7 @@
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Meta/MigrateTextures.h"
+#include "Assets/Runtime/EvictionOrder.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/TextureType.h"
@@ -170,7 +171,8 @@ static_assert(assets::MaterialTextureSlots[0].Leaf == EMaterialLeaf::AlbedoTextu
 // The TLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
 // fastest traversal, as the native build had. Never AllowCompaction, which nvrhi's validation layer refuses on a TLAS
 // (validation-device.cpp:1963-1972), nor AllowEmptyInstances, which creation would pass to D3D12's prebuild as another
-// flag (d3d12-raytracing.cpp:743) where builds strip it (2647).
+// flag (d3d12-raytracing.cpp:743) where builds strip it (2649): BuildTlas ORs that one into its build call alone (M9b
+// decision 17), for the inactive instances of models whose BLAS waits or failed.
 const nvrhi::rt::AccelStructBuildFlags kTlasBuildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
 
 // The instances each TLAS holds from Initialize (brief Q5, 4.6); one that a frame outgrows doubles (BuildTlas).
@@ -434,7 +436,9 @@ void CGpuScene::AddGeometryUses ()
 	// Decision 26 (2a): in instance order, so first-use order is the pool's write order and bindless SRV slots are taken in
 	// today's order. One use per mesh per model entry (decision 25): a ContentVersion change of the mesh keeps it (the pool's
 	// replacement writes the new version), a new mesh HAsset moves it. A mesh the pool does not hold yet (not admitted)
-	// gets its use in a later Update.
+	// gets its use in a later Update. When it moves, the model's BLAS (built over the old mesh) goes first, as in
+	// ReleaseUndrawnModels: the old mesh's buffers may become kept, and a kept version never has a BLAS (M9b decision 6),
+	// whatever EnsureModel then makes of the new mesh (one with no RT stream builds none, and would leave the old record).
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		SModelEntry& entry = Models[instance.ModelHandle];
@@ -446,6 +450,7 @@ void CGpuScene::AddGeometryUses ()
 		}
 		if (entry.bMeshUsed)
 		{
+			Geometry.ReleaseBlas(instance.ModelHandle);
 			Geometry.RemoveGpuUse(entry.Mesh);
 			entry.bMeshUsed = false;
 		}
@@ -497,9 +502,10 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		bOutChanged = true;
 	}
 
-	// The BLAS (decision 30), built by the pool when the model has none or its mesh, that mesh's published version or the
-	// opacity signature over the model's materials changed: one geometry per section, opaque unless the section's material
-	// is not (MaterialIndex bounds-checked: out of range is the default material, opaque).
+	// The BLAS (decision 30): the pool's record for the mesh, that mesh's published version and the per-section opacity over
+	// the model's materials (M9b decision 15: shared by every model that asks for the same key), found or queued here and
+	// built by ServeBlases after the loop: one geometry per section, opaque unless the section's material is not
+	// (MaterialIndex bounds-checked: out of range is the default material, opaque).
 	std::vector<uint8> opaque(published.Sections.size());
 	uint64 signature = kHashSeed;
 	for (size_t s = 0; s < published.Sections.size(); ++s)
@@ -521,24 +527,121 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		inputs.DebugName = table->GetDebugName(Instance.ModelHandle);
 	}
 #endif
-	// A build changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
+	// Its record's BLAS when built already; one built this Update is read after the queue is served (ServeBlases). A build
+	// changes the scene; Update compares the pool's build count once around all models (GetStats walks every mesh).
 	if (const SBlasEntry* const blas = Geometry.EnsureBlas(Instance.ModelHandle, inputs, Context))
 	{
 		entry.Blas = blas->Gpu.AccelStruct;
 		entry.BlasBytes = blas->Gpu.Bytes;
-		entry.bBlasCompacted = blas->bCompacted;
 	}
 	return entry;
 }
 
+void CGpuScene::ServeBlases (CRenderContext& Context)
+{
+	// M9b decision 16: the queue the EnsureModel loop filled is built (first-ask order: instance order, as M9a built in
+	// EnsureModel; at most BlasBuildsPerFrame records, the rest first in the next Update), then each frame instance's entry
+	// with published buffers reads its record's BLAS as the pool holds it now. An entry whose record is not built (queued past
+	// this Update, or failed) keeps no BLAS and is drawn in raster, an inactive TLAS instance (M9b decision 17); one with
+	// nothing published asked for none (EnsureModel released its record).
+	// M9b decision 43 item 6 (K2F): an instance whose entry was an inactive instance the last time it was one and has a BLAS
+	// now lands in a TLAS the path-traced histories saw without it, so the renderer restarts them (HasDeferredBlasLanded).
+	// The model's own transition, not its record's wait: a model whose key changed while its record waited (a republished
+	// mesh, an opacity flip) gets a new record, built in its first serve, and a record built while its model was not drawn
+	// reaches the TLAS only when the model is drawn again. Every Update runs this once, so the flag is set here, never
+	// carried over.
+	Geometry.ServeBlasQueue(Context);
+	bDeferredBlasLanded = false;
+	for (const SSceneInstance& instance : FrameInstances)
+	{
+		SModelEntry& entry = Models[instance.ModelHandle];
+		if (entry.Published == nullptr)
+		{
+			continue;
+		}
+		const SBlasEntry* const blas = Geometry.FindBlas(instance.ModelHandle);
+		if (blas != nullptr)
+		{
+			entry.Blas = blas->Gpu.AccelStruct;
+			entry.BlasBytes = blas->Gpu.Bytes;
+		}
+		bDeferredBlasLanded = bDeferredBlasLanded || (blas != nullptr && entry.bInactiveInstance);
+		entry.bInactiveInstance = blas == nullptr;
+	}
+}
+
+void CGpuScene::DropUndrawableInstances ()
+{
+	// Decision 25: a model with nothing published this Update (empty, failed, not published yet) is no instance: no draw, no
+	// TLAS instance. M9b decision 17: one with published buffers stays whatever its BLAS - drawn in raster, and an inactive TLAS
+	// instance (BuildTlas) while its record waits in the queue or after its build failed.
+	std::erase_if(FrameInstances, [this] (const SSceneInstance& Instance)
+	{
+		return Models[Instance.ModelHandle].Published == nullptr;
+	});
+}
+
+void CGpuScene::BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder)
+{
+	GeometryTable.clear();
+	for (const SSceneInstance* instance : ModelOrder)
+	{
+		const SRenderModel& model = *instance->Model;
+		SModelEntry& entry = Models[instance->ModelHandle];
+		const SGeometryBuffers& published = *entry.Published;
+		entry.GeometryBase = static_cast<uint32>(GeometryTable.size());
+		// M9b decision 17 (sub-piece K2): a mesh with no RT stream (no RT vertex buffer, so no SRV) is drawn in raster and has
+		// no BLAS, so no ray hits it, and it registers no emitter either: next-event estimation would read an emitter's triangle
+		// through this row's RT vertex SRV (Lights.hlsli, LoadTriangle), an index no descriptor has. Before K2 such a model
+		// was no instance at all. Every engine mesh drawn by a renderer has the stream (SMesh::Flags' HasRtStream).
+		const bool bRtStream = published.Gpu.RtVertexSrv != rhi::InvalidDescriptorIndex;
+		uint32 emissiveLocal = 0u;
+		for (size_t s = 0; s < published.Sections.size(); ++s)
+		{
+			const SMeshSection& section = published.Sections[s];
+			// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
+			const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
+				: assets::HAsset {};
+			const SMaterial* material = GetMaterialPayload(materialSlot);
+			bool unused = false;
+			gpu::SGeometryData g = {};
+			g.VertexBufferSrv = published.Gpu.RtVertexSrv;
+			g.IndexBufferSrv = published.Gpu.IndexSrv;
+			g.VertexOffset = section.VertexOffset;
+			g.IndexOffset = section.IndexOffset;
+			g.MaterialIndex = EnsureMaterial(materialSlot, unused);
+			g.TriangleCount = section.IndexCount / 3u;
+			g.Flags = 0u;
+			if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
+			if (material && material->AlphaMode == EAlphaMode::Blend) { g.Flags |= gpu::GeometryFlag_AlphaBlend; }
+			if (material && material->bDoubleSided) { g.Flags |= gpu::GeometryFlag_DoubleSided; }
+			g.EmissiveLocalBase = FRT_INVALID_INDEX;
+			if (material && material->IsEmissive() && bRtStream)
+			{
+				g.Flags |= gpu::GeometryFlag_Emissive;
+				g.EmissiveLocalBase = emissiveLocal;
+				emissiveLocal += g.TriangleCount;
+			}
+			GeometryTable.push_back(g);
+		}
+		entry.EmissiveTriangleCount = emissiveLocal;
+	}
+}
+
 void CGpuScene::ReleaseUndrawnModels ()
 {
-	// Today's rule (decision 25): a model entry no instance drew for 600 Updates releases its BLAS and its GPU use (the pool
-	// releases the mesh's buffers once its last use goes), and goes; a redraw makes a new entry, which adds a use again and
-	// writes again from the resident CPU blocks.
+	// M9a decision 25's rule: a model entry no instance drew for UndrawnModelFrames (600) Updates releases its BLAS, then its
+	// GPU use, and goes; a redraw makes a new entry, which adds a use again and builds its BLAS again. From M9b a mesh's last use
+	// keeps its buffers (the pool's LRU releases them under budget pressure, decision 5), so a redraw within the budget writes
+	// nothing. The BLAS goes first, so a kept version never has one (decision 6). Budget pressure overrides the wait (M9b
+	// decision 7): while the GpuGeometry pool is over budget (assets::IsOverBudget, read here, at the end of Update, after
+	// this Update's publications), an entry no instance drew in this Update goes at once, so its mesh's buffers become kept
+	// and the next TickCpu can release them; an entry drawn in this Update never goes. A count of Updates and the budget's
+	// bytes: deterministic.
+	const uint64 undrawnUpdates = assets::IsOverBudget(Geometry) ? 0u : UndrawnModelFrames;
 	for (auto it = Models.begin(); it != Models.end();)
 	{
-		if (FrameNumber > it->second.LastUsedFrame + UndrawnModelFrames)
+		if (FrameNumber > it->second.LastUsedFrame + undrawnUpdates)
 		{
 			Geometry.ReleaseBlas(it->first);
 			if (it->second.bMeshUsed)
@@ -950,6 +1053,34 @@ uint32 CGpuScene::EnsureMaterial (assets::HAsset MaterialSlot, bool& bOutChanged
 	return entry.Index;
 }
 
+void CGpuScene::UpdateModelEntries (CRenderContext& Context, bool& bOutChanged)
+{
+	// Compactions due this Update (a record's build frame + MaxFramesInFlight + 1, decision 30; once per record, M9b decision
+	// 15), in the order the records were made, before the builds, so each model's BLAS read below is the one the TLAS names.
+	Geometry.UpdateCompaction(Context);
+	// Models: each drawn model's published buffers and BLAS record (decisions 30, 33; M9b decisions 15, 16), the records asked
+	// for in instance order and the queue served right after the loop (at most BlasBuildsPerFrame builds), then each entry's
+	// BLAS read from the pool. A model whose mesh has no published buffers (empty, failed, not yet published) is no instance
+	// this frame: no draw, no TLAS instance (decision 25). One with published buffers and no BLAS (its record waits in the
+	// queue, or its build failed) is drawn in raster and is an inactive TLAS instance, a null BLAS that no ray hits (M9b
+	// decision 17): raster reads no acceleration structure, so no raster pixel waits for a BLAS, and the TLAS instance index
+	// stays the instance buffer's. A BLAS built this Update changes the scene (its count read once here: GetStats walks every
+	// mesh and BLAS), so a deferred build's landing resets the path tracer's accumulation as any scene change does. A model
+	// that was an inactive instance and has its BLAS now also restarts the real-time path-traced histories
+	// (HasDeferredBlasLanded, set by ServeBlases; M9b decision 43 item 6).
+	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
+	for (const SSceneInstance& instance : FrameInstances)
+	{
+		EnsureModel(Context, instance, bOutChanged);
+	}
+	ServeBlases(Context);
+	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
+	{
+		bOutChanged = true;
+	}
+	DropUndrawableInstances();
+}
+
 bool CGpuScene::Update (CRenderContext& Context)
 {
 	++FrameNumber;
@@ -1008,26 +1139,9 @@ bool CGpuScene::Update (CRenderContext& Context)
 		}
 	}
 
-	// Compactions due this Update (request frame + MaxFramesInFlight + 1, decision 30), in use order, before the builds, so
-	// each model's BLAS read below (EnsureBlas) is the one the TLAS names.
-	Geometry.UpdateCompaction(Context);
-	// Models: each drawn model's published buffers and BLAS (decisions 30, 33). A model whose mesh has no published buffers
-	// (empty, failed, not yet published) or no BLAS is no instance this frame: no draw, no TLAS instance (decision 25).
-	// A BLAS built this Update changes the scene (its count read once here: GetStats walks every mesh and BLAS).
-	const uint32 blasBuiltBefore = Geometry.GetStats().BlasBuilt;
-	for (const SSceneInstance& instance : FrameInstances)
-	{
-		EnsureModel(Context, instance, bChanged);
-	}
-	if (Geometry.GetStats().BlasBuilt != blasBuiltBefore)
-	{
-		bChanged = true;
-	}
-	std::erase_if(FrameInstances, [this] (const SSceneInstance& Instance)
-	{
-		const SModelEntry& entry = Models[Instance.ModelHandle];
-		return entry.Published == nullptr || entry.Blas == nullptr;
-	});
+	// The models' work: compactions, the EnsureModel loop, the queue served, the BlasBuilt check and the undrawable
+	// instances dropped, in that order (UpdateModelEntries; M9b decisions 15-17).
+	UpdateModelEntries(Context, bChanged);
 
 	// Evict models nobody has drawn for a while (e.g. destroyed entities).
 	ReleaseUndrawnModels();
@@ -1080,44 +1194,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 	}
 	if (bGeometryTableDirty || bMaterialTableDirty)
 	{
-		GeometryTable.clear();
-		for (const SSceneInstance* instance : modelOrder)
-		{
-			const SRenderModel& model = *instance->Model;
-			SModelEntry& entry = Models[instance->ModelHandle];
-			const SGeometryBuffers& published = *entry.Published;
-			entry.GeometryBase = static_cast<uint32>(GeometryTable.size());
-			uint32 emissiveLocal = 0u;
-			for (size_t s = 0; s < published.Sections.size(); ++s)
-			{
-				const SMeshSection& section = published.Sections[s];
-				// MaterialIndex bounds-checked (decision 33): out of range is row 0, the default material.
-				const assets::HAsset materialSlot = section.MaterialIndex < model.Materials.size() ? model.Materials[section.MaterialIndex].Handle
-					: assets::HAsset {};
-				const SMaterial* material = GetMaterialPayload(materialSlot);
-				bool unused = false;
-				gpu::SGeometryData g = {};
-				g.VertexBufferSrv = published.Gpu.RtVertexSrv;
-				g.IndexBufferSrv = published.Gpu.IndexSrv;
-				g.VertexOffset = section.VertexOffset;
-				g.IndexOffset = section.IndexOffset;
-				g.MaterialIndex = EnsureMaterial(materialSlot, unused);
-				g.TriangleCount = section.IndexCount / 3u;
-				g.Flags = 0u;
-				if (material && material->AlphaMode == EAlphaMode::Mask) { g.Flags |= gpu::GeometryFlag_AlphaTested; }
-				if (material && material->AlphaMode == EAlphaMode::Blend) { g.Flags |= gpu::GeometryFlag_AlphaBlend; }
-				if (material && material->bDoubleSided) { g.Flags |= gpu::GeometryFlag_DoubleSided; }
-				g.EmissiveLocalBase = FRT_INVALID_INDEX;
-				if (material && material->IsEmissive())
-				{
-					g.Flags |= gpu::GeometryFlag_Emissive;
-					g.EmissiveLocalBase = emissiveLocal;
-					emissiveLocal += g.TriangleCount;
-				}
-				GeometryTable.push_back(g);
-			}
-			entry.EmissiveTriangleCount = emissiveLocal;
-		}
+		BuildGeometryRows(modelOrder);
 		UploadTable(Context, GeometryBuffer, GeometryTable.data(), GeometryTable.size() * sizeof(gpu::SGeometryData), sizeof(gpu::SGeometryData), "GeometryTable");
 		bGeometryTableDirty = false;
 		bChanged = true;
@@ -1333,12 +1410,10 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats = {};
 	Stats.Instances = static_cast<uint32>(FrameInstances.size());
 	Stats.Models = static_cast<uint32>(Models.size());
-	// From the published versions and the pool's BLASes (decision 33).
+	// From the published versions and the pool's BLASes (decision 33): its records, so a record two models share counts once
+	// (M9b decision 15).
 	Stats.BlasBytes = Geometry.GetStats().BlasBytes;
-	for (const auto& [model, entry] : Models)
-	{
-		Stats.BlasCompacted += entry.bBlasCompacted ? 1u : 0u;
-	}
+	Stats.BlasCompacted = Geometry.CountCompactedBlases();
 	for (const SSceneInstance& instance : FrameInstances)
 	{
 		Stats.Triangles += Models[instance.ModelHandle].TriangleCount;
@@ -1502,15 +1577,24 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 	UploadTable(Context, LightBuffer, LightTable.data(), LightTable.size() * sizeof(gpu::SLightData), sizeof(gpu::SLightData), "Lights");
 }
 
+nvrhi::rt::AccelStructBuildFlags CGpuScene::TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags)
+{
+	return DescriptionFlags | nvrhi::rt::AccelStructBuildFlags::AllowEmptyInstances;
+}
+
 void CGpuScene::BuildTlas (CRenderContext& Context)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildTlas");
 
 	// One instance per frame instance, in order, field by field as the native descs were (brief 4.6, R32): the 3x4
-	// transform, instance ID 0, the mask, hit group contribution 0, no culling, and the model's BLAS, which every frame
-	// instance has (EnsureModel built it this frame or before). nvrhi copies the 64 bytes into D3D12's desc, writes the
-	// BLAS's data-buffer address over the pointer and keeps a reference to the BLAS (d3d12-raytracing.cpp:2709-2735;
-	// nvrhi.h:1783); each BLAS was built or compacted into behind its bracket's closing UAV barrier.
+	// transform, instance ID 0, the mask, hit group contribution 0, no culling, and the model's BLAS (its record's, built by
+	// the pool's queue this Update or before: ServeBlases; two models of one record name the same BLAS, M9b decision 15), or
+	// none: a frame instance whose record waits in the queue or whose build failed is drawn in raster and has a null BLAS
+	// here (M9b decision 17). nvrhi copies the 64 bytes into D3D12's desc, writes the BLAS's data-buffer address over the
+	// pointer and keeps a reference to the BLAS (d3d12-raytracing.cpp:2709-2735; nvrhi.h:1783), and writes a null BLAS as
+	// AccelerationStructure 0 (2744-2747), an inactive instance no ray hits, which keeps its index, so the TLAS instance index
+	// stays the instance-buffer index the shaders read through InstanceIndex(); each BLAS was built or compacted into behind
+	// its bracket's closing UAV barrier.
 	static_assert(sizeof(DirectX::XMFLOAT3X4) == sizeof(nvrhi::rt::AffineTransform), "a 3x4 row-major transform");
 	const uint32 count = static_cast<uint32>(FrameInstances.size());
 	TlasInstances.clear();
@@ -1525,7 +1609,6 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 			// The path tracer decides facing itself; never let the hardware cull.
 			.setFlags(nvrhi::rt::InstanceFlags::TriangleCullDisable)
 			.setBLAS(Models[src.ModelHandle].Blas);
-		frt_assert(instance.bottomLevelAS != nullptr);
 		TlasInstances.push_back(instance);
 	}
 
@@ -1556,12 +1639,16 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 	// its home, AccelStructRead, to AccelStructWrite (a UAV barrier). With automatic barriers off nvrhi requires no state
 	// of the TLAS or its BLASes for the build and commits nothing; it puts the instances in the frame list's upload pool
 	// and the scratch in its scratch pool, a region per build of a chunk no submission still uses
-	// (d3d12-raytracing.cpp:2736-2770; d3d12-upload.cpp:135-159). The call passes the description's flags.
+	// (d3d12-raytracing.cpp:2736-2770; d3d12-upload.cpp:135-159). The call passes the description's flags with
+	// AllowEmptyInstances ORed in at the call only (TlasBuildCallFlags, M9b decision 17; GpuGeometryPoolGpuTest's TLAS case
+	// builds with it under nvrhi's validation layer): nvrhi's validation layer refuses a null BLAS without it
+	// (validation-commandlist.cpp:1901-1918), and every backend strips it before the driver sees the build
+	// (d3d12-raytracing.cpp:2649; vulkan-raytracing.cpp:1013), so the description, its prebuild and its assert keep
+	// kTlasBuildFlags.
 	rhi::CBarrierBatch barriers;
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructWrite);
 	barriers.Flush(Context.CommandList);
-	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(),
-		tlas->getDesc().buildFlags);
+	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(), TlasBuildCallFlags(tlas->getDesc().buildFlags));
 	// After it, the TLAS home (a UAV barrier), before anything reads it: the views' t0, the radiance cache's ray queries
 	// and DispatchRays come later in the frame.
 	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructRead);

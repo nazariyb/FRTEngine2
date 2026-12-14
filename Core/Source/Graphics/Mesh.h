@@ -21,9 +21,10 @@ namespace frt::graphics
  * generators (MeshGeneration.h, GeometryScript.h) return. Its three streams and its section table are TAssetSpans over
  * CAssetHeap blocks (a cooked mesh's are the blocks its load read, adopted without a copy), its bounds are over every vertex
  * and Flags bit 0 is assets::MeshFlagHasRtStream: the mesh has an RT stream, which is written to the GPU. RtVertices is that
- * stream's CPU copy (raw 28-byte records), which M9b may leave empty while the bit stays set, so no reader infers the stream
- * from RtVertices.empty(); bit 1 (assets::MeshFlagCpuRtResident) is reserved, 0 until M9b. Indices are section-local; a
- * section's MaterialIndex is the model's index into its Materials. SMesh() is the valid empty mesh.
+ * stream's CPU copy (raw 28-byte records), which M12's file-source writes may leave empty while the bit stays set, so no
+ * reader infers the stream from RtVertices.empty() (M9b decisions 18, 26); bit 1 (assets::MeshFlagCpuRtResident) is
+ * reserved, 0 until M12. Indices are section-local; a section's MaterialIndex is the model's index into its Materials.
+ * SMesh() is the valid empty mesh.
  *
  * Read-only: a payload is shared by every holder of its slot, and game code only passes an SMesh by value (to
  * SRenderModel::FromMesh). MakeMesh is the one way to make one from vertices and indices. 128 bytes.

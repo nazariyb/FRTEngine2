@@ -59,6 +59,10 @@ struct SGeometryStreams
 	DirectX::XMFLOAT3 BoundsMin = { 0.0f, 0.0f, 0.0f };
 	DirectX::XMFLOAT3 BoundsMax = { 0.0f, 0.0f, 0.0f };
 	bool bTransient = false;   // a transient mesh (FromMesh, decision 34): the geometry line counts it apart
+	bool bHasRtStream = false; // SMesh::Flags' MeshFlagHasRtStream, set by the mesh type at Admit: the mesh has an RT stream,
+	                           // which the pool writes and builds BLASes from. The pool keeps it per version and its RT code
+	                           // reads it, never RtVertices.empty(), which M12's file-source writes may leave empty (M9b
+	                           // decision 18)
 	FStringView DebugName;     // the mesh's mount path or transient name: valid during Admit only (the pool copies it)
 };
 
@@ -76,13 +80,17 @@ struct SGeometryPoolSlotState
 	                                  // also the slot's GpuGeometry column (SlotTable.h), which the Loaded assets window adds up (G4-7)
 	uint32 IndexSrv = ~0u;            // the published buffers' raw SRVs' bindless indices (~0u: none)
 	uint32 RtVertexSrv = ~0u;
+	bool bKept = false;               // published at zero GPU uses: still charged, its buffers kept until the pool's LRU releases
+	                                  // them under budget pressure or a new use re-uses them with no write (M9b decision 4)
+	uint64 KeptTick = 0u;             // while kept: the pool's TickSerial at the RemoveGpuUse that dropped its last use, the
+	                                  // LRU's last-used key (EvictionOrder.h, M9b decision 5); 0 when not kept
 };
 
 /**
- * The pool's figures (decision 44's exit line: "[assets] geometry: used <c> (cooked <k>, transient <t>), published <p>,
- * replaced <r>, released <l>, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b> (cooked <bk>), compacted
- * <cp>, blas <bb> MiB, ... heaps <h> (<hb> MiB placed)"; the Loaded assets window). Counts since the pool was attached
- * unless marked now.
+ * The pool's figures (decision 44's exit line, extended by M9b decision 34: "[assets] geometry: used <c> (cooked <k>,
+ * transient <t>), published <p>, replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total,
+ * <wm> ms max, blas built <b> (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, ... heaps <h> (<hb> MiB
+ * placed)"; the Loaded assets window). Counts since the pool was attached unless marked now.
  */
 struct SGeometryPoolStats
 {
@@ -94,7 +102,8 @@ struct SGeometryPoolStats
 	uint32 UploadsCooked = 0u;        // writes of cooked meshes' buffers, re-uploads included (decision 44's reload line; S1-54)
 	uint32 Published = 0u;            // distinct meshes published (a replacement's publication counts in Replaced)
 	uint32 Replaced = 0u;             // replacements published (decision 33)
-	uint32 Released = 0u;             // buffer sets released (a use count reaching zero, Remove, a replaced version)
+	uint32 Released = 0u;             // buffer sets released (the LRU's, LruReleases; Remove; a replaced version; a kept version a
+	                                  // replacement's Admit made stale, M9b decision 8)
 	uint32 Failed = 0u;               // meshes whose writes failed or were refused
 	uint32 BlasBuilt = 0u;            // BLAS builds
 	uint32 BlasBuiltCooked = 0u;      // of them, of cooked meshes
@@ -108,6 +117,13 @@ struct SGeometryPoolStats
 	uint32 ResidentCount = 0u;        // now: meshes with published buffers
 	uint64 ResidentBytes = 0u;        // now: their GpuGeometry charge
 	uint32 PendingCount = 0u;         // now: used meshes not yet published
+	uint32 LruReleases = 0u;          // of Released, the kept buffer sets the pool's LRU released under budget pressure (M9b
+	                                  // decision 5): the exit line's "lru"
+	uint64 KeptBytes = 0u;            // now: the GpuGeometry charge of the published versions at zero GPU uses, kept until the
+	                                  // LRU releases them (M9b decision 4): the exit line's "kept"
+	uint32 BlasDeferred = 0u;         // of BlasBuilt, the builds that waited in the BLAS queue at least one Update past the one
+	                                  // that queued them (BlasBuildsPerFrame, M9b decision 16): the exit line's "deferred"
+	uint32 BlasQueued = 0u;           // now: BLAS records in the queue that serving would build (the Loaded assets window; M9b decision 16)
 };
 
 /**

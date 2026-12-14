@@ -8,8 +8,11 @@
 // changes nothing; columns commit in 64 KiB steps as slots are first used, and a full table refuses the next slot; the
 // id map answers as std::unordered_map does over a million random operations; ids are found by state (FindResident:
 // Ready or Cached, FindLoaded: Failed too); cooked slots are their record index and recycle in place; the cold columns
-// keep what the loader stores until the slot is freed; a first requester's file name is a copy that survives the unload
-// of the module it came from; raising a count from zero and looking an id up off the main thread assert; a typed handle
+// keep what the loader stores until the slot is freed; G4-2's dependency-gone bit (M9b decision 13) is clear for a new
+// occupant, set and read beside the state without changing it, kept by the same state set again and cleared by any other
+// state and by FreeSlot (a cooked slot recycled in place included), and a stale handle neither sets nor reads it; the
+// state and the bit read together come from one load, so a reader on another thread never pairs them torn; a first
+// requester's file name is a copy that survives the unload of the module it came from; raising a count from zero and looking an id up off the main thread assert; a typed handle
 // of an unrelated type (or a table view of another row type) is a death test in Debug and, elsewhere, an empty handle
 // with exactly one LOAD001 line per slot occupant; a read of an Unbound slot asserts in Debug and is null elsewhere; and
 // after ShutDown every exported function is a no-op, while StartUp may run again. Seeds are fixed and printed.
@@ -798,6 +801,144 @@ TEST(SlotTable, ColdColumnsKeepWhatTheLoaderStoresUntilTheSlotIsFreed)
 	EXPECT_EQ(table.GetLastUsedFrame(next), 0u);
 	EXPECT_EQ(table.GetResidentBytes(next, 2u), 0u);
 	EXPECT_FALSE(table.GetFirstRequester(next).IsSet());
+}
+
+// G4-2's marker (M9b decision 13): one bit per slot beside its state. A new slot starts clear; the bit is set and read on
+// the main thread and leaves the state as it was (the slot functions read it from M9b's sub-piece L on: CpuDataCrossPoolTest
+// pins that); the same state set again keeps it, another state clears it (a revival), and FreeSlot clears
+// it, so the next occupant of the index starts clear - a cooked slot recycled in place under a new generation too. A stale
+// handle sets nothing on the next occupant and reads false. Seen failing with SetState keeping the bit through a change of
+// state, and with FreeSlot keeping it.
+TEST(SlotTable, TheDependencyGoneBitIsClearedByAStateChangeAndByFreeSlotAndAStaleHandleIsANoOp)
+{
+	{
+		CSlotTableFixture fixture;
+		CSlotTable& table = fixture.Table;
+		const HAsset owner = fixture.Create(1u, fixture.Item);
+		EXPECT_FALSE(table.HasDependencyGone(owner)) << "a new slot starts clear";
+		table.SetState(owner, EAssetState::Cached);
+		table.SetDependencyGone(owner, true);
+		EXPECT_TRUE(table.HasDependencyGone(owner));
+		EXPECT_EQ(table.GetState(owner), EAssetState::Cached) << "the bit is not the state";
+		EXPECT_EQ(assets::detail::GetState(owner), EAssetState::Cached);
+		table.SetState(owner, EAssetState::Cached);
+		EXPECT_TRUE(table.HasDependencyGone(owner)) << "the same state again is no change of state";
+		table.SetDependencyGone(owner, false);
+		EXPECT_FALSE(table.HasDependencyGone(owner));
+		table.SetDependencyGone(owner, true);
+		table.SetState(owner, EAssetState::WaitingDeps);   // revived
+		EXPECT_FALSE(table.HasDependencyGone(owner)) << "a change of state clears it";
+		EXPECT_EQ(table.GetState(owner), EAssetState::WaitingDeps);
+
+		table.SetState(owner, EAssetState::Cached);
+		table.SetDependencyGone(owner, true);
+		table.FreeSlot(owner);
+		EXPECT_FALSE(table.HasDependencyGone(owner)) << "a stale handle reads false";
+		const HAsset next = fixture.Create(2u, fixture.Item);
+		ASSERT_EQ(next.Index, owner.Index);
+		EXPECT_FALSE(table.HasDependencyGone(next)) << "FreeSlot cleared it: the next occupant starts clear";
+		table.SetDependencyGone(owner, true);
+		EXPECT_FALSE(table.HasDependencyGone(next)) << "a stale handle sets nothing";
+		EXPECT_EQ(table.GetState(next), EAssetState::Registered);
+	}
+	{
+		CSlotTableFixture fixture;
+		CSlotTable& table = fixture.Table;
+		ASSERT_TRUE(table.MountCooked(2u, [&] (uint32 Index, SSlotInit& Out)
+		{
+			Out.Id64 = TestId(200u + Index);
+			Out.Type = fixture.Item;
+			Out.AssetType = EAssetTypeIndex::DataAsset;
+			Out.Payload = &CSlotTableFixture::Placeholder;
+		}));
+		const HAsset cooked = table.Find(TestId(201u));
+		table.SetState(cooked, EAssetState::Cached);
+		table.SetDependencyGone(cooked, true);
+		ASSERT_TRUE(table.HasDependencyGone(cooked));
+		EXPECT_FALSE(table.HasDependencyGone(table.Find(TestId(200u)))) << "one bit per slot";
+		table.FreeSlot(cooked);
+		const HAsset recycled = table.Find(TestId(201u));
+		ASSERT_EQ(recycled.Index, cooked.Index);
+		EXPECT_FALSE(table.HasDependencyGone(recycled)) << "recycled in place, clear";
+	}
+}
+
+// The state and G4-2's bit read together (M9b decision 13): GetState (Slot, bOutDependencyGone) answers what GetState and
+// HasDependencyGone answer, for every state with the bit clear and set, and Registered and false for a stale handle. It is
+// one load: while the main thread takes a slot round Cached, Cached with the bit and WaitingDeps (a revival, which clears
+// the bit), a reader on another thread never sees the bit beside WaitingDeps, a pair the slot never held. Two loads can
+// pair them: the bit of the Cached byte before a revival with the WaitingDeps after it, or the other way round. The
+// writer goes on until the reader has seen each of the three pairs the slot holds 1000 times. Seen failing with the bit
+// answered false (for every state, and the reader never saw Cached with the bit), and with the accessor made of two loads:
+// the bit first, torn pairs in 10 runs of 10; the state first, in 9 of 10.
+TEST(SlotTable, TheStateAndTheDependencyGoneBitComeFromOneLoadSoAReaderOnAnotherThreadNeverPairsAStateWithABitItDidNotHold)
+{
+	CSlotTableFixture fixture;
+	CSlotTable& table = fixture.Table;
+	const HAsset owner = fixture.Create(1u, fixture.Item);
+	for (uint32 value = 0u; value < AssetStateCount; ++value)
+	{
+		const EAssetState state = static_cast<EAssetState>(value);
+		table.SetState(owner, state);
+		bool bGone = true;
+		EXPECT_EQ(table.GetState(owner, bGone), state);
+		EXPECT_FALSE(bGone) << "state " << value;
+		table.SetDependencyGone(owner, true);
+		EXPECT_EQ(table.GetState(owner, bGone), state) << "the bit is not the state";
+		EXPECT_TRUE(bGone) << "state " << value;
+		EXPECT_EQ(table.GetState(owner), state);
+		EXPECT_TRUE(table.HasDependencyGone(owner));
+		table.SetDependencyGone(owner, false);
+	}
+
+	table.SetState(owner, EAssetState::WaitingDeps);
+	std::atomic<bool> bStop { false };
+	std::atomic<uint64> cachedClear { 0u };
+	std::atomic<uint64> cachedGone { 0u };
+	std::atomic<uint64> waitingClear { 0u };
+	std::atomic<uint64> torn { 0u };
+	std::thread reader([&] ()
+	{
+		while (!bStop.load(std::memory_order_acquire))
+		{
+			bool bGone = false;
+			const EAssetState state = table.GetState(owner, bGone);
+			if (state == EAssetState::Cached)
+			{
+				(bGone ? cachedGone : cachedClear).fetch_add(1u, std::memory_order_relaxed);
+			}
+			else if (state == EAssetState::WaitingDeps && !bGone)
+			{
+				waitingClear.fetch_add(1u, std::memory_order_relaxed);
+			}
+			else
+			{
+				torn.fetch_add(1u, std::memory_order_relaxed);
+			}
+		}
+	});
+	constexpr uint64 Seen = 1000u;
+	constexpr uint64 MaxRounds = 200'000'000u;
+	uint64 rounds = 0u;
+	while (rounds < MaxRounds && (cachedClear.load(std::memory_order_relaxed) < Seen || cachedGone.load(std::memory_order_relaxed) < Seen
+		|| waitingClear.load(std::memory_order_relaxed) < Seen))
+	{
+		table.SetState(owner, EAssetState::Cached);
+		table.SetDependencyGone(owner, true);
+		table.SetState(owner, EAssetState::WaitingDeps);
+		++rounds;
+	}
+	bStop.store(true, std::memory_order_release);
+	reader.join();
+	EXPECT_EQ(torn.load(), 0u) << "a reader paired the bit with a state it was not set beside";
+	EXPECT_GE(cachedClear.load(), Seen) << rounds << " rounds";
+	EXPECT_GE(cachedGone.load(), Seen) << rounds << " rounds";
+	EXPECT_GE(waitingClear.load(), Seen) << rounds << " rounds";
+
+	table.FreeSlot(owner);
+	bool bGone = true;
+	EXPECT_EQ(table.GetState(owner, bGone), EAssetState::Registered) << "a stale handle";
+	EXPECT_FALSE(bGone) << "a stale handle";
 }
 
 // The first requester is copied: a file name that lives in Core-TestModule.dll's constant data reads back the same

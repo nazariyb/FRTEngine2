@@ -64,8 +64,8 @@ struct SSceneStats
 	uint32 Materials = 0u;
 	uint32 AnalyticLights = 0u;
 	uint32 EmissiveTriangles = 0u;
-	uint64 BlasBytes = 0u;
-	uint32 BlasCompacted = 0u;
+	uint64 BlasBytes = 0u;       // the GpuGeometry pool's BLAS records' (measured, in no charge)
+	uint32 BlasCompacted = 0u;   // of them, the compacted ones: one per record, whatever its model count (M9b decision 15)
 	uint32 TexturesResident = 0u;
 	uint32 TexturesPending = 0u;
 	uint64 TextureBytes = 0u;
@@ -132,7 +132,10 @@ struct SRasterAmbient
  *     creates its three buffers - the compact ray tracing stream (28 B), the raster vertices, the indices - placed, writes
  *     them from the mesh's resident CPU blocks and publishes them in the same Update's residency tick; the scene reads only
  *     the published version (decision 33),
- *   - one BLAS per model, built and compacted three frames later by the pool (decision 30),
+ *   - a BLAS per model's mesh, published version and per-section opacity, shared by the models that draw one mesh alike
+ *     (M9b decision 15), built by the pool's one queue, at most [Assets] BlasBuildsPerFrame an Update (M9b decision 16),
+ *     and compacted three frames later (decision 30); a model drawn before its BLAS is built (or whose build failed) is
+ *     drawn in raster and is an inactive TLAS instance, which no ray hits (M9b decision 17),
  *   - material table entries with their textures, claimed by the ids the material payload holds (M8 decision 10, M9a
  *     decision 32) and made resident by the GpuTextures pool this scene owns (Textures),
  *   - emissive triangles registered as lights, a Walker alias table over all lights,
@@ -187,6 +190,19 @@ public:
 	// every view's histories restart (CRenderer::PrepareScene's ResetAccumulation). An entry the Update created does not
 	// count.
 	[[nodiscard]] bool HasMaterialVersionChanged () const { return bMaterialVersionChanged; }
+	// Whether in the last Update a frame instance's model gained the BLAS it lacked the last time it was an instance (M9b
+	// decision 43 item 6, K2F): it had published buffers and no BLAS then, an inactive TLAS instance drawn in raster (decision
+	// 17: its record waited in the GpuGeometry pool's queue, or its build failed, or its mesh had no RT stream), and its TLAS
+	// instance names a BLAS now. The path-traced histories gathered light while raster drew the model and the TLAS lacked
+	// it - the denoiser's, the radiance cache's and, in a path-traced frame, the temporal upscaler's - so
+	// CRenderer::RecordRaytracing restarts them in this frame. Raster reads no acceleration structure, so nothing raster uses
+	// restarts (decision 17), nor does auto exposure. It follows the model, not its record: a model whose key changed while
+	// its record waited (a republished mesh, an opacity flip) lands through its new record, built in its first serve, and a
+	// record built while its model was not drawn lands in the Update that draws the model with it again. A model whose BLAS
+	// is built in the Update it is first an instance never raises it, so no model of the templates raises it at the default
+	// 16; at BlasBuildsPerFrame 0 only a model drawn without a BLAS for another reason (its build failed, or its mesh has no
+	// RT stream) raises it, once a new version of its mesh gets one.
+	[[nodiscard]] bool HasDeferredBlasLanded () const { return bDeferredBlasLanded; }
 	// The Updates run so far (one per rendered frame).
 	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
 #if FRT_WITH_DEV_TOOLS
@@ -288,8 +304,9 @@ private:
 	 * A model's entry (M9a decisions 25, 30, 31, 33), keyed by the model slot's HAsset: the ContentVersion it was built for,
 	 * the mesh it holds a GPU use of (one use per mesh per entry; a mesh HAsset change or a released use adds one again), the
 	 * published mesh version its geometry rows and BLAS were made from, and this Update's published buffers (null: nothing
-	 * published, so no draw and no TLAS instance) and BLAS. Undrawn for 600 Updates (today's rule), it releases its BLAS and
-	 * its use and goes.
+	 * published, so no draw and no TLAS instance) and BLAS. Undrawn for 600 Updates (today's rule; for one Update while the
+	 * GpuGeometry pool is over budget, M9b decision 7), it releases its BLAS, then its use, and goes; the use's mesh keeps
+	 * its buffers until the pool's LRU takes them (M9b decision 4), with no BLAS (decision 6).
 	 */
 	struct SModelEntry
 	{
@@ -312,9 +329,15 @@ private:
 		DirectX::XMFLOAT3 BoundsMax = {};
 		uint64 LastUsedFrame = 0u;
 		const SGeometryBuffers* Published = nullptr;   // this Update's: GetBuffers of Mesh (valid until the pool's next tick)
-		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (EnsureBlas), null when it has none
+		nvrhi::rt::IAccelStruct* Blas = nullptr;       // this Update's BLAS (its record's, read after the queue was served:
+		                                               // ServeBlases), null when it has none: published buffers with no BLAS
+		                                               // are drawn in raster, an inactive TLAS instance (M9b decision 17)
 		uint64 BlasBytes = 0u;
-		bool bBlasCompacted = false;
+		// The last Update in which the entry was an instance (its model drawn with published buffers) left it an inactive TLAS
+		// instance, with no BLAS: the next Update that gives it one raises HasDeferredBlasLanded (M9b decision 43 item 6, K2F).
+		// Set and cleared by ServeBlases only, so an Update in which the model is not an instance (not drawn, or nothing
+		// published) keeps it.
+		bool bInactiveInstance = false;
 	};
 
 	// The HAsset keys' hash and equality (index and generation): a slot freed and reused is another key (decision 31).
@@ -377,17 +400,43 @@ private:
 
 	// Decision 26's geometry-use pass, before the residency tick: each frame instance's model entry (made when new, its
 	// ContentVersion recorded) holds a GPU use of its model's mesh, added in instance order when the entry is new, its mesh
-	// HAsset changed or its use was released.
+	// HAsset changed or its use was released. A changed mesh HAsset releases the model's BLAS, then the old mesh's use, so
+	// that mesh, kept if it was its last use, has no BLAS (M9b decision 6).
 	void AddGeometryUses ();
-	// After the tick: the entry's published buffers and BLAS for this Update (decisions 30, 33), its geometry facts taken
-	// from the published version when it changed; nothing published leaves Published null (no draw, no TLAS instance).
+	// After the tick: the entry's published buffers for this Update (decisions 30, 33), its geometry facts taken from the
+	// published version when it changed, and its BLAS record asked of the pool (EnsureBlas: found or queued, never built:
+	// ServeBlases builds and reads it); nothing published leaves Published null (no draw, no TLAS instance).
 	SModelEntry& EnsureModel (CRenderContext& Context, const SSceneInstance& Instance, bool& bOutChanged);
+	// Right after the EnsureModel loop (M9b decision 16): the pool's one BLAS build site (ServeBlasQueue), then each frame
+	// instance's model entry given its record's BLAS as the pool holds it now (FindBlas), so a BLAS built this Update is in
+	// this Update's TLAS, and the BlasBuilt check that follows sees it. Sets HasDeferredBlasLanded (decision 43 item 6) when
+	// an instance's entry that was an inactive instance the last time it was one has a BLAS now, and records which entries
+	// are inactive instances this Update: every Update runs it, so the flag is the Update's own.
+	void ServeBlases (CRenderContext& Context);
+	// After ServeBlases: the frame instances whose model has nothing published this Update go (no draw, no TLAS instance,
+	// decision 25); one with published buffers stays whatever its BLAS, drawn in raster and, without its BLAS (its record
+	// queued past this Update, or failed), an inactive TLAS instance (M9b decision 17).
+	void DropUndrawableInstances ();
+	// Update's model work, after the residency tick's publications and before ReleaseUndrawnModels, in this order: the
+	// compactions due (UpdateCompaction), the EnsureModel loop over the frame instances, ServeBlases, the BlasBuilt check (a
+	// BLAS built this Update sets bOutChanged, so a deferred build's landing changes the scene) and DropUndrawableInstances.
+	// One member so the Core-Test seam (CGpuSceneTestAccess::UpdateModels) runs Update's own sequence, not a copy of it.
+	void UpdateModelEntries (CRenderContext& Context, bool& bOutChanged);
+	// The geometry table's rows, as Update rebuilds them when the table or a material row is dirty: one contiguous range per
+	// model of ModelOrder (the frame instances' models by first use), a row per section of the model's published version (its
+	// SRVs, offsets, material row and flags), and each entry's GeometryBase and EmissiveTriangleCount. A section registers its
+	// triangles as emitters (the light tables, whose next-event estimation reads an emitter's triangle through its row's RT
+	// vertex SRV: Lights.hlsli, LoadTriangle) only when its material is emissive and its mesh has an RT stream: a model over a
+	// mesh with none is drawn in raster and never ray traced (M9b decision 17), and lights nothing.
+	void BuildGeometryRows (const std::vector<const SSceneInstance*>& ModelOrder);
 	// createAccelStruct, and the structure joins the backend's guard as "acceleration structure '<debugName>'". A
 	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
 	// CDevice::CreateBuffer does.
 	nvrhi::rt::AccelStructHandle CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc);
-	// The 600-frame rule over model entries (today's, decision 25): an entry undrawn for 600 Updates releases its BLAS and
-	// its GPU use and goes.
+	// The 600-frame rule over model entries (decision 25): an entry undrawn for UndrawnModelFrames Updates releases its BLAS,
+	// then its GPU use (the pool keeps the mesh's buffers, M9b decision 4), and goes. While the GpuGeometry pool is over
+	// budget (assets::IsOverBudget, read when this runs, at the end of Update), the wait is none: an entry this Update did not
+	// draw goes at once, one this Update drew never (M9b decision 7).
 	void ReleaseUndrawnModels ();
 	uint32 EnsureMaterial (assets::HAsset Material, bool& bOutChanged);
 	// The material payload Material names now (its placeholder while it loads or failed), and the slot's ContentVersion;
@@ -421,6 +470,10 @@ private:
 	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
 	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
+	// The flags BuildTlas passes to the TLAS's build call: the description's (DescriptionFlags) with AllowEmptyInstances ORed
+	// in (M9b decision 17: an inactive instance, a model whose BLAS waits or failed, names no BLAS, which nvrhi's validation
+	// layer refuses without it). One function, so the hardware test's TLAS (GpuGeometryPoolGpuTest) builds with the very flags.
+	static nvrhi::rt::AccelStructBuildFlags TlasBuildCallFlags (nvrhi::rt::AccelStructBuildFlags DescriptionFlags);
 	void BuildTlas (CRenderContext& Context);
 	void BakeSky (CRenderContext& Context);
 	void BakeEnergyLut (CRenderContext& Context);
@@ -499,6 +552,7 @@ private:
 	uint64 InstanceHash = 0u;
 	bool bMaterialTableDirty = true;
 	bool bMaterialVersionChanged = false;   // HasMaterialVersionChanged, set by the Update in progress
+	bool bDeferredBlasLanded = false;       // HasDeferredBlasLanded, set by the Update in progress (ServeBlases)
 #if FRT_WITH_DEV_TOOLS
 	bool bMaterialEntriesCheckRequested = false;                        // RequestMaterialEntriesCheck, for the next Update
 	std::optional<SMaterialEntriesCheck> RequestedMaterialEntriesCheck;   // what that Update's check found

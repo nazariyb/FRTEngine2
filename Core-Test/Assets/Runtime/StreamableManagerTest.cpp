@@ -40,10 +40,11 @@
 //   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools); a
 //   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget, a wait on a
 //   request only another pool holds returns at once, and TrimPool evicts one pool's Cached slots in that order.
-// - M9a decision 23: every slot's CPU bytes are charged, whatever its pool - another pool's slot's in the CpuData pool's
-//   charged figure (GetChargedBytes), never in its resident one (GetResidentBytes, the budget's, eviction's and
-//   admission's input) - so a mesh-like slot is never picked by CpuData's walk and, with more bytes than CpuData's budget,
-//   neither holds a CpuData request nor evicts a CpuData slot; its charge goes when it is evicted. Decision 24:
+// - M9a decision 23, M9b decision 9: every slot's CPU bytes are charged, whatever its pool, in the CpuData pool's one figure
+//   (GetResidentBytes, the budget's, eviction's and admission's input; the soft cache's bytes are every Cached slot's) - so a
+//   held mesh-like slot (another pool's, its CPU copy resident) above CpuData's budget evicts CpuData's Cached slots and holds
+//   a Normal CpuData request, until its own release lets CpuData's walk evict it too, both its charges going with it (M9b
+//   decision 10). Decision 24:
 //   ComputeGpuPoolBudgets gives 1344 and 576 MB at the defaults, the textures' share rounded to whole KiB as M8's pool
 //   rounds it, the two summing to the total exactly.
 // - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
@@ -2054,7 +2055,7 @@ TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "no I/O";
-	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: no deduplication";
+	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: transients stay out of the id map (M9b decision 19)";
 	world.Handles.push_back(std::move(transient));
 }
 
@@ -2198,8 +2199,10 @@ TEST(StreamablePools, AnotherPoolsCachedSlotsAreEvictedInEvictionOrderWhileItIsO
 	ASSERT_EQ(pool.Resident, 4u * CFakeResidencyPool::ChargePerSlot);
 	EXPECT_GT(pool.Ticks, 0u) << "a registered pool is ticked in step 8";
 	const uint64 cpuBytes = world.Get().GetStats().CpuDataResidentBytes;
-	EXPECT_GT(cpuBytes, 0u);
-	EXPECT_EQ(cpuBytes, GetCpuDataPool(world.Get()).GetSoftCacheBytes()) << "only the model is CpuData's";
+	const uint64 modelBytes = GetCpuDataPool(world.Get()).GetCharge(world.Table.Find(m));
+	EXPECT_GT(modelBytes, 0u);
+	EXPECT_GT(cpuBytes, modelBytes) << "every slot's CPU bytes, the other pool's slots' too (M9b decision 9)";
+	EXPECT_EQ(cpuBytes, GetCpuDataPool(world.Get()).GetSoftCacheBytes()) << "all five Cached: the soft cache's bytes are every Cached slot's";
 
 	pool.Budget = 25u;   // two of the four must go
 	world.Pump();
@@ -2215,7 +2218,7 @@ TEST(StreamablePools, AnotherPoolsCachedSlotsAreEvictedInEvictionOrderWhileItIsO
 	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d, c, b, a })) << "b, last used later, then a, the Normal one";
 	EXPECT_EQ(pool.Resident, 0u);
 	EXPECT_TRUE(assets::detail::FindResident(m).IsValid()) << "CpuData's Cached slot is not this pool's to evict";
-	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, cpuBytes);
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, modelBytes) << "the evicted slots' CPU charges went with them";
 	EXPECT_EQ(GetCpuDataPool(world.Get()).GetEvictionsTotal(), 0u);
 	EXPECT_EQ(world.Get().GetStats().EvictionsTotal, 0u) << "the stats count CpuData's evictions, as before";
 
@@ -2312,7 +2315,9 @@ TEST(StreamablePools, ACpuDataRequestIsAdmittedInTheStepEightThatFreedCpuDataWhi
 	ASSERT_FALSE(h1.HasFailures());
 	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
 	const uint64 cpuBudget = cpu.GetBudgetBytes();
-	cpu.SetBudgetBytes(0u);   // CpuData over its budget too, its one slot held
+	// CpuData over its budget too, by m1's charge: its resident bytes are every slot's (M9b decision 9), the other pool's held
+	// slots' included, which m1's eviction leaves within the budget.
+	cpu.SetBudgetBytes(cpu.GetResidentBytes() - cpu.GetCharge(h1.GetSlot()));
 	world.Pump();
 
 	CStreamableHandle h2 = RequestAt(world, m2, ELoadPriority::Normal);
@@ -2403,7 +2408,7 @@ TEST(StreamablePools, TrimPoolEvictsEveryCachedSlotOfItsPoolInOrderAndNoneOfAnot
 	world.Pump();
 	ASSERT_EQ(world.Get().GetStats().SoftCacheCount, 5u);
 	ASSERT_EQ(pool.Resident, 4u * CFakeResidencyPool::ChargePerSlot) << "under its budget: step 8 evicted nothing";
-	const uint64 cpuBytes = world.Get().GetStats().CpuDataResidentBytes;
+	const uint64 modelBytes = GetCpuDataPool(world.Get()).GetCharge(world.Table.Find(m));
 
 	EXPECT_EQ(world.Engine().TrimPool(pool, 1u, ETrimReason::Budget), CFakeResidencyPool::ChargePerSlot) << "one slot frees the byte";
 	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d }));
@@ -2412,18 +2417,20 @@ TEST(StreamablePools, TrimPoolEvictsEveryCachedSlotOfItsPoolInOrderAndNoneOfAnot
 	EXPECT_EQ(pool.Resident, 0u);
 	EXPECT_FALSE(assets::detail::FindResident(a).IsValid());
 	EXPECT_TRUE(assets::detail::FindResident(m).IsValid()) << "CpuData's Cached slot is not this pool's";
-	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, cpuBytes);
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, modelBytes) << "the evicted slots' CPU charges went with them (M9b decision 9)";
 	world.Pump();
 	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 4u) << "each a real slot unload";
 	world.Engine().UnregisterPool(pool);
 }
 #endif
 
-// M9a decision 23: a mesh-like slot (another pool's, its CPU copy resident with its payload) is charged its CPU bytes in the
-// CpuData column - GetChargedBytes counts them - but never in CpuData's resident figure, which alone the budget, the eviction
-// walk and admission read: with more bytes than CpuData's whole budget it evicts no Cached CpuData slot and holds no CpuData
-// request; Cached, CpuData's walk never picks it; its own pool's eviction takes its charge with it.
-TEST(StreamablePools, AnotherPoolsCpuBytesAreChargedButNeitherHoldNorEvictCpuData)
+// M9b decisions 9-11 (M9a decision 23's charge, switched): a mesh-like slot (another pool's, its CPU copy resident with its
+// payload: heap bytes) is charged its CPU bytes in CpuData's one figure, GetResidentBytes, which the budget, the eviction walk
+// and admission read: held, with more bytes than CpuData's whole budget, it makes CpuData's walk evict CpuData's Cached slot
+// and holds a Normal CpuData request; released (Cached), CpuData's walk evicts it too - its CPU charge and its own pool's go
+// with it - and the held request is admitted in that Pump. How it was seen to fail: at M9a's code (two sums) the mesh's bytes
+// were outside GetResidentBytes, so m1 stayed Cached, m2 was admitted at once and the mesh was never CpuData's to evict.
+TEST(StreamablePools, AnotherPoolsCpuBytesCountInCpuDataSoAHeldMeshLikeSlotHoldsANormalRequestUntilCpuDatasWalkEvictsIt)
 {
 	CFakeResidencyPool pool;
 	CStreamableTestWorld world(SStreamableWorldDesc { .CpuDataBudgetBytes = 1000u });
@@ -2445,45 +2452,38 @@ TEST(StreamablePools, AnotherPoolsCpuBytesAreChargedButNeitherHoldNorEvictCpuDat
 	const uint64 m1Charge = cpu.GetCharge(m1Slot);
 	ASSERT_GT(m1Charge, 0u);
 	ASSERT_LE(m1Charge, cpu.GetBudgetBytes());
-	EXPECT_EQ(cpu.GetChargedBytes(), m1Charge);
 	EXPECT_EQ(cpu.GetResidentBytes(), m1Charge);
+	EXPECT_EQ(cpu.GetSoftCacheBytes(), m1Charge);
 
 	CStreamableHandle hm = LoadAt(world, mesh, ELoadPriority::Normal);
 	ASSERT_FALSE(hm.HasFailures());
 	const HAsset meshSlot = hm.GetSlot();
 	const uint64 meshCharge = cpu.GetCharge(meshSlot);
 	EXPECT_GE(meshCharge, 4000u) << "its CAssetHeap bytes at least";
-	EXPECT_EQ(cpu.GetChargedBytes(), m1Charge + meshCharge) << "every slot's CPU bytes";
-	EXPECT_EQ(cpu.GetResidentBytes(), m1Charge) << "only CpuData's slots";
-	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, m1Charge);
-	EXPECT_GT(cpu.GetChargedBytes(), cpu.GetBudgetBytes());
-	EXPECT_FALSE(cpu.IsOverBudget());
+	EXPECT_EQ(cpu.GetResidentBytes(), m1Charge + meshCharge) << "every slot's CPU bytes, whatever its pool";
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, m1Charge + meshCharge);
+	EXPECT_TRUE(cpu.IsOverBudget());
 	EXPECT_EQ(pool.Resident, CFakeResidencyPool::ChargePerSlot) << "its own pool's charge is its type's";
 
-	world.Pump();   // step 8: nothing of CpuData's is over its budget
-	EXPECT_TRUE(assets::detail::FindResident(m1).IsValid()) << "the Cached CpuData slot stays";
-	EXPECT_EQ(GetCpuDataPool(world.Get()).GetEvictionsTotal(), 0u);
+	world.Pump();   // step 8: CpuData's walk evicts its Cached m1; the held mesh-like slot stays, so CpuData stays over its budget
+	EXPECT_FALSE(assets::detail::FindResident(m1).IsValid()) << "the Cached CpuData slot goes for the other pool's slot's CPU bytes";
+	EXPECT_TRUE(assets::detail::FindResident(mesh).IsValid()) << "held: never evicted";
+	EXPECT_EQ(cpu.GetEvictionsTotal(), 1u);
+	EXPECT_EQ(cpu.GetResidentBytes(), meshCharge);
 	CStreamableHandle h2 = RequestAt(world, m2, ELoadPriority::Normal);
-	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u) << "a Normal CpuData request is not held";
-	ASSERT_TRUE(WaitFor(world, [&] { return h2.IsComplete(); }));
-	EXPECT_FALSE(h2.HasFailures());
-	const uint64 m2Charge = cpu.GetCharge(h2.GetSlot());
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "a Normal CpuData request is held";
+	EXPECT_FALSE(h2.IsComplete());
 
 	hm.Release();
-	world.Pump();
-	ASSERT_EQ(world.StateOf(meshSlot), EAssetState::Cached);
-	EXPECT_EQ(GetCpuDataPool(world.Get()).GetSoftCacheBytes(), m1Charge) << "CpuData's soft cache: m1 alone";
-	EXPECT_EQ(cpu.Trim(~0ull, ETrimReason::Budget), m1Charge) << "CpuData's walk evicts m1, its only Cached slot";
-	EXPECT_FALSE(assets::detail::FindResident(m1).IsValid());
-	EXPECT_TRUE(assets::detail::FindResident(mesh).IsValid()) << "never picked by CpuData's walk";
-	EXPECT_EQ(cpu.GetChargedBytes(), meshCharge + m2Charge);
-	EXPECT_EQ(cpu.GetResidentBytes(), m2Charge);
-
-	pool.Budget = 0u;
-	world.Pump();   // its own pool's eviction
-	EXPECT_FALSE(assets::detail::FindResident(mesh).IsValid());
-	EXPECT_EQ(cpu.GetChargedBytes(), m2Charge) << "its CPU charge went with it";
-	EXPECT_EQ(cpu.GetResidentBytes(), m2Charge);
+	world.Pump();   // step 1: the mesh-like slot goes Cached; step 8: CpuData's walk evicts it (heap bytes), then m2 is admitted
+	EXPECT_FALSE(assets::detail::FindResident(mesh).IsValid()) << "evicted for CpuData's pressure";
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ mesh })) << "a real slot unload";
+	EXPECT_EQ(pool.Resident, 0u) << "its own pool's charge went with it";
+	EXPECT_EQ(cpu.GetEvictionsTotal(), 2u);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u) << "admitted in the Pump that freed CpuData";
+	ASSERT_TRUE(WaitFor(world, [&] { return h2.IsComplete(); }));
+	EXPECT_FALSE(h2.HasFailures());
+	EXPECT_EQ(cpu.GetResidentBytes(), cpu.GetCharge(h2.GetSlot())) << "its CPU charge went with it";
 	world.Handles.push_back(std::move(h2));
 	world.Engine().UnregisterPool(pool);
 }

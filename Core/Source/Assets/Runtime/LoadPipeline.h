@@ -275,10 +275,20 @@ struct SSlotLoad
 	bool bRevive = false;                    // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
 	                                         // its published payload kept, Ready once its dependencies settled (§8.7)
 	bool bTransient = false;                 // RegisterTransient's: never read, never in the id map
-	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks until it publishes or fails: a load that
-	                                         // starts again (the pool's epoch moved, a refused submit) decodes them again
-	std::vector<STransientImport> TransientImports;      // a transient's imports (its Deps, by slot) until it publishes or
-	                                         // fails: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
+	// A transient's kept registration (M9b decision 19), for the slot's life - dropped when the slot is freed, never at
+	// publish or failure: what a later registration of its identity is compared with, byte for byte, before it shares
+	// the slot. For a mesh the stream blocks are the payload's own (adopted), so it keeps only its Header block more.
+	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks, as registered: a load that starts again (the
+	                                         // pool's epoch moved, a refused submit) decodes them again
+	std::vector<STransientImport> TransientImports;      // its imports as registered, the live ones (its Deps, by slot), in
+	                                         // order: what its Finalize's ResolveId and FindSlot answer first (M9a decision 34)
+	std::vector<HAsset> TransientHolders;    // the transients registered importing it, appended at each one's registration:
+	                                         // decision 19's held test walks them (a payload's handles are weak, so their
+	                                         // private refs are the only refs one transient holds on another). A holder freed
+	                                         // stays as a stale handle LoadOf answers null for, until the list is compacted
+	uint32 TransientHoldersFreed = 0u;       // its holders freed since the last compaction, which runs once they are half of
+	                                         // the list: a free costs O(1) amortized however many models share one import
+	bool bTransientCollisionLogged = false;  // its identity's collision line was logged (dev builds: once per indexed slot)
 	std::vector<HAsset> NamedSlots;          // the slots its Finalize took through FindSlot (its payload names them: M9a
 	                                         // decision 2's revive rule), cleared when a load starts
 	SLoadedFrom From;                        // what its payload is made from: the reload cutoff's baseline (M9a amendment G4)
@@ -312,9 +322,9 @@ struct SSlotLoad
 	bool bRetiredUnreplaced = false;         // its published payload was retired (M9a decision 2) and its reload has neither
 	                                         // published nor failed: a slot freed meanwhile lists Unloaded
 	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CPU charge)
-	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes)
-	bool bResidentCharge = false;            // its CPU charge counts in the CpuData pool's resident bytes (its pool was CpuData
-	                                         // when charged: CCpuDataPool::Charge, M9a decision 23)
+	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes): a
+	                                         // slot of another pool with some is a mesh, which CpuData's walk may evict (M9b
+	                                         // decision 10)
 	uint64 PublishFrame = 0u;                // the frame its payload was published or swapped in
 
 	HAsset Shadow;                           // a Ready slot's reload in flight (decision 37)
@@ -483,6 +493,10 @@ struct CStreamableManager::SImpl
 	// The Failed slot of each path-only constant unknown after the scan (it has no id to map it by): asked again, the same
 	// slot, silent; forgotten (and freed once unheld) when the path resolves.
 	std::unordered_map<FString, HAsset> UnknownPaths;
+	// The one transient identity index (M9b decision 19): RegisterTransient's, by derived Id64, never iterated; transients
+	// stay out of the slot table's id map. FreeSlotNow erases the entry that names the slot it frees; UnloadAll, whose frees
+	// bypass it, clears the index.
+	std::unordered_map<uint64 /*Id64*/, HAsset> TransientByIdentity;
 	uint32 NoWaitDepth = 0u;                          // inside Finalize, Unload, a pool tick or a registry tick
 	uint32 FullPumpDepth = 0u;
 	bool bFrameWait = false;                          // inside PumpUntilInFrames: every load is due (deterministic mode)
@@ -667,30 +681,36 @@ struct CStreamableManager::SImpl
 	// ---- Residency: the pools' charges, eviction and admission (CpuDataPool.cpp; M8 decision 49) ----
 	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOf (const SSlotLoad& Load) const noexcept;
-	// Slot's CPU charge in the CpuData column, whatever its pool (M9a decision 23: counted in the CpuData pool's resident
-	// bytes only for its own slots); a GPU pool's own charge is its type's.
+	// Slot's CPU charge in the CpuData column, whatever its pool, all of it in the CpuData pool's resident bytes (M9a
+	// decision 23, M9b decision 9: one sum); a GPU pool's own charge is its type's.
 	void ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes);
 	[[nodiscard]] static uint64 GetLoadBytes (const SSlotLoad& Load) noexcept;
 	// Cached and every count 0, whichever pool it is charged to.
 	[[nodiscard]] bool IsEvictable (HAsset Slot) const noexcept;
 	// Unloads and frees an evictable slot (a real slot unload: its type's Unload drops its pool's charge); returns the bytes
-	// its pool's resident figure fell by.
-	uint64 EvictCached (HAsset Slot);
+	// Target's resident figure fell by (M9b decision 10: the walk's target, which is not the slot's own pool when CpuData's
+	// walk evicts a mesh).
+	uint64 EvictCached (HAsset Slot, const IResidencyPool& Target);
 	/**
-	 * §8.7's victim walk over Target's Cached slots (PoolOf == &Target), in the order (load priority, last-used frame, reload
-	 * cost, id) - the least wanted, the longest unused, the cheapest to load again first, ties by id, so the order is a
-	 * function of frames and data only - evicting while More(bytes freed so far) holds. Opportunistic skips the slots used in
-	 * the last SoftCacheMinFrames frames. Returns the bytes freed; OutEvicted (when given) the slots evicted.
+	 * §8.7's victim walk for Target, in the one order (EvictsBefore, EvictionOrder.h: load priority, last-used frame, reload
+	 * cost, id, then slot index and generation) - the least wanted, the longest unused, the cheapest to load again first, so
+	 * the order is a function of frames and data only - evicting while More(Target's bytes freed so far) holds. Its
+	 * candidates are Target's Cached slots (PoolOf == &Target) and, for the CpuData pool's walk but its high-water trim, every
+	 * other pool's Cached slot whose CPU charge keeps heap bytes (HeapBytes > 0: a mesh; a texture keeps none), M9b decision
+	 * 10. Opportunistic skips the slots used in the last SoftCacheMinFrames frames. Returns the bytes freed; OutEvicted (when
+	 * given) the slots evicted.
 	 */
 	uint64 EvictCachedOf (IResidencyPool& Target, TFunctionRef<bool (uint64 Freed)> More, ETrimReason Reason, uint32* OutEvicted = nullptr);
-	// Pump step 8, after Target's TickCpu: its Cached slots evicted while it is over budget.
+	// Pump step 8, after Target's TickCpu: Target's walk while it is over budget; for CpuData, M9b decision 12's line when it
+	// ends still over budget (CCpuDataPool::NoteBudgetWalkEnded).
 	void EvictOverBudget (IResidencyPool& Target);
-	// Its resident bytes above its budget.
+	// Its resident bytes above its budget (assets::IsOverBudget, the one predicate).
 	[[nodiscard]] static bool IsOverBudget (const IResidencyPool& Target) noexcept;
 	[[nodiscard]] bool IsAnyPoolOverBudget () const noexcept;
 	// The pool an entry's asset loads into: the catalog's asset type's IAssetType::GetPool(), else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOfEntry (const SRequestEntry& Entry) const;
-	// The first pool over budget among Request's entries' pools, or null: what admission holds a request for.
+	// The first pool over budget among Request's pools, or null: what admission holds a request for. A request's pools are its
+	// entries' types' pools and CpuData, which charges every slot (M9b decision 11): CpuData over budget holds any request.
 	[[nodiscard]] IResidencyPool* FindOverBudgetPool (const SRequest& Request) const;
 	// The live slot a load's payload is for (SFinalizeContext and SUnloadContext::Owner, M8 decision 19): a shadow's
 	// ShadowOf, else Slot itself.

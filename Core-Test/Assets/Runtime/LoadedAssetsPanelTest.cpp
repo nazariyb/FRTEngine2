@@ -1151,11 +1151,12 @@ public:
 // M9a (piece V9; decisions 3, 21-25, 36): a mesh slot's view is its payload - counts, sections, bounds, the vertex and RT layouts,
 // its CPU bytes - and, last, the installed GpuGeometry pool's state for it, followed as the pool's state moves (admitted, used,
 // published from a ContentVersion with its GPU bytes and SRVs; queued and failed), "no GPU pool" with none installed and "no
-// entry" in a pool installed after its Finalize; a model slot's view names its mesh and its materials, each a link to its slot
-// (a cooked model's mesh; a transient's mesh and default material); a large section table is cut after MaxListedSections lines;
-// the window's stats carry the CpuData pool's charge of every slot beside its resident bytes. How it was seen to fail: before
-// V9's views a mesh and a model slot said "no payload view for frt.Mesh" (and frt.Model), and with UpdateMeshView's pool line left
-// out the published state's line was missing.
+// entry" in a pool installed after its Finalize; M9b decision 8: kept at zero uses, with its kept tick, the line rebuilt when the
+// tick moves; a model slot's view names its mesh and its materials, each a link to its slot (a cooked model's mesh; a transient's
+// mesh and default material); a large section table is cut after MaxListedSections lines; the window's stats carry one CpuData
+// figure, every slot's charge (M9b decision 9). How it was seen to fail: before V9's views a mesh and a model slot said "no
+// payload view for frt.Mesh" (and frt.Model), and with UpdateMeshView's pool line left out the published state's line was
+// missing; with the kept fields left out of IsSameGeometryState, the tick-57 view still said 41.
 TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlotLinksItsMeshAndMaterials)
 {
 #if !FRT_WITH_EDITOR_DATA
@@ -1218,6 +1219,15 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	panel.Refresh(world.World.Get());
 	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 1 GPU use(s), queued, failed, not published; 0 GPU bytes charged; no "
 		"SRVs", payloadLine));
+	// Kept (M9b decision 8): published at zero uses, still charged, with its kept tick; a new kept tick rebuilds the line.
+	state = SGeometryPoolSlotState { .bAdmitted = true, .Uses = 0u, .bPublished = true, .PublishedContentVersion = 1u, .Bytes = 196608u, .IndexSrv = 7u,
+		.RtVertexSrv = 8u, .bKept = true, .KeptTick = 41u };
+	panel.Refresh(world.World.Get());
+	EXPECT_EQ(FString(panel.GetPayloadNote()), FString::Format("{}\nGpuGeometry: admitted, 0 GPU use(s), kept since tick 41, published from content version 1; "
+		"196608 GPU bytes charged; index SRV 7, RT vertex SRV 8", payloadLine));
+	state.KeptTick = 57u;
+	panel.Refresh(world.World.Get());
+	EXPECT_TRUE(panel.GetPayloadNote().Contains(", kept since tick 57, ")) << FString(panel.GetPayloadNote()).CStr();
 
 	// No pool installed: the host has none; a pool installed after the mesh finalized: no entry for it.
 	installed.reset();
@@ -1262,9 +1272,10 @@ TEST(LoadedAssetsPanelTest, AMeshSlotShowsItsPayloadAndThePoolsStateAndAModelSlo
 	EXPECT_FALSE(panel.GetPayloadNote().Contains("\nsection 8: ")) << FString(panel.GetPayloadNote()).CStr();
 	EXPECT_TRUE(panel.GetPayloadNote().Contains("\n... and 2 more section(s)\nGpuGeometry: ")) << FString(panel.GetPayloadNote()).CStr();
 
-	// The stats: every slot's CPU charge (decision 23), the mesh's among it, beside the CpuData pool's own slots' resident bytes.
-	EXPECT_EQ(panel.GetCpuDataChargedBytes(), GetCpuDataPool(world.World.Get()).GetChargedBytes());
-	EXPECT_GE(panel.GetCpuDataChargedBytes(), world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn) + panel.GetStats().CpuDataResidentBytes);
+	// The stats: one CpuData figure, every slot's CPU charge (decision 23; M9b decision 9), the mesh's among it.
+	EXPECT_EQ(panel.GetStats().CpuDataResidentBytes, GetCpuDataPool(world.World.Get()).GetResidentBytes());
+	EXPECT_GE(panel.GetStats().CpuDataResidentBytes, world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn)
+		+ world.World.Table.GetResidentBytes(modelSlot, CpuDataPoolColumn));
 	EXPECT_GT(world.World.Table.GetResidentBytes(meshSlot, CpuDataPoolColumn), 0u) << "the mesh's CPU bytes are charged though its pool is not CpuData";
 
 #if !defined(FRT_HEADLESS)

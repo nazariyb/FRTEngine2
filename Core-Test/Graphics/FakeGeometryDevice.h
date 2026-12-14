@@ -61,7 +61,9 @@ struct SSyntheticMesh
 /**
  * VertexCount vertices, IndexCount indices (each below VertexCount) in SectionCount sections of whole triangles (the last
  * takes the rest), RT records of assets::SRtVertexBytes each unless bRtStream is false, every byte a pure function of Seed;
- * blocks from Heap (null: CAssetHeap::Get()). A zero count gives that stream the empty span (an empty mesh).
+ * Streams.bHasRtStream is bRtStream (M9b decision 18: what the pool reads; a test that wants the flag and the span to
+ * disagree sets one of them afterwards); blocks from Heap (null: CAssetHeap::Get()). A zero count gives that stream the
+ * empty span (an empty mesh).
  */
 [[nodiscard]] inline SSyntheticMesh MakeSyntheticMesh (uint32 VertexCount, uint32 IndexCount, uint32 SectionCount = 1u, uint32 Seed = 1u,
 	bool bRtStream = true, assets::CAssetHeap* Heap = nullptr)
@@ -145,6 +147,8 @@ struct SSyntheticMesh
 	mesh.Streams.Sections = assets::MakeAssetSpan<graphics::SMeshSection>(adopt(mesh.Sections.data(), sectionBytes, 16u), 0u, mesh.Sections.size());
 	mesh.Streams.BoundsMin = boundsMin;
 	mesh.Streams.BoundsMax = boundsMax;
+	// The flag the pool's RT code reads (M9b decision 18), as frt.Mesh's Admit sets it from SMesh::Flags: never the span.
+	mesh.Streams.bHasRtStream = bRtStream;
 	mesh.VertexBytes.assign(reinterpret_cast<const uint8*>(vertices.data()), reinterpret_cast<const uint8*>(vertices.data()) + vertexBytes);
 	mesh.IndexBytes.assign(reinterpret_cast<const uint8*>(indices.data()), reinterpret_cast<const uint8*>(indices.data()) + indexBytes);
 	mesh.RtVertexBytes = std::move(rt);

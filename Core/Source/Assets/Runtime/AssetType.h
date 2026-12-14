@@ -253,9 +253,8 @@ public:
 
 	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
 	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
-	// The bytes of the slots whose pool this is: the input of its budget, eviction and admission. CpuData's counts only the
-	// slots whose type's GetPool() is null; every slot's CPU bytes, a GPU pool's slots' included, are its separate charged
-	// figure (CCpuDataPool::GetChargedBytes, M9a decision 23).
+	// The bytes the pool charges: the input of its budget, eviction and admission. A GPU pool's are its slots' GPU bytes;
+	// CpuData's are every slot's CPU bytes, a GPU pool's slots' included (M9a decision 23; one sum from M9b decision 9).
 	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
 	/**
 	 * Whether the pool's copy of Owner's payload (a GPU pool's resource, written from what its type's Finalize admitted)
@@ -265,16 +264,23 @@ public:
 	 * an upload that failed. Main thread. A pool that keeps no copy of its own (CpuData) answers true.
 	 */
 	[[nodiscard]] virtual bool IsCopyCurrent (HAsset Owner) const { (void)Owner; return true; }
-	// Inside the CPU Pump (step 8): the pool's own bookkeeping. Eviction and admission are the manager's, for every pool
-	// (M8 decision 49): after this tick it evicts the pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it
-	// holds Background and Normal requests while the pool of any of their entries is over budget. A pool's charge drops
-	// synchronously in its type's Unload, so an eviction frees its bytes at once.
+	// Inside the CPU Pump (step 8): the pool's own bookkeeping, and the first step of the one pressure sequence of every pool
+	// (M9b decision 5): while it is over budget (assets::IsOverBudget, EvictionOrder.h) a GPU pool may release its own copies
+	// of loaded (Ready or Cached) slots, lowest rank first by EvictsBefore - the GpuGeometry pool's kept buffers from M9b,
+	// the GpuTextures pool's high mips in M13 - which leaves each slot as it was (a Cached one the manager's walk may then
+	// evict). Eviction and admission are the manager's, for every pool (M8 decision 49): after this tick it evicts the
+	// pool's Cached slots while GetResidentBytes() > GetBudgetBytes(), and it holds Background and Normal requests while the
+	// pool of any of their entries is over budget. A pool's charge drops synchronously in its type's Unload, so an eviction
+	// frees its bytes at once.
 	virtual void TickCpu (const SResidencyContext& Context) = 0;
 	// Inside the renderer's recording (decision 40), for every registered pool: a GPU pool's issue, writes and
 	// publication (the GpuTextures pool, which the renderer registers, M8 decision 5); CpuData has none.
 	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) { (void)Context; (void)Render; }
-	// Evicts the lowest-value Cached entries until BytesToFree are freed or none is left; returns the bytes freed (the
-	// manager's eviction walk, CStreamableManager's, for a pool that reaches it).
+	// Frees up to BytesToFree under pressure, lowest rank first (EvictsBefore), and returns the bytes freed: a GPU pool
+	// releases its own copies of loaded (Ready or Cached) slots as in TickCpu (0 where it keeps none to release), and
+	// CpuData runs the manager's eviction walk over its Cached slots. The same pressure sequence as Pump step 8 (M9b
+	// decision 5): CStreamableManager::CEngineAccess::TrimPool runs Trim first, then the manager's walk over the pool's
+	// Cached slots for what Trim did not free.
 	virtual uint64 Trim (uint64 BytesToFree, ETrimReason Reason) = 0;
 	// No queued, in-flight or unpublished work (GPU reads, BLAS builds).
 	[[nodiscard]] virtual bool IsIdle () const = 0;

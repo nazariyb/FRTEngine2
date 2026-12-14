@@ -10,7 +10,9 @@
 //   wrong;
 // - with no pool installed the mesh is CPU-only (decision 37: Finalize succeeds, GetPool() is null, nothing is admitted);
 //   with one, Finalize admits the payload's own spans under the context's Owner and IssueOrder, the slot's debug name (dev
-//   builds), and transient exactly when no id lookup finds its slot (decision 34's slots);
+//   builds), and transient exactly when no id lookup finds its slot (decision 34's slots); its streams' bHasRtStream is the
+//   payload's MeshFlagHasRtStream (M9b decision 18) - set for a cooked mesh with an RT stream and for a FromMesh transient,
+//   clear without one, set for an empty mesh whose Header has the flag though its RT span is empty;
 // - Unload tells the pool Remove for its own slot's payload, CancelReplacement for a reload's shadow never swapped in, and
 //   nothing for a swap's old payload (decision 33); with no pool installed it touches none;
 // - the placeholders are empty meshes, Loading and Failed alike (decision 36); the reload cost is the CPU bytes plus the
@@ -31,6 +33,7 @@
 #include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/Types/DataTypeDriver.h"
 #include "Assets/Types/RecordingGeometryPool.h"
+#include "Graphics/ModelTestWorld.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
@@ -400,6 +403,79 @@ TEST(MeshTypeTest, WithAPoolInstalledFinalizeAdmitsThePayloadsOwnSpansUnderTheOw
 	GetMeshAssetType().Unload(second, b);
 	SUnloadContext c = UnloadContext(transient, transient, false);
 	GetMeshAssetType().Unload(third, c);
+}
+
+// M9b decision 18: what the pool's RT code reads is the flag, never an empty span. Finalize admits bHasRtStream as the
+// payload's MeshFlagHasRtStream: set for a cooked mesh with an RT stream, clear for one without, set for an empty mesh whose
+// Header has the flag while its RT span is empty, and set for a FromMesh transient (its mesh, completed by the Mesh
+// builder's function, has the RT stream). Seen failing with Finalize admitting it as !RtVertices.empty() (the empty mesh's
+// case) and with it left unset (every set case).
+TEST(MeshTypeTest, FinalizeAdmitsTheRtStreamFlagOfTheHeaderForACookedMeshAndForAFromMeshTransient)
+{
+	FRT_TEST_MEMORY_POOL();
+	{
+		CRecordingGeometryPool pool;
+		CScopedGeometryPool installed(pool);
+		CTypeDriver driver;
+		const struct
+		{
+			SCookedMeshChunks Chunks;
+			bool bRtStream;
+			const char* What;
+		} cases[] = {
+			{ MakeCookedMesh(2u, true, 4u), true, "a cooked mesh with an RT stream" },
+			{ MakeCookedMesh(2u, false, 5u), false, "a cooked mesh without one" },
+			{ MakeCookedMesh(0u, true, 6u), true, "an empty mesh whose Header has the flag" },
+		};
+		uint64 subId = 0x61u;
+		for (const auto& entry : cases)
+		{
+			SCOPED_TRACE(entry.What);
+			const HAsset slot = MakeSlot(driver, subId++, true);
+			SDriveResult result;
+			void* const payload = FinalizeFor(driver, entry.Chunks.Chunks, slot, slot, SIssueOrder { 1u, 0u }, result);
+			ASSERT_EQ(result.Finalize, EFinalizeResult::Done) << result.ErrorText.CStr();
+			ASSERT_FALSE(pool.Admits.empty());
+			const SGeometryStreams& streams = pool.Admits.back().Streams;
+			EXPECT_EQ(streams.bHasRtStream, entry.bRtStream);
+			EXPECT_EQ(streams.bHasRtStream, static_cast<const graphics::SMesh*>(payload)->HasRtStream()) << "the payload's flag";
+			EXPECT_EQ(streams.RtVertices.empty(), !entry.bRtStream || entry.Chunks.Mesh.VertexCount == 0u);
+			SUnloadContext unload = UnloadContext(slot, slot, false);
+			GetMeshAssetType().Unload(payload, unload);
+		}
+		ASSERT_EQ(pool.Admits.size(), 3u);
+	}
+
+	// A FromMesh transient, registered through a streamable world whose registry holds Core's mesh, model and material types.
+	// On every exit the pool leaves the world before it shuts down, and the streams the pool kept, blocks of the world's
+	// heap, go with the world (ModelTypeTest's order).
+	CRecordingGeometryPool pool;
+	CScopedGeometryPool installed(pool);
+	test::CModelTestWorld world;
+	world.World.Engine().RegisterPool(pool);
+	struct SShutDownOnExit
+	{
+		test::CModelTestWorld& World;
+		CRecordingGeometryPool& Pool;
+		~SShutDownOnExit ()
+		{
+			World.World.Handles.clear();
+			World.World.Engine().UnregisterPool(Pool);
+			World.World.ShutDown();
+			Pool.Admits.clear();
+		}
+	} const shutDownOnExit { world, pool };
+	{
+		const TAssetPtr<graphics::SRenderModel> model = world.MakeModel(2u);
+		ASSERT_TRUE(model.IsReady());
+		ASSERT_EQ(pool.Admits.size(), 1u) << "the transient mesh";
+		const CRecordingGeometryPool::SAdmit& admit = pool.Admits[0];
+		EXPECT_EQ(admit.Owner, model->Mesh.Handle);
+		EXPECT_TRUE(admit.Streams.bTransient);
+		EXPECT_TRUE(admit.Streams.bHasRtStream) << "FromMesh completes the RT stream";
+		EXPECT_FALSE(admit.Streams.RtVertices.empty());
+	}
+	world.World.Pump();   // the model and its mesh go
 }
 
 TEST(MeshTypeTest, WithNoPoolInstalledAMeshIsCpuOnlyAndUnloadTouchesNoPool)

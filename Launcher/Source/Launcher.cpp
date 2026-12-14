@@ -96,6 +96,11 @@ int RunGameLoop (CEngine& Engine)
 		{
 			assets::SLoadingPhaseScope phase = streaming.BeginLoadingPhase("BuildWorld");
 			game->BuildWorld(makeContext());
+#if !defined(FRT_HEADLESS)
+			// The portals' visualisation quads, inside the phase, so extraction makes nothing (M9b decision 23). A headless
+			// host extracts nothing and builds none.
+			graphics::BuildPortalMeshes(*world);
+#endif
 		}
 		log::Info("world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 		ApplySceneLaunchConfig(config, *world);

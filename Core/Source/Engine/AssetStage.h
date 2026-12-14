@@ -144,9 +144,10 @@ struct SAssetStageFigures
  *   manager over CRegistryCatalog or the cooked registry with the stage's Global and Module sets, CAssetManager over both,
  *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, and the
  *   [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count |
- *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), and M8 decision 35's UploadBudgetMB (96),
- *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), which SStreamableDesc::Gpu carries to the renderer's
- *   GpuTextures pool; a host with a GPU pool (not Headless) warns once when IoStagingMB is below 16. It logs `[assets]
+ *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), M8 decision 35's UploadBudgetMB (96),
+ *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), and M9b decision 16's BlasBuildsPerFrame (16; 0 unlimited),
+ *   which SStreamableDesc::Gpu carries to the renderer's GpuTextures and GpuGeometry pools; a host with a GPU pool (not
+ *   Headless) warns once when IoStagingMB is below 16. It logs `[assets]
  *   stage: backend=<name> target=<T> source=ddc|loose`.
  *
  * Pump(Frame), once per frame from CEngine::BeginFrame after input and the worker completions: the manager's full Pump,
@@ -157,14 +158,15 @@ struct SAssetStageFigures
  * M8 decision 31's `[assets] textures: claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>,
  * issue-order breaks <o>, claim-order breaks <k>, uploaded <u> MiB, peak staging <s> MiB` from ITexturePool::GetStats;
  * then in every configuration M9a decision 44's `[assets] geometry: used <c> (cooked <k>, transient <t>), published <p>,
- * replaced <r>, released <l>, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b> (cooked <bk>), compacted
- * <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` from IGeometryPool::GetStats, zeros without a pool;
+ * replaced <r>, released <l> (lru <lr>), kept <kb> MiB, uploaded <u> MiB, wait <w> ms total, <wm> ms max, blas built <b>
+ * (cooked <bk>, deferred <bd>), compacted <cp>, blas <bb> MiB, imports <im>, heaps <h> (<hb> MiB placed)` (M9b decision 34
+ * added lru, kept and deferred) from IGeometryPool::GetStats, zeros without a pool;
  * CEngine has had the GPU scene drop its claims already): the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
  * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
  * through the full barrier, whose ReleaseImage destroys
  * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked, cpu data charged <c> MiB`
- * (M9a decision 23: every slot's CPU bytes, CCpuDataPool::GetChargedBytes). Nothing is destroyed and
+ * (M9a decision 23: every slot's CPU bytes, CCpuDataPool::GetResidentBytes since M9b decision 9). Nothing is destroyed and
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
@@ -247,10 +249,11 @@ public:
 	/**
 	 * The engine's door to CStreamableManager::CEngineAccess::RegisterTransient (M9a decision 34) for engine code outside the
 	 * stage and the renderer - SRenderModel::FromMesh's transient meshes, models and default materials, the material
-	 * façade's missing-material transient: one slot of the asset type named AssetType in Manager's type registry (its index
-	 * there; its reflected type the one of the same name) over Chunks (the Header first) with Imports, published Now (Ready or
-	 * Failed on return). The same registration, not a second one. An empty handle when the registry has no such type. Main
-	 * thread; never inside Finalize, Unload, a pool tick or a registry callback.
+	 * façade's missing-material transient: a slot of the asset type named AssetType in Manager's type registry (its index
+	 * there; its reflected type the one of the same name) over Chunks (the Header first, handed over: never written after the
+	 * call) with Imports, published Now (Ready or Failed on return) - the slot of an identical registration still held when
+	 * there is one (M9b decision 19). The same registration, not a second one. An empty handle when the registry has no such
+	 * type. Main thread; never inside Finalize, Unload, a pool tick or a registry callback.
 	 */
 	static assets::CStreamableHandle RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
 		FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports = {});

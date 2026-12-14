@@ -179,6 +179,26 @@ enum class ETransientPublish : uint8
 };
 
 /**
+ * A stretch of main-thread code that must register no transient (M9b decisions 25, 34), RAII: render extraction opens one
+ * around its body, so a FromMesh there (a portal quad made while extracting) is caught. Dev builds keep a main-thread count
+ * of the open scopes and the innermost one's Where, and CEngineAccess::RegisterTransient asserts that none is open, naming
+ * it; Release compiles it to an empty object. Scopes nest. Engine-only, not module ABI.
+ */
+struct FRT_CORE_API SNoTransientScope
+{
+	explicit SNoTransientScope (FStringLiteral Where);
+	~SNoTransientScope ();
+
+	SNoTransientScope (const SNoTransientScope&) = delete;
+	SNoTransientScope& operator= (const SNoTransientScope&) = delete;
+
+#if FRT_WITH_DEV_TOOLS
+private:
+	FStringLiteral Outer;   // the enclosing scope's Where (empty: none), the innermost again when this one closes
+#endif
+};
+
+/**
  * A request's handle (§8.4): { uint32 Index; uint32 Generation; } into the manager's request table, 8 bytes, module ABI
  * v9, every member out of line. Move-only; destruction releases. An empty request is a completed handle, never null.
  * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
@@ -274,6 +294,8 @@ struct SGpuResidencyDesc
 	uint32 DeterministicGpuBudgetMB = 2048u;  // [Assets] DeterministicGpuBudgetMB
 	float GpuTextureShare = 0.7f;             // [Assets] GpuTextureShare
 	uint32 IoStagingMB = 128u;                // [Assets] IoStagingMB
+	uint32 BlasBuildsPerFrame = 16u;          // [Assets] BlasBuildsPerFrame: BLAS builds per Update through the GpuGeometry
+	                                          // pool's FIFO; 0 = unlimited (M9b decision 16)
 };
 
 // The GPU pools' budgets in bytes (M9a decision 24): what ComputeGpuPoolBudgets gives the GpuTextures and GpuGeometry
@@ -398,9 +420,13 @@ public:
 		void RegisterPool (IResidencyPool& Pool);
 		void UnregisterPool (IResidencyPool& Pool);
 #if FRT_WITH_DEV_TOOLS
-		// Dev seam for tests and the smoke (M8 decision 49): the manager's eviction walk over Pool's Cached slots, in §8.7's
-		// order, until Bytes are freed (~0ull with Budget: every Cached slot of the pool); returns the bytes freed. Each is a
-		// real slot unload. Main thread, outside Finalize, Unload and the pool ticks.
+		// Dev seam for tests and the smoke (M8 decision 49), the one pressure sequence of every pool (M9b decision 5):
+		// Pool.Trim(Bytes, Reason) first - a GPU pool's release of its own copies of loaded (Ready or Cached) slots (none
+		// before M9b's GpuGeometry LRU), CpuData's own walk - then the manager's eviction walk over Pool's Cached slots, in
+		// §8.7's order (EvictionOrder.h), until Bytes are freed in all (~0ull with Budget: every Cached slot of the pool);
+		// returns the bytes freed. Reason goes to Pool.Trim as given, so it is the pool's: with ETrimReason::Shutdown,
+		// CpuData's Trim takes every Cached slot whatever Bytes says. Each eviction is a real slot unload. Main thread,
+		// outside Finalize, Unload and the pool ticks.
 		uint64 TrimPool (IResidencyPool& Pool, uint64 Bytes, ETrimReason Reason);
 #endif
 		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.
@@ -419,12 +445,17 @@ public:
 		 * §8.14 for engine use and tests (the public RegisterTransient<T> is M10's, a wrapper over this form; M9a decision
 		 * 34): a slot of AssetType/Type whose chunks are already in memory (Chunks: raw bytes, Header first), decoded and
 		 * finalized by its type like a read one, without I/O; identity derived from Identity (MakeDerivedGuid), never cooked,
-		 * never deduplicated: one slot per call, which no id lookup finds, so two identical calls share an Id64 and never a
-		 * slot. Imports: its hard dependencies by slot (STransientImport), each pinned with a private ref until it unloads.
-		 * Publish: Pump (M6's form: its request walks each import's closure as a request's walk does, so a wait on the handle
-		 * finalizes them too) or Now (Ready, or Failed, on return; main thread, never nested in Finalize, Unload, a pool tick
-		 * or a registry callback). The handle holds it; once nothing does, the next Pump frees it, Ready or Failed (never
-		 * Cached: nothing could find it again), and its imports' private refs go with it.
+		 * and never found by an id lookup (transients stay out of the slot table's id map). A registration identical to one
+		 * still held - the same identity, asset and reflected type, chunk bytes and imports - gets a new handle to that slot
+		 * (M9b decision 19: the manager's one transient index; a Now registration only once the slot is Ready or Failed); any
+		 * other gets a slot of its own. Chunks are handed over: the slot keeps them for its life (its payload may adopt them,
+		 * and a later registration is compared with them), so the caller never writes them afterwards. Imports: its hard
+		 * dependencies by slot (STransientImport), each pinned with a private ref until it unloads. Publish: Pump (M6's form:
+		 * its request walks each import's closure as a request's walk does, so a wait on the handle finalizes them too; one
+		 * that shares a slot still loading pins that slot's closure as it stands) or Now (Ready, or Failed, on return; main
+		 * thread, never nested in Finalize, Unload, a pool tick or a registry callback). The handle holds it; once nothing
+		 * does, the next Pump frees it, Ready or Failed (never Cached: nothing could find it again), and its imports' private
+		 * refs go with it.
 		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},

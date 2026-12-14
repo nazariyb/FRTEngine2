@@ -224,6 +224,7 @@ public:
 			streams.BoundsMin = payload->BoundsMin;
 			streams.BoundsMax = payload->BoundsMax;
 			streams.bTransient = IsTransientSlot(Context);
+			streams.bHasRtStream = payload->HasRtStream();   // the flag, never RtVertices.empty() (M9b decision 18)
 			streams.DebugName = DebugNameOf(Context.Owner);
 			pool->Admit(Context.Owner, Context.IssueOrder, streams);
 		}

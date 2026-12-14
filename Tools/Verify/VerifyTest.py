@@ -271,6 +271,16 @@ class StepsNameSteps(unittest.TestCase):
         code, ran, _, failed = self.run_gate('--steps=captures with SyncLoadPolicy=Fail')
         self.assertEqual((code, ran, failed), (0, [], []))
 
+    def test_the_blas_deferred_capture_is_a_step_of_the_full_modes_development_captures_alone(self):
+        """M9b decision 43 item 1 (sub-piece K2): BLAS_DEFERRED_CAPTURE's step follows its template's captures in its
+        configuration, its name holding no comma (which --steps splits at), and no other configuration has one."""
+        code, ran, _, failed = self.run_gate('--steps=capture Demo raster*(Development)')
+        self.assertEqual((code, failed), (0, []))
+        self.assertEqual(ran, ['capture Demo raster (Development)', 'capture Demo raster at BlasBuildsPerFrame=1 (Development)'])
+        code, _, _, failed = self.run_gate('--steps=capture Demo raster at BlasBuildsPerFrame=1 (Debug)')
+        self.assertEqual(code, 1)
+        self.assertEqual([name for name, _ in failed], ["--steps 'capture Demo raster at BlasBuildsPerFrame=1 (Debug)'"])
+
 
 class DocsPlaceholders(unittest.TestCase):
     """The docs step fails on any [[ in Docs/Assets.md, naming its line (M9a decision 56)."""
@@ -1218,9 +1228,9 @@ class PackagedModels(unittest.TestCase):
 
     def test_a_packaged_run_that_imported_or_used_another_count_of_cooked_meshes_fails(self):
         def line(cooked, imports):
-            return (f'[assets] geometry: used {cooked + 7} (cooked {cooked}, transient 7), published {cooked + 7}, replaced 0, released 0, '
-                    f'uploaded 9.5 MiB, wait 1.2 ms total, 0.4 ms max, blas built {cooked + 7} (cooked {cooked}), compacted 10, blas 3.1 MiB, '
-                    f'imports {imports}, heaps 1 (16.0 MiB placed)\n')
+            return (f'[assets] geometry: used {cooked + 7} (cooked {cooked}, transient 7), published {cooked + 7}, replaced 0, released 0 '
+                    f'(lru 0), kept 0.0 MiB, uploaded 9.5 MiB, wait 1.2 ms total, 0.4 ms max, blas built {cooked + 7} (cooked {cooked}, deferred 0), '
+                    f'compacted 10, blas 3.1 MiB, imports {imports}, heaps 1 (16.0 MiB placed)\n')
         models = verify.TEMPLATE_GLTF_MODELS[self.NAME]
         self.assertIn('imports 0', self.gate.check_packaged_geometry(line(models, 0), 'log', self.NAME, renderer=True))
         self.assertIn('cooked 0', self.gate.check_packaged_geometry(line(0, 0), 'log', self.NAME, renderer=False))
@@ -1251,14 +1261,16 @@ class PackagedModels(unittest.TestCase):
             self.assertEqual(verify.COOK_MESHES[name], meshes, name)
 
 
-def geometry_line(used, cooked, transient, published=None, replaced=0, released=0, blas=None, blas_cooked=None, imports=0):
-    """An "[assets] geometry:" exit line (CAssetStage, M9a decision 44) with the counts given."""
+def geometry_line(used, cooked, transient, published=None, replaced=0, released=0, blas=None, blas_cooked=None, imports=0, lru=0, kept=0.0,
+                  deferred=0):
+    """An "[assets] geometry:" exit line (CAssetStage, M9a decision 44; M9b decision 34's lru, kept and deferred) with the counts
+    given."""
     published = used if published is None else published
     blas = used if blas is None else blas
     blas_cooked = cooked if blas_cooked is None else blas_cooked
     return (f'[assets] geometry: used {used} (cooked {cooked}, transient {transient}), published {published}, replaced {replaced}, released '
-            f'{released}, uploaded 23.9 MiB, wait 35.5 ms total, 35.5 ms max, blas built {blas} (cooked {blas_cooked}), compacted {blas}, blas '
-            f'9.5 MiB, imports {imports}, heaps 1 (25.3 MiB placed)\n')
+            f'{released} (lru {lru}), kept {kept:.1f} MiB, uploaded 23.9 MiB, wait 35.5 ms total, 35.5 ms max, blas built {blas} (cooked '
+            f'{blas_cooked}, deferred {deferred}), compacted {blas}, blas 9.5 MiB, imports {imports}, heaps 1 (25.3 MiB placed)\n')
 
 
 def reload_line(before=135, after=135, builds=0, reads=0, imports=0, uploads=0, blas=0, transient=7, revived=117, frames=4):
@@ -1268,15 +1280,50 @@ def reload_line(before=135, after=135, builds=0, reads=0, imports=0, uploads=0, 
 
 
 class TemplateCounts(unittest.TestCase):
-    """The M9a counts V9 checks runs against, as the templates' sources give them, never a run: TEMPLATE_DRAWN_TRANSIENTS (one
-    slot per SRenderModel::FromMesh call each BuildWorld makes: Demo's calls in DemoGame.cpp outside comments, Blank's one per
-    BlankShapes.frt row), TEMPLATE_PORTAL_QUADS (the portals each BuildWorld spawns), TEMPLATE_MODELS and TEMPLATE_MESHES (the idle
-    line's: cooked + drawn transients + portal quads), and MESH_CONTENTS (the cooked meshes drawn: the preloaded glTFs; the
-    transients' generator calls, as many as TEMPLATE_DRAWN_TRANSIENTS, each a "transient <call>" line of MESH_GOLDEN)."""
+    """The M9a and M9b counts V9 checks runs against, as the templates' sources give them, never a run: TEMPLATE_DRAWN_TRANSIENTS
+    (one model per SRenderModel::FromMesh call each BuildWorld makes: Demo's calls in DemoGame.cpp outside comments, Blank's one
+    per BlankShapes.frt row), TEMPLATE_DRAWN_TRANSIENT_MESHES (M9b decision 22: one mesh slot per distinct mesh those calls make -
+    Demo's distinct first arguments of FromMesh, Blank's distinct rows once their material and placement are left out),
+    TEMPLATE_PORTAL_QUADS (the portals each BuildWorld spawns), TEMPLATE_MODELS and TEMPLATE_MESHES (the idle line's: cooked +
+    drawn transient models or meshes + portal quads), and MESH_CONTENTS (the cooked meshes drawn: the preloaded glTFs; the
+    transient meshes' generator calls, one per distinct mesh, as many as TEMPLATE_DRAWN_TRANSIENT_MESHES, each a "transient
+    <call>" line of MESH_GOLDEN)."""
 
     def source(self, name):
         text = (verify.ROOT / 'Templates' / name / 'Source' / f'{name}Game.cpp').read_text(encoding='utf-8')
         return '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//'))
+
+    @staticmethod
+    def from_mesh_meshes(source):
+        """The first argument of each FromMesh( call in Source, its whitespace dropped: the mesh expression, which names the
+        generator call (M9b decision 22: equal calls give equal streams and sections, so one mesh slot)."""
+        meshes = []
+        for match in re.finditer(r'FromMesh\(', source):
+            depth, index, argument = 0, match.end(), []
+            while index < len(source):
+                char = source[index]
+                if char in '([{':
+                    depth += 1
+                elif char in ')]}':
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif char == ',' and depth == 0:
+                    break
+                argument.append(char)
+                index += 1
+            meshes.append(re.sub(r'\s+', '', ''.join(argument)))
+        return meshes
+
+    def blank_rows(self):
+        """BlankShapes.frt's rows, each {field: value text}."""
+        rows, row = {}, None
+        for line in (verify.ROOT / 'Templates' / 'Blank' / 'Content' / 'Data' / 'BlankShapes.frt').read_text(encoding='utf-8').splitlines():
+            if match := re.match(r'^  (\w+):$', line):
+                row = rows.setdefault(match.group(1), {})
+            elif row is not None and (match := re.match(r'^    (\w+): (.*)$', line)):
+                row[match.group(1)] = match.group(2).strip()
+        return rows
 
     def test_the_drawn_transients_and_portal_quads_follow_the_game_modules(self):
         demo = self.source('Demo')
@@ -1291,7 +1338,21 @@ class TemplateCounts(unittest.TestCase):
         for name in verify.TEMPLATES:
             self.assertEqual(verify.TEMPLATE_MODELS[name], verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENTS[name]
                              + verify.TEMPLATE_PORTAL_QUADS[name], name)
-            self.assertEqual(verify.TEMPLATE_MESHES[name], verify.TEMPLATE_MODELS[name], name)
+            self.assertEqual(verify.TEMPLATE_MESHES[name], verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+                             + verify.TEMPLATE_PORTAL_QUADS[name], name)
+
+    def test_the_drawn_transient_meshes_are_the_distinct_meshes_of_the_game_modules_calls(self):
+        """M9b decision 22: RegisterTransient shares an identical mesh still held, so a world's transient meshes are its distinct
+        FromMesh meshes - Demo's Sphere and Light 1 both GenerateSphere(.3f, 30u, 30u), one slot - and Blank's distinct rows
+        (Mesh and its shape fields; a row's Material and Translation do not make another mesh)."""
+        demo = self.from_mesh_meshes(self.source('Demo'))
+        self.assertEqual(len(demo), verify.TEMPLATE_DRAWN_TRANSIENTS['Demo'], demo)
+        self.assertEqual(verify.TEMPLATE_DRAWN_TRANSIENT_MESHES['Demo'], len(set(demo)), demo)
+        self.assertEqual(demo.count('mesh::GenerateSphere(.3f,30u,30u)'), 2, 'the Sphere and Light 1 share their mesh')
+        rows = self.blank_rows()
+        self.assertEqual(len(rows), verify.TEMPLATE_DRAWN_TRANSIENTS['Blank'], rows)
+        shapes = {tuple(sorted((key, value) for key, value in row.items() if key not in ('Material', 'Translation'))) for row in rows.values()}
+        self.assertEqual(verify.TEMPLATE_DRAWN_TRANSIENT_MESHES['Blank'], len(shapes), shapes)
 
     def test_the_mesh_contents_follow_the_game_modules_and_the_golden(self):
         models, transients = verify.Gate.mesh_golden()
@@ -1303,7 +1364,8 @@ class TemplateCounts(unittest.TestCase):
             gltfs = sorted(paths[ref.strip()] for ref in preload.group(1).split(',') if paths.get(ref.strip(), '').endswith('.gltf'))
             self.assertEqual(sorted(cooked), gltfs, name)
             self.assertEqual(len(cooked), verify.TEMPLATE_GLTF_MODELS[name], name)
-            self.assertEqual(len(calls), verify.TEMPLATE_DRAWN_TRANSIENTS[name], name)
+            self.assertEqual(len(calls), verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name], name)
+            self.assertEqual(len(set(calls)), len(calls), f'{name}: one line per distinct transient mesh (M9b decision 22)')
             for path in cooked:
                 self.assertIn(path, models, f'{name}: {path} has a golden line')
             for call in calls:
@@ -1313,8 +1375,9 @@ class TemplateCounts(unittest.TestCase):
 class MeshContents(unittest.TestCase):
     """check_smoke_meshes (M9a decision 47) over smoke output this test writes from MESH_GOLDEN itself: a run that read back
     exactly the template's MESH_CONTENTS - each cooked mesh's line its model's golden line, the transients' lines the golden's
-    transient lines of the calls the world makes, as many of each - passes; a hash moved, a mesh missing or one too many (the
-    hidden portal quad, say), another call in a transient's place and a count line that disagrees fail."""
+    transient lines of the distinct meshes the world draws, one each (M9b decision 22) - passes; a hash moved, a mesh missing or
+    one too many (the hidden portal quad, say, or M9a's second sphere), another call in a transient's place and a count line that
+    disagrees fail."""
 
     def setUp(self):
         self.gate = verify.Gate(verify.parse_options(['--quick']))
@@ -1360,8 +1423,7 @@ class MeshContents(unittest.TestCase):
                              ('a transient missing', self.output(name, calls=calls[1:])),
                              ('the hidden portal quad read back', self.output(name, calls=calls + (portal,))),
                              ('another call in a transient\'s place', self.output(name, calls=calls[:-1] + (other,))),
-                             ('one sphere for two', self.output(name, calls=tuple(call for call in calls if 'Sphere' not in call) + (calls[4],),
-                                                                done=len(cooked) + len(calls))),
+                             ('M9a\'s two spheres for the one shared mesh', self.output(name, calls=calls + tuple(call for call in calls if 'Sphere' in call))),
                              ('a count line that disagrees', self.output(name, done=len(cooked) + len(calls) + 1)),
                              ('no count line', text.split('[smoke]   ok')[0])):
             with self.subTest(what=what):
@@ -1369,42 +1431,81 @@ class MeshContents(unittest.TestCase):
 
 
 class GeometryLines(unittest.TestCase):
-    """The GpuGeometry pool's counts in place (M9a decisions 25, 44): check_geometry_line - a run that edits nothing has used =
-    published = blas built = the world's cooked meshes once plus its drawn transients once per build, replaced 0 and the reloads'
-    transients released - check_smoke_geometry (the smoke test's first-idle line: 3 buffers and one BLAS per drawn mesh), the idle
-    line's model and mesh counts (check_asset_loads) and the module reload line (check_module_reload_figures)."""
+    """The GpuGeometry pool's counts in place (M9a decisions 25, 44; M9b decisions 15, 22): check_geometry_line - a run that
+    edits nothing has used = published = the world's cooked meshes once plus its drawn transient meshes once per build, replaced
+    0, the reloads' transient meshes released, and blas built = used (since M9b's C4 one BLAS per record, shared by the models
+    over one mesh with equal opacity: on the templates one per drawn mesh), cooked ones once - check_smoke_geometry (the smoke
+    test's first-idle line: 3 buffers and one BLAS per drawn mesh), the idle line's model and mesh counts (check_asset_loads)
+    and the module reload line (check_module_reload_figures)."""
 
     def setUp(self):
         self.gate = verify.Gate(verify.parse_options(['--quick']))
 
     def test_an_exact_line_passes_and_every_count_off_by_one_fails(self):
         for name in verify.TEMPLATES:
-            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            cooked, meshes, models = (verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name],
+                                      verify.TEMPLATE_DRAWN_TRANSIENTS[name])
             for reloads in (0, 1, 2):
-                transient = transients * (1 + reloads)
+                transient = meshes * (1 + reloads)
                 used = cooked + transient
+                blas = cooked + meshes * (1 + reloads)   # one record per drawn mesh (M9b decision 15)
                 with self.subTest(name=name, reloads=reloads):
-                    good = dict(used=used, cooked=cooked, transient=transient, released=transients * reloads)
-                    self.assertIn(f'used {used} (cooked {cooked}, transient {transient})',
+                    good = dict(used=used, cooked=cooked, transient=transient, released=meshes * reloads, blas=blas)
+                    self.assertIn(f'used {used} (cooked {cooked}, transient {transient}), blas built {blas}',
                                   self.gate.check_geometry_line(geometry_line(**good), 'log', name, reloads))
                     for field in ('used', 'cooked', 'transient', 'published', 'replaced', 'released', 'blas', 'blas_cooked'):
                         broken = dict(good)
-                        broken[field] = {'published': used, 'replaced': 0, 'blas': used, 'blas_cooked': cooked}.get(field, broken.get(field, 0)) + 1
+                        broken[field] = {'published': used, 'replaced': 0, 'blas_cooked': cooked}.get(field, broken.get(field, 0)) + 1
                         with self.assertRaises(verify.StepFailed, msg=f'{field} off by one'):
                             self.gate.check_geometry_line(geometry_line(**broken), 'log', name, reloads)
+                    if models != meshes:
+                        # M9a's line: one mesh slot per model (no deduplication), so used = published = blas built.
+                        m9a = models * (1 + reloads)
+                        with self.assertRaises(verify.StepFailed, msg='M9a\'s counts'):
+                            self.gate.check_geometry_line(geometry_line(cooked + m9a, cooked, m9a, released=models * reloads), 'log', name, reloads)
+                        # M9b's C2 alone: one mesh per distinct mesh, but one BLAS per drawn model (no shared records).
+                        with self.assertRaises(verify.StepFailed, msg='C2\'s BLAS count'):
+                            self.gate.check_geometry_line(geometry_line(**dict(good, blas=cooked + models * (1 + reloads))), 'log', name, reloads)
         with self.assertRaises(verify.StepFailed):
             self.gate.check_geometry_line('[assets] exit: released 0 game payloads, 0 leaked\n', 'log', 'Demo', 0)
 
+    def test_the_geometry_line_parses_every_field_by_name_and_the_m9a_form_no_longer_matches(self):
+        """M9b decision 34's extended exit line (CAssetStage's format, AssetStageTest's pinned text): every field is read by its
+        group's name, the three new ones (lru, kept, deferred) between the M9a fields they follow; the M9a form, which lacks
+        them, is no geometry line any more."""
+        line = ('[assets] geometry: used 10 (cooked 3, transient 7), published 17, replaced 1, released 2 (lru 1), kept 2.0 MiB, uploaded '
+                '3.0 MiB, wait 4.5 ms total, 1.5 ms max, blas built 10 (cooked 3, deferred 4), compacted 9, blas 0.5 MiB, imports 6, heaps 1 '
+                '(4.0 MiB placed)\n')
+        match = verify.Gate.ASSETS_GEOMETRY_LINE.search(line)
+        self.assertIsNotNone(match)
+        self.assertEqual(match.groupdict(), {
+            'used': '10', 'cooked': '3', 'transient': '7', 'published': '17', 'replaced': '1', 'released': '2', 'lru': '1', 'kept': '2.0',
+            'uploaded': '3.0', 'wait': '4.5', 'wait_max': '1.5', 'blas': '10', 'blas_cooked': '3', 'deferred': '4', 'compacted': '9',
+            'blas_mib': '0.5', 'imports': '6', 'heaps': '1', 'placed': '4.0'})
+        self.assertEqual(len(match.groups()), len(match.groupdict()), 'every group named')
+        built = verify.Gate.ASSETS_GEOMETRY_LINE.search(geometry_line(10, 3, 7, released=2, lru=1, kept=2.0, deferred=4, imports=6))
+        self.assertEqual((built['released'], built['lru'], built['kept'], built['deferred'], built['imports']), ('2', '1', '2.0', '4', '6'))
+        m9a = ('[assets] geometry: used 10 (cooked 3, transient 7), published 17, replaced 0, released 2, uploaded 3.0 MiB, wait 0.0 ms total, '
+               '0.0 ms max, blas built 10 (cooked 3), compacted 10, blas 0.0 MiB, imports 0, heaps 1 (4.0 MiB placed)\n')
+        self.assertIsNone(verify.Gate.ASSETS_GEOMETRY_LINE.search(m9a))
+
     def test_the_smoke_tests_first_idle_line(self):
         for name in verify.TEMPLATES:
-            drawn = verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            drawn = verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+            models = verify.TEMPLATE_GLTF_MODELS[name] + verify.TEMPLATE_DRAWN_TRANSIENTS[name]
 
-            def line(used=drawn, cooked=verify.TEMPLATE_GLTF_MODELS[name], transient=verify.TEMPLATE_DRAWN_TRANSIENTS[name],
+            def line(used=drawn, cooked=verify.TEMPLATE_GLTF_MODELS[name], transient=verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name],
                      buffers=verify.GEOMETRY_BUFFERS_PER_MESH * drawn, published=drawn, blas=drawn, blas_cooked=verify.TEMPLATE_GLTF_MODELS[name]):
                 return (f'[smoke]   ok    geometry at the first idle: used {used} (cooked {cooked}, transient {transient}), {buffers} buffers, '
-                        f'published {published}, blas built {blas} (cooked {blas_cooked}); compacted 0\n')
+                        f'published {published}, blas built {blas} (cooked {blas_cooked}); compacted 0; drawn models {models}\n')
             with self.subTest(name=name):
                 self.assertIn(f'{verify.GEOMETRY_BUFFERS_PER_MESH * drawn} buffers', self.gate.check_smoke_geometry(name, line(), 'log'))
+                if name == 'Demo':
+                    self.assertIn('9 meshes, 27 buffers, 9 BLASes', self.gate.check_smoke_geometry(name, line(), 'log'))
+                    with self.assertRaises(verify.StepFailed, msg='M9a\'s first idle: 10 meshes, 30 buffers'):
+                        self.gate.check_smoke_geometry(name, line(used=10, transient=7, buffers=30, published=10, blas=10), 'log')
+                    with self.assertRaises(verify.StepFailed, msg='C2 alone: one BLAS per drawn model, 10'):
+                        self.gate.check_smoke_geometry(name, line(blas=models), 'log')
                 for field in ('used', 'cooked', 'transient', 'buffers', 'published', 'blas', 'blas_cooked'):
                     defaults = line.__defaults__
                     index = line.__code__.co_varnames.index(field)
@@ -1419,16 +1520,17 @@ class GeometryLines(unittest.TestCase):
         def run_text(models, meshes):
             return (f'[assets] idle at frame 7: loaded 133 (data 0, raw 4, material 34, texture 73, model {models}, mesh {meshes}), failed 0, sync loads 0\n'
                     '[assets] exit: released 0 game payloads, 0 leaked\n')
-        expected = verify.TEMPLATE_MODELS['Demo']
-        self.assertIn(f'model {expected}, mesh {expected}', self.gate.check_asset_loads(run_text(expected, expected), 'log', models=expected,
-                                                                                         meshes=expected))
-        for models, meshes in ((expected - 1, expected), (expected, expected + 1)):
+        expected, expected_meshes = verify.TEMPLATE_MODELS['Demo'], verify.TEMPLATE_MESHES['Demo']
+        self.assertEqual((expected, expected_meshes), (11, 10), 'M9b decision 22: Demo\'s Sphere and Light 1 are two models of one mesh')
+        self.assertIn(f'model {expected}, mesh {expected_meshes}', self.gate.check_asset_loads(run_text(expected, expected_meshes), 'log',
+                                                                                                models=expected, meshes=expected_meshes))
+        for models, meshes in ((expected - 1, expected_meshes), (expected, expected_meshes + 1)):
             with self.subTest(models=models, meshes=meshes), self.assertRaises(verify.StepFailed):
-                self.gate.check_asset_loads(run_text(models, meshes), 'log', models=expected, meshes=expected)
+                self.gate.check_asset_loads(run_text(models, meshes), 'log', models=expected, meshes=expected_meshes)
 
     def test_a_module_reload_line_with_any_cooked_work_or_another_transient_count_fails(self):
         for name in verify.TEMPLATES:
-            transients = verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            transients = verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
             good = dict(transient=transients)
             match = verify.Gate.MODULE_RELOAD_FIGURES_LINE.search(reload_line(**good))
             self.assertEqual(self.gate.check_module_reload_figures(name, match, 'log')[7], transients)
@@ -1441,16 +1543,173 @@ class GeometryLines(unittest.TestCase):
             self.assertEqual(self.gate.check_module_reload_figures(name, scratch, 'log', scratch=True)[2], 2, 'a scratch copy\'s unsaved edit builds')
 
 
+class BlasDeferredCapture(unittest.TestCase):
+    """M9b decisions 17, 34 and 43 (sub-piece K2): the geometry line's deferred BLAS builds are 0 in every template run at the
+    default BlasBuildsPerFrame (check_asset_loads' geometry line, check_geometry_line, check_packaged_geometry), and the full
+    verify's BLAS_DEFERRED_CAPTURE step - Demo's raster capture in place at BlasBuildsPerFrame=1, byte-equal to the default
+    capture of the same run - reads the derived deferred count (blas_deferred_at_one: the template's BLAS records less one)
+    with blas built unchanged, and the default capture's frame (check_capture_frames), its spp count never compared."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+
+    @staticmethod
+    def counts(name):
+        cooked, meshes = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+        return cooked, meshes, cooked + meshes
+
+    def run_text(self, name, deferred, blas=None):
+        """A dev host's run of Name with a renderer (its idle, textures, geometry and exit lines), the world built once."""
+        cooked, meshes, drawn = self.counts(name)
+        return ('[assets] idle at frame 7: loaded 133 (data 0, raw 4, material 34, texture 73, model 11, mesh 10), failed 0, sync loads 0\n'
+                '[assets] textures: claimed 73 (distinct), published 73 (distinct), replaced 0, failed 0, issue-order breaks 0, '
+                'claim-order breaks 0, uploaded 120.0 MiB, peak staging 64.0 MiB\n'
+                + geometry_line(drawn, cooked, meshes, blas=blas, deferred=deferred)
+                + '[assets] exit: released 0 game payloads, 0 leaked\n')
+
+    def test_the_step_has_its_own_constant_and_the_derived_figure_is_the_blas_records_less_one(self):
+        self.assertEqual(verify.BLAS_DEFERRED_CAPTURE, ('Demo', 'Raster', 'Development'))
+        self.assertEqual(verify.BLAS_DEFERRED_ARGUMENTS, ('-Assets:BlasBuildsPerFrame=1',))
+        self.assertIn(verify.BLAS_DEFERRED_CAPTURE[0], verify.CAPTURED_IN_PLACE)
+        self.assertIn(verify.BLAS_DEFERRED_CAPTURE[2], verify.CAPTURE_CONFIGS)
+        self.assertIn((verify.BLAS_DEFERRED_CAPTURE[1], True), [(kind, exact) for kind, _, exact in verify.CAPTURE_KINDS], 'a byte-exact kind')
+        self.assertFalse(any('BlasBuildsPerFrame' in argument for argument in verify.CAPTURE_ARGUMENTS), 'decision 40: the one recipe stays')
+        self.assertEqual((verify.Gate.blas_deferred_at_one('Demo'), verify.Gate.blas_deferred_at_one('Blank')), (8, 3))
+        for name in verify.TEMPLATES:
+            self.assertEqual(verify.Gate.blas_deferred_at_one(name), self.counts(name)[2] - 1, name)
+
+    def test_deferred_is_zero_at_the_default_in_every_geometry_check(self):
+        for name in verify.TEMPLATES:
+            cooked, meshes, drawn = self.counts(name)
+            with self.subTest(name=name):
+                self.assertNotIn('deferred', self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes), 'log', name, 0))
+                self.assertIn('blas built', self.gate.check_asset_loads(self.run_text(name, 0), 'log', textures_line=True))
+                self.assertIn('imports 0', self.gate.check_packaged_geometry(geometry_line(drawn, cooked, meshes), 'log', name, renderer=True))
+                with self.assertRaises(verify.StepFailed) as failure:
+                    self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes, deferred=1), 'log', name, 0)
+                self.assertIn('deferred 1, not 0', str(failure.exception))
+                with self.assertRaises(verify.StepFailed):
+                    self.gate.check_asset_loads(self.run_text(name, 1), 'log', textures_line=True)
+                with self.assertRaises(verify.StepFailed):
+                    self.gate.check_packaged_geometry(geometry_line(drawn, cooked, meshes, deferred=1), 'log', name, renderer=True)
+
+    def test_the_deferred_run_reads_the_derived_count_with_blas_built_unchanged(self):
+        for name in verify.TEMPLATES:
+            cooked, meshes, drawn = self.counts(name)
+            deferred = verify.Gate.blas_deferred_at_one(name)
+            with self.subTest(name=name):
+                self.assertIn(f'blas built {drawn} (deferred {deferred})',
+                              self.gate.check_geometry_line(geometry_line(drawn, cooked, meshes, deferred=deferred), 'log', name, 0, deferred=deferred))
+                self.assertIn(f'blas built {drawn}', self.gate.check_asset_loads(self.run_text(name, deferred), 'log', textures_line=True,
+                                                                                 geometry_of=(name, 0), deferred=deferred))
+                for wrong in (0, deferred - 1, deferred + 1):
+                    with self.subTest(deferred=wrong), self.assertRaises(verify.StepFailed) as failure:
+                        self.gate.check_asset_loads(self.run_text(name, wrong), 'log', textures_line=True, geometry_of=(name, 0), deferred=deferred)
+                    self.assertIn(f'deferred {wrong}, not {deferred}', str(failure.exception))
+                with self.assertRaises(verify.StepFailed, msg='blas built moved'):
+                    self.gate.check_asset_loads(self.run_text(name, deferred, blas=drawn - 1), 'log', textures_line=True, geometry_of=(name, 0),
+                                                deferred=deferred)
+
+    def test_the_capture_frames_must_be_equal_and_the_spp_count_is_reported_only(self):
+        def line(frame, spp):
+            return (f'[automation] capture requested at frame {frame} ({spp} spp accumulated) camera 4.900000,2.200000,-1.500000 '
+                    f'rotation 0.000000,0.000000,0.000000\n')
+        detail = self.gate.check_capture_frames(line(400, 401), line(400, 393), 'default.log', 'deferred.log')
+        self.assertIn('frame 400 in both', detail)
+        self.assertIn('401 spp at the default, 393 at BlasBuildsPerFrame=1, not compared', detail)
+        with self.assertRaises(verify.StepFailed) as failure:
+            self.gate.check_capture_frames(line(400, 401), line(401, 401), 'default.log', 'deferred.log')
+        self.assertIn('captured at frame 401 at BlasBuildsPerFrame=1, at frame 400 at the default', str(failure.exception))
+        for default, deferred in ((line(400, 1), ''), ('', line(400, 1))):
+            with self.assertRaises(verify.StepFailed):
+                self.gate.check_capture_frames(default, deferred, 'default.log', 'deferred.log')
+
+    # A capture line, as every scripted capture prints it.
+    CAPTURE_LINE = ('[automation] capture requested at frame 400 (1 spp accumulated) camera 4.900000,2.200000,-1.500000 '
+                    'rotation 0.000000,0.000000,0.000000\n')
+
+    def capture_text(self, name, deferred):
+        """A scripted capture run of Name in place (its idle, textures, geometry, exit and capture lines), the world built once,
+        its geometry line reading Deferred deferred builds."""
+        cooked, meshes, drawn = self.counts(name)
+        textures = verify.TEMPLATE_TEXTURES[name]
+        return (f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
+                f'{verify.TEMPLATE_MATERIALS[name]}, texture {textures}, model {verify.TEMPLATE_MODELS[name]}, mesh '
+                f'{verify.TEMPLATE_MESHES[name]}), failed 0, sync loads 0\n'
+                f'[assets] textures: claimed {textures} (distinct), published {textures} (distinct), replaced 0, failed 0, issue-order '
+                'breaks 0, claim-order breaks 0, uploaded 1.0 MiB, peak staging 1.0 MiB\n'
+                + geometry_line(drawn, cooked, meshes, deferred=deferred)
+                + '[assets] exit: released 0 game payloads, 0 leaked\n' + self.CAPTURE_LINE)
+
+    def run_step(self, default_deferred, default_from_captures_step):
+        """Gate.blas_deferred_capture over captures this test writes (take_capture replaced; the DDC's builds not judged): the
+        =1 run reads the derived deferred count, and the default capture it compares with - the captures step's, left in the run
+        directory, or else its own - reads Default Deferred. Returns (the step's detail or its StepFailed, the labels taken)."""
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        gate.run_dir, gate.logs = root / 'Last', root / 'Last' / 'Logs'
+        gate.logs.mkdir(parents=True)
+        exe = root / 'Launcher-Development-Default.exe'
+        exe.write_bytes(b'')
+        name, kind, config = verify.BLAS_DEFERRED_CAPTURE
+        taken = []
+
+        def write(base, log, text):
+            base.parent.mkdir(parents=True, exist_ok=True)
+            base.with_suffix('.png').write_bytes(b'the same PNG')
+            base.with_suffix('.pfm').write_bytes(b'PF\n1 1\n-1.0\n' + bytes(12))
+            log.write_text(text, encoding='utf-8')
+            return log
+
+        def take_capture(config_, exe_, arguments, cwd, base, kind_arguments, label, extra_arguments=()):
+            del config_, exe_, arguments, cwd, kind_arguments
+            taken.append(label)
+            deferred = verify.Gate.blas_deferred_at_one(name) if 'BlasBuildsPerFrame=1' in ' '.join(extra_arguments) else default_deferred
+            return 'the GPU', write(base, gate.logs / f'capture-{verify.log_name(label)}.log', self.capture_text(name, deferred))
+
+        if default_from_captures_step:
+            write(gate.run_dir / 'Captures' / config / f'{name}-{kind}-1', gate.logs / f'capture-{verify.log_name(f"{name} {kind} ({config})")}.log',
+                  self.capture_text(name, default_deferred))
+        with mock.patch.object(gate, 'take_capture', take_capture), \
+                mock.patch.object(gate, 'check_shared_ddc_builds', lambda *_: 'not judged here'):
+            try:
+                return gate.blas_deferred_capture(gate.logs / 'step.log', config, name, exe, [], root), taken
+            except verify.StepFailed as failure:
+                return failure, taken
+
+    def test_the_step_compares_with_a_default_run_that_reads_deferred_zero_and_fails_on_two_capped_runs(self):
+        """K2's review: whichever default capture the step compares with - the captures step's or its own - must read the default
+        (check_geometry_line: deferred 0), so a setting that already defers (a project's [Assets] BlasBuildsPerFrame=1: both runs
+        deferred 8, both images equal) fails instead of comparing two capped runs. Seen failing before the check: both passed."""
+        name = verify.BLAS_DEFERRED_CAPTURE[0]
+        capped = verify.Gate.blas_deferred_at_one(name)
+        for from_step in (True, False):
+            with self.subTest(default_from_captures_step=from_step):
+                result, taken = self.run_step(0, from_step)
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'deferred {capped}', result)
+                self.assertIn("the default run's geometry exact for 1 world build(s)", result)
+                self.assertEqual(len(taken), 1 if from_step else 2, taken)
+                result, taken = self.run_step(capped, from_step)
+                self.assertIsInstance(result, verify.StepFailed, 'two capped runs compared')
+                self.assertIn(f'deferred {capped}, not 0', str(result))
+                self.assertEqual(len(taken), 0 if from_step else 1, f'no run at BlasBuildsPerFrame=1 once the default is wrong: {taken}')
+
+
 class ModuleReloadStep(unittest.TestCase):
     """Gate.module_reload (M6 V21, M9a decision 44) over a launcher run this test writes, the launcher replaced: one reload line
-    with no cooked work and the world's transients drawn again, and the run's exit geometry line exact for a world built twice -
-    published = cooked + 2 x transients (Demo 17, Blank 8), the counters seen to count."""
+    with no cooked work and the world's transient meshes drawn again, and the run's exit geometry line exact for a world built
+    twice - published = cooked + 2 x transient meshes (Demo 15, Blank 8; M9b decision 22), and so blas built (one record per
+    drawn mesh since M9b's C4, decision 15; Demo 17 before it) - the counters seen to count."""
 
     def run_step(self, name, reload, geometry):
         gate = verify.Gate(verify.parse_options(['--quick']))
         gate.ddc_warmth[name] = 'warm'
         textures = verify.TEMPLATE_TEXTURES[name]
         models = verify.TEMPLATE_MODELS[name]
+        meshes = verify.TEMPLATE_MESHES[name]
         hits = verify.Gate.template_builds(name) + verify.ENGINE_FONTS
 
         def fake_run(command, log, **_):
@@ -1459,7 +1718,7 @@ class ModuleReloadStep(unittest.TestCase):
                           '[assets] gpu device: attached\n'
                           '[assets] initial scan: 10 files, 10 records, 1.0 ms; BuildWorld waited 1.0 ms\n'
                           f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw 4, material {verify.TEMPLATE_MATERIALS[name]}, '
-                          f'texture {textures}, model {models}, mesh {models}), failed 0, sync loads 0\n'
+                          f'texture {textures}, model {models}, mesh {meshes}), failed 0, sync loads 0\n'
                           f"[launcher] reloading game module '{name}' at frame 60 ([Automation] ReloadGameModuleAtFrame)\n"
                           + reload +
                           f"[launcher] game module '{name}' reloaded\n"
@@ -1481,23 +1740,29 @@ class ModuleReloadStep(unittest.TestCase):
 
     def test_a_reload_with_no_cooked_work_and_an_exact_geometry_line_passes_and_each_slip_fails(self):
         for name in verify.TEMPLATES:
-            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+            blas = cooked + 2 * transients   # one BLAS record per drawn mesh (M9b decision 15): Demo 15
             resident = 135 if name == 'Demo' else 17
             reload = reload_line(before=resident, after=resident, transient=transients)
-            geometry = geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients)
+            geometry = geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients, blas=blas)
             with self.subTest(name=name):
                 result = self.run_step(name, reload, geometry)
                 self.assertIsInstance(result, str, str(result))
                 self.assertIn(f'transient meshes {transients}', result)
                 self.assertIn(f'used {cooked + 2 * transients}', result)
-                for what, (bad_reload, bad_geometry) in (
-                        ('a cooked upload at the reload', (reload_line(before=resident, after=resident, transient=transients, uploads=1), geometry)),
-                        ('the line closed before the fourth frame', (reload_line(before=resident, after=resident, transient=transients, frames=2), geometry)),
-                        ('no reload line', ('', geometry)),
-                        ('two reload lines', (reload + reload, geometry)),
-                        ('the transients not drawn again', (reload, geometry_line(cooked + transients, cooked, transients))),
-                        ('a cooked mesh uploaded twice', (reload, geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients,
-                                                                                 blas=cooked + 2 * transients + 1, blas_cooked=cooked + 1)))):
+                slips = [
+                    ('a cooked upload at the reload', (reload_line(before=resident, after=resident, transient=transients, uploads=1), geometry)),
+                    ('the line closed before the fourth frame', (reload_line(before=resident, after=resident, transient=transients, frames=2), geometry)),
+                    ('no reload line', ('', geometry)),
+                    ('two reload lines', (reload + reload, geometry)),
+                    ('the transients not drawn again', (reload, geometry_line(cooked + transients, cooked, transients, blas=cooked + transients))),
+                    ('a cooked mesh uploaded twice', (reload, geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients,
+                                                                             blas=blas + 1, blas_cooked=cooked + 1)))]
+                if verify.TEMPLATE_DRAWN_TRANSIENTS[name] != transients:
+                    # Demo before M9b's C4: one BLAS per drawn model (17), not per shared record.
+                    slips.append(('a BLAS per drawn model', (reload, geometry_line(cooked + 2 * transients, cooked, 2 * transients, released=transients,
+                                                                                    blas=cooked + 2 * verify.TEMPLATE_DRAWN_TRANSIENTS[name]))))
+                for what, (bad_reload, bad_geometry) in slips:
                     with self.subTest(name=name, what=what):
                         self.assertIsInstance(self.run_step(name, bad_reload, bad_geometry), verify.StepFailed)
 
@@ -1535,14 +1800,57 @@ class SmokeLines(unittest.TestCase):
     def test_the_model_and_geometry_lines_on_a_scratch_copy(self):
         reload_text = ('[smoke]   ok    model reloaded: Duck version 1 -> 2, after 9 frames; translated +1, imports +1, replaced +1, blas built +1, '
                        'cooked mesh uploads +1, the other 2 published meshes untouched\n')
-        release_text = '[smoke]   ok    geometry release: 21.9 MiB released after 600 frames, re-uploaded on respawn, model handle kept (slot 12)\n'
-        model, release = (pattern for _, pattern in verify.Gate.SCRATCH_MODEL_CHECKS)
+        model, kept, budget = (pattern for _, pattern in verify.Gate.SCRATCH_MODEL_CHECKS)
         self.assertTrue(model.search(reload_text))
-        self.assertTrue(release.search(release_text))
         for broken in (reload_text.replace('translated +1', 'translated +0'), reload_text.replace('replaced +1', 'replaced +2'),
                        reload_text.replace('ok   ', 'FAIL ')):
             self.assertFalse(model.search(broken), broken)
-        self.assertFalse(release.search(release_text.replace('model handle kept', 'model handle lost')))
+        # M9b decision 14 (piece GP, sub-piece L): (a) kept and re-used with no upload, (b) released by the LRU and written again.
+        kept_text = ("[smoke]   ok    geometry kept: 21.5 MiB kept at zero use after 600 Updates, re-used on respawn with 0 uploads, its BLAS rebuilt "
+                     "(Sponza's model slot 12: Ready with 1 public ref(s), 2 before, held by the World set once its entity let it go; kept tick 640; "
+                     "cooked mesh uploads +0, cooked blas builds +1, released +0, translated +0, imports +0; content versions: model 1 -> 1, mesh 1 -> 1; "
+                     "the pool's published bytes 31.2 -> 31.2 MiB)\n")
+        budget_text = ("[smoke]   ok    geometry budget: 21.5 MiB released by the LRU under a 31.2 MiB budget, nothing else released, re-uploaded on "
+                       "respawn, model handle kept (the pool's charge 32768000 bytes, its budget 32767999 bytes; released +1, lru +1, kept 0.0 MiB after "
+                       "the release; resident 31.2 -> 9.7 -> 31.2 MiB; cooked mesh uploads +1, cooked blas builds +1, translated +0, imports +0; Sponza's "
+                       "model slot 12: Ready with 1 public ref(s), 2 before, held by the World set once its entity let it go (Ready throughout: no Cached "
+                       "revive here); content versions: model 1 -> 1, mesh 1 -> 1; /Project/Models/Sponza/Sponza.gltf read back)\n")
+        self.assertTrue(kept.search(kept_text))
+        self.assertTrue(budget.search(budget_text))
+        for broken in (kept_text.replace('with 0 uploads', 'with 1 uploads'), kept_text.replace('uploads +0', 'uploads +1'),
+                       kept_text.replace('released +0', 'released +1'), kept_text.replace('ok   ', 'FAIL ')):
+            self.assertFalse(kept.search(broken), broken)
+        for broken in (budget_text.replace('lru +1', 'lru +0'), budget_text.replace('released +1', 'released +2'),
+                       budget_text.replace('kept 0.0 MiB', 'kept 9.7 MiB'), budget_text.replace('uploads +1', 'uploads +0'),
+                       budget_text.replace('nothing else released', 'more released'), budget_text.replace('ok   ', 'FAIL ')):
+            self.assertFalse(budget.search(broken), broken)
+
+    def test_the_geometry_budget_figures_on_a_scratch_copy(self):
+        """M9b decision 14's figures (check_scratch_geometry): Sponza's charge derived from MESH_GOLDEN's line (its vertex and index
+        counts, each stream rounded up to 64 KiB: 21.5 MiB) in both halves, the LRU's budget one byte below the pool's charge, and
+        the readback after the LRU's release equal to MESH_GOLDEN's line for Sponza."""
+        gate = verify.Gate(verify.parse_options(['--quick']))
+        self.assertEqual(verify.Gate.golden_geometry_bytes(verify.Gate.SCRATCH_GEOMETRY_MODEL), 22544384, 'Sponza: 192496 vertices, 786801 indices')
+        models, _ = verify.Gate.mesh_golden()
+        hashes = models[verify.Gate.SCRATCH_GEOMETRY_MODEL]
+        contents = f'[smoke] geometry budget contents: {verify.Gate.SCRATCH_GEOMETRY_MODEL} ' + ' '.join(
+            f'{key} {value}' for key, value in zip(verify.Gate.MESH_CONTENTS_KEYS, hashes)) + '\n'
+        kept = ("[smoke]   ok    geometry kept: 21.5 MiB kept at zero use after 600 Updates, re-used on respawn with 0 uploads, its BLAS rebuilt "
+                "(kept tick 640; cooked mesh uploads +0, cooked blas builds +1, released +0, translated +0, imports +0)\n")
+        budget = ("[smoke]   ok    geometry budget: 21.5 MiB released by the LRU under a 31.2 MiB budget, nothing else released, re-uploaded on respawn, "
+                  "model handle kept (the pool's charge 32768000 bytes, its budget 32767999 bytes; released +1, lru +1, kept 0.0 MiB after the release; "
+                  "resident 31.2 -> 9.7 -> 31.2 MiB; cooked mesh uploads +1, cooked blas builds +1, translated +0, imports +0)\n")
+        self.assertIn('21.5 MiB', gate.check_scratch_geometry(kept + budget + contents))
+        other = models['/Project/Models/Duck/Duck.gltf']
+        for what, text in (('another MiB kept', kept.replace('21.5 MiB kept', '21.9 MiB kept') + budget + contents),
+                           ('another MiB released', kept + budget.replace('21.5 MiB released', '9.7 MiB released') + contents),
+                           ('a budget not one byte below the charge', kept + budget.replace('32767999 bytes', '32767000 bytes') + contents),
+                           ('no contents line', kept + budget),
+                           ('another model read back', kept + budget + contents.replace('Sponza/Sponza.gltf', 'Duck/Duck.gltf')),
+                           ('bytes that differ', kept + budget + contents.replace(hashes[0], other[0])),
+                           ('no kept line', budget + contents)):
+            with self.subTest(what=what), self.assertRaises(verify.StepFailed):
+                gate.check_scratch_geometry(text)
 
     def test_the_smoke_tests_module_reload_lines(self):
         line = '[smoke]   ok    module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes 7, frames 4 (in edit mode)\n'
@@ -1641,9 +1949,9 @@ class RefixRunChecks(unittest.TestCase):
         gate = verify.Gate(verify.parse_options(['--quick', f'--baselines={baselines}']))
         gate.run_dir = root / 'Last'
         log = root / 'capture.log'
-        models = verify.TEMPLATE_MODELS[name]
+        models, meshes = verify.TEMPLATE_MODELS[name], verify.TEMPLATE_MESHES[name]
         log.write_text(f'[assets] idle at frame 7: loaded 133 (data {verify.TEMPLATE_DATA[name]}, raw {verify.ENGINE_FONTS}, material '
-                       f'{verify.TEMPLATE_MATERIALS[name]}, texture {verify.TEMPLATE_TEXTURES[name]}, model {models}, mesh {models}), failed 0, sync '
+                       f'{verify.TEMPLATE_MATERIALS[name]}, texture {verify.TEMPLATE_TEXTURES[name]}, model {models}, mesh {meshes}), failed 0, sync '
                        f'loads 0\n{geometry}[assets] exit: released 2 game payloads, 0 leaked\n', encoding='utf-8')
         with mock.patch.object(verify.Gate, 'take_capture', lambda self, *args, **kwargs: ('GPU', str(log))), \
                 mock.patch.object(verify.Gate, 'agree', lambda self, a, b, exact: (True, '1902x1033, identical')):
@@ -1654,15 +1962,17 @@ class RefixRunChecks(unittest.TestCase):
 
     def test_a_packaged_capture_checks_its_geometry_line(self):
         for name in verify.TEMPLATES:
-            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENTS[name]
+            cooked, transients = verify.TEMPLATE_GLTF_MODELS[name], verify.TEMPLATE_DRAWN_TRANSIENT_MESHES[name]
+            blas = cooked + transients   # one BLAS record per drawn mesh (M9b decision 15)
             with self.subTest(name=name):
-                result = self.capture(name, geometry_line(cooked + transients, cooked, transients))
+                result = self.capture(name, geometry_line(cooked + transients, cooked, transients, blas=blas))
                 self.assertIsInstance(result, str, str(result))
                 self.assertIn(f'geometry exact for 1 world build(s): used {cooked + transients}', result)
                 self.assertIn(f'(cooked {cooked}, transient {transients}), imports 0', result)
-                for what, geometry, expected in (('Assimp ran', geometry_line(cooked + transients, cooked, transients, imports=1), 'imports 1, not 0'),
+                for what, geometry, expected in (('Assimp ran', geometry_line(cooked + transients, cooked, transients, blas=blas, imports=1),
+                                                  'imports 1, not 0'),
                                                  ('no geometry line', '', 'no "[assets] geometry:" line'),
-                                                 ('a mesh more', geometry_line(cooked + transients + 1, cooked, transients + 1), 'used')):
+                                                 ('a mesh more', geometry_line(cooked + transients + 1, cooked, transients + 1, blas=blas), 'used')):
                     with self.subTest(name=name, what=what):
                         failure = self.capture(name, geometry)
                         self.assertIsInstance(failure, verify.StepFailed)

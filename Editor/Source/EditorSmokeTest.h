@@ -109,8 +109,9 @@ class CEditor;
  *
  * And the models (asset-manager M9a decisions 25, 33, 44, 45, 47, 63; pieces R9b and V9). In every run, once the texture checks
  * are done: the GpuGeometry pool's figures ("[smoke] ok geometry at the first idle: used <u> (cooked <k>, transient <t>), <b>
- * buffers, published <p>, blas built <bb> (cooked <bk>); ...": every drawn mesh used, published, in three buffers, with one
- * BLAS), and - read-only runs only - every published mesh read back from the GPU ("[smoke] mesh contents: <model mount path> vb
+ * buffers, published <p>, blas built <bb> (cooked <bk>); ...; drawn models <m>": every drawn mesh used, published, in three
+ * buffers - once per distinct mesh since M9b's deduplication (decision 19) - and one BLAS per distinct record, shared by the
+ * models over one mesh with equal opacity since M9b's C4 (decision 15): on the templates the used meshes), and - read-only runs only - every published mesh read back from the GPU ("[smoke] mesh contents: <model mount path> vb
  * <h> ib <h> rt <h> sec <h> stats <h>", "transient" for a transient), which verify compares with
  * Core-Test/Assets/Golden/MeshKernel-Demo.txt. After each module reload, once the rebuilt world's fourth frame rendered (decision
  * 44's line closed): "[smoke] ok module reload: imports 0, cooked mesh uploads 0, cooked blas builds 0, transient meshes <t>,
@@ -122,11 +123,16 @@ class CEditor;
  * Demo, after the other file edits and before the texture edits: Duck's buffer rewritten with one vertex moved, polled until its
  * mesh's ContentVersion moved and the pool published the replacement ("[smoke] ok model reloaded: Duck version <a> -> <b>, after
  * <n> frames; translated +1, imports +1, replaced +1, blas built +1, cooked mesh uploads +1, the other <k> published meshes
- * untouched ..."), then its bytes written back; and in the texture budget step, Sponza's model let go by its entity (its id and
- * slot recorded, no handle kept), its mesh's GPU use and its BLAS held through the 600 undrawn Updates and released after them,
- * the model Ready while a load set holds it (Demo's World set) or else Cached, and its mesh's buffers written again when the
- * model, requested by its id, is back in its slot with its and its mesh's ContentVersions unchanged ("[smoke] ok geometry
- * release: <m> MiB released after 600 frames, re-uploaded on respawn, model handle kept ...").
+ * untouched ..."), then its bytes written back; and in the texture budget step (M9b decision 14), Sponza's model let go by its
+ * entity twice (its id and slot recorded, no handle kept), each time its mesh's GPU use and its BLAS held through the 600
+ * undrawn Updates and released after them, the mesh's buffers kept, the model Ready while a load set holds it (Demo's World
+ * set) or else Cached: (a) back in its slot, requested by its id, its kept buffers re-used with no upload and its BLAS built
+ * again ("[smoke] ok geometry kept: <m> MiB kept at zero use after 600 Updates, re-used on respawn with 0 uploads, its BLAS
+ * rebuilt ..."); (b) after the texture budget's eviction, the only kept mesh (checked first) released by the GpuGeometry
+ * pool's LRU under a budget one byte below its charge (CGpuGeometryPool::SetBudgetBytesForTest) and nothing else, the budgets
+ * restored, and back in its slot, its mesh written again once and read back ("[smoke] geometry budget contents: <model mount
+ * path> vb <h> ib <h> rt <h> sec <h> stats <h>", which verify compares with MeshKernel-Demo.txt; "[smoke] ok geometry budget:
+ * <m> MiB released by the LRU under a <b> MiB budget, nothing else released, re-uploaded on respawn, model handle kept ...").
  */
 class CEditorSmokeTest
 {

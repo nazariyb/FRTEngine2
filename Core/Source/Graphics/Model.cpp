@@ -189,7 +189,9 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 		chunks.push_back(CopyToBlock(derived.RtVertices.data(), derived.RtVertices.size()));
 	}
 
-	// Identities (decision 34): identical calls share an Id64, never a slot.
+	// Identities (decision 34; unchanged by M9b decision 20): the mesh's hashes its streams, not its sections. Identical calls
+	// share the slot of a registration still held (M9b decision 19: RegisterTransient confirms the bytes, so equal streams with
+	// other sections register apart); on a match the chunks made here go back to the heap with this call's blocks.
 	const uint64 vertexHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(vertices.data()), vertices.size_bytes()));
 	const uint64 meshHash = hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(indices.data()), indices.size_bytes()), vertexHash);
 	assets::CStreamableHandle meshHandle = CAssetStage::RegisterTransient(*manager, assets::SDerivedIdentity { "FromMesh", meshHash },
@@ -200,7 +202,8 @@ assets::TAssetPtr<SRenderModel> SRenderModel::FromMesh (SMesh&& Mesh, assets::TA
 		return {};
 	}
 
-	// Its material, or a transient default SMaterial{} of its own, one per call as v9's default material was (M7 decision 46).
+	// Its material, or the transient default SMaterial{} (M7 decision 46): one slot for every call while one is held (M9b
+	// decision 19), where M9a made one per call.
 	assets::CStreamableHandle materialHandle;
 	assets::HAsset materialSlot = Material.GetHandle().Handle;
 	if (!Material.IsValid())

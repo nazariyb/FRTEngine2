@@ -48,9 +48,12 @@ struct SRenderModel
 	/**
 	 * A model of Mesh with one material (decision 34): the mesh completed through ComputeMeshDerived (its RT stream, bounds
 	 * and section data) and registered as a transient frt.Mesh, then a transient frt.Model naming it and Material - with no
-	 * material, a transient default SMaterial{} of its own - Ready on return (Failed with LOAD001 when it cannot load). One
-	 * slot per call, never deduplicated, freed once nothing holds it. Main thread, while an asset stage runs; a null handle
-	 * when none does.
+	 * material, a transient default SMaterial{} - Ready on return (Failed with LOAD001 when it cannot load). Each of the three
+	 * shares the slot of an identical registration still held (asset-manager M9b decision 19: the same identity, bytes and
+	 * imports), so calls with equal streams and sections share one mesh slot and its GPU buffers, every default material is
+	 * one slot, and calls with the same mesh and material share one model; a shared payload never changes once loaded. A slot
+	 * is freed once nothing holds it, so a world built again after its drop registers its transients anew. Main thread, while
+	 * an asset stage runs; a null handle when none does.
 	 */
 	FRT_CORE_API static assets::TAssetPtr<SRenderModel> FromMesh (SMesh&& Mesh, assets::TAssetPtr<SMaterial> Material = {});
 };
@@ -67,8 +70,9 @@ struct Comp_RenderModel
 {
 	assets::TAssetPtr<SRenderModel> Model;
 
-	// When false the model is skipped by both raster draw and AS build — used for
-	// portal visualization quads so they can be toggled off and not occlude rays.
+	// When false the model is skipped by both raster draw and AS build. A legacy entity with a portal (CEntity::Portal)
+	// ignores it: extraction shows its quad when the portal is enabled and the debug option bShowPortalMeshes is set
+	// (graphics::IsLegacyInstance, M9b decision 24); an ECS entity's is read as any other's (ExtractMeshInstances).
 	bool bVisible = true;
 
 	// TODO: material overrides, bone pose, per-instance params.
