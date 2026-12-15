@@ -374,8 +374,14 @@ int32 RunCook (CCommandletContext& Context)
 		{
 			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
 		}
-		assets::CPendingLabels labels(*run.Registry, *service);
-		(void)labels.ResolveNow();
+		{
+			assets::CPendingLabels labels(*run.Registry, *service);
+			(void)labels.ResolveNow();
+		}
+		if (bVerify)
+		{
+			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
+		}
 	}
 	bool bFailed = false;
 	for (const assets::ETarget target : *targets)

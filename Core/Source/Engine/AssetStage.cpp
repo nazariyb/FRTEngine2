@@ -282,11 +282,12 @@ void LogToolLine (CAssetStage::SImpl& Stage, FStringView Tool)
 
 /**
  * Decision 38's availability watch, in the asset tick: one integer compare (CExternalTools::GetGeneration) while nothing
- * changed. When the generation moved, each tool whose records the registry holds (the resolver's) is asked for its status
- * (located already: never a locate), and when its availability differs from the one last seen (unknown counts as
- * different), the records of every importer that runs it are analyzed again, now with the tool's new answer: a .blend
- * becomes ImporterUnavailable, or is analyzed again with its tool. A Reconfigure and a tool that could not start (decision 18)
- * are what move it while a host runs.
+ * changed. When the generation moved, each tool whose line was logged - its importer's records are in the registry, and its
+ * availability then is the starting point - is asked for its status (located already: never a locate), and when its
+ * availability differs from the one last seen, the records of every importer that runs it are analyzed again, now with the
+ * tool's new answer: a .blend becomes ImporterUnavailable, or is analyzed again with its tool. A tool no record named yet is
+ * left alone: its records, when they come, are analyzed with its answer then. A Reconfigure and a tool that could not start
+ * (decision 18) are what move it while a host runs.
  */
 void WatchToolAvailability (CAssetStage::SImpl& Stage)
 {
