@@ -37,6 +37,12 @@ using namespace frt::test::importers;
 
 namespace
 {
+// An importer this build does not implement, in no table (M9c: the stand-in for Texture.Psd, which piece X implements): what
+// a row of a later milestone, or a rule's importer that no module registered, is to AnalyzeFile and FindAssetImporter.
+constexpr FStringLiteral UnimplementedExtensions[] = { ".unimplemented" };
+constexpr SImporterDesc UnimplementedImporter { "Test.Unimplemented", UnimplementedExtensions, SGuid { { 0x51, 0x3a, 0x0c, 0x7e, 0x2d,
+	0x94, 0x4f, 0x16, 0x8b, 0x60, 0xe1, 0x37, 0xa8, 0x5c, 0x09, 0xd2 } }, EAssetTypeIndex::Texture, "frt.TextureSettings", false };
+
 SFileUpsert MakeFileRow (FStringView MountPath, EFileClass Class)
 {
 	SFileUpsert file;
@@ -70,7 +76,7 @@ TEST(AssetImporterTest, EveryAvailableImporterHasAnImplementation)
 	EXPECT_EQ(available, importers.size());
 	EXPECT_EQ(FindAssetImporter("model.GLTF"), FindAssetImporter(*FindImporter("Model.Gltf")));
 	EXPECT_NE(FindAssetImporter("Document"), nullptr);   // M5
-	EXPECT_EQ(FindAssetImporter("Texture.Psd"), nullptr);
+	EXPECT_EQ(FindAssetImporter(UnimplementedImporter), nullptr);
 	EXPECT_EQ(FindAssetImporter("NoSuchImporter"), nullptr);
 }
 
@@ -156,7 +162,7 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	EXPECT_TRUE(result.Tags.empty());   // reset first
 
 	// A rule may name an importer this build does not have: the record says so.
-	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("Texture.Psd")), result));
+	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(&UnimplementedImporter), result));
 	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
 	EXPECT_EQ(result.Type, reflect::core_types::Get().Texture);   // the importer's main type
 	ASSERT_EQ(result.Diagnostics.size(), 1u);

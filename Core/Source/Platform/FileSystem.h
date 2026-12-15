@@ -113,6 +113,14 @@ struct SFileStat
 	return GetRelativePath(Path, Directory, bCaseSensitive).has_value();
 }
 
+/**
+ * Absolute with each segment spelled as a listing of its parent spells it (M9c decision 22: the external-tool bridge maps a
+ * reported path, which keeps whatever case the artist typed, to a mount path once). No link is followed; a segment that does
+ * not exist keeps the given spelling, and so do the segments below it. Absolute is normalized lexically first
+ * (NormalizePath). Any thread; one listing per existing segment.
+ */
+[[nodiscard]] FRT_CORE_API std::filesystem::path GetListedSpelling (const std::filesystem::path& Absolute);
+
 // IsAtOrBelow of the two paths as the disk resolves them, as far as each exists (std::filesystem::weakly_canonical: links and
 // junctions followed, 8.3 names expanded, the names in their spelling on disk): for a decision about where a process may
 // write, which no other spelling of the same directory may slip past (the scripted runs' scratch copy, Engine/Automation.h).

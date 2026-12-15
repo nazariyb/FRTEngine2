@@ -410,6 +410,11 @@ static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetIntermediate),
 	assets::EInputResult (assets::IBuildContext::*) (FStringView, assets::SBlobView&)>);
 static_assert(std::is_same_v<decltype(&assets::IBuildContext::GetSubAssetRemap),
 	bool (assets::IBuildContext::*) (FStringView, assets::SAssetId&, assets::EAssetTypeIndex&)>);
+// v10 (M9c decision 50): appended within v10, after GetSubAssetRemap, which a v10 module never calls. Their signatures only:
+// the tool types are Core's alone and not pinned (a module's RunTool is answered Missing, tools come from Core's code list).
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::RunTool),
+	assets::EInputResult (assets::IBuildContext::*) (const assets::SToolRequest&, assets::SToolResult&)>);   // M9c (append)
+static_assert(std::is_same_v<decltype(&assets::IBuildContext::HasTranslate), bool (assets::IBuildContext::*) () const>);   // M9c (append)
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::GetInfo), assets::SDataValidatorInfo (assets::IDataValidator::*) () const noexcept>);
 static_assert(std::is_same_v<decltype(&assets::IDataValidator::Validate),
 	void (assets::IDataValidator::*) (const assets::SDataValidatorLookup&, assets::SDataValidateContext&) const>);

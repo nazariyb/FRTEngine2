@@ -37,7 +37,7 @@ struct SRegisterContext;
  *
  * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
  * appending virtuals, which old modules never call (M9a appends GetIntermediate and GetSubAssetRemap, which the v10 bump
- * pins; RunTool, §7.12, is appended with the first external tool); IAssetBuilder
+ * pins; M9c appends RunTool, §7.12, with the first external tool, and HasTranslate, within v10: M9c decision 50); IAssetBuilder
  * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
  * a new virtual that Core calls needs an ABI bump. Never reorder the virtuals: declaration order is vtable order.
  * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
@@ -50,6 +50,8 @@ namespace frt::assets
 {
 class CKeyWriter;
 struct SResolvedSettings;
+struct SToolRequest;
+struct SToolResult;
 
 enum class EBuildResult : uint8
 {
@@ -214,6 +216,28 @@ public:
 	 * table is the one place Remap is applied.
 	 */
 	virtual bool GetSubAssetRemap (FStringView Label, SAssetId& Out, EAssetTypeIndex& OutAssetType) = 0;
+
+	// ---- Appended in M9c (decision 50): after every v10 virtual, within v10 - a v10 module never calls them ----
+
+	/**
+	 * Runs an external tool for this Translate step (design §7.12; M9c decision 22): Request names the tool and its settings,
+	 * and the build service fills its Source, runs it through CExternalTools (Assets/Tools/ExternalTools.h), maps every path
+	 * the tool reports to a mount path once, records the reported inputs (a pass-through image's source as a Build:Path
+	 * input, every other one through ReadInputFile as a Build:File input) and re-checks the source and the inputs after the
+	 * run. Ok with Out filled; Failed with the cause reported (the tool's failure or crash, IMP012 for an input outside every
+	 * mount, IMP010 for a tool that cannot start); Missing, with BUILD001 reported, outside a Translate step, for an importer
+	 * whose row names no ExternalTool (GetExternalTool), and for a game module's step: tools come from Core's code list.
+	 * Blocks the worker for the export's duration (the per-tool admission keeps at most that tool's ProcessLimit workers
+	 * here, decision 17).
+	 */
+	virtual EInputResult RunTool (const SToolRequest& Request, SToolResult& Out) = 0;
+	/**
+	 * Whether the record this (sub)asset belongs to has a Translate step (M9c decision 11): its importer's row names a
+	 * TranslateBuilder (GetTranslateBuilder). Nothing is recorded: the answer is fixed by the record's importer, which decides
+	 * the plan. A builder that reads its record's intermediate where there is one (the Texture builder: GetIntermediate
+	 * "Image" for a Krita record) and its source where there is none asks it first. True in a Translate step itself.
+	 */
+	[[nodiscard]] virtual bool HasTranslate () const = 0;
 
 protected:
 	~IBuildContext () = default;

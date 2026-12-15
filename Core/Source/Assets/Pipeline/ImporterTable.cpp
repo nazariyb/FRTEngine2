@@ -7,7 +7,10 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <new>
+#include <type_traits>
+#include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
@@ -44,6 +47,13 @@
  * header prefix read) and reaches the catalog's InputsOf, and the build service may take a texture step's main-thread
  * fast path (SSettingsSchema::bAllAnalyzeRelevant) - and Variants is appended: the space-separated colour spaces the
  * file is also built in, each a `variant:<Space>` sub-asset (ParseTextureVariants).
+ *
+ * frt.BlenderSettings since M9c (decision 31): Model.Blender's settings derive from Model.Gltf's (§7.12 "Settings"), its
+ * base frt.GltfSettings by name (meta::Base: a single non-virtual base), so the schema lays out the three inherited fields
+ * first, at frt.GltfSettings' indices (BuildSchema), and a rule's or preset's field index means the same field in both
+ * tables. It adds Scene (empty: the file's active scene), Collection (empty: the whole scene), ApplyModifiers and
+ * IncludeHidden, which the export script maps to the exporter's arguments (decision 21). Every field is Analyze-relevant:
+ * they change the labels. It is registered last of Core's types, so no TypeId moves.
  */
 namespace frt::assets::importer_settings
 {
@@ -66,6 +76,15 @@ struct SGltfSettings
 	EGltfHierarchy Hierarchy = EGltfHierarchy::Flatten;
 	EGltfTangents Tangents = EGltfTangents::Generate;
 	double ScaleFactor = 1.0;
+};
+
+// Model.Blender's (M9c decision 31): Model.Gltf's, and how Blender exports the file.
+struct SBlenderSettings : SGltfSettings
+{
+	FString Scene;                         // the scene exported; empty: the file's active scene
+	FString Collection;                    // the collection exported; empty: the whole scene
+	bool ApplyModifiers = true;            // modifiers applied to the exported meshes
+	bool IncludeHidden = false;            // hidden objects exported too
 };
 
 // How DataTable.Csv reads a CSV table (§3.6): one character each for the delimiter and the decimal separator ('.' or
@@ -103,6 +122,7 @@ FRT_DECLARE_TYPE(frt::assets::importer_settings::EGltfTangents, "frt.GltfTangent
 FRT_DECLARE_TYPE(frt::assets::importer_settings::STextureSettings, "frt.TextureSettings");
 FRT_DECLARE_TYPE(frt::assets::importer_settings::SGltfSettings, "frt.GltfSettings");
 FRT_DECLARE_TYPE(frt::assets::importer_settings::SCsvTableSettings, "frt.CsvTableSettings");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::SBlenderSettings, "frt.BlenderSettings");
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::STextureSettings, meta::ImporterSettings)
 	FRT_FIELD(ColorSpace, meta::AnalyzeRelevant)
@@ -123,6 +143,14 @@ FRT_REFLECT_STRUCT(frt::assets::importer_settings::SCsvTableSettings, meta::Impo
 	FRT_FIELD(DecimalSeparator, meta::AnalyzeRelevant)
 	FRT_FIELD(KeyColumn, meta::AnalyzeRelevant)
 	FRT_FIELD(RowType, meta::AnalyzeRelevant)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::assets::importer_settings::SBlenderSettings, meta::ImporterSettings,
+	meta::Base<frt::assets::importer_settings::SGltfSettings>())
+	FRT_FIELD(Scene, meta::AnalyzeRelevant)
+	FRT_FIELD(Collection, meta::AnalyzeRelevant)
+	FRT_FIELD(ApplyModifiers, meta::AnalyzeRelevant)
+	FRT_FIELD(IncludeHidden, meta::AnalyzeRelevant)
 FRT_REFLECT_END()
 
 
@@ -183,9 +211,13 @@ constexpr FStringLiteral BlenderExtensions[] = { ".blend" };
 constexpr FStringLiteral TextureSettings = "frt.TextureSettings";
 constexpr FStringLiteral GltfSettings = "frt.GltfSettings";
 constexpr FStringLiteral CsvTableSettings = "frt.CsvTableSettings";
+constexpr FStringLiteral BlenderSettings = "frt.BlenderSettings";
 static_assert(FStringView(TextureSettings) == FStringView(reflect::TTypeTraits<importer_settings::STextureSettings>::Name));
 static_assert(FStringView(GltfSettings) == FStringView(reflect::TTypeTraits<importer_settings::SGltfSettings>::Name));
 static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<importer_settings::SCsvTableSettings>::Name));
+static_assert(FStringView(BlenderSettings) == FStringView(reflect::TTypeTraits<importer_settings::SBlenderSettings>::Name));
+static_assert(std::is_base_of_v<importer_settings::SGltfSettings, importer_settings::SBlenderSettings>,
+	"Model.Blender's settings derive from Model.Gltf's (M9c decision 31); BuildSettingsStore checks the schema's prefix");
 
 // Available ones first (§7.11, M3; Document and DataTable.Csv M5), then the v1 importers that later milestones implement
 // (Texture.Psd / Texture.Krita / Model.Blender M9c). DataTable.Csv claims nothing: CSV is a table only where a rule or
@@ -201,24 +233,30 @@ constexpr SImporterDesc Importers[] = {
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
 	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },
 	{ "DataTable.Csv", {}, VersionGuid("4630b304c9eb4939a869b6556789f1ad"), EAssetTypeIndex::DataTable, CsvTableSettings, true },
+
 	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, false },
+
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
-	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, GltfSettings, false },
+
+	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, BlenderSettings, false },
 };
 
 // The rows' columns beyond SImporterDesc (ImporterTable.h's SImporterTableRow), row for row in Importers' order: a Translate
-// step's builder name (M9a decision 12).
+// step's builder name (M9a decision 12) and the external tool its Translate runs (M9c decision 51).
 constexpr SImporterTableRow ImporterRows[] = {
-	{ "Texture", {} },
-	{ "Model.Gltf", "Translate:Model.Gltf" },
-	{ "Material.Legacy", {} },
-	{ "Input.Legacy", {} },
-	{ "Raw", {} },
-	{ "Document", {} },
-	{ "DataTable.Csv", {} },
-	{ "Texture.Psd", {} },
-	{ "Texture.Krita", {} },
-	{ "Model.Blender", {} },
+	{ "Texture", {}, {} },
+	{ "Model.Gltf", "Translate:Model.Gltf", {} },
+	{ "Material.Legacy", {}, {} },
+	{ "Input.Legacy", {}, {} },
+	{ "Raw", {}, {} },
+	{ "Document", {}, {} },
+	{ "DataTable.Csv", {}, {} },
+
+	{ "Texture.Psd", {}, {} },
+
+	{ "Texture.Krita", {}, {} },
+
+	{ "Model.Blender", {}, {} },
 };
 
 consteval bool AreImporterRowsAligned () noexcept
@@ -407,41 +445,65 @@ bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflec
 }
 
 /**
+ * The registered type TypeName's chain of struct levels, its outermost base first and the type itself last: a derived
+ * settings type's base by its descriptor's BaseName (the registry resolves Base only when it finalizes, and the schemas are
+ * built before that). Fatal when a level is not a registered struct of role ImporterSettings.
+ */
+std::vector<const reflect::STypeInfo*> GetSettingsLevels (const reflect::CTypeRegistry& Registry, FStringView TypeName)
+{
+	std::vector<const reflect::STypeInfo*> levels;
+	for (FStringView name = TypeName; !name.IsEmpty() && levels.size() <= reflect::CTypeRegistry::MaxTypes;)
+	{
+		const reflect::STypeInfo* info = Registry.Get(Registry.Find(name).Type);
+		if (info == nullptr || !info->bBound || info->bRefused || info->Desc == nullptr || info->Desc->Construct == nullptr
+			|| info->Role != reflect::ETypeRole::ImporterSettings || info->Kind != reflect::EKind::Struct)
+		{
+			FailSettingsType(TypeName, name == TypeName ? FStringView("it is not registered as a constructible struct of role ImporterSettings")
+				: FString::Format("its base {} is not registered as a constructible struct of role ImporterSettings", name).View());
+		}
+		levels.push_back(info);
+		name = info->Desc->BaseName;
+	}
+	std::reverse(levels.begin(), levels.end());
+	return levels;
+}
+
+/**
  * The schema of the settings type TypeName into Store (its fields and enum names appended there; spans set by the
- * caller): the registry's fields in declaration order, defaults read from an instance its descriptor constructs and
- * destroys here (zeroed first, as the registry builds its own: settings types hold numbers, enums and FStrings, which
- * use the CRT heap). Fatal when the type is not registered or holds a field no setting can be.
+ * caller): the registry's fields - a base's first, at the indices they have in the base's own schema (M9c decision 31),
+ * then each level's in declaration order - with defaults read from an instance its descriptor constructs and destroys
+ * here (zeroed first, as the registry builds its own: settings types hold numbers, enums and FStrings, which use the CRT
+ * heap). A single non-virtual base lies at offset 0, so a base's field offsets hold in the derived instance. Fatal when
+ * the type is not registered or holds a field no setting can be.
  */
 void BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore& Store)
 {
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
-	const reflect::STypeLookup lookup = registry.Find(TypeName);
-	const reflect::STypeInfo* info = registry.Get(lookup.Type);
-	if (info == nullptr || !info->bBound || info->bRefused || info->Desc == nullptr || info->Desc->Construct == nullptr
-		|| info->Role != reflect::ETypeRole::ImporterSettings || info->Kind != reflect::EKind::Struct)
-	{
-		FailSettingsType(TypeName, "it is not registered as a constructible struct of role ImporterSettings");
-	}
+	const std::vector<const reflect::STypeInfo*> levels = GetSettingsLevels(registry, TypeName);
+	const reflect::STypeInfo* const info = levels.back();
 	const std::align_val_t alignment { (std::max)(info->Alignment, 1u) };
 	uint8* object = static_cast<uint8*>(::operator new((std::max)(info->Size, 1u), alignment));
 	std::memset(object, 0, (std::max)(info->Size, 1u));
 	info->Desc->Construct(object);
 
 	std::vector<SSettingsField> fields;
-	for (const reflect::SFieldInfo& field : info->Fields)
+	for (const reflect::STypeInfo* const level : levels)
 	{
-		if (reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient))
+		for (const reflect::SFieldInfo& field : level->Fields)
 		{
-			continue;
+			if (reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient))
+			{
+				continue;
+			}
+			std::vector<FStringView> enumValues;
+			SSettingsField& out = fields.emplace_back();
+			if (!DescribeSettingsField(registry, field, object, out, enumValues))
+			{
+				FailSettingsType(TypeName, FString::Format("its field {} holds no number (UInt64 excluded), enum, bool or string", field.Name).View());
+			}
+			Store.EnumValues.push_back(std::move(enumValues));
+			out.EnumValues = std::span<const FStringView>(Store.EnumValues.back().data(), Store.EnumValues.back().size());
 		}
-		std::vector<FStringView> enumValues;
-		SSettingsField& out = fields.emplace_back();
-		if (!DescribeSettingsField(registry, field, object, out, enumValues))
-		{
-			FailSettingsType(TypeName, FString::Format("its field {} holds no number (UInt64 excluded), enum, bool or string", field.Name).View());
-		}
-		Store.EnumValues.push_back(std::move(enumValues));
-		out.EnumValues = std::span<const FStringView>(Store.EnumValues.back().data(), Store.EnumValues.back().size());
 	}
 
 	if (info->Desc->Destruct != nullptr)
@@ -455,6 +517,39 @@ void BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 	schema.Type = info->Id;
 	schema.bAllAnalyzeRelevant = std::all_of(fields.begin(), fields.end(), [] (const SSettingsField& Field) { return Field.bAnalyzeRelevant; });
 	Store.Fields.push_back(std::move(fields));
+}
+
+/**
+ * M9c decision 31's check, fatal in every build: a derived settings type's schema starts with its base's schema - each
+ * inherited field at the index it has there, with the same name and kind - so a rule's or a preset's field index of the
+ * base means the same field in the derived table (frt.BlenderSettings' first three are frt.GltfSettings'). Every schema of
+ * Store whose type has a base that is a schema of Store too.
+ */
+void CheckDerivedSettingsLayouts (const SSettingsStore& Store)
+{
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	for (const SSettingsSchema& schema : Store.Schemas)
+	{
+		const reflect::STypeInfo* const info = registry.Get(schema.Type);
+		const FStringView baseName = info != nullptr && info->Desc != nullptr ? FStringView(info->Desc->BaseName) : FStringView();
+		const auto base = std::find_if(Store.Schemas.begin(), Store.Schemas.end(), [baseName] (const SSettingsSchema& Other)
+		{
+			return !baseName.IsEmpty() && Other.TypeName == baseName;
+		});
+		if (base == Store.Schemas.end())
+		{
+			continue;
+		}
+		bool bPrefix = base->Fields.size() <= schema.Fields.size();
+		for (size_t i = 0u; bPrefix && i < base->Fields.size(); ++i)
+		{
+			bPrefix = schema.Fields[i].Name == base->Fields[i].Name && schema.Fields[i].Kind == base->Fields[i].Kind;
+		}
+		if (!bPrefix)
+		{
+			FailSettingsType(schema.TypeName, FString::Format("its fields do not start with its base {}'s, at their indices", baseName).View());
+		}
+	}
 }
 
 // Every settings type the table names, once each (leaked: SSettingsStore).
@@ -474,6 +569,7 @@ const SSettingsStore* BuildSettingsStore ()
 	{
 		store->Schemas[i].Fields = std::span<const SSettingsField>(store->Fields[i].data(), store->Fields[i].size());
 	}
+	CheckDerivedSettingsLayouts(*store);
 	return store;
 }
 }
@@ -545,6 +641,7 @@ void RegisterImporterSettingsTypes ()
 		&reflect::TTypeTraits<importer_settings::STextureSettings>::Desc,
 		&reflect::TTypeTraits<importer_settings::SGltfSettings>::Desc,
 		&reflect::TTypeTraits<importer_settings::SCsvTableSettings>::Desc,
+		&reflect::TTypeTraits<importer_settings::SBlenderSettings>::Desc,   // M9c: last, after its base
 	};
 	for (const reflect::STypeDesc* type : types)
 	{
@@ -704,25 +801,38 @@ FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Nam
 #if FRT_WITH_DEV_TOOLS
 namespace
 {
-// SetTranslateRowForTest's seam: replaced and freed on the main thread while nothing builds.
+// SetTranslateRowForTest's seam: replaced on the main thread while nothing builds. A replaced seam is retired, never freed
+// (RetiredTranslateSeams): a reader on another thread - a registry worker's GetExternalTool for a record's stamp, a build
+// worker's GetTranslateBuilder - may still hold it, and GetExternalTool's view borrows its storage. Tests make few.
 struct STranslateSeam
 {
 	FString Importer;
 	FString TranslateBuilder;
 	SBuilderKeyVersion Version;
+	FString ExternalTool;   // M9c decision 51: GetExternalTool's answer for Importer; empty: none
 };
 
 std::atomic<const STranslateSeam*> TranslateSeam { nullptr };
+
+std::vector<std::unique_ptr<const STranslateSeam>>& RetiredTranslateSeams ()
+{
+	static std::vector<std::unique_ptr<const STranslateSeam>> retired;   // the main thread's alone (the seam's rule)
+	return retired;
+}
 }
 
-void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version)
+void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version, FStringView ExternalTool)
 {
-	delete TranslateSeam.exchange(nullptr, std::memory_order_acq_rel);
+	if (const STranslateSeam* const replaced = TranslateSeam.exchange(nullptr, std::memory_order_acq_rel))
+	{
+		RetiredTranslateSeams().emplace_back(replaced);
+	}
 	if (Importer.IsEmpty())
 	{
 		return;
 	}
-	TranslateSeam.store(new STranslateSeam { FString(Importer), FString(TranslateBuilder), Version }, std::memory_order_release);
+	TranslateSeam.store(new STranslateSeam { FString(Importer), FString(TranslateBuilder), Version, FString(ExternalTool) },
+		std::memory_order_release);
 }
 
 bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out)
@@ -764,9 +874,31 @@ FString GetTranslateBuilder (const SImporterDesc& Importer)
 	return FString();
 }
 
-uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept
+FStringView GetExternalTool (const SImporterDesc& Importer)
 {
-	uint8 bytes[SGuid::Size + 8u] = {};
+	const SImporterDesc* const first = std::data(Importers);
+	const std::less<const SImporterDesc*> before;
+	if (!before(&Importer, first) && before(&Importer, first + std::size(Importers)))
+	{
+		const FStringView tool = ImporterRows[static_cast<size_t>(&Importer - first)].ExternalTool;
+		if (!tool.IsEmpty())
+		{
+			return tool;
+		}
+	}
+#if FRT_WITH_DEV_TOOLS
+	if (const STranslateSeam* const seam = TranslateSeam.load(std::memory_order_acquire);
+		seam != nullptr && SStringEqualIgnoreCase()(FStringView(seam->Importer), FStringView(Importer.Name)))
+	{
+		return seam->ExternalTool.View();
+	}
+#endif
+	return FStringView();
+}
+
+uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64 ToolTerm) noexcept
+{
+	uint8 bytes[SGuid::Size + 16u] = {};
 	for (uint32 i = 0u; i < SGuid::Size; ++i)
 	{
 		bytes[i] = AnalyzeVersion.Bytes[i];
@@ -774,8 +906,17 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexce
 	for (uint32 i = 0u; i < 8u; ++i)
 	{
 		bytes[SGuid::Size + i] = static_cast<uint8>(AnalyzeHash >> (8u * i));
+		bytes[SGuid::Size + 8u + i] = static_cast<uint8>(ToolTerm >> (8u * i));
 	}
-	return hash::Xxh3_64(bytes);
+	// ToolTerm 0 hashes the 24 bytes it always did (M9c decision 38), so no stamp without a tool term moves.
+	return hash::Xxh3_64(std::span<const uint8>(bytes, ToolTerm == 0u ? SGuid::Size + 8u : sizeof(bytes)));
+}
+
+uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash)
+{
+	// M9c's stage 0: every importer's ToolTerm is 0, the stamp of before M9c; piece R makes a tool importer's the
+	// availability of GetExternalTool(Importer) (1 available, 2 not).
+	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, 0u);
 }
 }
 

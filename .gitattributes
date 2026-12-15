@@ -59,6 +59,7 @@ Tools/GitHooks/* text eol=lf
 *.bin binary
 *.psd binary
 *.kra binary
+*.ora binary
 *.blend binary
 *.wav binary
 *.ogg binary

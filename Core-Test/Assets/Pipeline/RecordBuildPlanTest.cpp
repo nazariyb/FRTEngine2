@@ -1,0 +1,289 @@
+// Every plan of a record (Assets/Pipeline/RecordBuildPlan.h; M9c decision 37), over registry views made from deltas (the
+// importers' records, as the store holds them). The build service's MakePlan and the cooker's GetRecordBuilds read it, and
+// their own suites (BuildService*, Cook*, TemplateCookTest.Blank*) prove they plan as before. Invariants:
+// - a record of an importer with an implementation plans the builds GetImporterBuilds names over the record as Analyze
+//   described it (type, asset type, flags and sub-entries from the registry; status Analyzed), whatever its stored status;
+// - an importer this build does not implement, or a name no importer has, has no build (bNoBuild), with the text the build
+//   service always gave;
+// - an ImporterUnavailable record of an importer that runs an external tool has no build for its main asset or any
+//   sub-asset (bNoBuild), with IMP010's text (DescribeToolUnavailable over the tool's status) - and, once the tool is
+//   available again and until the record is re-analyzed, a text saying so; the same record of an importer without a tool
+//   plans as before (the two meanings of ImporterUnavailable stay apart, decision 36);
+// - a LabelsPending record of a tool importer without sub-entries is not planned yet (bNotYet), and with the labels it kept
+//   it plans; LabelsPending means nothing to an importer without a tool.
+// The status rules are unreachable from Core's importers until M9c's pieces R and M: a test importer of a tool (the fake tool
+// importer, its tool named through the translate seam) and the fake tool through CExternalTools' seam make them reachable.
+// Seen failing with the IMP010 rule not checking for a tool (the no-tool case answered bNoBuild), with the LabelsPending rule
+// checking no sub-entries (the kept-labels case answered bNotYet), and with the IMP010 text taken from the tool's live status
+// alone (an available tool's record read "IMP010: "). Dev builds for the seams.
+#include <gtest/gtest.h>
+
+#include <vector>
+
+#include "TestCommon.h"
+#include "Assets/Registry/RegistryTestFixture.h"
+#include "Assets/Tools/FakeExternalTool.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/BuilderGuard.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
+#include "Assets/Registry/RegistryStore.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "BuildConfig.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::assets::registry_test;
+using frt::test::FakeToolImporterName;
+using frt::test::FakeToolTranslateBuilderName;
+
+
+namespace
+{
+constexpr FStringLiteral ShipPath = "/Project/Моделі/Корабель.faketool";
+
+reflect::SRegisterContext MakeRegisterContext ()
+{
+	reflect::SRegisterContext context;
+	context.ModuleName = "Core-Test.RecordBuildPlan";
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = 0x5Cu;
+	}
+	return context;
+}
+
+SRecordUpsert MakeShip (EImportStatus Status, ERecordFlags Flags, bool bWithParts)
+{
+	SRecordUpsert record = MakeRecord(ShipPath, reflect::core_types::Get().Raw, FakeToolImporterName);
+	record.ImportStatus = Status;
+	record.Flags = Flags;
+	if (bWithParts)
+	{
+		record.SubEntries.push_back(SSubEntryDecl { "part:hull", MakeSubId("part:hull"), reflect::core_types::Get().Raw, ERecordFlags::None, {} });
+	}
+	return record;
+}
+}
+
+
+class RecordBuildPlanTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		Store.Commit(MakeMountsDelta());
+#if FRT_WITH_DEV_TOOLS
+		static const reflect::SRegisterContext context = MakeRegisterContext();
+		ASSERT_TRUE(RegisterGameImporter(Importer, context));
+		bRegistered = true;
+#endif
+	}
+
+	void TearDown () override
+	{
+#if FRT_WITH_DEV_TOOLS
+		if (bRegistered)
+		{
+			(void)UnregisterGameImporter(Importer);
+		}
+		SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});
+		CExternalTools::Get().ResetForTest();
+#endif
+	}
+
+	// The ship's record committed as Record says; its record id and data.
+	void CommitShip (SRecordUpsert Record)
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile(ShipPath));
+		delta.RecordUpserts.push_back(std::move(Record));
+		Store.Commit(std::move(delta));
+		Ship = FindRecord(Store.Live(), ShipPath);
+		ASSERT_TRUE(Ship.IsValid());
+		ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
+	}
+
+	// The fake tool importer's records run "FakeTool" (its translate seam), which the fake stands for.
+	void GiveTheImporterATool ()
+	{
+#if FRT_WITH_DEV_TOOLS
+		SetTranslateRowForTest(FakeToolImporterName, FakeToolTranslateBuilderName, SBuilderKeyVersion {}, "FakeTool");
+		CExternalTools::Get().SetToolForTest(&Tool);
+#endif
+	}
+
+	CRegistryStore Store;
+	test::CFakeToolImporter Importer;
+	test::CFakeExternalTool Tool;
+	bool bRegistered = false;
+	SRecordId Ship;
+	SAssetData ShipData;
+};
+
+
+TEST_F(RecordBuildPlanTest, ARecordPlansTheBuildsItsImporterNamesOverItselfAsAnalyzeDescribedIt)
+{
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile("/Project/Models/Rock.gltf"));
+	SRecordUpsert model = MakeRecord("/Project/Models/Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:#flat", MakeSubId("mesh:#flat"), reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "material:Stone", MakeSubId("material:Stone"), reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "material:Unused", MakeSubId("material:Unused"), reflect::core_types::Get().Material, ERecordFlags::NoBuild, {} });
+	delta.RecordUpserts.push_back(std::move(model));
+	Store.Commit(std::move(delta));
+	const CRegistryView& view = Store.Live();
+	const SRecordId rock = FindRecord(view, "/Project/Models/Rock.gltf");
+	SAssetData data;
+	ASSERT_TRUE(view.GetRecord(rock, data));
+
+	SRecordBuildPlan plan;
+	ASSERT_TRUE(GetRecordBuildPlan(view, rock, data, plan)) << plan.Failure.CStr();
+	EXPECT_EQ(plan.Importer, FindImporter("Model.Gltf"));
+	EXPECT_EQ(plan.Analysis.Status, EImportStatus::Analyzed);
+	EXPECT_EQ(plan.Analysis.Type, reflect::core_types::Get().Model);
+	ASSERT_EQ(plan.Analysis.SubEntries.size(), 3u);
+	EXPECT_EQ(plan.Analysis.SubEntries[0].Label, "mesh:#flat");
+	EXPECT_EQ(plan.Analysis.SubEntries[2].Flags, ERecordFlags::NoBuild);
+	std::vector<SBuildRequest> expected;
+	GetImporterBuilds(*FindImporter("Model.Gltf"), plan.Analysis, expected);
+	ASSERT_EQ(plan.Builds.size(), expected.size());
+	ASSERT_EQ(plan.Builds.size(), 3u) << "the model, its mesh and the material that has a build";
+	for (size_t i = 0u; i < expected.size(); ++i)
+	{
+		EXPECT_EQ(plan.Builds[i].Builder, expected[i].Builder) << i;
+		EXPECT_EQ(plan.Builds[i].SubId, expected[i].SubId) << i;
+	}
+	EXPECT_TRUE(plan.Failure.IsEmpty());
+	EXPECT_FALSE(plan.bNoBuild || plan.bNotYet);
+
+	// The plan rebuilds Analyze's description with the status Analyzed, whatever the record's stored one.
+	SRegistryDelta again;
+	SRecordUpsert failed = MakeRecord("/Project/Models/Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	failed.ImportStatus = EImportStatus::AnalyzeFailed;
+	again.RecordUpserts.push_back(std::move(failed));
+	Store.Commit(std::move(again));
+	ASSERT_TRUE(Store.Live().GetRecord(FindRecord(Store.Live(), "/Project/Models/Rock.gltf"), data));
+	ASSERT_TRUE(GetRecordBuildPlan(Store.Live(), FindRecord(Store.Live(), "/Project/Models/Rock.gltf"), data, plan));
+	EXPECT_EQ(plan.Analysis.Status, EImportStatus::Analyzed);
+	EXPECT_EQ(plan.Builds.size(), 1u) << "the model alone: its record has no sub-entries now";
+}
+
+TEST_F(RecordBuildPlanTest, AnImporterThisBuildDoesNotImplementHasNoBuild)
+{
+	// A name no importer has, and every Core row without an implementation in this build (Texture.Psd, Texture.Krita and
+	// Model.Blender until M9c's pieces X and M implement them; none after, which the unknown name still covers).
+	std::vector<FStringView> importers { FStringView("Test.NoSuchImporter") };
+	for (const SImporterDesc& row : GetImporters())
+	{
+		if (FindImporterImplementation(row) == nullptr)
+		{
+			importers.emplace_back(row.Name);
+		}
+	}
+	for (const FStringView importer : importers)
+	{
+		SCOPED_TRACE(FString(importer).CStr());
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/Textures/Rock.psd"));
+		SRecordUpsert record = MakeRecord("/Project/Textures/Rock.psd", reflect::core_types::Get().Texture, importer);
+		record.ImportStatus = EImportStatus::ImporterUnavailable;
+		delta.RecordUpserts.push_back(std::move(record));
+		Store.Commit(std::move(delta));
+		const SRecordId rock = FindRecord(Store.Live(), "/Project/Textures/Rock.psd");
+		SAssetData data;
+		ASSERT_TRUE(Store.Live().GetRecord(rock, data));
+		SRecordBuildPlan plan;
+		EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), rock, data, plan));
+		EXPECT_TRUE(plan.bNoBuild);
+		EXPECT_FALSE(plan.bNotYet);
+		EXPECT_EQ(plan.Importer, nullptr);
+		EXPECT_TRUE(plan.Builds.empty());
+		EXPECT_EQ(plan.Failure, FString::Format("its importer '{}' is not available in this build, so it is never built", importer));
+	}
+}
+
+TEST_F(RecordBuildPlanTest, AnUnavailableToolsRecordHasNoBuildWithImp010)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the translate and tool seams are dev tools";
+#else
+	GiveTheImporterATool();
+	Tool.SetMissing("FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
+	CommitShip(MakeShip(EImportStatus::ImporterUnavailable, ERecordFlags::None, true));
+	const FString expected = FString::Format("{}: {}", FormatDiagnosticCode(Imp010),
+		DescribeToolUnavailable(CExternalTools::Get().GetStatus("FakeTool")));
+	EXPECT_EQ(expected, "IMP010: FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
+
+	// The main asset, and a sub-asset through its owner, as MakePlan plans each.
+	const CRegistryView& view = Store.Live();
+	const std::optional<SRecordId> part = view.FindByPath(FString::Format("{}#part:hull", ShipPath).View());
+	ASSERT_TRUE(part.has_value());
+	for (const SRecordId asked : { Ship, *part })
+	{
+		const SRecordId owner = view.GetOwner(asked);
+		EXPECT_EQ(owner, Ship);
+		SAssetData data;
+		ASSERT_TRUE(view.GetRecord(owner, data));
+		SRecordBuildPlan plan;
+		EXPECT_FALSE(GetRecordBuildPlan(view, owner, data, plan));
+		EXPECT_TRUE(plan.bNoBuild);
+		EXPECT_FALSE(plan.bNotYet);
+		EXPECT_EQ(plan.Failure, expected);
+		EXPECT_EQ(plan.Importer, &Importer.GetInfo()) << "the importer is known: its tool is what is missing";
+		EXPECT_TRUE(plan.Builds.empty());
+	}
+
+	// The tool available again (a Reconfigure, a later start) while the record still says unavailable: its re-analysis is on
+	// its way (decision 38), and until it commits the plan has no build - with a reason, never an empty one.
+	Tool.SetFound();
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").bAvailable);
+	SRecordBuildPlan waiting;
+	EXPECT_FALSE(GetRecordBuildPlan(view, Ship, ShipData, waiting));
+	EXPECT_TRUE(waiting.bNoBuild);
+	EXPECT_EQ(waiting.Failure, "IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its "
+		"re-analysis");
+
+	// The same record of the importer without a tool: the build meaning is not this one, and it plans as before.
+	SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});
+	SRecordBuildPlan plan;
+	EXPECT_TRUE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan)) << plan.Failure.CStr();
+	EXPECT_FALSE(plan.bNoBuild);
+	EXPECT_EQ(plan.Analysis.SubEntries.size(), 1u);
+#endif
+}
+
+TEST_F(RecordBuildPlanTest, ALabelsPendingRecordWithoutSubEntriesIsNotPlannedYet)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the translate and tool seams are dev tools";
+#else
+	GiveTheImporterATool();
+	CommitShip(MakeShip(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	ASSERT_TRUE(HasAnyFlags(ShipData.Flags, ERecordFlags::LabelsPending)) << "the store keeps the flag";
+	SRecordBuildPlan plan;
+	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
+	EXPECT_TRUE(plan.bNotYet);
+	EXPECT_FALSE(plan.bNoBuild);
+	EXPECT_TRUE(plan.Failure.Contains("its labels are pending")) << plan.Failure.CStr();
+	EXPECT_TRUE(plan.Failure.Contains(ShipPath)) << plan.Failure.CStr();
+
+	// With the labels it kept, the record plans: the wait is a first import's alone.
+	CommitShip(MakeShip(EImportStatus::Analyzed, ERecordFlags::LabelsPending, true));
+	EXPECT_TRUE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan)) << plan.Failure.CStr();
+	EXPECT_EQ(plan.Analysis.SubEntries.size(), 1u);
+
+	// Without a tool, the flag decides nothing.
+	CommitShip(MakeShip(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});
+	EXPECT_TRUE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan)) << plan.Failure.CStr();
+	EXPECT_FALSE(plan.bNotYet);
+#endif
+}

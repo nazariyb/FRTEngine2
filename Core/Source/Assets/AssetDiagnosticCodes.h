@@ -84,6 +84,16 @@
  * The build service's (M6; spelled here from M7, where the Material builder and the cook report it):
  *	BUILD001 a build step failed or crashed: the builder's reason or the scheduler's (a cycle, an input with no build
  *	         step); the cook reports every failed build step of a cooked asset with the step's failure text (error)
+ * The DCC importers' (M9c decision 39; design §7.12, §13.4):
+ *	IMP010   an importer unavailable on this machine: the external tool it needs is missing, too old, or could not start
+ *	         (Model.Blender without Blender); the file stays registered ImporterUnavailable, is never built and never
+ *	         dropped, and its sub-assets resolve to the Failed placeholder with the text (DescribeToolUnavailable) (warning
+ *	         in Analyze; error for a cook-set member)
+ *	IMP011   a layered texture without a usable flattened image: a .psd saved without "Maximize Compatibility" or whose
+ *	         composite the reader cannot take, a .kra or .ora without its mergedimage.png (error; Analyze and Build)
+ *	IMP012   a DCC source uses an input outside every mount (a .blend that links C:\Users\<name>\Desktop\wood.png); the
+ *	         fix-its, as text: pack it into the .blend (File > External Data > Pack Resources), or move the file into a
+ *	         mount (error; Build)
  */
 namespace frt::assets
 {
@@ -139,6 +149,9 @@ inline constexpr uint32 Cook001 = DiagnosticCode("COOK001");
 inline constexpr uint32 Cook002 = DiagnosticCode("COOK002");
 inline constexpr uint32 Data010 = DiagnosticCode("DATA010");
 inline constexpr uint32 Build001 = DiagnosticCode("BUILD001");
+inline constexpr uint32 Imp010 = DiagnosticCode("IMP010");
+inline constexpr uint32 Imp011 = DiagnosticCode("IMP011");
+inline constexpr uint32 Imp012 = DiagnosticCode("IMP012");
 
 /**
  * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit

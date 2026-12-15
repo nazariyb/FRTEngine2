@@ -386,7 +386,7 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 		record.Importer = FString(Settings.Importer->Name);
 		if (Result.Status == EImportStatus::Analyzed || Result.Status == EImportStatus::AnalyzeFailed)
 		{
-			record.AnalyzeStamp = MakeAnalyzeStamp(Settings.Importer->AnalyzeVersion, Settings.Settings.AnalyzeHash);
+			record.AnalyzeStamp = MakeRecordAnalyzeStamp(*Settings.Importer, Settings.Settings.AnalyzeHash);
 		}
 	}
 	record.Flags = Result.Flags;

@@ -94,7 +94,19 @@ enum class ERecordFlags : uint16
 	// M9a (decision 10): a sub-entry its importer declares but builds nothing for, although its type is one that builds - a
 	// glTF material Assimp does not import (referenced by nothing Assimp retrieves). Analyze sets it; GetBuilds names no build
 	// for it, so it is never a cook member, and a reference to it is COOK001. Persisted like every other flag.
-	NoBuild = 1 << 12
+	NoBuild = 1 << 12,
+	// M9c (decision 30): a tool-backed record (a .blend) whose Analyze found no label index entry for its current stat and
+	// settings: its labels wait for the tool's export. The registry keeps the record's current sub-entries, their edges and
+	// their problems meanwhile; the plan answers Building for a (sub)asset of such a record that has no sub-entries
+	// (GetRecordBuildPlan), and the hosts' resolver asks for the export and re-analyzes once it commits. A hit clears it.
+	// Persisted like NoBuild, so a snapshot `assets scan` writes carries it to the editor.
+	LabelsPending = 1 << 13,
+	// M9c (decision 45): an `image:` sub-entry whose image is embedded in its model - a glTF's `data:` URI or buffer view (a
+	// .glb embeds every image), a Blender export's written image - and used, through any slot, by a material entry that has
+	// a build (not NoBuild): its Translate step writes it as the value `Image:<label>`, and GetBuilds names a Texture build
+	// for it. Another embedded image, and an external `image:` entry (a file beside the model), have none. Analyze (and the
+	// Blender label table) sets it; persisted like every other flag.
+	Embedded = 1 << 14
 };
 FRT_DECLARE_FLAG_ENUM(ERecordFlags)
 
@@ -548,7 +560,9 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, Aliased),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TypeExcluded),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TagsPending),
-	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, NoBuild));
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, NoBuild),
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, LabelsPending),
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, Embedded));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::ETagType,

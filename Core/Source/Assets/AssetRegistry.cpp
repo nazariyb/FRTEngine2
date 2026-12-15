@@ -1157,7 +1157,7 @@ SConversion ConvertBatch (SConvertInput& In)
 				}
 				continue;
 			}
-			const uint64 stamp = MakeAnalyzeStamp(importer->AnalyzeVersion, settings.Settings.AnalyzeHash);
+			const uint64 stamp = MakeRecordAnalyzeStamp(*importer, settings.Settings.AnalyzeHash);
 			const bool bAnalyze = !bHasRecord || bContentChanged || bStale || bForceAnalyze || stored->AnalyzeStamp != stamp
 				|| stored->Importer != importer->Name.View();
 			if (bAnalyze)

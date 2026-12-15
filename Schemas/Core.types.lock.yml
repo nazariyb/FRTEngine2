@@ -6,6 +6,19 @@ Types:
     Role: Plain
     Version: 1
     Entries: [ blend, mask, opaque ]
+  frt.BlenderSettings:
+    Kind: Struct
+    Role: ImporterSettings
+    Version: 1
+    Base: frt.GltfSettings
+    Fields:
+      ApplyModifiers: { Kind: Bool, Type: bool }
+      Collection: { Kind: String, Type: string }
+      Hierarchy: { Kind: Enum, Type: frt.GltfHierarchy }
+      IncludeHidden: { Kind: Bool, Type: bool }
+      ScaleFactor: { Kind: Double, Type: double }
+      Scene: { Kind: String, Type: string }
+      Tangents: { Kind: Enum, Type: frt.GltfTangents }
   frt.Color:
     Kind: Custom
     Role: Plain
@@ -128,6 +141,7 @@ Types:
     Role: Plain
     Version: 1
     Fields:
+      BlenderVersion: { Kind: String, Type: string }
       ImageCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
       MaterialCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
       MeshCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }

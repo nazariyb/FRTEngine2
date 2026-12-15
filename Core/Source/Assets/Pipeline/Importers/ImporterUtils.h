@@ -28,6 +28,11 @@ namespace frt::assets::importers
 [[nodiscard]] const IAssetImporter& GetLegacyMaterialImporter () noexcept;
 [[nodiscard]] const IAssetImporter& GetLegacyInputImporter () noexcept;
 [[nodiscard]] const IAssetImporter& GetRawImporter () noexcept;
+// M9c's (decisions 9, 5 and 25): defined by the pieces that implement them (X: Texture.Psd and Texture.Krita; M:
+// Model.Blender), and listed in GetAssetImporters as their rows become available.
+[[nodiscard]] const IAssetImporter& GetPsdImporter () noexcept;
+[[nodiscard]] const IAssetImporter& GetKritaImporter () noexcept;
+[[nodiscard]] const IAssetImporter& GetBlenderImporter () noexcept;
 
 // A diagnostic about In's file (Subject its mount path, File its source file), code 0 unless given.
 [[nodiscard]] SDiagnostic MakeFileDiagnostic (const SAnalyzeInput& In, ESeverity Severity, FString Message, uint32 Code = 0u);

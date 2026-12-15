@@ -45,7 +45,13 @@
 //   Retry of a step fed by its record's Translate step plans the record's other failed steps anew (DrainChanged lists them):
 //   a part that failed on the record's failed Translate step is Ready once the retried main asset's Translate succeeds,
 //   while a failed step of another record keeps its Failed memo; a Translate plan made after a run planned with the Retry was
-//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c).
+//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c);
+// - M9c (decisions 29 and 30): EnsureTranslate builds the record's Translate step alone, through a step even when warm, and
+//   the translate-ready hook hears of each commit of a Translate step whose importer names an external tool (the seam's
+//   "FakeTool", which the fake tool stands for), with Ready or Failed, and of no other; Quiesce cancels an EnsureTranslate
+//   request still queued and lets the running one commit; EnsureTranslate's answer is decided as of the oldest plan its run
+//   rests on (one it joined, planned before a save, is asked again); a Retry asks a settled failure again, and a
+//   LabelsPending record's Retry is its Translate step's.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -90,6 +96,8 @@
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/FakeExternalTool.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -2108,4 +2116,259 @@ TEST_F(BuildServiceTranslateTest, ATranslatePlannedAfterARetriedTranslateWasCanc
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "built over T3's intermediate";
 	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << HeaderTextOf(Ship).CStr();
+}
+
+
+// ---------------- M9c (decisions 29 and 30): a record's Translate step alone, and the translate-ready hook ----------------
+
+namespace
+{
+// What the translate-ready hook was told, in order.
+struct SReadyEvents
+{
+	std::vector<std::pair<SAssetId64, EEnsureResult>> Events;
+
+	void Listen (CBuildService& Service)
+	{
+		Service.SetTranslateReadyHook([this] (SAssetId64 Record, EEnsureResult Result) { Events.emplace_back(Record, Result); });
+	}
+};
+
+// EnsureTranslate until it answers, 30 s at most.
+EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
+{
+	EEnsureResult result = Service.EnsureTranslate(Record, EBuildPriority::Background);
+	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Background)) != EEnsureResult::Building; }, 30.0);
+	return result;
+}
+
+#if FRT_WITH_DEV_TOOLS
+// The tool the seam's "FakeTool" names, for a case's scope: the fake tool (CExternalTools::SetToolForTest), so a tool step
+// finds the tool and its identity as every tool test's does (piece S keys such a step with it); the tools reset however the
+// case ends, as every tool test's TearDown resets them.
+struct SFakeToolSeam
+{
+	SFakeToolSeam () { CExternalTools::Get().SetToolForTest(&Tool); }
+	~SFakeToolSeam () { CExternalTools::Get().ResetForTest(); }
+	SFakeToolSeam (const SFakeToolSeam&) = delete;
+	SFakeToolSeam& operator= (const SFakeToolSeam&) = delete;
+
+	test::CFakeExternalTool Tool;
+};
+#endif
+}
+
+// EnsureTranslate builds the record's Translate step and nothing else: Building, then Ready, the importer translating once and
+// no builder running; asked again it answers at once. The step's importer names a tool (the seam's "FakeTool"), so its commit
+// tells the hook once, with Ready - and so does a warm service's, whose step finds its entry current on its worker (EnsureTranslate
+// never takes the main thread's fast path, so the commit's work happens). Seen failing with EnsureTranslate answering Ready from
+// the main thread's fast path (the warm service told the hook nothing).
+TEST_F(BuildServiceTranslateTest, EnsureTranslateBuildsTheTranslateStepAloneAndATooledOneTellsTheHookOnce)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Building);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "nothing else is built";
+	EXPECT_EQ(service.GetCounters().Translated, 1u);
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready) << "decided: answered at once";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(told.Events.size(), 1u);
+	ASSERT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "its BuildState entry, as any Translate run's";
+
+	// A warm service: the step finds its entry current on its worker, translates nothing, and its commit tells the hook.
+	EndServices();
+	CBuildService& warm = MakeService();
+	SReadyEvents warmTold;
+	warmTold.Listen(warm);
+	EXPECT_EQ(EnsureTranslateNow(warm, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "a state hit";
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	ASSERT_EQ(warmTold.Events.size(), 1u);
+	EXPECT_EQ(warmTold.Events[0].second, EEnsureResult::Ready);
+}
+
+// A Translate step that fails tells the hook Failed, and EnsureTranslate answers Failed; a record whose importer has no
+// Translate step answers Failed at once, building nothing. Seen failing with the hook told Ready whatever the commit (the
+// failed case read Ready).
+TEST_F(BuildServiceTranslateTest, AFailedTooledTranslateTellsTheHookFailed)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	GTranslateFails.store(true, std::memory_order_release);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Failed);
+
+	EXPECT_EQ(service.EnsureTranslate(IdOf("/Project/Цілі/Ціль.notl"), EBuildPriority::Background), EEnsureResult::Failed)
+		<< "its importer has no Translate step";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	EXPECT_EQ(told.Events.size(), 1u);
+}
+
+// The hook hears only of a Translate step whose importer names an external tool: the plain seam's importer (no tool) is
+// never told of, whether its Translate step is ensured alone or built as its steps' need. Seen failing with the hook told of
+// every Translate commit.
+TEST_F(BuildServiceTranslateTest, AnUntooledTranslateNeverTellsTheHook)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EndServices();
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}# edited\n", ShipSource).View());
+	Rescan({ ShipPath });
+	CBuildService& again = MakeService();
+	told.Listen(again);
+	BuildAll(again);
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again for the edit, as its steps' need";
+	EXPECT_TRUE(told.Events.empty());
+}
+
+// Quiesce cancels an EnsureTranslate request still queued, as it cancels every queued step, and lets the running one finish
+// and commit: with one step on the workers at a time, the ship's Translate runs (held) and the boat's waits in the queue;
+// Quiesce, entered meanwhile, returns with the ship translated and the boat never, and EnsureTranslate answers Failed after
+// it. Seen failing with Quiesce's cancels leaving EnsureTranslate's requests out (the boat translated while Quiesce waited for
+// the running step).
+TEST_F(BuildServiceTranslateTest, QuiesceCancelsAQueuedEnsureTranslateAndLetsTheRunningOneFinish)
+{
+	WriteContent("Моделі/Човен.tlate", "part boat\n");   // its own bytes: its Translate is no DDC hit of the ship's
+	WriteMeta("Моделі/Човен.tlate", "2c3d4e5f6a7b48c9d0e1f2a3b4c5d6e7");
+	StartRegistry();
+	const SAssetId64 boat = IdOf("/Project/Моделі/Човен.tlate");
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the ship's Translate "
+		"runs and waits";
+	ASSERT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Building);
+	(void)service.PumpUntil([] { return false; }, 0.2);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: the boat's Translate waits in the queue (one step on the workers)";
+
+	std::thread release([]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		GTranslateRelease.store(true, std::memory_order_release);
+	});
+	service.Quiesce();
+	release.join();
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the boat's queued Translate was cancelled, never run";
+	EXPECT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Failed) << "nothing starts after Quiesce";
+	EXPECT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "the ship's running Translate committed its entry";
+}
+
+// EnsureTranslate decides as of the oldest plan its run rests on: a request that joined the Translate step a part's need
+// started before the source was saved (planned at the older revision) asks again at the next call, which translates the saved
+// source, instead of answering Ready over an intermediate of the earlier bytes. Seen failing with the answer kept at the
+// revision of EnsureTranslate's own plan (Ready at once, translated once).
+TEST_F(BuildServiceTranslateTest, AnEnsureTranslateThatJoinedATranslateOfTheEarlierSourceAsksAgain)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	{
+		const SHoldTheTranslate hold;
+		service.SetReadSourceHookForTest(&HoldTheTranslate);
+		ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate "
+			"read the first source and waits";
+		WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+		Rescan({ ShipPath });
+		ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "it joins the running Translate";
+		GTranslateRelease.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	}
+	service.SetReadSourceHookForTest(&CountSourceRead);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: one Translate, of the first source";
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "asked again: its run rests on "
+		"the plan before the save";
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the saved source translated, once";
+}
+
+// A Retry of the record asks again a failure EnsureTranslate settled on: its Translate builds again at the next call (the
+// recorded failure answers nothing past the Retry). Seen failing with Retry leaving EnsureTranslate's answer as it was
+// (Failed at once, translated once).
+TEST_F(BuildServiceTranslateTest, ARetryAsksAgainAFailureEnsureTranslateSettledOn)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+	service.Retry(Ship);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+}
+
+// A record whose labels wait for its tool's export (LabelsPending, no sub-entries: M9c decision 30) has no plan of its own, so
+// its Retry is its Translate step's: the step that ran and failed runs again (a recorded failure, a crash refusal and
+// EnsureTranslate's settled answer asked anew). The fake tool importer's Translate fails until piece S, RunTool's stub
+// answering BUILD001. Seen failing with Retry returning before the record's Translate step (nothing ran again, the hook told
+// once).
+TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordRetriesItsTranslateStep)
+{
+#if FRT_WITH_DEV_TOOLS
+	static const reflect::SRegisterContext context = MakeRegisterContext();
+	static test::CFakeToolImporter importer;
+	importer.SetLabelsPending(true);
+	ASSERT_TRUE(RegisterGameImporter(importer, context));
+	struct SUnregister
+	{
+		~SUnregister ()
+		{
+			importer.SetLabelsPending(false);
+			(void)UnregisterGameImporter(importer);
+		}
+	} unregister;
+	Seam.reset();
+	Seam.emplace(test::FakeToolImporterName, test::FakeToolTranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	WriteContent("Моделі/Шлюп.faketool", "a sloop");
+	WriteMeta("Моделі/Шлюп.faketool", "3d4e5f6a7b8c49d0e1f2a3b4c5d6e7f8");
+	StartRegistry();
+	const SAssetId64 sloop = IdOf("/Project/Моделі/Шлюп.faketool");
+	const std::optional<SRecordId> record = Registry->Live().Find(sloop);
+	SAssetData data;
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
+	ASSERT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LabelsPending)) << "the premise: its labels wait";
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	ASSERT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	ASSERT_EQ(told.Events.size(), 1u);
+	ASSERT_EQ(service.GetCounters().Translated, 1u);
+	ASSERT_EQ(service.EnsureTranslate(sloop, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+
+	service.Retry(sloop);
+	EXPECT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	EXPECT_EQ(service.GetCounters().Translated, 2u) << "its Translate step ran again for the Retry";
+	EXPECT_EQ(told.Events.size(), 2u);
+#endif
 }

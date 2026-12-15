@@ -25,6 +25,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -311,8 +312,9 @@ private:
 };
 
 // The builds a file record's importer names (GetImporterBuilds over the record as its plan describes it: its type, flags
-// and sub-entries), with that importer's name; nullopt for an importer this build does not have (an unknown name, or a row
-// without an implementation), which decides nothing here: the build service fails a main asset of it (BUILD001).
+// and sub-entries; GetRecordBuildPlan, M9c decision 37), with that importer's name; nullopt for an importer this build does
+// not have (an unknown name, or a row without an implementation), which decides nothing here: the build service fails a
+// main asset of it (BUILD001).
 struct SRecordBuilds
 {
 	FStringView Importer;
@@ -321,32 +323,14 @@ struct SRecordBuilds
 
 std::optional<SRecordBuilds> GetRecordBuilds (const CRegistryView& View, SRecordId Record, const SAssetData& Data)
 {
-	const SImporterDesc* const importer = FindImporter(View.GetImporterName(Record));
-	if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
+	SRecordBuildPlan plan;
+	if (!GetRecordBuildPlan(View, Record, Data, plan))
 	{
 		return std::nullopt;
 	}
-	SAnalyzeResult analysis;
-	analysis.Type = Data.Type;
-	analysis.AssetType = Data.AssetType;
-	analysis.Status = EImportStatus::Analyzed;
-	analysis.Flags = Data.Flags;
-	View.ForEachSubEntry(Record, [&] (SRecordId Sub)
-	{
-		SAssetData sub;
-		if (View.GetRecord(Sub, sub))
-		{
-			SSubEntryDecl decl;
-			decl.Label = sub.Name;
-			decl.SubId = sub.Id.SubId;
-			decl.Type = sub.Type;
-			decl.Flags = sub.Flags;
-			analysis.SubEntries.push_back(std::move(decl));
-		}
-	});
 	SRecordBuilds out;
-	out.Importer = importer->Name;
-	GetImporterBuilds(*importer, analysis, out.Builds);
+	out.Importer = plan.Importer->Name;
+	out.Builds = std::move(plan.Builds);
 	return out;
 }
 
