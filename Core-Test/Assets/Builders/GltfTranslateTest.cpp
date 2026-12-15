@@ -1157,16 +1157,20 @@ TEST(GltfTranslateDirectTest, AnImageUsedInTwoSpacesWarnsOnceAndBuildsInItsFirst
 
 TEST(GltfTranslateDirectTest, AnEmbeddedImageNoBuiltMaterialUsesWritesNoValue)
 {
-	// Decisions 45, 46: an embedded image that no material uses, and one only a material Assimp does not import uses (no mesh
-	// draws it: NoBuild), get no value - Analyze flags neither, so nothing builds them.
+	// Decisions 45, 46: an embedded image that no material uses, one only a material Assimp does not import uses (no mesh
+	// draws it: NoBuild), and one a built material uses only through an extension's texture (KHR_materials_clearcoat, which
+	// Assimp reads and holds the image of, in no slot the intermediate stores) get no value - Analyze flags none of them, so
+	// nothing builds them.
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
 	SEmbeddedGltfSpec spec;
 	spec.Images = { { "Loose", SImageSpec::EForm::DataUri, MakeColourPng(9u, 9u, 9u) },
-		{ "Dropped", SImageSpec::EForm::DataUri, MakeColourPng(7u, 7u, 7u) } };
+		{ "Dropped", SImageSpec::EForm::DataUri, MakeColourPng(7u, 7u, 7u) },
+		{ "CoatOnly", SImageSpec::EForm::BufferView, MakeColourPng(5u, 5u, 5u) } };
 	spec.Materials.resize(2u);
 	spec.Materials[0].Name = "Drawn";
+	spec.Materials[0].Clearcoat = 2;
 	spec.Materials[1].Name = "Undrawn";
 	spec.Materials[1].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 1;
 	spec.Drawn = { 0 };
