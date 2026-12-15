@@ -59,6 +59,7 @@ bool CFakeExternalTool::Locate (assets::SToolIdentity& Out, FString& OutReason)
 {
 	const std::lock_guard lock(Mutex);
 	++Locates;
+	Out.ScriptHash = Identity.ScriptHash;   // the script's hash whatever the answer (IExternalTool::Locate)
 	if (MissingReason.has_value())
 	{
 		OutReason = *MissingReason;

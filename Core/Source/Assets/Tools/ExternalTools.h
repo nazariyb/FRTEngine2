@@ -57,9 +57,12 @@ struct SToolSettings
  * A thread-safe snapshot of one tool's state (GetStatus). Info is the code list's entry (ExternalTools.cpp; empty for a
  * name no tool has). bAvailable: located, and not marked unavailable by a start failure this session; Exe the executable
  * found (empty when none); Identity the identity known, once a process's hello or the identity cache said its Version
- * (nullopt before: decision 16's cold cache); Reason why it is unavailable (DescribeToolUnavailable's input; empty for the
- * plain "not found"); ProcessLimit how many of its processes run at once (the per-tool admission's N, decision 17);
- * Generation the GetGeneration value of its last change of availability or identity (a first locate changes nothing).
+ * (nullopt before: decision 16's cold cache); ScriptHash the hash of the tool's export script as the locate read it, known
+ * whatever the tool's availability or identity (the script is the engine's file): decision 29's label key holds it, so
+ * Analyze finds a file's labels without the tool and on a cold identity cache (zero for a tool without a script, or one
+ * not read); Reason why it is unavailable (DescribeToolUnavailable's input; empty for the plain "not found"); ProcessLimit
+ * how many of its processes run at once (the per-tool admission's N, decision 17); Generation the GetGeneration value of
+ * its last change of availability, identity or script hash (a first locate changes nothing).
  */
 struct SToolStatus
 {
@@ -67,6 +70,7 @@ struct SToolStatus
 	bool bAvailable = false;
 	FString Exe;
 	std::optional<SToolIdentity> Identity;
+	hash::SContentHash ScriptHash;
 	FString Reason;
 	uint32 ProcessLimit = 1u;
 	uint64 Generation = 0u;

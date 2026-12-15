@@ -98,6 +98,7 @@ struct CExternalTools::SImpl
 			FString reason;
 			status.bAvailable = tool->Locate(identity, reason);
 			status.Exe = identity.Exe;
+			status.ScriptHash = identity.ScriptHash;   // whatever the answer (IExternalTool::Locate)
 			status.Reason = status.bAvailable ? FString() : std::move(reason);
 			if (status.bAvailable && !identity.Version.IsEmpty())
 			{
@@ -110,11 +111,11 @@ struct CExternalTools::SImpl
 	}
 
 	// Status becomes State's snapshot (Mutex held). A first locate changes nothing; after that a change of availability,
-	// reason or identity bumps the generation.
+	// reason, identity or script hash bumps the generation.
 	void Publish (SToolState& State, SToolStatus Status)
 	{
 		const bool bChanged = State.bLocated && (Status.bAvailable != State.Status.bAvailable || Status.Reason != State.Status.Reason
-			|| Status.Exe != State.Status.Exe || Status.Identity != State.Status.Identity);
+			|| Status.Exe != State.Status.Exe || Status.Identity != State.Status.Identity || Status.ScriptHash != State.Status.ScriptHash);
 		Status.Generation = bChanged ? Generation.fetch_add(1u, std::memory_order_acq_rel) + 1u
 			: State.bLocated ? State.Status.Generation : Generation.load(std::memory_order_acquire);
 		State.Status = std::move(Status);

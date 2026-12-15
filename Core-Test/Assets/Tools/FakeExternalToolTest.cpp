@@ -2,10 +2,12 @@
 // test seam it is set through (CExternalTools::SetToolForTest, Assets/Tools/ExternalTools.h), the one IMP010 text
 // (DescribeToolUnavailable) and the fake tool importer, over a scratch folder with a non-ASCII name. Invariants:
 // - through the seam, the tool named like the fake is the fake: GetStatus locates through it once (until the seam changes or
-//   a Reconfigure), with its identity and the process limit, and Run forwards to it; the code list's Blender, which the stub
-//   does not run until piece T, answers unavailable with its reason, and a name no tool has answers unavailable too;
-// - a first locate bumps no generation; a change of availability (Reconfigure over a missing fake) or of identity (a result
-//   naming another one) bumps it, and ResetForTest moves it too;
+//   a Reconfigure), with its identity and the process limit, and Run forwards to it; the code list's Blender, with no setting
+//   and no Program Files or Steam root to look in, answers unavailable with its IMP010 text, and a name no tool has answers
+//   unavailable too;
+// - a first locate bumps no generation; a change of availability (Reconfigure over a missing fake), of identity (a result
+//   naming another one) or of the script's hash bumps it, and ResetForTest moves it too; the script's hash is known whatever
+//   the tool's availability or identity (a missing tool, a cold identity cache);
 // - the fake's starts: one for the first request, none for the next in the same process, one for a bFreshProcess request,
 //   one for EnsureIdentity when no process runs; a crash reports bCrashed and its retry's start; a start failure two starts,
 //   and the tool is unavailable from then on, with "could not start" in GetStatus' reason;
@@ -18,7 +20,9 @@
 // - the fake tool importer's Translate runs the tool through IBuildContext::RunTool and writes its intermediate and its
 //   Labels JSON lines from the result.
 // Seen failing: the seam's generation bumped by the first locate (the generation case), Abort not waking the delay (the
-// cancel case took the whole delay), the fake's leaky byte taken from every export (the leaky case's fresh process differed).
+// cancel case took the whole delay), the fake's leaky byte taken from every export (the leaky case's fresh process differed),
+// the inputs statted after mutate (the grown input reported with its new size), the status's script hash taken from an
+// available tool's identity alone (the missing and cold cases read zero).
 // Dev builds (the seams); DescribeToolUnavailable's case runs in every configuration. Every case's TearDown resets the tools.
 #include <gtest/gtest.h>
 
@@ -214,6 +218,7 @@ TEST_F(FakeExternalToolTest, TheSeamsToolIsLocatedOnceAndRunsItsRequests)
 	cold.SetColdCache(true);
 	tools.SetToolForTest(&cold);
 	EXPECT_FALSE(tools.GetStatus("FakeTool").Identity.has_value()) << "a cold identity cache: no Version before a start";
+	EXPECT_EQ(tools.GetStatus("FakeTool").ScriptHash, cold.GetIdentity().ScriptHash) << "the script's hash is known without an identity";
 	EXPECT_EQ(tools.EnsureIdentity("FakeTool"), cold.GetIdentity());
 	EXPECT_EQ(cold.GetStarts(), 1u) << "EnsureIdentity started a process for its hello";
 	EXPECT_EQ(tools.GetStatus("FakeTool").Identity, cold.GetIdentity());
@@ -252,6 +257,18 @@ TEST_F(FakeExternalToolTest, AFirstLocateBumpsNoGenerationAndAChangeDoes)
 	EXPECT_FALSE(third.bAvailable);
 	EXPECT_EQ(DescribeToolUnavailable(third), "FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
 	EXPECT_GT(third.Generation, second.Generation);
+	EXPECT_EQ(third.ScriptHash, updated.ScriptHash) << "a missing tool's script hash is known: the label index's key needs it";
+	EXPECT_NE(third.ScriptHash, hash::SContentHash {});
+
+	// The script edited while the tool is missing: the status takes its hash, and the generation moves.
+	SToolIdentity rescripted = Fake.GetIdentity();
+	rescripted.ScriptHash = hash::HashContent(FStringView("the fake tool's script, edited").AsBytes());
+	Fake.SetIdentity(rescripted);
+	tools.Reconfigure(SToolSettings {});
+	const SToolStatus fourth = tools.GetStatus("FakeTool");
+	EXPECT_FALSE(fourth.bAvailable);
+	EXPECT_EQ(fourth.ScriptHash, rescripted.ScriptHash);
+	EXPECT_GT(fourth.Generation, third.Generation) << "a changed script moves the generation, available or not";
 	Fake.SetMissing();
 	tools.Reconfigure(SToolSettings {});
 	EXPECT_EQ(DescribeToolUnavailable(tools.GetStatus("FakeTool")), "FakeTool not found: set `[Tools] FakeToolExe=` in `Local/UserSettings.ini`");

@@ -126,10 +126,11 @@ struct SToolResult
 /**
  * One external tool (§7.12; decisions 13, 14 and 18). Dev hosts only; host code, outside the pipeline lint (§7.3).
  * - Locate: where the tool is and what is known of its identity, without starting it - it only stats and reads small files
- *   (the setting, the candidates' version resources, libraryfolders.vdf, the identity cache), so it runs on whichever thread
- *   first asks for the tool's status (decision 14). False means unavailable, with OutReason saying why in the IMP010 text's
- *   words ("Blender not found at <path> ([Tools] BlenderExe)", "Blender 4.1 is older than 4.2"); an empty reason is the
- *   plain "not found" (DescribeToolUnavailable writes it).
+ *   (the setting, the candidates' version resources, libraryfolders.vdf, the identity cache, the export script), so it runs
+ *   on whichever thread first asks for the tool's status (decision 14). False means unavailable, with OutReason saying why
+ *   in the IMP010 text's words ("Blender not found at <path> ([Tools] BlenderExe)", "Blender 4.1 is older than 4.2"); an
+ *   empty reason is the plain "not found" (DescribeToolUnavailable writes it). Out.ScriptHash is the export script's hash
+ *   whatever the answer: the script is the engine's file, and the label index's key needs it without the tool.
  * - EnsureIdentity: on a worker, the identity of a process of the tool, starting one for its hello only when none runs
  *   (decision 16: a cold identity cache); false, with the reason, when it cannot start (decision 18's start failure).
  * - Run: on a worker, one request per process at a time; Ok with Out filled, else Failed (with Out's Log and bCrashed saying
