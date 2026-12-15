@@ -1,0 +1,14 @@
+stb_image 2.30, from https://github.com/nothings/stb (stb_image.h's own header says "v2.30").
+
+Vendored, unmodified: stb_image.h (public domain, or MIT; the licence is at the end of the file). Left out: the other stb
+headers.
+
+Header-only, wired by Premake/thirdparty.lua (useStb, called by Premake/Projects/core.lua): Core compiles the
+implementation once, in the Texture kernel (Core/Source/Assets/Pipeline/Builders/TextureKernel.cpp,
+STB_IMAGE_IMPLEMENTATION), with its file API and its HDR and float conversions compiled out (STBI_NO_STDIO, STBI_NO_HDR,
+STBI_NO_LINEAR): FRT decodes from memory. The Texture builder's row lists stb_image.h (Core/Source/Assets/BuilderVersions.inl),
+so its bytes are part of the Texture outputs' keys: an update rebuilds every texture.
+
+Updating: copy stb_image.h from the new release over this one and update this file. The texture kernel's golden
+(Core-Test/Assets/Golden/TextureKernel-Demo.txt, TextureKernelGoldenTest) must still pass, and `FRT.bat check-builders
+--update` records the rows' new source hashes.

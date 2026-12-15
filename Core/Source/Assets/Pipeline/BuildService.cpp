@@ -27,6 +27,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
@@ -1313,6 +1314,26 @@ public:
 		return Out.IsValid();
 	}
 
+	/**
+	 * M9c decision 22. Until piece S runs tools here (the mapping, the two input kinds, the re-check), every call answers
+	 * Missing with BUILD001: no importer's row names an ExternalTool before then.
+	 */
+	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	{
+		SDiagnostic diagnostic;
+		diagnostic.Code = Build001;
+		diagnostic.Severity = ESeverity::Error;
+		diagnostic.Message = FString::Format("the {} step asked to run an external tool: external tools arrive with piece S", Plan.BuilderName);
+		Report(diagnostic);
+		return EInputResult::Missing;
+	}
+
+	// M9c decision 11: the record has a Translate step - this step is one, or is fed by one (its plan's TranslateKey).
+	bool HasTranslate () const override
+	{
+		return Plan.Translator != nullptr || !Plan.TranslateKey.IsEmpty();
+	}
+
 	// The asset Id names, for a diagnostic: its record's mount path in the plan's registry view, else its id64 in hex.
 	FString DescribeAsset (SAssetId64 Id) const
 	{
@@ -1880,8 +1901,7 @@ private:
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
 		{
-			OutStamp = MakeAnalyzeStamp(effective.Importer->AnalyzeVersion,
-				effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
+			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
 		}
 		return std::move(effective.Settings);
 	}
@@ -2319,6 +2339,23 @@ struct CBuildService::SImpl
 	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
+	// M9c decisions 29 and 30: EnsureTranslate's state of a record's Translate step - its open request, else the answer it
+	// settled on and the registry and builder registry revisions it was planned at.
+	struct STranslateRequest
+	{
+		uint64 Request = 0u;
+		bool bDecided = false;
+		bool bFailed = false;
+		uint64 RegistryRevision = 0u;
+		uint64 BuilderRevision = 0u;
+	};
+	std::map<SAssetId64, STranslateRequest> TranslateRequests;   // by record id
+	// SetTranslateReadyHook's hook, and the commits of tool Translate steps it has not been told of yet: told at the end of
+	// CommitUpstreamRuns, never inside the scheduler's resolve (ResolveDepth), where a hook that requests a step would
+	// re-enter the scheduler.
+	TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> TranslateReadyHook;
+	std::vector<std::pair<SAssetId64, EEnsureResult>> TranslateReadyEvents;
+	uint32 ResolveDepth = 0u;
 	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
 	// scheduler or a worker destroys it, so a run a worker popped but has not started yet is counted too.
 	std::shared_ptr<std::atomic<uint32>> LiveSteps = std::make_shared<std::atomic<uint32>>(0u);
@@ -2388,42 +2425,18 @@ struct CBuildService::SImpl
 			result.Failure = FString::Format("{} has no asset record", data.MountPath);
 			return result;
 		}
-		const FStringView importerName = view.GetImporterName(owner);
-		const SImporterDesc* const importer = FindImporter(importerName);
-		if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
+		// The importer's builds, over its record as Analyze described it (M9c decision 37: the one plan of a record).
+		SRecordBuildPlan recordPlan;
+		if (!GetRecordBuildPlan(view, owner, ownerData, recordPlan))
 		{
-			result.Failure = FString::Format("{}: its importer '{}' is not available in this build, so it is never built", data.MountPath,
-				importerName);
-			result.bNoBuild = true;
+			result.Failure = FString::Format("{}: {}", data.MountPath, recordPlan.Failure);
+			result.bNoBuild = recordPlan.bNoBuild;
+			result.bNotYet = recordPlan.bNotYet;
 			return result;
 		}
-
-		// The importer's builds, over its record as Analyze described it.
-		SAnalyzeResult analysis;
-		analysis.Type = ownerData.Type;
-		analysis.AssetType = ownerData.AssetType;
-		analysis.Status = EImportStatus::Analyzed;
-		analysis.Flags = ownerData.Flags;
-		reflect::TypeId rowType = reflect::InvalidTypeId;
-		view.ForEachSubEntry(owner, [&] (SRecordId Sub)
-		{
-			SAssetData sub;
-			if (view.GetRecord(Sub, sub))
-			{
-				SSubEntryDecl decl;
-				decl.Label = sub.Name;
-				decl.SubId = sub.Id.SubId;
-				decl.Type = sub.Type;
-				decl.Flags = sub.Flags;
-				if (rowType == reflect::InvalidTypeId)
-				{
-					rowType = sub.Type;
-				}
-				analysis.SubEntries.push_back(std::move(decl));
-			}
-		});
-		std::vector<SBuildRequest> builds;
-		GetImporterBuilds(*importer, analysis, builds);
+		const SImporterDesc* const importer = recordPlan.Importer;
+		const reflect::TypeId rowType = recordPlan.Analysis.SubEntries.empty() ? reflect::InvalidTypeId : recordPlan.Analysis.SubEntries.front().Type;
+		const std::vector<SBuildRequest>& builds = recordPlan.Builds;
 		const SBuildRequest* request = nullptr;
 		for (const SBuildRequest& build : builds)
 		{
@@ -3057,7 +3070,9 @@ struct CBuildService::SImpl
 			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then), from
 			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
 			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
+			++ResolveDepth;
 			CommitUpstreamRuns();
+			--ResolveDepth;
 			SPlanResult plan = MakePlan(*id, EStepKind::Store);
 			if (!plan.Run)
 			{
@@ -3091,7 +3106,9 @@ struct CBuildService::SImpl
 			// A record's Translate step its steps need (GetIntermediate, M9a decision 12), planned now with what its state arms
 			// (a repair, a Retry), which it takes. Never requested: its run commits its entry itself - and the commit of its last
 			// run may still be queued, which goes into Entries first, as for a Store step above.
+			++ResolveDepth;
 			CommitUpstreamRuns();
+			--ResolveDepth;
 			SPlanResult plan = MakeTranslatePlan(*record);
 			if (!plan.Run)
 			{
@@ -3242,6 +3259,11 @@ struct CBuildService::SImpl
 				}
 				continue;
 			}
+			// M9c decisions 29 and 30: the commit of a tool's Translate step is the translate-ready hook's (told below).
+			if (plan.Translator != nullptr && RunsExternalTool(plan))
+			{
+				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded ? EEnsureResult::Ready : EEnsureResult::Failed);
+			}
 			// A Translate run that committed since a plan took the record's Retry: how it ended is what a plan now would find
 			// (ETranslateRetry).
 			if (plan.Translator != nullptr)
@@ -3305,6 +3327,89 @@ struct CBuildService::SImpl
 				run.bEntryCommitted = true;
 			}
 		}
+		if (ResolveDepth == 0u)
+		{
+			TellTranslateReady();
+		}
+	}
+
+	// Whether Plan's importer names an ExternalTool (GetExternalTool; M9c decision 51).
+	[[nodiscard]] static bool RunsExternalTool (const SStepPlan& Plan)
+	{
+		const SImporterDesc* const importer = FindImporter(Plan.ImporterName);
+		return importer != nullptr && !GetExternalTool(*importer).IsEmpty();
+	}
+
+	// The translate-ready hook told of the commits CommitUpstreamRuns queued, in their order (a hook whose calls commit more is
+	// safe: each round takes what is queued).
+	void TellTranslateReady ()
+	{
+		while (!TranslateReadyEvents.empty())
+		{
+			const std::vector<std::pair<SAssetId64, EEnsureResult>> events = std::exchange(TranslateReadyEvents, {});
+			for (const auto& [record, result] : events)
+			{
+				if (TranslateReadyHook)
+				{
+					TranslateReadyHook(record, result);
+				}
+			}
+		}
+	}
+
+	/**
+	 * CBuildService::EnsureTranslate (M9c decisions 29 and 30): the record's Translate step requested by its key, so the
+	 * resolver plans it as it plans every need of it (Resolve's "I:" branch: the Translate-only plan, what the record's state
+	 * arms, a commit of its own), and its run commits through CommitUpstreamRuns. The answer it settles on is kept for the
+	 * revisions it was planned at.
+	 */
+	EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority)
+	{
+		frt_assert(Desc.Pool->IsOwnerThread());
+		CommitUpstreamRuns();
+		STranslateRequest& request = TranslateRequests[Record];
+		if (request.Request != 0u)
+		{
+			Scheduler->Escalate(request.Request, Priority);
+			return EEnsureResult::Building;
+		}
+		const uint64 registryRevision = Desc.Registry->GetRevision();
+		const uint64 builderRevision = CBuilderRegistry::Get().GetRevision();
+		if (request.bDecided && request.RegistryRevision == registryRevision && request.BuilderRevision == builderRevision)
+		{
+			return request.bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
+		}
+		const auto decide = [&request, registryRevision, builderRevision] (bool bFailed)
+		{
+			request.bDecided = true;
+			request.bFailed = bFailed;
+			request.RegistryRevision = registryRevision;
+			request.BuilderRevision = builderRevision;
+			return bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
+		};
+		request.bDecided = false;
+		const SPlanResult plan = MakeTranslatePlan(Record);
+		if (!plan.Run)
+		{
+			return plan.bNotYet ? EEnsureResult::Building : decide(true);
+		}
+		if (bQuiesced)
+		{
+			return decide(true);
+		}
+		const uint64 stamp = plan.Run->Plan.Stamp;
+		request.Request = Scheduler->Request(MakeTranslateKey(Record).View(), Priority,
+			[this, Record, stamp, builderRevision] (const SBuildOutcome& Outcome)
+			{
+				CommitUpstreamRuns();
+				STranslateRequest& done = TranslateRequests[Record];
+				done.Request = 0u;
+				done.bDecided = Outcome.Outcome != EBuildOutcome::Cancelled;   // cancelled: asked again at the next call
+				done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
+				done.RegistryRevision = stamp;
+				done.BuilderRevision = builderRevision;
+			}, stamp);
+		return EEnsureResult::Building;
 	}
 
 	static FString JoinLines (std::span<const FString> First, std::span<const FString> Second)
@@ -4411,6 +4516,7 @@ CBuildService::~CBuildService ()
 	if (Impl)
 	{
 		frt_assert(Impl->Desc.Pool->IsOwnerThread());
+		Impl->TranslateReadyHook = nullptr;   // nobody is told of the last commits: the service is going
 		// Every open request is cancelled and the scheduler goes, dropping its callbacks unrun and the callables of steps
 		// no worker holds. A run a worker holds - popped and about to start, or going on until its next IsCancelled - keeps
 		// its callable until the worker lets go of it, and the service waits for every one, however long it takes: its plan
@@ -4646,6 +4752,17 @@ bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds
 		Impl->InvalidateJudgements();
 		return Done();
 	}, TimeoutSeconds);
+}
+
+EEnsureResult CBuildService::EnsureTranslate (SAssetId64 Record, EBuildPriority Priority)
+{
+	return Impl->EnsureTranslate(Record, Priority);
+}
+
+void CBuildService::SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	Impl->TranslateReadyHook = std::move(Hook);
 }
 
 EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)

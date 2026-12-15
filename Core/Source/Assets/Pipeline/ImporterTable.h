@@ -29,11 +29,12 @@ struct SRegisterContext;
  * not RULE001; its files are Unclaimed because FindImporterForFile skips it.
  *
  * Settings (§7.5; M5 decision 8): one reflected type of role ImporterSettings per settings struct (frt.TextureSettings,
- * frt.GltfSettings, frt.CsvTableSettings: RegisterImporterSettingsTypes, the last of Core's types), named by each row's
- * SettingsType. Texture.Psd and Texture.Krita share Texture's type, Model.Blender takes Model.Gltf's (§3.5.2 "settings
- * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
- * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
- * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
+ * frt.GltfSettings, frt.CsvTableSettings, frt.BlenderSettings: RegisterImporterSettingsTypes, the last of Core's types),
+ * named by each row's SettingsType. Texture.Psd and Texture.Krita share Texture's type; Model.Blender's frt.BlenderSettings
+ * derives from Model.Gltf's frt.GltfSettings (M9c decision 31: its base's three fields first, at their indices, then its
+ * own four; §3.5.2 "settings are typed by importer"). The rules engine, the meta's Settings and `explain` read a type
+ * through GetSettings: its fields - a base's first, each type's in declaration order - with their C++ defaults as
+ * rule-file text, read from the type registry (there is no second table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
  * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, since M8 every field of
  * frt.TextureSettings (decision 25: its Analyze declares the `Variants` sub-assets, and a settings edit must reach the
  * catalog's InputsOf so a loaded texture reloads), and since M9a every field of frt.GltfSettings (decision 11: a
@@ -114,12 +115,15 @@ struct SImporterDesc
  * Importer is the row's name; TranslateBuilder names the Assets/BuilderVersions.inl row whose version keys the importer's
  * cached Translate step (DDC bucket Intermediate, read by builders through IBuildContext::GetIntermediate), or is empty for
  * an importer whose builders read no intermediate. Only Core rows have one (not module ABI): `Model.Gltf` from M9a;
- * DataTable.Csv keeps its in-process Translate call until M10's DataTable bump moves it onto the step.
+ * DataTable.Csv keeps its in-process Translate call until M10's DataTable bump moves it onto the step. ExternalTool (M9c
+ * decision 51) names the external tool of the code list (Assets/Tools/ExternalTools.h) the importer's Translate runs through
+ * IBuildContext::RunTool ("Blender" for Model.Blender), or is empty; readers ask GetExternalTool, never the column.
  */
 struct SImporterTableRow
 {
 	FStringLiteral Importer;
 	FStringLiteral TranslateBuilder;
+	FStringLiteral ExternalTool;
 };
 
 // The Core row of the importer named Importer (portable fold), unavailable ones included; null for a game importer's name
@@ -132,6 +136,15 @@ struct SImporterTableRow
  */
 [[nodiscard]] FRT_CORE_API FString GetTranslateBuilder (const SImporterDesc& Importer);
 
+/**
+ * The external tool Importer's Translate runs (M9c decision 51): its Core row's ExternalTool, else the tool the test seam
+ * names for the importer that seam names (SetTranslateRowForTest's ExternalTool); empty when it runs none. The one reader of
+ * the column: the per-tool admission and the Tool key record (the build service), the record stamp (MakeRecordAnalyzeStamp),
+ * the plan (GetRecordBuildPlan) and the tool importers ask it. The view is of static storage, or of the seam's, which lives
+ * until the seam changes. Any thread.
+ */
+[[nodiscard]] FRT_CORE_API FStringView GetExternalTool (const SImporterDesc& Importer);
+
 #if FRT_WITH_DEV_TOOLS
 struct SBuilderKeyVersion;
 
@@ -139,10 +152,12 @@ struct SBuilderKeyVersion;
  * Tests (M9a decision 12; P9's before K9b's Translate:Model.Gltf row exists): the importer named Importer - a Core row or a
  * test's game importer - gets a Translate step through TranslateBuilder, keyed with Version as if TranslateBuilder were a
  * row of Assets/BuilderVersions.inl (the step's version lookup asks FindTranslateRowForTest for a name the table lacks, and
- * refuses one neither answers with BUILD003). An empty Importer withdraws the seam. One seam at a time; main thread, while
- * nothing builds. Dev only. CScopedTranslateRowForTest withdraws it at the end of its scope.
+ * refuses one neither answers with BUILD003), and, when ExternalTool is not empty, that external tool (GetExternalTool; M9c
+ * decision 51) as if its row named it. An empty Importer withdraws the seam. One seam at a time; main thread, while nothing
+ * builds. Dev only. CScopedTranslateRowForTest withdraws it at the end of its scope.
  */
-FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version);
+FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version,
+	FStringView ExternalTool = {});
 // The version the seam gives TranslateBuilder (exact, case-sensitive: names are key content); false when no seam names it.
 [[nodiscard]] FRT_CORE_API bool FindTranslateRowForTest (FStringView TranslateBuilder, SBuilderKeyVersion& Out);
 
@@ -150,9 +165,10 @@ FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView Tran
 class FRT_CORE_API CScopedTranslateRowForTest
 {
 public:
-	CScopedTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version)
+	CScopedTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version,
+		FStringView ExternalTool = {})
 	{
-		SetTranslateRowForTest(Importer, TranslateBuilder, Version);
+		SetTranslateRowForTest(Importer, TranslateBuilder, Version, ExternalTool);
 	}
 	~CScopedTranslateRowForTest ();
 
@@ -178,10 +194,11 @@ public:
 // The index of the settings field named Name in Schema (portable fold), or -1.
 [[nodiscard]] FRT_CORE_API int32 FindSettingsField (const SSettingsSchema& Schema, FStringView Name) noexcept;
 
-// Registers the importers' settings types (frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums)
-// as Core types and builds their schemas (GetSettings). reflect::RegisterCoreTypes calls it last, after every other Core
-// type, so no earlier TypeId moves. A settings type the rules engine cannot read is fatal, in every build. Main thread;
-// idempotent.
+// Registers the importers' settings types (frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums, then
+// frt.BlenderSettings, M9c) as Core types and builds their schemas (GetSettings). reflect::RegisterCoreTypes calls it last,
+// after every other Core type, so no earlier TypeId moves. A settings type the rules engine cannot read is fatal, in every
+// build, and so is a derived one whose schema does not start with its base's fields at their indices (M9c decision 31).
+// Main thread; idempotent.
 FRT_CORE_API void RegisterImporterSettingsTypes ();
 
 // Tests (piece X6): GetSettings also answers, for an importer whose SettingsType names it, the schema of the registered
@@ -219,10 +236,20 @@ struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<S
 
 /**
  * A record's AnalyzeStamp (§5.2 ASSETS): XXH3_64 (seed 0) over the 16 bytes of AnalyzeVersion followed by
- * AnalyzeHash in little-endian. A file is re-analyzed when its stamp changes: a new importer version or a
- * changed Analyze-relevant setting.
+ * AnalyzeHash in little-endian, and then, when ToolTerm is not 0, ToolTerm in little-endian (M9c decision 38). A file is
+ * re-analyzed when its stamp changes: a new importer version, a changed Analyze-relevant setting, or a change of its tool's
+ * availability. ToolTerm 0 gives the stamp without a tool term exactly, as every importer without an external tool has it.
  */
-[[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept;
+[[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64 ToolTerm = 0u) noexcept;
+
+/**
+ * The one AnalyzeStamp of a record of Importer whose resolved settings hash to AnalyzeHash (M9c decision 38): the upsert's
+ * (AppendRecordUpsert), the registry's re-analyze decision and the build service's resolved stamp, which feeds BuildState's
+ * comparisons, all compute it here. Its ToolTerm is the availability of Importer's external tool (1 available, 2 not:
+ * GetExternalTool, CExternalTools::GetStatus), never its version, so a scan re-analyzes a tool-backed file when the tool
+ * appears or goes and no other file; 0 for an importer without one. Any thread.
+ */
+[[nodiscard]] FRT_CORE_API uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash);
 
 
 /**

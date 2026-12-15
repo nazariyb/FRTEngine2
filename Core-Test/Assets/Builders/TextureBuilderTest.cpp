@@ -330,6 +330,17 @@ public:
 		return false;
 	}
 
+	// M9c (decision 50): no tool runs here, and the record has no Translate step.
+	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return false;
+	}
+
 	std::vector<uint8> Source;
 	FString Path;
 	SBuildAssetInfo Asset;

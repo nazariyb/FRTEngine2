@@ -192,7 +192,7 @@ FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
 
 // Every importer with an Analyze implementation, in ImporterTable's order (the available rows).
 [[nodiscard]] FRT_CORE_API std::span<const IAssetImporter* const> GetAssetImporters () noexcept;
-// The implementation of an ImporterTable row; null for an unavailable importer (Document, Texture.Psd, ...).
+// The implementation of an ImporterTable row; null for a row this build does not implement (bAvailable false).
 [[nodiscard]] FRT_CORE_API const IAssetImporter* FindAssetImporter (const SImporterDesc& Importer) noexcept;
 // By name under the portable fold; null when unknown or unavailable.
 [[nodiscard]] FRT_CORE_API const IAssetImporter* FindAssetImporter (FStringView Name) noexcept;

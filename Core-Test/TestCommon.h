@@ -53,6 +53,14 @@ FString HeapText (const T& Tag)
 {
 	return FString::Format("{}: too long for the inline buffer", Tag);
 }
+
+/**
+ * Renames From to To, replacing a file at To, as every rename or replace a DCC test makes must (M9c [99]): Windows sometimes
+ * refuses to rename a just-written file or folder under %TEMP% ("Access is denied"), so a refused rename is tried again three
+ * times, 100 ms apart. False after the fourth refusal, with OutError saying "%TEMP% refusal" and why, so such a failure reads
+ * as the machine's known refusal, never as the test's finding.
+ */
+bool RenameWithRetry (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError = nullptr);
 }
 
 

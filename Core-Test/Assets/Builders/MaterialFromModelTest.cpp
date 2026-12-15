@@ -204,6 +204,17 @@ public:
 		return false;
 	}
 
+	// M9c (decision 50): no tool runs here; the glTF record has a Translate step, whose intermediate its steps read.
+	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return true;
+	}
+
 	// A texture record (Label empty: the main asset; else a sub-asset label) that ResolvePath answers.
 	void AddTexture (FStringView MountPath, const char* TextureGuid, FStringView Label = {})
 	{

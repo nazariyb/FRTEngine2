@@ -45,7 +45,10 @@
 //   Retry of a step fed by its record's Translate step plans the record's other failed steps anew (DrainChanged lists them):
 //   a part that failed on the record's failed Translate step is Ready once the retried main asset's Translate succeeds,
 //   while a failed step of another record keeps its Failed memo; a Translate plan made after a run planned with the Retry was
-//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c).
+//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c);
+// - M9c (decisions 29 and 30): EnsureTranslate builds the record's Translate step alone, through a step even when warm, and
+//   the translate-ready hook hears of each commit of a Translate step whose importer names an external tool (the seam's
+//   "FakeTool"), with Ready or Failed, and of no other.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -2108,4 +2111,118 @@ TEST_F(BuildServiceTranslateTest, ATranslatePlannedAfterARetriedTranslateWasCanc
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "built over T3's intermediate";
 	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << HeaderTextOf(Ship).CStr();
+}
+
+
+// ---------------- M9c (decisions 29 and 30): a record's Translate step alone, and the translate-ready hook ----------------
+
+namespace
+{
+// What the translate-ready hook was told, in order.
+struct SReadyEvents
+{
+	std::vector<std::pair<SAssetId64, EEnsureResult>> Events;
+
+	void Listen (CBuildService& Service)
+	{
+		Service.SetTranslateReadyHook([this] (SAssetId64 Record, EEnsureResult Result) { Events.emplace_back(Record, Result); });
+	}
+};
+
+// EnsureTranslate until it answers, 30 s at most.
+EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
+{
+	EEnsureResult result = Service.EnsureTranslate(Record, EBuildPriority::Background);
+	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Background)) != EEnsureResult::Building; }, 30.0);
+	return result;
+}
+}
+
+// EnsureTranslate builds the record's Translate step and nothing else: Building, then Ready, the importer translating once and
+// no builder running; asked again it answers at once. The step's importer names a tool (the seam's "FakeTool"), so its commit
+// tells the hook once, with Ready - and so does a warm service's, whose step finds its entry current on its worker (EnsureTranslate
+// never takes the main thread's fast path, so the commit's work happens). Seen failing with EnsureTranslate answering Ready from
+// the main thread's fast path (the warm service told the hook nothing).
+TEST_F(BuildServiceTranslateTest, EnsureTranslateBuildsTheTranslateStepAloneAndATooledOneTellsTheHookOnce)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Building);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "nothing else is built";
+	EXPECT_EQ(service.GetCounters().Translated, 1u);
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready) << "decided: answered at once";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(told.Events.size(), 1u);
+	ASSERT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "its BuildState entry, as any Translate run's";
+
+	// A warm service: the step finds its entry current on its worker, translates nothing, and its commit tells the hook.
+	EndServices();
+	CBuildService& warm = MakeService();
+	SReadyEvents warmTold;
+	warmTold.Listen(warm);
+	EXPECT_EQ(EnsureTranslateNow(warm, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "a state hit";
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	ASSERT_EQ(warmTold.Events.size(), 1u);
+	EXPECT_EQ(warmTold.Events[0].second, EEnsureResult::Ready);
+}
+
+// A Translate step that fails tells the hook Failed, and EnsureTranslate answers Failed; a record whose importer has no
+// Translate step answers Failed at once, building nothing. Seen failing with the hook told Ready whatever the commit (the
+// failed case read Ready).
+TEST_F(BuildServiceTranslateTest, AFailedTooledTranslateTellsTheHookFailed)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	GTranslateFails.store(true, std::memory_order_release);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Failed);
+
+	EXPECT_EQ(service.EnsureTranslate(IdOf("/Project/Цілі/Ціль.notl"), EBuildPriority::Background), EEnsureResult::Failed)
+		<< "its importer has no Translate step";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	EXPECT_EQ(told.Events.size(), 1u);
+}
+
+// The hook hears only of a Translate step whose importer names an external tool: the plain seam's importer (no tool) is
+// never told of, whether its Translate step is ensured alone or built as its steps' need. Seen failing with the hook told of
+// every Translate commit.
+TEST_F(BuildServiceTranslateTest, AnUntooledTranslateNeverTellsTheHook)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EndServices();
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}# edited\n", ShipSource).View());
+	Rescan({ ShipPath });
+	CBuildService& again = MakeService();
+	told.Listen(again);
+	BuildAll(again);
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again for the edit, as its steps' need";
+	EXPECT_TRUE(told.Events.empty());
 }
