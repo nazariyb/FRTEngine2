@@ -4035,6 +4035,11 @@ struct CBuildService::SImpl
 			return;
 		}
 		state.bRetry = false;   // a run planned with it failed: answered
+		// O-MC-1's fix A (M9c decision 52): decision 36's rebuild distrusts the stored output a read failed on - its entry's
+		// Key, which ReportReadFailure (or a repair of the asset as an upstream) armed the repair with. Taken before EndRepair
+		// ends the repair.
+		const bool bRepairing = run->Plan.bBypass || state.bBypass;
+		const hash::SContentHash distrusted = run->Plan.bBypass ? run->Plan.DeleteKey : state.DeleteKey;
 		EndRepair(state, *run);
 		++Counters.Failed;
 		FString why;
@@ -4062,6 +4067,16 @@ struct CBuildService::SImpl
 				failure != UpstreamFailures.end() ? ": " : "", failure != UpstreamFailures.end() ? failure->second.View() : FStringView());
 			why = FString::Format("{}\n{}", DescribeDiagnostic(diagnostic), why);
 		}
+		// O-MC-1's fix A, its first change (M9c decision 52): any other step this one needed that failed (the scheduler's "its
+		// input 'K' failed", a `base:`'s "A:" step) says why, from the failure it ended with as an upstream - so a load's
+		// LOAD001 names the real cause, not only the key.
+		for (const auto& [key, failure] : UpstreamFailures)
+		{
+			if (key != run->Plan.TranslateKey && why.Contains(FString::Format("its input '{}' failed", key).View()))
+			{
+				why = JoinLines(std::span<const FString>(&why, 1u), std::span<const FString>(&failure, 1u));
+			}
+		}
 		if (why.IsEmpty())
 		{
 			why = FString::Format("build step {} failed", run->Plan.StepText);
@@ -4079,7 +4094,15 @@ struct CBuildService::SImpl
 			&& out.Entry.FileStamps == run->Plan.Previous->FileStamps;
 		// The newest good output recorded for the step (FindLastGood), taken before this failure is recorded: what the failure
 		// keeps beside it, and what stays in service.
-		const SBuildStateEntry* const found = FindLastGood(run->Plan);
+		// O-MC-1's fix A (M9c decision 52; it narrows decision 54 for this one case): a builder's failure after a read failure on
+		// its output keeps no last good output when that output is the one the read failed on - it is neither published again
+		// (the loader would read the same location and fail again, "failed to read again after a rebuild") nor recorded beside
+		// the failure: the asset ends Failed, naming the real cause.
+		const SBuildStateEntry* found = FindLastGood(run->Plan);
+		if (found != nullptr && bRepairing && distrusted.IsValid() && found->Key == distrusted)
+		{
+			found = nullptr;
+		}
 		const std::optional<SBuildStateEntry> lastGood = found != nullptr ? std::optional<SBuildStateEntry>(*found) : std::nullopt;
 		if (out.bCrashRefused)
 		{
@@ -4761,6 +4784,12 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 			(void)Impl->Desc.Ddc->DeleteValueFileIfDamaged(location);
 		}
 		Impl->Published.erase(published);
+		// O-MC-1's fix A (M9c decision 52): what the read failed on is no longer served, whatever the rebuild ends with - a
+		// failed rebuild publishes nothing in its place.
+		if (Impl->Desc.ChunkSource != nullptr)
+		{
+			Impl->Desc.ChunkSource->Forget(Id);
+		}
 	}
 	state.bBypass = true;
 	if (const auto entry = Impl->Entries.find(state.StepText); entry != Impl->Entries.end() && entry->second.Key.IsValid())

@@ -133,6 +133,9 @@ std::atomic<uint32> GTranslateDelayMs { 0u };
 std::atomic<bool> GTranslateFails { false };
 // HoldTheTranslatesInTurn: the Translate run that came k-th waits until this reaches k (or GTranslateRelease).
 std::atomic<uint32> GTranslateTurns { 0u };
+// While set, the record's main builder fails (an error, no BUILD code) once it has read the intermediate: a builder's own
+// failure, which BuildState records under the key it failed with (O-MC-1's fix A cases).
+std::atomic<bool> GMainFails { false };
 
 void ResetCounts ()
 {
@@ -142,6 +145,7 @@ void ResetCounts ()
 		count->store(0u, std::memory_order_release);
 	}
 	GTranslateFails.store(false, std::memory_order_release);
+	GMainFails.store(false, std::memory_order_release);
 }
 
 void CountSourceRead (const SBuildStepId& /*Step*/)
@@ -467,6 +471,14 @@ public:
 		if (const std::optional<EBuildResult> result = ReadIntermediate(Context, intermediate))
 		{
 			return *result;
+		}
+		if (GMainFails.load(std::memory_order_acquire))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.TranslatedMain: asked to fail (GMainFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
 		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "main\n");
@@ -1982,6 +1994,66 @@ TEST_F(BuildServiceTranslateTest, ARebuildAfterAFailedReadThatFindsItsIntermedia
 	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << "rebuilt: " << Failure(service, Ship).CStr();
 	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "the main asset rebuilt once";
+}
+
+// O-MC-1's fix A (M9c decision 52; _m9b/O-MC-1-Investigation.md, its test T1), the cousin of the case above whose rebuild
+// fails for good: the DDC lost every record behind a current BuildState, the main asset is Ready from BuildState and its
+// Header does not read, and its rebuild after the failed read (ReportReadFailure, decision 36) - the intermediate repaired
+// first - fails in its builder. The failure keeps no last good output: the one BuildState names is the location the read
+// just failed on, so it is neither published again nor recorded beside the failure, the asset ends Failed naming the
+// builder's failure (a load says why, instead of "failed to read again after a rebuild"), and the chunk source no longer
+// resolves it to that record (ReportReadFailure forgets what it published). Seen failing at 7e2854a8's code (no fix A):
+// Ready, the stale location published again and resolved by the chunk source.
+TEST_F(BuildServiceTranslateTest, AFailedRebuildAfterAFailedReadDoesNotPublishTheLocationTheReadFailedOnAgain)
+{
+	StartRegistry();
+	BuildCold();
+	std::error_code ec;
+	std::filesystem::remove_all(Ddc.GetRoot() / "Records", ec);
+	ASSERT_FALSE(ec) << ec.message();
+	CBuildService& service = MakeService(false);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "BuildState's entry is current";
+	ASSERT_TRUE(HeaderOf(Ship).empty()) << "its record is gone";
+	ASSERT_TRUE(service.GetLocations(Ship).has_value()) << "the premise: BuildState's locations are published";
+	GMainFails.store(true, std::memory_order_release);
+	(void)service.ReportReadFailure(Ship);
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed)
+		<< "published again: " << Failure(service, Ship).CStr();
+	const FString why = Failure(service, Ship);
+	EXPECT_TRUE(why.Contains("Test.TranslatedMain: asked to fail (GMainFails)")) << why.CStr();
+	EXPECT_FALSE(service.GetLocations(Ship).has_value()) << "nothing published";
+	SIoChunkLocation location;
+	EXPECT_FALSE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location))
+		<< "the chunk source still resolves the location the read failed on";
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
+	EXPECT_EQ(GMainBuilds.load(), 0u) << "the main builder failed";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Failed) << "settled";
+
+	// Planned again after a registry commit that leaves the ship as it was (another file saved), the main thread judges the
+	// recorded failure current: it keeps no last good output, so nothing is published from it.
+	WriteContent("Цілі/Ціль.notl", "a remap target, saved again");
+	Rescan({ "/Project/Цілі/Ціль.notl" });
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << "the recorded failure "
+		"kept the location the read failed on: " << Failure(service, Ship).CStr();
+	EXPECT_FALSE(service.GetLocations(Ship).has_value());
+}
+
+// O-MC-1's fix A, its first change (decision 52; the checker's change 1): a step that failed because the step it needs
+// through GetUpstream failed (the scheduler's "its input 'A:<id64>' failed") says why that step failed, as a step fed by its
+// record's failed Translate step does (BUILD001 naming it). The reader of the ship's Header fails on the ship's main
+// builder, and its failure names that builder's own message. Seen failing at 7e2854a8's code: only the scheduler's line.
+TEST_F(BuildServiceTranslateTest, AStepWhoseUpstreamFailedSaysWhyThatUpstreamFailed)
+{
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	WriteMeta("Читачі/Читач.tupl", "3d4e5f6a7b8c49d0a1b2c3d4e5f6a7b8");
+	StartRegistry();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	CBuildService& service = MakeService();
+	GMainFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const FString why = Failure(service, reader);
+	EXPECT_TRUE(why.Contains(FString::Format("its input 'A:{:016x}' failed", Ship.Value).View())) << why.CStr();
+	EXPECT_TRUE(why.Contains("Test.TranslatedMain: asked to fail (GMainFails)")) << why.CStr();
 }
 
 // G2-1 (the cross-piece review): a determinism check from an empty DDC over a kept BuildState - `assets build
