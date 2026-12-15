@@ -31,7 +31,7 @@
 //   own image's bytes when Assimp's retrieval order (its material order, a used extension's textures after the core ones)
 //   is not the document's; a slot resolver can answer an external image with a mount path (its main asset) or with its
 //   bytes (an embedded image: Model.Blender's written images); Demo's six intermediates are v2 with every slot label empty
-//   and no image value (critic edit 56);
+//   and no image value (critic edit 56; checked where every Demo glTF translates);
 // - Translate resolves every buffer and image URI to the mount path Analyze resolves it to (Translate's own copy of the
 //   relative-path rule, a source of its row, equals ImporterUtils.h's ResolveRelativeReference, which Analyze uses): a
 //   separator either way, empty and "." segments, "..", a climb above the mount, an absolute path, a drive, a scheme, an
@@ -967,7 +967,9 @@ TEST(GltfTranslateDirectTest, EveryDemoGltfTranslatesSoNoneLeavesDemosCook)
 {
 	// Decision 62: from K9's merge Demo's cook translates every glTF, so one Translate refuses would fail the cook. All six
 	// translate (Fox's skin is dropped by PreTransformVertices), each to an intermediate with Assimp's materials and its
-	// default, read in place.
+	// default, read in place. M9c decision 47 (critic edit 56): Demo embeds no image, so each intermediate is FRMI v2 - v1's
+	// but for the version word and one empty label after each slot's mount path - every label decodes empty, and the step
+	// writes no image value (every file under the model's folder a record, so the slots' probes answer).
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the Translate step is a dev tool";
 #else
@@ -975,6 +977,7 @@ TEST(GltfTranslateDirectTest, EveryDemoGltfTranslatesSoNoneLeavesDemosCook)
 	ASSERT_NE(importer, nullptr);
 	const std::filesystem::path content = paths::GetEngineDir() / "Templates" / "Demo" / "Content";
 	uint32 translated = 0u;
+	uint32 slots = 0u;
 	for (const auto& entry : std::filesystem::recursive_directory_iterator(content))
 	{
 		if (!entry.is_regular_file() || entry.path().extension() != ".gltf")
@@ -987,25 +990,42 @@ TEST(GltfTranslateDirectTest, EveryDemoGltfTranslatesSoNoneLeavesDemosCook)
 		const std::vector<uint8> source = platform::ReadFileBytes(entry.path()).value_or(std::vector<uint8>());
 		ASSERT_FALSE(source.empty());
 		CDirectContext context(source, mountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
-		for (const auto& file : std::filesystem::directory_iterator(entry.path().parent_path()))
+		for (const auto& file : std::filesystem::recursive_directory_iterator(entry.path().parent_path()))
 		{
-			if (file.is_regular_file() && file.path().extension() == ".bin")
+			if (!file.is_regular_file())
 			{
-				const FString name = FString::Format("{}/{}", GetMountPathParent(mountPath.View()), FString::FromPath(file.path().filename(), EPathStyle::Generic));
+				continue;
+			}
+			const FString name = FString::Format("{}/{}", GetMountPathParent(mountPath.View()),
+				FString::FromPath(std::filesystem::relative(file.path(), entry.path().parent_path()), EPathStyle::Generic));
+			if (file.path().extension() == ".bin")
+			{
 				context.Files[name] = platform::ReadFileBytes(file.path()).value_or(std::vector<uint8>());
 			}
+			context.Records.push_back(name);
 		}
 		SBuildOutputs outputs;
 		ASSERT_EQ(importer->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
-		ASSERT_EQ(outputs.Values.size(), 1u);
+		ASSERT_EQ(ValueNames(outputs), std::vector<FString> { FString(ModelIntermediateValue) }) << "no image value";
+		EXPECT_EQ(ReadCookedLe(outputs.Values[0].Bytes, 4u, 4u), 2u) << "FRMI v2";
 		const SIntermediate read = ReadIntermediate(std::move(outputs.Values[0].Bytes));
 		const TGltfDataPtr document = ParseGltfJson(source);
 		ASSERT_NE(document, nullptr);
 		EXPECT_EQ(read.Value.Materials.size(), GltfAssimpMaterialOrder(*document).size() + 1u);
 		EXPECT_GT(read.Value.VertexCount, 0u);
+		for (const SModelMaterial& material : read.Value.Materials)
+		{
+			for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
+			{
+				EXPECT_TRUE(material.SlotLabels[slot].IsEmpty()) << material.Label.CStr() << " slot " << slot;
+				slots += material.SlotMountPaths[slot].IsEmpty() ? 0u : 1u;
+			}
+		}
 		++translated;
 	}
 	EXPECT_EQ(translated, 6u) << "Demo's six glTFs (Cube, Duck, Fox, Lantern, Skull, Sponza)";
+	EXPECT_GT(slots, 0u) << "Demo's materials name their textures";
+	std::printf("[frmi] Demo: %u slots name a texture, every label empty\n", slots);
 #endif
 }
 
@@ -1307,67 +1327,6 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 	EXPECT_EQ(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:Written"));
 	EXPECT_EQ(body.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::Normal)], FString("/Project/Текстури/passed through.png"));
 	EXPECT_TRUE(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::Normal)].IsEmpty());
-#endif
-}
-
-TEST(GltfTranslateDirectTest, DemosSixIntermediatesAreV2WithEverySlotLabelEmpty)
-{
-	// Decision 47 (critic edit 56): Demo's six glTFs embed no image, so their v2 intermediates are v1's but for the version
-	// word and one empty label after each slot's mount path - every label decodes empty, and the step writes no image value.
-#if !FRT_WITH_DEV_TOOLS
-	GTEST_SKIP() << "the Translate step is a dev tool";
-#else
-	const IAssetImporter* const importer = FindAssetImporter("Model.Gltf");
-	ASSERT_NE(importer, nullptr);
-	const std::filesystem::path content = paths::GetEngineDir() / "Templates" / "Demo" / "Content";
-	uint32 translated = 0u;
-	uint32 slots = 0u;
-	for (const auto& entry : std::filesystem::recursive_directory_iterator(content))
-	{
-		if (!entry.is_regular_file() || entry.path().extension() != ".gltf")
-		{
-			continue;
-		}
-		const FString relative = FString::FromPath(std::filesystem::relative(entry.path(), content), EPathStyle::Generic);
-		const FString mountPath = FString::Format("/Project/{}", relative);
-		SCOPED_TRACE(mountPath.CStr());
-		const std::vector<uint8> source = platform::ReadFileBytes(entry.path()).value_or(std::vector<uint8>());
-		CDirectContext context(source, mountPath.View(), SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
-		// Its buffers beside it, and every file under its folder a record (so the slots' probes answer, as the registry's do).
-		for (const auto& file : std::filesystem::recursive_directory_iterator(entry.path().parent_path()))
-		{
-			if (!file.is_regular_file())
-			{
-				continue;
-			}
-			const FString name = FString::Format("{}/{}", GetMountPathParent(mountPath.View()),
-				FString::FromPath(std::filesystem::relative(file.path(), entry.path().parent_path()), EPathStyle::Generic));
-			if (file.path().extension() == ".bin")
-			{
-				context.Files[name] = platform::ReadFileBytes(file.path()).value_or(std::vector<uint8>());
-			}
-			context.Records.push_back(name);
-		}
-		SBuildOutputs outputs;
-		ASSERT_EQ(importer->Translate(context, SResolvedSettings {}, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
-		EXPECT_EQ(ValueNames(outputs), std::vector<FString> { FString(ModelIntermediateValue) }) << "no image value";
-		const std::vector<uint8>& bytes = outputs.Values[0].Bytes;
-		ASSERT_GE(bytes.size(), 8u);
-		EXPECT_EQ(ReadCookedLe(bytes, 4u, 4u), 2u) << "FRMI v2";
-		const SIntermediate read = ReadIntermediate(bytes);
-		for (const SModelMaterial& material : read.Value.Materials)
-		{
-			for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
-			{
-				EXPECT_TRUE(material.SlotLabels[slot].IsEmpty()) << material.Label.CStr() << " slot " << slot;
-				slots += material.SlotMountPaths[slot].IsEmpty() ? 0u : 1u;
-			}
-		}
-		++translated;
-	}
-	EXPECT_EQ(translated, 6u) << "Demo's six glTFs";
-	EXPECT_GT(slots, 0u) << "Demo's materials name their textures";
-	std::printf("[frmi] Demo: %u slots name a texture, every label empty\n", slots);
 #endif
 }
 
