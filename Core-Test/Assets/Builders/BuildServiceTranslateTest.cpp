@@ -2278,3 +2278,31 @@ TEST_F(BuildServiceTranslateTest, QuiesceCancelsAQueuedEnsureTranslateAndLetsThe
 	EXPECT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Failed) << "nothing starts after Quiesce";
 	EXPECT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "the ship's running Translate committed its entry";
 }
+
+// EnsureTranslate decides as of the oldest plan its run rests on: a request that joined the Translate step a part's need
+// started before the source was saved (planned at the older revision) asks again at the next call, which translates the saved
+// source, instead of answering Ready over an intermediate of the earlier bytes. Seen failing with the answer kept at the
+// revision of EnsureTranslate's own plan (Ready at once, translated once).
+TEST_F(BuildServiceTranslateTest, AnEnsureTranslateThatJoinedATranslateOfTheEarlierSourceAsksAgain)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	{
+		const SHoldTheTranslate hold;
+		service.SetReadSourceHookForTest(&HoldTheTranslate);
+		ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate "
+			"read the first source and waits";
+		WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+		Rescan({ ShipPath });
+		ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "it joins the running Translate";
+		GTranslateRelease.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	}
+	service.SetReadSourceHookForTest(&CountSourceRead);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: one Translate, of the first source";
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "asked again: its run rests on "
+		"the plan before the save";
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the saved source translated, once";
+}

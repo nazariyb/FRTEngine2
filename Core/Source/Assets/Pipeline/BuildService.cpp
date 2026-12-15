@@ -3406,7 +3406,10 @@ struct CBuildService::SImpl
 				done.Request = 0u;
 				done.bDecided = Outcome.Outcome != EBuildOutcome::Cancelled;   // cancelled: asked again at the next call
 				done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
-				done.RegistryRevision = stamp;
+				// Decided as of the oldest plan it rests on, as MarkCommitted decides a requested step: the request may have joined
+				// a run planned at an older revision (a step's need started it before the source was saved), whose outcome's
+				// stamp says so - then the next call plans again.
+				done.RegistryRevision = OlderRevision(stamp, Outcome.Stamp);
 				done.BuilderRevision = builderRevision;
 			}, stamp);
 		return EEnsureResult::Building;
