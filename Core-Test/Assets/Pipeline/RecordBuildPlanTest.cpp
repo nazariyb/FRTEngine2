@@ -6,14 +6,16 @@
 // - an importer this build does not implement, or a name no importer has, has no build (bNoBuild), with the text the build
 //   service always gave;
 // - an ImporterUnavailable record of an importer that runs an external tool has no build for its main asset or any
-//   sub-asset (bNoBuild), with IMP010's text (DescribeToolUnavailable over the tool's status); the same record of an importer
-//   without a tool plans as before (the two meanings of ImporterUnavailable stay apart, decision 36);
+//   sub-asset (bNoBuild), with IMP010's text (DescribeToolUnavailable over the tool's status) - and, once the tool is
+//   available again and until the record is re-analyzed, a text saying so; the same record of an importer without a tool
+//   plans as before (the two meanings of ImporterUnavailable stay apart, decision 36);
 // - a LabelsPending record of a tool importer without sub-entries is not planned yet (bNotYet), and with the labels it kept
 //   it plans; LabelsPending means nothing to an importer without a tool.
 // The status rules are unreachable from Core's importers until M9c's pieces R and M: a test importer of a tool (the fake tool
 // importer, its tool named through the translate seam) and the fake tool through CExternalTools' seam make them reachable.
-// Seen failing with the IMP010 rule not checking for a tool (the no-tool case answered bNoBuild) and with the LabelsPending
-// rule checking no sub-entries (the kept-labels case answered bNotYet). Dev builds for the seams.
+// Seen failing with the IMP010 rule not checking for a tool (the no-tool case answered bNoBuild), with the LabelsPending rule
+// checking no sub-entries (the kept-labels case answered bNotYet), and with the IMP010 text taken from the tool's live status
+// alone (an available tool's record read "IMP010: "). Dev builds for the seams.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -227,6 +229,17 @@ TEST_F(RecordBuildPlanTest, AnUnavailableToolsRecordHasNoBuildWithImp010)
 		EXPECT_EQ(plan.Importer, &Importer.GetInfo()) << "the importer is known: its tool is what is missing";
 		EXPECT_TRUE(plan.Builds.empty());
 	}
+
+	// The tool available again (a Reconfigure, a later start) while the record still says unavailable: its re-analysis is on
+	// its way (decision 38), and until it commits the plan has no build - with a reason, never an empty one.
+	Tool.SetFound();
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").bAvailable);
+	SRecordBuildPlan waiting;
+	EXPECT_FALSE(GetRecordBuildPlan(view, Ship, ShipData, waiting));
+	EXPECT_TRUE(waiting.bNoBuild);
+	EXPECT_EQ(waiting.Failure, "IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its "
+		"re-analysis");
 
 	// The same record of the importer without a tool: the build meaning is not this one, and it plans as before.
 	SetTranslateRowForTest(FStringView(), FStringView(), SBuilderKeyVersion {});

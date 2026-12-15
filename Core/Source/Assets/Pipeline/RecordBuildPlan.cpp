@@ -32,7 +32,13 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 		if (Record.Value < GetTables(View).Assets.ImportStatus.Size()
 			&& GetTables(View).Assets.ImportStatus[Record.Value] == EImportStatus::ImporterUnavailable)
 		{
-			Out.Failure = FString::Format("{}: {}", FormatDiagnosticCode(Imp010), DescribeToolUnavailable(CExternalTools::Get().GetStatus(tool)));
+			// The record says what Analyze found. A tool available again (a Reconfigure, a later start) has its re-analysis on
+			// its way (decision 38); until it commits, the record still has no build, and its text says why - never empty.
+			const SToolStatus status = CExternalTools::Get().GetStatus(tool);
+			const FString why = status.bAvailable
+				? FString::Format("analyzed while {} was unavailable; {} is available now, and the record waits for its re-analysis", tool, tool)
+				: DescribeToolUnavailable(status);
+			Out.Failure = FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why);
 			Out.bNoBuild = true;
 			return false;
 		}
