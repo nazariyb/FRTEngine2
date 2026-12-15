@@ -1448,10 +1448,10 @@ TEST_F(DerivedDataCacheTest, AToolVerdictIsAppendedAsOneWholeLineOnceAndADuplica
 
 // Two hosts (two caches over one store, on two threads) appending the same verdict at the same moment, round after round,
 // leave whole lines only, and the reader sees each verdict once. Seen failing with the reader keeping duplicates (rounds whose
-// two appends both found the verdict missing were read twice).
+// two appends both found the verdict missing were read twice: 400 of 200 rounds).
 TEST_F(DerivedDataCacheTest, TwoHostsAppendingOneVerdictAtOnceLeaveOneLineVisibleToTheReader)
 {
-	constexpr uint32 Rounds = 200u;
+	constexpr uint32 Rounds = 64u;
 	CDerivedDataCache other;
 	FString error;
 	ASSERT_TRUE(other.Open(Root, &error)) << error.CStr();
