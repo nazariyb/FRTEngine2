@@ -4821,6 +4821,19 @@ void CBuildService::Quiesce ()
 			cancel.push_back(check.Request);
 		}
 	}
+	// EnsureTranslate's requests (M9c decisions 29 and 30): a queued Translate step is cancelled like every queued step, and a
+	// running one finishes and commits - else the wait below would admit the hosts' pending exports one after another.
+	for (const auto& [record, translate] : Impl->TranslateRequests)
+	{
+		if (translate.Request != 0u)
+		{
+			const std::optional<EBuildStepState> stepState = Impl->Scheduler->FindStepState(MakeTranslateKey(record).View());
+			if (!stepState || *stepState != EBuildStepState::Running)
+			{
+				cancel.push_back(translate.Request);
+			}
+		}
+	}
 	for (const uint64 request : cancel)
 	{
 		(void)Impl->Scheduler->Cancel(request);

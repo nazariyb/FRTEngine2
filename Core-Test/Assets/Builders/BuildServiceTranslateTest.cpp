@@ -2245,3 +2245,36 @@ TEST_F(BuildServiceTranslateTest, AnUntooledTranslateNeverTellsTheHook)
 	EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again for the edit, as its steps' need";
 	EXPECT_TRUE(told.Events.empty());
 }
+
+// Quiesce cancels an EnsureTranslate request still queued, as it cancels every queued step, and lets the running one finish
+// and commit: with one step on the workers at a time, the ship's Translate runs (held) and the boat's waits in the queue;
+// Quiesce, entered meanwhile, returns with the ship translated and the boat never, and EnsureTranslate answers Failed after
+// it. Seen failing with Quiesce's cancels leaving EnsureTranslate's requests out (the boat translated while Quiesce waited for
+// the running step).
+TEST_F(BuildServiceTranslateTest, QuiesceCancelsAQueuedEnsureTranslateAndLetsTheRunningOneFinish)
+{
+	WriteContent("Моделі/Човен.tlate", "part boat\n");   // its own bytes: its Translate is no DDC hit of the ship's
+	WriteMeta("Моделі/Човен.tlate", "2c3d4e5f6a7b48c9d0e1f2a3b4c5d6e7");
+	StartRegistry();
+	const SAssetId64 boat = IdOf("/Project/Моделі/Човен.tlate");
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the ship's Translate "
+		"runs and waits";
+	ASSERT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Building);
+	(void)service.PumpUntil([] { return false; }, 0.2);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: the boat's Translate waits in the queue (one step on the workers)";
+
+	std::thread release([]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		GTranslateRelease.store(true, std::memory_order_release);
+	});
+	service.Quiesce();
+	release.join();
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the boat's queued Translate was cancelled, never run";
+	EXPECT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Failed) << "nothing starts after Quiesce";
+	EXPECT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "the ship's running Translate committed its entry";
+}
