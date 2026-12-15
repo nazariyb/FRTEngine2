@@ -1,9 +1,12 @@
 // The zstd wrapper (Hash/Compression.h): every frame decodes to exactly the bytes it was made from,
 // compression is a pure function of input and level (content-addressed stores and byte-identical cooks
 // depend on it) and frozen frames pin it across builds and zstd updates, and anything but one intact
-// frame of the expected size is refused rather than returned as wrong bytes.
+// frame of the expected size is refused rather than returned as wrong bytes. A prefix decode (M9c
+// decision 28) gives the first bytes of one frame, cut or whole, and stops at MaxBytes however much the
+// frame holds or claims.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <optional>
 #include <span>
 #include <vector>
@@ -49,6 +52,37 @@ std::vector<uint8> MakeWords (size_t Length)
 	}
 	bytes.resize(Length);
 	return bytes;
+}
+
+// A zstd frame written by hand (RFC 8878): ContentSize bytes of Byte as RLE blocks of 128 KiB (4 bytes
+// each, so a GiB is a 32 KiB frame), the content size recorded or not, a 128 KiB window. BlockType 3 makes
+// every block of the reserved type, which zstd refuses.
+std::vector<uint8> MakeRleFrame (uint64 ContentSize, bool bRecordSize, uint8 Byte, uint32 BlockType = 1u)
+{
+	std::vector<uint8> frame = { 0x28u, 0xB5u, 0x2Fu, 0xFDu };
+	frame.push_back(bRecordSize ? uint8 { 0xC0u } : uint8 { 0x00u });   // 8-byte content size, or none; a window descriptor
+	frame.push_back(uint8 { 7u << 3u });                                // window 2^(10 + 7): 128 KiB
+	if (bRecordSize)
+	{
+		for (uint32 i = 0u; i < 8u; ++i)
+		{
+			frame.push_back(static_cast<uint8>(ContentSize >> (8u * i)));
+		}
+	}
+	constexpr uint64 blockMax = 128u * 1024u;
+	uint64 left = ContentSize;
+	do
+	{
+		const uint64 size = left < blockMax ? left : blockMax;
+		left -= size;
+		const uint32 header = (left == 0u ? 1u : 0u) | (BlockType << 1u) | static_cast<uint32>(size << 3u);
+		frame.push_back(static_cast<uint8>(header));
+		frame.push_back(static_cast<uint8>(header >> 8u));
+		frame.push_back(static_cast<uint8>(header >> 16u));
+		frame.push_back(Byte);
+	}
+	while (left > 0u);
+	return frame;
 }
 
 // Data zstd cannot shrink: a 64-bit LCG's high bytes.
@@ -184,5 +218,75 @@ TEST(CompressionTest, DamagedFramesAreRefused)
 	if (output)
 	{
 		EXPECT_EQ(output->size(), input.size());
+	}
+}
+
+TEST(CompressionTest, APrefixIsTheFirstBytesOfAFrameWholeOrCutShort)
+{
+	// A frame cut at 64 bytes of content: exactly the content's first 64, and no more room than that.
+	const std::vector<uint8> words = MakeWords(300000u);
+	const std::vector<uint8> frame = compression::CompressZstd(words);
+	const std::optional<std::vector<uint8>> first = compression::DecompressZstdPrefix(frame, 64u);
+	ASSERT_TRUE(first.has_value());
+	EXPECT_EQ(*first, std::vector<uint8>(words.begin(), words.begin() + 64));
+	EXPECT_LE(first->capacity(), 64u);
+
+	// More than the frame holds: the whole content, in room the frame's recorded size bounds; a frame after it is not read.
+	std::vector<uint8> twoFrames = frame;
+	twoFrames.insert(twoFrames.end(), frame.begin(), frame.end());
+	const std::optional<std::vector<uint8>> whole = compression::DecompressZstdPrefix(twoFrames, 1u << 24u);
+	ASSERT_TRUE(whole.has_value());
+	EXPECT_EQ(*whole, words);
+	EXPECT_LE(whole->capacity(), words.size());
+
+	// The start of a file only: raw blocks stream, so a frame cut past its first block gives at least that block's bytes,
+	// a prefix of the content; a compressed block is decoded whole, so a frame cut inside its first one gives none.
+	const std::vector<uint8> noise = MakeIncompressible(400000u);
+	const std::vector<uint8> rawFrame = compression::CompressZstd(noise);
+	const std::optional<std::vector<uint8>> cut = compression::DecompressZstdPrefix(std::span<const uint8>(rawFrame).first(200000u), noise.size());
+	ASSERT_TRUE(cut.has_value());
+	EXPECT_GE(cut->size(), 128u * 1024u);
+	EXPECT_LT(cut->size(), noise.size());
+	EXPECT_TRUE(std::equal(cut->begin(), cut->end(), noise.begin()));
+	const std::optional<std::vector<uint8>> inside = compression::DecompressZstdPrefix(std::span<const uint8>(frame).first(100u), 64u);
+	ASSERT_TRUE(inside.has_value());
+	EXPECT_TRUE(inside->empty());
+	const std::optional<std::vector<uint8>> none = compression::DecompressZstdPrefix(frame, 0u);
+	ASSERT_TRUE(none.has_value());
+	EXPECT_TRUE(none->empty());
+
+	// Not a zstd frame of its own: refused, a skippable frame included; a block of the reserved type too.
+	const std::vector<uint8> text = { 'B', 'L', 'E', 'N', 'D', 'E', 'R', '-', 'v', '2', '7', '9' };
+	EXPECT_FALSE(compression::DecompressZstdPrefix(text, 64u).has_value());
+	EXPECT_FALSE(compression::DecompressZstdPrefix({}, 64u).has_value());
+	EXPECT_FALSE(compression::DecompressZstdPrefix(std::span<const uint8>(frame).first(3u), 64u).has_value());
+	std::vector<uint8> skippable = { 0x50u, 0x2Au, 0x4Du, 0x18u, 0x04u, 0x00u, 0x00u, 0x00u, 1u, 2u, 3u, 4u };
+	skippable.insert(skippable.end(), frame.begin(), frame.end());
+	EXPECT_FALSE(compression::DecompressZstdPrefix(skippable, 64u).has_value());
+	EXPECT_FALSE(compression::DecompressZstdPrefix(MakeRleFrame(1000u, true, 0x5Au, 3u), 64u).has_value());
+}
+
+TEST(CompressionTest, APrefixOfABombFrameStopsAtMaxBytes)
+{
+	// The hand-written frames are frames: zstd decodes a small one whole, its size recorded or not.
+	for (const bool bRecord : { true, false })
+	{
+		const uint64 size = 3u * 128u * 1024u + 5u;
+		EXPECT_EQ(compression::DecompressZstd(MakeRleFrame(size, bRecord, 0x5Au), size), std::vector<uint8>(size, 0x5Au)) << bRecord;
+	}
+
+	// A GiB of one byte in a 32 KiB frame, its size recorded or not: a prefix decode stops at MaxBytes, in room of MaxBytes.
+	for (const bool bRecord : { true, false })
+	{
+		const std::vector<uint8> bomb = MakeRleFrame(uint64 { 1u } << 30u, bRecord, 0x5Au);
+		EXPECT_LT(bomb.size(), 40000u);
+		for (const size_t maxBytes : { size_t { 64u }, size_t { (1u << 20u) + 1u } })
+		{
+			const std::optional<std::vector<uint8>> prefix = compression::DecompressZstdPrefix(bomb, maxBytes);
+			ASSERT_TRUE(prefix.has_value()) << bRecord << " " << maxBytes;
+			EXPECT_EQ(prefix->size(), maxBytes) << bRecord;
+			EXPECT_LE(prefix->capacity(), maxBytes) << bRecord;
+			EXPECT_TRUE(std::all_of(prefix->begin(), prefix->end(), [] (uint8 Byte) { return Byte == 0x5Au; })) << bRecord;
+		}
 	}
 }
