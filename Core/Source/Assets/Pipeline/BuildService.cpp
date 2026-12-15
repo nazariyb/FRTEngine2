@@ -4610,6 +4610,7 @@ CBuildService::~CBuildService ()
 	{
 		frt_assert(Impl->Desc.Pool->IsOwnerThread());
 		Impl->TranslateReadyHook = nullptr;   // nobody is told of the last commits: the service is going
+		Impl->DeferredTranslates.clear();     // and nothing is requested: the commit round below runs with no scheduler
 		// Every open request is cancelled and the scheduler goes, dropping its callbacks unrun and the callables of steps
 		// no worker holds. A run a worker holds - popped and about to start, or going on until its next IsCancelled - keeps
 		// its callable until the worker lets go of it, and the service waits for every one, however long it takes: its plan
