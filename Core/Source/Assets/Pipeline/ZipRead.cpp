@@ -70,9 +70,9 @@ FStringView DescribeMethod (uint16 Method) noexcept
 	}
 }
 
-FString NameOf (const SZipEntry& Entry)
+const FString& NameOf (const SZipEntry& Entry)
 {
-	return FString::FromUtf8Lossy(FStringView(Entry.Name.data(), Entry.Name.size()));
+	return Entry.Name;
 }
 
 // Encryption and the method, before anything is read or allocated.
@@ -133,7 +133,7 @@ bool ApplyZip64Extra (std::span<const uint8> Extra, bool bUsize, bool bCsize, bo
 }
 
 
-const SZipEntry* SZipDirectory::Find (std::string_view Name, uint32* OutCount) const noexcept
+const SZipEntry* SZipDirectory::Find (FStringView Name, uint32* OutCount) const noexcept
 {
 	const SZipEntry* first = nullptr;
 	uint32 count = 0u;
@@ -303,7 +303,8 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 			Out.Entries.clear();
 			return false;
 		}
-		entry.Name.assign(reinterpret_cast<const char*>(directory.data() + at + CentralBytes), nameLength);
+		entry.Name = FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(directory.data() + at + CentralBytes), nameLength));
+		entry.NameBytes = static_cast<uint32>(nameLength);
 		if (!ApplyZip64Extra(directory.subspan(at + CentralBytes + nameLength, extraLength), entry.UncompressedSize == 0xFFFFFFFFu,
 			entry.CompressedSize == 0xFFFFFFFFu, entry.LocalHeaderOffset == 0xFFFFFFFFu, entry))
 		{
@@ -338,8 +339,8 @@ EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Ent
 	}
 	const size_t nameLength = Le16(Header, 26u);
 	const uint64 extraLength = Le16(Header, 28u);
-	if (Le16(Header, 8u) != Entry.Method || nameLength != Entry.Name.size() || Header.size() < ZipLocalHeaderBytes + nameLength
-		|| std::memcmp(Header.data() + ZipLocalHeaderBytes, Entry.Name.data(), nameLength) != 0)
+	if (Le16(Header, 8u) != Entry.Method || nameLength != Entry.NameBytes || Header.size() < ZipLocalHeaderBytes + nameLength
+		|| FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(Header.data() + ZipLocalHeaderBytes), nameLength)) != Entry.Name)
 	{
 		OutError = FString::Format("the local header at {} does not match the central directory's entry '{}'", Entry.LocalHeaderOffset, NameOf(Entry));
 		return EZipRead::Damaged;
@@ -487,7 +488,7 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 		return EZipRead::Ok;
 	}
 	const char* const reason = stbi_failure_reason();
-	if (!bWhole && reason != nullptr && std::strcmp(reason, "output buffer limit") == 0)
+	if (!bWhole && reason != nullptr && FStringView(reason) == FStringView("output buffer limit"))
 	{
 		Out.resize(want);
 		return EZipRead::Ok;

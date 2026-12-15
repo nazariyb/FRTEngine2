@@ -1,8 +1,6 @@
 #pragma once
 
 #include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
 #include "Core.h"
@@ -54,7 +52,9 @@ inline constexpr uint32 ZipPrefixInputBytes = 96u * 1024u;
 // One central directory record.
 struct SZipEntry
 {
-	std::string Name;              // the bytes stored (UTF-8 with flag bit 11, else CP437); FRT looks up ASCII names only
+	FString Name;                  // as stored, read as UTF-8 (flag bit 11; CP437 otherwise, whose ASCII is the same; any byte that is
+	                               // not UTF-8 replaced): FRT looks up ASCII names only
+	uint32 NameBytes = 0u;         // the stored name's length in bytes, which its local header repeats
 	uint16 Flags = 0u;             // general-purpose bits: 0 encrypted, 3 sizes in a data descriptor, 11 UTF-8 name
 	uint16 Method = 0u;            // 0 stored, 8 deflated; every other one is refused at extraction
 	uint32 Crc32 = 0u;
@@ -75,7 +75,7 @@ struct SZipDirectory
 	uint64 TailBytesNeeded = 0u;
 
 	// The entry named Name exactly (bytes, case and all), the first of several; with OutCount, how many have it.
-	[[nodiscard]] FRT_CORE_API const SZipEntry* Find (std::string_view Name, uint32* OutCount = nullptr) const noexcept;
+	[[nodiscard]] FRT_CORE_API const SZipEntry* Find (FStringView Name, uint32* OutCount = nullptr) const noexcept;
 };
 
 // An extraction's result.
@@ -98,7 +98,7 @@ enum class EZipRead : uint8
 
 /**
  * The offset of Entry's data in its file of FileSize bytes, from its local header: Header holds the file's bytes from
- * Entry.LocalHeaderOffset on, at least ZipLocalHeaderBytes + Entry.Name.size() of them (fewer only where the file ends).
+ * Entry.LocalHeaderOffset on, at least ZipLocalHeaderBytes + Entry.NameBytes of them (fewer only where the file ends).
  * Damaged for a missing signature, a name or a method other than the central directory's, or data that would pass the
  * file's end; the local sizes, CRC and flags are never read.
  */

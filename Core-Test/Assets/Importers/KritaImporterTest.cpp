@@ -225,7 +225,7 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 	twice.Entries.push_back(twice.Entries[4]);
 	test::SZipSpec mismatched;
 	mismatched.Entries = test::MakeKraEntries(std::span<const uint8>(png));
-	mismatched.Entries[4].LocalName = std::string("mergedimage.pnG");
+	mismatched.Entries[4].LocalName = FString("mergedimage.pnG");
 	const struct
 	{
 		const char* Name;

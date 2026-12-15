@@ -363,7 +363,7 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 		const uint64 offset = zip.size();
 
 		// The local header (its sizes and CRC are never read: zero with a descriptor, all ones with the local ZIP64 extra).
-		const std::string& localName = entry.LocalName.value_or(entry.Name);
+		const FString localName = entry.LocalName.value_or(entry.Name);
 		AppendLe(zip, 0x04034B50u, 4u);
 		AppendLe(zip, entry.bLocalZip64Extra ? 45u : 20u, 2u);
 		AppendLe(zip, flags, 2u);
@@ -374,7 +374,7 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 		const uint32 localSize = entry.bLocalZip64Extra ? 0xFFFFFFFFu : 0u;
 		AppendLe(zip, entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(data.size())), 4u);
 		AppendLe(zip, entry.bDataDescriptor ? 0u : (entry.bLocalZip64Extra ? localSize : static_cast<uint32>(entry.Bytes.size())), 4u);
-		AppendLe(zip, static_cast<uint32>(localName.size()), 2u);
+		AppendLe(zip, localName.Len(), 2u);
 		AppendLe(zip, entry.bLocalZip64Extra ? 20u : 0u, 2u);
 		zip.insert(zip.end(), localName.begin(), localName.end());
 		if (entry.bLocalZip64Extra)
@@ -431,7 +431,7 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 		AppendLe(directory, entry.CentralCrc.value_or(crc), 4u);
 		AppendLe(directory, entry.bCentralZip64 ? 0xFFFFFFFFu : static_cast<uint32>(data.size()), 4u);
 		AppendLe(directory, entry.bCentralZip64 ? 0xFFFFFFFFu : static_cast<uint32>(usize), 4u);
-		AppendLe(directory, static_cast<uint32>(entry.Name.size()), 2u);
+		AppendLe(directory, entry.Name.Len(), 2u);
 		AppendLe(directory, static_cast<uint32>(extra.size()), 2u);
 		AppendLe(directory, 0u, 2u);
 		AppendLe(directory, 0u, 2u);
@@ -478,12 +478,13 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 	return zip;
 }
 
-std::vector<SZipEntrySpec> MakeKraEntries (std::optional<std::span<const uint8>> MergedPng, EZipEncoding Encoding, const std::string& Mimetype)
+std::vector<SZipEntrySpec> MakeKraEntries (std::optional<std::span<const uint8>> MergedPng, EZipEncoding Encoding, FStringView Mimetype)
 {
 	std::vector<SZipEntrySpec> entries;
-	if (!Mimetype.empty())
+	if (!Mimetype.IsEmpty())
 	{
-		entries.push_back(MakeEntry("mimetype", TextBytes(Mimetype.c_str()), EZipEncoding::Stored));
+		const std::span<const uint8> text = Mimetype.AsBytes();
+		entries.push_back(MakeEntry("mimetype", std::vector<uint8>(text.begin(), text.end()), EZipEncoding::Stored));
 	}
 	entries.push_back(MakeEntry("maindoc.xml", TextBytes("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DOC xmlns=\"http://www.calligra.org/DTD/krita\" "
 		"syntaxVersion=\"2.0\" kritaVersion=\"5.3.5\"><IMAGE width=\"64\" height=\"64\" mime=\"application/x-kra\" name=\"Unnamed\"/></DOC>\n"),

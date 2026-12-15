@@ -126,11 +126,10 @@ enum class EArchive : uint8
 bool ReadLocalHeader (CRangedReads& Reads, const SZipEntry& Entry, uint64& OutDataOffset, FString& Error)
 {
 	std::vector<uint8> header;
-	const uint64 length = (std::min)(uint64 { ZipLocalHeaderBytes } + Entry.Name.size(), Reads.GetSize() - Entry.LocalHeaderOffset);
+	const uint64 length = (std::min)(uint64 { ZipLocalHeaderBytes } + Entry.NameBytes, Reads.GetSize() - Entry.LocalHeaderOffset);
 	if (!Reads.Read(Entry.LocalHeaderOffset, length, header, Error))
 	{
-		Error = FString::Format("the local header of '{}' cannot be read: {}", FString::FromUtf8Lossy(FStringView(Entry.Name.data(), Entry.Name.size())),
-			Error);
+		Error = FString::Format("the local header of '{}' cannot be read: {}", Entry.Name, Error);
 		return false;
 	}
 	return ReadZipLocalHeader(header, Entry, Reads.GetSize(), OutDataOffset, Error) == EZipRead::Ok;
@@ -148,7 +147,7 @@ bool ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vector<ui
 	{
 		// Refused before its region is read (decision 5's cap).
 		Error = FString::Format("'{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB",
-			FString::FromUtf8Lossy(FStringView(Entry.Name.data(), Entry.Name.size())), Entry.UncompressedSize, Entry.CompressedSize,
+			Entry.Name, Entry.UncompressedSize, Entry.CompressedSize,
 			ZipEntryMaxBytes / (1024u * 1024u));
 		return false;
 	}
@@ -198,7 +197,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	}
 	if (count > 1u)
 	{
-		Error = FString::Format("it holds {} entries named {} at its root", count, std::string_view(KritaMergedImageName));
+		Error = FString::Format("it holds {} entries named {} at its root", count, FStringView(KritaMergedImageName));
 		return EArchive::Fault;
 	}
 
@@ -208,7 +207,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		if (mimetype->UncompressedSize > MaxMimetypeBytes || mimetype->CompressedSize > ZipPrefixInputBytes)
 		{
 			OutMimetypeWarning = FString::Format("its mimetype entry is {} bytes, not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
-				mimetype->UncompressedSize, std::string_view(KritaMimetype), std::string_view(OpenRasterMimetype), std::string_view(KritaMergedImageName));
+				mimetype->UncompressedSize, FStringView(KritaMimetype), FStringView(OpenRasterMimetype), FStringView(KritaMergedImageName));
 		}
 		else
 		{
@@ -218,12 +217,11 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 				Error = FString::Format("its mimetype entry cannot be read: {}", Error);
 				return EArchive::Fault;
 			}
-			const std::string_view text(reinterpret_cast<const char*>(value.data()), value.size());
-			if (text != KritaMimetype && text != OpenRasterMimetype)
+			const FStringView text(reinterpret_cast<const char*>(value.data()), value.size());
+			if (text != FStringView(KritaMimetype) && text != FStringView(OpenRasterMimetype))
 			{
 				OutMimetypeWarning = FString::Format("its mimetype is \"{}\", not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
-					FString::FromUtf8Lossy(FStringView(text.data(), text.size())), std::string_view(KritaMimetype), std::string_view(OpenRasterMimetype),
-					std::string_view(KritaMergedImageName));
+					FString::FromUtf8Lossy(text), FStringView(KritaMimetype), FStringView(OpenRasterMimetype), FStringView(KritaMergedImageName));
 			}
 		}
 	}
@@ -237,7 +235,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	std::vector<uint8> data;
 	if (!Reads.Read(dataOffset, (std::min)(merged->CompressedSize, uint64 { ZipPrefixInputBytes }), data, Error))
 	{
-		Error = FString::Format("its {} cannot be read: {}", std::string_view(KritaMergedImageName), Error);
+		Error = FString::Format("its {} cannot be read: {}", FStringView(KritaMergedImageName), Error);
 		return EArchive::Fault;
 	}
 	std::vector<uint8> prefix;
@@ -258,7 +256,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	if (!info.has_value())
 	{
 		const char* const reason = stbi_failure_reason();
-		Error = FString::Format("its {} is no image stb_image reads: {}", std::string_view(KritaMergedImageName),
+		Error = FString::Format("its {} is no image stb_image reads: {}", FStringView(KritaMergedImageName),
 			reason != nullptr ? FStringView(reason) : FStringView("unknown format"));
 		return EArchive::Fault;
 	}
@@ -315,7 +313,7 @@ public:
 		if (archive == EArchive::NoMergedImage)
 		{
 			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive has no {} at its root, the flattened "
-				"image a texture is built from: save it again from Krita, whose saves store one", std::string_view(KritaMergedImageName)), Imp011));
+				"image a texture is built from: save it again from Krita, whose saves store one", FStringView(KritaMergedImageName)), Imp011));
 			return false;
 		}
 		if (archive != EArchive::Ok)

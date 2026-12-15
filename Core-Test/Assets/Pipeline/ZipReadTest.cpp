@@ -113,7 +113,7 @@ TEST(ZipReadTest, TheDirectoryListsEveryEntryAndEachExtractsToTheBytesWritten)
 	for (size_t i = 0u; i < spec.Entries.size(); ++i)
 	{
 		const SZipEntry& entry = directory.Entries[i];
-		SCOPED_TRACE(entry.Name);
+		SCOPED_TRACE(entry.Name.CStr());
 		EXPECT_EQ(entry.Name, spec.Entries[i].Name);
 		EXPECT_EQ(entry.Method, spec.Entries[i].Encoding == test::EZipEncoding::Stored ? 0u : 8u);
 		EXPECT_EQ(entry.UncompressedSize, spec.Entries[i].Bytes.size());
@@ -176,7 +176,7 @@ TEST(ZipReadTest, ALocalHeaderWhoseNameOrMethodDiffersIsADamagedArchive)
 		spec.Entries.push_back(Entry("mergedimage.png", png, test::EZipEncoding::Stored));
 		if (bName)
 		{
-			spec.Entries[0].LocalName = std::string("mergedimage.pnG");
+			spec.Entries[0].LocalName = FString("mergedimage.pnG");
 		}
 		else
 		{
@@ -214,9 +214,9 @@ TEST(ZipReadTest, AFakeEndSignatureInsideAMaximalCommentIsPassedOver)
 	test::SZipSpec spec;
 	spec.Entries = test::MakeKraEntries(std::span<const uint8>(png));
 	// A 65535-byte comment holding an end record's signature, with a comment length that does not reach the end, near its end.
-	spec.Comment.assign(65535u, 'c');
-	const char fake[] = { 'P', 'K', 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-	spec.Comment.replace(65535u - 100u, sizeof(fake), fake, sizeof(fake));
+	spec.Comment.assign(65535u, uint8('c'));
+	const uint8 fake[] = { 'P', 'K', 5, 6, 0, 0, 0, 0, 1, 0, 1, 0, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	std::copy(std::begin(fake), std::end(fake), spec.Comment.begin() + (65535 - 100));
 	const std::vector<uint8> zip = test::MakeZip(spec);
 	ASSERT_EQ(GetZipTailBytes(zip.size()), ZipTailMaxBytes);
 	SZipDirectory first;

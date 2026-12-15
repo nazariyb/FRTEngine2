@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string_view>
-
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -27,11 +25,11 @@ namespace frt::assets
 inline constexpr FStringLiteral KritaTranslateBuilderName = "Translate:Texture.Krita";
 
 // The flattened image's entry name, at the archive's root.
-inline constexpr std::string_view KritaMergedImageName = "mergedimage.png";
+inline constexpr FStringLiteral KritaMergedImageName = "mergedimage.png";
 // The mimetype entry (optional: deflated, empty or not first in some real files) and the two values it may have.
-inline constexpr std::string_view KritaMimetypeName = "mimetype";
-inline constexpr std::string_view KritaMimetype = "application/x-krita";
-inline constexpr std::string_view OpenRasterMimetype = "image/openraster";
+inline constexpr FStringLiteral KritaMimetypeName = "mimetype";
+inline constexpr FStringLiteral KritaMimetype = "application/x-krita";
+inline constexpr FStringLiteral OpenRasterMimetype = "image/openraster";
 
 // The root `mergedimage.png` of Directory, with OutCount how many it has (more than one is a damaged archive): null when none.
 [[nodiscard]] FRT_CORE_API const SZipEntry* FindKritaMergedImage (const SZipDirectory& Directory, uint32& OutCount) noexcept;

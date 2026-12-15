@@ -48,19 +48,19 @@ EBuildResult TranslateKritaImage (IBuildContext& Context, SBuildOutputs& Out)
 	if (merged == nullptr)
 	{
 		Report(Context, Imp011, FString::Format("the archive has no {} at its root, the flattened image a texture is built from: save it again "
-			"from Krita, whose saves store one", std::string_view(KritaMergedImageName)));
+			"from Krita, whose saves store one", FStringView(KritaMergedImageName)));
 		return EBuildResult::Failed;
 	}
 	if (count > 1u)
 	{
 		Report(Context, Build001, FString::Format("the archive is damaged: it holds {} entries named {} at its root", count,
-			std::string_view(KritaMergedImageName)));
+			FStringView(KritaMergedImageName)));
 		return EBuildResult::Failed;
 	}
 	std::vector<uint8> png;
 	if (ExtractZipEntry(archive, *merged, png, error) != EZipRead::Ok)
 	{
-		Report(Context, Build001, FString::Format("its {} cannot be extracted: {}", std::string_view(KritaMergedImageName), error));
+		Report(Context, Build001, FString::Format("its {} cannot be extracted: {}", FStringView(KritaMergedImageName), error));
 		return EBuildResult::Failed;
 	}
 	if (Context.IsCancelled())

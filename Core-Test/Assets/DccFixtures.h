@@ -3,10 +3,10 @@
 #include <algorithm>
 #include <optional>
 #include <span>
-#include <string>
 #include <vector>
 
 #include "CoreTypes.h"
+#include "Containers/String.h"
 #include "Hash/Crc32.h"
 
 
@@ -134,12 +134,12 @@ enum class EZipEncoding : uint8
 // One entry of MakeZip, and the faults it can carry.
 struct SZipEntrySpec
 {
-	std::string Name;
+	FString Name;
 	std::vector<uint8> Bytes;
 	EZipEncoding Encoding = EZipEncoding::StoredBlocks;
 	uint16 ExtraFlags = 0u;                      // more general-purpose bits (bit 0: encrypted)
 	std::optional<uint16> Method;                // the method written in both headers instead of the encoding's (12: bzip2)
-	std::optional<std::string> LocalName;        // the local header's name, when it differs from the central directory's
+	std::optional<FString> LocalName;            // the local header's name, when it differs from the central directory's
 	std::optional<uint16> LocalMethod;           // the local header's method, when it differs
 	bool bLocalZip64Extra = false;               // a ZIP64 extra in the local header alone (Krita 5.2.2)
 	bool bDataDescriptor = false;                // bit 3: zero CRC and sizes in the local header, a descriptor after the data
@@ -156,7 +156,7 @@ struct SZipSpec
 {
 	std::vector<SZipEntrySpec> Entries;
 	bool bZip64End = false;          // a ZIP64 end record and locator, the end record's fields all ones
-	std::string Comment;             // the end record's comment (at most 65535 bytes)
+	std::vector<uint8> Comment;      // the end record's comment (at most 65535 bytes)
 };
 
 // The raw deflate stream of Bytes in Encoding (StoredBlocks or FixedHuffman).
@@ -168,7 +168,7 @@ struct SZipSpec
 // The entries of a Krita document around MergedPng (when given): `mimetype` (stored, first; Mimetype empty: none), maindoc.xml,
 // a layer, mergedimage.png in Encoding, a preview.
 [[nodiscard]] std::vector<SZipEntrySpec> MakeKraEntries (std::optional<std::span<const uint8>> MergedPng, EZipEncoding Encoding = EZipEncoding::StoredBlocks,
-	const std::string& Mimetype = "application/x-krita");
+	FStringView Mimetype = "application/x-krita");
 
 // A Krita document (.kra) whose mergedimage.png is MergedPng.
 [[nodiscard]] std::vector<uint8> MakeKra (std::span<const uint8> MergedPng, EZipEncoding Encoding = EZipEncoding::StoredBlocks);
