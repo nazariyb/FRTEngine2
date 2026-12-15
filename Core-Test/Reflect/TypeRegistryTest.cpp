@@ -661,7 +661,8 @@ TEST(TypeRegistryTest, TheImportFactsTypesDeriveExactlyTheStaticTagKeys)
 		{ "Channels", ETagType::Int64, ETagFlags::None }, { "HasAlpha", ETagType::Bool, ETagFlags::None } });
 	ExpectKeys("frt.Model", { { "MeshCount", ETagType::Int64, ETagFlags::None },
 		{ "MaterialCount", ETagType::Int64, ETagFlags::None }, { "ImageCount", ETagType::Int64, ETagFlags::None },
-		{ "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } });
+		{ "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None },
+		{ "BlenderVersion", ETagType::Name, ETagFlags::None } });   // M9c decision 35: appended
 	ExpectKeys("frt.Mesh", { { "VertexCount", ETagType::Int64, ETagFlags::None },
 		{ "TriangleCount", ETagType::Int64, ETagFlags::None } });
 	ExpectKeys("frt.InputActionMap", { { "Actions", ETagType::Name, ETagFlags::MultiValue } });
