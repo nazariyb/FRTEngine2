@@ -480,6 +480,34 @@ bool IsAtOrBelowResolved (const std::filesystem::path& Path, const std::filesyst
 	return IsAtOrBelow(NormalizePath(path), NormalizePath(directory));
 }
 
+std::filesystem::path GetListedSpelling (const std::filesystem::path& Absolute)
+{
+	// Each segment as FindFirstFileExW finds it in its parent: the listing's name, matched as NTFS matches a name (in any
+	// case; an 8.3 alias finds the long name it stands for). No link is followed: the path stays the one given, never its
+	// target's - a junction or symbolic link is listed as itself in its parent, and the segments below it as the listing
+	// through it spells them. A name with a wildcard in it cannot be on disk and would match another one: it is kept as
+	// given, as are the segments from the first one that is not found.
+	const std::filesystem::path normal = NormalizePath(Absolute);
+	std::filesystem::path listed = normal.root_path();
+	bool bListing = !listed.empty();
+	for (const std::filesystem::path& segment : normal.relative_path())
+	{
+		bListing = bListing && segment.native().find_first_of(L"*?<>\"") == std::filesystem::path::string_type::npos;
+		WIN32_FIND_DATAW found = {};
+		const HANDLE find = bListing ? FindFirstFileExW(windows::ToWin32Path(listed / segment).c_str(), FindExInfoBasic, &found,
+			FindExSearchNameMatch, nullptr, 0u) : INVALID_HANDLE_VALUE;
+		if (find == INVALID_HANDLE_VALUE)
+		{
+			bListing = false;
+			listed /= segment;
+			continue;
+		}
+		FindClose(find);
+		listed /= std::filesystem::path(found.cFileName);
+	}
+	return listed;
+}
+
 std::optional<SFileStat> Stat (const std::filesystem::path& Path, FString* OutError)
 {
 	const CScopedHandle handle(OpenForAttributes(Path));
