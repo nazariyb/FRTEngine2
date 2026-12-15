@@ -126,11 +126,22 @@ bool frt::test::RenameWithRetry (const std::filesystem::path& From, const std::f
 		{
 			return true;
 		}
+		// Only the refusal is the machine's: "Access is denied" and a sharing violation (both permission_denied). Any other
+		// error - From missing, a wrong directory, a folder over a non-empty one - is the test's, said at once as it is.
+		if (ec != std::errc::permission_denied)
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format("{} could not be renamed to {}: {}", FString::FromPath(From), FString::FromPath(To),
+					FString::FromUtf8Lossy(ec.message()));
+			}
+			return false;
+		}
 	}
 	if (OutError != nullptr)
 	{
 		*OutError = FString::Format("%TEMP% refusal: {} could not be renamed to {} after {} retries: {}", FString::FromPath(From),
-			FString::FromPath(To), Retries, FString(ec.message().c_str()));
+			FString::FromPath(To), Retries, FString::FromUtf8Lossy(ec.message()));
 	}
 	return false;
 }

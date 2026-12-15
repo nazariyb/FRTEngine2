@@ -428,3 +428,20 @@ TEST_F(FakeExternalToolTest, TheFakeToolImporterWritesItsIntermediateAndLabelsFr
 	EXPECT_TRUE(failed.Values.empty());
 #endif
 }
+
+// test::RenameWithRetry (TestCommon.h), every DCC test's rename or replace: a rename that works is done; one that fails for
+// another reason than the machine's refusal (here: no file to rename) fails at once with its own message, never called the
+// "%TEMP% refusal" that the run rules rerun rather than debug. Seen failing with every error retried and called the refusal.
+TEST_F(FakeExternalToolTest, RenameWithRetryCallsOnlyARefusedRenameTheTempRefusal)
+{
+	const std::filesystem::path renamed = Dir / FStringView("Перейменовано.faketool").ToPath();
+	FString error;
+	ASSERT_TRUE(test::RenameWithRetry(Source, renamed, &error)) << error.CStr();
+	EXPECT_TRUE(std::filesystem::exists(renamed));
+	EXPECT_FALSE(std::filesystem::exists(Source));
+
+	const std::filesystem::path missing = Dir / FStringView("Немає.faketool").ToPath();
+	EXPECT_FALSE(test::RenameWithRetry(missing, Dir / FStringView("Деінде.faketool").ToPath(), &error));
+	EXPECT_FALSE(error.Contains("%TEMP% refusal")) << error.CStr();
+	EXPECT_TRUE(error.Contains(FString::FromPath(missing).View())) << error.CStr();
+}
