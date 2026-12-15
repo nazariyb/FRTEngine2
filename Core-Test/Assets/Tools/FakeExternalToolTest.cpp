@@ -10,8 +10,9 @@
 //   one for EnsureIdentity when no process runs; a crash reports bCrashed and its retry's start; a start failure two starts,
 //   and the tool is unavailable from then on, with "could not start" in GetStatus' reason;
 // - Abort (AbortRunning) ends a request waiting out its DelayMs at once, Cancelled;
-// - mutate grows the named file inside the run; leaky bytes depend on the process's export count and nondeterministic bytes
-//   on every export's; canned exports report their inputs with the stat the script would take, missing ones included;
+// - mutate grows the named file inside the run, after the reported inputs were statted (an input it grows is reported with
+//   its stat from before); leaky bytes depend on the process's export count and nondeterministic bytes on every export's;
+//   canned exports report their inputs with the stat the script would take, missing ones included;
 // - DescribeToolUnavailable is empty for an available tool, the reason when there is one, else "<Name> not found: set
 //   `[Tools] <ExeSetting>=` in `Local/UserSettings.ini`";
 // - the fake tool importer's Translate runs the tool through IBuildContext::RunTool and writes its intermediate and its
@@ -388,6 +389,14 @@ TEST_F(FakeExternalToolTest, MutateLeakyNondeterministicAndCannedExportsDoWhatTh
 	ASSERT_EQ(result.PassThrough.size(), 1u);
 	EXPECT_EQ(result.PassThrough[0].File, "Wood.png");
 	EXPECT_EQ(result.Warnings, std::vector<FString> { "a scripted driver was left off" });
+
+	// Mutate of a reported input: it changes inside the run, after the script's stat, so the result holds the stat from before
+	// the change (decision 22's re-check sees the difference).
+	Fake.SetMutate(library, 1u);
+	ASSERT_EQ(tools.Run(MakeRequest(), result), EBuildResult::Ok);
+	ASSERT_EQ(result.Inputs.size(), 2u);
+	EXPECT_EQ(result.Inputs[0].Size, 3u) << "statted before the change";
+	EXPECT_EQ(platform::Stat(library)->Size, 4u) << "changed inside the run";
 #endif
 }
 

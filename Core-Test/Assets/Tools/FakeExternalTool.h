@@ -27,7 +27,8 @@
  *   one file, "export.gltf", holding the source's bytes;
  * - DelayMs before each reply (Abort ends the wait, and the request is Cancelled), and a request's DebugDelayMs on top;
  * - mutate (SetMutate): before replying, the fake appends one byte to the source or a named reported input, so a change of
- *   that file always lands inside the run, for as many requests as asked;
+ *   that file always lands inside the run, for as many requests as asked - after the reported inputs were statted, so an
+ *   input it changes is reported with its stat from before the change, as the script's os.stat would be (decision 22);
  * - nondeterministic (one byte more, from a counter of every export) and leaky (one byte more, the number of exports its
  *   process served before this one);
  * - outcomes (SetOutcome): exported, the tool's failure, a crash (bCrashed: the request ended two processes) and a start
@@ -40,8 +41,8 @@
 namespace frt::test
 {
 // What the fake answers a request of one source with (SetExport). Inputs are reported with the stat taken when the request
-// runs, as the export script takes it before Blender reads them (SToolInput: os.stat's size, nanoseconds since 1970 and file
-// index), with bExists false for a path that does not exist; RunTool fills the mount paths.
+// starts (before SetMutate's change), as the export script takes it before Blender reads them (SToolInput: os.stat's size,
+// nanoseconds since 1970 and file index), with bExists false for a path that does not exist; RunTool fills the mount paths.
 struct SFakeToolExport
 {
 	std::vector<assets::SToolFile> Files;

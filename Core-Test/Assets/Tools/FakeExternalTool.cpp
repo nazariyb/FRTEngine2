@@ -146,6 +146,19 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		return assets::EBuildResult::Cancelled;
 	}
 
+	// The canned export's inputs are statted first, as the export script stats them before Blender reads them (decision 22):
+	// a file Mutate changes below is reported with its stat from before the change.
+	const std::filesystem::path source = Request.Source.ToPath();
+	const auto canned = Exports.find(PathKey(source));
+	std::vector<assets::SToolInput> inputs;
+	if (canned != Exports.end())
+	{
+		for (const std::filesystem::path& input : canned->second.Inputs)
+		{
+			inputs.push_back(StatToolInput(input));
+		}
+	}
+
 	// Mutate: the file changes inside the run.
 	if (MutateRuns > 0u && !MutatePath.empty())
 	{
@@ -171,14 +184,10 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		return assets::EBuildResult::Failed;
 	}
 
-	const std::filesystem::path source = Request.Source.ToPath();
-	if (const auto canned = Exports.find(PathKey(source)); canned != Exports.end())
+	if (canned != Exports.end())
 	{
 		Out.Files = canned->second.Files;
-		for (const std::filesystem::path& input : canned->second.Inputs)
-		{
-			Out.Inputs.push_back(StatToolInput(input));
-		}
+		Out.Inputs = std::move(inputs);
 		Out.PassThrough = canned->second.PassThrough;
 		Out.Warnings = canned->second.Warnings;
 	}
