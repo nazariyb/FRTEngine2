@@ -140,8 +140,8 @@ struct SImporterTableRow
  * The external tool Importer's Translate runs (M9c decision 51): its Core row's ExternalTool, else the tool the test seam
  * names for the importer that seam names (SetTranslateRowForTest's ExternalTool); empty when it runs none. The one reader of
  * the column: the per-tool admission and the Tool key record (the build service), the record stamp (MakeRecordAnalyzeStamp),
- * the plan (GetRecordBuildPlan) and the tool importers ask it. The view is of static storage, or of the seam's, which lives
- * until the seam changes. Any thread.
+ * the plan (GetRecordBuildPlan) and the tool importers ask it. The view is of static storage, or of the seam's, which a
+ * seam change retires and never frees, so a reader on any thread keeps it valid. Any thread.
  */
 [[nodiscard]] FRT_CORE_API FStringView GetExternalTool (const SImporterDesc& Importer);
 
@@ -154,7 +154,8 @@ struct SBuilderKeyVersion;
  * row of Assets/BuilderVersions.inl (the step's version lookup asks FindTranslateRowForTest for a name the table lacks, and
  * refuses one neither answers with BUILD003), and, when ExternalTool is not empty, that external tool (GetExternalTool; M9c
  * decision 51) as if its row named it. An empty Importer withdraws the seam. One seam at a time; main thread, while nothing
- * builds. Dev only. CScopedTranslateRowForTest withdraws it at the end of its scope.
+ * builds (a replaced seam is retired, never freed: a registry or build worker still reading it reads what it was). Dev only.
+ * CScopedTranslateRowForTest withdraws it at the end of its scope.
  */
 FRT_CORE_API void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version,
 	FStringView ExternalTool = {});

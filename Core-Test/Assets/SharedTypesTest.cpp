@@ -5,6 +5,7 @@
 // answer and recomputed from the formula its header documents.
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <set>
 #include <span>
 #include <tuple>
@@ -984,7 +985,8 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 
 // M9c decision 51: an importer's external tool is its Core row's ExternalTool column - empty in every row until M9c's
 // Model.Blender - else the one the dev seam names for its test importer, for the seam's scope only; GetExternalTool is its
-// one reader. Seen failing with GetExternalTool ignoring the seam (the test importer answered empty).
+// one reader, and a view of the seam's stays valid after the seam changes. Seen failing with GetExternalTool ignoring the
+// seam (the test importer answered empty), and in Debug with a replaced seam freed (the held view read the freed fill).
 TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
 {
 	for (const SImporterDesc& importer : GetImporters())
@@ -1010,5 +1012,15 @@ TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
 		EXPECT_TRUE(GetExternalTool(game).IsEmpty()) << "a seam that names no tool";
 	}
 	EXPECT_TRUE(GetExternalTool(game).IsEmpty()) << "withdrawn with its scope";
+
+	// A view a reader holds (a registry worker's stamp) stays valid when the main thread changes the seam: the replaced seam
+	// is retired, never freed.
+	std::optional<CScopedTranslateRowForTest> held;
+	held.emplace("Test.ToolTranslated", "Translate:Test.Tool", SBuilderKeyVersion {}, "FakeTool");
+	const FStringView view = GetExternalTool(game);
+	held.reset();
+	held.emplace("Test.Other", "Translate:Test.Other", SBuilderKeyVersion {}, "OtherTool");
+	EXPECT_EQ(view, FStringView("FakeTool")) << "the view of a replaced seam reads what it was";
+	held.reset();
 #endif
 }

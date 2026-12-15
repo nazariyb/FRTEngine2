@@ -7,8 +7,10 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <new>
 #include <type_traits>
+#include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
@@ -799,7 +801,9 @@ FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Nam
 #if FRT_WITH_DEV_TOOLS
 namespace
 {
-// SetTranslateRowForTest's seam: replaced and freed on the main thread while nothing builds.
+// SetTranslateRowForTest's seam: replaced on the main thread while nothing builds. A replaced seam is retired, never freed
+// (RetiredTranslateSeams): a reader on another thread - a registry worker's GetExternalTool for a record's stamp, a build
+// worker's GetTranslateBuilder - may still hold it, and GetExternalTool's view borrows its storage. Tests make few.
 struct STranslateSeam
 {
 	FString Importer;
@@ -809,11 +813,20 @@ struct STranslateSeam
 };
 
 std::atomic<const STranslateSeam*> TranslateSeam { nullptr };
+
+std::vector<std::unique_ptr<const STranslateSeam>>& RetiredTranslateSeams ()
+{
+	static std::vector<std::unique_ptr<const STranslateSeam>> retired;   // the main thread's alone (the seam's rule)
+	return retired;
+}
 }
 
 void SetTranslateRowForTest (FStringView Importer, FStringView TranslateBuilder, const SBuilderKeyVersion& Version, FStringView ExternalTool)
 {
-	delete TranslateSeam.exchange(nullptr, std::memory_order_acq_rel);
+	if (const STranslateSeam* const replaced = TranslateSeam.exchange(nullptr, std::memory_order_acq_rel))
+	{
+		RetiredTranslateSeams().emplace_back(replaced);
+	}
 	if (Importer.IsEmpty())
 	{
 		return;
