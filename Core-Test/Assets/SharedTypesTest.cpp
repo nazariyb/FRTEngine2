@@ -687,10 +687,14 @@ TEST(SharedTypesTest, AnAnalyzeStampWithoutAToolTermIsTheStampOfBeforeTheToolTer
 	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 1u), MakeAnalyzeStamp(*version, analyzeHash, 0u));
 	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 2u), MakeAnalyzeStamp(*version, analyzeHash, 1u));
 
-	// The record stamp of every Core importer: none names an external tool yet, so it is the stamp without a term.
+	// The record stamp of every Core importer without an external tool (every one until M9c's Model.Blender names Blender) is
+	// the stamp without a term.
 	for (const SImporterDesc& importer : GetImporters())
 	{
-		EXPECT_EQ(MakeRecordAnalyzeStamp(importer, analyzeHash), MakeAnalyzeStamp(importer.AnalyzeVersion, analyzeHash)) << importer.Name.GetData();
+		if (GetExternalTool(importer).IsEmpty())
+		{
+			EXPECT_EQ(MakeRecordAnalyzeStamp(importer, analyzeHash), MakeAnalyzeStamp(importer.AnalyzeVersion, analyzeHash)) << importer.Name.GetData();
+		}
 	}
 }
 

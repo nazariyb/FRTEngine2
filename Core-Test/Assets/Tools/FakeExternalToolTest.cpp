@@ -172,11 +172,15 @@ TEST_F(FakeExternalToolTest, TheSeamsToolIsLocatedOnceAndRunsItsRequests)
 	GTEST_SKIP() << "the seam is a dev tool";
 #else
 	CExternalTools& tools = CExternalTools::Get();
+	// No setting and no place to look (no Program Files, no Steam): Blender is found nowhere, on any machine, the stub's or
+	// piece T's locate alike.
+	tools.Configure(SToolSettings {});
+	tools.SetLocatorRootsForTest(SToolLocatorRoots {});
 	const SToolStatus blender = tools.GetStatus("Blender");
-	EXPECT_FALSE(blender.bAvailable) << "the stub runs no tool until piece T";
-	EXPECT_FALSE(blender.Reason.IsEmpty());
+	EXPECT_FALSE(blender.bAvailable) << "found nowhere";
+	EXPECT_FALSE(DescribeToolUnavailable(blender).IsEmpty());
 	EXPECT_FALSE(tools.GetStatus("NoSuchTool").bAvailable);
-	EXPECT_EQ(tools.GetStatus("FakeTool").Reason, "no external tool is named 'FakeTool'");
+	EXPECT_TRUE(tools.GetStatus("FakeTool").Reason.Contains("FakeTool")) << "a name no tool has, said so";
 
 	tools.SetToolForTest(&Fake);
 	const SToolStatus status = tools.GetStatus("faketool");   // the portable fold

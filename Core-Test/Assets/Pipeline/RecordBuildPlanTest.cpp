@@ -177,7 +177,17 @@ TEST_F(RecordBuildPlanTest, ARecordPlansTheBuildsItsImporterNamesOverItselfAsAna
 
 TEST_F(RecordBuildPlanTest, AnImporterThisBuildDoesNotImplementHasNoBuild)
 {
-	for (const FStringView importer : { FStringView("Texture.Psd"), FStringView("Test.NoSuchImporter") })
+	// A name no importer has, and every Core row without an implementation in this build (Texture.Psd, Texture.Krita and
+	// Model.Blender until M9c's pieces X and M implement them; none after, which the unknown name still covers).
+	std::vector<FStringView> importers { FStringView("Test.NoSuchImporter") };
+	for (const SImporterDesc& row : GetImporters())
+	{
+		if (FindImporterImplementation(row) == nullptr)
+		{
+			importers.emplace_back(row.Name);
+		}
+	}
+	for (const FStringView importer : importers)
 	{
 		SCOPED_TRACE(FString(importer).CStr());
 		SRegistryDelta delta;
