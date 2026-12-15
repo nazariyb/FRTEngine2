@@ -31,12 +31,15 @@
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/PendingLabels.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
@@ -86,6 +89,13 @@ struct CAssetStage::SImpl
 	std::unique_ptr<assets::CRegistryCatalog> RegistryCatalog;
 	assets::CDdcChunkSource* DdcSource = nullptr;
 	std::unique_ptr<assets::CBuildService> BuildService;
+	// M9c: what the process's external tools were configured with, the project service's pending-label resolver
+	// (decision 30), and the availability watch's last view (decision 38): the tools' generation, and each tool's
+	// availability as the watch or its `[assets] tools:` line last saw it.
+	assets::SToolSettings ToolSettings;
+	std::unique_ptr<assets::CPendingLabels> PendingLabels;
+	uint64 ToolGeneration = 0u;
+	std::unordered_map<FString, bool> ToolAvailability;
 
 	// ---- Cooked ----
 	std::unique_ptr<assets::CCookedRegistry> Cooked;
@@ -230,6 +240,80 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 }
 
 #if FRT_WITH_DEV_TOOLS
+/**
+ * The process's external tools as a dev host configures them (M9c decisions 14, 15 and 17): [Tools] BlenderExe= (used as
+ * given: Local/UserSettings.ini, or -Tools:BlenderExe=), ToolIdleExitSec and ToolTimeoutSec, the DDC root for the tools'
+ * process and export directories and their identity cache, and one Blender process: the editor and every game dev host run
+ * one, whatever [Tools] BlenderProcesses says (AssetTool alone reads it).
+ */
+assets::SToolSettings ReadToolSettings (const config::CConfig& Config, const assets::CDerivedDataCache* Ddc)
+{
+	assets::SToolSettings tools;
+	tools.BlenderExe = Config.Get("Tools", "BlenderExe", FStringView());
+	tools.BlenderProcesses = 1u;
+	tools.IdleExitSec = Config.Get("Tools", "ToolIdleExitSec", tools.IdleExitSec);
+	tools.TimeoutSec = Config.Get("Tools", "ToolTimeoutSec", tools.TimeoutSec);
+	if (Ddc != nullptr)
+	{
+		tools.DdcRoot = Ddc->GetRoot();
+	}
+	return tools;
+}
+
+/**
+ * Decision 40's line, once per tool, when a commit first brings a record of an importer that runs it (the record's stamp
+ * located the tool, so its status answers without a locate): the executable and the identity's version, or why it is
+ * unavailable (IMP010's text). The availability it shows is the watch's starting point.
+ */
+void LogToolLine (CAssetStage::SImpl& Stage, FStringView Tool)
+{
+	const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(Tool);
+	Stage.ToolAvailability.try_emplace(FString(Tool), status.bAvailable);
+	if (status.bAvailable)
+	{
+		log::Info(log::Assets, "tools: {} {} {}", Tool, status.Exe,
+			status.Identity.has_value() ? status.Identity->Version : FString("(its version is learnt at its first export)"));
+	}
+	else
+	{
+		log::Info(log::Assets, "tools: {} unavailable ({}): {}", Tool, FormatDiagnosticCode(assets::Imp010), assets::DescribeToolUnavailable(status));
+	}
+}
+
+/**
+ * Decision 38's availability watch, in the asset tick: one integer compare (CExternalTools::GetGeneration) while nothing
+ * changed. When the generation moved, each tool whose records the registry holds (the resolver's) is asked for its status
+ * (located already: never a locate), and when its availability differs from the one last seen (unknown counts as
+ * different), the records of every importer that runs it are analyzed again, now with the tool's new answer: a .blend
+ * becomes ImporterUnavailable, or is analyzed again with its tool. A Reconfigure and a tool that could not start (decision 18)
+ * are what move it while a host runs.
+ */
+void WatchToolAvailability (CAssetStage::SImpl& Stage)
+{
+	assets::CExternalTools& tools = assets::CExternalTools::Get();
+	const uint64 generation = tools.GetGeneration();
+	if (generation == Stage.ToolGeneration || Stage.PendingLabels == nullptr || Stage.Registry == nullptr)
+	{
+		return;
+	}
+	Stage.ToolGeneration = generation;
+	for (auto& [tool, bLastAvailable] : Stage.ToolAvailability)
+	{
+		const bool bAvailable = tools.GetStatus(tool.View()).bAvailable;
+		if (bAvailable == bLastAvailable)
+		{
+			continue;
+		}
+		bLastAvailable = bAvailable;
+		for (const FString& importer : Stage.PendingLabels->GetImportersOf(tool.View()))
+		{
+			const uint32 files = Stage.Registry->RequestAnalyzeImporter(importer.View());
+			log::Info(log::Assets, "tools: {} is {} now: {} file(s) of {} analyzed again", tool, bAvailable ? "available" : "unavailable", files,
+				importer);
+		}
+	}
+}
+
 // M8 decision 31's exit line of the installed GpuTextures pool (ITexturePool::GetStats, so the stage needs no pool header),
 // once per stage; nothing without a pool (headless hosts, a renderer already detached).
 void LogTexturesLine (CAssetStage::SImpl& Stage)
@@ -603,6 +687,11 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	{
 #if FRT_WITH_DEV_TOOLS
 		frt_assert(s.Desc.Mounts != nullptr);
+		// M9c: the external tools before the registry's first Analyze, whose stamp of a tool importer's file asks a tool's
+		// status (MakeRecordAnalyzeStamp), and before the build service.
+		s.ToolSettings = ReadToolSettings(config, s.Desc.Ddc);
+		assets::CExternalTools::Get().Configure(s.ToolSettings);
+		s.ToolGeneration = assets::CExternalTools::Get().GetGeneration();
 		if (!s.Desc.ProjectDir.empty() && config.Get("Assets", "Registry", true))
 		{
 			if (!StartProjectRegistry(s))
@@ -689,6 +778,11 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 		{
 			log::Warning(log::Assets, "no build service ({}): data assets, tables and raw files cannot build", error);
 		}
+		else if (!s.bPrivateRegistry)
+		{
+			// M9c decision 30: the project service's pending-label resolver (the private /Engine registry holds no DCC file).
+			s.PendingLabels = std::make_unique<assets::CPendingLabels>(*s.Registry, *s.BuildService);
+		}
 	}
 #endif
 
@@ -769,6 +863,16 @@ void CAssetStage::Pump (uint64 Frame)
 	// The registry's commits and the build service's tick are the full Pump's step 2 (the catalog's Tick): nothing else
 	// pumps the registry.
 	CStreamableManager::CEngineAccess(*s.Manager).Pump(assets::SPumpParams { Frame, s.FinalizeBudgetMs });
+#if FRT_WITH_DEV_TOOLS
+	// M9c: what the commits brought - decision 40's tools line, the pending labels' asks (decision 30) - then decision 38's
+	// availability watch. Nothing of it runs where no mount holds a tool importer's file.
+	if (s.PendingLabels != nullptr)
+	{
+		s.PendingLabels->DrainToolsMet([&s] (FStringView Tool) { LogToolLine(s, Tool); });
+		s.PendingLabels->Tick();
+	}
+	WatchToolAvailability(s);
+#endif
 	if (s.bIdleLineLogged)
 	{
 		return;
@@ -933,6 +1037,10 @@ void CAssetStage::ShutDown ()
 		// for what runs (its completions destroyed), then every slot unloads through its type - dependents before their hard
 		// dependencies, before any type registry or default instance goes; in Release the only release of game payloads.
 		s.Dispatcher->DrainForBarrier();
+#if FRT_WITH_DEV_TOOLS
+		// M9c decision 18: an export still running would hold the drain for up to ToolTimeoutSec; it ends now, unretried.
+		assets::CExternalTools::Get().AbortRunning();
+#endif
 		s.Desc.Pool->CancelAllAndDrain();
 		uint32 gamePayloads = 0u;
 		const double chargedMiB = ChargedMiB(*s.Manager);
@@ -990,7 +1098,15 @@ void CAssetStage::ShutDown ()
 			"imports", counters.Builds, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, counters.StateHits, counters.StateAppends,
 			assets::GetImagesDecodedCount(), counters.Translated, assets::GetModelImportsCount());
 	}
+	s.PendingLabels.reset();   // its hook is the service's
 	s.BuildService.reset();
+	// M9c decisions 14 and 18: the tools stop once no build service can ask them (a stage with none - cooked mode, no DDC -
+	// started none), then the line verify reads in every host: a host whose mounts hold no tool's file located none.
+	assets::CExternalTools& tools = assets::CExternalTools::Get();
+	tools.Shutdown();
+	const assets::SExternalToolCounters toolCounters = tools.GetCounters();
+	log::Info(log::Assets, "tools: located {} started {} exports {} retries {} kills {}", toolCounters.Locates, toolCounters.Starts,
+		toolCounters.Exports, toolCounters.Retries, toolCounters.Kills);
 #endif
 	s.Dispatcher.reset();
 	s.DdcSource = nullptr;
@@ -1093,6 +1209,13 @@ assets::CLoadSet& CAssetStage::GetGlobalAssets () const
 	frt_assert(Impl->GlobalSet != nullptr);
 	return *Impl->GlobalSet;
 }
+
+#if FRT_WITH_DEV_TOOLS
+const assets::SToolSettings& CAssetStage::GetToolSettings () const noexcept
+{
+	return Impl->ToolSettings;
+}
+#endif
 
 EAssetStageMode CAssetStage::GetMode () const noexcept
 {
