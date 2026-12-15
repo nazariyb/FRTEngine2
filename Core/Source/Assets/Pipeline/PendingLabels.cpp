@@ -65,6 +65,9 @@ struct CPendingLabels::SImpl
 	std::map<uint64, SEntry> Entries;        // by the record's id64; ordered, so Tick asks in a stable order
 	std::set<FString> ToolsMet;              // every tool a commit brought, once each
 	std::map<FString, std::set<FString>> ToolImporters;   // each tool's importers, as the commits brought their records
+	// Each importer name a commit brought, with the tool its importer runs (empty: none, or no such importer): looked up once
+	// per name, so a commit of thousands of records of importers without a tool costs a compare each.
+	std::vector<std::pair<FString, FString>> ImporterTools;
 	std::vector<FString> ToolsToTell;        // ... not drained yet
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
@@ -94,26 +97,39 @@ struct CPendingLabels::SImpl
 		ToolImporters[FString(Tool)].emplace(Importer);
 	}
 
+	// The tool Importer runs (empty for none), asked once per importer name.
+	[[nodiscard]] FStringView ToolOf (FStringView Importer)
+	{
+		for (const auto& [name, tool] : ImporterTools)
+		{
+			if (name.View() == Importer)
+			{
+				return tool.View();
+			}
+		}
+		const SImporterDesc* const importer = FindImporter(Importer);
+		ImporterTools.emplace_back(FString(Importer), importer != nullptr ? FString(GetExternalTool(*importer)) : FString());
+		return ImporterTools.back().second.View();
+	}
+
 	// The record at MountPath as the live view holds it now: held while it is LabelsPending and its tool is available,
 	// dropped otherwise.
 	void Update (FStringView MountPath)
 	{
 		const CRegistryView& view = Registry.Live();
 		const std::optional<SStoredFile> stored = FindStoredFile(view, MountPath);
-		SAssetData data;
-		if (!stored || !stored->Record.IsValid() || !view.GetRecord(stored->Record, data))
+		if (!stored || !stored->Record.IsValid())
 		{
 			return;
 		}
-		const SImporterDesc* const importer = FindImporter(stored->Importer);
-		const FStringView tool = importer != nullptr ? GetExternalTool(*importer) : FStringView();
+		const FStringView tool = ToolOf(stored->Importer);
 		if (tool.IsEmpty())
 		{
 			return;
 		}
-		NoteTool(tool, FStringView(importer->Name));
-		const uint64 id = data.Id64.Value;
-		if (!HasAnyFlags(data.Flags, ERecordFlags::LabelsPending) || !CExternalTools::Get().GetStatus(tool).bAvailable)
+		NoteTool(tool, stored->Importer);
+		const uint64 id = MakeAssetId64(SAssetId { stored->Guid, 0u }).Value;
+		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending) || !CExternalTools::Get().GetStatus(tool).bAvailable)
 		{
 			if (Entries.erase(id) != 0u)
 			{
@@ -124,7 +140,7 @@ struct CPendingLabels::SImpl
 		const SAskedStat stat = StatOf(*stored);
 		const auto [it, bNew] = Entries.try_emplace(id);
 		SEntry& entry = it->second;
-		entry.MountPath = data.MountPath;
+		entry.MountPath = FString(MountPath);
 		entry.Tool = FString(tool);
 		if (bNew || !(entry.Stat == stat))
 		{
