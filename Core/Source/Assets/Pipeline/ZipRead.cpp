@@ -222,6 +222,12 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 		}
 		if (zip64End < tailStart)
 		{
+			if (FileSize - zip64End > ZipDirectoryMaxBytes + ZipTailMaxBytes)
+			{
+				OutError = FString::Format("the ZIP64 end record lies {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
+					FileSize - zip64End, (ZipDirectoryMaxBytes + ZipTailMaxBytes) / (1024u * 1024u));
+				return false;
+			}
 			Out.TailBytesNeeded = FileSize - zip64End;
 			OutError = FString::Format("the ZIP64 end record lies {} bytes before the file's end, before the bytes read", FileSize - zip64End);
 			return false;
@@ -259,10 +265,10 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 	}
 	if (directoryOffset < tailStart)
 	{
-		if (directorySize > ZipDirectoryMaxBytes)
+		if (directorySize > ZipDirectoryMaxBytes || FileSize - directoryOffset > ZipDirectoryMaxBytes + ZipTailMaxBytes)
 		{
-			OutError = FString::Format("the central directory is {} bytes: FRT reads at most {} MiB of one", directorySize,
-				ZipDirectoryMaxBytes / (1024u * 1024u));
+			OutError = FString::Format("the central directory is {} bytes, {} bytes before the file's end: FRT reads at most {} MiB of a file's end",
+				directorySize, FileSize - directoryOffset, (ZipDirectoryMaxBytes + ZipTailMaxBytes) / (1024u * 1024u));
 			return false;
 		}
 		Out.TailBytesNeeded = FileSize - directoryOffset;

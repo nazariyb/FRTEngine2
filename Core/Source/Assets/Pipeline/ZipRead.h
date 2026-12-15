@@ -36,8 +36,9 @@ inline constexpr uint64 ZipTailMaxBytes = 65535u + 22u + 20u + 56u;
 {
 	return FileSize < ZipTailMaxBytes ? FileSize : ZipTailMaxBytes;
 }
-// The most of a file's end ReadZipDirectory asks for when the central directory starts before the tail it was given
-// (SZipDirectory::TailBytesNeeded): a directory past this is refused (about 700 000 entries of Krita's names).
+// The largest central directory ReadZipDirectory asks for when it starts before the tail it was given
+// (SZipDirectory::TailBytesNeeded; about 700 000 entries of Krita's names): a larger one, or one - or a ZIP64 end record - that
+// lies further than this and ZipTailMaxBytes from the file's end, is refused, so a damaged offset never asks for the file.
 inline constexpr uint64 ZipDirectoryMaxBytes = 64ull * 1024u * 1024u;
 // The largest entry extracted (decision 5): an entry over it is refused before anything is allocated. Under INT_MAX, stb's
 // int lengths. The largest merged image seen on this PC is 69.7 MB; the Texture builder's own limits refuse what it

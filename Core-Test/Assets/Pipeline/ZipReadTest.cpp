@@ -8,6 +8,7 @@
 // - a ZIP64 end record is honoured; the end record is the last signature whose comment reaches the file's end (a fake one in
 //   a 65535-byte comment is passed over); a central directory that starts before the tail given asks for the longer tail it
 //   needs (TailBytesNeeded) and reads from it;
+// - an end record pointing further back than ZipDirectoryMaxBytes and the tail is refused, never asked for;
 // - a ZIP64 extra whose offset plus size wraps 2^64, a truncated central directory and a bad CRC are damaged; an entry claiming
 //   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); encryption and method 12 are
 //   Unsupported, naming the method; two root entries of one name are counted;
@@ -302,6 +303,23 @@ TEST(ZipReadTest, AWrappingZip64ExtraATruncatedDirectoryAndABadCrcAreDamaged)
 		const std::span<const uint8> cut = std::span<const uint8>(zip).first(zip.size() - 10u);
 		EXPECT_FALSE(ReadZipDirectory(cut, cut.size(), directory, error));
 	}
+}
+
+// A damaged end record must not make the importer read the file: a directory (or a ZIP64 end record) further from the end
+// than ZipDirectoryMaxBytes and the tail is refused, never asked for.
+TEST(ZipReadTest, AnEndRecordThatPointsFarBackIsRefusedNotAskedFor)
+{
+	test::SZipSpec spec;
+	spec.Entries.push_back(Entry("big.bin", std::vector<uint8>(static_cast<size_t>(ZipDirectoryMaxBytes + 2u * ZipTailMaxBytes), uint8(0)), test::EZipEncoding::Stored));
+	std::vector<uint8> zip = test::MakeZip(spec);
+	// The end record's directory offset moved to the file's start, where the local header is.
+	const size_t end = zip.size() - 22u;
+	zip[end + 16u] = zip[end + 17u] = zip[end + 18u] = zip[end + 19u] = 0u;
+	SZipDirectory directory;
+	FString error;
+	EXPECT_FALSE(ReadZipDirectory(std::span<const uint8>(zip).last(ZipTailMaxBytes), zip.size(), directory, error));
+	EXPECT_EQ(directory.TailBytesNeeded, 0u) << "refused, not asked for";
+	EXPECT_TRUE(error.Contains("FRT reads at most")) << error.CStr();
 }
 
 // Decision 5: the cap is checked before any allocation, and so are encryption and the method.
