@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "BuildConfig.h"
@@ -11,6 +12,8 @@
 #include "CoreTypes.h"
 #include "Assets/Tools/ExternalTool.h"
 #include "Containers/String.h"
+#include "Hash/StableHash.h"
+#include "Platform/Process.h"
 
 
 /**
@@ -89,11 +92,21 @@ struct SExternalToolCounters
 };
 
 #if FRT_WITH_DEV_TOOLS
-// SetLocatorRootsForTest's roots: where auto-detect looks instead of the platform's Program Files and Steam folders.
+/**
+ * SetLocatorRootsForTest's roots: where auto-detect looks instead of the platform's Program Files and Steam folders. With
+ * ExeOverride set, a tool of the code list is located at that executable instead, whatever the roots and its setting say,
+ * and its processes start with PrependArguments before the tool's own command line - T's `fake-blender` child mode:
+ * Core-Test.exe with "--frt-test-child=fake-blender", so the bridge under test is the real one. Versions gives the file
+ * version a candidate reports instead of its version resource (by its path, compared as NormalizePath compares), for the
+ * locate's ordering and its minimum-version check.
+ */
 struct SToolLocatorRoots
 {
 	std::vector<std::filesystem::path> ProgramFiles;
 	std::optional<std::filesystem::path> SteamRoot;
+	std::filesystem::path ExeOverride;
+	std::vector<FString> PrependArguments;
+	std::vector<std::pair<std::filesystem::path, platform::SFileVersion>> Versions;
 };
 #endif
 
@@ -153,8 +166,9 @@ public:
 	 * withdraws it. The tool must outlive the seam. Owner thread, while no Run is in flight.
 	 */
 	void SetToolForTest (IExternalTool* Tool);
-	// Tests (dev only): auto-detect looks in Roots instead of the platform's Program Files and Steam folders; nullopt gives
-	// the platform's back. Located state is dropped. Owner thread.
+	// Tests (dev only): auto-detect looks in Roots instead of the platform's Program Files and Steam folders (and, with its
+	// ExeOverride, locates every tool there; SToolLocatorRoots); nullopt gives the platform's back. Located state is dropped.
+	// Owner thread.
 	void SetLocatorRootsForTest (std::optional<SToolLocatorRoots> Roots);
 	// Tests (dev only): kills every process of every tool, as a crash would, and returns how many it ended.
 	uint32 KillProcessesForTest ();
