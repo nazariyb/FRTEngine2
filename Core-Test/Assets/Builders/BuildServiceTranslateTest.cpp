@@ -93,6 +93,8 @@
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/FakeExternalTool.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -2136,6 +2138,21 @@ EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
 	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Background)) != EEnsureResult::Building; }, 30.0);
 	return result;
 }
+
+#if FRT_WITH_DEV_TOOLS
+// The tool the seam's "FakeTool" names, for a case's scope: the fake tool (CExternalTools::SetToolForTest), so a tool step
+// finds the tool and its identity as every tool test's does (piece S keys such a step with it); the tools reset however the
+// case ends, as every tool test's TearDown resets them.
+struct SFakeToolSeam
+{
+	SFakeToolSeam () { CExternalTools::Get().SetToolForTest(&Tool); }
+	~SFakeToolSeam () { CExternalTools::Get().ResetForTest(); }
+	SFakeToolSeam (const SFakeToolSeam&) = delete;
+	SFakeToolSeam& operator= (const SFakeToolSeam&) = delete;
+
+	test::CFakeExternalTool Tool;
+};
+#endif
 }
 
 // EnsureTranslate builds the record's Translate step and nothing else: Building, then Ready, the importer translating once and
@@ -2148,6 +2165,7 @@ TEST_F(BuildServiceTranslateTest, EnsureTranslateBuildsTheTranslateStepAloneAndA
 #if FRT_WITH_DEV_TOOLS
 	Seam.reset();
 	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
 #endif
 	StartRegistry();
 	CBuildService& service = MakeService();
@@ -2187,6 +2205,7 @@ TEST_F(BuildServiceTranslateTest, AFailedTooledTranslateTellsTheHookFailed)
 #if FRT_WITH_DEV_TOOLS
 	Seam.reset();
 	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
 #endif
 	StartRegistry();
 	CBuildService& service = MakeService();
