@@ -2355,7 +2355,18 @@ struct CBuildService::SImpl
 	// re-enter the scheduler.
 	TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> TranslateReadyHook;
 	std::vector<std::pair<SAssetId64, EEnsureResult>> TranslateReadyEvents;
-	uint32 ResolveDepth = 0u;
+	// EnsureTranslate's calls made inside the resolve (MakePlan's escalation of a need resolved there), by record with the
+	// highest priority asked: made at the next commit point outside it, where calling the scheduler is safe.
+	std::vector<std::pair<SAssetId64, EBuildPriority>> DeferredTranslates;
+	uint32 ResolveDepth = 0u;   // Resolve frames on the stack (SResolveScope)
+	struct SResolveScope
+	{
+		explicit SResolveScope (uint32& InDepth) : Depth(InDepth) { ++Depth; }
+		~SResolveScope () { --Depth; }
+		SResolveScope (const SResolveScope&) = delete;
+		SResolveScope& operator= (const SResolveScope&) = delete;
+		uint32& Depth;
+	};
 	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
 	// scheduler or a worker destroys it, so a run a worker popped but has not started yet is counted too.
 	std::shared_ptr<std::atomic<uint32>> LiveSteps = std::make_shared<std::atomic<uint32>>(0u);
@@ -3059,6 +3070,10 @@ struct CBuildService::SImpl
 
 	std::optional<SBuildStep> Resolve (FStringView Key)
 	{
+		// Inside the scheduler (its Request or HandleNeed): CommitUpstreamRuns tells the translate-ready hook nothing here, and
+		// EnsureTranslate - MakePlan's escalation of a LabelsPending record (M9c decision 30) - calls nothing of the scheduler
+		// (ResolveDepth); both act at the next commit point outside.
+		const SResolveScope resolving(ResolveDepth);
 		std::shared_ptr<SStepRun> run;
 		if (const auto pending = Pending.find(FString(Key)); pending != Pending.end())
 		{
@@ -3070,9 +3085,7 @@ struct CBuildService::SImpl
 			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then), from
 			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
 			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
-			++ResolveDepth;
 			CommitUpstreamRuns();
-			--ResolveDepth;
 			SPlanResult plan = MakePlan(*id, EStepKind::Store);
 			if (!plan.Run)
 			{
@@ -3106,9 +3119,7 @@ struct CBuildService::SImpl
 			// A record's Translate step its steps need (GetIntermediate, M9a decision 12), planned now with what its state arms
 			// (a repair, a Retry), which it takes. Never requested: its run commits its entry itself - and the commit of its last
 			// run may still be queued, which goes into Entries first, as for a Store step above.
-			++ResolveDepth;
 			CommitUpstreamRuns();
-			--ResolveDepth;
 			SPlanResult plan = MakeTranslatePlan(*record);
 			if (!plan.Run)
 			{
@@ -3330,6 +3341,7 @@ struct CBuildService::SImpl
 		if (ResolveDepth == 0u)
 		{
 			TellTranslateReady();
+			MakeDeferredTranslates();
 		}
 	}
 
@@ -3357,25 +3369,56 @@ struct CBuildService::SImpl
 		}
 	}
 
+	// The EnsureTranslate calls made inside the resolve, made now (CommitUpstreamRuns outside it), in the order first asked.
+	void MakeDeferredTranslates ()
+	{
+		while (!DeferredTranslates.empty())
+		{
+			const std::vector<std::pair<SAssetId64, EBuildPriority>> deferred = std::exchange(DeferredTranslates, {});
+			for (const auto& [record, priority] : deferred)
+			{
+				(void)EnsureTranslate(record, priority);
+			}
+		}
+	}
+
 	/**
 	 * CBuildService::EnsureTranslate (M9c decisions 29 and 30): the record's Translate step requested by its key, so the
 	 * resolver plans it as it plans every need of it (Resolve's "I:" branch: the Translate-only plan, what the record's state
 	 * arms, a commit of its own), and its run commits through CommitUpstreamRuns. The answer it settles on is kept for the
-	 * revisions it was planned at.
+	 * revisions it was planned at. Inside the resolve (ResolveDepth: MakePlan's escalation of a need the scheduler resolves)
+	 * it calls nothing of the scheduler: it answers what it settled on while that holds, else Building, and the request or
+	 * its escalation is made at the next commit point outside (MakeDeferredTranslates).
 	 */
 	EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority)
 	{
 		frt_assert(Desc.Pool->IsOwnerThread());
 		CommitUpstreamRuns();
 		STranslateRequest& request = TranslateRequests[Record];
+		const uint64 registryRevision = Desc.Registry->GetRevision();
+		const uint64 builderRevision = CBuilderRegistry::Get().GetRevision();
+		const bool bSettled = request.Request == 0u && request.bDecided && request.RegistryRevision == registryRevision
+			&& request.BuilderRevision == builderRevision;
+		if (ResolveDepth > 0u && !bSettled)
+		{
+			const auto deferred = std::find_if(DeferredTranslates.begin(), DeferredTranslates.end(),
+				[Record] (const std::pair<SAssetId64, EBuildPriority>& Asked) { return Asked.first == Record; });
+			if (deferred == DeferredTranslates.end())
+			{
+				DeferredTranslates.emplace_back(Record, Priority);
+			}
+			else if (Priority < deferred->second)
+			{
+				deferred->second = Priority;
+			}
+			return EEnsureResult::Building;
+		}
 		if (request.Request != 0u)
 		{
 			Scheduler->Escalate(request.Request, Priority);
 			return EEnsureResult::Building;
 		}
-		const uint64 registryRevision = Desc.Registry->GetRevision();
-		const uint64 builderRevision = CBuilderRegistry::Get().GetRevision();
-		if (request.bDecided && request.RegistryRevision == registryRevision && request.BuilderRevision == builderRevision)
+		if (bSettled)
 		{
 			return request.bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
 		}

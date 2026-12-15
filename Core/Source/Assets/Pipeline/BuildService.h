@@ -240,12 +240,15 @@ public:
 	/**
 	 * The Translate step of the record Record alone (scheduler key "I:<record id64>", planned as every need of it is, by the
 	 * Translate-only plan), at Priority: Building while it runs (a request still open is escalated), then Ready or Failed as
-	 * it ended, until the registry or the builder registry moves on. Nothing else is built. Failed at once for a record whose
-	 * importer has no Translate step, for an id that is no asset record, and after Quiesce; Building while the registry's
-	 * initial scan does not know the id yet. Always through a step, never the main thread's fast path: a step that finds its
-	 * entry current on its worker still commits it, so the commit's work (the translate-ready hook, the label index's write)
-	 * happens. The hosts' pending-label resolver (CPendingLabels) and MakePlan's escalation of a LabelsPending record call it.
-	 * Main thread.
+	 * it ended, until the registry or the builder registry moves on - as of the oldest plan the run rests on (one it joined
+	 * may be older than its own) - or a Retry of the record's steps (or of the LabelsPending record itself) asks again.
+	 * Nothing else is built. Failed at once for a record whose importer has no Translate step, for an id that is no asset
+	 * record, and after Quiesce (which cancels a request still queued); Building while the registry's initial scan does not
+	 * know the id yet. Always through a step, never the main thread's fast path: a step that finds its entry current on its
+	 * worker still commits it, so the commit's work (the translate-ready hook, the label index's write) happens. The hosts'
+	 * pending-label resolver (CPendingLabels) and MakePlan's escalation of a LabelsPending record call it; called while the
+	 * scheduler resolves a step (MakePlan for a need), it calls nothing of the scheduler and answers Building (or what it
+	 * settled on), and the request is made at the next commit point outside the resolve. Main thread.
 	 */
 	[[nodiscard]] EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority);
 	/**
