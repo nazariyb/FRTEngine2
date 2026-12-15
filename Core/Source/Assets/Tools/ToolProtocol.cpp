@@ -196,6 +196,26 @@ private:
 {
 	return TrimLineEnd(Line).StartsWith(FStringView(ToolLogMarkerPrefix));
 }
+
+// A name Windows gives a device whatever its extension ("CON", "nul.png", "COM1.bin"): no listing of a folder yields it, and
+// opening it would open the device (a console read would never end), so it is no file a tool wrote.
+[[nodiscard]] bool IsDeviceName (FStringView Segment) noexcept
+{
+	const FStringView stem = Segment.Left(Segment.Find('.')).TrimEnd(" ");
+	if (stem.Len() == 3u)
+	{
+		for (const FStringView device : { FStringView("CON"), FStringView("PRN"), FStringView("AUX"), FStringView("NUL") })
+		{
+			if (stem.Equals<ESearchCase::IgnoreCase>(device))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	return stem.Len() == 4u && (stem.Left(3u).Equals<ESearchCase::IgnoreCase>("COM") || stem.Left(3u).Equals<ESearchCase::IgnoreCase>("LPT"))
+		&& stem[3u] >= '0' && stem[3u] <= '9';
+}
 }
 
 
@@ -558,9 +578,9 @@ bool IsSafeToolFileName (FStringView Name) noexcept
 	}
 	for (const FStringView segment : Name.Split('/'))
 	{
-		if (segment.IsEmpty() || segment == "." || segment == "..")
+		if (segment.IsEmpty() || segment == "." || segment == ".." || IsDeviceName(segment))
 		{
-			return false;   // a leading '/' (absolute), "a//b", "./a", "a/../b"
+			return false;   // a leading '/' (absolute), "a//b", "./a", "a/../b", "CON.png"
 		}
 	}
 	return true;

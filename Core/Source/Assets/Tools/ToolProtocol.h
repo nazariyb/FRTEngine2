@@ -37,9 +37,10 @@ class IToolPipe;
  *     mtime_ns, ino: os.stat's st_size, st_mtime_ns and the low 64 bits of st_ino, taken before the tool read the file);
  *     passthrough (file, source: a written image that is a byte-equal copy of source); warnings.
  *   - failed, tool -> host: id, message.
- * - A reply names the request it answers; one with another id, a file name that is absolute, has a drive, a colon, a
- *   backslash, or an empty, "." or ".." segment, an input or pass-through source that is not absolute, or a pass-through
- *   file that is not among the files, is a protocol error (the bridge then ends the process).
+ * - A reply names the request it answers; one with another id, a file name that IsSafeToolFileName refuses (absolute, a
+ *   drive, a colon, a backslash, an empty, "." or ".." segment, a device name), an input or pass-through source that is
+ *   not absolute, or a pass-through file that is not among the files, is a protocol error (the bridge then ends the
+ *   process).
  * - Log attribution: before each reply the script flushes both streams and writes MakeToolLogMarker(id) to each, so the
  *   lines of each stream between the previous marker and this one are the request's (TakeToolRequestLog).
  *
@@ -146,8 +147,9 @@ FRT_CORE_API bool WriteToolFrame (platform::IToolPipe& Pipe, FStringView Json);
 
 /**
  * Whether Name may name a file a tool wrote below its export directory: relative, '/'-separated segments, none empty,
- * "." or "..", and no drive, colon (an NTFS stream), backslash or control character anywhere. So a reply can never make
- * the bridge read outside the request's export directory (decision 20).
+ * "." or "..", none a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, with any extension), and no drive, colon
+ * (an NTFS stream), backslash or control character anywhere. So a reply can never make the bridge read outside the
+ * request's export directory, or open a device (decision 20).
  */
 [[nodiscard]] FRT_CORE_API bool IsSafeToolFileName (FStringView Name) noexcept;
 
