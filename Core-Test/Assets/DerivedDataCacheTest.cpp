@@ -15,7 +15,9 @@
 // DeleteRecordIfDamaged deletes only what is damaged (M8 XF5), and only while it is still the file it
 // judged; a put keeps a file only while it is still there once touched.
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
-// a writer just reused; Verify finds every corrupt file. Manifest updates in one process lose nothing;
+// a writer just reused, and removes the Tmp/ directories its leftover rule leaves empty (M9c: the tool bridge's);
+// ToolVerdicts.txt takes a verdict as one whole line, once, and two hosts appending one at once leave it read once
+// (M9c decision 24); Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
 // every cached artifact on every machine is named by them.
 #include <gtest/gtest.h>
@@ -1367,6 +1369,133 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionDeletesOnlyOldLeftovers)
 	EXPECT_TRUE(std::filesystem::exists(Ddc.GetTmpDir() / "new.tmp"));
 	EXPECT_FALSE(std::filesystem::exists(Ddc.GetValuePath(hash::HashContent(oldValue))));
 	EXPECT_TRUE(std::filesystem::exists(Ddc.GetValuePath(hash::HashContent(newValue))));
+}
+
+// M9c decision 19: the external-tool bridge keeps its process and export directories under Tmp/Tools/<host>/p<n>/, and a
+// crashed host leaves them. The leftover rule deletes their files once over an hour old and then the directories that leaves
+// empty whose own last change is over an hour old too - deepest first, so a chain of them goes in one collection - and keeps
+// a directory with a file younger than an hour (and the directories above it), an empty one made less than an hour ago (a
+// live bridge's), and Tmp/ itself. A dry run counts the same and deletes nothing. Seen failing with the directories kept (no
+// directory removed) and with their own age not checked (the young empty directory removed).
+TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLeftoverRuleLeaves)
+{
+	const std::filesystem::path tools = Ddc.GetTmpDir() / "Tools";
+	const std::filesystem::path host = tools / "1234-1d9c2b3a4f5e6070";
+	const std::filesystem::path old = host / "p1" / "export" / "7" / "export.gltf";
+	const std::filesystem::path young = host / "p1" / "temp" / "blender_1234" / "young.tmp";
+	const std::filesystem::path emptyOld = host / "p2";
+	const std::filesystem::path emptyYoung = tools / "5678-2e0d3c4b5a6f7081" / "p1" / "export";
+	ASSERT_TRUE(platform::WriteFileBytes(old, RandomBytes(10u, 1u)));
+	ASSERT_TRUE(platform::WriteFileBytes(young, RandomBytes(10u, 2u)));
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::create_directories(emptyOld, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	ASSERT_TRUE(std::filesystem::create_directories(emptyYoung, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	AgeFile(old, 2h);
+	// Directories' times last, deepest first: making what is in them changed them.
+	for (const std::filesystem::path& directory : { old.parent_path(), old.parent_path().parent_path(), young.parent_path(),
+		young.parent_path().parent_path(), emptyOld, host / "p1", host, emptyYoung.parent_path(), emptyYoung.parent_path().parent_path() })
+	{
+		AgeFile(directory, 2h);
+	}
+
+	const SDdcGcResult dry = Ddc.CollectGarbage(1ull << 40u, {}, EDdcGcMode::DryRun);
+	EXPECT_EQ(dry.TmpFilesDeleted, 1u);
+	EXPECT_EQ(dry.TmpDirectoriesDeleted, 3u) << "export/7, export and p2";
+	EXPECT_TRUE(std::filesystem::exists(old));
+	EXPECT_TRUE(std::filesystem::exists(emptyOld));
+
+	const SDdcGcResult result = Ddc.CollectGarbage(1ull << 40u);
+	EXPECT_EQ(result.TmpFilesDeleted, 1u);
+	EXPECT_EQ(result.TmpDirectoriesDeleted, 3u);
+	EXPECT_FALSE(std::filesystem::exists(old.parent_path().parent_path())) << "the export directory the old file left empty";
+	EXPECT_FALSE(std::filesystem::exists(emptyOld));
+	EXPECT_TRUE(std::filesystem::exists(young)) << "a file younger than an hour";
+	EXPECT_TRUE(std::filesystem::exists(host / "p1")) << "a directory above a young file";
+	EXPECT_TRUE(std::filesystem::exists(emptyYoung)) << "an empty directory made less than an hour ago";
+	EXPECT_TRUE(std::filesystem::exists(Ddc.GetTmpDir()));
+}
+
+// ---------------- Tool verdicts (§7.7 rule 5; M9c decision 24) ----------------
+
+// A verdict is appended once, as one whole line, and read back whole; appended again it stays one line; a line written twice
+// by hand (two hosts appending at once) is read once; a hand-edited file whose last line has no line break keeps that line;
+// an empty line, one with a line break or a comment is refused. Seen failing with the reader keeping duplicates (the hand-made
+// duplicate read twice).
+TEST_F(DerivedDataCacheTest, AToolVerdictIsAppendedAsOneWholeLineOnceAndADuplicateIsReadOnce)
+{
+	const FStringLiteral blender = "Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43";
+	const std::filesystem::path path = Root / "ToolVerdicts.txt";
+	FString error;
+	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
+	ASSERT_TRUE(Ddc.AppendToolVerdict(blender, &error)) << error.CStr();
+	ASSERT_TRUE(Ddc.AppendToolVerdict(FString::Format("  {} ", blender).View(), &error)) << error.CStr();
+	const FString once = FString::Format("{}\n", blender);
+	const std::span<const uint8> onceBytes = once.View().AsBytes();
+	EXPECT_EQ(ReadBytes(path), std::vector<uint8>(onceBytes.begin(), onceBytes.end())) << "one line, written once";
+	EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString> { FString(blender) });
+
+	ASSERT_TRUE(platform::WriteFileText(path, "# by hand\nBlender 4.2.3\nBlender 4.2.3\nFakeTool 1.0"));
+	EXPECT_EQ(Ddc.ReadToolVerdicts(), (std::vector<FString> { FString("Blender 4.2.3"), FString("FakeTool 1.0") }));
+	ASSERT_TRUE(Ddc.AppendToolVerdict(blender, &error)) << error.CStr();
+	EXPECT_EQ(Ddc.ReadToolVerdicts(), (std::vector<FString> { FString("Blender 4.2.3"), FString("FakeTool 1.0"), FString(blender) }))
+		<< "the hand-edited last line kept its own";
+
+	EXPECT_FALSE(Ddc.AppendToolVerdict("", &error));
+	EXPECT_FALSE(Ddc.AppendToolVerdict("Blender 5.3.1\nBlender 5.4.0", &error));
+	EXPECT_FALSE(Ddc.AppendToolVerdict("# a comment", &error));
+	EXPECT_EQ(Ddc.ReadToolVerdicts().size(), 3u);
+}
+
+// Two hosts (two caches over one store, on two threads) appending the same verdict at the same moment, round after round,
+// leave whole lines only, and the reader sees each verdict once. Seen failing with the reader keeping duplicates (rounds whose
+// two appends both found the verdict missing were read twice).
+TEST_F(DerivedDataCacheTest, TwoHostsAppendingOneVerdictAtOnceLeaveOneLineVisibleToTheReader)
+{
+	constexpr uint32 Rounds = 200u;
+	CDerivedDataCache other;
+	FString error;
+	ASSERT_TRUE(other.Open(Root, &error)) << error.CStr();
+	std::atomic<uint32> ready = 0u;
+	std::atomic<uint32> failures = 0u;
+	const auto host = [&ready, &failures] (CDerivedDataCache& Cache)
+	{
+		for (uint32 round = 0u; round < Rounds; ++round)
+		{
+			// Both hosts arrive, then both append round's verdict.
+			ready.fetch_add(1u);
+			while (ready.load() < 2u * (round + 1u))
+			{
+				std::this_thread::yield();
+			}
+			if (!Cache.AppendToolVerdict(FString::Format("Tool{} 1.{} build", round, round).View()))
+			{
+				failures.fetch_add(1u);
+			}
+		}
+	};
+	std::thread first([&] { host(Ddc); });
+	std::thread second([&] { host(other); });
+	first.join();
+	second.join();
+	other.Close();
+	EXPECT_EQ(failures.load(), 0u);
+
+	const std::vector<FString> verdicts = Ddc.ReadToolVerdicts();
+	EXPECT_EQ(verdicts.size(), Rounds) << "each verdict once";
+	const std::vector<uint8> bytes = ReadBytes(Root / "ToolVerdicts.txt");
+	const FStringView text(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size()));
+	uint32 lines = 0u;
+	for (const FStringView line : text.Lines())
+	{
+		if (line.IsEmpty())
+		{
+			continue;
+		}
+		++lines;
+		EXPECT_TRUE(line.StartsWith("Tool") && line.EndsWith(" build")) << "a torn line: " << FString(line).CStr();
+	}
+	EXPECT_GE(lines, Rounds);
+	EXPECT_LE(lines, 2u * Rounds);
 }
 
 // `assets ddc gc --ci`: a dry run deletes nothing - no record, value, leftover or even a corrupt file - and
