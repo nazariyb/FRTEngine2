@@ -210,26 +210,26 @@ const bool bSpawnEnvRegistered = test::RegisterChildMode("tool-spawn-env", &RunS
 int RunSpawnChatty (std::span<const FString> Arguments)
 {
 	const int32 lines = Arguments.empty() ? 0 : Arguments[0].View().ToInt32().value_or(0);
-	std::string out;
-	std::string err;
+	FString out;
+	FString err;
 	const auto flush = [&]
 	{
-		WriteTo(STD_OUTPUT_HANDLE, FStringView(out.data(), static_cast<uint32>(out.size())));
-		WriteTo(STD_ERROR_HANDLE, FStringView(err.data(), static_cast<uint32>(err.size())));
-		out.clear();
-		err.clear();
+		WriteTo(STD_OUTPUT_HANDLE, out);
+		WriteTo(STD_ERROR_HANDLE, err);
+		out.Clear();
+		err.Clear();
 	};
 	for (int32 i = 0; i < lines; ++i)
 	{
-		out += "out " + std::to_string(i) + "\n";
-		err += "err " + std::to_string(i) + "\r\n";
-		if (out.size() > 60000u)
+		out.Append(FString::Format("out {}\n", i));
+		err.Append(FString::Format("err {}\r\n", i));
+		if (out.Len() > 60000u)
 		{
 			flush();
 		}
 	}
-	out += "out end";
-	err += "err end";
+	out.Append("out end");
+	err.Append("err end");
 	flush();
 	return 0;
 }

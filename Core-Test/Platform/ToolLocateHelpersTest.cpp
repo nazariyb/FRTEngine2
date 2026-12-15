@@ -132,7 +132,8 @@ TEST_F(ToolLocateHelpersTest, AnExecutablesVersionIsItsVersionResource)
 	EXPECT_EQ(version->Major, 10u);
 	EXPECT_EQ(version->Minor, 0u);
 	EXPECT_GE(version->Build, 10240u);
-	std::printf("[ version ] notepad.exe copied out of %s: %s\n", FString::FromPath(notepad.parent_path()).CStr(), ToText(*version).CStr());
+	const FString systemDir = FString::FromPath(notepad.parent_path());
+	std::printf("[ version ] notepad.exe copied out of %s: %s\n", systemDir.CStr(), ToText(*version).CStr());
 
 	// The file in place: the same build and revision, whatever Major.Minor the lie gives.
 	const std::optional<platform::SFileVersion> inPlace = platform::GetExecutableVersion(notepad);

@@ -7,11 +7,11 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
-#include <string>
-#include <string_view>
+#include <span>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -120,7 +120,11 @@ constexpr DWORD ToolKillWaitMs = 30000u;
 constexpr size_t ToolLineMaxBytes = 64u * 1024u;
 
 // The local named pipes' namespace: CreateToolPipe takes only names in it (IToolPipe is a local channel).
-constexpr std::wstring_view LocalPipePrefix = L"\\\\.\\pipe\\";
+constexpr wchar_t LocalPipePrefix[] = L"\\\\.\\pipe\\";
+constexpr size_t LocalPipePrefixUnits = std::size(LocalPipePrefix) - 1u;
+
+// UTF-16 text in the platform layer's own buffers (an environment block, FWideString): units, no terminator.
+using FWideSpan = std::span<const wchar_t>;
 
 std::atomic<uint32> gToolPipeCounter = 0u;
 
@@ -147,7 +151,7 @@ void AppendToolArgument (FString& Out, FStringView Argument)
 
 // Windows reads an environment variable's name in any case, as NTFS reads a file name: CompareStringOrdinal's case-insensitive
 // order, which is also the order an environment block is kept in.
-[[nodiscard]] int CompareNames (std::wstring_view A, std::wstring_view B) noexcept
+[[nodiscard]] int CompareNames (FWideSpan A, FWideSpan B) noexcept
 {
 	if (A.empty() || B.empty())
 	{
@@ -156,14 +160,19 @@ void AppendToolArgument (FString& Out, FStringView Argument)
 	return CompareStringOrdinal(A.data(), static_cast<int>(A.size()), B.data(), static_cast<int>(B.size()), TRUE);
 }
 
+[[nodiscard]] FWideSpan ToSpan (const FWideString& Text) noexcept
+{
+	return FWideSpan(Text.CStr(), Text.Len());
+}
+
 // An UnsetEnvironment entry against a variable's name: the same name in any case, or, for an entry ending in '*', a name that
 // starts with what comes before it ("PYTHON*" drops PYTHONPATH and PYTHONHOME; "*" drops every variable).
-[[nodiscard]] bool MatchesUnset (std::wstring_view Name, std::wstring_view Entry) noexcept
+[[nodiscard]] bool MatchesUnset (FWideSpan Name, FWideSpan Entry) noexcept
 {
 	if (!Entry.empty() && Entry.back() == L'*')
 	{
-		const std::wstring_view prefix = Entry.substr(0u, Entry.size() - 1u);
-		return Name.size() >= prefix.size() && CompareNames(Name.substr(0u, prefix.size()), prefix) == CSTR_EQUAL;
+		const FWideSpan prefix = Entry.first(Entry.size() - 1u);
+		return Name.size() >= prefix.size() && CompareNames(Name.first(prefix.size()), prefix) == CSTR_EQUAL;
 	}
 	return CompareNames(Name, Entry) == CSTR_EQUAL;
 }
@@ -171,10 +180,10 @@ void AppendToolArgument (FString& Out, FStringView Argument)
 // One NAME=value of an environment block, without its nul.
 struct SEnvironmentEntry
 {
-	std::wstring Text;
+	std::vector<wchar_t> Text;
 	size_t NameLength = 0u;
 
-	[[nodiscard]] std::wstring_view GetName () const noexcept { return std::wstring_view(Text).substr(0u, NameLength); }
+	[[nodiscard]] FWideSpan GetName () const noexcept { return FWideSpan(Text.data(), NameLength); }
 };
 
 /**
@@ -193,14 +202,14 @@ struct SEnvironmentEntry
 		return std::vector<wchar_t>();
 	}
 
-	std::vector<std::wstring> unset;
+	std::vector<FWideString> unset;
 	unset.reserve(Desc.UnsetEnvironment.size());
 	for (const FString& name : Desc.UnsetEnvironment)
 	{
-		unset.emplace_back(FWideString(name.View()).View());
+		unset.emplace_back(name.View());
 	}
 
-	std::vector<std::pair<std::wstring, std::wstring>> set;
+	std::vector<std::pair<FWideString, FWideString>> set;
 	for (const auto& [name, value] : Desc.SetEnvironment)
 	{
 		if (name.IsEmpty() || name.View().Contains('=') || name.View().Contains('\0') || value.View().Contains('\0'))
@@ -209,13 +218,13 @@ struct SEnvironmentEntry
 				"neither its name nor its value may hold a nul", name);
 			return std::nullopt;
 		}
-		set.emplace_back(FWideString(name.View()).View(), FWideString(value.View()).View());
+		set.emplace_back(FWideString(name.View()), FWideString(value.View()));
 	}
 	if (!Desc.TempDir.empty())
 	{
-		const std::wstring temp = NormalizePath(Desc.TempDir).native();
-		set.emplace_back(L"TEMP", temp);
-		set.emplace_back(L"TMP", temp);
+		const std::filesystem::path temp = NormalizePath(Desc.TempDir);
+		set.emplace_back(FWideString(L"TEMP"), FWideString(temp.native()));
+		set.emplace_back(FWideString(L"TMP"), FWideString(temp.native()));
 	}
 
 	std::vector<SEnvironmentEntry> entries;
@@ -227,15 +236,14 @@ struct SEnvironmentEntry
 			// A name may start with '=' (cmd's per-drive directories, "=C:=C:\..."): its own '=' ends nothing.
 			const wchar_t* equals = wcschr(entry + 1, L'=');
 			const size_t nameLength = equals != nullptr ? static_cast<size_t>(equals - entry) : length;
-			const std::wstring_view name(entry, nameLength);
 			bool bDrop = false;
-			for (const std::wstring& pattern : unset)
+			for (const FWideString& pattern : unset)
 			{
-				bDrop = bDrop || MatchesUnset(name, pattern);
+				bDrop = bDrop || MatchesUnset(FWideSpan(entry, nameLength), ToSpan(pattern));
 			}
 			if (!bDrop)
 			{
-				entries.push_back({ std::wstring(entry, length), nameLength });
+				entries.push_back({ std::vector<wchar_t>(entry, entry + length), nameLength });
 			}
 			entry += length + 1u;
 		}
@@ -244,8 +252,12 @@ struct SEnvironmentEntry
 
 	for (const auto& [name, value] : set)
 	{
-		std::erase_if(entries, [&name] (const SEnvironmentEntry& Entry) { return CompareNames(Entry.GetName(), name) == CSTR_EQUAL; });
-		entries.push_back({ name + L"=" + value, name.size() });
+		std::erase_if(entries, [&name] (const SEnvironmentEntry& Entry) { return CompareNames(Entry.GetName(), ToSpan(name)) == CSTR_EQUAL; });
+		SEnvironmentEntry& entry = entries.emplace_back();
+		entry.Text.assign(name.CStr(), name.CStr() + name.Len());
+		entry.Text.push_back(L'=');
+		entry.Text.insert(entry.Text.end(), value.CStr(), value.CStr() + value.Len());
+		entry.NameLength = name.Len();
 	}
 	if (!set.empty())
 	{
@@ -548,7 +560,7 @@ public:
 			const size_t end = newline != nullptr ? static_cast<size_t>(static_cast<const char*>(newline) - text) : Bytes.size();
 			// Up to the line's end, or as much as the cut leaves room for.
 			const size_t take = std::min<size_t>(end - at, ToolLineMaxBytes - Partial.size());
-			Partial.append(text + at, take);
+			Partial.insert(Partial.end(), text + at, text + at + take);
 			at += take;
 			if (at < Bytes.size() && text[at] == '\n')
 			{
@@ -601,7 +613,7 @@ private:
 
 	uint32 Capacity;
 	std::deque<FString> Lines;
-	std::string Partial;
+	std::vector<char> Partial;
 };
 
 /**
@@ -1237,8 +1249,8 @@ std::filesystem::path FindOnPath (FStringView Name)
 std::unique_ptr<IToolPipe> CreateToolPipe (FStringView Name, FString* OutError)
 {
 	const FWideString wideName(Name);
-	const std::wstring_view name = wideName.View();
-	if (name.size() <= LocalPipePrefix.size() || CompareNames(name.substr(0u, LocalPipePrefix.size()), LocalPipePrefix) != CSTR_EQUAL)
+	if (wideName.Len() <= LocalPipePrefixUnits
+		|| CompareNames(ToSpan(wideName).first(LocalPipePrefixUnits), FWideSpan(LocalPipePrefix, LocalPipePrefixUnits)) != CSTR_EQUAL)
 	{
 		if (OutError != nullptr)
 		{
@@ -1316,7 +1328,8 @@ std::optional<std::filesystem::path> FindSteamRoot ()
 	}
 	// "c:/program files (x86)/steam" on this machine: as Windows spells it once normalized. A value that is not an absolute
 	// path, or names no folder (Steam uninstalled, its key left behind), is no Steam.
-	const std::filesystem::path root(std::wstring_view(text.data()));
+	const wchar_t* value = text.data();
+	const std::filesystem::path root(value);
 	if (root.empty() || !root.is_absolute())
 	{
 		return std::nullopt;
@@ -1344,7 +1357,8 @@ std::vector<std::filesystem::path> GetProgramFilesDirs ()
 		bool bListed = false;
 		for (const std::filesystem::path& listed : folders)
 		{
-			bListed = bListed || CompareNames(listed.native(), folder.native()) == CSTR_EQUAL;
+			bListed = bListed || CompareNames(FWideSpan(listed.native().data(), listed.native().size()),
+				FWideSpan(folder.native().data(), folder.native().size())) == CSTR_EQUAL;
 		}
 		if (!bListed)
 		{
