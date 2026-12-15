@@ -1,19 +1,25 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Assets/Pipeline/Builders/ModelIntermediate.h"
+#include "Assets/Pipeline/Builders/TranslatedImage.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Containers/String.h"
 #include "Containers/StringMap.h"
+#include "Functional/FunctionRef.h"
 #include "Reflect/TypeDesc.h"
 
 
-// cgltf's document type; cgltf.h itself stays inside Core's .cpp files (GltfLabels.cpp includes it).
+// cgltf's document types; cgltf.h itself stays inside Core's .cpp files (GltfLabels.cpp includes it).
 struct cgltf_data;
+struct cgltf_image;
+struct cgltf_material;
 
 
 /**
@@ -42,8 +48,20 @@ struct cgltf_data;
  * (node retrievals, which retrieve their meshes the same way). A glTF material none of those reaches is not imported.
  * GltfAssimpMaterialOrder replays it on the JSON.
  *
+ * M9c (decisions 26, 45, 46; piece G): the glTF's labels, its record's declarations and its builds are shared by the two
+ * model importers - `Model.Gltf` and `Model.Blender`, whose Translate exports a glTF - so this file also holds
+ * DescribeGltfLabels (what Analyze declares, over a resolver of the URIs' files: Model.Gltf's file probes, the Blender
+ * export's mount paths), GetGltfBuilds (the builds of such a record), and the replays of what Assimp does with images:
+ * which image each of a material's texture slots reads (GltfMaterialSlotImages), which images a built material uses and
+ * the colour space of each one's first use (GltfUsedImages), and the order of Assimp's embedded textures `*<n>`
+ * (GltfAssimpEmbeddedImageOrder). An `image:` entry whose image is embedded (IsGltfImageEmbedded, or the resolver's
+ * answer for a file the export wrote) and which a built material uses is flagged ERecordFlags::Embedded: the Translate step
+ * writes its bytes as the value `Image:<label>` (TranslateGltf, GltfTranslate.h) and GetGltfBuilds names a Texture build
+ * for it.
+ *
  * Dev pipeline only (never in a runtime path): a builder source of the Translate:Model.Gltf row (decision 48), so pure:
- * no file access, no global state, no iteration of a hash table. Any thread.
+ * no file access, no global state, no iteration of a hash table (DescribeGltfLabels' file questions are its resolver's).
+ * Any thread.
  */
 namespace frt::assets
 {
@@ -91,6 +109,124 @@ struct SGltfMaterialLabel
  * GltfAssimpMaterialOrder(Data).
  */
 [[nodiscard]] FRT_CORE_API FString GltfMaterialLabelOfAssimpIndex (const cgltf_data& Data, std::span<const uint32> Order, uint32 AssimpIndex);
+
+// An image's label and whether Analyze declares it: the same pair as a material's.
+using SGltfImageLabel = SGltfMaterialLabel;
+
+/**
+ * Every glTF image's label in document order (index = glTF image index), as Analyze gives them, and whether Analyze declares
+ * each: GltfMaterialLabels' replay of its declarations continued over the images, which it declares last.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<SGltfImageLabel> GltfImageLabels (const cgltf_data& Data);
+
+/**
+ * Whether Assimp's glTF importer holds the bytes of Image itself, so that its scene has it as an embedded texture `*<n>`
+ * and a slot naming it holds no file (M9c decisions 45, 46): an image with a `uri` that is a `data:` URI whose parameters
+ * name `base64` and whose payload has at least 4 characters (glTF2Asset.inl's Image::Read over ParseDataURI and
+ * Base64::Decode, which decodes fewer to nothing), or one with no `uri` and a buffer view. Any other `data:` URI gives Assimp
+ * no bytes and no file: its slot has no texture.
+ */
+[[nodiscard]] FRT_CORE_API bool IsGltfImageEmbedded (const cgltf_image& Image);
+
+/**
+ * The image each texture slot of the glTF material Material reads, in EModelMaterialSlot order (null: none), as Assimp's
+ * glTF importer fills the slots ConvertMaterial reads (glTF2Importer.cpp's ImportMaterial; ModelKernel.cpp's candidates):
+ * base colour `pbrMetallicRoughness.baseColorTexture`, else - KHR_materials_pbrSpecularGlossiness used by the file and on
+ * the material, KHR_materials_specular not - its `diffuseTexture`; normal, metallic-roughness, emissive and occlusion their
+ * own. A texture's image is its KHR_texture_basisu source when the file uses that extension and the texture names one,
+ * else its `source`.
+ */
+FRT_CORE_API void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_material& Material, const cgltf_image* (&Out)[ModelMaterialSlotCount]);
+
+/**
+ * One image a built material uses (decisions 45, 46): an image a texture slot of a material Assimp imports reads
+ * (GltfMaterialSlotImages over Assimp's order), whose label - and whose material's - Analyze declares. Space is the
+ * colour space of its first use, in Assimp's material order and then the slot order (base colour and emissive Srgb,
+ * normal Normal, metallic-roughness and occlusion Linear); bOtherSpace is set when a later use is in another space.
+ */
+struct SGltfUsedImage
+{
+	uint32 Image = 0u;      // its glTF index
+	FString Label;          // its sub-asset label, "image:<name>"
+	ETranslatedImageSpace Space = ETranslatedImageSpace::Srgb;
+	bool bOtherSpace = false;
+};
+
+// The images the built materials use (see SGltfUsedImage), each once, in glTF image index order. Order is
+// GltfAssimpMaterialOrder(Data).
+[[nodiscard]] FRT_CORE_API std::vector<SGltfUsedImage> GltfUsedImages (const cgltf_data& Data, std::span<const uint32> Order);
+
+// The colour space a texture slot (EModelMaterialSlot) builds its image in: the GPU scene's claims (M8 decision 10), and
+// Linear for occlusion.
+[[nodiscard]] FRT_CORE_API ETranslatedImageSpace GetGltfSlotSpace (EModelMaterialSlot Slot) noexcept;
+
+/**
+ * Assimp's embedded textures in its scene's order: Result[N] is the glTF index of the image Assimp names `*N`. Assimp's
+ * glTF importer numbers the images it holds bytes of (IsGltfImageEmbedded) in the order it first retrieves them, and it
+ * retrieves an image only through a material's texture as it reads the material (glTF2Asset.inl's Material::Read, in
+ * Assimp's material order, Order = GltfAssimpMaterialOrder(Data)): `pbrMetallicRoughness`' baseColorTexture and
+ * metallicRoughnessTexture, normalTexture, occlusionTexture, emissiveTexture, then the textures of the extensions the file
+ * uses, in this order: KHR_materials_pbrSpecularGlossiness (diffuse, specularGlossiness), KHR_materials_specular (specular,
+ * specularColor), KHR_materials_sheen (sheenColor, sheenRoughness), KHR_materials_clearcoat (clearcoat,
+ * clearcoatRoughness, clearcoatNormal), KHR_materials_transmission, KHR_materials_volume (thickness) and
+ * KHR_materials_anisotropy; a texture once, its `source` and then, the file using KHR_texture_basisu, that source.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<uint32> GltfAssimpEmbeddedImageOrder (const cgltf_data& Data, std::span<const uint32> Order);
+
+/**
+ * What a buffer's or an image's URI names, as a label resolver answers it (DescribeGltfLabels): the mount path a model's
+ * importer reads it from (Picked), the other spelling of it a later read may take (Other: a glTF URI whose escapes decode
+ * to another path), or - an image only - bEmbedded: the resolver holds the image's bytes itself (a file a Blender export
+ * wrote), so it is embedded in the model like a `data:` URI. Nothing: the URI names no file (a warning the resolver
+ * gave).
+ */
+struct SGltfUriPaths
+{
+	std::optional<FString> Picked;
+	std::optional<FString> Other;
+	bool bEmbedded = false;
+};
+
+/**
+ * What DescribeGltfLabels asks about the files a glTF names, the one thing that differs between its callers (decision 26):
+ * Model.Gltf's Analyze answers with its file probes beside the analyzed file, the Blender Translate with the export's
+ * written files and the mount paths of its pass-through images.
+ */
+struct SGltfLabelResolver
+{
+	// The model: its diagnostics' Subject and File, and the path of the record's edges to its own sub-assets.
+	const SAnalyzeInput& Input;
+	// The files URI names (its JSON escapes decoded; never a `data:` URI), FieldPath where the glTF writes it; bImage for an
+	// image's URI (else a buffer's). A URI that names no file is a warning the resolver adds to Out at FieldPath.
+	TFunctionRef<SGltfUriPaths (FStringView Uri, FStringView FieldPath, bool bImage, SAnalyzeResult& Out)> ResolveUri;
+	// Whether an available importer claims the file at MountPath, so that it is an asset of its own (a texture's record):
+	// an edge's target, never a companion.
+	TFunctionRef<bool (FStringView MountPath)> IsClaimed;
+};
+
+/**
+ * What a glTF's record declares (Model.Gltf's Analyze, §7.11; M9a decisions 9, 10, 21; M9c decisions 26, 45), from its
+ * parsed JSON Data alone: first the sub-entries of what the Translate step builds - mesh:#flat (frt.Mesh) and
+ * material:#default (frt.Material) - then the glTF-native ones: mesh: (frt.Mesh, with VertexCount and TriangleCount),
+ * material: (frt.Material; NoBuild when Assimp's retrieval order does not reach it) and image: (frt.Texture; Embedded when
+ * it is embedded and a built material uses it, decision 45). An external image whose file an importer claims is a
+ * Build | Path | Declared edge from its sub-entry to that file; a file with no record of its own (a buffer, an image no
+ * importer claims) is a companion; both spellings of an escaped URI as SGltfUriPaths says (GltfImporter.cpp's ResolveUri).
+ * Then the record's Hard | Declared edges to its own mesh:#flat, to each material Assimp imports in Assimp's order and to
+ * material:#default (AddOwnSubAssetEdge), and its tags MeshCount, MaterialCount, ImageCount, VertexCount (summed over
+ * distinct POSITION accessors) and TriangleCount. Every question about a file is Resolver's; nothing here reads one.
+ */
+FRT_CORE_API void DescribeGltfLabels (const cgltf_data& Data, const SGltfLabelResolver& Resolver, SAnalyzeResult& Out);
+
+/**
+ * The builds of a glTF record (M9a decisions 9, 10, 17; M9c decision 45), for Model.Gltf and Model.Blender alike: Model for
+ * the record, Mesh for its `mesh:#flat`, Material for `material:#default` and every `material:` entry Assimp imports (not
+ * NoBuild), Texture for every `image:` entry flagged Embedded; none for any other `image:` entry (an external one names its
+ * file, which has a texture record of its own; an embedded one no built material uses has no value to build from), for
+ * glTF-native `mesh:` ones (`Hierarchy: Preserve`) and for a NoBuild material. Analysis is the record as the registry holds
+ * it (labels, ids, types, flags): the flags are how the record says which.
+ */
+FRT_CORE_API void GetGltfBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }
 
 

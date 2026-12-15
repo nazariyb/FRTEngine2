@@ -115,7 +115,7 @@ inline constexpr uint32 SRtVertexBytes = 28u;
 
 // The mesh payload's Flags (and graphics::SMesh::Flags at run time, decision 3).
 inline constexpr uint32 MeshFlagHasRtStream = 1u << 0u;     // the cooked mesh has an RT stream, which goes to the GPU
-inline constexpr uint32 MeshFlagCpuRtResident = 1u << 1u;   // reserved: 0 until M9b (never set in a cooked header)
+inline constexpr uint32 MeshFlagCpuRtResident = 1u << 1u;   // reserved: 0 until M12 (never set in a cooked header)
 
 inline constexpr uint32 CookedMeshPayloadBytes = 44u;   // SCookedMesh before its section table
 inline constexpr uint32 CookedMeshSectionBytes = 64u;   // one section record of the table

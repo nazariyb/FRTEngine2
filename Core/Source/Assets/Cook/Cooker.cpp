@@ -137,13 +137,16 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 
 /**
  * Why the cook has nothing of Sub, a sub-asset of a cooked kind that is no member of the cook set because nothing builds it
- * (M8 decision 29), as COOK001 says it; Owner is its file's record. A glTF material Assimp does not import (flagged NoBuild
- * by Analyze, M9a decision 10) is said from any file, its own included (step 4). A model's `image:` entry has no build in M9a:
- * its image file has a texture record of its own, which a reference names instead (decision 14; embedded images are M9c's).
- * A model's glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve`: under Flatten the model's one built
- * mesh is `mesh:#flat` (decision 9). Any other such sub-asset gets the generic reason.
+ * (M8 decision 29), as COOK001 says it; Owner is its file's record, View the cook's registry view. A glTF material Assimp does
+ * not import (flagged NoBuild by Analyze, M9a decision 10) is said from any file, its own included (step 4). A model's
+ * external `image:` entry has no build: its image file has a texture record of its own, which a reference names instead
+ * (M9a decision 14; M9c decision 48), so the text names that file - the target of the entry's Build | Path edge, the
+ * record it resolves to or the path Analyze wrote. A model's `image:` entry without such an edge is an embedded image no
+ * built material uses (an Embedded one has a build and is cooked, M9c decision 45) or a file no importer claims (the
+ * model's companion). A model's glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve`: under Flatten the
+ * model's one built mesh is `mesh:#flat` (decision 9). Any other such sub-asset gets the generic reason.
  */
-[[nodiscard]] FString DescribeUnbuiltSubAsset (const SAssetData& Owner, const SAssetData& Sub)
+[[nodiscard]] FString DescribeUnbuiltSubAsset (const CRegistryView& View, const SAssetData& Owner, const SAssetData& Sub)
 {
 	const FStringView label = Sub.Name;
 	if (HasAnyFlags(Sub.Flags, ERecordFlags::NoBuild))
@@ -152,7 +155,20 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 	}
 	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("image:"))
 	{
-		return "no build in M9a: reference the image file";
+		FString file;
+		View.ForEachDependency(Sub.Record, EDepFlags::Build | EDepFlags::Path, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			SAssetData target;
+			if (file.IsEmpty())
+			{
+				file = Edge.To.IsValid() && View.GetRecord(Edge.To, target) ? target.MountPath : FString(Edge.TargetPath);
+			}
+		});
+		if (!file.IsEmpty())
+		{
+			return FString::Format("reference the image file {} (its texture record)", file);
+		}
+		return FString::Format("{} has no build: an image embedded in the model that no built material uses, or a file no importer claims", label);
 	}
 	if (Owner.AssetType == EAssetTypeIndex::Model && label.StartsWith("mesh:") && label != FStringView(FlatMeshLabel))
 	{
@@ -649,7 +665,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 4. The closure (§11.2): every edge the cook follows must reach a cooked, target-excluded or raw-copied asset. An edge to a
 	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 with
-	// why (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14: a glTF's image: and glTF-native mesh: entries; M9a
+	// why (DescribeUnbuiltSubAsset: M8 decision 29; M9a decisions 9, 14 and M9c decision 48: a glTF's external image:
+	// entries, which name their file, its embedded ones no built material uses, and its glTF-native mesh: entries; M9a
 	// decision 10: a glTF material Assimp does not import, from its own file too); a row edge needs its table. A Header's
 	// imports that no edge of its asset reaches (a material's through its base:) are step 8's.
 	// An edge inside its own file is not judged here (a sibling is cooked with its file; step 8 judges a Header's imports of
@@ -712,7 +729,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (Edge.To.IsSubEntry() && HasAnyFlags(to.Flags, ERecordFlags::NoBuild))
 			{
-				cook001(to.MountPath, DescribeUnbuiltSubAsset(ownerData, to));
+				cook001(to.MountPath, DescribeUnbuiltSubAsset(view, ownerData, to));
 				return;
 			}
 			if (owner == fromFile)
@@ -758,7 +775,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				return;   // target-excluded: satisfied (§11.1)
 			}
-			cook001(to.MountPath, it != excluded.end() ? it->second : bSubAsset ? DescribeUnbuiltSubAsset(ownerData, to) : FString("is not cooked"));
+			cook001(to.MountPath, it != excluded.end() ? it->second : bSubAsset ? DescribeUnbuiltSubAsset(view, ownerData, to) : FString("is not cooked"));
 		});
 		std::sort(asset.HardDependencies.begin(), asset.HardDependencies.end(), [] (const auto& A, const auto& B)
 		{
@@ -1079,7 +1096,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 					continue;   // target-excluded: satisfied (§11.1)
 				}
 				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} ({})", asset.Instigator, asset.Data.MountPath,
-					data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(ownerData, data)
+					data.MountPath, it != excluded.end() ? it->second : data.Record.IsSubEntry() && !bRow ? DescribeUnbuiltSubAsset(view, ownerData, data)
 					: FString("is not cooked"), bOwnFile ? FStringView("its Header imports it from its own file, as a model imports its mesh and "
 					"materials, and the cook leaves it out") : FStringView("its Header imports it through no reference of its own, as a material imports "
 					"what its base: gives it and a model's material the textures of its glTF slots"))));

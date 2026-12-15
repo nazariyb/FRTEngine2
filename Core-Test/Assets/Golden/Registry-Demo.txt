@@ -64,7 +64,7 @@ mount /Project
     formerpath /Project/Light/light_mat2.frtmat.yml
   file /Project/Models/Cube/Cube.bin Companion size=1800
   file /Project/Models/Cube/Cube.gltf Asset size=3671 meta=Paired
-    record guid=feaba72d3a7a4330a106b8a94591fb5f type=frt.Model importer=Model.Gltf status=Analyzed stamp=227a575503efc6b1 cook=Auto chunk=0 flags=-
+    record guid=feaba72d3a7a4330a106b8a94591fb5f type=frt.Model importer=Model.Gltf status=Analyzed stamp=1792abe393265c30 cook=Auto chunk=0 flags=-
     tag ImageCount = 2
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -113,7 +113,7 @@ mount /Project
     tag Height = 512
     tag Width = 512
   file /Project/Models/Duck/Duck.gltf Asset size=4964 meta=Paired
-    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=0cfaa92551681ddd cook=Auto chunk=0 flags=-
+    record guid=38cc1301eff24814951eedafd5800f8d type=frt.Model importer=Model.Gltf status=Analyzed stamp=31d17376e98d1484 cook=Auto chunk=0 flags=-
     tag ImageCount = 1
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -188,7 +188,7 @@ mount /Project
     formerpath /Project/Models/Floor/floor_mat0.frtmat.yml
   file /Project/Models/Fox/Fox.bin Companion size=119904
   file /Project/Models/Fox/Fox.gltf Asset size=45064 meta=Paired
-    record guid=81e4231dd27744fb927007abe399c077 type=frt.Model importer=Model.Gltf status=Analyzed stamp=227a575503efc6b1 cook=Auto chunk=0 flags=-
+    record guid=81e4231dd27744fb927007abe399c077 type=frt.Model importer=Model.Gltf status=Analyzed stamp=1792abe393265c30 cook=Auto chunk=0 flags=-
     tag ImageCount = 1
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -214,7 +214,7 @@ mount /Project
     tag Width = 1024
   file /Project/Models/Lantern/Lantern.bin Companion size=231324
   file /Project/Models/Lantern/Lantern.gltf Asset size=5970 meta=Paired
-    record guid=2f00aed5f6774748b24a2a6014c88a2a type=frt.Model importer=Model.Gltf status=Analyzed stamp=227a575503efc6b1 cook=Auto chunk=0 flags=-
+    record guid=2f00aed5f6774748b24a2a6014c88a2a type=frt.Model importer=Model.Gltf status=Analyzed stamp=1792abe393265c30 cook=Auto chunk=0 flags=-
     tag ImageCount = 4
     tag MaterialCount = 1
     tag MeshCount = 3
@@ -285,7 +285,7 @@ mount /Project
   file /Project/Models/Skull/license.txt Unclaimed size=704
   file /Project/Models/Skull/scene.bin Companion size=1205376
   file /Project/Models/Skull/scene.gltf Asset size=4187 meta=Paired
-    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=12d5893380318305 cook=Auto chunk=0 flags=-
+    record guid=b62e4a7261214016b78654921ddcafbf type=frt.Model importer=Model.Gltf status=Analyzed stamp=d5bb00cd1c2d1e45 cook=Auto chunk=0 flags=-
     tag ImageCount = 2
     tag MaterialCount = 1
     tag MeshCount = 1
@@ -761,7 +761,7 @@ mount /Project
     tag Width = 1024
   file /Project/Models/Sponza/Sponza.bin Companion size=9528220
   file /Project/Models/Sponza/Sponza.gltf Asset size=167176 meta=Paired
-    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=d1d37c0eec07dbf1 cook=Auto chunk=0 flags=-
+    record guid=6a206175ca79435082bc96b57a22904d type=frt.Model importer=Model.Gltf status=Analyzed stamp=1a01b95312099bc1 cook=Auto chunk=0 flags=-
     tag ImageCount = 69
     tag MaterialCount = 25
     tag MeshCount = 1

@@ -8,8 +8,9 @@
 #include "Assets/Types/CookedContainer.h"
 
 
-// A model's intermediate (ModelIntermediate.h; AssetManager-Design §7.1; M9a decision 13; piece S0b). A builder source of
-// the Translate:Model.Gltf, Mesh, Model and Material rows (Assets/BuilderVersions.inl): pure functions of their arguments.
+// A model's intermediate (ModelIntermediate.h; AssetManager-Design §7.1; M9a decision 13; piece S0b; FRMI v2, M9c decision
+// 47, piece G). A builder source of the Translate:Model.Gltf, Mesh, Model and Material rows (Assets/BuilderVersions.inl): pure
+// functions of their arguments.
 namespace frt::assets
 {
 static_assert(sizeof(graphics::SVertex) == 72u, "the intermediate's vertex record is graphics::SVertex, 18 floats");
@@ -18,6 +19,7 @@ namespace
 {
 constexpr uint8 Magic[4] = { 'F', 'R', 'M', 'I' };
 constexpr FStringLiteral MaterialLabelPrefix = "material:";
+constexpr FStringLiteral ImageLabelPrefix = "image:";
 // The floats of one graphics::SVertex in field order: position, uv, normal, tangent, bitangent, colour.
 constexpr uint32 VertexFloats = 18u;
 
@@ -59,6 +61,12 @@ void GetVertexFloats (const graphics::SVertex& Vertex, float (&Out)[VertexFloats
 	return Path.IsEmpty() || Path[0] == '/';
 }
 
+// A stored slot's label: empty (the file's main asset), or an `image:` label of a slot that names a file (decision 47).
+[[nodiscard]] bool IsSlotLabel (FStringView Label, FStringView Path) noexcept
+{
+	return Label.IsEmpty() || (!Path.IsEmpty() && Label.StartsWith(ImageLabelPrefix) && Label.Len() > ImageLabelPrefix.Len());
+}
+
 // Why the materials or sections cannot be stored or read, or empty.
 FString CheckContent (uint32 VertexCount, uint32 IndexCount, std::span<const SModelSection> Sections, std::span<const SModelMaterial> Materials)
 {
@@ -95,6 +103,11 @@ FString CheckContent (uint32 VertexCount, uint32 IndexCount, std::span<const SMo
 			if (!IsMountPathOrEmpty(material.SlotMountPaths[slot]))
 			{
 				return FString::Format("material {}'s slot {} names '{}', no mount path", i, slot, material.SlotMountPaths[slot]);
+			}
+			if (!IsSlotLabel(material.SlotLabels[slot], material.SlotMountPaths[slot]))
+			{
+				return FString::Format("material {}'s slot {} names the label '{}' of '{}', no image: label of a file", i, slot, material.SlotLabels[slot],
+					material.SlotMountPaths[slot]);
 			}
 		}
 	}
@@ -179,7 +192,7 @@ bool SModelMaterial::IsStoredEqual (const SModelMaterial& Other) const noexcept
 	}
 	for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
 	{
-		if (SlotMountPaths[slot] != Other.SlotMountPaths[slot])
+		if (SlotMountPaths[slot] != Other.SlotMountPaths[slot] || SlotLabels[slot] != Other.SlotLabels[slot])
 		{
 			return false;
 		}
@@ -300,9 +313,10 @@ bool WriteModelIntermediate (const SModelSettingsEcho& Settings, std::span<const
 		AppendFloat(value, material.SpecularFactor);
 		AppendFloat(value, material.Ior);
 		AppendFloat(value, material.Transmission);
-		for (const FString& path : material.SlotMountPaths)
+		for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
 		{
-			AppendText(value, path);
+			AppendText(value, material.SlotMountPaths[slot]);
+			AppendText(value, material.SlotLabels[slot]);
 		}
 	}
 	Out.insert(Out.end(), value.begin(), value.end());
@@ -404,6 +418,10 @@ bool ReadModelIntermediate (std::span<const uint8> Value, SModelIntermediate& Ou
 			if (!reader.ReadText(material.SlotMountPaths[slot]))
 			{
 				return Fail(Error, FString::Format("material {}'s slot {} does not fit the intermediate or its padding is not zero", m, slot));
+			}
+			if (!reader.ReadText(material.SlotLabels[slot]))
+			{
+				return Fail(Error, FString::Format("material {}'s slot {} label does not fit the intermediate or its padding is not zero", m, slot));
 			}
 		}
 		if (!reader.IsOk())

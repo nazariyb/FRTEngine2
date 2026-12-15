@@ -26,8 +26,8 @@
 //   (`cook --verify` at unit level);
 // - a texture whose build fails (an image that does not decode) fails the cook with BUILD001 and the builder's text, and
 //   nothing moves into place;
-// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:`, which has no build in M9a) is
-//   COOK001 naming why (M9a decision 14: reference the image file);
+// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's external `image:`, which has no build) is
+//   COOK001 naming why and the image file to reference (M9a decision 14; M9c decision 48);
 // - a material's Header import of a texture it inherits through `base:` (no registry edge of its own, so the closure never
 //   sees it) is judged as an edge is: COOK001 on the material when the texture is not cooked (its base and the texture under
 //   `Cook: Never`), passed when the texture is cooked or target-excluded (Win64-Headless); the base is no import.
@@ -783,8 +783,9 @@ TEST_F(CookTextureTest, ATextureWhoseImageDoesNotDecodeFailsTheCookWithBuild001A
 }
 
 // Decision 29: a sub-asset of a cooked kind joins the cook set only when its importer names a build for it. A glTF's
-// `image:` sub-asset (an frt.Texture) has none in M9a (decision 14: its image file has a texture record of its own, and a
-// reference names that), so a material that references it is COOK001 naming why (the glTF holds no scene, so from M9a,
+// external `image:` sub-asset (an frt.Texture) has none (M9a decision 14: its image file has a texture record of its own, and
+// a reference names that), so a material that references it is COOK001 naming why and the file to reference (M9c decision
+// 48) (the glTF holds no scene, so from M9a,
 // which cooks models, its model's Translate fails too: a BUILD001 the case does not look at), where
 // a reference to a texture's variant is satisfied (the case above).
 TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCook001)
@@ -805,7 +806,8 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 	ASSERT_NE(cook001, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001->Subject, MaterialPath);
 	EXPECT_EQ(cook001->FieldPath, "albedo.texture");
-	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: no build in M9a: reference the image file", ModelPath).View()))
+	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: reference the image file /Project/Моделі/Пісок.tga (its texture record)",
+		ModelPath).View()))
 		<< cook001->Message.CStr();
 	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
