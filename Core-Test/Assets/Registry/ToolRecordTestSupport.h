@@ -11,9 +11,9 @@
 // - available, without the file's labels: LabelsPending, no sub-entries.
 // The label index is CToolLabels: the labels an export found, by the file's mount path and its bytes (a stand-in for
 // ToolLabelIndex's stat key, which piece S writes at the Translate's commit). The importer's Translate reads the source and
-// records its "label <name>" lines there (or fails, while ToolRecordsState().bTranslateFails is set), so an EnsureTranslate
-// followed by a re-analysis gives the record its labels. It names no builds (GetBuilds empty): the cases plan, translate and
-// analyze, and build nothing. Its counters (Analyzes, Translates) say what ran. Dev builds only.
+// records its "label <name>" lines there - or fails, while ToolRecordsState().bTranslateFails is set or for a "fail" line -
+// so an EnsureTranslate followed by a re-analysis gives the record its labels. It names no builds (GetBuilds empty): the
+// cases plan, translate and analyze, and build nothing. Its counters (Analyzes, Translates) say what ran. Dev builds only.
 
 #include <algorithm>
 #include <atomic>
@@ -213,7 +213,8 @@ public:
 			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
 		}
 		const std::span<const uint8> source = Context.ReadSource();
-		if (state.bTranslateFails.load(std::memory_order_acquire))
+		const FStringView text(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
+		if (state.bTranslateFails.load(std::memory_order_acquire) || text.StartsWith("fail\n") || text.Contains("\nfail\n"))
 		{
 			SDiagnostic diagnostic;
 			diagnostic.Code = assets::Build001;

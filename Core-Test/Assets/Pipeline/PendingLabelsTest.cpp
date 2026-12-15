@@ -1,0 +1,300 @@
+// The pending-label resolver (Assets/Pipeline/PendingLabels.h; M9c decision 30, piece R), over ToolRecordTestSupport.h's
+// Test.ToolRecords importer (its Translate step and its tool named by the seam, S0's fake tool behind it), a registry, a DDC
+// and a build service of its own, in a scratch project with non-ASCII paths. Its Translate records the file's labels in the
+// test's label index (CToolLabels, the stand-in for decision 29's, which piece S writes at the commit), so these cases prove
+// the resolver's own rules:
+// - a LabelsPending record is asked for its export once per stat (EnsureTranslate at Background), the translate-ready hook
+//   asks the registry to analyze it again, and the re-analysis gives it its labels; asked again, it is not;
+// - a failed export is not asked again until the file changes;
+// - ResolveNow returns once nothing it asked for is still waiting - each export failed or re-analyzed - with the exported
+//   record labelled and the failed one still pending;
+// - a record of an unavailable tool is never asked for (ImporterUnavailable, so never pending), and one whose tool goes
+//   while it waits is dropped by its re-analysis.
+// Pending on piece S's merge (R's result lists them): the round trip through S's own label index written at the commit, and
+// the blocking ensure of a pending record's main asset through the manager's PumpUntil (MakePlan's escalation is S's).
+// Seen failing against four mutations of PendingLabels.cpp: the Ready hook asking no re-analysis (the record stayed pending,
+// three cases); Tick asking every record not exported at every call (the failed export asked again, three cases); the Failed
+// hook leaving the record waiting (three cases); Tick asking a record whose tool went (the unavailable case). Dev builds only;
+// every wait bounded.
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Registry/ToolRecordTestSupport.h"
+#include "Assets/Rules/RulesTestUtils.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/PendingLabels.h"
+#include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "BuildConfig.h"
+#include "Jobs/WorkerPool.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::tool_records;
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+constexpr FStringView ShipPath = "/Project/Флот/Корабель.rtool";
+constexpr FStringView ShipRelative = "Флот/Корабель.rtool";
+constexpr FStringView BoatPath = "/Project/Флот/Човен.rtool";
+constexpr FStringView BoatRelative = "Флот/Човен.rtool";
+
+class PendingLabelsTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		ASSERT_TRUE(Records.IsRegistered());
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Мітки чекають 待定 {}", test->line()).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\n");
+		Tree->WriteProjectContent(ShipRelative, "label hull\nlabel mast\n");
+		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT PendingLabels" });
+		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath()));
+	}
+
+	void TearDown () override
+	{
+		Labels.reset();
+		if (Service)
+		{
+			Service->Quiesce();
+			Service.reset();
+		}
+		Source.reset();
+		if (Registry)
+		{
+			Registry->ShutDown();
+			Registry.reset();
+		}
+		Pool.reset();
+		Ddc.Close();
+		Tree.reset();
+	}
+
+	void Start ()
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Pool = Pool.get();
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
+		ASSERT_TRUE(Settle());
+		Source = std::make_unique<CDdcChunkSource>(Ddc.GetRoot());
+		SBuildServiceDesc service;
+		service.Ddc = &Ddc;
+		service.Registry = Registry.get();
+		service.Pool = Pool.get();
+		service.ChunkSource = Source.get();
+		service.Heap = &Heap;
+		Service = CreateBuildService(service);
+		ASSERT_NE(Service, nullptr);
+		Labels = std::make_unique<CPendingLabels>(*Registry, *Service);
+	}
+
+	bool Settle ()
+	{
+		return test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+	}
+
+	void Rescan (FStringView Path)
+	{
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString(Path) }, 60.0));
+		ASSERT_TRUE(Settle());
+	}
+
+	// The hook tells of Count more exports (Ready or Failed) within 30 s, then the registry commits what it asked for.
+	void WaitForExports (uint64 Count)
+	{
+		const SPendingLabelsCounters before = Labels->GetCounters();
+		ASSERT_TRUE(Service->PumpUntil([&]
+		{
+			const SPendingLabelsCounters now = Labels->GetCounters();
+			return now.Ready + now.Failed >= before.Ready + before.Failed + Count;
+		}, 30.0)) << "the hook did not tell of the export";
+		ASSERT_TRUE(Settle());
+	}
+
+	[[nodiscard]] SAssetData RecordAt (FStringView Path) const
+	{
+		SAssetData data;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(Path);
+		EXPECT_TRUE(record.has_value() && Registry->Live().GetRecord(*record, data)) << FString(Path).CStr();
+		return data;
+	}
+
+	[[nodiscard]] uint32 SubEntriesAt (FStringView Path) const
+	{
+		uint32 count = 0u;
+		const std::optional<SRecordId> record = Registry->Live().FindByPath(Path);
+		if (record)
+		{
+			Registry->Live().ForEachSubEntry(*record, [&count] (SRecordId) { ++count; });
+		}
+		return count;
+	}
+
+	CScopedToolRecords Records;
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::unique_ptr<jobs::CWorkerPool> Pool;
+	CDerivedDataCache Ddc;
+	CAssetHeap Heap;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::unique_ptr<CDdcChunkSource> Source;
+	std::unique_ptr<CBuildService> Service;
+	std::unique_ptr<CPendingLabels> Labels;
+};
+}
+
+// The round trip through the resolver: the pending ship is asked for its export once (Tick), its Translate runs once and
+// commits Ready, the hook asks the registry to analyze it again, and the re-analysis finds its labels: two parts, the flag
+// cleared, nothing waiting. More Ticks ask nothing.
+TEST_F(PendingLabelsTest, APendingRecordIsExportedOncePerStatAndGetsItsLabelsFromTheReAnalysis)
+{
+	Start();
+	ASSERT_TRUE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise: a miss";
+	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
+	EXPECT_EQ(Labels->GetCounters().Asked, 0u) << "nothing asked before the tick";
+
+	Labels->Tick();
+	EXPECT_EQ(Labels->GetCounters().Asked, 1u);
+	WaitForExports(1u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 1u);
+	EXPECT_EQ(Labels->GetCounters().Ready, 1u);
+	EXPECT_EQ(Labels->GetCounters().Reanalyzed, 1u);
+	EXPECT_FALSE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(SubEntriesAt(ShipPath), 2u);
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	EXPECT_EQ(Service->GetCounters().Builds, 0u) << "nothing but the Translate step";
+
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		Labels->Tick();
+	}
+	EXPECT_EQ(Labels->GetCounters().Asked, 1u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 1u);
+	EXPECT_EQ(Labels->GetImportersOf(ToolName), std::vector<FString> { FString(ImporterName) });
+	std::vector<FString> tools;
+	Labels->DrainToolsMet([&tools] (FStringView Tool) { tools.emplace_back(Tool); });
+	EXPECT_EQ(tools, std::vector<FString> { FString(ToolName) });
+	tools.clear();
+	Labels->DrainToolsMet([&tools] (FStringView Tool) { tools.emplace_back(Tool); });
+	EXPECT_TRUE(tools.empty()) << "each tool once";
+}
+
+// A failed export records the stat it was asked under: more Ticks ask nothing, until the file changes.
+TEST_F(PendingLabelsTest, AFailedExportIsNotAskedAgainUntilTheFileChanges)
+{
+	ToolRecordsState().bTranslateFails.store(true);
+	Start();
+	Labels->Tick();
+	WaitForExports(1u);
+	EXPECT_EQ(Labels->GetCounters().Failed, 1u);
+	EXPECT_EQ(Labels->GetCounters().Reanalyzed, 0u);
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u) << "nothing to wait for under this stat";
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		Labels->Tick();
+		(void)Service->PumpUntil([] { return false; }, 0.05);
+	}
+	EXPECT_EQ(Labels->GetCounters().Asked, 1u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 1u);
+	EXPECT_TRUE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+
+	// The file changes: its new stat is asked for, and this time the export succeeds.
+	ToolRecordsState().bTranslateFails.store(false);
+	Tree->WriteProjectContent(ShipRelative, "label hull\nlabel mast\nlabel keel\n");
+	Rescan(ShipPath);
+	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
+	Labels->Tick();
+	EXPECT_EQ(Labels->GetCounters().Asked, 2u);
+	WaitForExports(1u);
+	EXPECT_EQ(SubEntriesAt(ShipPath), 3u);
+	EXPECT_FALSE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+}
+
+// ResolveNow asks every pending record and returns once none is still waiting: the boat's export fails (its "fail" line), the
+// ship's commits and the ship is analyzed again with its labels; the boat stays pending, its stat recorded. A second
+// ResolveNow asks nothing.
+TEST_F(PendingLabelsTest, ResolveNowReturnsWhenNothingItAskedForIsStillWaiting)
+{
+	Tree->WriteProjectContent(BoatRelative, "label oar\nfail\n");
+	Start();
+	ASSERT_EQ(Labels->GetWaitingCount(), 2u);
+	EXPECT_TRUE(Labels->ResolveNow(60.0));
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	EXPECT_EQ(Labels->GetCounters().Asked, 2u);
+	EXPECT_EQ(Labels->GetCounters().Ready, 1u);
+	EXPECT_EQ(Labels->GetCounters().Failed, 1u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
+	EXPECT_FALSE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(SubEntriesAt(ShipPath), 2u);
+	EXPECT_TRUE(HasAnyFlags(RecordAt(BoatPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(SubEntriesAt(BoatPath), 0u);
+
+	EXPECT_TRUE(Labels->ResolveNow(5.0));
+	EXPECT_EQ(Labels->GetCounters().Asked, 2u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
+}
+
+// A failed export ends ResolveNow's wait for that record: it returns true with the record still pending, its stat recorded.
+TEST_F(PendingLabelsTest, ResolveNowEndsWithAFailedExport)
+{
+	ToolRecordsState().bTranslateFails.store(true);
+	Start();
+	EXPECT_TRUE(Labels->ResolveNow(60.0));
+	EXPECT_EQ(Labels->GetCounters().Failed, 1u);
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	EXPECT_TRUE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 1u);
+}
+
+// A record of an unavailable tool is never asked for: the file is ImporterUnavailable (no flag), so nothing is held; a pending
+// record whose tool goes while it waits is asked nothing, then analyzed again (the hosts' watch) and dropped.
+TEST_F(PendingLabelsTest, AnUnavailableToolsRecordsAreNeverRequested)
+{
+	Records.Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	Start();
+	EXPECT_EQ(FindStoredFile(Registry->Live(), ShipPath)->ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	Labels->Tick();
+	EXPECT_TRUE(Labels->ResolveNow(5.0));
+	EXPECT_EQ(Labels->GetCounters().Asked, 0u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 0u);
+	EXPECT_EQ(Records.Tool.GetRuns(), 0u);
+
+	// Back, the ship pending; then gone again before any tick: the re-analysis drops it.
+	Records.Tool.SetFound();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	EXPECT_EQ(Registry->RequestAnalyzeImporter(ImporterName), 1u);
+	ASSERT_TRUE(Settle());
+	ASSERT_TRUE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
+	Records.Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	Labels->Tick();
+	EXPECT_EQ(Labels->GetCounters().Asked, 0u) << "its tool went before the tick: nothing asked";
+	EXPECT_EQ(Registry->RequestAnalyzeImporter(ImporterName), 1u);
+	ASSERT_TRUE(Settle());
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	Labels->Tick();
+	EXPECT_EQ(Labels->GetCounters().Asked, 0u);
+}
+#endif
