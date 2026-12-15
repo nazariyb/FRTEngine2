@@ -29,6 +29,10 @@ struct SRegistryOpenOptions
 	bool bProviders = false;     // detect the providers of the mounts (every mount; with bLifecycle the run's own)
 	bool bLifecycle = false;     // the verb runs the lifecycle itself (RunNow); false: OpenRegistry runs it, reporting
 	bool bRepairs = false;       // the lifecycle repairs (an owner's writing verb); false: it reports only
+	// The registry reads the run's DDC (CCommandletContext::GetDdc): its tree cache, and a tool importer's label index, which
+	// the build service writes there at each export (M9c decision 29) - so build and cook, which resolve pending labels
+	// before they plan (decision 30), see the labels the export found. The other verbs read none, as before M9c.
+	bool bDdc = false;
 };
 
 /**

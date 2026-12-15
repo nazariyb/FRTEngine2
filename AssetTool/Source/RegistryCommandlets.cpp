@@ -52,7 +52,9 @@
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/CookedLayout.h"
 #include "Assets/Types/MeshTypes.h"
 #include "Assets/Types/TextureTypes.h"
@@ -206,6 +208,18 @@ int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegist
 	jobs::CWorkerPool& pool = Context.GetWorkerPool();
 	// Reproducible output (§5.9): deltas commit strictly in sequence order, inside the waits below.
 	pool.SetCommitOrder(jobs::ECommitOrder::Sequence);
+	// M9c: the external tools before the first Analyze, whose stamp of a tool importer's file asks the tool's status.
+	Context.ConfigureTools();
+	assets::CDerivedDataCache* ddc = nullptr;
+	if (Options.bDdc)
+	{
+		FString error;
+		ddc = Context.GetDdc(&error);
+		if (ddc == nullptr)
+		{
+			return Context.Fail(ExitInternalError, FString::Format("{}: {}", Verb, error));
+		}
+	}
 
 	std::vector<SDiagnostic> diagnostics;
 	Out.Mounts = std::make_shared<const assets::CMountTable>(ResolveRunMounts(Context, &diagnostics));
@@ -235,6 +249,7 @@ int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegist
 	desc.Pool = &pool;
 	desc.Owner = Context.bEngineOwner ? assets::EAssetRegistryOwner::Engine : assets::EAssetRegistryOwner::Project;
 	desc.bWriter = Options.bWriter;
+	desc.Ddc = ddc;
 	// A tool host's lifecycle: providers settled before the registry opens (a mount without one is None, and spawns
 	// nothing), no live ticks (RunNow alone acts), a reader's or a guest's only reporting. A guest's META001 names the
 	// process that owns the mount.
@@ -371,18 +386,90 @@ int32 RunScan (CCommandletContext& Context)
 	Context.Print(bWriter ? FString::Format("  wrote {}", snapshot) : FString("  read-only: wrote nothing"));
 
 	const std::vector<FString> mounts = MountNames(*run.Mounts);
-	Context.PrintJson(CJsonObject().AddString("verb", "scan").AddStringArray("mounts", mounts)
+	CJsonObject summary;
+	summary.AddString("verb", "scan").AddStringArray("mounts", mounts)
 		.AddString("owner", enum_::ToString(registry.GetOwner())).AddBool("writer", bWriter)
 		.AddUInt("files", view.GetFileCount()).AddUInt("records", view.GetRecordCount()).AddUInt("subEntries", view.GetSubEntryCount())
 		.AddUInt("folders", view.GetFolderCount()).AddUInt("analyzed", counters.Analyzed).AddUInt("hashed", counters.Hashed)
 		.AddUInt("reEvaluated", counters.ReEvaluated).AddUInt("scanned", counters.Scanned).AddUInt("committed", counters.Committed)
 		.AddUInt("loadMs", static_cast<uint64>(report.LoadMs + 0.5)).AddUInt("totalMs", static_cast<uint64>(report.TotalMs + 0.5))
 		.AddUInt("errors", problems.Errors).AddUInt("warnings", problems.Warnings).AddUInt("infos", problems.Infos)
-		.AddString("snapshot", bWritten ? snapshot.View() : FStringView()).AddString("migration", MigrationGapMessage(Context)));
+		.AddString("snapshot", bWritten ? snapshot.View() : FStringView()).AddString("migration", MigrationGapMessage(Context));
+	summary.AddUInt("translated", 0u);
+	Context.PrintJson(AddToolCounters(summary));
 	return problems.Errors > 0u ? ExitProblems : ExitSuccess;
 }
 
 // ---- status ----
+
+namespace
+{
+/**
+ * status's tools section (M9c decision 41): each tool of the code list as this machine has it - its executable and the
+ * version its identity holds, or why it is unavailable (IMP010's text, DescribeToolUnavailable) - then the records that are
+ * ImporterUnavailable, with their importer. The status locates a tool (a few stats and small reads), never starts one: a
+ * version not known yet (no export has run since the identity cache went cold) says so. --json: {"kind":"tools","tools":
+ * [{name, exe, version, available, reason}]} and one {"kind":"importerUnavailable","asset","importer","reason"} per record.
+ */
+void PrintToolsSection (const CCommandletContext& Context, const assets::CRegistryView& View)
+{
+	Context.Print("Tools:");
+	std::vector<CJsonObject> tools;
+	for (const assets::SExternalToolInfo& info : assets::CExternalTools::GetToolInfos())
+	{
+		const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(info.Name);
+		const FString version = status.Identity.has_value() ? status.Identity->Version : FString();
+		const FString reason = assets::DescribeToolUnavailable(status);
+		if (status.bAvailable)
+		{
+			Context.Print(FString::Format("  {}: {} {}", info.Name, ToDisplayText(status.Exe),
+				version.IsEmpty() ? FString("(its version is learnt at its first export)") : version));
+		}
+		else
+		{
+			Context.Print(FString::Format("  {}: unavailable ({}): {}", info.Name, FormatDiagnosticCode(assets::Imp010), reason));
+		}
+		tools.push_back(CJsonObject().AddString("name", info.Name).AddString("exe", status.Exe).AddString("version", version)
+			.AddBool("available", status.bAvailable).AddString("reason", reason));
+	}
+	Context.PrintJson(CJsonObject().AddString("kind", "tools").AddObjectArray("tools", tools));
+
+	// The records registered without their importer (decision 36's two meanings): a tool missing on this machine (IMP010),
+	// or an importer with no implementation in this build.
+	struct SUnavailable
+	{
+		FString Path;
+		FString Importer;
+		FString Reason;
+	};
+	std::vector<SUnavailable> unavailable;
+	View.ForEachRecord([&] (assets::SRecordId Record)
+	{
+		assets::SAssetData data;
+		if (!View.GetRecord(Record, data))
+		{
+			return;
+		}
+		const std::optional<assets::SStoredFile> stored = assets::FindStoredFile(View, data.MountPath);
+		if (!stored || stored->ImportStatus != assets::EImportStatus::ImporterUnavailable)
+		{
+			return;
+		}
+		const assets::SImporterDesc* const importer = assets::FindImporter(stored->Importer);
+		const FStringView tool = importer != nullptr ? assets::GetExternalTool(*importer) : FStringView();
+		unavailable.push_back(SUnavailable { std::move(data.MountPath), FString(stored->Importer), tool.IsEmpty()
+			? FString("not available in this build")
+			: FString::Format("{} {}", FormatDiagnosticCode(assets::Imp010), assets::DescribeToolUnavailable(assets::CExternalTools::Get().GetStatus(tool))) });
+	});
+	Context.Print(unavailable.empty() ? FString("Importer unavailable: none") : FString("Importer unavailable:"));
+	for (const SUnavailable& record : unavailable)
+	{
+		Context.Print(FString::Format("  {}  {}: {}", ToDisplayText(record.Path), record.Importer, record.Reason));
+		Context.PrintJson(CJsonObject().AddString("kind", "importerUnavailable").AddString("asset", record.Path).AddString("importer", record.Importer)
+			.AddString("reason", record.Reason));
+	}
+}
+}
 
 // status: problems by code and source, unclaimed files by folder and extension, the scan state, the DDC. Exit 1 on an
 // error-severity problem.
@@ -523,9 +610,13 @@ int32 RunStatus (CCommandletContext& Context)
 			.AddString("target", build.Step.Target).AddStringArray("diagnostics", build.Diagnostics));
 	}
 
+	PrintToolsSection(Context, view);
+
 	Context.Print(FString::Format("{} error(s), {} warning(s), {} info", counts.Errors, counts.Warnings, counts.Infos));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings)
-		.AddUInt("infos", counts.Infos));
+	CJsonObject summary;
+	summary.AddString("kind", "summary").AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings).AddUInt("infos", counts.Infos)
+		.AddUInt("translated", 0u);
+	Context.PrintJson(AddToolCounters(summary));
 	return counts.Errors > 0u ? ExitProblems : ExitSuccess;
 }
 

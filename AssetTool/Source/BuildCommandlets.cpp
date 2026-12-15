@@ -9,6 +9,10 @@
  * difference being BUILD002, and writes nothing. BuildState.log is appended only when the run holds the mount's writer
  * lock (not --ci or a guest).
  *
+ * Before it plans, the run's pending labels are resolved (M9c decision 30, CPendingLabels::ResolveNow): a tool-backed record
+ * whose labels wait (LabelsPending) is exported first and analyzed again, so its sub-assets are built too; its registry reads
+ * the run's DDC for the label index the export wrote there.
+ *
  * Prints each failure, then the counts: built (builder runs), hit (DDC and BuildState hits), failed, skipped. Exit codes:
  * 0 every step built or was current, 1 a step failed (BUILD002 included), 2 a usage error (an unknown target, a query that
  * does not parse), 3 the DDC or the service could not be set up.
@@ -19,6 +23,7 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/PendingLabels.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
@@ -70,9 +75,22 @@ int32 RunBuild (CCommandletContext& Context)
 	}
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "build", {}, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "build", { .bDdc = true }, run); result != ExitSuccess)
 	{
 		return result;
+	}
+	const SReleaseBuildService release { Context };
+	FString serviceError;
+	assets::CBuildService* const service = Context.GetBuildService(*run.Registry, target, &serviceError);
+	if (service == nullptr)
+	{
+		return Context.Fail(ExitInternalError, FString::Format("build: {}", serviceError));
+	}
+	// M9c decision 30: every record whose labels wait is exported and analyzed again first (the resolver goes before the
+	// service, whose hook it holds). The records are listed after it: its commits renumber the view's revision.
+	{
+		assets::CPendingLabels labels(*run.Registry, *service);
+		(void)labels.ResolveNow();
 	}
 	const assets::CRegistryView& view = run.View();
 	std::vector<assets::SRecordId> records;
@@ -88,14 +106,6 @@ int32 RunBuild (CCommandletContext& Context)
 		{
 			return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, error.Message, error.Column));
 		}
-	}
-
-	const SReleaseBuildService release { Context };
-	FString error;
-	assets::CBuildService* const service = Context.GetBuildService(*run.Registry, target, &error);
-	if (service == nullptr)
-	{
-		return Context.Fail(ExitInternalError, FString::Format("build: {}", error));
 	}
 
 	// Every matching (sub)asset that builds, requested at once so the workers build them side by side.
@@ -185,11 +195,13 @@ int32 RunBuild (CCommandletContext& Context)
 	{
 		Context.Print(FString::Format("  BUILD002: {} DDC hit(s) differ from a fresh build (-Ddc:Verify)", counters.VerifyMismatches));
 	}
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("target", targetName).AddUInt("assets", items.size())
+	CJsonObject summary;
+	summary.AddString("kind", "summary").AddString("target", targetName).AddUInt("assets", items.size())
 		.AddUInt("built", counters.Builds).AddUInt("hit", hit).AddUInt("ddcHits", counters.DdcHits)
 		.AddUInt("stateHits", counters.StateHits + counters.WorkerStateHits).AddUInt("failed", failed).AddUInt("skipped", skipped)
 		.AddUInt("checked", counters.DeterminismChecks).AddUInt("differed", counters.DeterminismMismatches)
-		.AddUInt("verifyMismatches", counters.VerifyMismatches).AddBool("writer", service->IsWriter()));
+		.AddUInt("verifyMismatches", counters.VerifyMismatches).AddBool("writer", service->IsWriter()).AddUInt("translated", counters.Translated);
+	Context.PrintJson(AddToolCounters(summary));
 	return failed > 0u || counters.VerifyMismatches > 0u ? ExitProblems : ExitSuccess;
 }
 }

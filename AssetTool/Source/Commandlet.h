@@ -24,6 +24,7 @@ namespace frt::assets
 {
 class CAssetRegistry;
 class CBuildService;
+class CDerivedDataCache;
 }
 
 namespace frt::config
@@ -134,6 +135,20 @@ public:
 	[[nodiscard]] assets::CBuildService* GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError = nullptr);
 	// The service and what it was made with go now (idempotent). The destructor calls it too.
 	void ReleaseBuildService ();
+	/**
+	 * The run's derived-data cache (CDerivedDataCache::OpenDefault with the run's config), opened at the first call and kept
+	 * until the context goes: the build service's, and the registry's of the verbs that resolve pending labels (build, cook:
+	 * SRegistryOpenOptions::bDdc), whose Analyze reads a tool importer's label index in it (M9c decisions 29 and 30). Null,
+	 * with the reason, when it cannot be opened.
+	 */
+	[[nodiscard]] assets::CDerivedDataCache* GetDdc (FString* OutError = nullptr);
+	/**
+	 * Configures the process's external tools from the run's config (M9c decisions 14, 15, 17; §13.1): [Tools] BlenderExe=
+	 * (-Tools:BlenderExe= wins, as for every host), BlenderProcesses (AssetTool alone reads it), ToolIdleExitSec,
+	 * ToolTimeoutSec, and the DDC root the run's DDC has (CDerivedDataCache::GetDefaultRoot). Once, before the run's registry
+	 * starts (OpenRegistry); the destructor stops the tools (CExternalTools::Shutdown) after the build service is gone.
+	 */
+	void ConfigureTools ();
 
 	// The value of the last -Name= / --Name= option before any "--", IgnoreCaseAscii; nullopt without one.
 	[[nodiscard]] std::optional<FString> FindOption (FStringView Name) const;
@@ -161,6 +176,8 @@ private:
 	jobs::CWorkerPool* WorkerPool = nullptr;
 	struct SBuildRun;   // CommandletContext.cpp
 	std::unique_ptr<SBuildRun> BuildRun;
+	std::unique_ptr<assets::CDerivedDataCache> Ddc;   // GetDdc's, after BuildRun in the destructor
+	bool bToolsConfigured = false;
 };
 
 
@@ -244,6 +261,14 @@ int32 RunBuild (CCommandletContext& Context);
 int32 RunCook (CCommandletContext& Context);
 int32 RunWhy (CCommandletContext& Context);
 int32 RunSize (CCommandletContext& Context);
+
+/**
+ * What every JSON summary of build, cook, scan, status and validate carries (M9c decision 41, [57], [72]): `translated`, the
+ * run's Translate runs (SBuildServiceCounters::Translated; 0 for a verb that builds nothing; the cook's summary had it
+ * already, where it stays), and `tools`, {located, started, exports, retries, kills} from CExternalTools::GetCounters - how a
+ * step proves that a Translate or a tool start did or did not happen. AddToolCounters appends `tools` (CommandletContext.cpp).
+ */
+CJsonObject& AddToolCounters (CJsonObject& Summary);
 
 // A diagnostic as every verb prints it (CommandletContext.cpp): "  CODE  severity  subject field (file:line): message",
 // and {"kind":"problem","code","severity","subject","file","line","column","field","message"} with --json.

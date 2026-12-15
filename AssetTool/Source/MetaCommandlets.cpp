@@ -437,9 +437,12 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	const bool bClean = assets::IsValidationClean(counts, Context.bCi);
 	Context.Print(FString::Format("{}: {} error(s), {} warning(s), {} info{}", DescribeMounts(*run.Mounts), counts.Errors, counts.Warnings, counts.Infos,
 		bClean ? "" : (Context.bCi && counts.Errors == 0u ? ": not clean (--ci allows no warning)" : "")));
-	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("verb", Verb).AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings)
+	// M9c decision 41: "translated" (validate builds nothing) and the "tools" counters, last.
+	CJsonObject summary;
+	summary.AddString("kind", "summary").AddString("verb", Verb).AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings)
 		.AddUInt("infos", counts.Infos).AddBool("clean", bClean).AddBool("staged", bStaged).AddBool("quick", bQuick)
-		.AddUInt("repaired", report.Applied).AddUInt("refused", report.Refused));
+		.AddUInt("repaired", report.Applied).AddUInt("refused", report.Refused).AddUInt("translated", 0u);
+	Context.PrintJson(AddToolCounters(summary));
 	return bClean ? ExitSuccess : ExitProblems;
 }
 }
