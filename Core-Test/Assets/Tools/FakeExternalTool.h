@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -140,17 +141,22 @@ inline constexpr FStringLiteral FakeToolIntermediateValueName = "Intermediate";
 
 /**
  * The test Translate importer of a tool ("Fixtures"): ".faketool" files, frt.Raw records with no sub-entries (its Analyze
- * reads nothing), no builds of its own. Its Translate runs Tool through IBuildContext::RunTool - a test gives it its step and
- * its tool with SetTranslateRowForTest(FakeToolImporterName, FakeToolTranslateBuilderName, <version>, <tool>) - and writes
- * the value "Intermediate" (each file the tool wrote, in order: its name, a line break, its size in decimal, a line break,
- * its bytes) and the value "Labels": JSON lines, one per written file `{"label":"part:<name>"}` and one per reported input
- * `{"input":"<mount path>","exists":true|false}`, as a tool importer's label table is written (decision 27). A test registers
- * it as a game importer (RegisterGameImporter) for its scope.
+ * reads nothing; SetLabelsPending flags them LabelsPending), no builds of its own. Its Translate runs Tool through
+ * IBuildContext::RunTool - a test gives it its step and its tool with SetTranslateRowForTest(FakeToolImporterName,
+ * FakeToolTranslateBuilderName, <version>, <tool>) - and writes the value "Intermediate" (each file the tool wrote, in
+ * order: its name, a line break, its size in decimal, a line break, its bytes) and the value "Labels": JSON lines, one per
+ * written file `{"label":"part:<name>"}` and one per reported input `{"input":"<mount path>","exists":true|false}`, as a
+ * tool importer's label table is written (decision 27). A test registers it as a game importer (RegisterGameImporter) for
+ * its scope.
  */
 class CFakeToolImporter final : public assets::IAssetImporter
 {
 public:
 	explicit CFakeToolImporter (FStringLiteral Tool = "FakeTool");
+
+	// Analyze marks the record LabelsPending (M9c decision 30), as a tool importer's Analyze does when the label index has no
+	// entry for the file's stat and settings: its labels wait for the Translate's export. Off by default.
+	void SetLabelsPending (bool bPending) { bLabelsPending.store(bPending, std::memory_order_release); }
 
 	[[nodiscard]] const assets::SImporterDesc& GetInfo () const noexcept override { return Desc; }
 	bool Analyze (const assets::SAnalyzeInput& In, const assets::SResolvedSettings& Settings, assets::SAnalyzeResult& Out) const override;
@@ -160,5 +166,6 @@ public:
 private:
 	assets::SImporterDesc Desc {};
 	FStringLiteral Tool;
+	std::atomic<bool> bLabelsPending { false };
 };
 }

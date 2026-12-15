@@ -358,9 +358,14 @@ CFakeToolImporter::CFakeToolImporter (FStringLiteral InTool)
 	Desc.bAvailable = true;
 }
 
-bool CFakeToolImporter::Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& /*Out*/) const
+bool CFakeToolImporter::Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& Out) const
 {
-	return true;   // the record alone: its labels are the Translate's (a tool importer's Analyze reads no export)
+	// The record alone: its labels are the Translate's (a tool importer's Analyze reads no export).
+	if (bLabelsPending.load(std::memory_order_acquire))
+	{
+		Out.Flags |= assets::ERecordFlags::LabelsPending;
+	}
+	return true;
 }
 
 void CFakeToolImporter::GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& /*Out*/) const

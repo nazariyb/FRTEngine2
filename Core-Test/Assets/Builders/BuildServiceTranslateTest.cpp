@@ -48,7 +48,10 @@
 //   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c);
 // - M9c (decisions 29 and 30): EnsureTranslate builds the record's Translate step alone, through a step even when warm, and
 //   the translate-ready hook hears of each commit of a Translate step whose importer names an external tool (the seam's
-//   "FakeTool"), with Ready or Failed, and of no other.
+//   "FakeTool", which the fake tool stands for), with Ready or Failed, and of no other; Quiesce cancels an EnsureTranslate
+//   request still queued and lets the running one commit; EnsureTranslate's answer is decided as of the oldest plan its run
+//   rests on (one it joined, planned before a save, is asked again); a Retry asks a settled failure again, and a
+//   LabelsPending record's Retry is its Translate step's.
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -2305,4 +2308,67 @@ TEST_F(BuildServiceTranslateTest, AnEnsureTranslateThatJoinedATranslateOfTheEarl
 		"the plan before the save";
 	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
 	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the saved source translated, once";
+}
+
+// A Retry of the record asks again a failure EnsureTranslate settled on: its Translate builds again at the next call (the
+// recorded failure answers nothing past the Retry). Seen failing with Retry leaving EnsureTranslate's answer as it was
+// (Failed at once, translated once).
+TEST_F(BuildServiceTranslateTest, ARetryAsksAgainAFailureEnsureTranslateSettledOn)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+	service.Retry(Ship);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+}
+
+// A record whose labels wait for its tool's export (LabelsPending, no sub-entries: M9c decision 30) has no plan of its own, so
+// its Retry is its Translate step's: the step that ran and failed runs again (a recorded failure, a crash refusal and
+// EnsureTranslate's settled answer asked anew). The fake tool importer's Translate fails until piece S, RunTool's stub
+// answering BUILD001. Seen failing with Retry returning before the record's Translate step (nothing ran again, the hook told
+// once).
+TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordRetriesItsTranslateStep)
+{
+#if FRT_WITH_DEV_TOOLS
+	static const reflect::SRegisterContext context = MakeRegisterContext();
+	static test::CFakeToolImporter importer;
+	importer.SetLabelsPending(true);
+	ASSERT_TRUE(RegisterGameImporter(importer, context));
+	struct SUnregister
+	{
+		~SUnregister ()
+		{
+			importer.SetLabelsPending(false);
+			(void)UnregisterGameImporter(importer);
+		}
+	} unregister;
+	Seam.reset();
+	Seam.emplace(test::FakeToolImporterName, test::FakeToolTranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	WriteContent("Моделі/Шлюп.faketool", "a sloop");
+	WriteMeta("Моделі/Шлюп.faketool", "3d4e5f6a7b8c49d0e1f2a3b4c5d6e7f8");
+	StartRegistry();
+	const SAssetId64 sloop = IdOf("/Project/Моделі/Шлюп.faketool");
+	const std::optional<SRecordId> record = Registry->Live().Find(sloop);
+	SAssetData data;
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
+	ASSERT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LabelsPending)) << "the premise: its labels wait";
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	ASSERT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	ASSERT_EQ(told.Events.size(), 1u);
+	ASSERT_EQ(service.GetCounters().Translated, 1u);
+	ASSERT_EQ(service.EnsureTranslate(sloop, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+
+	service.Retry(sloop);
+	EXPECT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	EXPECT_EQ(service.GetCounters().Translated, 2u) << "its Translate step ran again for the Retry";
+	EXPECT_EQ(told.Events.size(), 2u);
+#endif
 }

@@ -3415,6 +3415,53 @@ struct CBuildService::SImpl
 		return EEnsureResult::Building;
 	}
 
+	/**
+	 * A Retry's part for the record RecordId's Translate step, its BuildState step StepText (M9a decision 12: no one retries it
+	 * by its own id): a crash refusal it holds is cleared (the journal's Retry line), a failure it recorded builds again at its
+	 * next plan (ETranslateRetry), and the answer EnsureTranslate settled on is asked again (M9c).
+	 */
+	void RetryTranslate (SAssetId64 RecordId, FStringView StepText)
+	{
+		if (const auto crashed = Crashed.find(FString(StepText)); crashed != Crashed.end())
+		{
+			Crashed.erase(crashed);
+			if (bLogsOpen)
+			{
+				FString error;
+				if (const std::optional<SBuildStepId> step = SBuildStepId::Parse(StepText); step && Journal.Retry(*step, &error))
+				{
+					++Counters.JournalAppends;
+				}
+			}
+		}
+		Translates[RecordId].Retry = ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		if (const auto ensured = TranslateRequests.find(RecordId); ensured != TranslateRequests.end())
+		{
+			ensured->second.bDecided = false;
+		}
+	}
+
+	/**
+	 * The Retry of Id when it has no plan of its own (CBuildService::Retry): a record whose labels wait for its tool's export
+	 * (M9c decision 30: LabelsPending, no sub-entries, so GetRecordBuildPlan answers bNotYet - or its Translate's failure)
+	 * retries its Translate step, which is what ran. Nothing for any other id.
+	 */
+	void RetryLabelsPendingTranslate (SAssetId64 Id)
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		const std::optional<SRecordId> record = view.Find(Id);
+		SAssetData data;
+		if (!record || !view.GetRecord(*record, data) || data.Id.SubId != 0u || !HasAnyFlags(data.Flags, ERecordFlags::LabelsPending))
+		{
+			return;
+		}
+		if (const SPlanResult plan = MakeTranslatePlan(Id); plan.Run)
+		{
+			RetryTranslate(Id, plan.Run->Plan.StepText.View());
+			InvalidateJudgements();
+		}
+	}
+
 	static FString JoinLines (std::span<const FString> First, std::span<const FString> Second)
 	{
 		FString why;
@@ -4571,6 +4618,9 @@ void CBuildService::Retry (SAssetId64 Id)
 		SImpl::SPlanResult plan = Impl->MakePlan(Id, EStepKind::Store);
 		if (!plan.Run)
 		{
+			// M9c decision 30: a record whose labels wait for its tool's export has no step of its own yet - its Translate step
+			// is what ran and failed, and what the Retry asks again.
+			Impl->RetryLabelsPendingTranslate(Id);
 			return;
 		}
 		state.StepText = plan.Run->Plan.StepText;
@@ -4596,19 +4646,7 @@ void CBuildService::Retry (SAssetId64 Id)
 	if (plan.Run && !plan.Run->Plan.TranslateKey.IsEmpty())
 	{
 		const SStepPlan& p = plan.Run->Plan;
-		if (const auto crashed = Impl->Crashed.find(p.TranslateStepText); crashed != Impl->Crashed.end())
-		{
-			Impl->Crashed.erase(crashed);
-			if (Impl->bLogsOpen)
-			{
-				FString error;
-				if (const std::optional<SBuildStepId> step = SBuildStepId::Parse(p.TranslateStepText); step && Impl->Journal.Retry(*step, &error))
-				{
-					++Impl->Counters.JournalAppends;
-				}
-			}
-		}
-		Impl->Translates[p.RecordId].Retry = SImpl::ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		Impl->RetryTranslate(p.RecordId, p.TranslateStepText);
 		Impl->PlanFailedSiblingsAnew(p.RecordId, Id);
 	}
 	Impl->InvalidateJudgements();
