@@ -234,9 +234,9 @@ constexpr SImporterDesc Importers[] = {
 	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },
 	{ "DataTable.Csv", {}, VersionGuid("4630b304c9eb4939a869b6556789f1ad"), EAssetTypeIndex::DataTable, CsvTableSettings, true },
 
-	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, true },
 
-	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, true },
 
 	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, BlenderSettings, false },
 };
@@ -254,7 +254,7 @@ constexpr SImporterTableRow ImporterRows[] = {
 
 	{ "Texture.Psd", {}, {} },
 
-	{ "Texture.Krita", {}, {} },
+	{ "Texture.Krita", "Translate:Texture.Krita", {} },
 
 	{ "Model.Blender", {}, {} },
 };

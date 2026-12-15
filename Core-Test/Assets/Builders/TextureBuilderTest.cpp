@@ -40,6 +40,18 @@
 //   decoded, no DDC read and nothing appended;
 // - `assets build --determinism-check` (EBuildCheck::Determinism) and -Ddc:Verify=100 over four images (PNG, TGA, BMP and
 //   a committed JPEG) report no BUILD002.
+// M9c (piece X, decisions 9-11, 46): the builder's input.
+// - HasTranslate false keeps ReadSource: every direct case above builds through a context that counts an intermediate read
+//   as another input, and none is made;
+// - a record with a Translate step builds its translated image, never its source: `Image` with the record's settings for the
+//   image and its variants (a Krita record's), `Image:<label>` for an `image:<label>` sub-asset, in the header's space with
+//   the Texture defaults whatever the record's settings (an embedded image); an intermediate not ready is NeedInputs, a missing
+//   one fails with one uncoded consequence, one that is no translated image with BUILD001;
+// - a PSD source decodes through the PSD reader (the bytes a PNG of the same texels builds), and a composite the reader refuses
+//   fails with IMP011;
+// - through the service: a Krita record's image and variant steps give exactly the bytes a `.png` record of the same PNG and
+//   settings gives; a Krita save that keeps the PNG's bytes translates again and rebuilds no texture (the early cutoff), one
+//   that changes them rebuilds both; a PSD record's values are a PNG record's of the same texels.
 // The builder is dev-only (Release registers none): every case that builds skips in Release; the info case runs
 // everywhere. Each case takes at most 0.4 s in Development and 0.9 s in Debug (the bands' 2049x2048 image, 0.8 s).
 #include <gtest/gtest.h>
@@ -59,6 +71,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "../DccFixtures.h"
 #include "Assets/Rules/RulesTestUtils.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -74,6 +87,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
+#include "Assets/Pipeline/Builders/TranslatedImage.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
@@ -98,7 +112,7 @@ namespace
 #endif
 
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
-constexpr FStringLiteral TextureRowGuid = "012d1e6b09804181bb184f8e6b414db1";
+constexpr FStringLiteral TextureRowGuid = "2dc3f24dc462430887c8f09ddb7fbf47";
 
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
 
@@ -317,9 +331,11 @@ public:
 	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
 	bool IsCancelled () const override { ++Polls; return CancelAfter >= 0 && Polls > static_cast<uint32>(CancelAfter); }
 	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
+	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap. M9c (decision 11): a
+	// builder whose record has no Translate step never asks for an intermediate, so a call counts as another input.
 	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
 	{
+		++OtherInputs;
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
@@ -860,7 +876,7 @@ TEST(TextureBuilderTest, BadSettingsAnUndecodableImageATooLargeImageAndAStrangeS
 			"stb_image cannot decode the image" },
 		{ "an empty file", {}, MakeSettings(), {}, "", "stb_image cannot decode 0 bytes" },
 		{ "16385 texels wide", MakeTga(16385u, 1u, MakeNoise(16385u, 1u, 7u)), MakeSettings(), {}, "", "larger than 16384 on a side" },
-		{ "a sub-asset of another label", png, MakeSettings(), "image:Other", "", "sub-asset 'image:Other' is no variant" },
+		{ "a sub-asset of another label", png, MakeSettings(), "mesh:Other", "", "sub-asset 'mesh:Other' is no variant" },
 	};
 	for (const SCase& c : cases)
 	{
@@ -1658,4 +1674,312 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 		Chunks.clear();
 		EXPECT_EQ(platform::ReadFileBytes(statePath), logBefore) << "nothing appended";
 	}
+}
+
+
+// ---------------- M9c: the translated image and the PSD reader (decisions 9-11, 46) ----------------
+
+namespace
+{
+// A build context of a record that has a Translate step (HasTranslate): GetIntermediate answers from Values (by name; a name
+// it lacks is Missing, NotReady when bNotReady), and the source must never be read.
+class CTranslatedContext final : public IBuildContext
+{
+public:
+	explicit CTranslatedContext (FStringView Label = FStringView())
+		: Path(Label.IsEmpty() ? FString("/Project/Моделі/Камінь.kra") : FString::Format("/Project/Моделі/Камінь.kra#{}", Label))
+	{
+		Asset.Id = SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(Label) };
+		Asset.Id64 = MakeAssetId64(Asset.Id);
+		Asset.MountPath = Path.View();
+		Asset.AssetType = EAssetTypeIndex::Texture;
+	}
+
+	std::span<const uint8> ReadSource () override { ++SourceReads; return {}; }
+	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { ++OtherInputs; return EInputResult::Missing; }
+	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { ++OtherInputs; return EInputResult::Missing; }
+	EInputResult GetConfig (FStringView, FStringView, FString&) override { ++OtherInputs; return EInputResult::Missing; }
+	reflect::TypeId GetType (FStringView) override { ++OtherInputs; return reflect::InvalidTypeId; }
+	SAssetId ResolvePath (FStringView, FStringView) override { ++OtherInputs; return SAssetId {}; }
+	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { ++OtherInputs; return 0u; }
+	bool PeekForValidation (FStringView, std::vector<uint8>&) override { ++OtherInputs; return false; }
+	void* AllocScratch (size_t, size_t) override { return nullptr; }
+	const STargetView& GetTarget () const override { return Target; }
+	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	bool IsCancelled () const override { return false; }
+	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
+	{
+		Asked.emplace_back(Value);
+		Out = SBlobView {};
+		if (bNotReady)
+		{
+			return EInputResult::NotReady;
+		}
+		for (const auto& [name, bytes] : Values)
+		{
+			if (name == Value)
+			{
+				Out.Bytes = bytes;
+				Out.Hash = hash::HashContent(bytes);
+				return EInputResult::Ok;
+			}
+		}
+		return EInputResult::Missing;
+	}
+	bool GetSubAssetRemap (FStringView, SAssetId& Out, EAssetTypeIndex& OutAssetType) override
+	{
+		Out = SAssetId {};
+		OutAssetType = EAssetTypeIndex::Invalid;
+		return false;
+	}
+	EInputResult RunTool (const SToolRequest&, SToolResult&) override { ++OtherInputs; return EInputResult::Missing; }
+	bool HasTranslate () const override { return true; }
+
+	FString Path;
+	SBuildAssetInfo Asset;
+	STargetView Target { "D3D12", "Win64-D3D12" };
+	std::vector<std::pair<FString, std::vector<uint8>>> Values;
+	std::vector<FString> Asked;
+	std::vector<SDiagnostic> Diagnostics;
+	bool bNotReady = false;
+	uint32 SourceReads = 0u;
+	uint32 OtherInputs = 0u;
+};
+
+std::vector<uint8> Translated (ETranslatedImageSpace Space, std::span<const uint8> Image)
+{
+	std::vector<uint8> value;
+	WriteTranslatedImage(Space, Image, value);
+	return value;
+}
+
+SDirect BuildTranslated (CTranslatedContext& Context, const SResolvedSettings& Settings)
+{
+	SDirect direct;
+	direct.Result = GetTextureBuilder().Build(Context, Settings, direct.Out);
+	direct.Diagnostics = Context.Diagnostics;
+	EXPECT_EQ(Context.SourceReads, 0u) << "a record with a Translate step builds its translated image, never its source";
+	EXPECT_EQ(Context.OtherInputs, 0u);
+	return direct;
+}
+
+// frt.GltfSettings at their defaults: a model's settings, which name no Texture field.
+SResolvedSettings GltfSettings ()
+{
+	SResolvedSettings settings;
+	settings.Table = FindImporter("Model.Gltf")->GetSettings();
+	for (uint16 field = 0u; field < settings.Table->Fields.size(); ++field)
+	{
+		settings.Values.push_back(SSettingValue { field, FString(settings.Table->Fields[field].Default), {} });
+	}
+	return settings;
+}
+
+// The RGBA8 texels MakePsd's samples of an 8-bit RGB file are.
+std::vector<uint8> PsdTexels (const test::SPsdSpec& Spec)
+{
+	std::vector<uint8> texels;
+	for (uint32 y = 0u; y < Spec.Height; ++y)
+	{
+		for (uint32 x = 0u; x < Spec.Width; ++x)
+		{
+			for (uint32 c = 0u; c < 3u; ++c)
+			{
+				texels.push_back(static_cast<uint8>(test::PsdSample(Spec, c, x, y)));
+			}
+			texels.push_back(255u);
+		}
+	}
+	return texels;
+}
+}
+
+// Decision 11: a record with a Translate step builds `Image` - FromSettings: with the record's settings, for the image and
+// each variant (its label's space) - and never reads its source.
+TEST(TextureBuilderTest, ARecordWithATranslateStepBuildsItsImageWithTheRecordsSettings)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const std::vector<uint8> png = NoisePng(70u, 50u, 30u);
+	const SResolvedSettings settings = MakeSettings({ { "ColorSpace", "Linear" }, { "MaxSize", "32" } });
+	for (const FStringView label : { FStringView(), FStringView("variant:Normal") })
+	{
+		SCOPED_TRACE(label.IsEmpty() ? "the image" : "variant:Normal");
+		CTranslatedContext context(label);
+		context.Values.emplace_back(FString(TranslatedImageValueName), Translated(ETranslatedImageSpace::FromSettings, png));
+		const SDirect translated = BuildTranslated(context, settings);
+		ASSERT_EQ(translated.Result, EBuildResult::Ok) << Describe(translated.Diagnostics).CStr();
+		EXPECT_EQ(context.Asked, (std::vector<FString> { FString("Image") }));
+		const SDirect source = BuildDirect(png, settings, label);
+		ASSERT_EQ(source.Result, EBuildResult::Ok);
+		EXPECT_TRUE(ValuesOf(translated.Out) == ValuesOf(source.Out)) << "the bytes a source of the same PNG builds";
+	}
+}
+
+// Decision 46's rule: an `image:<label>` sub-asset reads `Image:<label>` and builds in the header's space with the Texture
+// defaults, whatever the record's settings (a model's, or Texture settings off their baselines); FromSettings there takes
+// the record's settings, which for a model are no Texture's: the defaults.
+TEST(TextureBuilderTest, AnEmbeddedImageBuildsInItsHeadersSpaceWithTheTextureDefaults)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const std::vector<uint8> png = NoisePng(40u, 24u, 31u);
+	const SResolvedSettings offBaselines = MakeSettings({ { "ColorSpace", "Linear" }, { "Mips", "None" }, { "MaxSize", "8" } });
+	for (const ETextureColorSpace space : Spaces)
+	{
+		for (const SResolvedSettings& settings : { GltfSettings(), offBaselines })
+		{
+			SCOPED_TRACE(GetTextureColorSpaceName(space).ToStdString());
+			CTranslatedContext context("image:Rock_d");
+			context.Values.emplace_back(MakeImageValueName("Rock_d"), Translated(ToTranslatedImageSpace(space), png));
+			const SDirect translated = BuildTranslated(context, settings);
+			ASSERT_EQ(translated.Result, EBuildResult::Ok) << Describe(translated.Diagnostics).CStr();
+			EXPECT_EQ(context.Asked, (std::vector<FString> { FString("Image:Rock_d") }));
+			const SDirect defaults = BuildDirect(png, SpaceSettings(space));
+			EXPECT_TRUE(ValuesOf(translated.Out) == ValuesOf(defaults.Out)) << "the Texture defaults in the header's space";
+		}
+	}
+	CTranslatedContext context("image:Rock_d");
+	context.Values.emplace_back(MakeImageValueName("Rock_d"), Translated(ETranslatedImageSpace::FromSettings, png));
+	const SDirect fromSettings = BuildTranslated(context, GltfSettings());
+	ASSERT_EQ(fromSettings.Result, EBuildResult::Ok) << Describe(fromSettings.Diagnostics).CStr();
+	EXPECT_TRUE(ValuesOf(fromSettings.Out) == ValuesOf(BuildDirect(png, MakeSettings()).Out)) << "a model's settings name no Texture field";
+}
+
+TEST(TextureBuilderTest, AnIntermediateNotReadyMissingOrNotATranslatedImageFailsAsItShould)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const std::vector<uint8> png = NoisePng(8u, 8u, 32u);
+	{
+		CTranslatedContext context;
+		context.bNotReady = true;
+		EXPECT_EQ(BuildTranslated(context, MakeSettings()).Result, EBuildResult::NeedInputs);
+	}
+	{
+		CTranslatedContext context;   // the Translate step wrote no `Image`: one consequence, without a code
+		const SDirect direct = BuildTranslated(context, MakeSettings());
+		EXPECT_EQ(direct.Result, EBuildResult::Failed);
+		ASSERT_EQ(direct.Diagnostics.size(), 1u) << Describe(direct.Diagnostics).CStr();
+		EXPECT_EQ(direct.Diagnostics[0].Code, 0u);
+		EXPECT_TRUE(direct.Diagnostics[0].Message.Contains("'Image'")) << direct.Diagnostics[0].Message.CStr();
+	}
+	{
+		CTranslatedContext context;   // a raw PNG, not a translated image
+		context.Values.emplace_back(FString(TranslatedImageValueName), png);
+		const SDirect direct = BuildTranslated(context, MakeSettings());
+		EXPECT_EQ(direct.Result, EBuildResult::Failed);
+		ASSERT_EQ(direct.Diagnostics.size(), 1u) << Describe(direct.Diagnostics).CStr();
+		EXPECT_EQ(direct.Diagnostics[0].Code, Build001);
+	}
+	{
+		// An embedded image's step of a record without a Translate step has nothing to read.
+		const SDirect direct = BuildDirect(png, MakeSettings(), "image:Rock_d");
+		EXPECT_EQ(direct.Result, EBuildResult::Failed);
+		ASSERT_EQ(direct.Diagnostics.size(), 1u) << Describe(direct.Diagnostics).CStr();
+		EXPECT_EQ(direct.Diagnostics[0].Code, Build001);
+	}
+}
+
+// Decisions 9 and 10: a PSD decodes through the PSD reader - the bytes a PNG of the same texels builds - and one it refuses
+// fails with IMP011 and its fix.
+TEST(TextureBuilderTest, APsdSourceBuildsThroughThePsdReaderAndAnUnsupportedOneIsImp011)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	test::SPsdSpec spec;
+	spec.Width = 37u;
+	spec.Height = 21u;
+	const SDirect psd = BuildDirect(test::MakePsd(spec), MakeSettings());
+	ASSERT_EQ(psd.Result, EBuildResult::Ok) << Describe(psd.Diagnostics).CStr();
+	const SDirect png = BuildDirect(MakePng(spec.Width, spec.Height, PsdTexels(spec)), MakeSettings());
+	EXPECT_TRUE(ValuesOf(psd.Out) == ValuesOf(png.Out));
+
+	spec.ColorMode = 4u;   // CMYK
+	spec.Channels = 4u;
+	const SDirect cmyk = BuildDirect(test::MakePsd(spec), MakeSettings());
+	EXPECT_EQ(cmyk.Result, EBuildResult::Failed);
+	ASSERT_EQ(cmyk.Diagnostics.size(), 1u) << Describe(cmyk.Diagnostics).CStr();
+	EXPECT_EQ(cmyk.Diagnostics[0].Code, Imp011);
+	EXPECT_TRUE(cmyk.Diagnostics[0].Message.Contains("convert to RGB")) << cmyk.Diagnostics[0].Message.CStr();
+}
+
+// §17 R3 through the service for a Krita record (decisions 8, 11): its image and variant steps read the Translate step's
+// `Image` and give exactly the bytes a `.png` record of the same PNG and settings gives; the record is translated once.
+TEST_F(TextureBuildServiceTest, AKritaRecordsStepsGiveTheBytesAPngRecordOfTheSamePngGives)
+{
+	const std::vector<uint8> png = NoisePng(120u, 80u, 33u);
+	WriteImage(*Tree, "Текстури/Камінь.kra", ImageGuid, test::MakeKra(png, test::EZipEncoding::FixedHuffman), "ColorSpace: Linear\nVariants: Normal");
+	WriteImage(*Tree, "Текстури/Плитка.png", OtherGuids[0], png, "ColorSpace: Linear\nVariants: Normal");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	for (const FStringView label : { FStringView(), FStringView("variant:Normal") })
+	{
+		SCOPED_TRACE(label.IsEmpty() ? "the image" : "variant:Normal");
+		const SAssetId64 kra = IdOf(ImageGuid, label);
+		const SAssetId64 plain = IdOf(OtherGuids[0], label);
+		ASSERT_EQ(Build(service, kra), EEnsureResult::Ready) << Failure(service, kra).CStr();
+		ASSERT_EQ(Build(service, plain), EEnsureResult::Ready) << Failure(service, plain).CStr();
+		EXPECT_TRUE(ReadValues(service, kra) == ReadValues(service, plain)) << "a .kra's merged PNG builds as the .png";
+	}
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.Translated, 1u) << "one Translate step for the record's two steps";
+	EXPECT_EQ(counters.Builds, 4u);
+	EXPECT_TRUE(service.GetProblems().empty());
+}
+
+// Decision 8's early cutoff: a Krita save that keeps the merged PNG's bytes (another layer, the same flattened image)
+// translates again and rebuilds no texture; one that changes them rebuilds the image and its variant.
+TEST_F(TextureBuildServiceTest, AKritaSaveThatKeepsThePngsBytesRebuildsNoTexture)
+{
+	const std::vector<uint8> png = NoisePng(64u, 48u, 34u);
+	const FStringView relative = "Текстури/Камінь.kra";
+	WriteImage(*Tree, relative, ImageGuid, test::MakeKra(png), "Variants: Normal");
+	StartRegistry();
+	const SAssetId64 ids[] = { IdOf(ImageGuid), IdOf(ImageGuid, "variant:Normal") };
+	const auto buildAll = [&] ()
+	{
+		Services.clear();   // one owner of the BuildState at a time
+		Chunks.clear();
+		CBuildService& service = MakeService();
+		for (const SAssetId64 id : ids)
+		{
+			EXPECT_EQ(Build(service, id), EEnsureResult::Ready) << Failure(service, id).CStr();
+		}
+		return service.GetCounters();
+	};
+	const SBuildServiceCounters cold = buildAll();
+	EXPECT_EQ(cold.Translated, 1u);
+	EXPECT_EQ(cold.Builds, 2u);
+
+	// Another layer's bytes, the same merged PNG: the archive (the source) differs, its Image value does not.
+	test::SZipSpec saved;
+	saved.Entries = test::MakeKraEntries(std::span<const uint8>(png));
+	saved.Entries.push_back(test::SZipEntrySpec { "Unnamed/layers/layer2", std::vector<uint8>(500u, uint8(0x33)) });
+	WriteFile(*Tree, relative, test::MakeZip(saved));
+	Rescan(ImageFolder);
+	const SBuildServiceCounters same = buildAll();
+	EXPECT_EQ(same.Translated, 1u) << "the source changed: translated again";
+	EXPECT_EQ(same.Builds, 0u) << "the same PNG bytes: no texture rebuilt";
+
+	// Another merged PNG: both steps rebuild.
+	WriteFile(*Tree, relative, test::MakeKra(NoisePng(64u, 48u, 35u)));
+	Rescan(ImageFolder);
+	const SBuildServiceCounters changed = buildAll();
+	EXPECT_EQ(changed.Translated, 1u);
+	EXPECT_EQ(changed.Builds, 2u);
+}
+
+// Decision 9 through the service: a PSD record's values are a PNG record's of the same texels.
+TEST_F(TextureBuildServiceTest, APsdRecordBuildsThePngRecordsBytesOfTheSameTexels)
+{
+	test::SPsdSpec spec;
+	spec.Width = 50u;
+	spec.Height = 30u;
+	spec.LayerCount = 2;
+	WriteImage(*Tree, "Текстури/Камінь.psd", ImageGuid, test::MakePsd(spec));
+	WriteImage(*Tree, "Текстури/Плитка.png", OtherGuids[0], MakePng(spec.Width, spec.Height, PsdTexels(spec)));
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(Build(service, IdOf(ImageGuid)), EEnsureResult::Ready) << Failure(service, IdOf(ImageGuid)).CStr();
+	ASSERT_EQ(Build(service, IdOf(OtherGuids[0])), EEnsureResult::Ready) << Failure(service, IdOf(OtherGuids[0])).CStr();
+	EXPECT_TRUE(ReadValues(service, IdOf(ImageGuid)) == ReadValues(service, IdOf(OtherGuids[0])));
+	EXPECT_EQ(service.GetCounters().Translated, 0u) << "Texture.Psd has no Translate step";
 }

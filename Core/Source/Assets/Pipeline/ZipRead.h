@@ -1,0 +1,132 @@
+#pragma once
+
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Containers/String.h"
+
+
+/**
+ * The zip reader (AssetManager-Design I28 as amended by M9c decision 5: no third-party zip library): the central directory
+ * of an archive, and its stored and deflated entries, the deflate through stb_image's raw zlib decoder (vendored; its one
+ * implementation is the texture kernel's, Pipeline/Builders/TextureKernel.cpp) and the engine's CRC-32 (Hash/Crc32.h). It
+ * reads `.kra` and `.ora` files for the Texture.Krita importer (decisions 6-8). Pure and span-based: it does no I/O of its
+ * own - the importer reads the ranges it names (the file's tail, an entry's local header and data) and hands them over.
+ * A source of the Translate:Texture.Krita row (Assets/BuilderVersions.inl). Any thread.
+ *
+ * What it trusts: the central directory alone gives an entry's sizes and CRC; the local header gives only the data's offset
+ * (its own name and extra lengths: Krita 5.2.2 writes a zip64 extra into every local header and none into the central
+ * directory) and must repeat the central directory's name and method. So general-purpose bit 3's data descriptors never
+ * matter. A local header that differs, a stream that does not inflate to exactly the directory's size, a CRC that differs, an
+ * offset plus a size that wraps 2^64 or passes the bytes there are, all make a damaged archive, never a read past them.
+ * ZIP64 is honoured where a field of the end record or of a central record is 0xFFFF / 0xFFFFFFFF (APPNOTE 4.3.14-4.3.16,
+ * 4.5.3). Multi-volume archives, encryption and every method but stored (0) and deflated (8) are refused.
+ */
+namespace frt::assets
+{
+// The end of central directory record (22 bytes and a comment of up to 65535), the ZIP64 locator (20) and the smallest ZIP64
+// end record (56): the file's last bytes ReadZipDirectory looks through for them.
+inline constexpr uint64 ZipTailMaxBytes = 65535u + 22u + 20u + 56u;
+// The tail of a file of FileSize bytes to read first.
+[[nodiscard]] constexpr uint64 GetZipTailBytes (uint64 FileSize) noexcept
+{
+	return FileSize < ZipTailMaxBytes ? FileSize : ZipTailMaxBytes;
+}
+// The most of a file's end ReadZipDirectory asks for when the central directory starts before the tail it was given
+// (SZipDirectory::TailBytesNeeded): a directory past this is refused (about 700 000 entries of Krita's names).
+inline constexpr uint64 ZipDirectoryMaxBytes = 64ull * 1024u * 1024u;
+// The largest entry extracted (decision 5): an entry over it is refused before anything is allocated. Under INT_MAX, stb's
+// int lengths. The largest merged image seen on this PC is 69.7 MB; the Texture builder's own limits refuse what it
+// cannot mip.
+inline constexpr uint64 ZipEntryMaxBytes = 1ull << 30;
+// The fixed part of a local header, which its name and extra field follow.
+inline constexpr uint32 ZipLocalHeaderBytes = 30u;
+// The bounded prefix of an entry (decision 7): the decoded bytes DecodeZipEntryPrefix gives, at most, and the data it reads
+// for them, at most (deflate writes at most 258 bytes per symbol, so stopping past 64 KiB + 258 leaves 64 KiB complete).
+inline constexpr uint32 ZipPrefixOutputBytes = 64u * 1024u;
+inline constexpr uint32 ZipPrefixInputBytes = 96u * 1024u;
+
+// One central directory record.
+struct SZipEntry
+{
+	std::string Name;              // the bytes stored (UTF-8 with flag bit 11, else CP437); FRT looks up ASCII names only
+	uint16 Flags = 0u;             // general-purpose bits: 0 encrypted, 3 sizes in a data descriptor, 11 UTF-8 name
+	uint16 Method = 0u;            // 0 stored, 8 deflated; every other one is refused at extraction
+	uint32 Crc32 = 0u;
+	uint64 CompressedSize = 0u;    // with the ZIP64 extra applied
+	uint64 UncompressedSize = 0u;
+	uint64 LocalHeaderOffset = 0u;
+};
+
+// What ReadZipDirectory found.
+struct SZipDirectory
+{
+	std::vector<SZipEntry> Entries;   // in the central directory's order
+	uint64 DirectoryOffset = 0u;      // the central directory's offset and size in the file
+	uint64 DirectorySize = 0u;
+	bool bZip64 = false;              // the end record named a ZIP64 end record
+	// Set (non-zero) by a ReadZipDirectory that failed because the central directory starts before the tail it was given:
+	// the call succeeds with the file's last TailBytesNeeded bytes instead. 0 for every other failure.
+	uint64 TailBytesNeeded = 0u;
+
+	// The entry named Name exactly (bytes, case and all), the first of several; with OutCount, how many have it.
+	[[nodiscard]] FRT_CORE_API const SZipEntry* Find (std::string_view Name, uint32* OutCount = nullptr) const noexcept;
+};
+
+// An extraction's result.
+enum class EZipRead : uint8
+{
+	Ok,
+	Damaged,       // the bytes are not what the central directory says (see the comment at the top)
+	Unsupported,   // encrypted, or a method other than stored (0) and deflated (8)
+	TooLarge,      // over ZipEntryMaxBytes uncompressed (or a compressed size past INT_MAX): refused before any allocation
+};
+
+/**
+ * The central directory of a zip archive of FileSize bytes from Tail, its last bytes: GetZipTailBytes(FileSize) of them
+ * first, the whole archive at most. The end record is the last signature in the tail whose comment length reaches the file's
+ * end (a signature inside a comment is passed over); its ZIP64 locator and end record are read where one of its fields
+ * says so. False with OutError saying what is wrong, and Out.TailBytesNeeded set when only more of the file's end is needed
+ * (the directory starts before the tail; at most ZipDirectoryMaxBytes of directory).
+ */
+[[nodiscard]] FRT_CORE_API bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirectory& Out, FString& OutError);
+
+/**
+ * The offset of Entry's data in its file of FileSize bytes, from its local header: Header holds the file's bytes from
+ * Entry.LocalHeaderOffset on, at least ZipLocalHeaderBytes + Entry.Name.size() of them (fewer only where the file ends).
+ * Damaged for a missing signature, a name or a method other than the central directory's, or data that would pass the
+ * file's end; the local sizes, CRC and flags are never read.
+ */
+[[nodiscard]] FRT_CORE_API EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Entry, uint64 FileSize, uint64& OutDataOffset,
+	FString& OutError);
+
+/**
+ * Entry's bytes, whole, into Out, from Archive: the archive's bytes (or any span holding the entry's local header at
+ * Entry.LocalHeaderOffset and its data after it, the span's end standing for the file's). Stored entries are copied;
+ * deflated ones go through stbi_zlib_decode_noheader_buffer into exactly UncompressedSize bytes, which the stream must fill
+ * exactly. Then the CRC-32 is checked. The cap and the method are checked before anything is allocated: a TooLarge or
+ * Unsupported call leaves Out empty with its capacity untouched. Out is empty after any failure.
+ */
+[[nodiscard]] FRT_CORE_API EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry, std::vector<uint8>& Out,
+	FString& OutError);
+
+/**
+ * The first decoded bytes of Entry (decision 7) into Out, from Data: the entry's data from its start (ReadZipLocalHeader's
+ * offset), at most ZipPrefixInputBytes of it are read. Out holds min(UncompressedSize, ZipPrefixOutputBytes) bytes, or fewer
+ * where a stored first block ends sooner:
+ * - stored (method 0): the data's first bytes;
+ * - deflated with a first block of type 0 (stored; Krita writes some so): that block's bytes, after its five header bytes;
+ * - otherwise a bounded inflate into min(UncompressedSize, ZipPrefixOutputBytes + 258) bytes, which stops at the buffer's
+ *   end (stb's "output buffer limit").
+ * No CRC is checked (the whole entry is not read). Damaged for a stream that fails before the buffer fills, a stored
+ * block whose lengths disagree, or a block of the reserved type. A stream that expands past 1.47x could fill the buffer with
+ * the decoder's end-of-input padding: no deflate encoder writes one (zlib falls back to stored blocks), and the extraction's
+ * CRC is the integrity check.
+ */
+[[nodiscard]] FRT_CORE_API EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out,
+	FString& OutError);
+}

@@ -12,14 +12,16 @@
 #include "Assets/KeyWriter.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
+#include "Assets/Pipeline/Builders/TranslatedImage.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Types/TextureTypes.h"
 
 
-// The Texture builder (TextureBuilder.h; AssetManager-Design §7.11, §7.13, §11.3; M8 decisions 22, 23, 26, 47; piece K8b).
-// A builder source (Assets/BuilderVersions.inl, the Texture row, with the kernel, TextureTypes, CookedLayout and stb_image):
-// a pure function of the source's bytes, the resolved settings and the step's label, reached through IBuildContext only,
-// so Tools/Lint/CheckPipeline.py passes over it.
+// The Texture builder (TextureBuilder.h; AssetManager-Design §7.11, §7.13, §11.3; M8 decisions 22, 23, 26, 47; piece K8b;
+// M9c decisions 9-11 and 46). A builder source (Assets/BuilderVersions.inl, the Texture row, with the kernel and the PSD
+// reader, TextureTypes, CookedLayout, CookedContainer, TranslatedImage.h and stb_image): a pure function of the source's
+// bytes (or its record's translated image), the resolved settings and the step's label, reached through IBuildContext
+// only, so Tools/Lint/CheckPipeline.py passes over it.
 namespace frt::assets
 {
 namespace
@@ -34,6 +36,19 @@ constexpr FStringLiteral ColorSpaceBaseline = "Srgb";
 constexpr FStringLiteral MipsBaseline = "Box";
 constexpr FStringLiteral MipsNone = "None";
 constexpr FStringLiteral CompressionBaseline = "None";
+// An embedded image's sub-asset label, `image:<label>` (M9c decision 46): its translated image is `Image:<label>`.
+constexpr FStringLiteral EmbeddedImagePrefix = "image:";
+
+// The label of the (sub)asset Asset: what follows '#' in its mount path (a label holds no '#'); empty for the main asset.
+FStringView GetStepLabel (const SBuildAssetInfo& Asset) noexcept
+{
+	if (Asset.Id.SubId == 0u)
+	{
+		return FStringView();
+	}
+	const uint32 hash = Asset.MountPath.FindLast('#');
+	return hash != FStringView::NotFound ? Asset.MountPath.Mid(hash + 1u) : FStringView();
+}
 
 // The effective text of the setting Name; empty when no settings were resolved (a test's direct call: the defaults).
 FStringView FindSetting (const SResolvedSettings& Settings, FStringView Name) noexcept
@@ -129,18 +144,76 @@ public:
 		{
 			return EBuildResult::Cancelled;
 		}
+		// The step's label: none (the image), `variant:<Space>` (decision 26) or `image:<label>` (an embedded image, M9c decision
+		// 46), which builds as its record's main settings say until its translated image names a space.
+		const FStringView label = GetStepLabel(Context.GetAsset());
+		const bool bEmbedded = label.StartsWith(EmbeddedImagePrefix);
 		SBuildSettings settings;
-		if (!ReadSettings(Context, Settings, settings))
+		if (!ReadSettings(Context, Settings, bEmbedded ? FStringView() : label, settings))
 		{
 			return EBuildResult::Failed;
 		}
 
-		// The image: stb's decode of exactly the bytes the key hashed.
+		// The image's bytes (M9c decision 11): the source's, or - when the record has a Translate step - its translated image,
+		// `Image` (a Krita record's merged image) or `Image:<label>`, by content.
+		std::span<const uint8> imageBytes;
+		if (!Context.HasTranslate())
+		{
+			if (bEmbedded)
+			{
+				Fail(Context, FString::Format("sub-asset '{}' is an embedded image, and its record has no Translate step to write it", label), FStringView());
+				return EBuildResult::Failed;
+			}
+			imageBytes = Context.ReadSource();
+		}
+		else
+		{
+			const FString value = bEmbedded ? MakeImageValueName(label.RightChop(EmbeddedImagePrefix.Len())) : FString(TranslatedImageValueName);
+			SBlobView blob;
+			switch (Context.GetIntermediate(value.View(), blob))
+			{
+				case EInputResult::Ok:
+					break;
+				case EInputResult::NotReady:
+					return EBuildResult::NeedInputs;
+				case EInputResult::Missing:
+				case EInputResult::Failed:
+				default:
+				{
+					// The build service reported the cause (a Translate step that wrote no such value reports nothing): this is the
+					// consequence, without a code.
+					SDiagnostic diagnostic;
+					diagnostic.Severity = ESeverity::Error;
+					diagnostic.Subject = FString(Context.GetAsset().MountPath);
+					diagnostic.Message = FString::Format("its record's translated image '{}' cannot be read, so the texture is not built", value);
+					Context.Report(diagnostic);
+					return EBuildResult::Failed;
+				}
+			}
+			const std::optional<STranslatedImage> translated = ReadTranslatedImage(blob.Bytes);
+			if (!translated.has_value())
+			{
+				Fail(Context, FString::Format("the value '{}' of its record's Translate step is no translated image (TranslatedImage.h)", value),
+					FStringView());
+				return EBuildResult::Failed;
+			}
+			if (const std::optional<ETextureColorSpace> space = ToTextureColorSpace(translated->Space))
+			{
+				// An image that names its space (an embedded image's first use): the Texture defaults in that space.
+				settings = SBuildSettings {};
+				settings.Space = *space;
+			}
+			imageBytes = translated->Image;
+		}
+
+		// The image: the kernel's decode of exactly the bytes the key hashed (a PSD's composite through PsdKernel.h, M9c
+		// decision 9; one it refuses is IMP011, decision 10).
 		FString error;
 		STextureImage image;
-		if (!DecodeTextureImage(Context.ReadSource(), image, error))
+		bool bUnsupported = false;
+		if (!DecodeTextureImage(imageBytes, image, error, &bUnsupported))
 		{
-			Fail(Context, error, FStringView());
+			Fail(Context, error, FStringView(), bUnsupported ? Imp011 : Build001);
 			return EBuildResult::Failed;
 		}
 		if (Context.IsCancelled())
@@ -221,12 +294,12 @@ public:
 private:
 	SAssetBuilderInfo Info;
 
-	// One BUILD001 on the asset (Subject its mount path; FieldPath the setting at fault, if one is).
-	static void Fail (IBuildContext& Context, FString Message, FStringView FieldPath)
+	// One BUILD001 (or Code) on the asset (Subject its mount path; FieldPath the setting at fault, if one is).
+	static void Fail (IBuildContext& Context, FString Message, FStringView FieldPath, uint32 Code = Build001)
 	{
 		SDiagnostic diagnostic;
 		diagnostic.Severity = ESeverity::Error;
-		diagnostic.Code = Build001;
+		diagnostic.Code = Code;
 		diagnostic.Subject = FString(Context.GetAsset().MountPath);
 		diagnostic.FieldPath = FString(FieldPath);
 		diagnostic.Message = std::move(Message);
@@ -235,17 +308,15 @@ private:
 
 	/**
 	 * The step's space and mip options: a `variant:<Space>` sub-asset's space is its label's (decision 26), the main asset's
-	 * the resolved ColorSpace; Mips None keeps mip 0 alone; MaxSize > 0 cuts the chain (decision 22). False after one
+	 * (Label empty) the resolved ColorSpace; Mips None keeps mip 0 alone; MaxSize > 0 cuts the chain (decision 22). Settings
+	 * without the Texture fields (an embedded image's record, a model: M9c decision 46) give the defaults. False after one
 	 * BUILD001 for a value the settings' schema should not have let through, or a sub-asset that is no variant.
 	 */
-	static bool ReadSettings (IBuildContext& Context, const SResolvedSettings& Settings, SBuildSettings& Out)
+	static bool ReadSettings (IBuildContext& Context, const SResolvedSettings& Settings, FStringView Label, SBuildSettings& Out)
 	{
-		const SBuildAssetInfo& asset = Context.GetAsset();
-		if (asset.Id.SubId != 0u)
+		if (!Label.IsEmpty())
 		{
-			// A sub-asset's mount path ends in "#<label>"; a label holds no '#'.
-			const uint32 hash = asset.MountPath.FindLast('#');
-			const FStringView label = hash != FStringView::NotFound ? asset.MountPath.Mid(hash + 1u) : FStringView();
+			const FStringView label = Label;
 			const std::optional<ETextureColorSpace> space = ParseTextureVariantLabel(label);
 			if (!space.has_value())
 			{
