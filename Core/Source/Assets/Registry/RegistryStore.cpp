@@ -16,6 +16,7 @@
 #include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryParallel.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Containers/StringMap.h"
 #include "Log/Log.h"
 #include "Platform/Thread.h"
@@ -445,6 +446,7 @@ public:
 	void Apply (SRegistryDelta& Delta)
 	{
 		ValidatedAtRevision = Delta.ValidatedAtRevision;
+		KeepLabelsOfPendingResults(Delta);
 		for (const FString& path : Delta.FolderRemoves)
 		{
 			RemoveFolderPath(path);
@@ -607,6 +609,60 @@ public:
 	}
 
 private:
+	/**
+	 * M9c decision 30's keep-labels rule. A tool-backed record's Analyze that found no label index entry for the file's stat
+	 * (an upsert flagged LabelsPending with no sub-entries of its own) does not know the file's labels: the record keeps its
+	 * current sub-entries - their rows, types, flags and tags, their renamed-label aliases - the edges they declare and their
+	 * Analyze problems, while the upsert's own record-level parts (its type, tags, flags, the record's edges and companions,
+	 * the file's own problems) replace the old ones. So a re-save never takes the labels of a model in use away: what
+	 * references its sub-assets keeps resolving until the re-analysis after the export replaces them, and vanished labels then
+	 * follow the usual rules. Only a first import has none. Run before anything of the delta applies, against the state the
+	 * delta changes (a replayed journal gets the same answer: its deltas apply in order over the same state).
+	 */
+	void KeepLabelsOfPendingResults (SRegistryDelta& Delta)
+	{
+		for (SRecordUpsert& upsert : Delta.RecordUpserts)
+		{
+			if (!HasAnyFlags(upsert.Flags, ERecordFlags::LabelsPending) || !upsert.SubEntries.empty())
+			{
+				continue;
+			}
+			const uint32 file = FindFileRowExact(T, upsert.FileMountPath);
+			const uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
+			if (row == InvalidRow || T.Assets.File[row] == InvalidRow || T.Assets.NumSubs[row] == 0u)
+			{
+				continue;
+			}
+			SRecordUpsert current = MakeRecordUpsertFromView(Store.LiveView, SRecordId { row, static_cast<uint32>(T.Revision) });
+			upsert.SubEntries = std::move(current.SubEntries);
+			for (SEdgeDecl& edge : current.Edges)
+			{
+				if (edge.FromSub != 0u)
+				{
+					upsert.Edges.push_back(std::move(edge));
+				}
+			}
+			const SGuid guid = upsert.Guid.IsValid() ? upsert.Guid : MakeProvisionalGuid(upsert.FileMountPath);
+			AppendRenamedSubAliases(guid, upsert.SubEntries, upsert.Aliases);
+			// The sub-entries' Analyze problems ("<file>#<label>"), set again after the delta's clear of the file's Analyze
+			// problems, unless the delta sets that subject itself.
+			const FString prefix = FString::Format("{}#", upsert.FileMountPath);
+			const uint32 analyze = SourceIndex(EProblemSource::Analyze);
+			for (auto it = W.SubjectsByText.lower_bound(prefix); it != W.SubjectsByText.end() && it->first.View().StartsWith(prefix.View()); ++it)
+			{
+				const FProblemList& list = T.Problems.Lists[analyze][it->second];
+				const bool bSetByDelta = std::any_of(Delta.Problems.begin(), Delta.Problems.end(), [&] (const SProblemsSet& Set)
+				{
+					return Set.Source == EProblemSource::Analyze && Set.Subject == it->first;
+				});
+				if (list != nullptr && !list->empty() && !bSetByDelta)
+				{
+					Delta.Problems.push_back(SProblemsSet { it->first, EProblemSource::Analyze, *list });
+				}
+			}
+		}
+	}
+
 	struct STouch
 	{
 		bool bExistedBefore = false;

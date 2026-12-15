@@ -358,6 +358,14 @@ public:
 	 */
 	bool RequestAnalyze (FStringView MountPath);
 	/**
+	 * RequestAnalyze for every file whose record the importer named Importer made (its name compared as FindImporter
+	 * compares): the hosts' asset tick calls it when the availability of the external tool that importer runs changed
+	 * (M9c decision 38: a Reconfigure, a tool that could not start), so exactly the records of that importer are analyzed
+	 * again, now with the tool's new answer. One scan request per folder; does not wait. Returns how many files it asked
+	 * for (0 before Start, after ShutDown or Quiesce, and for an importer no record names). Owner thread.
+	 */
+	uint32 RequestAnalyzeImporter (FStringView Importer);
+	/**
 	 * Everything the disk did before the call is in the registry when it returns true: a writer fences the watcher
 	 * for the mounts it owns (CFileWatcherService::Flush of their content and rule-file directories, which writes
 	 * fence files there: /Project and its plugins for a Project owner, never /Engine; /Engine for an Engine owner),
