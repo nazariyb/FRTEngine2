@@ -54,8 +54,9 @@ struct cgltf_material;
  * export's mount paths), GetGltfBuilds (the builds of such a record), and the replays of what Assimp does with images:
  * which image each of a material's texture slots reads (GltfMaterialSlotImages), which images a built material uses and
  * the colour space of each one's first use (GltfUsedImages), and the order of Assimp's embedded textures `*<n>`
- * (GltfAssimpEmbeddedImageOrder). An `image:` entry whose image is embedded (IsGltfImageEmbedded, or the resolver's
- * answer for a file the export wrote) and which a built material uses is flagged ERecordFlags::Embedded: the Translate step
+ * (GltfAssimpEmbeddedImageOrder). An `image:` entry whose image is embedded (IsGltfImageEmbedded and a PNG or a JPEG,
+ * IsGltfImageDecodable, or the resolver's answer for a file the export wrote) and which a built material uses is flagged
+ * ERecordFlags::Embedded: the Translate step
  * writes its bytes as the value `Image:<label>` (TranslateGltf, GltfTranslate.h) and GetGltfBuilds names a Texture build
  * for it.
  *
@@ -127,6 +128,14 @@ using SGltfImageLabel = SGltfMaterialLabel;
  * no bytes and no file: its slot has no texture.
  */
 [[nodiscard]] FRT_CORE_API bool IsGltfImageEmbedded (const cgltf_image& Image);
+
+/**
+ * Whether an embedded Image is one the Texture builder decodes, a PNG or a JPEG (decision 46: "the image's bytes as stored
+ * (a PNG or JPEG)"), by its media type: a `data:` URI's (`data:image/png;base64,...`) or a buffer view image's `mimeType`,
+ * `image/png` or `image/jpeg` under the ASCII case fold. Another one (`image/ktx2` through KHR_texture_basisu, `image/webp`)
+ * is no Embedded entry and gets no value, so its slot has no texture, as before M9c, rather than a Texture build that fails.
+ */
+[[nodiscard]] FRT_CORE_API bool IsGltfImageDecodable (const cgltf_image& Image);
 
 /**
  * The image each texture slot of the glTF material Material reads, in EModelMaterialSlot order (null: none), as Assimp's

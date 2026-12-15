@@ -437,7 +437,7 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		}
 		for (uint32 n = 0u; n < embedded.size(); ++n)
 		{
-			if (const uint32 value = valueOf[embedded[n]]; value != 0u)
+			if (const uint32 value = valueOf[embedded[n]]; value != 0u && IsGltfImageDecodable(data.images[embedded[n]]))
 			{
 				const aiTexture& texture = *scene.mTextures[n];
 				values[value - 1u].bEmbedded = true;
@@ -456,6 +456,17 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 			warned.emplace_back(Uri);
 			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("{} uses the image '{}' as a texture ({}), but no texture slot of a "
 				"built material names it in the glTF: the slot has no texture", Material.Label, Uri, In.ModelMountPath));
+		}
+	};
+	const auto warnUndecodable = [&] (const SModelMaterial& Material, FStringView Uri, const cgltf_image& Image)
+	{
+		if (std::find(warned.begin(), warned.end(), Uri) == warned.end())
+		{
+			warned.emplace_back(Uri);
+			bool bReplaced = false;
+			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("{} uses the embedded image '{}' as a texture ({}), but it is no PNG or "
+				"JPEG ('{}'), which a texture builds from: the slot has no texture", Material.Label, Uri, In.ModelMountPath,
+				Image.uri != nullptr ? FString(DecodeGltfJsonString(Image.uri, bReplaced).View().Left(40u)) : DecodeGltfJsonString(Image.mime_type, bReplaced)));
 		}
 	};
 	const auto nameEmbedded = [&] (SModelMaterial& Material, uint32 Slot, const SImageValue& Value)
@@ -480,6 +491,10 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 				if (value != 0u && values[value - 1u].bEmbedded)
 				{
 					nameEmbedded(material, slot, values[value - 1u]);
+				}
+				else if (value != 0u)
+				{
+					warnUndecodable(material, uri.View(), data.images[values[value - 1u].Use->Image]);
 				}
 				else
 				{

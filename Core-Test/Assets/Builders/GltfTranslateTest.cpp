@@ -27,7 +27,8 @@
 //   probes nothing and warns nothing, and the step writes the image's bytes as the value `Image:<label>` under
 //   TranslatedImage.h's header in its first use's colour space (base colour Srgb, normal Normal); a .glb's two images give
 //   two values; an image used in two spaces is one warning and builds in its first use's; an embedded image no built
-//   material uses (none, or only a NoBuild one) writes no value, and the cook of such a .glb passes; each value holds its
+//   material uses (none, or only a NoBuild one) writes no value, and the cook of such a .glb passes; one that is no PNG or
+//   JPEG (by its media type) writes none either and warns once, its slots empty as before M9c; each value holds its
 //   own image's bytes when Assimp's retrieval order (its material order, a used extension's textures after the core ones)
 //   is not the document's; a slot resolver can answer an external image with a mount path (its main asset) or with its
 //   bytes (an embedded image: Model.Blender's written images); Demo's six intermediates are v2 with every slot label empty
@@ -204,6 +205,7 @@ struct SImageSpec
 	EForm Form = EForm::DataUri;
 	std::vector<uint8> Bytes;    // DataUri, BufferView
 	FString Uri;                 // File
+	FString MimeType = FString("image/png");   // DataUri, BufferView
 };
 
 // A material: per texture slot (EModelMaterialSlot order) the image its texture reads (-1: none), and a clearcoat texture's
@@ -296,7 +298,7 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 		switch (image.Form)
 		{
 		case SImageSpec::EForm::DataUri:
-			images.AppendFormat("\"uri\":\"data:image/png;base64,{}\"}}", Base64(image.Bytes));
+			images.AppendFormat("\"uri\":\"data:{};base64,{}\"}}", image.MimeType, Base64(image.Bytes));
 			break;
 		case SImageSpec::EForm::BufferView:
 		{
@@ -306,7 +308,7 @@ std::vector<uint8> WriteEmbeddedGltf (const SEmbeddedGltfSpec& Spec, bool bGlb, 
 			}
 			views.AppendFormat(",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", OutBuffer.size(), image.Bytes.size());
 			OutBuffer.insert(OutBuffer.end(), image.Bytes.begin(), image.Bytes.end());
-			images.AppendFormat("\"bufferView\":{},\"mimeType\":\"image/png\"}}", viewCount++);
+			images.AppendFormat("\"bufferView\":{},\"mimeType\":\"{}\"}}", viewCount++, image.MimeType);
 			break;
 		}
 		case SImageSpec::EForm::File:
@@ -1202,6 +1204,49 @@ TEST(GltfTranslateDirectTest, AnEmbeddedImageNoBuiltMaterialUsesWritesNoValue)
 	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
 	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
 	EXPECT_EQ(ValueNames(outputs), std::vector<FString> { FString(ModelIntermediateValue) });
+#endif
+}
+
+TEST(GltfTranslateDirectTest, AnEmbeddedImageThatIsNoPngOrJpegGivesNoValueAndOneWarning)
+{
+	// Decision 46 ("the image's bytes as stored (a PNG or JPEG)"): an embedded image of another media type - a KTX2 of
+	// KHR_texture_basisu, a WebP - which a built material uses gets no value (Analyze flags it not Embedded, so no Texture
+	// build fails on it): its slots have no texture, as before M9c, with one warning naming it; a PNG beside it builds.
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Translate step is a dev tool";
+#else
+	SEmbeddedGltfSpec spec;
+	spec.Images = { { "Webp", SImageSpec::EForm::DataUri, MakeColourPng(1u, 1u, 1u), {}, FString("image/webp") },
+		{ "Ktx", SImageSpec::EForm::BufferView, MakeColourPng(2u, 2u, 2u), {}, FString("image/ktx2") },
+		{ "Png", SImageSpec::EForm::BufferView, MakeColourPng(3u, 3u, 3u), {}, FString("IMAGE/PNG") } };
+	SMaterialSpec& material = spec.Materials.emplace_back();
+	material.Name = "Body";
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::Emissive)] = 0;
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::Normal)] = 1;
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::Occlusion)] = 2;
+	spec.Drawn = { 0 };
+	std::vector<uint8> buffer;
+	const std::vector<uint8> glb = WriteEmbeddedGltf(spec, true, buffer);
+	CDirectContext context(glb, "/Project/Тип/Model.glb", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	SBuildOutputs outputs;
+	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:Png") }));
+	ASSERT_EQ(context.Diagnostics.size(), 2u) << "one warning per image: " << context.DescribeDiagnostics().CStr();
+	for (const SDiagnostic& diagnostic : context.Diagnostics)
+	{
+		EXPECT_EQ(diagnostic.Severity, ESeverity::Warning);
+		EXPECT_TRUE(diagnostic.Message.Contains("no PNG or JPEG")) << diagnostic.Message.CStr();
+	}
+	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
+	const SModelMaterial& body = read.Value.Materials[0];
+	for (const EModelMaterialSlot slot : { EModelMaterialSlot::BaseColor, EModelMaterialSlot::Emissive, EModelMaterialSlot::Normal })
+	{
+		EXPECT_TRUE(body.SlotMountPaths[static_cast<uint32>(slot)].IsEmpty() && body.SlotLabels[static_cast<uint32>(slot)].IsEmpty())
+			<< static_cast<uint32>(slot);
+	}
+	EXPECT_EQ(body.SlotLabels[static_cast<uint32>(EModelMaterialSlot::Occlusion)], FString("image:Png"));
+	EXPECT_EQ(ReadTranslatedImage(FindValue(outputs, "Image:Png")->Bytes)->Space, ETranslatedImageSpace::Linear) << "occlusion's space";
 #endif
 }
 

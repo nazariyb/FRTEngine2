@@ -808,19 +808,20 @@ TEST(GltfImporterTest, AnEmbeddedImageABuiltMaterialUsesIsFlaggedAndItsTextureBu
 	// intermediate stores (base colour, normal, metallic-roughness, emissive, occlusion); GetBuilds then names a Texture build
 	// for it, also over the record as the registry holds it. Not flagged: an external image (its file has a record), an
 	// embedded one only a NoBuild material uses, one no material uses, one only an extension's texture uses (clearcoat: no
-	// slot of the intermediate), and a `data:` URI Assimp holds no bytes of (not base64).
+	// slot of the intermediate), a `data:` URI Assimp holds no bytes of (not base64), and one that is no PNG or JPEG (a KTX2:
+	// no texture builds from it).
 	constexpr FStringLiteral Json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
 		R"("extensionsUsed":["KHR_materials_clearcoat"],)"
 		R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],)"
 		R"("materials":[{"name":"Drawn","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}},)"
-		R"("normalTexture":{"index":1},"occlusionTexture":{"index":5},)"
+		R"("normalTexture":{"index":1},"occlusionTexture":{"index":5},"emissiveTexture":{"index":7},)"
 		R"("extensions":{"KHR_materials_clearcoat":{"clearcoatTexture":{"index":6}}}},)"
 		R"({"name":"Undrawn","pbrMetallicRoughness":{"baseColorTexture":{"index":3}}}],)"
-		R"("textures":[{"source":0},{"source":1},{"source":2},{"source":3},{"source":4},{"source":5},{"source":6}],)"
+		R"("textures":[{"source":0},{"source":1},{"source":2},{"source":3},{"source":4},{"source":5},{"source":6},{"source":7}],)"
 		R"("images":[{"name":"Data","uri":"data:image/png;base64,iVBORw0KGgo="},{"name":"View","bufferView":1,"mimeType":"image/png"},)"
 		R"({"name":"External","uri":"external.png"},{"name":"NoBuildOnly","uri":"data:image/png;base64,iVBORw0KGgo="},)"
 		R"({"name":"Unused","bufferView":1,"mimeType":"image/png"},{"name":"NotBase64","uri":"data:image/png,raw"},)"
-		R"({"name":"Coat","uri":"data:image/png;base64,iVBORw0KGgo="}],)"
+		R"({"name":"Coat","uri":"data:image/png;base64,iVBORw0KGgo="},{"name":"Ktx","uri":"data:image/ktx2;base64,AAAAAAAA"}],)"
 		R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
 		R"("bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8}],)"
 		R"("buffers":[{"uri":"buffer.bin","byteLength":44}]})";
@@ -830,7 +831,7 @@ TEST(GltfImporterTest, AnEmbeddedImageABuiltMaterialUsesIsFlaggedAndItsTextureBu
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	for (const FStringView label : { FStringView("image:Data"), FStringView("image:View"), FStringView("image:External"), FStringView("image:NoBuildOnly"),
-		FStringView("image:Unused"), FStringView("image:NotBase64"), FStringView("image:Coat") })
+		FStringView("image:Unused"), FStringView("image:NotBase64"), FStringView("image:Coat"), FStringView("image:Ktx") })
 	{
 		const SSubEntryDecl* sub = FindSubEntry(result, label);
 		ASSERT_NE(sub, nullptr) << FString(label).CStr();

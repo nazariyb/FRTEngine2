@@ -346,6 +346,30 @@ bool IsGltfImageEmbedded (const cgltf_image& Image)
 	return bBase64 && split.Right.Len() >= 4u;
 }
 
+bool IsGltfImageDecodable (const cgltf_image& Image)
+{
+	FStringView media;
+	bool bReplaced = false;
+	FString uri;
+	if (Image.uri != nullptr)
+	{
+		uri = DecodeGltfJsonString(Image.uri, bReplaced);
+		if (!uri.View().StartsWith<ESearchCase::IgnoreCaseAscii>("data:"))
+		{
+			return false;
+		}
+		const FStringView header = uri.View().RightChop(5u).SplitFirst(',').Left;
+		media = header.SplitFirst(';').Left;
+	}
+	FString mimeType;
+	if (Image.uri == nullptr)
+	{
+		mimeType = DecodeGltfJsonString(Image.mime_type, bReplaced);
+		media = mimeType.View();
+	}
+	return media.Equals<ESearchCase::IgnoreCaseAscii>("image/png") || media.Equals<ESearchCase::IgnoreCaseAscii>("image/jpeg");
+}
+
 void GltfMaterialSlotImages (const cgltf_data& Data, const cgltf_material& Material, const cgltf_image* (&Out)[ModelMaterialSlotCount])
 {
 	const bool bBasisu = UsesExtension(Data, "KHR_texture_basisu");
@@ -648,7 +672,8 @@ void DescribeGltfLabels (const cgltf_data& Data, const SGltfLabelResolver& Resol
 		}
 	};
 	// Each image's sub-entry (index: its position in Out.SubEntries, which later declarations may move) and whether it is
-	// embedded: a `data:` URI or buffer view Assimp holds the bytes of, or a file the resolver holds (decision 45).
+	// embedded: a `data:` URI or buffer view Assimp holds the bytes of, a PNG or a JPEG, or a file the resolver holds
+	// (decision 45).
 	std::vector<std::optional<size_t>> imageEntries(Data.images_count);
 	std::vector<bool> bImageEmbedded(Data.images_count, false);
 	for (cgltf_size i = 0u; i < Data.images_count; ++i)
@@ -660,7 +685,7 @@ void DescribeGltfLabels (const cgltf_data& Data, const SGltfLabelResolver& Resol
 		{
 			imageEntries[i] = static_cast<size_t>(sub - Out.SubEntries.data());
 		}
-		bImageEmbedded[i] = IsGltfImageEmbedded(image);
+		bImageEmbedded[i] = IsGltfImageEmbedded(image) && IsGltfImageDecodable(image);
 		if (image.uri == nullptr || image.buffer_view != nullptr)
 		{
 			continue;   // embedded in a buffer
