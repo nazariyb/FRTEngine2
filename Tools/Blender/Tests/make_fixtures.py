@@ -3,16 +3,18 @@
 Nothing binary is committed: a 4.x Blender cannot open a 5.x file, so the tests make their .blend files at test time with
 the Blender they run against, through this script:
 
-    blender --background --factory-startup --python make_fixtures.py -- <out> <cases> [--name <stem>] [--lib-name <stem>]
-            [--outside-dir <dir>] [--compress]
+    blender --background --factory-startup --python make_fixtures.py -- <out> <cases> [--name [<family>=]<stem> ...]
+            [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
---name sets the stem of the one non-library case family given (default: the case's own name: main, outside, missing,
-cache, determinism); --lib-name the library's stem (default "lib"). Every file goes below <out>, except the outside
-image, which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the
-same stem, their relative paths written as if they lived in <out>, so a test "saves" a variant by moving it over the
-file in <out>. --compress saves every .blend zstd-compressed, as a user's "Compress" preference does (the default is
-Blender's factory setting: uncompressed).
+A non-library case family's file is named after the family (main, outside, missing, cache, determinism; main-b and main-c
+are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
+library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
+which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
+stem, their relative paths written as if they lived in <out>, so a test "saves" a variant by moving it over the file in
+<out>. --compress saves every .blend zstd-compressed, as a user's "Compress" preference does (the default is Blender's
+factory setting: uncompressed).
 
 The cases:
     lib          <lib>.blend: one mesh, "LibMesh" (a cube), on object "LibObject".
@@ -57,6 +59,7 @@ REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism")
 MAIN_FAMILY = ("main", "main-b", "main-c")
+FAMILIES = ("main", "outside", "missing", "cache", "determinism")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -379,11 +382,17 @@ def make_determinism(out, stem, lib_stem):
 
 # ---------------- Arguments ----------------
 
+def is_stem(stem):
+    return bool(stem) and not any(c in stem for c in '/\\:*?"<>|')
+
+
 def parse_arguments(argv):
     parser = argparse.ArgumentParser(prog="make_fixtures.py", description="Writes FRTEngine2's .blend test fixtures.")
     parser.add_argument("out", help="the folder every file goes below")
     parser.add_argument("cases", help="comma-separated cases, or 'all': " + ", ".join(CASES))
-    parser.add_argument("--name", help="the stem of the one non-library case family given")
+    parser.add_argument("--name", action="append", default=[],
+                        help="<stem>: the stem of the one non-library case family given; or <family>=<stem>, once per family "
+                             "(" + ", ".join(FAMILIES) + ")")
     parser.add_argument("--lib-name", default="lib", help="the library's stem (default: lib)")
     parser.add_argument("--outside-dir", help="where the outside case's image goes (default: <out>/../outside)")
     parser.add_argument("--compress", action="store_true", help="save every .blend zstd-compressed")
@@ -392,13 +401,36 @@ def parse_arguments(argv):
     unknown = [case for case in cases if case not in CASES]
     if unknown or not cases:
         parser.error(f"unknown case(s) {', '.join(unknown) or '(none given)'}; the cases are: {', '.join(CASES)}")
-    families = {("main" if case in MAIN_FAMILY else case) for case in cases if case not in ("lib", "lib-b")}
-    if args.name and len(families) > 1:
-        parser.error(f"--name names one file, but {len(families)} case families were given: {', '.join(sorted(families))}")
-    for stem in (args.name, args.lib_name):
-        if stem is not None and (not stem or any(c in stem for c in '/\\:*?"<>|')):
+    families = sorted({("main" if case in MAIN_FAMILY else case) for case in cases if case not in ("lib", "lib-b")})
+    names = {}
+    for value in args.name:
+        family, separator, stem = value.partition("=")
+        if not separator:
+            stem = value
+            if len(args.name) > 1 or len(families) != 1:
+                parser.error(f"--name {value} without a family names the only case family, but the cases give "
+                             f"{len(families)} ({', '.join(families) or 'none'}) and --name is given {len(args.name)} "
+                             "time(s): use --name <family>=<stem>")
+            family = families[0]
+        elif family not in FAMILIES:
+            parser.error(f"--name {value}: '{family}' is not a case family ({', '.join(FAMILIES)})")
+        elif family not in families:
+            parser.error(f"--name {value}: no case of the family '{family}' was given")
+        elif family in names:
+            parser.error(f"--name names the family '{family}' twice")
+        if not is_stem(stem):
             parser.error(f"'{stem}' is not a file stem")
+        names[family] = stem
+    if not is_stem(args.lib_name):
+        parser.error(f"'{args.lib_name}' is not a file stem")
+    stems = {family: names.get(family, family) for family in families}
+    for family, stem in stems.items():
+        clash = [other for other, other_stem in stems.items() if other != family and other_stem.casefold() == stem.casefold()]
+        if clash or stem.casefold() == args.lib_name.casefold():
+            parser.error(f"the {family} case's stem '{stem}' is also the {clash[0] if clash else 'library'}'s: one file "
+                         "would overwrite the other")
     args.cases = cases
+    args.names = stems
     args.out = os.path.abspath(args.out)
     args.outside_dir = os.path.abspath(args.outside_dir or os.path.join(args.out, os.pardir, "outside"))
     return args
@@ -415,7 +447,7 @@ def main():
     cases = set(args.cases)
     COMPRESS[0] = args.compress
     lib = args.lib_name
-    stem = (lambda default: args.name or default)
+    stem = args.names.get
     try:
         # A fixed order: the library before every case that links it.
         if "lib" in cases:

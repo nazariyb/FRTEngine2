@@ -56,13 +56,15 @@ they run against.
 
 ```
 blender --background --factory-startup --python Tools/Blender/Tests/make_fixtures.py -- <out> <cases>
-        [--name <stem>] [--lib-name <stem>] [--outside-dir <dir>] [--compress]
+        [--name [<family>=]<stem> ...] [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 ```
 
 - `<cases>`: a comma-separated list, or `all`: `lib`, `lib-b`, `main`, `main-b`, `main-c`, `outside`, `missing`, `cache`,
   `determinism`. One run writes every case a test suite needs. The script's docstring says what each file holds.
-- `--name` sets the stem of the one non-library case family given (the smoke's `Smoke.blend`, `Determinism.blend`),
-  `--lib-name` the library's (`SmokeLib.blend`). Variants go to `<out>/B/` and `<out>/C/` under the same name, with their
+- Each case family's file is named after it (`main.blend`, `determinism.blend`, ...) unless `--name` renames it:
+  `--name <stem>` when one family is given, else `--name <family>=<stem>` once per family; `--lib-name` names the
+  library. The smoke's three files come from one run: `--name main=Smoke --name determinism=Determinism --lib-name
+  SmokeLib`. Two files never share a stem. Variants go to `<out>/B/` and `<out>/C/` under the same name, with their
   paths written as if they were in `<out>`: a test "saves" a variant by moving it over the file in `<out>`.
 - `--compress` saves zstd-compressed `.blend` files, as the user's "Compress" preference does; the default is Blender's
   factory setting, uncompressed.
