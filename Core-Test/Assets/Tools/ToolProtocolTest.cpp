@@ -8,15 +8,15 @@
 // - a frame that is not a JSON object, has no type, or lacks or mistypes a field is a protocol error naming the field;
 // - a reply to another request than the one sent is refused, naming both ids;
 // - a written file's name is relative to the export directory: absolute, drive, colon, backslash, empty, "." and ".."
-//   segments and Windows device names (CON, nul.png, COM1.bin) are refused, in IsSafeToolFileName and in a reply (files,
-//   passthrough.file); a pass-through file must be one of the files, and inputs and pass-through sources must be absolute
-//   paths;
+//   segments and Windows device names (CON, nul.png, COM1.bin, COM and LPT with a superscript 1-3, CONIN$, CONOUT$) are
+//   refused, in IsSafeToolFileName and in a reply (files, passthrough.file); a pass-through file must be one of the files,
+//   and inputs and pass-through sources must be absolute paths;
 // - a request's log is the lines of a stream between the previous marker and its own "[frt-export] end <id>" (exactly
 //   that id, CR ignored); an earlier request's late lines are dropped, later lines stay pending, no marker moves nothing.
 // Seen failing: the cap check removed (the cap case read the payload), the id check removed (the unknown-id case parsed),
-// ".." allowed (the name case accepted "a/../b"), the device check removed (the name case accepted "nul.png"), the marker
-// matched as a prefix ("end 70" taken for 7), and the earlier marker not reset (the late lines of request 6 joined
-// request 7's log).
+// ".." allowed (the name case accepted "a/../b"), the device check removed (the name case accepted "nul.png"), the check
+// without the superscript and console names (it accepted all five of them), the marker matched as a prefix ("end 70"
+// taken for 7), and the earlier marker not reset (the late lines of request 6 joined request 7's log).
 // Every configuration: no process, no seam.
 #include <gtest/gtest.h>
 
@@ -372,14 +372,16 @@ TEST(ToolProtocolTest, AFileNameOutsideTheExportDirectoryIsRefused)
 {
 	for (const FStringView good : { FStringView("export.gltf"), FStringView("textures/a b.png"), FStringView("Текстура.png"), FStringView("a..b.png"),
 			 FStringView(".hidden"), FStringView("x/y/z.bin"), FStringView("CONSOLE.png"), FStringView("com.png"), FStringView("COM10.bin"),
-			 FStringView("nul_map.png") })
+			 FStringView("nul_map.png"), FStringView("COM\xC2\xB4.png"), FStringView("LPT\xC2\xB9\xC2\xB9.bin"), FStringView("CONIN.png"),
+			 FStringView("CONOUT$x.png") })
 	{
 		EXPECT_TRUE(IsSafeToolFileName(good)) << good.GetData();
 	}
 	for (const FStringView bad : { FStringView(""), FStringView("/abs.png"), FStringView("C:/x.png"), FStringView("C:x.png"), FStringView("\\\\server\\x.png"),
 			 FStringView("a\\b.png"), FStringView(".."), FStringView("../x.bin"), FStringView("a/../b"), FStringView("a/.."), FStringView("./a"),
 			 FStringView("a//b"), FStringView("a/"), FStringView("file.png:stream"), FStringView("a\nb"), FStringView("a\tb"), FStringView("CON"),
-			 FStringView("nul.png"), FStringView("textures/Aux.tar.gz"), FStringView("COM1.bin"), FStringView("lpt9"), FStringView("prn .png") })
+			 FStringView("nul.png"), FStringView("textures/Aux.tar.gz"), FStringView("COM1.bin"), FStringView("lpt9"), FStringView("prn .png"),
+			 FStringView("COM\xC2\xB9.png"), FStringView("lpt\xC2\xB2"), FStringView("LPT\xC2\xB3.bin"), FStringView("conin$"), FStringView("CONOUT$.txt") })
 	{
 		EXPECT_FALSE(IsSafeToolFileName(bad)) << bad.GetData();
 	}

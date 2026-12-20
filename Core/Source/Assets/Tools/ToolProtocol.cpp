@@ -197,24 +197,33 @@ private:
 	return TrimLineEnd(Line).StartsWith(FStringView(ToolLogMarkerPrefix));
 }
 
-// A name Windows gives a device whatever its extension ("CON", "nul.png", "COM1.bin"): no listing of a folder yields it, and
-// opening it would open the device (a console read would never end), so it is no file a tool wrote.
+// A name Windows gives a device whatever its extension ("CON", "nul.png", "COM1.bin"; the reserved names of Windows' file
+// naming rules, COM and LPT with a superscript 1-3 included, plus the console's own CONIN$ and CONOUT$): no listing of a
+// folder yields it, and opening it would open the device (a console read would never end), so it is no file a tool wrote.
 [[nodiscard]] bool IsDeviceName (FStringView Segment) noexcept
 {
 	const FStringView stem = Segment.Left(Segment.Find('.')).TrimEnd(" ");
-	if (stem.Len() == 3u)
+	for (const FStringView device : { FStringView("CON"), FStringView("PRN"), FStringView("AUX"), FStringView("NUL"), FStringView("CONIN$"),
+			 FStringView("CONOUT$") })
 	{
-		for (const FStringView device : { FStringView("CON"), FStringView("PRN"), FStringView("AUX"), FStringView("NUL") })
+		if (stem.Equals<ESearchCase::IgnoreCase>(device))
 		{
-			if (stem.Equals<ESearchCase::IgnoreCase>(device))
-			{
-				return true;
-			}
+			return true;
 		}
+	}
+	// Byte-wise: the stem may be any UTF-8 name, and its first three bytes need not end a code point.
+	if (stem.Len() < 4u || !(stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("COM"))
+		|| stem.StartsWith<ESearchCase::IgnoreCaseAscii>(FStringView("LPT"))))
+	{
 		return false;
 	}
-	return stem.Len() == 4u && (stem.Left(3u).Equals<ESearchCase::IgnoreCase>("COM") || stem.Left(3u).Equals<ESearchCase::IgnoreCase>("LPT"))
-		&& stem[3u] >= '0' && stem[3u] <= '9';
+	if (stem.Len() == 4u)
+	{
+		return stem[3u] >= '0' && stem[3u] <= '9';
+	}
+	// U+00B9, U+00B2, U+00B3 (superscript one, two, three) in UTF-8.
+	const auto byte = [&stem] (uint32 Index) { return static_cast<uint8>(stem[Index]); };
+	return stem.Len() == 5u && byte(3u) == 0xC2u && (byte(4u) == 0xB9u || byte(4u) == 0xB2u || byte(4u) == 0xB3u);
 }
 }
 

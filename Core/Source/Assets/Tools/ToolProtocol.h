@@ -147,9 +147,9 @@ FRT_CORE_API bool WriteToolFrame (platform::IToolPipe& Pipe, FStringView Json);
 
 /**
  * Whether Name may name a file a tool wrote below its export directory: relative, '/'-separated segments, none empty,
- * "." or "..", none a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, with any extension), and no drive, colon
- * (an NTFS stream), backslash or control character anywhere. So a reply can never make the bridge read outside the
- * request's export directory, or open a device (decision 20).
+ * "." or "..", none a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, COM and LPT with a superscript 1-3, CONIN$,
+ * CONOUT$, with any extension), and no drive, colon (an NTFS stream), backslash or control character anywhere. So a reply
+ * can never make the bridge read outside the request's export directory, or open a device (decision 20).
  */
 [[nodiscard]] FRT_CORE_API bool IsSafeToolFileName (FStringView Name) noexcept;
 
