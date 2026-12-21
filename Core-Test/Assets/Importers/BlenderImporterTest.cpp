@@ -1020,7 +1020,8 @@ class BlenderImporterLoadTest : public BlenderImporterTest
 protected:
 	void TearDown () override
 	{
-		// The stage's order (M6 decision 50): manager, resolver, service, catalog, I/O, slots; then the project's.
+		// The stage's order (M6 decision 50): manager, resolver, service, registry quiesced, catalog, I/O, slots; then the
+		// project's.
 		if (Manager)
 		{
 			test::CStreamableTestAccess::Engine(*Manager).UnloadAll();
@@ -1033,6 +1034,13 @@ protected:
 		{
 			Service->Quiesce();
 			Service.reset();
+		}
+		// Before the pool's drain, as the stage does (AssetStage's shutdown; CAssetRegistry::Quiesce's contract): the drain
+		// destroys every completion unrun, and a scan the registry still had in flight would stay counted for good, so the
+		// registry's ShutDown in CModelProjectTest::TearDown would wait for it forever (seen once in M's merge checks).
+		if (Registry)
+		{
+			Registry->Quiesce();
 		}
 		Catalog.reset();
 		if (Dispatcher)
