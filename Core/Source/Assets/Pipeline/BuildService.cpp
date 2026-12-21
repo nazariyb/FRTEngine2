@@ -4215,6 +4215,10 @@ struct CBuildService::SImpl
 				log::Error(log::Assets, "{}", commit.Entry.Diagnostics.empty() ? FString("BUILD002") : commit.Entry.Diagnostics.back());
 			}
 			// (A repair it ran was taken from its state when Resolve planned it: nothing to end here.)
+			if (commit.bCrashRefused)
+			{
+				++Counters.CrashedRefusals;   // a crashed Translate step refused (a tool's crash this session included), as CommitStore counts
+			}
 			if (commit.bTransient || commit.bCrashRefused)
 			{
 				// In memory only (never in BuildState, decision 46), or refused (the journal holds the crash).

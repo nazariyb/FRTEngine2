@@ -1234,7 +1234,8 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 // A request that ended two processes fails the step with both processes' lines; the service refuses it from then on without
 // starting a process (its refusal names the tool's lines again), lists it as Crashed, until a Retry - and a key change (a
 // source edit) builds it too; BuildState does not keep the crash: the next service tries once more. Seen failing with the
-// crash not entered in the Crashed map (the second Ensure asked the tool again).
+// crash not entered in the Crashed map (the second Ensure asked the tool again), and with the Translate step's refusal not
+// counted (CrashedRefusals 0: only a requested step's commit counted one).
 TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOrAKeyChange)
 {
 	StartRegistry();
@@ -1254,6 +1255,7 @@ TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOr
 	const FString refused = Failure(service, Model);
 	EXPECT_TRUE(refused.Contains("crashed its process when it last ran")) << refused.CStr();
 	EXPECT_TRUE(refused.Contains("and so did the retry's")) << refused.CStr();
+	EXPECT_EQ(service.GetCounters().CrashedRefusals, 1u) << "the refusal was not counted";
 	const std::vector<SBuildStepProblem> problems = service.GetProblems();
 	EXPECT_TRUE(std::any_of(problems.begin(), problems.end(), [] (const SBuildStepProblem& Problem)
 	{
