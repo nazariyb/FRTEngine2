@@ -6072,10 +6072,12 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& 
 	Impl->ReadSourceHook.store(Hook, std::memory_order_release);
 }
 
+#if FRT_WITH_DEV_TOOLS
 void CBuildService::SetQuiesceWindowForTest (double Seconds)
 {
 	Impl->QuiesceWindowSeconds = Seconds;
 }
+#endif
 
 
 namespace

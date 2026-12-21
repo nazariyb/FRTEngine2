@@ -1177,7 +1177,9 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	StartRegistry();
 	Tool.SetDelayMs(120000u);
 	CBuildService& service = MakeService();
+#if FRT_WITH_DEV_TOOLS
 	service.SetQuiesceWindowForTest(1.0);
+#endif
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
 	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
 	ASSERT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
@@ -1211,7 +1213,9 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 	const uint32 runs = Tool.GetRuns();
 	Tool.SetDelayMs(120000u);
 	CBuildService& service = MakeService();
+#if FRT_WITH_DEV_TOOLS
 	service.SetQuiesceWindowForTest(1.0);
+#endif
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
 	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
 	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's warm-up export is in flight";

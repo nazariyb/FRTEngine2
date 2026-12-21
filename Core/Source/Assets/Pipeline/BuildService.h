@@ -320,9 +320,12 @@ public:
 	 * the journal's B line - with the step; null removes it. Owner thread, while no step runs.
 	 */
 	void SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step));
-	// Core-Test: Quiesce's window for the running steps and tool requests to finish, Seconds instead of 60, so a test of its
-	// hard cancel (M9c decision 18) does not wait a minute. Owner thread, before Quiesce.
+#if FRT_WITH_DEV_TOOLS
+	// Core-Test (dev only, as every M9c test seam): Quiesce's window for the running steps and tool requests to finish,
+	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
+	// Quiesce.
 	void SetQuiesceWindowForTest (double Seconds);
+#endif
 
 	struct SImpl;
 
