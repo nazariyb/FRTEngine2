@@ -563,7 +563,8 @@ TEST(RulesEngine, MembershipFollowsIncludeExcludeRawQuietAndTheImporterClaims)
 	const auto quietGltf = fixture.Enter(root, "/Project/Quiet", FStringView("FormatVersion: 1\nScan: { Quiet: [ \"*.gltf\" ] }\n"));
 	EXPECT_EQ(engine.Classify(*quietGltf, "/Project/Quiet/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, true })) << "unless Scan.Quiet lists it";
 	EXPECT_NE(engine.Explain(*root, "/Project/Models/Fox.gltf").Settings.Class, EFileClass::Asset);
-	EXPECT_EQ(verdict("/Project/Models/Fox.blend"), (SFileVerdict { EFileClass::Unclaimed, false })) << "Model.Blender is not available in M3";
+	EXPECT_EQ(verdict("/Project/Models/Fox.blend"), (SFileVerdict { EFileClass::Asset, false }))
+		<< "a rule's Importer: Model.Blender, available since M9c: a tool this machine lacks never leaves a file Unclaimed (decision 36)";
 	EXPECT_EQ(verdict("/Project/Thumbs.db"), std::nullopt) << "built-in excludes";
 	EXPECT_EQ(verdict("/Project/README.md"), (SFileVerdict { EFileClass::Unclaimed, true })) << "the engine's Quiet is every mount's fallback";
 
@@ -1557,8 +1558,9 @@ constexpr FStringLiteral BlendLikeExtensions[] = { ".blendlike" };
 constexpr FStringLiteral BlenderSettingsType = "frt.BlenderSettings";
 
 // A game importer of the test's own on Model.Blender's settings table (frt.BlenderSettings, derived from frt.GltfSettings):
-// Model.Blender itself has no implementation in this build until M9c's piece M makes its row available, and a file stays
-// Unclaimed till then, so a `.blendlike` stands in for a `.blend`.
+// the engine-level proof that derived matching follows a file's settings table, whatever importer uses it. It was written
+// while Model.Blender had no implementation (its `.blend` stayed Unclaimed until M9c's piece M); a real `.blend` takes the same
+// rules and presets in BlenderImporterTest's settings case.
 class CBlendLikeImporter final : public IAssetImporter
 {
 public:

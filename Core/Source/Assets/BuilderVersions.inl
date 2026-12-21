@@ -174,6 +174,31 @@ FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b0229
 	"ThirdParty/assimp/contrib/**;"
 	"ThirdParty/assimp/include/**")
 
+// The Model.Blender importer's Translate step (M9c piece M, decisions 25-27, 56): Blender's export through IBuildContext::RunTool
+// (the Tool record of the step's key stands for Blender, its export script and the bridge, decision 23), then the same glTF
+// translation as Translate:Model.Gltf over the export in memory, into the same values - the intermediate (FRMI v2) and the
+// embedded images' `Image:<label>` - and the label table `Labels`, which the build service copies into the label index. The
+// sources are the step itself (BlenderTranslate.*: the request's settings, the export's file source and slot resolver, the label
+// table's writer), the Translate:Model.Gltf row's sources but the glTF importer's own file (the shared translation, its labels,
+// the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
+// writer the label table's bytes go through.
+FRT_BUILDER("Translate:Model.Blender", "a915aa5494f74ae18b579e86a3e46309", "a63de0b6393ab3e7",
+	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
+	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfLabels.*;"
+	"Core/Source/Assets/Pipeline/GltfParse.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
+	"Core/Source/Text/Uri.*;"
+	"Core/Source/Text/JsonWriter.*;"
+	"ThirdParty/cgltf/**;"
+	"ThirdParty/assimp/VERSION.txt;"
+	"ThirdParty/assimp/code/**;"
+	"ThirdParty/assimp/contrib/**;"
+	"ThirdParty/assimp/include/**")
+
 // A model's mesh:#flat (M9a piece K9b, decisions 9, 18, 20, 48): the intermediate's streams and the derived RT records,
 // bounds and section fields, as the cooked mesh (a Header with its bulk table, then Vertices, Indices and, with an RHI,
 // RtVertices). The sources are the builder, the derived data (the one function the runtime's transient meshes use too), the
