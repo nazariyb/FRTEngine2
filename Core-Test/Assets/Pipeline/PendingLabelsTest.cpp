@@ -137,7 +137,7 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	// The first export has read its source and is in flight (its delay): within 10 s.
+	// The first export has read its source and is in flight (held, while bHoldTranslate is set): within 10 s.
 	[[nodiscard]] static bool WaitForExportInFlight (uint32 Count = 1u)
 	{
 		return test::WaitUntil([Count] { return ToolRecordsState().SourcesRead.load() >= Count; }, std::chrono::seconds(10));
@@ -342,18 +342,20 @@ TEST_F(PendingLabelsTest, AnUnavailableToolsRecordsAreNeverRequested)
 // Two pending records, one tool process: the first export runs, the second waits for the tool's admission. A module barrier
 // cancels both requests (the scheduler's Gate): the running export goes on to its end and commits (S's soft cancel), the
 // waiting one is dropped unrun and the hook is told nothing of it, so its record stays asked - and the next Ticks plan its
-// export again, which commits Ready and gives it its labels. Seen failing with Tick asking only records not asked yet (as
-// before R-fix): the queued record was never exported, pending for good.
+// export again, which commits Ready and gives it its labels. The first export is held until the barrier has run (log decision
+// 22: no delay decides it). Seen failing with Tick asking only records not asked yet (as before R-fix): the queued record
+// was never exported, pending for good.
 TEST_F(PendingLabelsTest, AnExportAModuleBarrierDroppedIsAskedForAgain)
 {
 	Tree->WriteProjectContent(BoatRelative, "label oar\n");
-	ToolRecordsState().TranslateDelayMs.store(300u);
+	ToolRecordsState().bHoldTranslate.store(true);
 	Start();
 	ASSERT_EQ(Labels->GetWaitingCount(), 2u);
 	Labels->Tick();
 	ASSERT_TRUE(WaitForExportInFlight());
 	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the second export waits for the tool";
 	RunModuleBarrier();
+	ToolRecordsState().bHoldTranslate.store(false);
 	const auto labelled = [&] (FStringView Path) { return !HasAnyFlags(RecordAt(Path).Flags, ERecordFlags::LabelsPending); };
 	EXPECT_TRUE(TicksUntil([&] { return labelled(ShipPath) && labelled(BoatPath); }))
 		<< "Translates " << ToolRecordsState().Translates.load() << ", Ready " << Labels->GetCounters().Ready;
@@ -367,10 +369,11 @@ TEST_F(PendingLabelsTest, AnExportAModuleBarrierDroppedIsAskedForAgain)
 // The file is saved again while its export runs (the export read the first bytes): that export's answer is the earlier
 // stat's, so it re-arms the record, which is asked again for its new bytes and gets their three labels. Seen failing
 // without the stale mark (as before R-fix): the first export's Ready asked a re-analysis, which missed for the new bytes and
-// settled the record, pending for good with no second export.
+// settled the record, pending for good with no second export. The first export is held until the save was rescanned (log
+// decision 22: no delay decides that it still runs).
 TEST_F(PendingLabelsTest, AFileSavedAgainDuringItsExportIsExportedAgainForItsNewBytes)
 {
-	ToolRecordsState().TranslateDelayMs.store(1500u);
+	ToolRecordsState().bHoldTranslate.store(true);
 	Start();
 	Labels->Tick();
 	ASSERT_TRUE(WaitForExportInFlight());
@@ -378,7 +381,7 @@ TEST_F(PendingLabelsTest, AFileSavedAgainDuringItsExportIsExportedAgainForItsNew
 	Rescan(ShipPath);
 	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the first export still runs";
 	EXPECT_EQ(Labels->GetWaitingCount(), 1u);
-	ToolRecordsState().TranslateDelayMs.store(0u);
+	ToolRecordsState().bHoldTranslate.store(false);
 	EXPECT_TRUE(TicksUntil([&] { return SubEntriesAt(ShipPath) == 3u && !HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending); }))
 		<< "Translates " << ToolRecordsState().Translates.load() << ", sub-entries " << SubEntriesAt(ShipPath);
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
@@ -420,16 +423,17 @@ TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCo
 // ResolveNow asks again an export a barrier dropped before it (a host's reload while it waited for its tool), and waits for
 // that one: it returns with both records labelled, not while an export still runs. Seen failing with ResolveNow's old end of
 // the wait (as before R-fix: the ask again answered Building with no request open, and the record was given up): ResolveNow
-// returned true with a record still pending.
+// returned true with a record still pending. The first export is held until the barrier has run (log decision 22).
 TEST_F(PendingLabelsTest, ResolveNowWaitsForAnExportItAsksAgainAfterACancellation)
 {
 	Tree->WriteProjectContent(BoatRelative, "label oar\n");
-	ToolRecordsState().TranslateDelayMs.store(300u);
+	ToolRecordsState().bHoldTranslate.store(true);
 	Start();
 	Labels->Tick();
 	ASSERT_TRUE(WaitForExportInFlight());
 	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the second export waits for the tool";
 	RunModuleBarrier();
+	ToolRecordsState().bHoldTranslate.store(false);
 	EXPECT_TRUE(Labels->ResolveNow(60.0));
 	EXPECT_FALSE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
 	EXPECT_FALSE(HasAnyFlags(RecordAt(BoatPath).Flags, ERecordFlags::LabelsPending));

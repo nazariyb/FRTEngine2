@@ -276,6 +276,10 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		CloseHandle(pipe);
 		return 4;
 	}
+	if (const std::optional<uint32> delay = Find(behaviour, "hello-delay-ms").TryParse<uint32>())
+	{
+		Sleep(*delay);   // a slow hello: the bridge waits in its hello read meanwhile
+	}
 
 	assets::SToolHello hello;
 	const FStringView ownVersion = Find(behaviour, FString::Format("version-{}", start).View());
@@ -338,6 +342,25 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		{
 			SleepForever();
 		}
+		if (InList(Find(behaviour, "hold-exports"), exportIndex))
+		{
+			// Held until the test lets it through (release-<export> or release-all in the control folder): an export in flight
+			// that no delay decides (log decision 22). A kill or the bridge's abort ends the process meanwhile. Never longer than
+			// HoldBoundMs: a case that fails before it lets the export go must not hold its request for ToolTimeoutSec.
+			WriteRecord(control, FString::Format("held-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+			const std::filesystem::path release = control / FString::Format("release-{}", exportIndex).ToPath();
+			const std::filesystem::path releaseAll = control / "release-all";
+			const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(test::CFakeBlender::HoldBoundMs);
+			while (!std::filesystem::exists(release, ec) && !std::filesystem::exists(releaseAll, ec))
+			{
+				if (std::chrono::steady_clock::now() >= holdEnd)
+				{
+					WriteRecord(control, FString::Format("hold-timeout-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+					break;
+				}
+				Sleep(2u);
+			}
+		}
 		if (request.DelayMs > 0u)
 		{
 			Sleep(request.DelayMs);
@@ -399,6 +422,12 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			Ticks()).View());
 		const FString marker = FString::Format("{}\n", assets::MakeToolLogMarker(request.Id));
 		const bool bLateLog = InList(Find(behaviour, "late-log-exports"), exportIndex);
+		const bool bExitAfter = InList(Find(behaviour, "exit-after-exports"), exportIndex);
+		if (bExitAfter)
+		{
+			// Before the reply: a test that has the reply knows this process is ending.
+			WriteRecord(control, FString::Format("exit-after-{}", GetCurrentProcessId()).View(), FString::Format("{}\n", exportIndex).View());
+		}
 		if (!bLateLog)
 		{
 			WriteStream(STD_OUTPUT_HANDLE, marker.View());
@@ -417,6 +446,11 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: a late traceback of request {}\n", request.Id).View());
 			WriteStream(STD_OUTPUT_HANDLE, marker.View());
 			WriteStream(STD_ERROR_HANDLE, marker.View());
+		}
+		if (bExitAfter)
+		{
+			CloseHandle(pipe);
+			return 0;   // ended right after it served the request, before the next one is written
 		}
 	}
 }
@@ -490,6 +524,44 @@ uint32 CFakeBlender::GetExports () const
 	return CountClaims(Control, "export");
 }
 
+void CFakeBlender::Release (uint32 Export) const
+{
+	(void)platform::WriteFileText(Control / FString::Format("release-{}", Export).ToPath(), "release\n");
+}
+
+void CFakeBlender::ReleaseAll () const
+{
+	(void)platform::WriteFileText(Control / "release-all", "release\n");
+}
+
+std::vector<std::pair<uint32, uint32>> CFakeBlender::GetHeld () const
+{
+	std::vector<std::pair<uint32, uint32>> held;
+	std::error_code ec;
+	for (std::filesystem::directory_iterator it(Control, ec), end; !ec && it != end; it.increment(ec))
+	{
+		const FString name = FString::FromPath(it->path().filename());
+		if (!name.StartsWith("held-"))
+		{
+			continue;
+		}
+		const std::optional<FString> text = platform::ReadFileText(it->path());
+		const std::optional<uint32> pid = text && text->View().EndsWith("\n") ? text->View().TrimEnd("\n").TryParse<uint32>() : std::nullopt;
+		const std::optional<uint32> exportIndex = name.View().RightChop(5u).TryParse<uint32>();
+		if (pid && exportIndex)
+		{
+			held.emplace_back(*exportIndex, *pid);
+		}
+	}
+	std::sort(held.begin(), held.end());
+	return held;
+}
+
+bool CFakeBlender::WaitHeld (uint32 Count, std::chrono::milliseconds Timeout) const
+{
+	return WaitUntil([&] () { return GetHeld().size() >= Count; }, Timeout);
+}
+
 std::optional<FString> CFakeBlender::ReadLaunch (uint32 Start) const
 {
 	return platform::ReadFileText(Control / FString::Format("launch-{}.txt", Start).ToPath());
@@ -536,13 +608,13 @@ std::optional<uint64> CFakeBlender::WaitAnyExporting (std::chrono::milliseconds 
 bool CFakeBlender::WaitEof (uint32 ProcessId, std::chrono::milliseconds Timeout) const
 {
 	const std::filesystem::path file = Control / FString::Format("eof-{}", ProcessId).ToPath();
-	return WaitUntil([&] () { return std::filesystem::exists(file); }, Timeout);
+	return WaitUntil([&] () { std::error_code ec; return std::filesystem::exists(file, ec); }, Timeout);
 }
 
 bool CFakeBlender::WaitConnected (uint32 ProcessId, std::chrono::milliseconds Timeout) const
 {
 	const std::filesystem::path file = Control / FString::Format("connected-{}", ProcessId).ToPath();
-	return WaitUntil([&] () { return std::filesystem::exists(file); }, Timeout);
+	return WaitUntil([&] () { std::error_code ec; return std::filesystem::exists(file, ec); }, Timeout);
 }
 
 std::vector<SFakeBlenderSpan> CFakeBlender::GetSpans () const

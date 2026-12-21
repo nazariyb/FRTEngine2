@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 #include "Asserts.h"
@@ -197,9 +198,11 @@ FString MakeToolVerdict (FStringView Tool, const SToolIdentity& Identity)
 	return FString::Format("{} {}", Tool, Identity.Version);
 }
 
-// How long Quiesce repeats its hard cancel (M9c decision 18) while a tool request is still counted in flight: an aborted Run
-// returns at once, so this only bounds a request that does not end at its abort (the exit then waits for it).
-constexpr double QuiesceAbortSeconds = 5.0;
+// How long a hard cancel of the tool requests (M9c decision 18: Quiesce's, a module barrier's) aborts one that is still
+// counted in flight before an error says so; it goes on aborting until none is (CBuildService::SImpl::AbortToolRequests). An
+// aborted Run returns at once, so only a request that does not end at its abort is still counted then.
+// SetToolAbortWarningForTest.
+constexpr double DefaultToolAbortWarningSeconds = 5.0;
 
 // FILETIME ticks (100 ns since 1601-01-01 UTC) of 1970-01-01 UTC: the export script's os.stat counts st_mtime_ns from there.
 constexpr int64 UnixEpochFileTime = 116444736000000000ll;
@@ -220,49 +223,48 @@ bool IsSameStat (const platform::SFileStat& A, const platform::SFileStat& B) noe
 }
 
 /**
- * Absolute as its directories list it (decision 22's step 2): the contract of platform::GetListedSpelling
- * (Platform/FileSystem.h) - normalized lexically first, each existing segment spelled as a listing of its parent spells it, no
- * link followed, a missing segment and those below it keeping the given spelling. The platform layer implements that helper
- * (piece T1); until it reaches this branch the build service lists the segments here through platform::EnumerateDirectory,
- * and then this calls it (one helper, never two).
+ * The mount path of a path an external tool reported (decision 22's steps 1-3): its listed spelling (platform::
+ * GetListedSpelling: normalized, each segment as its parent's listing spells it - an 8.3 alias becomes its long name), then
+ * CMountTable::ToMountPath, the one mapper. A mount root spelled otherwise than its directories list it - an 8.3 alias in it,
+ * as a project opened through a short path has, or a %TEMP% that is one - holds no listed path, while the tool reports what
+ * it found relative to the file it opened in the root's own spelling. So a path no root holds is matched against each root's
+ * listed spelling (ListedRoots, listed once, on the first such path) and handed to ToMountPath below the root as the mount
+ * table spells it, its segments below the root as listed. nullopt: in no mount (IMP012).
  */
-std::filesystem::path ListedSpelling (const std::filesystem::path& Absolute)
+std::optional<FString> MapToolReportedPath (const CMountTable& Mounts, const std::filesystem::path& Reported, std::vector<std::filesystem::path>& ListedRoots)
 {
-	const std::filesystem::path normalized = platform::NormalizePath(Absolute);
-	std::filesystem::path listed = normalized.root_path();
-	bool bListing = true;
-	for (const std::filesystem::path& segment : normalized.relative_path())
+	const std::filesystem::path listed = platform::GetListedSpelling(Reported);
+	if (std::optional<FString> mountPath = Mounts.ToMountPath(listed))
 	{
-		if (bListing)
-		{
-			const FString given = FString::FromPath(segment);
-			const FString key = MakePathKey(given.View());
-			FString exact;
-			FString folded;
-			(void)platform::EnumerateDirectory(listed, [&] (const platform::SDirectoryEntry& Entry) -> bool
-			{
-				if (Entry.Name == given.View())
-				{
-					exact = FString(Entry.Name);
-					return false;
-				}
-				if (folded.IsEmpty() && MakePathKey(Entry.Name) == key)
-				{
-					folded = FString(Entry.Name);
-				}
-				return true;
-			});
-			const FString& spelled = !exact.IsEmpty() ? exact : folded;
-			if (!spelled.IsEmpty())
-			{
-				listed /= spelled.ToPath();
-				continue;
-			}
-			bListing = false;   // a segment that does not exist: it and those below keep the given spelling
-		}
-		listed /= segment;
+		return mountPath;
 	}
-	return listed;
+	const std::span<const SMount> mounts = Mounts.GetMounts();
+	if (ListedRoots.size() != mounts.size())
+	{
+		ListedRoots.clear();
+		for (const SMount& mount : mounts)
+		{
+			ListedRoots.push_back(platform::GetListedSpelling(mount.ContentDir));
+		}
+	}
+	const SMount* best = nullptr;
+	FString bestRelative;
+	size_t bestLength = 0u;
+	for (size_t i = 0u; i < mounts.size(); ++i)
+	{
+		std::optional<FString> relative = platform::GetRelativePath(listed, ListedRoots[i]);
+		if (relative && (best == nullptr || ListedRoots[i].native().size() > bestLength))   // the longest root, as FindContaining
+		{
+			best = &mounts[i];
+			bestRelative = std::move(*relative);
+			bestLength = ListedRoots[i].native().size();
+		}
+	}
+	if (best == nullptr)
+	{
+		return std::nullopt;
+	}
+	return Mounts.ToMountPath(bestRelative.IsEmpty() ? best->ContentDir : best->ContentDir / bestRelative.ToPath());
 }
 
 // The DDC bucket of every Translate step's values (§7.1).
@@ -413,8 +415,9 @@ bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
 /**
  * The bytes of the KeyBlob's root field Name when it is a record (a nested Record's encoding: its field count, then its
  * fields), as a view into Blob; nullopt when Blob has no such record or does not parse. The one reader of a KeyBlob's
- * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47): the fast path takes a recorded
- * entry's "Settings" record with it (decision 25), and MakeKeyBlob finds where that record goes.
+ * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47), with FindKeyRecordString below for a
+ * field of the record it finds: the fast path takes a recorded entry's "Settings" record with it (decision 25), MakeKeyBlob
+ * finds where that record goes, and the cook report reads the "Tool" record's version (M9c decision 41).
  */
 std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
 {
@@ -441,6 +444,42 @@ std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> 
 			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
 		{
 			return Blob.subspan(start, reader.GetPosition() - start);
+		}
+	}
+	return std::nullopt;
+}
+
+// The text of the Str field Name in a record FindKeyBlobRecord gave (its field count, then its fields); nullopt when the
+// record has no such field or does not parse (CBuildService::GetTranslateToolVersion's "Version", M9c decision 41).
+std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStringView Name)
+{
+	CByteReader reader(Record);
+	uint64 count = 0u;
+	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	{
+		return std::nullopt;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!reader.ReadU8(type) || !reader.ReadSized(name))
+		{
+			return std::nullopt;
+		}
+		if (type == static_cast<uint8>(EKeyFieldType::Str)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			std::span<const uint8> text;
+			if (!reader.ReadSized(text))
+			{
+				return std::nullopt;
+			}
+			return FString(FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size())));
+		}
+		if (!SkipKeyValue(reader, type, 1u))
+		{
+			return std::nullopt;
 		}
 	}
 	return std::nullopt;
@@ -840,10 +879,12 @@ struct SStepPlan
 	const IAssetImporter* Translator = nullptr;
 	// M9c (decisions 17, 22-24): the external tool a Translate step's importer runs (GetExternalTool), empty for every other
 	// step - a tool step's key holds the tool's identity, it is admitted through the tool's class, and RunTool answers it -
-	// and the service's count of tool requests in flight and hard-cancel gate (CBuildService::Quiesce, decision 18).
+	// and the service's count of tool requests in flight and hard-cancel gate (CBuildService::Quiesce, decision 18), and its
+	// hold of tool requests while a module barrier runs (log decision 32).
 	FString ToolName;
 	std::atomic<uint32>* ToolsInFlight = nullptr;
 	std::atomic<bool>* ToolsAborted = nullptr;
+	std::atomic<bool>* ToolsHeld = nullptr;
 	SAssetBuilderInfo BuilderInfo;               // a Translate step's: Facet None, Store, deterministic (no name: BuilderName)
 	FString BuilderName;                         // the builder's name, or the Translate step's TranslateBuilder
 	SKeyParts KeyParts;
@@ -1019,8 +1060,9 @@ struct SToolRun
 	std::optional<SToolIdentity> Identity;   // the identity of the process that answered
 };
 
-// How a run asks its tool (the determinism check, decision 24): its first build has a warm-up export of the same source
-// before it, discarded, and its second runs in a fresh process.
+// How a run asks its tool (the determinism check, decision 24): its first build asks for the tool's warm-up
+// (SToolRequest::bWarmUpIfFresh: a process that has served nothing exports the same source once first, dropped), and its
+// second runs in a fresh process.
 struct SToolRunOptions
 {
 	bool bWarmUp = false;
@@ -1541,14 +1583,16 @@ public:
 	 *   importer that names a tool - one of Core's - has its arguments read.
 	 * - Before sending: the source's stat is the one the runner took when it read the source (SourceStat), and every input
 	 *   the step's last BuildState entry recorded (its FileStamps) is statted now.
-	 * - CExternalTools::Run, with the request's Source filled (absolute) and bFreshProcess as the determinism check asks;
-	 *   its first build sends the same request once more first and discards that answer (the warm-up export). Right before
-	 *   each Run (decision 18): no request is sent once Quiesce closed the gate (a hard cancel), nor for a step the scheduler
-	 *   cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool); a warm-up that a hard cancel ended,
-	 *   or that ended two processes, is the step's answer, and nothing more is sent. The tool's log for the request is an
-	 *   info diagnostic of the step, each of its warnings a warning diagnostic.
-	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (ListedSpelling), then
-	 *   CMountTable::ToMountPath. One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
+	 * - CExternalTools::Run, with the request's Source filled (absolute), and bFreshProcess and bWarmUpIfFresh as the
+	 *   determinism check asks (decision 24: its first build sets bWarmUpIfFresh, so a process that has served nothing
+	 *   exports the source once first and drops it - the tool's own warm-up, in the process that answers - and its second
+	 *   sets bFreshProcess). Right before the Run (decision 18): no request is sent once Quiesce closed the gate (a hard
+	 *   cancel), nor for a step the scheduler cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool).
+	 *   The tool's log for the request (a warm-up says so there) is an info diagnostic of the step, each of its warnings a
+	 *   warning diagnostic.
+	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (platform::GetListedSpelling), then
+	 *   CMountTable::ToMountPath - below a mount root spelled with an 8.3 alias, through that root's own listed spelling
+	 *   (MapToolReportedPath). One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
 	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
 	 *   input, ResolvePath, as Model.Gltf's slot textures), and neither is a reported input at the same path; every other
 	 *   reported input is read through ReadInputFile - a Build:File discovered input with its stamp, a missing one an absent
@@ -1607,46 +1651,16 @@ public:
 		SToolRequest request = Request;
 		request.Source = FString::FromPath(Plan.SourcePath);
 		request.bFreshProcess = ToolOptions.bFreshProcess;
+		request.bWarmUpIfFresh = ToolOptions.bWarmUp;
 		CExternalTools& tools = CExternalTools::Get();
 		EBuildResult result = EBuildResult::Failed;
 		ESent sent = ESent::Sent;
-		FString warmUp;
 		{
 			// Decision 18's hard cancel: counted in flight while a request may be sent or answered, so Quiesce's window waits for
 			// it and its abort reaches it (Quiesce repeats the abort while any is counted: a Run that was not blocked yet when
-			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before each Run.
+			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before the Run.
 			const CToolsInFlight inFlight(Plan.ToolsInFlight);
-			bool bSend = true;
-			if (ToolOptions.bWarmUp)
-			{
-				// The determinism check's first build follows an export of this process (decision 24): the same request once
-				// first, its answer discarded, so a leak between two exports of one process shows. A hard cancel that ended it
-				// ends the step (nothing more is sent: an abort is not sticky, and a request sent after it would hold the exit),
-				// and a warm-up that ended two processes is the step's crash.
-				SToolResult discarded;
-				EBuildResult warm = EBuildResult::Failed;
-				sent = SendTool(tools, request, discarded, warm);
-				if (sent != ESent::Sent || warm == EBuildResult::Cancelled)
-				{
-					sent = sent == ESent::Sent ? ESent::Aborted : sent;
-					bSend = false;
-				}
-				else if (discarded.bCrashed)
-				{
-					result = warm;
-					Out = std::move(discarded);
-					bSend = false;
-				}
-				else if (warm == EBuildResult::Ok)
-				{
-					warmUp = FString::Format("{} exported {} once first, in the process this build runs in, and that export was discarded (the "
-						"determinism check's warm-up)", Plan.ToolName, Plan.FileMountPath);
-				}
-			}
-			if (bSend)
-			{
-				sent = SendTool(tools, request, Out, result);
-			}
+			sent = SendTool(tools, request, Out, result);
 			Tool.bAsked = sent == ESent::Sent;
 		}
 		if (sent == ESent::Cancelled)
@@ -1656,10 +1670,6 @@ public:
 		if (!Out.Identity.Version.IsEmpty())
 		{
 			Tool.Identity = Out.Identity;
-		}
-		if (!warmUp.IsEmpty())
-		{
-			ReportInfo(warmUp);
 		}
 		if (!Out.Log.IsEmpty())
 		{
@@ -1707,9 +1717,10 @@ public:
 
 		// Every reported path mapped once (decision 22); one outside every mount is IMP012 (decision 32).
 		bool bOutside = false;
-		const auto toMountPath = [this, &bOutside] (FStringView Reported) -> FString
+		std::vector<std::filesystem::path> listedRoots;   // MapToolReportedPath's, listed on its first miss
+		const auto toMountPath = [this, &bOutside, &listedRoots] (FStringView Reported) -> FString
 		{
-			std::optional<FString> mountPath = Plan.Mounts != nullptr ? Plan.Mounts->ToMountPath(ListedSpelling(Reported.ToPath())) : std::nullopt;
+			std::optional<FString> mountPath = Plan.Mounts != nullptr ? MapToolReportedPath(*Plan.Mounts, Reported.ToPath(), listedRoots) : std::nullopt;
 			if (!mountPath)
 			{
 				SDiagnostic diagnostic;
@@ -1777,11 +1788,13 @@ public:
 		return EInputResult::Ok;
 	}
 
-	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate (Aborted), nor for a step the
-	// scheduler cancelled (Cancelled: a soft cancel before the request reached the tool); else Run's answer in OutResult.
+	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate, nor while a module barrier
+	// holds the tools' requests (Aborted, both: log decision 32), nor for a step the scheduler cancelled (Cancelled: a soft
+	// cancel before the request reached the tool); else Run's answer in OutResult.
 	ESent SendTool (CExternalTools& Tools, const SToolRequest& Request, SToolResult& Result, EBuildResult& OutResult)
 	{
-		if (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+		if ((Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst)))
 		{
 			return ESent::Aborted;
 		}
@@ -2176,7 +2189,14 @@ public:
 			if (!identity)
 			{
 				Out.bRecordFailure = false;   // the tool's, not the step's: the next plan asks again
-				return Fail(FString::Format("{}: {}", FormatDiagnosticCode(Imp010), DescribeToolUnavailable(tools.GetStatus(Plan.ToolName))));
+				// An available tool that could not say its identity (no scratch directory, its start ended by an abort) has no
+				// IMP010 text of its own (T-Result request C5): the host log has the reason (CExternalTools::EnsureIdentity logs it).
+				FString why = DescribeToolUnavailable(tools.GetStatus(Plan.ToolName));
+				if (why.IsEmpty())
+				{
+					why = FString::Format("{} could not report its identity (its process did not start; the log says why)", Plan.ToolName);
+				}
+				return Fail(FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why));
 			}
 			Out.KeyedTool = std::move(identity);
 			toolKey = SToolKey { Plan.ToolName.View(), &*Out.KeyedTool };
@@ -2521,10 +2541,12 @@ private:
 		return Plan.Translator != nullptr && !Plan.ToolName.IsEmpty();
 	}
 
-	// Quiesce closed the hard cancel's gate (decision 18): no tool request is made from here on.
+	// Quiesce closed the hard cancel's gate (decision 18), or a module barrier holds the tools' requests (log decision 32): no
+	// tool request is made now.
 	[[nodiscard]] bool IsToolsGateClosed () const noexcept
 	{
-		return Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst);
+		return (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst));
 	}
 
 	/**
@@ -2794,8 +2816,9 @@ private:
 
 	/**
 	 * A determinism check (decision 48): two builds with the DDC bypassed, compared. A tool step's (M9c decision 24) checks
-	 * across processes: its first build follows an export of the same source in the process it runs in (RunTool's warm-up),
-	 * its second runs in a fresh process, both carry RunTool's re-check, and the two builds' input stamps and identities must
+	 * across processes: its first build follows an export in the process it runs in (one of another step, or, on a process
+	 * that has served nothing, the tool's warm-up export of the same source: SToolRequest::bWarmUpIfFresh), its second runs
+	 * in a fresh process, both carry RunTool's re-check, and the two builds' input stamps and identities must
 	 * be equal - a change is "changed while checked" and an identity change voids the check (each checked again once, then
 	 * failed without BUILD002 and without a verdict: Execute). Only a difference with equal stamps and identities is BUILD002,
 	 * and for a tool step its verdict line (ToolVerdicts.txt).
@@ -3204,6 +3227,59 @@ struct CBuildService::SImpl
 	// closes it after its window, no request is sent, and one in flight is aborted (CExternalTools::AbortRunning).
 	std::atomic<uint32> ToolsInFlight { 0u };
 	std::atomic<bool> bToolsAborted { false };
+	// Log decision 32 (R's note to T2 and S): a module barrier holds the tool requests from its Gate until it ends
+	// (OnModuleBarrier, through the scheduler's barrier hook), so a step a worker starts between the barrier's AbortRunning
+	// and the pool's drain sends nothing, and a request already counted in flight is aborted at the Gate.
+	std::atomic<bool> bToolsHeld { false };
+
+	/**
+	 * The scheduler's barrier hook (log decision 32): at a module barrier's Gate the tool requests are held - RunTool and the
+	 * hello start of a cold identity (EnsureIdentity) look at the hold right before they ask the tool, and refuse as at
+	 * Quiesce's hard cancel, so the run commits nothing and runs again in the new epoch - and every request already counted in
+	 * flight is aborted until none is (AbortToolRequests); at its AfterUnload the hold ends. So the barrier's own AbortRunning
+	 * and the pool's drain meet no export, whenever a worker picks up a tool step. Main thread.
+	 */
+	void OnModuleBarrier (platform::EModuleReleasePhase Phase)
+	{
+		if (Phase == platform::EModuleReleasePhase::AfterUnload)
+		{
+			bToolsHeld.store(false, std::memory_order_seq_cst);
+			return;
+		}
+		bToolsHeld.store(true, std::memory_order_seq_cst);
+		AbortToolRequests("the module barrier's abort", [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+	}
+
+	/**
+	 * Decision 18's hard cancel of the tool requests counted in flight, once their gate is closed (Quiesce's after its window,
+	 * a module barrier's at its Gate): CExternalTools::AbortRunning, again after each Pump (Quiesce's pumps commit meanwhile)
+	 * until no request is counted. An abort ends only the Runs blocked in the bridge when it comes, so a request counted but not
+	 * there yet - between RunTool's look at the gate and the bridge's own abort epoch, however long a stalled worker takes from
+	 * one to the other - is caught by a later one; a deadline would let such a request begin its export after the last abort,
+	 * and the drain or the wait that follows would wait for it, up to ToolTimeoutSec. An aborted Run returns at once, so this
+	 * only lasts for a request that does not end at its abort - which the drain or the wait after it would wait for as long -
+	 * and an error says so once ToolAbortWarningSeconds have passed. Main thread.
+	 */
+	template <typename FPump>
+	void AbortToolRequests (FStringView What, FPump&& Pump)
+	{
+		const auto warnAt = std::chrono::steady_clock::now()
+			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(ToolAbortWarningSeconds));
+		bool bWarned = false;
+		while (ToolsInFlight.load(std::memory_order_seq_cst) != 0u)
+		{
+			CExternalTools::Get().AbortRunning();
+			Pump();
+			if (const uint32 left = ToolsInFlight.load(std::memory_order_seq_cst); left != 0u && !bWarned && std::chrono::steady_clock::now() >= warnAt)
+			{
+				log::Error(log::Assets, "build service: {} external tool request(s) still running {:.1f} s after {}; aborting them again until they end", left,
+					ToolAbortWarningSeconds, What);
+				bWarned = true;
+			}
+		}
+	}
+	// AbortToolRequests' error, after this long; SetToolAbortWarningForTest.
+	double ToolAbortWarningSeconds = DefaultToolAbortWarningSeconds;
 	// Quiesce's window for the running steps (and the tool requests in flight) to finish and commit; SetQuiesceWindowForTest.
 	double QuiesceWindowSeconds = 60.0;
 	// A tool step's crash this session (decision 18), by step text beside its Crashed entry: what its refusal says again.
@@ -3499,6 +3575,7 @@ struct CBuildService::SImpl
 		plan.ToolName = FString(GetExternalTool(*importer));   // M9c decision 51: the one reader of the tool column
 		plan.ToolsInFlight = &ToolsInFlight;
 		plan.ToolsAborted = &bToolsAborted;
+		plan.ToolsHeld = &bToolsHeld;
 		const SSettingsSchema* const settingsSchema = importer->GetSettings();
 		plan.bImporterHasSettings = settingsSchema != nullptr;
 		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
@@ -5847,6 +5924,31 @@ void CBuildService::SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Reco
 	Impl->TranslateReadyHook = std::move(Hook);
 }
 
+std::optional<FString> CBuildService::GetTranslateToolVersion (SAssetId64 Record) const
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	const CRegistryView& view = Impl->Desc.Registry->Live();
+	const std::optional<SRecordId> record = view.Find(Record);
+	SAssetData data;
+	if (!record || !view.GetRecord(*record, data) || data.Id.SubId != 0u)
+	{
+		return std::nullopt;
+	}
+	const SImporterDesc* const importer = FindImporter(view.GetImporterName(*record));
+	const FString translateBuilder = importer != nullptr ? GetTranslateBuilder(*importer) : FString();
+	if (importer == nullptr || GetExternalTool(*importer).IsEmpty() || translateBuilder.IsEmpty())
+	{
+		return std::nullopt;
+	}
+	const auto entry = Impl->Entries.find(SBuildStepId { data.Id.Guid.ToString(), translateBuilder, FString(), FString() }.ToString());
+	if (entry == Impl->Entries.end())
+	{
+		return std::nullopt;
+	}
+	const std::optional<std::span<const uint8>> tool = FindKeyBlobRecord(entry->second.KeyBlob, "Tool");
+	return tool ? FindKeyRecordString(*tool, "Version") : std::nullopt;
+}
+
 EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)
 {
 	EEnsureResult result = Ensure(Id, Priority, Check);
@@ -5942,29 +6044,20 @@ void CBuildService::Quiesce ()
 	// answers Failed with nothing reported, and the run commits nothing - so an export never holds an exit or a module reload
 	// for its ToolTimeoutSec, and WaitForLiveSteps below never waits on one. The gate closes first: a request RunTool (or a
 	// start for a hello, EnsureIdentity) was about to make is refused, or is counted in flight here. An abort ends only the Runs
-	// blocked when it comes, so it is repeated while any request is counted: one counted but not yet blocked in its Run (between
-	// RunTool's gate and the bridge) is caught by the next - for at most QuiesceAbortSeconds, then the wait below takes over.
+	// blocked when it comes, so it is repeated until no request is counted (AbortToolRequests): one counted but not yet blocked
+	// in its Run (between RunTool's gate and the bridge) is caught by a later one, however late it gets there.
 	Impl->bToolsAborted.store(true);
 	if (Impl->ToolsInFlight.load() != 0u)
 	{
 		log::Warning(log::Assets, "build service: {} external tool request(s) still running after the {:.0f} s exit window: aborted",
 			Impl->ToolsInFlight.load(), Impl->QuiesceWindowSeconds);
-		const auto abortDeadline = std::chrono::steady_clock::now()
-			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(QuiesceAbortSeconds));
-		do
+		Impl->AbortToolRequests("their abort", [this]
 		{
-			CExternalTools::Get().AbortRunning();
 			Impl->Desc.Pool->PumpCompletions();
 			Impl->Scheduler->Tick();
 			Impl->CommitUpstreamRuns();
 			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
-		}
-		while (Impl->ToolsInFlight.load() != 0u && std::chrono::steady_clock::now() < abortDeadline);
-		if (Impl->ToolsInFlight.load() != 0u)
-		{
-			log::Error(log::Assets, "build service: {} external tool request(s) did not end within {:.0f} s of their abort",
-				Impl->ToolsInFlight.load(), QuiesceAbortSeconds);
-		}
+		});
 	}
 	Impl->Scheduler->Tick();
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
@@ -6080,6 +6173,11 @@ void CBuildService::SetQuiesceWindowForTest (double Seconds)
 {
 	Impl->QuiesceWindowSeconds = Seconds;
 }
+
+void CBuildService::SetToolAbortWarningForTest (double Seconds)
+{
+	Impl->ToolAbortWarningSeconds = Seconds;
+}
 #endif
 
 
@@ -6139,6 +6237,7 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 	schedulerDesc.MaxInFlight = Desc.MaxInFlight;
 	schedulerDesc.CommitOrder = Desc.CommitOrder;
 	impl->Scheduler = std::make_unique<CBuildScheduler>(*Desc.Pool, [self] (FStringView Key) { return self->Resolve(Key); }, schedulerDesc);
+	impl->Scheduler->SetModuleBarrierHook([self] (platform::EModuleReleasePhase Phase) { self->OnModuleBarrier(Phase); });
 
 	// BuildState and the crash journal: the owner's are opened for appending, anyone else's read once (decision 36).
 	if (!Desc.StateRoot.empty())

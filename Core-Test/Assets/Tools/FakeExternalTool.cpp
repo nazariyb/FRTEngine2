@@ -133,8 +133,20 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 	StartProcess(Request.bFreshProcess);
 	Out.Identity = Identity;
 
-	// The export's time: DelayMs, and the request's own on top; Abort ends it.
+	// The latch (HoldExports), then the export's time: DelayMs, and the request's own on top; Abort ends either.
 	const uint64 abortGeneration = AbortGeneration;
+	if (bHolding)
+	{
+		const uint64 arrival = Arrivals++;
+		++Held;
+		(void)Wake.wait_for(lock, std::chrono::milliseconds(HoldBoundMs), [&] { return !bHolding || arrival < Admitted || AbortGeneration != abortGeneration; });
+		--Held;
+		if (AbortGeneration != abortGeneration)
+		{
+			Out.Log = FString::Format("{}: the request was cancelled (Abort)", Info.Name);
+			return assets::EBuildResult::Cancelled;
+		}
+	}
 	const uint32 delayMs = DelayMs + Request.DebugDelayMs;
 	if (delayMs > 0u && Wake.wait_for(lock, std::chrono::milliseconds(delayMs), [&] { return AbortGeneration != abortGeneration; }))
 	{
@@ -147,9 +159,22 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		return assets::EBuildResult::Cancelled;
 	}
 
+	// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): a process that has served nothing exports the source once first,
+	// and that export is dropped; the request's answer is its second export, in the same process. Only the counters see it:
+	// the dropped export moves the nondeterministic and leaky bytes on, and nothing else of the request.
+	const std::filesystem::path source = Request.Source.ToPath();
+	FString warmUp;
+	if (Request.bWarmUpIfFresh && ProcessExports == 0u)
+	{
+		++ExportCounter;
+		++ProcessExports;
+		++ExportsMade;
+		warmUp = FString::Format("[fake] {}: exported {} once first, in a process that had served nothing, and dropped that export (the "
+			"warm-up)\n", Info.Name, Request.Source);
+	}
+
 	// The canned export's inputs are statted first, as the export script stats them before Blender reads them (decision 22):
 	// a file Mutate changes below is reported with its stat from before the change.
-	const std::filesystem::path source = Request.Source.ToPath();
 	const auto canned = Exports.find(PathKey(source));
 	std::vector<assets::SToolInput> inputs;
 	if (canned != Exports.end())
@@ -172,7 +197,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 	if (outcome == EFakeToolOutcome::Failed)
 	{
 		++ProcessExports;
-		Out.Log = FString::Format("[fake] {}: the tool failed (as the test asked)", Info.Name);
+		++ExportsMade;
+		Out.Log = FString::Format("{}[fake] {}: the tool failed (as the test asked)", warmUp, Info.Name);
 		return assets::EBuildResult::Failed;
 	}
 	if (outcome == EFakeToolOutcome::Crashed)
@@ -181,7 +207,7 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		bProcessRunning = false;
 		ProcessExports = 0u;
 		Out.bCrashed = true;
-		Out.Log = FString::Format("[fake] {}: the process crashed during the request, and so did the retry's", Info.Name);
+		Out.Log = FString::Format("{}[fake] {}: the process crashed during the request, and so did the retry's", warmUp, Info.Name);
 		return assets::EBuildResult::Failed;
 	}
 
@@ -198,7 +224,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		if (!bytes)
 		{
 			++ProcessExports;
-			Out.Log = FString::Format("[fake] {}: cannot read {}", Info.Name, Request.Source);
+			++ExportsMade;
+			Out.Log = FString::Format("{}[fake] {}: cannot read {}", warmUp, Info.Name, Request.Source);
 			return assets::EBuildResult::Failed;
 		}
 		Out.Files.push_back(assets::SToolFile { FString("export.gltf"), std::move(*bytes) });
@@ -213,7 +240,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		Out.Files.front().Bytes.push_back(static_cast<uint8>(ProcessExports));
 	}
 	++ProcessExports;
-	Out.Log = FString::Format("[fake] {}: exported {}", Info.Name, Request.Source);
+	++ExportsMade;
+	Out.Log = FString::Format("{}[fake] {}: exported {}", warmUp, Info.Name, Request.Source);
 	return assets::EBuildResult::Ok;
 }
 
@@ -231,6 +259,7 @@ void CFakeExternalTool::Abort ()
 void CFakeExternalTool::Shutdown ()
 {
 	const std::lock_guard lock(Mutex);
+	++Shutdowns;
 	bProcessRunning = false;
 	ProcessExports = 0u;
 }
@@ -278,6 +307,37 @@ void CFakeExternalTool::SetDelayMs (uint32 InDelayMs)
 	DelayMs = InDelayMs;
 }
 
+void CFakeExternalTool::HoldExports ()
+{
+	const std::lock_guard lock(Mutex);
+	bHolding = true;
+	Admitted = Arrivals;   // no permit left from an earlier hold
+}
+
+void CFakeExternalTool::ReleaseExports (uint32 Count)
+{
+	{
+		const std::lock_guard lock(Mutex);
+		Admitted += Count;
+	}
+	Wake.notify_all();
+}
+
+void CFakeExternalTool::OpenExports ()
+{
+	{
+		const std::lock_guard lock(Mutex);
+		bHolding = false;
+	}
+	Wake.notify_all();
+}
+
+uint32 CFakeExternalTool::GetHeld () const
+{
+	const std::lock_guard lock(Mutex);
+	return Held;
+}
+
 void CFakeExternalTool::SetMutate (const std::filesystem::path& Path, uint32 InRuns)
 {
 	const std::lock_guard lock(Mutex);
@@ -320,6 +380,18 @@ uint32 CFakeExternalTool::GetLocates () const
 {
 	const std::lock_guard lock(Mutex);
 	return Locates;
+}
+
+uint32 CFakeExternalTool::GetExports () const
+{
+	const std::lock_guard lock(Mutex);
+	return ExportsMade;
+}
+
+uint32 CFakeExternalTool::GetShutdowns () const
+{
+	const std::lock_guard lock(Mutex);
+	return Shutdowns;
 }
 
 bool CFakeExternalTool::IsProcessRunning () const

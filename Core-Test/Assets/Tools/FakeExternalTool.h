@@ -26,6 +26,9 @@
  * - canned results per source (SetExport: files, reported inputs, pass-throughs, warnings); a source without one exports
  *   one file, "export.gltf", holding the source's bytes;
  * - DelayMs before each reply (Abort ends the wait, and the request is Cancelled), and a request's DebugDelayMs on top;
+ * - the latch (HoldExports): an export in flight that the test lets go of - ReleaseExports, OpenExports - or an Abort ends
+ *   (Cancelled), so a case's premise ("two exports at once", "the first export still runs") is an event the test opens,
+ *   never a delay that load can outlast (log decision 22);
  * - mutate (SetMutate): before replying, the fake appends one byte to the source or a named reported input, so a change of
  *   that file always lands inside the run, for as many requests as asked - after the reported inputs were statted, so an
  *   input it changes is reported with its stat from before the change, as the script's os.stat would be (decision 22);
@@ -34,8 +37,11 @@
  * - outcomes (SetOutcome): exported, the tool's failure, a crash (bCrashed: the request ended two processes) and a start
  *   failure (two starts fail, and from then on the tool is unavailable: Locate and EnsureIdentity answer "could not start");
  *   a request's bDebugCrash is a crash;
+ * - a request's bWarmUpIfFresh (decision 24): on a process that has served nothing, the request exports twice - the first
+ *   export dropped (it moves the nondeterministic and leaky bytes on), the second its answer - and its Log says so;
  * - counters: Starts (processes started: the first request's, a bFreshProcess request's, EnsureIdentity's when none runs, a
- *   crash's retry, a failed start's two attempts), Runs (requests), Locates.
+ *   crash's retry, a failed start's two attempts), Runs (requests), Exports (exports made: a warm-up's too, a failed one's
+ *   too), Locates, Shutdowns (Shutdown calls).
  * A process is a flag: it starts on demand and ends with a crash, a start failure, Abort or Shutdown.
  */
 namespace frt::test
@@ -88,6 +94,16 @@ public:
 	// The result of requests whose Source is Source (absolute, compared as NormalizePath compares).
 	void SetExport (const std::filesystem::path& Source, SFakeToolExport Export);
 	void SetDelayMs (uint32 DelayMs);
+	// The latch. From HoldExports on, each request waits before its export (before DelayMs) until it is let through: one
+	// waiting request per permit ReleaseExports gives, in arrival order (a permit given before a request arrives lets it
+	// pass), or every one once OpenExports opens the latch; an Abort ends the wait, Cancelled, as it ends a delay. A wait
+	// never outlasts HoldBoundMs (60 s): then the request goes on, so a case whose code never lets go of it (a regression)
+	// fails on its own assertions instead of hanging. GetHeld: the requests waiting at the latch now.
+	static constexpr uint32 HoldBoundMs = 60000u;
+	void HoldExports ();
+	void ReleaseExports (uint32 Count = 1u);
+	void OpenExports ();
+	[[nodiscard]] uint32 GetHeld () const;
 	// Before replying to each of the next Runs requests, Path gets one byte more (its size and write time change).
 	void SetMutate (const std::filesystem::path& Path, uint32 Runs = 1u);
 	void SetNondeterministic (bool bNondeterministic);
@@ -99,6 +115,11 @@ public:
 	[[nodiscard]] uint32 GetStarts () const;
 	[[nodiscard]] uint32 GetRuns () const;
 	[[nodiscard]] uint32 GetLocates () const;
+	// Exports made: one per request that reached an export, two for one whose warm-up ran (bWarmUpIfFresh).
+	[[nodiscard]] uint32 GetExports () const;
+	// Shutdown calls (CExternalTools::Shutdown forwards to the seam's tool): how a host's teardown is told from the
+	// AbortRunning its drain makes first, which ends the fake's process too.
+	[[nodiscard]] uint32 GetShutdowns () const;
 	[[nodiscard]] bool IsProcessRunning () const;
 	// The requests it ran, in order (copies of Source, Settings and the flags).
 	[[nodiscard]] std::vector<assets::SToolRequest> GetRequests () const;
@@ -118,6 +139,10 @@ private:
 	bool bColdCache = false;
 	std::map<FString, SFakeToolExport> Exports;   // by NormalizePath of the source, as text
 	uint32 DelayMs = 0u;
+	bool bHolding = false;                 // the latch is closed (HoldExports)
+	uint64 Arrivals = 0u;                  // requests that reached the latch while it was closed, in order
+	uint64 Admitted = 0u;                  // ... the first Admitted of them may pass (ReleaseExports)
+	uint32 Held = 0u;                      // waiting at the latch now
 	std::filesystem::path MutatePath;
 	uint32 MutateRuns = 0u;
 	bool bNondeterministic = false;
@@ -130,6 +155,8 @@ private:
 	uint32 Starts = 0u;
 	uint32 Runs = 0u;
 	uint32 Locates = 0u;
+	uint32 ExportsMade = 0u;               // GetExports
+	uint32 Shutdowns = 0u;                 // GetShutdowns
 	uint32 ExportCounter = 0u;             // every export, for the nondeterministic byte
 	std::vector<assets::SToolRequest> Requests;
 };

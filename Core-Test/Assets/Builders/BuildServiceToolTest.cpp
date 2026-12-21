@@ -19,6 +19,9 @@
 //   priority order, beside other steps; a builder that is not thread-safe runs one step at a time;
 // - cancellation: a queued tool step that is cancelled is never sent, and a running one a soft cancel lets go of finishes and
 //   commits; Quiesce aborts a request still in flight after its window, and that run commits nothing but its journal E line;
+//   a module barrier holds the tool requests from its Gate until it ends, so a step a worker starts during its drain sends
+//   nothing; an available tool that cannot say its identity fails the step with an IMP010 text that says so;
+//   every premise that an export is still running is the fake's latch, which the case opens - never a delay (log decision 22);
 // - a crash (both processes) fails the step with the tool's lines and refuses it for the session, without starting a process,
 //   until a Retry or a key change; the next service tries once more;
 // - determinism: the deterministic fake passes, its second build in a fresh process; the nondeterministic one gives BUILD002, one
@@ -46,6 +49,7 @@
 #include "TestProcess.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Tools/FakeBlenderChild.h"
 #include "Assets/Tools/FakeExternalTool.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -66,12 +70,16 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
 #include "Assets/Tools/ToolLabelIndex.h"
 #include "BuildConfig.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/ModuleRelease.h"
 #include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -95,8 +103,6 @@ std::atomic<uint32> GSerialMost { 0u };
 // tool between two of a step's requests (an identity change between a determinism check's builds). Null: nothing.
 std::atomic<void (*) (uint32 Call)> GAfterRunTool { nullptr };
 std::atomic<uint32> GRunToolCalls { 0u };
-// The brig's export takes this much longer (its request's DebugDelayMs), so two exports that start together end apart.
-std::atomic<uint32> GBrigDelayMs { 0u };
 // RunTool's refusals of a game module's request (a builder's, or a Translate whose importer names no tool) that left the
 // result the caller passed as it was: a game module's SToolResult may be of another layout, so a refusal never writes it.
 std::atomic<uint32> GUntouchedRefusals { 0u };
@@ -111,7 +117,7 @@ std::atomic<void (*) ()> GBeforeRunTool { nullptr };
 void ResetCounts ()
 {
 	for (std::atomic<uint32>* count : { &GToolTranslates, &GInTool, &GMostInTool, &GMainBuilds, &GImageBuilds, &GSerialNow, &GSerialMost,
-		&GRunToolCalls, &GBrigDelayMs, &GUntouchedRefusals })
+		&GRunToolCalls, &GUntouchedRefusals })
 	{
 		count->store(0u, std::memory_order_release);
 	}
@@ -206,10 +212,6 @@ public:
 			request.Tool = "FakeTool";
 		}
 		request.Settings.emplace_back(FString("ScaleFactor"), FString(FindSettingValue(Settings, "ScaleFactor")));
-		if (Context.GetAsset().MountPath.EndsWith("Бриг.toolmodel"))
-		{
-			request.DebugDelayMs = GBrigDelayMs.load();
-		}
 		SToolResult result;
 		result.Log = FString(UntouchedLog);
 		if (void (*before) () = GBeforeRunTool.exchange(nullptr))
@@ -470,6 +472,9 @@ protected:
 
 	void TearDown () override
 	{
+		// A case that stopped early leaves no request at the fakes' latches: a service's destructor waits for its steps.
+		Tool.OpenExports();
+		Blender.OpenExports();
 		Services.clear();
 		Chunks.clear();
 		if (Registry)
@@ -511,10 +516,23 @@ protected:
 		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
 	}
 
-	void StartRegistry ()
+	// ProjectDirSpelled: the project's directory as the mount table is to spell it (another spelling of ProjectDir()).
+	void StartRegistry (const std::optional<std::filesystem::path>& ProjectDirSpelled = std::nullopt)
 	{
 		SAssetRegistryDesc desc;
-		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		if (ProjectDirSpelled)
+		{
+			SMountRoots roots;
+			roots.EngineDir = Tree->Tree.EngineDir();
+			roots.EngineContentDir = Tree->Tree.EngineContent();
+			roots.EngineConfigDir = Tree->Tree.EngineConfig();
+			roots.ProjectDir = *ProjectDirSpelled;
+			desc.Mounts = std::make_shared<const CMountTable>(CMountTable::Resolve(roots, nullptr));
+		}
+		else
+		{
+			desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		}
 		desc.Pool = Pool.get();
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
@@ -571,6 +589,22 @@ protected:
 	{
 		Services.clear();
 		Ddc.ResetCounters();
+	}
+
+	/**
+	 * Pumps Service, after Ensure calls, until every step that could run has: the pool runs only Running tasks - the tool's
+	 * exports held at the fake's latch - with nothing queued and no completion left to pump. Each Ensure's record step was
+	 * admitted by the first Tick (a step of no class), ran, and asked for its Translate step (a record step needs it before
+	 * its builder runs), whose Need the pumped completion handed to the scheduler: so each of those Translate steps is queued,
+	 * waiting for its tool's place (decision 17). An event, never a delay (log decision 22).
+	 */
+	[[nodiscard]] bool PumpUntilQueuedBehindTheTool (CBuildService& Service, uint32 Running)
+	{
+		return Service.PumpUntil([&]
+		{
+			const jobs::SWorkerPoolStats stats = Pool->GetStats();
+			return stats.Running == Running && stats.Queued == 0u && stats.CompletionsWaiting == 0u;
+		}, 30.0);
 	}
 
 	[[nodiscard]] SAssetId64 IdOf (FStringView MountPath) const
@@ -941,6 +975,103 @@ TEST_F(BuildServiceToolTest, AnInputReportedInAnotherCaseMapsToItsListedSpelling
 	EXPECT_TRUE(FString(AsText(ValueOf(*entry, ToolLabelsValueName))).Contains("\"input\":\"/Project/Бібліотеки/Ліб.timg\""));
 }
 
+namespace
+{
+// Path's last segment as its 8.3 alias (GetShortPathNameW), or nullopt; equal to its name on a volume that makes none.
+std::optional<std::filesystem::path> GetShortName (const std::filesystem::path& Path)
+{
+	std::filesystem::path::value_type buffer[1024] = {};
+	const DWORD length = GetShortPathNameW(Path.c_str(), buffer, static_cast<DWORD>(std::size(buffer)));
+	if (length == 0u || length >= std::size(buffer))
+	{
+		return std::nullopt;
+	}
+	return std::filesystem::path(buffer).filename();
+}
+
+// Path with every segment that has an 8.3 alias spelled by it (GetShortPathNameW), or nullopt.
+std::optional<std::filesystem::path> GetShortPath (const std::filesystem::path& Path)
+{
+	std::filesystem::path::value_type buffer[1024] = {};
+	const DWORD length = GetShortPathNameW(Path.c_str(), buffer, static_cast<DWORD>(std::size(buffer)));
+	if (length == 0u || length >= std::size(buffer))
+	{
+		return std::nullopt;
+	}
+	return platform::NormalizePath(std::filesystem::path(buffer));
+}
+}
+
+// A path the tool reports through an 8.3 alias of a folder (Blender keeps a path as the artist typed or relinked it,
+// "...\БІБЛІ~1\Ліб.timg") maps to the long name the folder's listing gives - platform::GetListedSpelling (FindFirstFileExW)
+// finds the long name an alias stands for - and so to the registry's mount path. Seen failing with the build service's own
+// listing (its stand-in before log decision 11, which compared names only): the alias matched no listed name, and the input
+// kept it, a mount path the registry does not hold. Skipped on a volume that makes no 8.3 names (the scratch tree is under
+// %TEMP%, whose volume on PC-ROG makes them).
+TEST_F(BuildServiceToolTest, AnInputReportedThroughAnEightDotThreeAliasMapsToItsLongName)
+{
+	WriteContent("Бібліотеки Довгі/Ліб.timg", "a library the registry holds");
+	WriteMeta("Бібліотеки Довгі/Ліб.timg", "5e7f9b1c3d5f47e1b3d5f7a9c1e3a5b7");
+	const std::filesystem::path folder = ContentPath("Бібліотеки Довгі");
+	const std::optional<std::filesystem::path> alias = GetShortName(folder);
+	ASSERT_TRUE(alias.has_value()) << "GetShortPathNameW failed";
+	if (*alias == folder.filename())
+	{
+		GTEST_SKIP() << "the scratch tree's volume makes no 8.3 names: " << FString::FromPath(folder).CStr();
+	}
+	StartRegistry();
+	test::SFakeToolExport canned;
+	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
+	canned.Inputs = { folder.parent_path() / *alias / FStringView("Ліб.timg").ToPath() };
+	Tool.SetExport(ContentPath(ModelRelative), canned);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
+	ASSERT_TRUE(entry.has_value());
+	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	ASSERT_NE(file, entry->Inputs.end());
+	EXPECT_EQ(file->Name, "/Project/Бібліотеки Довгі/Ліб.timg") << "reported as " << FString::FromPath(*alias).CStr();
+	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
+}
+
+// Decision 22 with log decision 11 (XW's review): a mount root spelled through an 8.3 alias - a project opened through a short
+// path, or a %TEMP% that is one (a CI runner's C:\Users\RUNNER~1) - still maps what the tool reports below it. Blender reports
+// a library relative to the file it opened, so in the root's alias spelling; that path's listed spelling (the long names) is
+// matched against the root's own listed spelling, and maps to the registry's mount path. Seen failing with the listed
+// spelling given to ToMountPath alone (an alias-spelled root holds no long-named path: IMP012, and the step failed). Skipped
+// on a volume that makes no 8.3 names.
+TEST_F(BuildServiceToolTest, AnInputBelowAMountRootSpelledThroughAnEightDotThreeAliasMapsToItsMountPath)
+{
+	WriteContent("Бібліотеки/Ліб.timg", "a library the registry holds");
+	WriteMeta("Бібліотеки/Ліб.timg", "6a8c0e2f4b6d48f2a4c6e8b0d2f4a6c8");
+	const std::optional<std::filesystem::path> shortProject = GetShortPath(ProjectDir());
+	ASSERT_TRUE(shortProject.has_value()) << "GetShortPathNameW failed";
+	if (*shortProject == platform::NormalizePath(ProjectDir()))
+	{
+		GTEST_SKIP() << "the scratch tree's volume makes no 8.3 names: " << FString::FromPath(ProjectDir()).CStr();
+	}
+	StartRegistry(*shortProject);
+	const std::filesystem::path content = *shortProject / "Content";
+	const SMount* const project = Registry->GetMounts().Find("Project");
+	ASSERT_NE(project, nullptr);
+	ASSERT_EQ(platform::NormalizePath(project->ContentDir), content) << "the premise: the mount root as the alias spells it";
+	test::SFakeToolExport canned;
+	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
+	canned.Inputs = { content / FStringView("Бібліотеки/Ліб.timg").ToPath() };   // as Blender reports it: by the opened file's path
+	Tool.SetExport(content / FStringView(ModelRelative).ToPath(), canned);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_FALSE(Tool.GetRequests().empty());
+	EXPECT_EQ(platform::NormalizePath(Tool.GetRequests().back().Source.ToPath()), platform::NormalizePath(content / FStringView(ModelRelative).ToPath()))
+		<< "the premise: the tool opened the file through the alias";
+	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
+	ASSERT_TRUE(entry.has_value());
+	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	ASSERT_NE(file, entry->Inputs.end());
+	EXPECT_EQ(file->Name, "/Project/Бібліотеки/Ліб.timg");
+	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
+}
+
 
 // ---------------- The re-check (decision 22) ----------------
 
@@ -1016,6 +1147,36 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheKeyAndTheResultDiscardsIt
 	EXPECT_TRUE(HasBytes(entry->KeyBlob, updated.Version.View())) << "keyed with the identity that answered";
 }
 
+// GetTranslateToolVersion (M9c decision 41, [32]: the cook report's toolVersion) reads the Tool record of the record's Translate
+// KeyBlob: nothing before the step ran, the fake's version once it committed, and from a new service the version BuildState
+// recorded - not the tool's now, after an update that rebuilt nothing yet; nothing for a record whose importer names no tool.
+// Seen failing with the record's "Name" field read in place of its "Version" ("FakeTool").
+TEST_F(BuildServiceToolTest, GetTranslateToolVersionReadsTheVersionItsTranslateStepWasKeyedWith)
+{
+	WriteContent("Текстури/Інша.timg", "another record");
+	AddModel("Бриг", "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7");
+	StartRegistry();
+	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
+	const SAssetId64 image = IdOf("/Project/Текстури/Інша.timg");
+	const FString built = Tool.GetIdentity().Version;
+	{
+		CBuildService& service = MakeService();
+		EXPECT_FALSE(service.GetTranslateToolVersion(Model).has_value()) << "not built yet";
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		EXPECT_EQ(service.GetTranslateToolVersion(Model).value_or(FString()), built);
+		EXPECT_FALSE(service.GetTranslateToolVersion(brig).has_value()) << "its Translate step never ran";
+		ASSERT_EQ(service.EnsureNow(image, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
+		EXPECT_FALSE(service.GetTranslateToolVersion(image).has_value()) << "its importer names no tool";
+	}
+	EndServices();
+	assets::SToolIdentity updated = Tool.GetIdentity();
+	updated.Version = "1.0.4 444444444444 fake_exporter 1.0.4";
+	Tool.SetIdentity(updated);
+	Relocate();
+	const CBuildService& next = MakeService();
+	EXPECT_EQ(next.GetTranslateToolVersion(Model).value_or(FString()), built) << "the version BuildState recorded, from the log";
+}
+
 // Two consecutive discards fail the step with "the source kept changing while the tool ran", which BuildState does not keep
 // (the next plan asks the tool again). Seen failing with every discard planned again (a third export, Ready).
 TEST_F(BuildServiceToolTest, TwoConsecutiveDiscardsFailTheStepWithTheSourceKeptChanging)
@@ -1034,7 +1195,9 @@ TEST_F(BuildServiceToolTest, TwoConsecutiveDiscardsFailTheStepWithTheSourceKeptC
 
 // With a process limit of 1, three tool steps run one at a time, the queued ones in priority order (Escalated before
 // Background), while another record's step runs and finishes beside the one in the tool; never more than one worker blocks in
-// the tool. Seen failing with tool steps admitted as any other (three in the tool at once).
+// the tool. The first export waits at the fake's latch until the other record built and the two others are queued behind it,
+// so no premise rests on a delay (log decision 22). Seen failing with tool steps admitted as any other (three in the tool at
+// once).
 TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfOneRunOneAtATimeInPriorityOrderBesideOtherSteps)
 {
 	AddModel("Бриг", "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7");
@@ -1044,15 +1207,17 @@ TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfOneRunOneAtATimeInPriorityOrderB
 	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
 	const SAssetId64 schooner = IdOf("/Project/Моделі/Шхуна.toolmodel");
 	const SAssetId64 other = IdOf("/Project/Текстури/Інша.timg");
-	Tool.SetDelayMs(1500u);
+	Tool.HoldExports();
 	CBuildService& service = MakeService();
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Background), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0)) << "the first export started";
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the first export is in the tool";
 	ASSERT_EQ(service.Ensure(brig, EBuildPriority::Background), EEnsureResult::Building);
 	ASSERT_EQ(service.Ensure(schooner, EBuildPriority::Escalated), EEnsureResult::Building);
 	EXPECT_EQ(service.EnsureNow(other, EBuildPriority::Visible, EBuildCheck::None, 10.0), EEnsureResult::Ready);
 	EXPECT_EQ(GInTool.load(), 1u) << "the other record's step finished beside the export";
-	EXPECT_EQ(Tool.GetRuns(), 1u);
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u)) << "the brig's and the schooner's steps asked for their exports";
+	EXPECT_EQ(Tool.GetRuns(), 1u) << "the two others wait for the tool's place";
+	Tool.OpenExports();
 
 	for (const SAssetId64 id : { Model, brig, schooner })
 	{
@@ -1067,8 +1232,10 @@ TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfOneRunOneAtATimeInPriorityOrderB
 }
 
 // With a process limit of 2 (a code-list tool, Blender, configured with [Tools] BlenderProcesses=2), two tool steps run at once
-// and the queued ones follow in priority order: the first place that frees (the shorter of the two running exports) goes to the
-// Escalated one, queued after a Background one. Seen failing with the limit taken as 1 (never two exports at once).
+// and the queued ones follow in priority order: the first place that frees goes to the Escalated one, queued after a
+// Background one. The two exports are held at the fake's latch until both are in the tool and the two others queued, and one
+// is let through to free the place (log decision 22: no delay decides who ends first). Seen failing with the limit taken as 1
+// (never two exports at once).
 TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfTwoRunTwoAtATimeInPriorityOrder)
 {
 #if FRT_WITH_DEV_TOOLS
@@ -1087,14 +1254,18 @@ TEST_F(BuildServiceToolTest, ToolStepsOfALimitOfTwoRunTwoAtATimeInPriorityOrder)
 	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
 	const SAssetId64 schooner = IdOf("/Project/Моделі/Шхуна.toolmodel");
 	const SAssetId64 tender = IdOf("/Project/Моделі/Тендер.toolmodel");
-	Blender.SetDelayMs(1000u);
-	GBrigDelayMs.store(2000u);
+	Blender.HoldExports();
 	CBuildService& service = MakeService();
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Background), EEnsureResult::Building);
 	ASSERT_EQ(service.Ensure(brig, EBuildPriority::Background), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 2u; }, 10.0)) << "two exports at once";
+	ASSERT_TRUE(service.PumpUntil([this] { return Blender.GetHeld() == 2u; }, 10.0)) << "two exports at once";
 	ASSERT_EQ(service.Ensure(schooner, EBuildPriority::Background), EEnsureResult::Building);
 	ASSERT_EQ(service.Ensure(tender, EBuildPriority::Escalated), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 2u)) << "the schooner's and the tender's steps asked for their exports";
+	ASSERT_EQ(Blender.GetRuns(), 2u) << "the two others wait for a place";
+	Blender.ReleaseExports(1u);   // one place frees
+	ASSERT_TRUE(service.PumpUntil([this] { return Blender.GetRuns() == 3u && Blender.GetHeld() == 2u; }, 10.0)) << "the freed place was taken";
+	Blender.OpenExports();
 	for (const SAssetId64 id : { Model, brig, schooner, tender })
 	{
 		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Visible, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, id).CStr();
@@ -1140,23 +1311,26 @@ TEST_F(BuildServiceToolTest, ANonThreadSafeBuildersStepsRunOneAtATime)
 
 // Quiesce with one tool step in the tool and another queued behind it (limit 1): the queued one is cancelled and never sent,
 // and the running one - let go of by the cancel of the request that needed it, a soft cancel - goes on to its end and commits
-// (its BuildState entry, its label record, the hook told Ready), Quiesce's window waiting for its request. Seen failing with the
-// cancelled run's success discarded (no entry, no label record, the hook told nothing).
+// (its BuildState entry, its label record, the hook told Ready), Quiesce's window waiting for its request. The running export
+// waits at the fake's latch until the brig's step is queued behind it, and is let through right before Quiesce, whose cancels
+// come before any Tick could admit the brig (log decision 22). Seen failing with the cancelled run's success discarded (no
+// entry, no label record, the hook told nothing).
 TEST_F(BuildServiceToolTest, AQueuedToolStepCancelledIsNeverSentAndASoftCancelledRunningOneFinishesAndCommits)
 {
 	AddModel("Бриг", "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7");
 	StartRegistry();
 	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
-	Tool.SetDelayMs(1500u);
+	Tool.HoldExports();
 	CBuildService& service = MakeService();
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
 	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the model's export is in the tool";
 	ASSERT_EQ(service.Ensure(brig, EBuildPriority::Visible), EEnsureResult::Building);
-	(void)service.PumpUntil([] { return false; }, 0.3);   // the brig's step asks for its Translate step, which waits for the class
+	ASSERT_TRUE(PumpUntilQueuedBehindTheTool(service, 1u)) << "the brig's step asked for its Translate step, which waits for the class";
 	ASSERT_EQ(Tool.GetRuns(), 1u) << "the premise: the brig's export waits";
 
+	Tool.OpenExports();   // the model's export ends on its worker; no Tick admits the brig's before Quiesce's cancels
 	service.Quiesce();
 	ASSERT_EQ(Tool.GetRequests().size(), 1u) << "the queued export was sent";
 	EXPECT_TRUE(EntryOf(ToolTranslateBuilderName).has_value()) << "the soft-cancelled export's success was not committed";
@@ -1168,14 +1342,15 @@ TEST_F(BuildServiceToolTest, AQueuedToolStepCancelledIsNeverSentAndASoftCancelle
 	EXPECT_EQ(told[0].second, EEnsureResult::Ready);
 }
 
-// Quiesce with an export that never answers (the fake's hang): after its window (shortened to 1 s through the service's seam)
-// it aborts the request - the fake's process ended by its Abort - and returns within the window and 5 s; the aborted run
-// commits nothing (no BuildState entry, the hook told nothing) but its journal E line (no crashed step at the next start).
-// Seen failing with no abort after the window (Quiesce waited for the export's 120 s).
+// Quiesce with an export that does not answer (held at the fake's latch): after its window (shortened to 1 s through the
+// service's seam) it aborts the request - the fake's process ended by its Abort - and returns within the window and 5 s; the
+// aborted run commits nothing (no BuildState entry, the hook told nothing) but its journal E line (no crashed step at the
+// next start). Seen failing with no abort after the window (Quiesce waited for the held request until the latch's 60 s
+// bound let it through).
 TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindowAndTheRunCommitsNothing)
 {
 	StartRegistry();
-	Tool.SetDelayMs(120000u);
+	Tool.HoldExports();
 	CBuildService& service = MakeService();
 #if FRT_WITH_DEV_TOOLS
 	service.SetQuiesceWindowForTest(1.0);
@@ -1183,13 +1358,14 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
 	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
 	ASSERT_EQ(service.EnsureTranslate(Model, EBuildPriority::Visible), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the export is in the tool";
 	ASSERT_TRUE(Tool.IsProcessRunning());
 
 	const auto start = std::chrono::steady_clock::now();
 	service.Quiesce();
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	EXPECT_LT(seconds, 6.0) << "Quiesce waited for the export";
+	EXPECT_EQ(Tool.GetHeld(), 0u) << "the abort ended the held request";
 	EXPECT_FALSE(Tool.IsProcessRunning()) << "the request was not aborted (AbortRunning)";
 	EXPECT_EQ(GToolTranslates.load(), 1u);
 	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName).has_value()) << "the aborted run committed";
@@ -1197,11 +1373,11 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
 }
 
-// Quiesce while a determinism check's warm-up export hangs: its hard cancel ends the warm-up, and nothing more is sent - not
-// the check's first build (an abort ends only the Runs blocked when it comes, so a request sent after it would run to its end
-// and hold the exit) - and Quiesce returns within its window and 5 s, with no BUILD002, no verdict and every B line ended.
-// Seen failing with the warm-up's Cancelled ignored (the first build sent after the abort: the fake's runs one more, and
-// Quiesce waited for that export's 120 s).
+// Quiesce while a determinism check's first build is held in the tool before its warm-up export (a fresh process: the request
+// asks for the warm-up, bWarmUpIfFresh): its hard cancel ends that request, and nothing more is sent - not the check's second
+// build (an abort ends only the Runs blocked when it comes, so a request sent after it would run to its end and hold the exit)
+// - and Quiesce returns within its window and 5 s, with no BUILD002, no verdict and every B line ended. Seen failing with
+// Quiesce's AbortRunning removed (Quiesce waited for the held request until the latch's 60 s bound let it through).
 TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAfterItsAbort)
 {
 	StartRegistry();
@@ -1210,26 +1386,260 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
 	}
 	EndServices();
+	Tool.Shutdown();   // the check's first build takes a fresh process: its request warms up first
 	const uint32 runs = Tool.GetRuns();
-	Tool.SetDelayMs(120000u);
+	const uint32 exports = Tool.GetExports();
+	Tool.HoldExports();   // the request waits before its warm-up export until the abort ends it
 	CBuildService& service = MakeService();
 #if FRT_WITH_DEV_TOOLS
 	service.SetQuiesceWindowForTest(1.0);
 #endif
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
-	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
-	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's warm-up export is in flight";
-	ASSERT_TRUE(Tool.GetRequests().back().bFreshProcess == false);
+	ASSERT_TRUE(service.PumpUntil([this] { return Tool.GetHeld() == 1u; }, 10.0)) << "the check's first build is in the tool";
+	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's first build is in flight";
+	ASSERT_TRUE(Tool.GetRequests().back().bWarmUpIfFresh) << "the premise: it asks for the warm-up";
+	ASSERT_FALSE(Tool.GetRequests().back().bFreshProcess);
+	ASSERT_EQ(Tool.GetExports(), exports) << "the premise: its warm-up export has not run";
 
 	const auto start = std::chrono::steady_clock::now();
 	service.Quiesce();
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	EXPECT_LT(seconds, 6.0) << "Quiesce waited for an export sent after its abort";
 	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "a request was sent after the warm-up's abort";
+	EXPECT_EQ(Tool.GetExports(), exports) << "the aborted request exported";
 	EXPECT_FALSE(Tool.IsProcessRunning());
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "a B line has no E";
+}
+
+
+namespace
+{
+std::atomic<bool> GAtRunTool { false };      // a Translate step's worker waits right before RunTool (WaitBeforeRunTool)
+std::atomic<bool> GLetRunToolGo { false };   // ... until the case lets it go
+
+// Runs on the worker right before the Translate's RunTool call: waits there (at most 30 s) until the case lets it go - a tool
+// step a worker has picked up and that is about to ask its tool.
+void WaitBeforeRunTool ()
+{
+	GAtRunTool.store(true, std::memory_order_release);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	while (!GLetRunToolGo.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+}
+
+// R's note to T2 and S (log decision 32): a module barrier holds the tool requests from its Gate until it ends, so a tool step
+// that a worker picks up between the barrier's AbortRunning and the pool's drain sends nothing - the barrier as
+// CGameModule::LoadFrom runs it before a first load (an empty image: the scheduler cancels no request), with the Translate's
+// worker let go right after the abort and the drain begun only once its RunTool decided (it answered, or its request reached
+// the tool) - and the drain does not wait for an export (the fake holds any request at its latch). After the barrier the
+// step runs again in the new epoch, and the tool serves it. Seen failing without the hold (the request was sent after the
+// abort: the fake ran 1, and the drain waited for it until the latch's 60 s bound).
+TEST_F(BuildServiceToolTest, AModuleBarrierHoldsToolRequestsSoAStepAWorkerStartsDuringItsDrainSendsNothing)
+{
+	StartRegistry();
+	GAtRunTool.store(false);
+	GLetRunToolGo.store(false);
+	Tool.HoldExports();
+	CBuildService& service = MakeService();
+	GBeforeRunTool.store(&WaitBeforeRunTool);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GAtRunTool.load(); }, 10.0)) << "the Translate step is on a worker, about to ask the tool";
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [this]
+	{
+		CExternalTools::Get().AbortRunning();   // the barrier's hard cancel (CGameModule's drain), then the worker goes on
+		GLetRunToolGo.store(true, std::memory_order_release);
+		// The worker's RunTool decides before the drain begins: it refused (it returned), or its request reached the tool.
+		(void)test::WaitUntil([this] { return GRunToolCalls.load() >= 1u || Tool.GetHeld() >= 1u; }, std::chrono::seconds(10));
+		Pool->CancelAllAndDrain();
+	};
+	const auto start = std::chrono::steady_clock::now();
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo {});
+	EXPECT_LT(seconds, 10.0) << "the drain waited for an export sent after the barrier's abort";
+	EXPECT_EQ(Tool.GetRuns(), 0u) << "a request reached the tool during the barrier";
+
+	Tool.OpenExports();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), 1u) << "the step ran again after the barrier, and the tool served it";
+}
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// A tool request that reaches the bridge late (log decision 32 with decision 18; XW's review): the bridge's OnRunEntered hook
+// holds the next Run once armed - before the Run takes its abort epoch, so no abort ends this wait: a worker stalled between
+// RunTool's look at the gate and the bridge - until bRelease (at most 30 s).
+struct SLateRequest
+{
+	std::atomic<bool> bArmed { false };
+	std::atomic<bool> bEntered { false };
+	std::atomic<bool> bRelease { false };
+};
+
+// Lets the late request go when it leaves scope (a case that stopped early must not leave a worker held).
+struct SLetTheLateRequestGo
+{
+	std::shared_ptr<SLateRequest> Late;
+	~SLetTheLateRequestGo () { Late->bRelease.store(true); }
+};
+
+/**
+ * The code list's Blender through its real bridge, the fake Blender behind it (Fake), with the scratch directory Ddc: its
+ * identity known through one hello (so a Translate step asks for nothing but its export), every export held at the fake
+ * (hold-exports=all: an export that began is in flight until the case lets it go), and the bridge's OnRunEntered hook holding
+ * the first Run after it (SLateRequest).
+ */
+std::shared_ptr<SLateRequest> HoldTheNextBlenderRunAtTheBridge (test::CFakeBlender& Fake, const std::filesystem::path& Ddc)
+{
+	CExternalTools::Get().SetToolForTest(nullptr);
+	SToolSettings settings;
+	settings.DdcRoot = Ddc;
+	CExternalTools::Get().Configure(settings);
+	CExternalTools::Get().SetLocatorRootsForTest(Fake.MakeRoots());
+	const auto late = std::make_shared<SLateRequest>();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnRunEntered = [late] ()
+	{
+		if (!late->bArmed.exchange(false))
+		{
+			return;
+		}
+		late->bEntered.store(true);
+		(void)test::WaitUntil([&late] { return late->bRelease.load(); }, std::chrono::seconds(30));
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	EXPECT_TRUE(CExternalTools::Get().EnsureIdentity("Blender").has_value()) << "the fake Blender's hello";
+	Fake.Set("hold-exports", "all");
+	late->bArmed.store(true);
+	return late;
+}
+}
+#endif
+
+// Log decision 32 with decision 18 (XW's review): a module barrier's hard cancel goes on aborting until no tool request is
+// counted in flight, however late a counted request reaches the bridge - a worker that passed RunTool's look at the hold and
+// stalled before the bridge took its abort epoch (held there past the cancel's 0.2 s warning, through the service's seam) is
+// aborted once it gets there, so the barrier's drain never meets an export; after the barrier the step runs again and the tool
+// serves it. Seen failing with the hard cancel ending at its warning (the request began its export after the barrier's last
+// abort, and the drain found it running: the case had to let the held export go).
+TEST_F(BuildServiceToolTest, AModuleBarrierAbortsAToolRequestThatReachesTheBridgeAfterItsWarning)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	const std::shared_ptr<SLateRequest> late = HoldTheNextBlenderRunAtTheBridge(fake, Tree->Tree.Root / "tool-ddc");
+	const SLetTheLateRequestGo letGo { late };
+	StartRegistry();
+	CBuildService& service = MakeService();
+	service.SetToolAbortWarningForTest(0.2);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+
+	std::atomic<bool> bDrainBegan = false;
+	// Lets the held Run go once the drain began (the hard cancel gave up) or 1 s passed (the hard cancel still aborts, past its
+	// 0.2 s warning).
+	std::jthread releaser([&late, &bDrainBegan] ()
+	{
+		(void)test::WaitUntil([&bDrainBegan] { return bDrainBegan.load(); }, std::chrono::seconds(1));
+		late->bRelease.store(true);
+	});
+	bool bInFlightAtTheDrain = false;
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [this, &fake, &bDrainBegan, &bInFlightAtTheDrain]
+	{
+		CExternalTools::Get().AbortRunning();   // CGameModule's, before its drain
+		bDrainBegan.store(true);
+		// The step's RunTool has returned, or its request is still in flight (its export held at the fake): let it go then, so
+		// the drain does not wait for it.
+		bInFlightAtTheDrain = !test::WaitUntil([] { return GInTool.load() == 0u; }, std::chrono::seconds(3));
+		fake.ReleaseAll();
+		Pool->CancelAllAndDrain();
+	};
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo {});
+	releaser.join();
+	EXPECT_FALSE(bInFlightAtTheDrain) << "a request reached the tool after the barrier's last abort, and its export ran into the drain";
+
+	fake.ReleaseAll();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_GE(fake.GetExports(), 1u) << "the step ran again after the barrier, and the tool served it";
+#endif
+}
+
+// Decision 18 (XW's review): Quiesce's hard cancel goes on aborting until no tool request is counted in flight, as the
+// barrier's does - a request that reaches the bridge after the cancel's 0.2 s warning is aborted there, so the exit never
+// waits for its export - and the aborted run commits nothing. Seen failing with the hard cancel ending at its warning (the
+// request began its export, and Quiesce's wait for the live steps found it running: the case had to let the held export go).
+TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestThatReachesTheBridgeAfterItsWarning)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	const std::shared_ptr<SLateRequest> late = HoldTheNextBlenderRunAtTheBridge(fake, Tree->Tree.Root / "tool-ddc");
+	const SLetTheLateRequestGo letGo { late };
+	StartRegistry();
+	CBuildService& service = MakeService();
+	service.SetQuiesceWindowForTest(0.1);
+	service.SetToolAbortWarningForTest(0.2);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+
+	// Lets the held Run go 1 s on - the window (0.1 s) and the cancel's warning (0.2 s) long past - then looks whether its
+	// request is still in flight 3 s later (its export held at the fake: Quiesce would wait for it), and lets that go.
+	std::atomic<bool> bInFlightAfterTheCancel = false;
+	std::jthread releaser([&late, &fake, &bInFlightAfterTheCancel] ()
+	{
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		late->bRelease.store(true);
+		bInFlightAfterTheCancel.store(!test::WaitUntil([] { return GInTool.load() == 0u; }, std::chrono::seconds(3)));
+		fake.ReleaseAll();
+	});
+	service.Quiesce();
+	releaser.join();
+	EXPECT_FALSE(bInFlightAfterTheCancel.load()) << "a request reached the tool after Quiesce's last abort, and the exit waited for its export";
+	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName).has_value()) << "the aborted run committed";
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
+#endif
+}
+
+// T-Result request C5 (log decision 32): a tool that stays available but cannot say its identity - the code list's Blender,
+// located (the fake Blender's executable) but configured with no DDC root, so its bridge starts no process ("no scratch
+// directory") and its identity stays unknown - fails the step with IMP010 and a text that says so, not an empty one
+// (DescribeToolUnavailable is empty for an available tool). Seen failing without the fallback (the failure's IMP010 text
+// was empty).
+TEST_F(BuildServiceToolTest, AnAvailableToolThatCannotSayItsIdentityFailsWithAnImp010ThatSaysSo)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	CExternalTools::Get().SetToolForTest(nullptr);   // the code list's Blender, through its bridge
+	const test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	CExternalTools::Get().Configure(SToolSettings {});   // no DdcRoot
+	CExternalTools::Get().SetLocatorRootsForTest(fake.MakeRoots());
+	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
+	ASSERT_TRUE(status.bAvailable) << status.Reason.CStr();
+	ASSERT_FALSE(status.Identity.has_value()) << "the premise: no identity known (no identity cache without a DDC root)";
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const FString why = Failure(service, Model);
+	EXPECT_TRUE(why.Contains("IMP010: Blender could not report its identity (its process did not start; the log says why)")) << why.CStr();
+	EXPECT_EQ(fake.GetStarts(), 0u) << "no process starts without a scratch directory";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+#endif
 }
 
 
@@ -1326,9 +1736,10 @@ TEST_F(BuildServiceToolTest, AToolThatCannotStartFailsTheStepWithImp010AndTheNex
 
 // ---------------- Determinism (decision 24) ----------------
 
-// The deterministic fake passes the check with no BUILD002 and no verdict; the check's first build follows a warm-up export in
-// the same process and its second runs in a fresh one (the fake's starts). Seen failing with no fresh process asked for (one
-// start, no request with bFreshProcess).
+// The deterministic fake passes the check with no BUILD002 and no verdict; the check's first build asks for the tool's warm-up
+// (bWarmUpIfFresh) and follows the Translate step's export in the same process, which has served one already, so it exports
+// once; its second runs in a fresh one (the fake's starts). Seen failing with no fresh process asked for (one start, no request
+// with bFreshProcess).
 TEST_F(BuildServiceToolTest, TheDeterministicFakePassesItsSecondBuildInAFreshProcess)
 {
 	StartRegistry();
@@ -1337,9 +1748,13 @@ TEST_F(BuildServiceToolTest, TheDeterministicFakePassesItsSecondBuildInAFreshPro
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
-	ASSERT_EQ(requests.size(), 4u) << "the Translate step, the check's warm-up and its two builds";
-	EXPECT_FALSE(requests[2].bFreshProcess);
-	EXPECT_TRUE(requests[3].bFreshProcess);
+	ASSERT_EQ(requests.size(), 3u) << "the Translate step and the check's two builds";
+	EXPECT_FALSE(requests[0].bWarmUpIfFresh);
+	EXPECT_TRUE(requests[1].bWarmUpIfFresh);
+	EXPECT_FALSE(requests[1].bFreshProcess);
+	EXPECT_FALSE(requests[2].bWarmUpIfFresh);
+	EXPECT_TRUE(requests[2].bFreshProcess);
+	EXPECT_EQ(Tool.GetExports(), 3u) << "no warm-up: the first build's process had served the Translate step's export";
 	EXPECT_EQ(Tool.GetStarts(), 2u) << "the first process, and the fresh one of the second build";
 }
 
@@ -1376,8 +1791,9 @@ TEST_F(BuildServiceToolTest, TheNondeterministicFakeGivesBuild002OneVerdictAndLo
 }
 
 // The leaky fake (each export's bytes carry how many its process served before it) gives BUILD002 when another export preceded
-// the check's first build in its process - after the record's own export - and, through the check's warm-up export, on a fresh
-// process too. Seen failing with no warm-up export (the fresh case passed: its first build was its process's first export).
+// the check's first build in its process - after the record's own export - and, through the tool's warm-up export inside the
+// first build's request (bWarmUpIfFresh: one request, two exports), on a fresh process too. Seen failing with no warm-up asked
+// for (RunTool not setting bWarmUpIfFresh: the fresh case passed, its first build its process's first export).
 TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWarmUpMakesItSoOnAFreshProcess)
 {
 	StartRegistry();
@@ -1398,10 +1814,12 @@ TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWa
 		EndServices();
 		Tool.Shutdown();
 		const size_t before = Tool.GetRequests().size();
+		const uint32 exports = Tool.GetExports();
 		CBuildService& service = MakeService();
 		EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 		EXPECT_EQ(service.GetCounters().DeterminismMismatches, 1u);
-		EXPECT_EQ(Tool.GetRequests().size(), before + 3u) << "the warm-up export and the two builds (the Translate step a state hit)";
+		EXPECT_EQ(Tool.GetRequests().size(), before + 2u) << "the two builds (the Translate step a state hit)";
+		EXPECT_EQ(Tool.GetExports(), exports + 3u) << "the first build's request exported twice: its warm-up, then its answer";
 	}
 }
 

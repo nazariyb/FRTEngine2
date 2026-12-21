@@ -3406,9 +3406,9 @@ std::vector<FString> ToolCounterLines (const test::CLogCapture& Capture)
 // StartUp configures the process's tools from the config - -Tools:BlenderExe= (a command line's override, here the config's),
 // ToolIdleExitSec, ToolTimeoutSec - and the stage's DDC root, with one Blender process whatever was configured before (3
 // here, as AssetTool may); ShutDown stops a tool's running process and logs the counters line once, its values the tools'
-// counters then. Seen failing with the stage's Configure removed (BlenderProcesses 3, the exe empty). ShutDown's
-// CExternalTools::Shutdown is not told apart from the AbortRunning its drain makes first, which ends the fake's process too
-// (the fake counts no Shutdown call: R's result asks S0's file for one).
+// counters then. Seen failing with the stage's Configure removed (BlenderProcesses 3, the exe empty), and with ShutDown's
+// CExternalTools::Shutdown removed (the fake's Shutdown count 0: the AbortRunning its drain makes first ends the fake's
+// process too, so only the count tells them apart).
 TEST_F(AssetStageTest, TheStageConfiguresTheToolsFromTheConfigAndItsDdcAndShutsThemDownAtExit)
 {
 	SToolSettings before;
@@ -3436,8 +3436,10 @@ TEST_F(AssetStageTest, TheStageConfiguresTheToolsFromTheConfigAndItsDdcAndShutsT
 	ASSERT_TRUE(CExternalTools::Get().EnsureIdentity("FakeTool").has_value());
 	ASSERT_TRUE(fake.IsProcessRunning()) << "the premise: a process of the tool runs";
 	test::CLogCapture capture;
+	ASSERT_EQ(fake.GetShutdowns(), 0u);
 	World->Exit();
 	EXPECT_FALSE(fake.IsProcessRunning()) << "stopped at the stage's shutdown";
+	EXPECT_EQ(fake.GetShutdowns(), 1u) << "the stage's ShutDown stopped the tools (CExternalTools::Shutdown)";
 	const SExternalToolCounters counters = CExternalTools::Get().GetCounters();
 	const std::vector<FString> lines = ToolCounterLines(capture);
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
@@ -3543,16 +3545,29 @@ TEST_F(AssetStageTest, AToolThatWentBeforeTheFirstFrameIsSeenAgainstWhatTheRecor
 	World->Exit();
 }
 
-// Decision 18's hard cancel at the barriers: an export in flight on a worker (the fake tool replying after 20 s) ends
-// Cancelled at once when the module barrier drains the pool, and again when ShutDown drains it - neither waits for the
-// export. Seen failing with AbortRunning removed from CGameModule's drain (the unload waited 20 s) and from ShutDown's.
+// Decision 18's hard cancel at the barriers: an export in flight on a worker (held at the fake tool's latch, which only an
+// abort ends: log decision 22, no delay) ends Cancelled at once when the module barrier drains the pool, and again when
+// ShutDown drains it - neither waits for the export. Seen failing with AbortRunning removed from CGameModule's drain and from
+// ShutDown's (each waited for the held export, until the latch's 60 s bound let it through).
 TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTheyDrain)
 {
 	SToolSeam seam("FakeTool");
 	test::CFakeExternalTool& fake = seam.Tool;
-	fake.SetDelayMs(20000u);
+	fake.HoldExports();
 	Start();
 	std::atomic<int> result { -1 };
+	// A failed assertion returns while the job may still wait at the latch on the stage's pool, which outlives the body: it
+	// is let go and waited for before the result it writes and the seam's fake it runs on go.
+	struct SLetTheJobEnd
+	{
+		test::CFakeExternalTool& Fake;
+		const std::atomic<int>& Result;
+		~SLetTheJobEnd ()
+		{
+			Fake.OpenExports();
+			(void)test::WaitUntil([this] { return Result.load() != -1; }, std::chrono::seconds(10));
+		}
+	} const letTheJobEnd { fake, result };
 	const auto runOne = [&]
 	{
 		result.store(-1);
@@ -3568,11 +3583,11 @@ TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTh
 	const auto waitForRuns = [&] (uint32 Runs)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-		while (fake.GetRuns() < Runs && std::chrono::steady_clock::now() < deadline)
+		while ((fake.GetRuns() < Runs || fake.GetHeld() != 1u) && std::chrono::steady_clock::now() < deadline)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
-		return fake.GetRuns() >= Runs;
+		return fake.GetRuns() >= Runs && fake.GetHeld() == 1u;   // the export waits at the latch
 	};
 
 	runOne();

@@ -2389,4 +2389,59 @@ TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers
 	EXPECT_EQ(lowered->Severity, ESeverity::Info);
 	EXPECT_TRUE(IsValidationClean(CountValidation(problems), true)) << test::rules::DescribeDiagnostics(problems).CStr();
 }
+// The cook report's toolVersion (decision 41, [32]): a cook of an available tool importer's record whose Translate step ran
+// with the fake tool lists the tool's version - the Tool record of its Translate KeyBlob, as BuildState recorded it - as the
+// main asset's toolVersion; no other entry has the key, and the report reads it back. Seen failing with the cooker's
+// toolVersion lines removed (no key in the report).
+TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateKeyBlob)
+{
+	using namespace test::tool_records;
+	Records.Tool.SetFound();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	ToolRecordsState().bMainBuild.store(true);
+	// Its export ran before: the label index has the file's part, so it is analyzed with it, not pending.
+	const FStringView text = "label hull\n";
+	ToolLabels().Set("/Project/Флот/Човен.rtool", std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), { FString("hull") });
+	Start("FormatVersion: 1\n");
+	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus, EImportStatus::Analyzed);
+	SAssetData ship;
+	const std::optional<SRecordId> record = Registry->Live().FindByPath("/Project/Флот/Човен.rtool");
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, ship));
+	EEnsureResult translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible);
+	(void)Service->PumpUntil([&] { return (translated = Service->EnsureTranslate(ship.Id64, EBuildPriority::Visible)) != EEnsureResult::Building; }, 30.0);
+	ASSERT_EQ(translated, EEnsureResult::Ready) << "the premise: its Translate step ran with the fake tool";
+
+	SCookDesc cook;
+	cook.Registry = Registry.get();
+	cook.Service = Service.get();
+	cook.OutputDir = Tree->Tree.ProjectDir() / "Local" / "Cooked" / "Out";
+	cook.Options.BuildWaitSeconds = 60.0;
+	const SCookResult result = RunCook(cook);
+	ASSERT_TRUE(result.bSucceeded) << test::rules::DescribeDiagnostics(result.Problems).CStr();
+	uint32 withTool = 0u;
+	for (const SCookReportAsset& asset : result.Report.Assets)
+	{
+		if (asset.Path == "/Project/Флот/Човен.rtool")
+		{
+			EXPECT_EQ(asset.ToolVersion, Records.Tool.GetIdentity().Version);
+		}
+		else
+		{
+			EXPECT_TRUE(asset.ToolVersion.IsEmpty()) << asset.Path.CStr();
+		}
+		withTool += asset.ToolVersion.IsEmpty() ? 0u : 1u;
+	}
+	EXPECT_EQ(withTool, 1u) << "the ship's main asset was cooked with its toolVersion";
+	const FString json = WriteCookReport(result.Report);
+	const FStringView key = "\"toolVersion\"";
+	uint32 keys = 0u;
+	for (FStringView rest = json.View(); rest.Contains(key); ++keys)
+	{
+		rest = rest.RightChop(rest.Find(key) + key.Len());
+	}
+	EXPECT_EQ(keys, 1u) << json.CStr();
+	SCookReport back;
+	ASSERT_TRUE(ReadCookReport(json.View(), back));
+	EXPECT_EQ(WriteCookReport(back), json) << "it reads back";
+}
 #endif

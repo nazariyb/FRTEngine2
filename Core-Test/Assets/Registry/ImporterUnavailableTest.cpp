@@ -115,7 +115,7 @@ protected:
 		CExternalTools::Get().SetToolForTest(&Records.Tool);
 	}
 
-	void StartRegistry (bool bWriter = false, bool bLoadSnapshots = false, CFileWatcherService* Watcher = nullptr)
+	void StartRegistry (bool bWriter = false, bool bLoadSnapshots = false, CFileWatcherService* FileWatcher = nullptr)
 	{
 		Lifecycle.bRepairs = bWriter;
 		SAssetRegistryDesc desc;
@@ -124,7 +124,7 @@ protected:
 		desc.bWriter = bWriter;
 		desc.bLoadSnapshots = bLoadSnapshots;
 		desc.Lifecycle = &Lifecycle;
-		desc.Watcher = Watcher;
+		desc.Watcher = FileWatcher;
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));

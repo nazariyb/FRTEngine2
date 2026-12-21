@@ -1477,6 +1477,16 @@ SCookResult RunCook (const SCookDesc& Desc)
 		entry.FileBytes = asset.Chunks.bWritten ? asset.Chunks.FileBytes : 0u;
 		entry.Instigator = asset.Instigator;
 		entry.RuleSource = asset.Rule.Source;
+		// M9c decision 41 ([32]): the tool version a main asset of a tool importer (a .blend's model) was translated with, from
+		// its Translate step's KeyBlob as BuildState recorded it; nothing for any other asset, so their entries keep their bytes.
+		if (!data.Record.IsSubEntry())
+		{
+			const SImporterDesc* const importer = FindImporter(view.GetImporterName(asset.Record));
+			if (importer != nullptr && !GetExternalTool(*importer).IsEmpty())
+			{
+				entry.ToolVersion = service.GetTranslateToolVersion(data.Id64).value_or(FString());
+			}
+		}
 		result.ChunkFileBytes += entry.FileBytes;
 		// The packager drops every file CookedSources.txt names, so a file is listed for its main asset alone: a cooked main
 		// asset's file, never one whose main asset is copied raw (or left out, and shipped raw as before) for the sake of a

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "BuildConfig.h"
@@ -22,11 +23,18 @@
  * Its control folder is where the test says how it behaves and reads what it did. behaviour.txt holds "key=value" lines,
  * read at each start and each request (Set writes them; a list is comma-separated numbers or "all"):
  * - exit-before-connect=<starts>: exits (3) before it opens the pipe; exit-before-hello=<starts>: opens it, then exits (4);
- *   connect-delay-ms=<n>: waits that long before it opens the pipe;
+ *   connect-delay-ms=<n>: waits that long before it opens the pipe; hello-delay-ms=<n>: that long after it connected (its
+ *   connected-<pid> record), before its hello;
  * - version=<version_string> (default 4.5.3), version-<start>=<one start's>; missing=<exporter arguments>;
  *   hash-randomization=<n> (default: 0 when PYTHONHASHSEED is 0, else 1);
  * - crash-exports=<exports> (an access violation), hang-exports=<exports> (sleeps until killed), fail-exports=<exports>
  *   (a failed reply), wrong-id-exports=<exports> (a reply naming another request: a protocol error);
+ * - hold-exports=<exports> (after it arrived - exporting-<id>, its span's start - it writes held-<export> with its pid and
+ *   waits until the test lets it through: release-<export> or release-all; log decision 22's events instead of delays;
+ *   a hold never outlasts CFakeBlender::HoldBoundMs, then it writes hold-timeout-<export> and goes on, so a case whose
+ *   code never lets it go fails on its assertions instead of holding its request for the bridge's ToolTimeoutSec),
+ * - exit-after-exports=<exports> (writes exit-after-<pid> before its reply, then exits 0 right after the reply and its
+ *   markers: a process that ends once it served a request, before the next one is written to it),
  * - late-log-exports=<exports> (writes the reply first, then 300 ms later a last line on each stream and the markers),
  *   ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
  *   exits), temp-write=1 (writes into its TEMP during each export), nondeterministic=1 (the export's index in its bytes);
@@ -72,6 +80,15 @@ public:
 
 	[[nodiscard]] uint32 GetStarts () const;
 	[[nodiscard]] uint32 GetExports () const;
+	// hold-exports' bound, as the in-process fake's latch (CFakeExternalTool::HoldBoundMs).
+	static constexpr uint32 HoldBoundMs = 60000u;
+	// hold-exports: lets the held export Export through, or every held one (and every later one) for good.
+	void Release (uint32 Export) const;
+	void ReleaseAll () const;
+	// The exports that reached their hold (the held-<export> records, which stay after a release), (export, pid) by export;
+	// and the wait until Count of them did.
+	[[nodiscard]] std::vector<std::pair<uint32, uint32>> GetHeld () const;
+	[[nodiscard]] bool WaitHeld (uint32 Count, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	// The arguments and environment start Start (1-based) recorded.
 	[[nodiscard]] std::optional<FString> ReadLaunch (uint32 Start) const;
 	// Waits until request Id has arrived at a fake (exporting-<id>); its pid, or nullopt after Timeout.
@@ -88,5 +105,30 @@ public:
 
 private:
 	std::filesystem::path Control;
+};
+
+/**
+ * Lets Fake's held exports go when it leaves scope: those of Exports (Release), or every one for good when Exports is empty
+ * (ReleaseAll; a case that holds exports again later names its own). A case that holds exports declares one after its
+ * request threads (and after a worker pool its tasks run on), so a fatal assertion that returns before the case's own
+ * release lets the held requests go before those threads are joined or that pool drained: the case fails at once, instead
+ * of waiting out the hold's bound (CFakeBlender::HoldBoundMs).
+ */
+struct SReleaseOnExit
+{
+	const CFakeBlender& Fake;
+	std::vector<uint32> Exports;
+
+	~SReleaseOnExit ()
+	{
+		if (Exports.empty())
+		{
+			Fake.ReleaseAll();
+		}
+		for (const uint32 exportIndex : Exports)
+		{
+			Fake.Release(exportIndex);
+		}
+	}
 };
 }
