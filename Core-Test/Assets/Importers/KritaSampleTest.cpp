@@ -11,6 +11,8 @@
 //   and its Translate step fails with IMP011 too;
 // - at least one file of each kind; the counts are printed, never asserted (19 with a merged image and 13 without on
 //   2026-12-15: Steam updates Krita).
+// Each file is judged alone: its checks run in a lambda of their own, so a fatal check of one file (an ASSERT) ends that
+// file's checks only, the others are still judged and the counts still printed.
 // Without Krita the test skips with "Krita not found: <why>", which fails the gate on PC-ROG in Debug and Development
 // (decision 54; the orchestrator reads every skip's reason from the XML report).
 // Seen failing (Development, 2026-12-21): with KritaTranslate.h's KritaMergedImageName "mergedimage.PNG" every template was IMP011
@@ -188,8 +190,10 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 	uint32 undecoded = 0u;   // Debug's cap
 	uint64 largestTexels = 0u;
 	FString largest;
+	uint32 judged = 0u;      // files whose every check ran (a fatal check of one file ends that file's checks alone)
 	const auto start = std::chrono::steady_clock::now();
-	for (const std::filesystem::path& file : files)
+	// One file's checks: an ASSERT returns from this lambda only, so the next file is judged all the same.
+	const auto judge = [&] (const std::filesystem::path& file)
 	{
 		const FString name = FString::FromPath(file.lexically_relative(*templates));
 		SCOPED_TRACE(name.CStr());
@@ -243,7 +247,8 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 			if (texels > DecodeMaxTexels)
 			{
 				++undecoded;
-				continue;
+				++judged;
+				return;
 			}
 			STextureImage decodedImage;
 			FString decodeError;
@@ -252,7 +257,8 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 			EXPECT_EQ(decodedImage.Height, static_cast<uint32>(*height));
 			EXPECT_EQ(decodedImage.Texels.size(), static_cast<size_t>(texels) * 4u);
 			++decoded;
-			continue;
+			++judged;
+			return;
 		}
 		if (result.Status == EImportStatus::AnalyzeFailed && HasCode(result.Diagnostics, Imp011))
 		{
@@ -260,16 +266,22 @@ TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 			EXPECT_EQ(rootMerged, 0u) << "IMP011, but its directory holds a root " << KritaMergedImageName.CStr();
 			EXPECT_EQ(translated, EBuildResult::Failed);
 			EXPECT_TRUE(HasCode(context.Diagnostics, Imp011)) << "its Translate step: " << Describe(context.Diagnostics).CStr();
-			continue;
+			++judged;
+			return;
 		}
 		ADD_FAILURE() << "neither a texture nor IMP011: status " << static_cast<uint32>(result.Status) << "; " << DescribeDiagnostics(result).CStr();
+	};
+	for (const std::filesystem::path& file : files)
+	{
+		judge(file);
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::printf("%s %u file(s) in %s: %u with a root mergedimage.png (%u decoded to their IHDR's size%s; the largest %s), %u without (IMP011); "
-		"%.1f s\n", Prefix, static_cast<uint32>(files.size()), FString::FromPath(*templates).CStr(), merged, decoded,
-		undecoded != 0u ? FString::Format(", {} over 4096x4096 not decoded in Debug", undecoded).CStr() : "", largest.CStr(), missing, seconds);
+		"%u judged to the end; %.1f s\n", Prefix, static_cast<uint32>(files.size()), FString::FromPath(*templates).CStr(), merged, decoded,
+		undecoded != 0u ? FString::Format(", {} over 4096x4096 not decoded in Debug", undecoded).CStr() : "", largest.CStr(), missing, judged, seconds);
 	EXPECT_GE(merged, 1u) << "no template with a merged image: the importer's main case went unseen";
 	EXPECT_GE(missing, 1u) << "no template without a merged image: IMP011's case went unseen";
 	EXPECT_GE(decoded, 1u) << "no merged image was decoded";
 	EXPECT_EQ(merged + missing, files.size());
+	EXPECT_EQ(judged, files.size()) << "a file's checks stopped at a fatal one (its SCOPED_TRACE names it)";
 }
