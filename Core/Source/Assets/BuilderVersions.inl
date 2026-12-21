@@ -182,7 +182,7 @@ FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b0229
 // table's writer), the Translate:Model.Gltf row's sources but the glTF importer's own file (the shared translation, its labels,
 // the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
 // writer the label table's bytes go through.
-FRT_BUILDER("Translate:Model.Blender", "a915aa5494f74ae18b579e86a3e46309", "a63de0b6393ab3e7",
+FRT_BUILDER("Translate:Model.Blender", "61bac67075b3453d9696dcebc087935b", "31ef01c1fcd9b66d",
 	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"

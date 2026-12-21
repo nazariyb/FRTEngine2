@@ -50,7 +50,7 @@ FStringView GetExportFolder () noexcept
 /**
  * What the export wrote, as the translation and the label table see it: the files (a pass-through image's copy among them)
  * and each pass-through image with whether a record answers its source's mount path (ResolvePath, a recorded Build:Path input
- * of the step, asked once per image in the result's order), which decides what the image is (Classify).
+ * of the step, asked once per image in the result's order), which decides what its slot names (Classify).
  */
 class CBlenderExport
 {
@@ -79,26 +79,29 @@ public:
 	}
 
 	/**
-	 * What an image URI of the export names, as written and then URI-decoded (DecodedUri; empty: the same): a pass-through
-	 * image whose source a record answers is that source's mount path; any other image the export wrote - packed, generated,
-	 * composed, or a pass-through whose source no record answers - its bytes, an embedded image of the model; else nothing.
+	 * What an image URI of the export names in a material's slot, as written and then URI-decoded (DecodedUri; empty: the
+	 * same): a pass-through image is its source's mount path when a record answers it, and nothing when none does - as
+	 * Model.Gltf's slot resolver answers an external image no record answers (decision 26). Its copy is never embedded: neither
+	 * the step's key (a Build:Path input, the resolution alone: RunTool reads no pass-through source) nor the label table (a
+	 * pass-through input, never stat-checked) follows the source's content, so a repaint would leave the copy's old pixels in
+	 * the model; once a record answers the path, the Build:Path input's resolution changes and the step runs again. Any other
+	 * image the export wrote - packed, generated or composed - is its bytes, an embedded image of the model; else nothing.
 	 */
 	[[nodiscard]] SGltfSlotImage Classify (FStringView Uri, FStringView DecodedUri) const
 	{
 		SGltfSlotImage image;
-		for (const FStringView form : { Uri, DecodedUri })
+		if (const SPassThrough* const passed = FindPassThroughOf(Uri, DecodedUri))
 		{
-			if (form.IsEmpty())
-			{
-				continue;
-			}
-			if (const SPassThrough* const passed = FindPassThrough(form); passed != nullptr && passed->bRecord)
+			if (passed->bRecord)
 			{
 				image.Kind = SGltfSlotImage::EKind::MountPath;
 				image.MountPath = passed->MountPath;
-				return image;
 			}
-			if (const SToolFile* const file = FindFile(form))
+			return image;
+		}
+		for (const FStringView form : { Uri, DecodedUri })
+		{
+			if (const SToolFile* const file = !form.IsEmpty() ? FindWritten(form) : nullptr)
 			{
 				image.Kind = SGltfSlotImage::EKind::Embedded;
 				image.Bytes = file->Bytes;
@@ -106,6 +109,14 @@ public:
 			}
 		}
 		return image;
+	}
+
+	// The mount path of the source of the pass-through image a URI names (as written, else as decoded), whether or not a record
+	// answers it; nullopt for a URI that names no pass-through image.
+	[[nodiscard]] std::optional<FString> FindPassThroughSource (FStringView Uri, FStringView DecodedUri) const
+	{
+		const SPassThrough* const passed = FindPassThroughOf(Uri, DecodedUri);
+		return passed != nullptr ? std::optional<FString>(passed->MountPath) : std::nullopt;
 	}
 
 private:
@@ -120,6 +131,19 @@ private:
 	{
 		const auto passed = std::find_if(PassThrough.begin(), PassThrough.end(), [Name] (const SPassThrough& Image) { return Image.File.View() == Name; });
 		return passed != PassThrough.end() ? &*passed : nullptr;
+	}
+
+	// The pass-through image a URI names as written, else as decoded.
+	[[nodiscard]] const SPassThrough* FindPassThroughOf (FStringView Uri, FStringView DecodedUri) const noexcept
+	{
+		for (const FStringView form : { Uri, DecodedUri })
+		{
+			if (const SPassThrough* const passed = !form.IsEmpty() ? FindPassThrough(form) : nullptr)
+			{
+				return passed;
+			}
+		}
+		return nullptr;
 	}
 
 	const std::vector<SToolFile>& Files;
@@ -358,15 +382,19 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 			return paths;   // a buffer: a file of the export, no file of a mount
 		}
 		const std::optional<FString> decoded = text::DecodeUriEscapes(Uri);
-		SGltfSlotImage image = exported.Classify(Uri, decoded ? decoded->View() : FStringView());
-		if (image.Kind == SGltfSlotImage::EKind::MountPath)
+		const FStringView decodedUri = decoded ? decoded->View() : FStringView();
+		// A pass-through image names its source's file whether or not a record answers it now - an edge by path, which resolves
+		// once one does, as Model.Gltf's Analyze names an external image's file; any other image the export wrote is embedded.
+		if (std::optional<FString> source = exported.FindPassThroughSource(Uri, decodedUri))
 		{
-			paths.Picked = std::move(image.MountPath);
+			paths.Picked = std::move(*source);
+			return paths;
 		}
-		paths.bEmbedded = image.Kind == SGltfSlotImage::EKind::Embedded;
+		paths.bEmbedded = exported.Classify(Uri, decodedUri).Kind == SGltfSlotImage::EKind::Embedded;
 		return paths;
 	};
-	// A pass-through image's mount path is answered only when a record answers it (Classify): an asset of its own.
+	// A pass-through image's source is an image file the exporter copied: an asset of its own (an edge), never a companion.
+	// Not FindImporterForFile: the importer table is no source of this step.
 	const auto isClaimed = [] (FStringView /*MountPath*/) { return true; };
 	SAnalyzeResult described;
 	DescribeGltfLabels(*document, SGltfLabelResolver { model, resolveUri, isClaimed }, described);

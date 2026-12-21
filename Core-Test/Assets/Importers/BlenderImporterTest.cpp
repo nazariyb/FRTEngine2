@@ -17,7 +17,8 @@
 //   still a hit (its content never changes the labels), and none of these analyses starts the tool;
 // - the Translate over the canned export writes the intermediate a .gltf of the same files writes (its pass-through image's
 //   slot naming the same mount path), and its Labels value is the label table of DescribeGltfLabels over the canned JSON; a
-//   written image's slot names the model's own image:<label>, whose value Image:<label> the step writes;
+//   written image's slot names the model's own image:<label>, whose value Image:<label> the step writes; a pass-through image
+//   whose source no record answers names no image and is never embedded from the export's copy;
 // - inputs: one outside every mount is IMP012 and the model's load fails with it; the library's edit and a missing input's
 //   creation each translate the model again;
 // - settings: the four of frt.BlenderSettings reach the request by name, resolved; a Model.Gltf/* preset and a For: Model.Gltf
@@ -774,6 +775,41 @@ TEST_F(BlenderImporterTest, AFileANewerBlenderSavedIsAWarning)
 	ASSERT_NE(newer, ship.Problems.end()) << ship.Describe().CStr();
 	EXPECT_EQ(newer->Severity, ESeverity::Warning);
 	EXPECT_TRUE(Read("/Project/Кораблі/Older.blend").Problems.empty()) << Read("/Project/Кораблі/Older.blend").Describe().CStr();
+}
+
+// A pass-through image whose source no record answers (a scan rule excludes the texture) names no image in its material's
+// slot - as Model.Gltf's slot with an external image no record answers (decision 26) - and is never embedded from the
+// export's copy, whose source neither the step's key (a Build:Path input: the resolution alone) nor the label table follows:
+// its entry is an edge to the file, unresolved, with no build and no value, so the texture's repaint leaves nothing stale in
+// the model. (Seen failing with the copy embedded, as M's first Translate did: the step wrote Image:Hull, image:Hull was
+// Embedded with no edge, and the slot named the model's own image:Hull.)
+TEST_F(BlenderImporterTest, APassThroughImageNoRecordAnswersIsNoImageOfTheModel)
+{
+	Tree->WriteProjectRules(FString::Format("FormatVersion: 1\nScan:\n  Exclude: [ \"{}\" ]\n", HullPath).View());
+	WriteShip();
+	SetShipExport(false);
+	StartRegistryWithDdc();
+	ASSERT_FALSE(Read(HullPath).bFound) << "the case's premise: no record answers the texture";
+	CBuildService& service = StartService();
+	ASSERT_TRUE(Resolve());
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(ShipPath), &failure), EEnsureResult::Ready) << failure.CStr();
+	EndAll();
+
+	const SRecordReading ship = Read(ShipPath);
+	ASSERT_EQ(ship.Subs.count(FString("image:Hull")), 1u) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.at(FString("image:Hull")), ERecordFlags::None) << "not Embedded: nothing builds it";
+	EXPECT_TRUE(ship.HasEdge("image:Hull", HullPath, PathEdge, "images.0.uri")) << "it names the file, unresolved: " << ship.Describe().CStr();
+	const std::optional<SBuildStateEntry> translated = BlenderTranslateEntryOf(ShipPath);
+	ASSERT_TRUE(translated.has_value());
+	EXPECT_EQ(translated->ValueNames, (std::vector<FString> { FString(ModelIntermediateValue), FString(ToolLabelsValueName) })) << "no Image:Hull";
+	SModelIntermediate decoded;
+	FString error;
+	const std::optional<std::vector<uint8>> intermediate = ValueOf(*translated, ModelIntermediateValue);
+	ASSERT_TRUE(intermediate.has_value() && ReadModelIntermediate(*intermediate, decoded, error)) << error.CStr();
+	ASSERT_EQ(decoded.Materials.size(), 3u);
+	EXPECT_TRUE(decoded.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no texture in the slot";
+	EXPECT_TRUE(decoded.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no image of the model's own";
 }
 
 

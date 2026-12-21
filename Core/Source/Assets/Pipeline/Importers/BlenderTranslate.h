@@ -22,22 +22,23 @@
  *   written `export.gltf` (Assimp opens it as BlenderExportRootName), every other name Assimp opens a file the export wrote
  *   (its buffer), never a pass-through copy. A slot's external image is a pass-through image's source - its mapped mount path
  *   when a record answers it (ResolvePath: a recorded Build:Path input, as Model.Gltf's slot textures are), so its repaint
- *   rebuilds only that texture and exports nothing - or else an image the export wrote (a packed, generated or composed one,
- *   or a pass-through whose source no record answers), whose bytes the slot's model `image:` entry is built from (decision
- *   46). So the step writes the values a glTF's Translate writes: `Intermediate` (FRMI v2) and one `Image:<label>` per such
- *   image a built material uses. The early cutoff is at those values (decision 25): a viewport-only save exports and
- *   translates again, and rebuilds nothing downstream.
+ *   rebuilds only that texture and exports nothing, and no image at all while no record answers it (as Model.Gltf's slot
+ *   with an external image no record answers: the copy is never embedded, since neither the step's key nor the label table
+ *   follows a pass-through source's content) - or else an image the export wrote (a packed, generated or composed one), whose
+ *   bytes the slot's model `image:` entry is built from (decision 46). So the step writes the values a glTF's Translate
+ *   writes: `Intermediate` (FRMI v2) and one `Image:<label>` per such image a built material uses. The early cutoff is at
+ *   those values (decision 25): a viewport-only save exports and translates again, and rebuilds nothing downstream.
  * - **The label table**, the value `Labels` (decision 27; ToolLabelIndex.h's ToolLabelsValueName): JSON lines, one object
  *   per line through Text/JsonWriter.h. First `{"kind":"labels","format":1}`; then what DescribeGltfLabels (GltfLabels.h)
- *   declares over the exported JSON with the classification above (a pass-through image with a record: an external image
- *   naming its mount path; every other image the export wrote: embedded): the record's tags (`tag`: MeshCount,
- *   MaterialCount, ImageCount, VertexCount, TriangleCount), its sub-entries (`sub`), edges (`edge`), companions
- *   (`companion`) and diagnostics (`diagnostic`); then each reported input once, by mount path, in mount path order
- *   (`input`: whether it exists and whether it is a pass-through image's source, else a Build:File input). A mount path of
- *   the model itself is written relative to it (an edge's target "#<label>", a diagnostic's subject "" or "#<label>"), so a
- *   moved or renamed `.blend` whose stat did not change reads its labels at its new path. No builder reads it: the build
- *   service copies it into the label index at the commit (decision 29), and Model.Blender's Analyze reads it from there
- *   (ReadBlenderLabels).
+ *   declares over the exported JSON with the classification above (a pass-through image: an external image naming its
+ *   source's mount path, an edge that resolves once a record answers it; every other image the export wrote: embedded):
+ *   the record's tags (`tag`: MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount), its sub-entries (`sub`),
+ *   edges (`edge`), companions (`companion`) and diagnostics (`diagnostic`); then each reported input once, by mount path,
+ *   in mount path order (`input`: whether it exists and whether it is a pass-through image's source, else a Build:File
+ *   input). A mount path of the model itself is written relative to it (an edge's target "#<label>", a diagnostic's subject
+ *   "" or "#<label>"), so a moved or renamed `.blend` whose stat did not change reads its labels at its new path. No builder
+ *   reads it: the build service copies it into the label index at the commit (decision 29), and Model.Blender's Analyze
+ *   reads it from there (ReadBlenderLabels).
  *
  * The step's key is the build service's Translate key (its row Translate:Model.Blender, Assets/BuilderVersions.inl, which
  * lists this file, the glTF translation's sources and Text/JsonWriter.*; the source, its mount path, the resolved settings)
