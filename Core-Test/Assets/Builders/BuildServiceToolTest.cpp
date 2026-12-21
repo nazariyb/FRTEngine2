@@ -1885,15 +1885,18 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheTwoBuildsVoidsTheCheck)
 
 namespace
 {
-test::CFakeExternalTool* GCrashTool = nullptr;
+// Atomic and read once: a worker may still run the hook when a timed-out EnsureNow returns and the case clears it. The fake it
+// names is the fixture's, alive until its services are ended.
+std::atomic<test::CFakeExternalTool*> GCrashTool { nullptr };
 
 // After the check's first build (one RunTool call after the record's own), the tool's next request crashes: the second build's,
 // in its fresh process, and its retry's (the fake's Crashed outcome).
 void CrashTheSecondBuild (uint32 Call)
 {
-	if (Call == 1u && GCrashTool != nullptr)
+	test::CFakeExternalTool* const tool = GCrashTool.load(std::memory_order_acquire);
+	if (Call == 1u && tool != nullptr)
 	{
-		GCrashTool->SetOutcome(test::EFakeToolOutcome::Crashed, 1u);
+		tool->SetOutcome(test::EFakeToolOutcome::Crashed, 1u);
 	}
 }
 }
@@ -1910,13 +1913,13 @@ TEST_F(BuildServiceToolTest, ASecondBuildThatCrashesFailsTheCheckWithTheToolsRea
 		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
 	}
 	EndServices();
-	GCrashTool = &Tool;
+	GCrashTool.store(&Tool, std::memory_order_release);
 	GRunToolCalls.store(0u);
 	GAfterRunTool.store(&CrashTheSecondBuild);
 	CBuildService& service = MakeService();
 	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 	GAfterRunTool.store(nullptr);
-	GCrashTool = nullptr;
+	GCrashTool.store(nullptr, std::memory_order_release);
 	const FString why = Failure(service, Model);
 	EXPECT_TRUE(why.Contains("failed its second build")) << why.CStr();
 	EXPECT_TRUE(why.Contains("crashed while it exported")) << why.CStr();
