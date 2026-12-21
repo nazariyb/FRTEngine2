@@ -252,6 +252,7 @@ struct CToolBridge::SImpl
 	SToolBridgeConfig Config;
 	uint64 ConfigEpoch = 0u;
 	std::vector<FProcessPtr> Processes;          // listed: starting, idle, busy
+	std::vector<SProcess*> Exiting;              // in Finalize's wait for their exit: an Abort kills them (it ends the wait)
 	uint64 AbortEpoch = 0u;
 	uint64 RequestSerial = 0u;
 	uint32 ConsecutiveStartFailures = 0u;
@@ -329,7 +330,23 @@ struct CToolBridge::SImpl
 		}
 		if (Process.Process)
 		{
-			std::optional<int32> code = ExitWaitMs > 0u ? Process.Process->WaitExit(ExitWaitMs) : Process.Process->WaitExit(0u);
+			std::optional<int32> code;
+			if (ExitWaitMs > 0u)
+			{
+				// Listed as exiting while it waits, so an Abort ends the wait at once (a hard cancel never waits for a
+				// process that ignores EOF, whoever is finalizing it).
+				{
+					const std::lock_guard lock(Mutex);
+					Exiting.push_back(&Process);
+				}
+				code = Process.Process->WaitExit(ExitWaitMs);
+				const std::lock_guard lock(Mutex);
+				std::erase(Exiting, &Process);
+			}
+			else
+			{
+				code = Process.Process->WaitExit(0u);
+			}
 			if (!code)
 			{
 				Process.Process->Kill();
@@ -426,6 +443,10 @@ struct CToolBridge::SImpl
 		SToolBridgeConfig config;
 		{
 			const std::lock_guard lock(Mutex);
+			if (AbortEpoch != Epoch)
+			{
+				return EStart::Aborted;   // an Abort came while the request waited (for an old process's exit): nothing starts
+			}
 			config = Config;
 			Process.ConfigEpoch = ConfigEpoch;
 			Process.Number = NextProcessNumber.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -1395,6 +1416,7 @@ void CToolBridge::Abort ()
 {
 	SImpl& s = *Impl;
 	std::vector<FProcessPtr> serving;
+	std::vector<std::shared_ptr<platform::IToolProcess>> exiting;
 	{
 		const std::lock_guard lock(s.Mutex);
 		++s.AbortEpoch;
@@ -1405,6 +1427,22 @@ void CToolBridge::Abort ()
 				process->bAborted = true;
 				serving.push_back(process);
 			}
+		}
+		// Processes a request (or the idle thread) waits for to exit: killed, so no wait outlives the abort.
+		for (SProcess* const process : s.Exiting)
+		{
+			if (process->Process)
+			{
+				exiting.push_back(process->Process);
+			}
+		}
+	}
+	for (const std::shared_ptr<platform::IToolProcess>& tool : exiting)
+	{
+		if (tool->IsRunning())
+		{
+			tool->Kill();
+			s.CountKill();
 		}
 	}
 	for (const FProcessPtr& process : serving)

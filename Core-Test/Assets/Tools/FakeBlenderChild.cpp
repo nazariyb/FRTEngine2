@@ -301,6 +301,7 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		if (!json)
 		{
 			// EOF: the host closed the pipe.
+			WriteRecord(control, FString::Format("eof-{}", GetCurrentProcessId()).View(), FString::Format("{}\n", Ticks()).View());
 			if (!Find(ReadBehaviour(control), "ignore-eof").IsEmpty())
 			{
 				WriteStream(STD_ERROR_HANDLE, "fake-blender: ignores the end of its pipe\n");
@@ -529,6 +530,12 @@ std::optional<uint64> CFakeBlender::WaitAnyExporting (std::chrono::milliseconds 
 		return found.has_value();
 	}, Timeout);
 	return found;
+}
+
+bool CFakeBlender::WaitEof (uint32 ProcessId, std::chrono::milliseconds Timeout) const
+{
+	const std::filesystem::path file = Control / FString::Format("eof-{}", ProcessId).ToPath();
+	return WaitUntil([&] () { return std::filesystem::exists(file); }, Timeout);
 }
 
 bool CFakeBlender::WaitConnected (uint32 ProcessId, std::chrono::milliseconds Timeout) const

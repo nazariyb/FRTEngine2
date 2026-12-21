@@ -689,6 +689,39 @@ TEST_F(BlenderBridgeTest, AnAbortAfterTheReplyBeforeItsResultWasTakenCancelsIt)
 	EXPECT_EQ(result.Files.size(), 3u);
 }
 
+// Decision 18 [36]: a hard cancel is at once even while a request waits for an old process to exit: a fresh request
+// (decision 24) on a one-process bridge closes the idle process that served, and when that process ignores EOF the abort
+// ends the wait (it kills the process), and no process is started after it. Seen failing: before, the request waited out
+// the 10 s exit wait, then started a process only to kill it (starts 2).
+TEST_F(BlenderBridgeTest, AnAbortEndsARequestThatWaitsForAnOldProcessToExit)
+{
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 10000u;
+	SetToolBridgeTestHooks(std::move(hooks));
+	Fake->Set("ignore-eof", "1");
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	const std::optional<uint32> pid = Fake->WaitExporting(Fake->WaitAnyExporting(0ms).value_or(0u));
+	ASSERT_TRUE(pid.has_value());
+	EBuildResult answer = EBuildResult::Ok;
+	std::chrono::steady_clock::time_point returned;
+	std::jthread caller([&] ()
+	{
+		answer = Run(result, 0u, false, true);
+		returned = std::chrono::steady_clock::now();
+	});
+	ASSERT_TRUE(Fake->WaitEof(*pid)) << "the premise: the fresh request closed the old process";
+	const auto aborted = std::chrono::steady_clock::now();
+	CExternalTools::Get().AbortRunning();
+	caller.join();
+	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_LT(returned - aborted, 1s) << "not after the old process's exit wait";
+	EXPECT_EQ(Counters().Starts, 1u) << "nothing started after the abort";
+	EXPECT_TRUE(WaitGone(*pid, 5s)) << "the abort ended the process that ignored EOF";
+	Fake->Set("ignore-eof", "");
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
+}
+
 // Decision 18: a soft cancel - the worker's task cancelled after the request was sent - is never read by the bridge: the
 // reply arrives, and the run is Ok with its files.
 TEST_F(BlenderBridgeTest, ASoftCancelAfterTheRequestWasSentLetsTheReplyArrive)

@@ -51,7 +51,9 @@
  *   process's last reply it closes the pipe under the dispatch lock - a request arriving meanwhile starts a new process -
  *   then waits up to 10 s for the process to exit on that EOF, and kills it otherwise.
  * - **Abort** (decision 18's hard cancel): every process serving a request or starting for one is killed, with no retry,
- *   and every Run or EnsureIdentity blocked in it returns at once (Cancelled; false without a start failure). A Run is
+ *   and so is every process a thread is waiting for to exit (an old one a request closed for a fresh process, a crashed
+ *   one); every Run or EnsureIdentity blocked in it returns at once (Cancelled; false without a start failure), and a
+ *   request that has not started its process yet starts none. A Run is
  *   abortable from the moment it is entered until it returns: one whose reply came but whose files it was still taking
  *   answers Cancelled too, with no files. An abort is not sticky: a request made after it runs.
  * - **Directories** (decision 19): the bridge's own <DdcRoot>/Tmp/Tools/<host pid, decimal>-<host start time, hex>/ (the

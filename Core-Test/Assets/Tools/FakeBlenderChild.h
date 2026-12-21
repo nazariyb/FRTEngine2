@@ -35,7 +35,7 @@
  * What it did: start-<n> (claimed in start order, holding its pid), launch-<n>.txt (its arguments, one per line, then
  * "env <NAME>=<value>" for the variables the bridge sets and "inherited <NAME>" for PYTHONPATH, BLENDER_SYSTEM_SCRIPTS or
  * BLENDER_USER_CONFIG when it has them, which a test sets in its own environment and the bridge must remove), connected-<pid>, export-<n> (claimed per request across processes), exporting-<id> (a request
- * arrived; its pid), span-<id>.txt ("<pid> <start> <end>", QueryPerformanceCounter ticks around the export) and
+ * arrived; its pid), eof-<pid> (it read the end of its pipe), span-<id>.txt ("<pid> <start> <end>", QueryPerformanceCounter ticks around the export) and
  * temp-<id>.txt (its TEMP, and whether that folder existed when the request came).
  */
 namespace frt::test
@@ -78,6 +78,8 @@ public:
 	// The first request that arrived after the ones already seen (the lowest id with exporting-<id>), waiting up to Timeout.
 	[[nodiscard]] std::optional<uint64> WaitAnyExporting (std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	[[nodiscard]] bool WaitConnected (uint32 ProcessId, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
+	// Waits until process ProcessId read the end of its pipe (eof-<pid>).
+	[[nodiscard]] bool WaitEof (uint32 ProcessId, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	[[nodiscard]] std::vector<SFakeBlenderSpan> GetSpans () const;
 	// The most exports any moment had in flight at once, from the spans.
 	[[nodiscard]] uint32 GetPeakConcurrency () const;
