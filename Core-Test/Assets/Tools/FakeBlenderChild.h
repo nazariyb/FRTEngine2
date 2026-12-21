@@ -27,7 +27,8 @@
  *   hash-randomization=<n> (default: 0 when PYTHONHASHSEED is 0, else 1);
  * - crash-exports=<exports> (an access violation), hang-exports=<exports> (sleeps until killed), fail-exports=<exports>
  *   (a failed reply), wrong-id-exports=<exports> (a reply naming another request: a protocol error);
- * - ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
+ * - late-log-exports=<exports> (writes the reply first, then 300 ms later a last line on each stream and the markers),
+ *   ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
  *   exits), temp-write=1 (writes into its TEMP during each export), nondeterministic=1 (the export's index in its bytes);
  * - inputs=<absolute path>|... (reported inputs, statted as os.stat), passthrough=tex.png|<absolute source>.
  * A request's delay_ms and crash (dev builds) are honoured: the delay before the files are written, the crash at once.

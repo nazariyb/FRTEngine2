@@ -41,6 +41,9 @@ constexpr size_t LastLinesKept = 50u;        // a crash's and a hang's lines per
 constexpr size_t StartFailureLines = 10u;    // a start failure's lines (decision 18)
 constexpr size_t CrashReportLines = 50u;     // the first lines of a crash report (decision 18)
 constexpr uint32 OutputLines = 2000u;        // each stream's ring (decision 20)
+// How long a reply waits for its request's markers to come through the output drain (see SProcess::TakeRequestLines).
+constexpr uint32 RequestLogWaitMs = 2000u;
+constexpr auto RequestLogPoll = std::chrono::milliseconds(2);
 
 // n in "\\.\pipe\frt-<host pid>-<tag>-<n>" and p<n>: process-global, so sequential bridges never reuse a pipe name.
 std::atomic<uint32> NextProcessNumber { 0u };
@@ -164,6 +167,45 @@ struct SProcess
 				}
 				pending.push_back(std::move(line));
 			}
+		}
+	}
+
+	/**
+	 * After the reply to request Id: the lines up to its marker in both streams. The script writes each marker before its
+	 * reply, but the platform drains the streams into the rings on a thread of its own, so the reply can arrive first; a
+	 * TakeLines then would miss the request's last lines (a failed export's traceback among them), and the next request's
+	 * send would drop them as idle output. So the rings are looked at again every 2 ms (they have no event to wait on) until
+	 * both markers are in, the process ended (its last lines are then in), Deadline passes or bAborted says so.
+	 */
+	template <typename FAborted>
+	void TakeRequestLines (uint64 Id, FClock::time_point Deadline, FAborted&& bAborted)
+	{
+		const FString marker = MakeToolLogMarker(Id);
+		const auto hasMarker = [&marker] (const std::vector<FString>& Lines)
+		{
+			return std::any_of(Lines.begin(), Lines.end(), [&marker] (const FString& Line) { return Line.View().TrimEnd("\r\n") == marker.View(); });
+		};
+		for (;;)
+		{
+			TakeLines();
+			if (hasMarker(PendingOut) && hasMarker(PendingErr))
+			{
+				return;
+			}
+			if (bExited.load(std::memory_order_acquire) || !Process || !Process->IsRunning())
+			{
+				if (Process)
+				{
+					(void)Process->WaitExit(0u);   // ended: this makes its last lines readable
+				}
+				TakeLines();
+				return;
+			}
+			if (FClock::now() >= Deadline || bAborted())
+			{
+				return;
+			}
+			std::this_thread::sleep_for(RequestLogPoll);
 		}
 	}
 
@@ -1262,7 +1304,7 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 			hooks->OnReplied(process->ProcessId);
 		}
 #endif
-		process->TakeLines();
+		process->TakeRequestLines(reply.Id, FClock::now() + std::chrono::milliseconds(RequestLogWaitMs), [&s, epoch] { return s.IsAborted(epoch); });
 		std::vector<FString> outLines;
 		std::vector<FString> errLines;
 		(void)TakeToolRequestLog(process->PendingOut, reply.Id, outLines);

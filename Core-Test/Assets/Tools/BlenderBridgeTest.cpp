@@ -295,6 +295,27 @@ TEST_F(BlenderBridgeTest, OneProcessServesSequentialRequests)
 	EXPECT_TRUE(ListNames(process / "export").empty()) << "each request's directory went after its reply";
 }
 
+// Decision 20: a request's log is its lines up to its markers even when they come through the output drain after the
+// reply (the fake writes its last lines and markers 300 ms after it); the next request's log is its own. Seen failing:
+// before the bridge waited for the markers, the first log was empty (no marker yet: its lines were left pending, then
+// dropped by the next send).
+TEST_F(BlenderBridgeTest, ARequestsLogHoldsItsLinesThatCameAfterItsReply)
+{
+	Fake->Set("late-log-exports", "1");
+	SToolResult first;
+	ASSERT_EQ(Run(first), EBuildResult::Ok) << first.Log.CStr();
+	const std::optional<uint64> id = Fake->WaitAnyExporting(0ms);
+	ASSERT_TRUE(id.has_value());
+	EXPECT_TRUE(first.Log.Contains("fake-blender: exporting")) << first.Log.CStr();
+	EXPECT_TRUE(first.Log.Contains(FString::Format("fake-blender: a late line of request {}", *id).View())) << first.Log.CStr();
+	EXPECT_TRUE(first.Log.Contains(FString::Format("fake-blender: a late traceback of request {}", *id).View())) << first.Log.CStr();
+	EXPECT_FALSE(first.Log.Contains("[frt-export] end")) << first.Log.CStr();
+	SToolResult second;
+	ASSERT_EQ(Run(second), EBuildResult::Ok) << second.Log.CStr();
+	EXPECT_TRUE(second.Log.Contains(FString::Format("fake-blender: a warning of request {}", *id + 1u).View())) << second.Log.CStr();
+	EXPECT_FALSE(second.Log.Contains("late")) << "nothing of the first request: " << second.Log.CStr();
+}
+
 // The row's "a Blender restart mid-session loses no request" (decision 18): a kill during an export retries it once in a
 // fresh process, and the three requests made after it are served.
 TEST_F(BlenderBridgeTest, AKillDuringAnExportRetriesOnceAndTheRequestsAfterItComplete)

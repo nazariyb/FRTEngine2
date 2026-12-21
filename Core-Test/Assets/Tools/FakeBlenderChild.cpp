@@ -396,11 +396,25 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		WriteRecord(control, FString::Format("span-{}.txt", request.Id).View(), FString::Format("{} {} {}\n", GetCurrentProcessId(), begin,
 			Ticks()).View());
 		const FString marker = FString::Format("{}\n", assets::MakeToolLogMarker(request.Id));
-		WriteStream(STD_OUTPUT_HANDLE, marker.View());
-		WriteStream(STD_ERROR_HANDLE, marker.View());
+		const bool bLateLog = InList(Find(behaviour, "late-log-exports"), exportIndex);
+		if (!bLateLog)
+		{
+			WriteStream(STD_OUTPUT_HANDLE, marker.View());
+			WriteStream(STD_ERROR_HANDLE, marker.View());
+		}
 		if (!WriteFrame(pipe, assets::WriteToolReply(reply).View()))
 		{
 			return 13;
+		}
+		if (bLateLog)
+		{
+			// The reply first, the request's last lines and its markers 300 ms later: the host's drain running late, as
+			// under load (the bridge waits for the markers).
+			Sleep(300u);
+			WriteStream(STD_OUTPUT_HANDLE, FString::Format("fake-blender: a late line of request {}\n", request.Id).View());
+			WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: a late traceback of request {}\n", request.Id).View());
+			WriteStream(STD_OUTPUT_HANDLE, marker.View());
+			WriteStream(STD_ERROR_HANDLE, marker.View());
 		}
 	}
 }
