@@ -7,7 +7,7 @@
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
 //   two merged images) is AnalyzeFailed with a code-0 error naming the damage; a mimetype that is neither Krita's nor
-//   OpenRaster's is a warning, and a missing one nothing;
+//   OpenRaster's is a warning - one FRT cannot read (encrypted, method 12) too - and a missing one nothing;
 // - the ranged-read helper: a file rewritten between the tail read and the entry read (its test callback) gives
 //   bSourceChanged, not a failure;
 // - through a registry with the watcher: half a `.kra` written and held 600 ms (past the 200 ms settle window) is AnalyzeFailed
@@ -263,6 +263,31 @@ TEST(KritaImporterTest, AForeignMimetypeIsAWarningAndAMissingOneNothing)
 	ASSERT_EQ(warned.Diagnostics.size(), 1u) << DescribeDiagnostics(warned).CStr();
 	EXPECT_EQ(warned.Diagnostics[0].Severity, ESeverity::Warning);
 	EXPECT_TRUE(warned.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file")) << warned.Diagnostics[0].Message.CStr();
+
+	// A mimetype FRT cannot read (encrypted, or method 12) is no damage either: the same warning, and the merged image read.
+	for (const bool bEncrypted : { true, false })
+	{
+		const char* const name = bEncrypted ? "Encrypted mimetype.kra" : "Bzip2 mimetype.kra";
+		SCOPED_TRACE(name);
+		test::SZipSpec unreadable;
+		unreadable.Entries = test::MakeKraEntries(std::span<const uint8>(png));
+		ASSERT_EQ(unreadable.Entries[0].Name, "mimetype");
+		if (bEncrypted)
+		{
+			unreadable.Entries[0].ExtraFlags = 0x0001u;
+		}
+		else
+		{
+			unreadable.Entries[0].Method = uint16 { 12u };
+		}
+		tree.WriteBinary(name, test::MakeZip(unreadable));
+		const SAnalyzeResult result = tree.Analyze(name);
+		ExpectTags(result, 8, 8, 4, true);
+		ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Warning);
+		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("not a Krita or OpenRaster file")) << result.Diagnostics[0].Message.CStr();
+		EXPECT_TRUE(result.Diagnostics[0].Message.Contains(bEncrypted ? "encrypted" : "method 12")) << result.Diagnostics[0].Message.CStr();
+	}
 
 	test::SZipSpec none;
 	none.Entries = test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::StoredBlocks, "");

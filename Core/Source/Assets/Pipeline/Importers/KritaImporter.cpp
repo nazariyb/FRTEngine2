@@ -136,12 +136,14 @@ bool ReadLocalHeader (CRangedReads& Reads, const SZipEntry& Entry, uint64& OutDa
 }
 
 // Entry whole, with decision 5's cap: its local header and data read as one range and extracted (its CRC-32 checked).
-bool ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vector<uint8>& Out, FString& Error)
+// ExtractZipEntry's answer (Unsupported: encrypted, or a method FRT does not read), and Damaged for a read that fails too
+// (Error says which; the helper's stat tells a torn file from a damaged one).
+EZipRead ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vector<uint8>& Out, FString& Error)
 {
 	uint64 dataOffset = 0u;
 	if (!ReadLocalHeader(Reads, Entry, dataOffset, Error))
 	{
-		return false;
+		return EZipRead::Damaged;
 	}
 	if (Entry.UncompressedSize > ZipEntryMaxBytes || Entry.CompressedSize > ZipEntryMaxBytes)
 	{
@@ -149,16 +151,16 @@ bool ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vector<ui
 		Error = FString::Format("'{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB",
 			Entry.Name, Entry.UncompressedSize, Entry.CompressedSize,
 			ZipEntryMaxBytes / (1024u * 1024u));
-		return false;
+		return EZipRead::TooLarge;
 	}
 	std::vector<uint8> region;
 	if (!Reads.Read(Entry.LocalHeaderOffset, dataOffset + Entry.CompressedSize - Entry.LocalHeaderOffset, region, Error))
 	{
-		return false;
+		return EZipRead::Damaged;
 	}
 	SZipEntry local = Entry;
 	local.LocalHeaderOffset = 0u;
-	return ExtractZipEntry(region, local, Out, Error) == EZipRead::Ok;
+	return ExtractZipEntry(region, local, Out, Error);
 }
 
 /**
@@ -212,13 +214,21 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		else
 		{
 			std::vector<uint8> value;
-			if (!ReadWholeEntry(Reads, *mimetype, value, Error))
+			FString mimetypeError;
+			const EZipRead read = ReadWholeEntry(Reads, *mimetype, value, mimetypeError);
+			if (read == EZipRead::Unsupported)
 			{
-				Error = FString::Format("its mimetype entry cannot be read: {}", Error);
+				// Encrypted, or compressed by a method FRT does not read: neither Krita's nor OpenRaster's, and no damage.
+				OutMimetypeWarning = FString::Format("its mimetype entry cannot be read ({}): not a Krita or OpenRaster file, read for its {} alone",
+					mimetypeError, FStringView(KritaMergedImageName));
+			}
+			else if (read != EZipRead::Ok)
+			{
+				Error = FString::Format("its mimetype entry cannot be read: {}", mimetypeError);
 				return EArchive::Fault;
 			}
 			const FStringView text(reinterpret_cast<const char*>(value.data()), value.size());
-			if (text != FStringView(KritaMimetype) && text != FStringView(OpenRasterMimetype))
+			if (read == EZipRead::Ok && text != FStringView(KritaMimetype) && text != FStringView(OpenRasterMimetype))
 			{
 				OutMimetypeWarning = FString::Format("its mimetype is \"{}\", not {} or {}: not a Krita or OpenRaster file, read for its {} alone",
 					FString::FromUtf8Lossy(text), FStringView(KritaMimetype), FStringView(OpenRasterMimetype), FStringView(KritaMergedImageName));
@@ -247,7 +257,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	if (!info.has_value() && MayNeedMoreThanThePrefix(prefix) && prefix.size() < merged->UncompressedSize)
 	{
 		std::vector<uint8> whole;
-		if (!ReadWholeEntry(Reads, *merged, whole, Error))
+		if (ReadWholeEntry(Reads, *merged, whole, Error) != EZipRead::Ok)
 		{
 			return EArchive::Fault;
 		}
