@@ -74,7 +74,8 @@ struct SDocumentTimings;
  * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
  * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
  * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
- * over the view the Analyze was issued under). Every member may be null: every type included, no cache, no lookups.
+ * over the view the Analyze was issued under), and (M9c) the registry's mount table. Every member may be null: every type
+ * included, no cache, no lookups, no table.
  * The registry fills one per file (RunAnalyze); it outlives the call.
  */
 struct SAnalyzeContext
@@ -84,6 +85,11 @@ struct SAnalyzeContext
 	CTreeCache* TreeCache = nullptr;
 	const reflect::SValidateLookup* Lookup = nullptr;
 	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+	// The registry's mount table (RunAnalyze's; appended, so the members before it keep their offsets), so an Analyze that
+	// stats a file of another mount than its own - Model.Blender's check of the inputs a label index entry records (M9c
+	// decision 28) - finds it in every host, AssetTool's included, where no process-wide table (paths::SetMountTable) is
+	// installed. Immutable, and alive while the registry runs any Analyze, so every worker may read it. Null: none.
+	const CMountTable* Mounts = nullptr;
 
 	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
 };
