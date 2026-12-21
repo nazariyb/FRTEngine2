@@ -72,6 +72,37 @@ class CWorkerPool;
  * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
  *
+ * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
+ * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
+ * CExternalTools (Assets/Tools/ExternalTools.h; the tools are process-wide, so SBuildServiceDesc names none), every path the
+ * tool reports is mapped to a mount path once (its listed spelling, then CMountTable::ToMountPath; one in no mount is IMP012
+ * and fails the step), a pass-through image's source is left to the Translate's resolver (a Build:Path input) and every other
+ * reported input is read through ReadInputFile (a Build:File input with its stamp; a missing one an absent input), and the
+ * result is re-checked: the source, the inputs (against the tool's own stats and the stats taken before sending) and the
+ * identity of the process that answered against the one the key holds - a result that fails it is discarded and the step
+ * planned again on its worker, and a second consecutive discard fails it ("the source kept changing while the tool ran").
+ * - The step's KeyBlob holds a "Tool" record { Name, Version, Host, ScriptHash, BridgeVersion } (MakeKeyBlob): the main
+ *   thread keys it with the identity CExternalTools knows, and declines the fast path while none is known; its worker then
+ *   asks EnsureIdentity (one start, which the export reuses).
+ * - Tool steps are admitted through their tool's admission class, at most its ProcessLimit at once (CBuildScheduler's
+ *   Admission), as a builder that is not thread-safe is through the serial class, one at a time.
+ * - A tool step the scheduler cancels while its request is in flight (a soft cancel) goes on to its end and commits its
+ *   success; Quiesce aborts a request still in flight after its window (CExternalTools::AbortRunning), and that run commits
+ *   nothing.
+ * - A request that ended two processes (a crash, retried once, decision 18) fails the step and enters it in the Crashed map for
+ *   the session, its refusal naming the tool's last lines, until a Retry or a key change; BuildState does not record it, so the
+ *   next start tries once more.
+ * - Determinism (decision 24): a tool step's check exports once before its first build (in the process the first build runs
+ *   in) and runs its second in a fresh process; a change of the inputs or of the identity between the builds checks again
+ *   once, then fails without BUILD002; only a difference with equal stamps and identities is BUILD002 and appends the tool's
+ *   "<Name> <Version>" to ToolVerdicts.txt (CDerivedDataCache::AppendToolVerdict), as a -Ddc:Verify difference does; a tool
+ *   that is not deterministic, or whose identity is listed there, writes local-only records (bDeterministic false).
+ * - The label index (decision 29): each successful commit of a tool step writes the record Model.Blender's Analyze looks up
+ *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's stat), before the
+ *   translate-ready hook hears of it.
+ * - A LabelsPending record without labels (decision 30) plans nothing yet: Ensure answers Building and asks for its Translate
+ *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed.
+ *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
  * next Tick or commit, a cycle never current) and records the input's hash for the named value; a step published so counts
@@ -124,7 +155,8 @@ class CWorkerPool;
  * counted, and for a check the step's result.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
- * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too), waits until no worker holds a
+ * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too, and aborts an external tool's
+ * request still in flight, which commits nothing: M9c decision 18), waits until no worker holds a
  * step any more, so every journaled step has its E line, then compacts and closes BuildState.log and BuildJournal.log;
  * after it nothing is appended.
  *
@@ -253,8 +285,9 @@ public:
 	[[nodiscard]] EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority);
 	/**
 	 * Hook runs each time a Translate step whose importer names an ExternalTool (GetExternalTool) commits, with its record
-	 * and Ready (it succeeded, a state hit on its worker included) or Failed - never for a cancelled run or a determinism
-	 * check - on the main thread, inside whatever pump committed it (a Tick, a blocking wait, an Ensure), after the commit's
+	 * and Ready (it succeeded, a state hit on its worker included) or Failed - never for a cancelled run (but one that ran to
+	 * its end and succeeded, which commits: M9c decision 18) or a determinism check - on the main thread, inside whatever pump
+	 * committed it (a Tick, a blocking wait, an Ensure), after the commit's
 	 * BuildState entry is recorded. It may call the registry and this service (but SetTranslateReadyHook); a commit made while
 	 * the scheduler resolves a step runs it at the next commit point outside that. Null removes it. Main thread.
 	 */
@@ -287,6 +320,12 @@ public:
 	 * the journal's B line - with the step; null removes it. Owner thread, while no step runs.
 	 */
 	void SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step));
+#if FRT_WITH_DEV_TOOLS
+	// Core-Test (dev only, as every M9c test seam): Quiesce's window for the running steps and tool requests to finish,
+	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
+	// Quiesce.
+	void SetQuiesceWindowForTest (double Seconds);
+#endif
 
 	struct SImpl;
 
