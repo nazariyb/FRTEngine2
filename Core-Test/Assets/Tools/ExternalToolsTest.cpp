@@ -306,7 +306,17 @@ TEST_F(ExternalToolsTest, WithNoDdcRootARunFailsWithNoScratchDirectory)
 	EXPECT_TRUE(result.Log.Contains("no scratch directory")) << result.Log.CStr();
 	EXPECT_EQ(fake.GetStarts(), 0u);
 	EXPECT_EQ(tools.GetCounters().Starts, 0u);
+	test::CLogCapture capture;
 	EXPECT_FALSE(tools.EnsureIdentity("Blender").has_value());
 	EXPECT_EQ(fake.GetStarts(), 0u);
+	// The tool stays available (DescribeToolUnavailable has nothing to say), so the reason goes to the log. Seen failing:
+	// before, nothing was logged and the reason was lost.
+	EXPECT_TRUE(tools.GetStatus("Blender").bAvailable);
+	bool bLogged = false;
+	for (const FString& line : capture.GetLines())
+	{
+		bLogged = bLogged || (line.Contains("identity could not be had") && line.Contains("no scratch directory"));
+	}
+	EXPECT_TRUE(bLogged);
 }
 #endif

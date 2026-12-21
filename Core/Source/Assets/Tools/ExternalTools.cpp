@@ -8,6 +8,7 @@
 #include "Asserts.h"
 #include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ToolBridge.h"
+#include "Log/Log.h"
 
 
 /**
@@ -338,7 +339,14 @@ std::optional<SToolIdentity> CExternalTools::EnsureIdentity (FStringView Name)
 	else
 	{
 		// The bridge's start failure is its locate's answer from now on; an abort's is not one (the tool stays available).
-		Impl->Publish(*state, Impl->Locate(*state));
+		// A reason the status does not carry - the tool stays available: no scratch directory, a busy bridge - goes to the
+		// log, so the caller's IMP010, which only the status can word, is not the only trace of it.
+		SToolStatus next = Impl->Locate(*state);
+		if (next.bAvailable && !reason.IsEmpty())
+		{
+			log::Warning(log::Assets, "{}'s identity could not be had: {}", state->Info.Name, reason);
+		}
+		Impl->Publish(*state, std::move(next));
 	}
 	return std::nullopt;
 }
