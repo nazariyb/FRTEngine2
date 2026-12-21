@@ -6,13 +6,18 @@
 #include <vector>
 
 #include "Asserts.h"
+#include "Assets/Tools/BlenderTool.h"
+#include "Assets/Tools/ToolBridge.h"
 
 
 /**
- * The stub of CExternalTools (M9c's stage 0): the code list, DescribeToolUnavailable, the dev seam SetToolForTest and
- * ResetForTest are complete; locating, the bridge, the identity cache and the counters arrive with piece T, which replaces
- * the rest of this file. Until then every tool of the code list answers unavailable ("external tools arrive with piece T"),
- * and a tool a test sets through the seam is located, asked and run through its own IExternalTool.
+ * CExternalTools (see ExternalTools.h): the code list, each tool's located state under one mutex, and the tools
+ * themselves - Blender's CBlenderTool (Assets/Tools/BlenderTool.h) over the tool-independent bridge, or the test seam's
+ * IExternalTool in its place. Both are asked the same way: GetStatus locates once (IExternalTool::Locate: a few stats and
+ * small files, never a start), a Run or EnsureIdentity whose answer names another identity updates the status, and one
+ * that did not succeed locates again - so a start failure (decision 18), which the tool's locate answers from then on,
+ * reaches GetStatus at once. A change of availability, reason, executable, identity or script hash bumps the generation;
+ * a first locate does not.
  */
 namespace frt::assets
 {
@@ -23,8 +28,6 @@ namespace
 constexpr SExternalToolInfo ToolInfos[] = {
 	{ "Blender", "BlenderExe", true },
 };
-
-constexpr FStringLiteral NotYetReason = "external tools arrive with piece T";
 }
 
 
@@ -42,15 +45,18 @@ struct CExternalTools::SImpl
 	SToolSettings Settings;
 	std::vector<SToolState> Tools;              // the code list's, in its order, then the seam's tool when it is not one of them
 	std::atomic<uint64> Generation { 0u };
-	SExternalToolCounters Counters;
+	uint64 Locates = 0u;                        // locate passes (the other counters are the bridges')
+	std::unique_ptr<CBlenderTool> Blender;      // the code list's Blender; never replaced, so its address is stable
 #if FRT_WITH_DEV_TOOLS
 	IExternalTool* TestTool = nullptr;
 	std::optional<SToolLocatorRoots> LocatorRoots;
 #endif
 
 	SImpl ()
+		: Blender(std::make_unique<CBlenderTool>())
 	{
 		ResetTools();
+		PushBlenderConfig(false);
 	}
 
 	void ResetTools ()
@@ -67,6 +73,29 @@ struct CExternalTools::SImpl
 		return SStringEqualIgnoreCase()(A, B);
 	}
 
+	// Blender's locate reads the settings and, in tests, the locator's seam (Mutex held). bRetryStart: a host's Configure or
+	// Reconfigure, after which a tool that could not start is tried again (decision 18).
+	void PushBlenderConfig (bool bRetryStart)
+	{
+		SBlenderLocateConfig config;
+		config.ExplicitExe = Settings.BlenderExe;
+		config.Processes = (std::max)(Settings.BlenderProcesses, 1u);
+		config.IdleExitSec = Settings.IdleExitSec;
+		config.TimeoutSec = Settings.TimeoutSec;
+		config.DdcRoot = Settings.DdcRoot;
+#if FRT_WITH_DEV_TOOLS
+		if (LocatorRoots)
+		{
+			// Exactly the test's roots (request 9): empty ones find nothing, never the platform's.
+			config.Roots = SToolSearchRoots { LocatorRoots->ProgramFiles, LocatorRoots->SteamRoot };
+			config.ExeOverride = LocatorRoots->ExeOverride;
+			config.PrependArguments = LocatorRoots->PrependArguments;
+			config.Versions = LocatorRoots->Versions;
+		}
+#endif
+		Blender->SetLocateConfig(std::move(config), bRetryStart);
+	}
+
 	// The test seam's tool when it is the tool named Name (dev builds), else null.
 	[[nodiscard]] IExternalTool* FindTestTool (FStringView Name) const noexcept
 	{
@@ -80,38 +109,50 @@ struct CExternalTools::SImpl
 		return nullptr;
 	}
 
+	// The tool named Name: the seam's when it is that tool, else the code list's own; null for no tool.
+	[[nodiscard]] IExternalTool* FindTool (FStringView Name) const noexcept
+	{
+		if (IExternalTool* const tool = FindTestTool(Name))
+		{
+			return tool;
+		}
+		return SameName(Name, FStringView(Blender->GetInfo().Name)) ? Blender.get() : nullptr;
+	}
+
 	[[nodiscard]] SToolState* FindState (FStringView Name) noexcept
 	{
 		const auto state = std::find_if(Tools.begin(), Tools.end(), [Name] (const SToolState& Tool) { return SameName(Tool.Info.Name, Name); });
 		return state != Tools.end() ? &*state : nullptr;
 	}
 
-	// State's status as a locate finds it now (Mutex held): through the seam's tool, else the stub's answer.
+	// State's status as a locate finds it now (Mutex held).
 	[[nodiscard]] SToolStatus Locate (const SToolState& State)
 	{
+		++Locates;
 		SToolStatus status;
 		status.Info = State.Info;
 		status.ProcessLimit = SameName(State.Info.Name, "Blender") ? (std::max)(Settings.BlenderProcesses, 1u) : 1u;
-		if (IExternalTool* const tool = FindTestTool(State.Info.Name))
+		IExternalTool* const tool = FindTool(State.Info.Name);
+		if (tool == nullptr)
 		{
-			SToolIdentity identity;
-			FString reason;
-			status.bAvailable = tool->Locate(identity, reason);
-			status.Exe = identity.Exe;
-			status.ScriptHash = identity.ScriptHash;   // whatever the answer (IExternalTool::Locate)
-			status.Reason = status.bAvailable ? FString() : std::move(reason);
-			if (status.bAvailable && !identity.Version.IsEmpty())
-			{
-				status.Identity = std::move(identity);
-			}
+			status.Reason = FString::Format("no external tool is named '{}'", State.Info.Name);
 			return status;
 		}
-		status.Reason = FString(NotYetReason);
+		SToolIdentity identity;
+		FString reason;
+		status.bAvailable = tool->Locate(identity, reason);
+		status.Exe = identity.Exe;
+		status.ScriptHash = identity.ScriptHash;   // whatever the answer (IExternalTool::Locate)
+		status.Reason = status.bAvailable ? FString() : std::move(reason);
+		if (status.bAvailable && !identity.Version.IsEmpty())
+		{
+			status.Identity = std::move(identity);
+		}
 		return status;
 	}
 
 	// Status becomes State's snapshot (Mutex held). A first locate changes nothing; after that a change of availability,
-	// reason, identity or script hash bumps the generation.
+	// reason, executable, identity or script hash bumps the generation.
 	void Publish (SToolState& State, SToolStatus Status)
 	{
 		const bool bChanged = State.bLocated && (Status.bAvailable != State.Status.bAvailable || Status.Reason != State.Status.Reason
@@ -131,6 +172,29 @@ struct CExternalTools::SImpl
 			{
 				Publish(state, Locate(state));
 			}
+		}
+	}
+
+	// After Tool answered Result (Mutex held): another identity than the status's updates it; a Run that did not succeed
+	// locates again, so a start failure the tool now answers reaches the status.
+	void AfterRun (FStringView Name, const IExternalTool* Tool, EBuildResult Result, const SToolIdentity& Identity)
+	{
+		SToolState* const state = FindState(Name);
+		if (state == nullptr || !state->bLocated || FindTool(Name) != Tool)
+		{
+			return;   // never located, or the seam changed meanwhile
+		}
+		if (Result != EBuildResult::Ok && Result != EBuildResult::Cancelled)
+		{
+			Publish(*state, Locate(*state));
+		}
+		else if (!Identity.Version.IsEmpty() && state->Status.bAvailable && state->Status.Identity != Identity)
+		{
+			SToolStatus next = state->Status;
+			next.Identity = Identity;
+			next.Exe = Identity.Exe;
+			next.ScriptHash = Identity.ScriptHash;
+			Publish(*state, std::move(next));
 		}
 	}
 
@@ -158,7 +222,7 @@ CExternalTools::CExternalTools ()
 {
 }
 
-// Never joins or waits (see the class comment): the stub runs no process.
+// Never joins or waits (see the class comment): a bridge that was not shut down leaves its processes to their jobs.
 CExternalTools::~CExternalTools () = default;
 
 CExternalTools& CExternalTools::Get ()
@@ -176,12 +240,14 @@ void CExternalTools::Configure (const SToolSettings& Settings)
 {
 	const std::lock_guard lock(Impl->Mutex);
 	Impl->Settings = Settings;
+	Impl->PushBlenderConfig(true);
 }
 
 void CExternalTools::Reconfigure (const SToolSettings& Settings)
 {
 	const std::lock_guard lock(Impl->Mutex);
 	Impl->Settings = Settings;
+	Impl->PushBlenderConfig(true);
 	Impl->Relocate();
 }
 
@@ -220,9 +286,11 @@ std::optional<SToolIdentity> CExternalTools::EnsureIdentity (FStringView Name)
 		return status.Identity;
 	}
 	IExternalTool* tool = nullptr;
+	bool bSeam = false;
 	{
 		const std::lock_guard lock(Impl->Mutex);
-		tool = Impl->FindTestTool(Name);
+		tool = Impl->FindTool(Name);
+		bSeam = tool != nullptr && tool == Impl->FindTestTool(Name);
 	}
 	if (tool == nullptr)
 	{
@@ -233,57 +301,65 @@ std::optional<SToolIdentity> CExternalTools::EnsureIdentity (FStringView Name)
 	const bool bStarted = tool->EnsureIdentity(identity, reason);
 	const std::lock_guard lock(Impl->Mutex);
 	SImpl::SToolState* const state = Impl->FindState(Name);
-	if (state == nullptr || Impl->FindTestTool(Name) != tool)
+	if (state == nullptr || Impl->FindTool(Name) != tool)
 	{
 		return bStarted ? std::optional<SToolIdentity>(std::move(identity)) : std::nullopt;   // the seam changed meanwhile
 	}
-	SToolStatus next = state->Status;
 	if (bStarted)
 	{
+		SToolStatus next = state->Status;
 		next.Identity = identity;
 		next.Exe = identity.Exe;
+		next.ScriptHash = identity.ScriptHash;
+		Impl->Publish(*state, std::move(next));
+		return identity;
+	}
+	if (bSeam)
+	{
+		// The seam's tool could not say: it is unavailable with its reason, as S0's stub answered.
+		SToolStatus next = state->Status;
+		next.bAvailable = false;
+		next.Reason = std::move(reason);
+		Impl->Publish(*state, std::move(next));
 	}
 	else
 	{
-		next.bAvailable = false;
-		next.Reason = std::move(reason);
+		// The bridge's start failure is its locate's answer from now on; an abort's is not one (the tool stays available).
+		Impl->Publish(*state, Impl->Locate(*state));
 	}
-	Impl->Publish(*state, std::move(next));
-	return bStarted ? std::optional<SToolIdentity>(std::move(identity)) : std::nullopt;
+	return std::nullopt;
 }
 
 EBuildResult CExternalTools::Run (const SToolRequest& Request, SToolResult& Out)
 {
 	IExternalTool* tool = nullptr;
+	bool bSeam = false;
 	{
 		const std::lock_guard lock(Impl->Mutex);
-		tool = Impl->FindTestTool(Request.Tool);
+		tool = Impl->FindTool(Request.Tool);
+		bSeam = tool != nullptr && tool == Impl->FindTestTool(Request.Tool);
 	}
 	if (tool == nullptr)
 	{
-		const SToolStatus status = GetStatus(Request.Tool);
-		Out.Log = status.bAvailable ? FString(NotYetReason) : DescribeToolUnavailable(status);
+		Out = SToolResult {};
+		Out.Log = DescribeToolUnavailable(GetStatus(Request.Tool));
 		return EBuildResult::Failed;
+	}
+	if (!bSeam)
+	{
+		// A tool of the code list runs only once located available: a queued request after a start failure fails fast with
+		// the IMP010 text (decision 18). The seam's tool is asked as it is (S0's seam).
+		const SToolStatus status = GetStatus(Request.Tool);
+		if (!status.bAvailable)
+		{
+			Out = SToolResult {};
+			Out.Log = DescribeToolUnavailable(status);
+			return EBuildResult::Failed;
+		}
 	}
 	const EBuildResult result = tool->Run(Request, Out);
 	const std::lock_guard lock(Impl->Mutex);
-	SImpl::SToolState* const state = Impl->FindState(Request.Tool);
-	if (state == nullptr || !state->bLocated || Impl->FindTestTool(Request.Tool) != tool)
-	{
-		return result;
-	}
-	if (result != EBuildResult::Ok && result != EBuildResult::Cancelled)
-	{
-		// A fake's start failure answers unavailable from now on: it reaches GetStatus as the bridge's would.
-		Impl->Publish(*state, Impl->Locate(*state));
-	}
-	else if (!Out.Identity.Version.IsEmpty() && state->Status.bAvailable && state->Status.Identity != Out.Identity)
-	{
-		SToolStatus next = state->Status;
-		next.Identity = Out.Identity;
-		next.Exe = Out.Identity.Exe;
-		Impl->Publish(*state, std::move(next));
-	}
+	Impl->AfterRun(Request.Tool, tool, result, Out.Identity);
 	return result;
 }
 
@@ -300,6 +376,7 @@ void CExternalTools::AbortRunning ()
 	{
 		tool->Abort();
 	}
+	Impl->Blender->Abort();
 }
 
 void CExternalTools::Shutdown ()
@@ -316,12 +393,15 @@ void CExternalTools::Shutdown ()
 		tool->Abort();
 		tool->Shutdown();
 	}
+	Impl->Blender->Shutdown();
 }
 
 SExternalToolCounters CExternalTools::GetCounters () const
 {
+	SExternalToolCounters counters = Impl->Blender->GetBridge().GetCounters();
 	const std::lock_guard lock(Impl->Mutex);
-	return Impl->Counters;
+	counters.Locates = Impl->Locates;
+	return counters;
 }
 
 #if FRT_WITH_DEV_TOOLS
@@ -345,23 +425,27 @@ void CExternalTools::SetLocatorRootsForTest (std::optional<SToolLocatorRoots> Ro
 {
 	const std::lock_guard lock(Impl->Mutex);
 	Impl->LocatorRoots = std::move(Roots);
-	Impl->Relocate();
+	Impl->PushBlenderConfig(true);
+	Impl->Relocate();   // a tool located before is located again in the new roots, as S0's seam did
 }
 
 uint32 CExternalTools::KillProcessesForTest ()
 {
-	return 0u;   // the stub runs no process
+	return Impl->Blender->GetBridge().KillProcesses();
 }
 
 void CExternalTools::ResetForTest ()
 {
 	Shutdown();
+	ResetToolBridgeTestHooks();
 	const std::lock_guard lock(Impl->Mutex);
 	Impl->TestTool = nullptr;
 	Impl->LocatorRoots.reset();
 	Impl->Settings = SToolSettings {};
 	Impl->ResetTools();
-	Impl->Counters = SExternalToolCounters {};
+	Impl->Locates = 0u;
+	Impl->Blender->GetBridge().ResetCounters();
+	Impl->PushBlenderConfig(true);
 	Impl->Generation.fetch_add(1u, std::memory_order_acq_rel);
 }
 #endif

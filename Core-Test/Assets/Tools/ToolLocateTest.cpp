@@ -17,7 +17,11 @@
 // Seen failing: the explicit setting's fallback to auto-detect (the missing case found Steam's), the sort without its
 // version comparison (the highest-first case kept the search order), the Steam root not added (the unlisted-root case found
 // nothing), the escapes kept (the parse case read "\\\\"), and every exe name accepted (the launcher counted).
-// Every configuration: no process, no seam of CExternalTools (the roots are passed in).
+// Through CExternalTools (ToolLocateTest.TheRegistryLocatesInTheSeamsRootsOnly, dev builds): its Blender is located in the
+// locator seam's roots exactly - the highest version there, by the seam's version stand-in - and with empty roots it is
+// found nowhere, on this machine too (S0's request 9: never the platform's folders).
+// Seen failing (the registry case): the empty seam roots replaced by the platform's (found Steam's Blender on this PC).
+// Every configuration: no process; the cases but the registry one pass the roots in directly.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -27,6 +31,7 @@
 #include <vector>
 
 #include "Assets/Tools/ExternalTools.h"
+#include "BuildConfig.h"
 #include "Assets/Tools/ToolLocate.h"
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
@@ -376,3 +381,38 @@ TEST(ToolLocateVersionTest, VersionsFormatAndCompareFieldByField)
 	EXPECT_GT(CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 0u }, platform::SFileVersion { 5u, 3u, 0u, 9u }), 0);
 	EXPECT_EQ(CompareFileVersions(platform::SFileVersion { 5u, 3u, 1u, 2u }, platform::SFileVersion { 5u, 3u, 1u, 2u }), 0);
 }
+
+
+#if FRT_WITH_DEV_TOOLS
+// The registry's Blender locates in the seam's roots exactly (request 9): their highest candidate, and with empty roots
+// nothing, whatever this machine has.
+TEST_F(ToolLocateTest, TheRegistryLocatesInTheSeamsRootsOnly)
+{
+	struct SReset
+	{
+		~SReset () { CExternalTools::Get().ResetForTest(); }
+	} reset;
+	CExternalTools& tools = CExternalTools::Get();
+	tools.ResetForTest();
+	const std::filesystem::path programFiles = ProgramFilesExe(ProgramFiles, "Blender 4.5", V(4u, 5u));
+	const std::filesystem::path steam = SteamExe(SteamRoot, V(5u, 3u, 1u));
+	SToolLocatorRoots roots;
+	roots.ProgramFiles = { ProgramFiles, ProgramFilesX86 };
+	roots.SteamRoot = SteamRoot;
+	roots.Versions = Versions;
+	tools.SetLocatorRootsForTest(roots);
+	tools.Configure(SToolSettings {});
+	const SToolStatus found = tools.GetStatus("Blender");
+	ASSERT_TRUE(found.bAvailable) << found.Reason.CStr();
+	EXPECT_EQ(found.Exe, FString::FromPath(platform::NormalizePath(steam), EPathStyle::Generic)) << "the highest version in the seam's roots";
+
+	tools.SetLocatorRootsForTest(SToolLocatorRoots {});
+	const SToolStatus none = tools.GetStatus("Blender");
+	EXPECT_FALSE(none.bAvailable) << "empty roots: found nowhere, never in the platform's folders";
+	EXPECT_EQ(DescribeToolUnavailable(none), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+	EXPECT_TRUE(none.Exe.IsEmpty());
+	EXPECT_GT(none.Generation, found.Generation);
+	EXPECT_EQ(tools.GetCounters().Starts, 0u);
+	(void)programFiles;
+}
+#endif

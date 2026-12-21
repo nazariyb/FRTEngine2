@@ -1,0 +1,1443 @@
+#include "Assets/Tools/ToolBridge.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <system_error>
+#include <thread>
+
+#include "Asserts.h"
+#include "Assets/Tools/ToolProtocol.h"
+#include "Hash/StableHash.h"
+#include "Log/Log.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+#include "Platform/Thread.h"
+
+
+/**
+ * CToolBridge (see ToolBridge.h). The dispatch lock (SImpl::Mutex) guards the process list, every process's state, the
+ * serials, the abort epoch, the start-failure state and the counters; nothing blocks under it but a pipe's Close and the
+ * test hooks. A process (SProcess) is owned by the list while it is in it, and by the thread that took it out: a Run that
+ * picked it (Starting or Busy), the idle thread that closes it, a Shutdown. Finalize, once per process whoever calls it,
+ * ends it: closes its pipe, waits for its exit (killing it when it does not end), joins its watcher and deletes its
+ * directory. The platform's process object is called from more than one thread at once (the watcher's WaitExit, the
+ * owner's TakeLines, an Abort's Kill): ProcessWindows.cpp's IToolProcess is safe for that (its calls are waits on handles,
+ * TerminateJobObject, and the line rings under their lock).
+ */
+namespace frt::assets
+{
+namespace
+{
+using FClock = std::chrono::steady_clock;
+
+constexpr uint32 StartWaitMs = 60000u;       // the connect, and then the hello, each (decision 20)
+constexpr uint32 DefaultExitWaitMs = 10000u; // an idle close's wait for the exit on EOF (decision 18)
+constexpr size_t LastLinesKept = 50u;        // a crash's and a hang's lines per process (decision 18)
+constexpr size_t StartFailureLines = 10u;    // a start failure's lines (decision 18)
+constexpr size_t CrashReportLines = 50u;     // the first lines of a crash report (decision 18)
+constexpr uint32 OutputLines = 2000u;        // each stream's ring (decision 20)
+
+// n in "\\.\pipe\frt-<host pid>-<tag>-<n>" and p<n>: process-global, so sequential bridges never reuse a pipe name.
+std::atomic<uint32> NextProcessNumber { 0u };
+
+#if FRT_WITH_DEV_TOOLS
+std::mutex HooksMutex;
+std::shared_ptr<const SToolBridgeTestHooks> TestHooks;
+
+[[nodiscard]] std::shared_ptr<const SToolBridgeTestHooks> GetTestHooks ()
+{
+	const std::lock_guard lock(HooksMutex);
+	return TestHooks;
+}
+#endif
+
+[[nodiscard]] uint32 GetExitWaitMs ()
+{
+#if FRT_WITH_DEV_TOOLS
+	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks())
+	{
+		return hooks->ExitWaitMs;
+	}
+#endif
+	return DefaultExitWaitMs;
+}
+
+[[nodiscard]] uint32 MillisecondsUntil (FClock::time_point Deadline)
+{
+	const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(Deadline - FClock::now()).count();
+	return left > 0 ? static_cast<uint32>((std::min)(left, static_cast<decltype(left)>(UINT32_MAX - 1u))) : 0u;
+}
+
+// An exit code as Windows writes the exception ones (0xC0000005), else in decimal.
+[[nodiscard]] FString FormatExitCode (int32 Code)
+{
+	const uint32 bits = static_cast<uint32>(Code);
+	return bits >= 0xC0000000u ? FString::Format("0x{:08X}", bits) : FString::Format("{}", Code);
+}
+
+[[nodiscard]] FString JoinLines (const std::vector<FString>& Lines, size_t First = 0u)
+{
+	FString text;
+	for (size_t i = First; i < Lines.size(); ++i)
+	{
+		if (!text.IsEmpty())
+		{
+			text += "\n";
+		}
+		text += Lines[i];
+	}
+	return text;
+}
+
+enum class EProcessState : uint8
+{
+	Starting,   // a Run or EnsureIdentity is starting it
+	Idle,       // said hello; waits for a request
+	Busy,       // a Run's request is on it
+};
+
+// One process of a bridge.
+struct SProcess
+{
+	uint32 Number = 0u;                                    // n
+	std::filesystem::path Dir;                             // p<n>
+	FString PipeName;
+	std::filesystem::path Exe;                             // what it was started as
+	std::shared_ptr<platform::IToolPipe> Pipe;
+	std::shared_ptr<platform::IToolProcess> Process;
+	uint32 ProcessId = 0u;
+	std::thread Watcher;                                   // waits on its exit, then closes the pipe
+	std::atomic<bool> bExited { false };
+	SToolIdentity Identity;                                // its hello's, with the script hash taken before its spawn
+	uint32 Served = 0u;                                    // requests it replied to
+	EProcessState State = EProcessState::Starting;
+	uint64 ConfigEpoch = 0u;                               // the configuration it started with
+	bool bListed = true;                                   // in the bridge's list (else its taker finalizes it)
+	bool bAborted = false;                                 // an Abort killed it
+	FClock::time_point IdleSince;
+	// Its owner's alone (the thread that picked it, then the finalizer).
+	std::vector<FString> PendingOut;                       // drained lines not yet given to a request
+	std::vector<FString> PendingErr;
+	std::deque<FString> LastLines;                         // its last LastLinesKept lines, both streams
+	std::mutex FinalizeMutex;
+	bool bFinalized = false;
+	std::optional<int32> ExitCode;
+	FString CrashReports;                                  // read before its directory goes (Finalize)
+
+	~SProcess ()
+	{
+		if (Watcher.joinable())
+		{
+			// Only a process that was never finalized gets here (a bridge torn down by its own destructor leaks them
+			// instead): end it, so the watcher returns.
+			if (Process)
+			{
+				Process->Kill();
+			}
+			Watcher.join();
+		}
+	}
+
+	// Whatever the streams produced since the last call: pending for the next request's log, and the last lines.
+	void TakeLines ()
+	{
+		if (!Process)
+		{
+			return;
+		}
+		for (const platform::EToolStream stream : { platform::EToolStream::Stdout, platform::EToolStream::Stderr })
+		{
+			std::vector<FString> lines;
+			Process->TakeLines(stream, lines);
+			std::vector<FString>& pending = stream == platform::EToolStream::Stdout ? PendingOut : PendingErr;
+			for (FString& line : lines)
+			{
+				LastLines.push_back(line);
+				if (LastLines.size() > LastLinesKept)
+				{
+					LastLines.pop_front();
+				}
+				pending.push_back(std::move(line));
+			}
+		}
+	}
+
+	[[nodiscard]] std::vector<FString> GetLastLines (size_t Count) const
+	{
+		const size_t first = LastLines.size() > Count ? LastLines.size() - Count : 0u;
+		return std::vector<FString>(LastLines.begin() + static_cast<std::ptrdiff_t>(first), LastLines.end());
+	}
+};
+
+using FProcessPtr = std::shared_ptr<SProcess>;
+
+enum class EStart : uint8
+{
+	Ok,
+	Failed,     // a start failure (decision 18)
+	Aborted,    // an Abort came while it started
+};
+
+enum class ESend : uint8
+{
+	Replied,    // the tool replied (exported or failed)
+	Dead,       // the process was gone before the request was written: restart, no crash counted
+	Crashed,    // it ended after the request was written
+	TimedOut,   // killed by the timeout
+	Broken,     // a protocol error: killed
+	Aborted,    // an Abort ended it
+};
+}
+
+
+struct CToolBridge::SImpl
+{
+	explicit SImpl (SToolBridgeDesc InDesc)
+		: Desc(std::move(InDesc))
+	{
+	}
+
+	SToolBridgeDesc Desc;
+	mutable std::mutex Mutex;                    // the dispatch lock
+	std::condition_variable IdleWake;
+	std::mutex CacheMutex;                       // serializes this process's identity cache stores
+	SToolBridgeConfig Config;
+	uint64 ConfigEpoch = 0u;
+	std::vector<FProcessPtr> Processes;          // listed: starting, idle, busy
+	uint64 AbortEpoch = 0u;
+	uint64 RequestSerial = 0u;
+	uint32 ConsecutiveStartFailures = 0u;
+	std::optional<FString> StartFailure;
+	std::optional<FString> SessionVersion;       // a hello of Config.Exe this session
+	SExternalToolCounters Counters;
+	std::thread IdleThread;
+	uint64 IdleRun = 0u;                         // the running idle thread's number: another one makes it end
+
+	// ---- Small helpers (Mutex held where said) ----
+
+	[[nodiscard]] FStringView ToolName () const noexcept
+	{
+		return FStringView(Desc.Info.Name);
+	}
+
+	[[nodiscard]] bool IsAborted (uint64 Epoch) const
+	{
+		const std::lock_guard lock(Mutex);
+		return AbortEpoch != Epoch;
+	}
+
+	// The idle thread runs once the bridge had an idle process, until a Shutdown (Mutex held).
+	void EnsureIdleThread ()
+	{
+		if (!IdleThread.joinable())
+		{
+			IdleThread = std::thread([this, run = IdleRun] { IdleMain(run); });
+		}
+	}
+
+	// Removes Process from the list (Mutex held); its taker finalizes it.
+	void Unlist (const FProcessPtr& Process)
+	{
+		Process->bListed = false;
+		std::erase(Processes, Process);
+	}
+
+	// The bridge's directory goes once it holds nothing (Mutex held: no process makes its directory meanwhile).
+	void RemoveHostDirectoryIfEmpty ()
+	{
+		if (!Processes.empty() || Config.DdcRoot.empty())
+		{
+			return;
+		}
+		std::error_code ec;
+		const std::filesystem::path host = GetHostDirectory(Config.DdcRoot);
+		std::filesystem::remove(host, ec);   // only when empty; a failure leaves it (assets ddc gc)
+	}
+
+	void CountKill ()
+	{
+		const std::lock_guard lock(Mutex);
+		++Counters.Kills;
+	}
+
+	// ---- Ending a process ----
+
+	/**
+	 * Ends Process once, whoever calls (Mutex not held): its pipe is closed (the tool reads EOF), the exit is awaited for
+	 * ExitWaitMs (0: it is killed at once), a kill counted when bCountKill, its last lines taken, its watcher joined and
+	 * its directory deleted (a failure logged and left).
+	 */
+	void Finalize (SProcess& Process, uint32 ExitWaitMs, bool bCountKill)
+	{
+		const std::lock_guard finalizeLock(Process.FinalizeMutex);
+		if (Process.bFinalized)
+		{
+			return;
+		}
+		Process.bFinalized = true;
+		if (Process.Pipe)
+		{
+			Process.Pipe->Close();
+		}
+		if (Process.Process)
+		{
+			std::optional<int32> code = ExitWaitMs > 0u ? Process.Process->WaitExit(ExitWaitMs) : Process.Process->WaitExit(0u);
+			if (!code)
+			{
+				Process.Process->Kill();
+				if (bCountKill)
+				{
+					CountKill();
+				}
+				code = Process.Process->WaitExit(0u);
+			}
+			Process.ExitCode = code;
+			Process.TakeLines();
+		}
+		Process.CrashReports = ReadCrashReports(Process);
+		if (Process.Watcher.joinable())
+		{
+			Process.Watcher.join();
+		}
+		if (!Process.Dir.empty())
+		{
+			FString error;
+			if (!platform::RemoveTree(Process.Dir, &error))
+			{
+				log::Warning(log::Assets, "{}: the directory of its process {} could not be deleted, and is left for assets ddc gc: {}", ToolName(),
+					FString::FromPath(Process.Dir), error);
+			}
+		}
+		const std::lock_guard lock(Mutex);
+		RemoveHostDirectoryIfEmpty();
+	}
+
+	// The process's crash reports (Blender's "<file>.crash.txt" in its temporary folder): their first lines each.
+	[[nodiscard]] FString ReadCrashReports (const SProcess& Process) const
+	{
+		FString text;
+		std::error_code ec;
+		const std::filesystem::path temp = Process.Dir / "temp";
+		for (std::filesystem::recursive_directory_iterator it(temp, std::filesystem::directory_options::skip_permission_denied, ec), end;
+			!ec && it != end; it.increment(ec))
+		{
+			if (it.depth() > 1)
+			{
+				it.disable_recursion_pending();
+			}
+			const FString name = FString::FromPath(it->path().filename());
+			if (!it->is_regular_file(ec) || !name.View().EndsWith<ESearchCase::IgnoreCase>(".crash.txt"))
+			{
+				continue;
+			}
+			const std::optional<FString> report = platform::ReadFileText(it->path());
+			if (!report)
+			{
+				continue;
+			}
+			std::vector<FString> lines;
+			for (FStringView rest = report->View(); !rest.IsEmpty() && lines.size() < CrashReportLines; )
+			{
+				lines.emplace_back(rest.ConsumeToken('\n').TrimEnd("\r"));
+			}
+			text.AppendFormat("\n{} (its first {} lines):\n{}", name, lines.size(), JoinLines(lines));
+		}
+		return text;
+	}
+
+	// Why Process ended, with its last lines (and crash reports): a crash's or a hang's text.
+	[[nodiscard]] FString DescribeEnd (const SProcess& Process, FStringView What) const
+	{
+		FString text = FString::Format("{} process {} {}", ToolName(), Process.ProcessId, What);
+		if (Process.ExitCode)
+		{
+			text.AppendFormat(" (exit code {})", FormatExitCode(*Process.ExitCode));
+		}
+		const std::vector<FString> lines = Process.GetLastLines(LastLinesKept);
+		if (lines.empty())
+		{
+			text += "; it wrote nothing";
+		}
+		else
+		{
+			text.AppendFormat("; its last {} lines:\n{}", lines.size(), JoinLines(lines));
+		}
+		text += Process.CrashReports;
+		return text;
+	}
+
+	// ---- Starting a process ----
+
+	/**
+	 * Starts Process (its taker's; Starting): directories, pipe, script hash, spawn, watcher, connect, hello. Ok: it said
+	 * a hello the tool accepts, and Process.Identity is its identity. Failed: OutWhy says why (it is finalized). Aborted:
+	 * an Abort came (it is finalized).
+	 */
+	EStart Start (SProcess& Process, uint64 Epoch, FString& OutWhy)
+	{
+		SToolBridgeConfig config;
+		{
+			const std::lock_guard lock(Mutex);
+			config = Config;
+			Process.ConfigEpoch = ConfigEpoch;
+			Process.Number = NextProcessNumber.fetch_add(1u, std::memory_order_relaxed) + 1u;
+			Process.Exe = config.Exe;
+			Process.Dir = GetHostDirectory(config.DdcRoot) / FString::Format("p{}", Process.Number).ToPath();
+			// Made under the lock, so the bridge's directory is never removed between its parent and its p<n>.
+			for (const char* sub : { "temp", "user", "export" })
+			{
+				std::error_code ec;
+				std::filesystem::create_directories(Process.Dir / sub, ec);
+				if (ec)
+				{
+					OutWhy = FString::Format("its directory {} cannot be made: {}", FString::FromPath(Process.Dir / sub), FString::FromUtf8Lossy(ec.message()));
+					return EStart::Failed;
+				}
+			}
+		}
+		Process.PipeName = FString::Format("\\\\.\\pipe\\frt-{}-{}-{}", platform::GetCurrentProcessId(), Desc.PipeTag, Process.Number);
+		FString error;
+		std::unique_ptr<platform::IToolPipe> pipe = platform::CreateToolPipe(Process.PipeName, &error);
+		if (!pipe)
+		{
+			OutWhy = FString::Format("its pipe {} cannot be made: {}", Process.PipeName, error);
+			return EStart::Failed;
+		}
+		Process.Pipe = std::move(pipe);
+
+		// The script's hash right before the spawn: what this process reads (decision 16).
+		if (!Desc.Script.empty())
+		{
+			const std::optional<std::vector<uint8>> script = platform::ReadFileBytes(Desc.Script);
+			if (!script)
+			{
+				OutWhy = FString::Format("its script {} cannot be read", FString::FromPath(Desc.Script));
+				return EStart::Failed;
+			}
+			Process.Identity.ScriptHash = hash::HashContent(*script);
+		}
+		Process.Identity.Exe = FString::FromPath(config.Exe, EPathStyle::Generic);
+		Process.Identity.BridgeVersion = Desc.BridgeVersion;
+
+		const SToolLaunch launch { config.Exe, Desc.Script, Process.PipeName, Process.Dir };
+		platform::SToolProcessDesc desc;
+		desc.Executable = config.Exe;
+		desc.Arguments = config.PrependArguments;
+		if (Desc.MakeArguments != nullptr)
+		{
+			for (FString& argument : Desc.MakeArguments(launch))
+			{
+				desc.Arguments.push_back(std::move(argument));
+			}
+		}
+		desc.WorkingDir = Process.Dir;
+		desc.UnsetEnvironment = Desc.UnsetEnvironment;
+		if (Desc.MakeEnvironment != nullptr)
+		{
+			desc.SetEnvironment = Desc.MakeEnvironment(launch);
+		}
+		desc.TempDir = Process.Dir / "temp";
+		desc.OutputLines = OutputLines;
+		std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
+		if (!process)
+		{
+			OutWhy = error.IsEmpty() ? FString("it cannot be started") : std::move(error);
+			return EStart::Failed;
+		}
+		bool bAborted = false;
+		{
+			const std::lock_guard lock(Mutex);
+			++Counters.Starts;
+			Process.Process = std::move(process);
+			Process.ProcessId = Process.Process->GetId();
+			bAborted = AbortEpoch != Epoch;
+		}
+		if (bAborted)
+		{
+			Process.Process->Kill();
+			CountKill();
+			return EStart::Aborted;
+		}
+		// The exit watcher: an exit ends every wait on the pipe at once, the connect's included.
+		Process.Watcher = std::thread([this, owner = &Process, process = Process.Process, pipe = Process.Pipe]
+		{
+			platform::ConfigureThread(FString::Format("FRT Tool Watch {}", process->GetId()), platform::EThreadPriority::Normal);
+			(void)process->WaitExit(UINT32_MAX);
+			owner->bExited.store(true, std::memory_order_release);
+			pipe->Close();
+			{
+				const std::lock_guard lock(Mutex);
+			}
+			IdleWake.notify_all();
+		});
+#if FRT_WITH_DEV_TOOLS
+		if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnSpawned)
+		{
+			hooks->OnSpawned(Process.ProcessId, Process.PipeName);
+		}
+#endif
+
+		// The connect: only the spawned process may be the client; another one is refused, and the wait goes on.
+		const FClock::time_point connectDeadline = FClock::now() + std::chrono::milliseconds(StartWaitMs);
+		for (;;)
+		{
+			if (Process.Pipe->WaitForClient(Process.ProcessId, MillisecondsUntil(connectDeadline)))
+			{
+				break;
+			}
+			if (IsAborted(Epoch))
+			{
+				return EStart::Aborted;
+			}
+			if (Process.bExited.load(std::memory_order_acquire) || !Process.Process->IsRunning())
+			{
+				OutWhy = "it ended before it connected to its pipe";
+				return EStart::Failed;
+			}
+			if (FClock::now() >= connectDeadline)
+			{
+				OutWhy = FString::Format("it did not connect to its pipe within {} s", StartWaitMs / 1000u);
+				return EStart::Failed;
+			}
+		}
+
+		// The hello.
+		FString json;
+		const EToolFrameRead read = ReadToolFrame(*Process.Pipe, StartWaitMs, json);
+		if (read != EToolFrameRead::Ok)
+		{
+			if (IsAborted(Epoch))
+			{
+				return EStart::Aborted;
+			}
+			OutWhy = read == EToolFrameRead::Timeout ? FString::Format("it said no hello within {} s", StartWaitMs / 1000u)
+				: read == EToolFrameRead::TooLarge ? FString("its hello's frame is empty or over 64 MiB (a protocol error)")
+				: FString("it ended before its hello");
+			return EStart::Failed;
+		}
+		SToolHello hello;
+		if (!ParseToolHello(json.View(), hello, error))
+		{
+			OutWhy = FString::Format("its hello is not one (a protocol error): {}", error);
+			return EStart::Failed;
+		}
+		FString version;
+		if (Desc.ReadHello != nullptr && !Desc.ReadHello(hello, version, error))
+		{
+			OutWhy = std::move(error);
+			return EStart::Failed;
+		}
+		Process.Identity.Version = std::move(version);
+		StoreIdentity(Process, config);
+		return EStart::Ok;
+	}
+
+	// A hello's version: the session's for the configured executable, and the identity cache's when it differs there.
+	void StoreIdentity (const SProcess& Process, const SToolBridgeConfig& StartedWith)
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			if (Process.ConfigEpoch == ConfigEpoch)
+			{
+				SessionVersion = Process.Identity.Version;
+			}
+		}
+		if (!StartedWith.CacheKey || StartedWith.DdcRoot.empty() || Process.Identity.Version.IsEmpty())
+		{
+			return;
+		}
+		const std::lock_guard cacheLock(CacheMutex);
+		const std::filesystem::path cache = GetToolIdentityCachePath(StartedWith.DdcRoot);
+		if (FindToolIdentity(cache, *StartedWith.CacheKey) != std::optional<FString>(Process.Identity.Version))
+		{
+			FString error;
+			if (!StoreToolIdentity(cache, *StartedWith.CacheKey, Process.Identity.Version, &error))
+			{
+				log::Warning(log::Assets, "{}: the identity cache {} could not be written: {}", ToolName(), FString::FromPath(cache), error);
+			}
+		}
+	}
+
+	/**
+	 * A start, and decision 18's one retry of a failed one (Process becomes the retry's). Ok: Process (the caller's,
+	 * Starting) runs and said hello. Failed: the second consecutive start failure - the tool is unavailable for the session,
+	 * and OutWhy says why. Aborted: an Abort came (no start failure counted).
+	 */
+	EStart StartWithRetry (FProcessPtr& Process, uint64 Epoch, FString& OutWhy)
+	{
+		for (;;)
+		{
+			FString why;
+			const EStart start = Start(*Process, Epoch, why);
+			if (start == EStart::Ok)
+			{
+				const std::lock_guard lock(Mutex);
+				ConsecutiveStartFailures = 0u;
+				return EStart::Ok;
+			}
+			const bool bGraceful = start == EStart::Failed && Process->Process && Process->Process->IsRunning();
+			{
+				const std::lock_guard lock(Mutex);
+				if (Process->bListed)
+				{
+					Unlist(Process);
+				}
+			}
+			// A refused hello leaves a running tool that exits on EOF; any other failed start is killed.
+			Finalize(*Process, bGraceful ? GetExitWaitMs() : 0u, start == EStart::Aborted);
+			if (start == EStart::Aborted)
+			{
+				return EStart::Aborted;
+			}
+			FString reason = FString::Format("{} at {} could not start: {}", ToolName(), FString::FromPath(Process->Exe, EPathStyle::Generic), why);
+			if (const std::vector<FString> lines = Process->GetLastLines(StartFailureLines); !lines.empty())
+			{
+				reason.AppendFormat("; its last lines:\n{}", JoinLines(lines));
+			}
+			const std::lock_guard lock(Mutex);
+			++Counters.StartFailures;
+			++ConsecutiveStartFailures;
+			if (AbortEpoch != Epoch)
+			{
+				return EStart::Aborted;
+			}
+			if (ConsecutiveStartFailures >= 2u)
+			{
+				// The tool is unavailable for the session (decision 18) until a Configure tries again.
+				StartFailure = reason;
+				OutWhy = std::move(reason);
+				return EStart::Failed;
+			}
+			// The one retry: a fresh process in the same place in the list.
+			log::Warning(log::Assets, "{}", reason);
+			auto next = std::make_shared<SProcess>();
+			next->State = EProcessState::Starting;
+			Processes.push_back(next);
+			Process = std::move(next);
+		}
+	}
+
+	// ---- Picking a process ----
+
+	enum class EPick : uint8
+	{
+		Idle,       // an idle process, now the caller's (Busy)
+		Start,      // a new one to start, the caller's (Starting)
+		Busy,       // every process is busy: the never-queue invariant broken
+	};
+
+	/**
+	 * Picks for a request (Mutex held): an idle process (one that served nothing for bFresh), else a new one while fewer
+	 * than Processes run - for bFresh, an idle one that served is taken out for it (OutClose). Idle processes that exited
+	 * or went stale are taken out too (OutDead: replaced, no crash counted).
+	 */
+	EPick Pick (bool bFresh, bool bIdentityOnly, FProcessPtr& Out, std::vector<FProcessPtr>& OutDead)
+	{
+		for (size_t i = 0u; i < Processes.size(); )
+		{
+			const FProcessPtr& process = Processes[i];
+			if (process->State == EProcessState::Idle && (process->bExited.load(std::memory_order_acquire) || process->ConfigEpoch != ConfigEpoch))
+			{
+				OutDead.push_back(process);
+				Unlist(OutDead.back());
+				continue;
+			}
+			++i;
+		}
+		if (bIdentityOnly)
+		{
+			for (const FProcessPtr& process : Processes)
+			{
+				if (process->State != EProcessState::Starting && process->ConfigEpoch == ConfigEpoch)
+				{
+					Out = process;
+					return EPick::Idle;   // a running process's identity: no start
+				}
+			}
+		}
+		for (const FProcessPtr& process : Processes)
+		{
+			if (process->State == EProcessState::Idle && (!bFresh || process->Served == 0u))
+			{
+				process->State = EProcessState::Busy;
+				Out = process;
+				return EPick::Idle;
+			}
+		}
+		const uint32 limit = (std::max)(Config.Processes, 1u);
+		if (Processes.size() >= limit && bFresh)
+		{
+			const auto served = std::find_if(Processes.begin(), Processes.end(), [] (const FProcessPtr& Process) { return Process->State == EProcessState::Idle; });
+			if (served != Processes.end())
+			{
+				OutDead.push_back(*served);
+				Unlist(OutDead.back());
+			}
+		}
+		if (Processes.size() >= limit)
+		{
+			return EPick::Busy;
+		}
+		Out = std::make_shared<SProcess>();
+		Out->State = EProcessState::Starting;
+		Processes.push_back(Out);
+		return EPick::Start;
+	}
+
+	// The busy bridge's answer (decision 14): a programming error.
+	[[nodiscard]] FString DescribeBusy () const
+	{
+		return FString::Format("{} is busy: more than one build service uses it (every one of its {} processes serves a request)", ToolName(),
+			(std::max)(Config.Processes, 1u));
+	}
+
+	// A process the caller took and is done with goes back to the list idle, or is finalized when it was taken out,
+	// went stale or was aborted meanwhile.
+	void Release (const FProcessPtr& Process, bool bServed)
+	{
+		bool bEnd = false;
+		{
+			const std::lock_guard lock(Mutex);
+			if (bServed)
+			{
+				++Process->Served;
+			}
+			bEnd = !Process->bListed || Process->bAborted || Process->ConfigEpoch != ConfigEpoch || Process->bExited.load(std::memory_order_acquire);
+			if (bEnd)
+			{
+				if (Process->bListed)
+				{
+					Unlist(Process);
+				}
+			}
+			else
+			{
+				Process->State = EProcessState::Idle;
+				Process->IdleSince = FClock::now();
+				EnsureIdleThread();
+			}
+		}
+		IdleWake.notify_all();
+		if (bEnd)
+		{
+			Finalize(*Process, GetExitWaitMs(), true);
+		}
+	}
+
+	// ---- One request on one process ----
+
+	ESend Send (SProcess& Process, const SToolRequest& Request, uint64 Epoch, bool bFirstSend, SToolReply& OutReply, std::filesystem::path& OutDir,
+		FString& OutWhy)
+	{
+		if (Process.bExited.load(std::memory_order_acquire) || !Process.Process->IsRunning())
+		{
+			return ESend::Dead;
+		}
+		uint64 serial = 0u;
+		{
+			const std::lock_guard lock(Mutex);
+			serial = ++RequestSerial;
+		}
+		OutDir = Process.Dir / "export" / FString::Format("{}", serial).ToPath();
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(OutDir, ec);
+			std::filesystem::create_directories(OutDir, ec);
+			if (ec)
+			{
+				OutWhy = FString::Format("the export directory {} cannot be made: {}", FString::FromPath(OutDir), FString::FromUtf8Lossy(ec.message()));
+				return ESend::Broken;
+			}
+		}
+		SToolExportMessage message;
+		message.Id = serial;
+		message.Source = Request.Source;
+		message.OutDir = FString::FromPath(OutDir);
+		message.Settings = Request.Settings;
+#if FRT_WITH_DEV_TOOLS
+		// Decision 18's tests (dev builds only): a crash only on the request's first send, so its retry is served.
+		message.DelayMs = Request.DebugDelayMs;
+		message.bCrash = Request.bDebugCrash && bFirstSend;
+#else
+		(void)bFirstSend;
+#endif
+		Process.TakeLines();   // what it said while idle is no request's
+		Process.PendingOut.clear();
+		Process.PendingErr.clear();
+		if (!WriteToolFrame(*Process.Pipe, WriteToolExport(message).View()))
+		{
+			return IsAborted(Epoch) ? ESend::Aborted : ESend::Dead;
+		}
+		uint32 timeoutMs = 0u;
+		{
+			const std::lock_guard lock(Mutex);
+			timeoutMs = Config.TimeoutMs;
+		}
+		FString json;
+		const EToolFrameRead read = ReadToolFrame(*Process.Pipe, timeoutMs, json);
+		if (read == EToolFrameRead::Ok)
+		{
+			FString error;
+			if (ParseToolReply(json.View(), serial, OutReply, error))
+			{
+				return ESend::Replied;
+			}
+			OutWhy = FString::Format("its reply is not one (a protocol error): {}", error);
+			return ESend::Broken;
+		}
+		if (IsAborted(Epoch))
+		{
+			return ESend::Aborted;
+		}
+		switch (read)
+		{
+		case EToolFrameRead::Timeout:
+			return ESend::TimedOut;
+		case EToolFrameRead::TooLarge:
+			OutWhy = "its reply's frame is empty or over 64 MiB (a protocol error)";
+			return ESend::Broken;
+		default:
+			return ESend::Crashed;
+		}
+	}
+
+	// ---- The idle thread ----
+
+	void IdleMain (uint64 Run)
+	{
+		platform::ConfigureThread(FString::Format("FRT Tool Idle {}", ToolName()), platform::EThreadPriority::BelowNormal);
+		std::unique_lock lock(Mutex);
+		while (IdleRun == Run)
+		{
+			const FClock::time_point now = FClock::now();
+			const auto idleFor = std::chrono::milliseconds(Config.IdleExitMs);
+			std::vector<FProcessPtr> reaped;    // exited or stale while idle
+			std::vector<FProcessPtr> expired;   // idle past IdleExitMs
+			for (const FProcessPtr& process : Processes)
+			{
+				if (process->State != EProcessState::Idle)
+				{
+					continue;
+				}
+				if (process->bExited.load(std::memory_order_acquire) || process->ConfigEpoch != ConfigEpoch)
+				{
+					reaped.push_back(process);
+				}
+				else if (now - process->IdleSince >= idleFor)
+				{
+					expired.push_back(process);
+				}
+			}
+			if (!expired.empty())
+			{
+#if FRT_WITH_DEV_TOOLS
+				if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnIdleClose)
+				{
+					hooks->OnIdleClose();   // under the dispatch lock: a request made here waits, then starts a new process
+				}
+#endif
+				for (const FProcessPtr& process : expired)
+				{
+					process->Pipe->Close();   // under the dispatch lock (decision 18): the tool reads EOF and exits
+				}
+			}
+			if (!reaped.empty() || !expired.empty())
+			{
+				for (const FProcessPtr& process : reaped)
+				{
+					Unlist(process);
+				}
+				for (const FProcessPtr& process : expired)
+				{
+					Unlist(process);
+				}
+				lock.unlock();
+				const uint32 exitWaitMs = GetExitWaitMs();
+				for (const FProcessPtr& process : reaped)
+				{
+					Finalize(*process, exitWaitMs, true);
+				}
+				for (const FProcessPtr& process : expired)
+				{
+					Finalize(*process, exitWaitMs, true);
+				}
+				lock.lock();
+				continue;
+			}
+			std::optional<FClock::time_point> next;
+			for (const FProcessPtr& process : Processes)
+			{
+				if (process->State == EProcessState::Idle)
+				{
+					const FClock::time_point due = process->IdleSince + idleFor;
+					next = next ? (std::min)(*next, due) : due;
+				}
+			}
+			if (next)
+			{
+				IdleWake.wait_until(lock, *next);
+			}
+			else
+			{
+				IdleWake.wait(lock);
+			}
+		}
+	}
+};
+
+
+// ---------------- CToolBridge ----------------
+
+CToolBridge::CToolBridge (SToolBridgeDesc Desc)
+	: Impl(std::make_shared<SImpl>(std::move(Desc)))
+{
+}
+
+CToolBridge::~CToolBridge ()
+{
+	SImpl& s = *Impl;
+	std::vector<FProcessPtr> processes;
+	bool bIdle = false;
+	{
+		const std::lock_guard lock(s.Mutex);
+		processes = s.Processes;
+		bIdle = s.IdleThread.joinable();
+	}
+	if (processes.empty() && !bIdle)
+	{
+		return;
+	}
+	// No Shutdown (decision 14): never join or wait - Core is a DLL in dev builds, and this may run at its detach, under
+	// the loader lock. The pipes close (the tools exit on EOF), the kill-on-close jobs end what does not, and the bridge's
+	// state and threads are left to the end of the process.
+	for (const FProcessPtr& process : processes)
+	{
+		if (process->Pipe)
+		{
+			process->Pipe->Close();
+		}
+		if (process->Watcher.joinable())
+		{
+			process->Watcher.detach();
+		}
+	}
+	if (s.IdleThread.joinable())
+	{
+		s.IdleThread.detach();
+	}
+	new std::shared_ptr<SImpl>(Impl);   // leaked on purpose: the detached threads still use it
+#if FRT_WITH_DEV_TOOLS
+	log::Error(log::Assets, "{}: the tool bridge was destroyed without Shutdown; its {} processes are left to their jobs", s.ToolName(),
+		processes.size());
+#endif
+}
+
+const SToolBridgeDesc& CToolBridge::GetDesc () const noexcept
+{
+	return Impl->Desc;
+}
+
+void CToolBridge::Configure (const SToolBridgeConfig& Config)
+{
+	SImpl& s = *Impl;
+	{
+		const std::lock_guard lock(s.Mutex);
+		if (s.Config == Config)
+		{
+			return;
+		}
+		const bool bRestart = s.Config.Exe != Config.Exe || s.Config.PrependArguments != Config.PrependArguments || s.Config.DdcRoot != Config.DdcRoot
+			|| s.Config.CacheKey != Config.CacheKey;
+		if (bRestart)
+		{
+			++s.ConfigEpoch;   // every running process is stale: closed once idle
+			s.SessionVersion.reset();
+			s.StartFailure.reset();
+			s.ConsecutiveStartFailures = 0u;
+		}
+		s.Config = Config;
+	}
+	s.IdleWake.notify_all();
+}
+
+SToolBridgeConfig CToolBridge::GetConfig () const
+{
+	const std::lock_guard lock(Impl->Mutex);
+	return Impl->Config;
+}
+
+std::optional<FString> CToolBridge::GetSessionVersion () const
+{
+	const std::lock_guard lock(Impl->Mutex);
+	return Impl->SessionVersion;
+}
+
+std::optional<FString> CToolBridge::GetStartFailure () const
+{
+	const std::lock_guard lock(Impl->Mutex);
+	return Impl->StartFailure;
+}
+
+void CToolBridge::ClearStartFailure ()
+{
+	const std::lock_guard lock(Impl->Mutex);
+	Impl->StartFailure.reset();
+	Impl->ConsecutiveStartFailures = 0u;
+}
+
+bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
+{
+	SImpl& s = *Impl;
+#if FRT_WITH_DEV_TOOLS
+	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnRunEntered)
+	{
+		hooks->OnRunEntered();
+	}
+#endif
+	FProcessPtr process;
+	std::vector<FProcessPtr> dead;
+	uint64 epoch = 0u;
+	SImpl::EPick pick = SImpl::EPick::Busy;
+	{
+		const std::lock_guard lock(s.Mutex);
+		epoch = s.AbortEpoch;
+		if (s.StartFailure)
+		{
+			OutReason = *s.StartFailure;
+			return false;
+		}
+		if (s.Config.Exe.empty() || s.Config.DdcRoot.empty())
+		{
+			OutReason = s.Config.Exe.empty() ? FString::Format("{} was not located", s.ToolName())
+				: FString::Format("{} cannot start: no scratch directory (the host configured no DDC root)", s.ToolName());
+			return false;
+		}
+		pick = s.Pick(false, true, process, dead);
+		if (pick == SImpl::EPick::Idle)
+		{
+			Out = process->Identity;
+		}
+	}
+	for (const FProcessPtr& gone : dead)
+	{
+		s.Finalize(*gone, GetExitWaitMs(), true);
+	}
+	if (pick == SImpl::EPick::Idle)
+	{
+		return true;
+	}
+	if (pick == SImpl::EPick::Busy)
+	{
+		OutReason = s.DescribeBusy();
+		return false;
+	}
+	FString why;
+	const EStart start = s.StartWithRetry(process, epoch, why);
+	if (start != EStart::Ok)
+	{
+		OutReason = start == EStart::Aborted ? FString() : std::move(why);
+		return false;
+	}
+	Out = process->Identity;
+	s.Release(process, false);
+	return true;
+}
+
+EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
+{
+	SImpl& s = *Impl;
+	Out = SToolResult {};
+#if FRT_WITH_DEV_TOOLS
+	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnRunEntered)
+	{
+		hooks->OnRunEntered();
+	}
+#endif
+	uint64 epoch = 0u;
+	{
+		const std::lock_guard lock(s.Mutex);
+		epoch = s.AbortEpoch;
+		if (s.StartFailure)
+		{
+			Out.Log = *s.StartFailure;
+			return EBuildResult::Failed;
+		}
+		if (s.Config.Exe.empty())
+		{
+			Out.Log = FString::Format("{} was not located", s.ToolName());
+			return EBuildResult::Failed;
+		}
+		if (s.Config.DdcRoot.empty())
+		{
+			Out.Log = FString::Format("{} cannot run: no scratch directory (the host configured no DDC root for its process and export "
+				"directories)", s.ToolName());
+			return EBuildResult::Failed;
+		}
+	}
+
+	std::vector<FString> crashes;    // each ended process's text
+	uint32 deadRestarts = 0u;
+	bool bFirstSend = true;
+	for (;;)
+	{
+		FProcessPtr process;
+		std::vector<FProcessPtr> dead;
+		SImpl::EPick pick = SImpl::EPick::Busy;
+		{
+			const std::lock_guard lock(s.Mutex);
+			if (s.AbortEpoch != epoch)
+			{
+				return EBuildResult::Cancelled;
+			}
+			pick = s.Pick(Request.bFreshProcess || !bFirstSend, false, process, dead);   // a retry's process is fresh too
+		}
+		for (const FProcessPtr& gone : dead)
+		{
+			s.Finalize(*gone, GetExitWaitMs(), true);
+		}
+		if (pick == SImpl::EPick::Busy)
+		{
+			// The bridge never queues (decision 14): one build service per process runs tool steps, and its admission is the
+			// only queue. Reaching this is a programming error.
+			frt_assert(!"CToolBridge::Run: every process of the tool is busy - more than one build service uses it");
+			Out.Log = s.DescribeBusy();
+			return EBuildResult::Failed;
+		}
+		if (pick == SImpl::EPick::Start)
+		{
+			FString why;
+			const EStart start = s.StartWithRetry(process, epoch, why);
+			if (start == EStart::Aborted)
+			{
+				return EBuildResult::Cancelled;
+			}
+			if (start == EStart::Failed)
+			{
+				Out.Log = std::move(why);
+				return EBuildResult::Failed;
+			}
+			{
+				const std::lock_guard lock(s.Mutex);
+				process->State = EProcessState::Busy;
+			}
+		}
+
+		SToolReply reply;
+		std::filesystem::path outDir;
+		FString why;
+		const ESend sent = s.Send(*process, Request, epoch, bFirstSend, reply, outDir, why);
+		switch (sent)
+		{
+		case ESend::Replied:
+			break;
+		case ESend::Dead:
+		{
+			// Found dead before the request was written (killed while idle): replaced, no crash counted (decision 18). Twice
+			// in a row is no longer chance: the second is a crash.
+			{
+				const std::lock_guard lock(s.Mutex);
+				if (process->bListed)
+				{
+					s.Unlist(process);
+				}
+			}
+			s.Finalize(*process, 0u, false);
+			if (++deadRestarts <= 1u)
+			{
+				continue;
+			}
+			crashes.push_back(s.DescribeEnd(*process, "was gone before the request was written"));
+			Out.bCrashed = true;
+			Out.Log = FString::Join(crashes, "\n");
+			return EBuildResult::Failed;
+		}
+		case ESend::Aborted:
+			s.Release(process, false);   // aborted: finalized
+			return EBuildResult::Cancelled;
+		case ESend::TimedOut:
+		{
+			{
+				const std::lock_guard lock(s.Mutex);
+				++s.Counters.Timeouts;
+				if (process->bListed)
+				{
+					s.Unlist(process);
+				}
+			}
+			s.Finalize(*process, 0u, true);
+			uint32 timeoutSec = 0u;
+			{
+				const std::lock_guard lock(s.Mutex);
+				timeoutSec = s.Config.TimeoutMs / 1000u;
+			}
+			Out.Log = s.DescribeEnd(*process, FString::Format("did not answer within {} s ([Tools] ToolTimeoutSec) and was killed; the request is not "
+				"retried", timeoutSec).View());
+			return EBuildResult::Failed;
+		}
+		case ESend::Broken:
+		{
+			{
+				const std::lock_guard lock(s.Mutex);
+				if (process->bListed)
+				{
+					s.Unlist(process);
+				}
+			}
+			s.Finalize(*process, 0u, true);
+			Out.Log = FString::Format("{}\n{}", why, s.DescribeEnd(*process, "was killed"));
+			return EBuildResult::Failed;
+		}
+		case ESend::Crashed:
+		{
+			{
+				const std::lock_guard lock(s.Mutex);
+				if (process->bListed)
+				{
+					s.Unlist(process);
+				}
+			}
+			s.Finalize(*process, GetExitWaitMs(), false);
+			if (s.IsAborted(epoch))
+			{
+				return EBuildResult::Cancelled;
+			}
+			crashes.push_back(s.DescribeEnd(*process, FString::Format("ended while it exported {}", Request.Source).View()));
+			if (crashes.size() >= 2u)
+			{
+				// A second crash fails the request (decision 18).
+				Out.bCrashed = true;
+				Out.Log = FString::Join(crashes, "\n");
+				return EBuildResult::Failed;
+			}
+			{
+				const std::lock_guard lock(s.Mutex);
+				++s.Counters.Retries;
+			}
+			log::Warning(log::Assets, "{}; the request is retried once in a fresh process", crashes.back());
+			bFirstSend = false;
+			continue;
+		}
+		}
+
+		// The reply: the request's log, then its files.
+		process->TakeLines();
+		std::vector<FString> outLines;
+		std::vector<FString> errLines;
+		(void)TakeToolRequestLog(process->PendingOut, reply.Id, outLines);
+		(void)TakeToolRequestLog(process->PendingErr, reply.Id, errLines);
+		for (FString& line : errLines)
+		{
+			outLines.push_back(std::move(line));
+		}
+		Out.Log = JoinLines(outLines);
+		Out.Identity = process->Identity;
+		{
+			const std::lock_guard lock(s.Mutex);
+			++s.Counters.Exports;
+		}
+		EBuildResult result = EBuildResult::Ok;
+		if (reply.Kind == EToolReplyKind::Failed)
+		{
+			Out.Log = Out.Log.IsEmpty() ? std::move(reply.Message) : FString::Format("{}\n{}", reply.Message, Out.Log);
+			result = EBuildResult::Failed;
+		}
+		else
+		{
+			for (FString& name : reply.Files)
+			{
+				const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(outDir / name.ToPath());
+				if (!bytes)
+				{
+					Out.Files.clear();
+					Out.Log = FString::Format("{} reported {}, which is not in its export directory{}{}", s.ToolName(), name, Out.Log.IsEmpty() ? "" : "\n",
+						Out.Log);
+					result = EBuildResult::Failed;
+					break;
+				}
+				Out.Files.push_back(SToolFile { std::move(name), *bytes });
+			}
+			if (result == EBuildResult::Ok)
+			{
+				Out.Inputs = std::move(reply.Inputs);
+				Out.PassThrough = std::move(reply.PassThrough);
+				Out.Warnings = std::move(reply.Warnings);
+			}
+		}
+		if (!crashes.empty())
+		{
+			Out.Log = FString::Format("{}\n{}", FString::Join(crashes, "\n"), Out.Log);
+		}
+		FString error;
+		if (!platform::RemoveTree(outDir, &error))
+		{
+			log::Warning(log::Assets, "{}: the export directory {} could not be deleted, and is left for assets ddc gc: {}", s.ToolName(),
+				FString::FromPath(outDir), error);
+		}
+		s.Release(process, true);
+		return result;
+	}
+}
+
+void CToolBridge::Abort ()
+{
+	SImpl& s = *Impl;
+	std::vector<FProcessPtr> serving;
+	{
+		const std::lock_guard lock(s.Mutex);
+		++s.AbortEpoch;
+		for (const FProcessPtr& process : s.Processes)
+		{
+			if (process->State != EProcessState::Idle)
+			{
+				process->bAborted = true;
+				serving.push_back(process);
+			}
+		}
+	}
+	for (const FProcessPtr& process : serving)
+	{
+		// A starting one that has no process yet is killed by its starter, which sees the abort.
+		std::shared_ptr<platform::IToolPipe> pipe;
+		std::shared_ptr<platform::IToolProcess> tool;
+		{
+			const std::lock_guard lock(s.Mutex);
+			pipe = process->Pipe;
+			tool = process->Process;
+		}
+		if (pipe)
+		{
+			pipe->Close();
+		}
+		if (tool && tool->IsRunning())
+		{
+			tool->Kill();
+			s.CountKill();
+		}
+	}
+}
+
+void CToolBridge::Shutdown ()
+{
+	SImpl& s = *Impl;
+	Abort();
+	std::vector<FProcessPtr> processes;
+	std::thread idle;
+	{
+		const std::lock_guard lock(s.Mutex);
+		++s.IdleRun;
+		processes = std::move(s.Processes);
+		s.Processes.clear();
+		for (const FProcessPtr& process : processes)
+		{
+			process->bListed = false;
+		}
+		idle = std::move(s.IdleThread);
+	}
+	s.IdleWake.notify_all();
+	if (idle.joinable())
+	{
+		idle.join();
+	}
+	// Every pipe first, so the tools exit on EOF together; then each is awaited (killed past the wait) and cleaned up.
+	for (const FProcessPtr& process : processes)
+	{
+		std::shared_ptr<platform::IToolPipe> pipe;
+		{
+			const std::lock_guard lock(s.Mutex);
+			pipe = process->Pipe;
+		}
+		if (pipe)
+		{
+			pipe->Close();
+		}
+	}
+	const uint32 exitWaitMs = GetExitWaitMs();
+	for (const FProcessPtr& process : processes)
+	{
+		s.Finalize(*process, exitWaitMs, true);
+	}
+	const std::lock_guard lock(s.Mutex);
+	s.RemoveHostDirectoryIfEmpty();
+}
+
+SExternalToolCounters CToolBridge::GetCounters () const
+{
+	const std::lock_guard lock(Impl->Mutex);
+	return Impl->Counters;
+}
+
+void CToolBridge::ResetCounters ()
+{
+	const std::lock_guard lock(Impl->Mutex);
+	Impl->Counters = SExternalToolCounters {};
+}
+
+uint32 CToolBridge::KillProcesses ()
+{
+	SImpl& s = *Impl;
+	std::vector<std::shared_ptr<platform::IToolProcess>> tools;
+	{
+		const std::lock_guard lock(s.Mutex);
+		for (const FProcessPtr& process : s.Processes)
+		{
+			if (process->Process)
+			{
+				tools.push_back(process->Process);
+			}
+		}
+	}
+	uint32 killed = 0u;
+	for (const std::shared_ptr<platform::IToolProcess>& tool : tools)
+	{
+		if (tool->IsRunning())
+		{
+			tool->Kill();
+			s.CountKill();
+			++killed;
+		}
+	}
+	return killed;
+}
+
+std::vector<uint32> CToolBridge::GetProcessIds () const
+{
+	const std::lock_guard lock(Impl->Mutex);
+	std::vector<uint32> ids;
+	for (const FProcessPtr& process : Impl->Processes)
+	{
+		if (process->ProcessId != 0u)
+		{
+			ids.push_back(process->ProcessId);
+		}
+	}
+	return ids;
+}
+
+std::filesystem::path CToolBridge::GetHostDirectory (const std::filesystem::path& DdcRoot)
+{
+	// The DDC's Tmp sweep reads the decimal pid before the first '-' (DerivedDataCache.cpp): never another form.
+	return platform::NormalizePath(DdcRoot) / "Tmp" / "Tools"
+		/ FString::Format("{}-{:x}", platform::GetCurrentProcessId(), static_cast<uint64>(platform::GetProcessStartTime())).ToPath();
+}
+
+
+#if FRT_WITH_DEV_TOOLS
+void SetToolBridgeTestHooks (SToolBridgeTestHooks Hooks)
+{
+	auto hooks = std::make_shared<const SToolBridgeTestHooks>(std::move(Hooks));
+	const std::lock_guard lock(HooksMutex);
+	TestHooks = std::move(hooks);
+}
+
+void ResetToolBridgeTestHooks ()
+{
+	const std::lock_guard lock(HooksMutex);
+	TestHooks.reset();
+}
+#endif
+}

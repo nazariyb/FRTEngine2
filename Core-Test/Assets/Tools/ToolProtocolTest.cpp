@@ -17,6 +17,10 @@
 // ".." allowed (the name case accepted "a/../b"), the device check removed (the name case accepted "nul.png"), the check
 // without the superscript and console names (it accepted all five of them), the marker matched as a prefix ("end 70"
 // taken for 7), and the earlier marker not reset (the late lines of request 6 joined request 7's log).
+// - Blender's launch (BlenderTool.h, decision 23): its command line, environment rules, temporary directory and export
+//   message are one golden text that holds the BridgeVersion, so a change of any of them is seen here, beside the GUID
+//   that must move with it.
+// Seen failing (the golden): the command line without --offline-mode, and PYTHONNOUSERSITE left out, each changed the text.
 // Every configuration: no process, no seam.
 #include <gtest/gtest.h>
 
@@ -24,6 +28,7 @@
 #include <span>
 #include <vector>
 
+#include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ToolProtocol.h"
 #include "Containers/String.h"
 #include "Platform/Process.h"
@@ -452,4 +457,29 @@ TEST(ToolProtocolTest, TheLogBetweenTwoMarkersIsTheRequests)
 	ASSERT_TRUE(TakeToolRequestLog(once, 2u, log2));
 	EXPECT_EQ(log2, (std::vector<FString> { "x", "y" })) << "request 1's marker, then 2's lines";
 	EXPECT_EQ(once, (std::vector<FString> { "z" }));
+}
+
+
+// Decision 23 [40]: what a Blender process starts as and is sent, as one text holding its BridgeVersion. A change of the
+// command line, the environment rules or the export message changes this text: give BlenderTool.cpp's BridgeVersion a new
+// GUID (FRT.bat assets newguid) in the same commit, and this text with it.
+TEST(ToolProtocolTest, TheBlenderLaunchIsItsGoldenText)
+{
+	SToolLaunch launch;
+	launch.Exe = FStringView("G:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe").ToPath();
+	launch.Script = FStringView("P:\\Engine\\Tools\\Blender\\frt_export.py").ToPath();
+	launch.PipeName = "\\\\.\\pipe\\frt-4242-blender-7";
+	launch.ProcessDir = FStringView("P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7").ToPath();
+	constexpr FStringView Golden =
+		"bridge version 29cd375281df45ee96d45c66f11de24a\n"
+		"command line: G:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe --background --factory-startup --disable-autoexec --offline-mode "
+		"--python-use-system-env --python-exit-code 1 --python P:\\Engine\\Tools\\Blender\\frt_export.py -- --pipe \\\\.\\pipe\\frt-4242-blender-7\n"
+		"unset: BLENDER_USER_* BLENDER_SYSTEM_* PYTHON*\n"
+		"set: PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 BLENDER_USER_RESOURCES=P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7\\user\n"
+		"temporary directory: P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7\\temp\n"
+		"export: {\"type\":\"export\",\"id\":7,\"source\":\"P:\\\\DDC\\\\Tmp\\\\Tools\\\\4242-1dc3e1f2a3b4c5d\\\\Ship.blend\",\"out_dir\":"
+		"\"P:\\\\DDC\\\\Tmp\\\\Tools\\\\4242-1dc3e1f2a3b4c5d\\\\p7\\\\export\\\\7\",\"settings\":{\"Scene\":\"Main\",\"Collection\":\"Hull\",\"ApplyModifiers\":"
+		"\"true\",\"IncludeHidden\":\"false\"}}";
+	EXPECT_EQ(DescribeBlenderLaunch(launch), Golden);
+	EXPECT_TRUE(DescribeBlenderLaunch(launch).Contains(GetBlenderBridgeVersion().ToString().View())) << "the text holds the GUID";
 }

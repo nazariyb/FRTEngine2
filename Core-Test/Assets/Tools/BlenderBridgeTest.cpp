@@ -1,0 +1,1116 @@
+// The persistent-process model of an external tool (Assets/Tools/ToolBridge.h; M9c decisions 14 and 17-20) behind
+// CExternalTools' Blender (Assets/Tools/BlenderTool.h), run against the out-of-process fake Blender (FakeBlenderChild.h:
+// Core-Test's "fake-blender" child mode, which the locator's seam makes Blender's executable), so the bridge under test is
+// the real one. Invariants:
+// - one process serves sequential requests; it starts with decision 19's command line and environment (BLENDER_* and
+//   PYTHON* removed, PYTHONHASHSEED=0, PYTHONNOUSERSITE=1, BLENDER_USER_RESOURCES and TEMP in its own directory), and a
+//   request's log is its lines between the markers;
+// - a kill during an export retries the request once in a fresh process, which serves it, and the requests after it are
+//   served too (starts 2, retries 1, kills 1, nothing crashed): a restart loses no request; two kills in one request fail
+//   it with bCrashed and both processes' last lines; a process killed while idle is replaced with no crash counted;
+// - a tool that fails to start twice (it ends before its hello, or its hello lacks exporter arguments) is unavailable
+//   after exactly two starts, with the reason, the generation rises, and the requests after it fail at once with the
+//   IMP010 text, starting nothing; a Reconfigure tries it again;
+// - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
+//   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait, and a request made while the idle
+//   close holds the dispatch lock starts a new process and is served (no retry);
+// - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; a soft cancel
+//   (the worker's task cancelled) is never read once a request was sent: the reply arrives;
+// - the process's temporary directory stays between two requests that write into it; each request directory is deleted
+//   after its reply, one whose delete is refused is logged and left, the serials are never reused, and the process
+//   directory and the bridge's own go once the process exited;
+// - with two processes, two requests run at once in two processes (never more), idle exit is per process, and a kill of
+//   one process retries its request only;
+// - a busy bridge (more requests than processes) asserts in dev and fails otherwise; a client posing as the tool (another
+//   process id) is refused, and a tool that connects before the host waits is served.
+// BlenderBridgeTest.Real* run the real Blender the engine finds (decision 15), headless, and skip without one ("Blender
+// not found (I29): <reason>"), a skip that fails the gate on PC-ROG; see their own comment below.
+// Dev builds (the locator's seam; the busy case runs in every configuration on a bridge of its own). Every case's TearDown
+// resets the tools. Scratch goes below FRT_USER_DATA_DIR when it is set, else the temporary folder.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Tools/FakeBlenderChild.h"
+#include "Assets/Tools/FakeExternalTool.h"
+#include "Log/LogCapture.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <future>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <thread>
+#include <vector>
+
+#include "Assets/Tools/BlenderTool.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
+#include "Assets/Tools/ToolProtocol.h"
+#include "BuildConfig.h"
+#include "Containers/String.h"
+#include "Containers/WideString.h"
+#include "EnginePaths.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Module.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+#include "TestCommon.h"
+
+#include <Windows.h>
+#include <TlHelp32.h>
+
+using namespace frt;
+using namespace frt::assets;
+using namespace std::chrono_literals;
+
+
+namespace
+{
+// Where a test's scratch goes: FRT_USER_DATA_DIR's folder when the run sets one (so nothing of it lands in %TEMP%), else the
+// temporary folder.
+std::filesystem::path ScratchBase ()
+{
+	if (std::filesystem::path dir = platform::GetEnvironmentPath("FRT_USER_DATA_DIR"); !dir.empty())
+	{
+		return dir;
+	}
+	std::error_code ec;
+	return std::filesystem::temp_directory_path(ec);
+}
+
+std::filesystem::path MakeTestDir (FStringView Suite)
+{
+	const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+	std::filesystem::path dir = ScratchBase() / FString::Format("{} Блендер {}", Suite, platform::GetCurrentProcessId()).ToPath()
+		/ FStringView(test->name()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	return dir;
+}
+
+void RemoveTestDir (const std::filesystem::path& Dir)
+{
+	std::error_code ec;
+	std::filesystem::remove_all(Dir, ec);
+	std::filesystem::remove(Dir.parent_path(), ec);   // only when it is empty
+}
+
+// Ends a process this test's bridge started, as a crash or a user would: TerminateProcess, then its exit.
+bool TerminateById (uint32 ProcessId)
+{
+	const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, ProcessId);
+	if (process == nullptr)
+	{
+		return false;
+	}
+	const bool bDone = TerminateProcess(process, 0xDEADu) != 0 && WaitForSingleObject(process, 10000u) == WAIT_OBJECT_0;
+	CloseHandle(process);
+	return bDone;
+}
+
+bool WaitGone (uint32 ProcessId, std::chrono::milliseconds Timeout = 60s)
+{
+	return test::WaitUntil([ProcessId] { return !platform::IsProcessAlive(ProcessId); }, Timeout);
+}
+
+SToolRequest MakeRequest (const std::filesystem::path& Source, uint32 DelayMs = 0u, bool bCrash = false, bool bFresh = false)
+{
+	SToolRequest request;
+	request.Tool = "Blender";
+	request.Source = FString::FromPath(Source);
+	request.Settings = { { "ApplyModifiers", "true" }, { "IncludeHidden", "false" } };
+	request.DebugDelayMs = DelayMs;
+	request.bDebugCrash = bCrash;
+	request.bFreshProcess = bFresh;
+	return request;
+}
+
+std::vector<FString> ListNames (const std::filesystem::path& Dir)
+{
+	std::vector<FString> names;
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(Dir, ec), end; !ec && it != end; it.increment(ec))
+	{
+		names.push_back(FString::FromPath(it->path().lexically_relative(Dir), EPathStyle::Generic));
+	}
+	std::sort(names.begin(), names.end());
+	return names;
+}
+
+FString AsText (const std::vector<uint8>& Bytes)
+{
+	return FString(FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size())));
+}
+
+// <DdcRoot>/Tmp/Tools/<this process>-<start>/: the bridge's directory, and its process directories.
+std::filesystem::path HostDir (const std::filesystem::path& Ddc)
+{
+	return CToolBridge::GetHostDirectory(Ddc);
+}
+
+std::vector<std::filesystem::path> ProcessDirs (const std::filesystem::path& Ddc)
+{
+	std::vector<std::filesystem::path> dirs;
+	std::error_code ec;
+	for (std::filesystem::directory_iterator it(HostDir(Ddc), ec), end; !ec && it != end; it.increment(ec))
+	{
+		dirs.push_back(it->path());
+	}
+	return dirs;
+}
+}
+
+
+#if FRT_WITH_DEV_TOOLS
+class BlenderBridgeTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		CExternalTools::Get().ResetForTest();
+		Dir = MakeTestDir("BB");
+		Ddc = Dir / FStringView("ДДК").ToPath();
+		Source = Dir / FStringView("Корабель.blend").ToPath();
+		ASSERT_TRUE(platform::WriteFileText(Source, "BLENDER-v403 a fake source the fake never reads"));
+		Fake.emplace(Dir / "control");
+		Configure();
+		CExternalTools::Get().SetLocatorRootsForTest(Fake->MakeRoots());
+		SToolBridgeTestHooks hooks;
+		hooks.ExitWaitMs = 3000u;
+		SetToolBridgeTestHooks(std::move(hooks));
+	}
+
+	void TearDown () override
+	{
+		CExternalTools::Get().ResetForTest();
+		RemoveTestDir(Dir);
+	}
+
+	void Configure (uint32 Processes = 1u, uint32 IdleExitSec = 300u, uint32 TimeoutSec = 600u)
+	{
+		SToolSettings settings;
+		settings.BlenderProcesses = Processes;
+		settings.IdleExitSec = IdleExitSec;
+		settings.TimeoutSec = TimeoutSec;
+		settings.DdcRoot = Ddc;
+		CExternalTools::Get().Reconfigure(settings);
+	}
+
+	EBuildResult Run (SToolResult& Out, uint32 DelayMs = 0u, bool bCrash = false, bool bFresh = false)
+	{
+		return CExternalTools::Get().Run(MakeRequest(Source, DelayMs, bCrash, bFresh), Out);
+	}
+
+	static SExternalToolCounters Counters ()
+	{
+		return CExternalTools::Get().GetCounters();
+	}
+
+	std::filesystem::path Dir;
+	std::filesystem::path Ddc;
+	std::filesystem::path Source;
+	std::optional<test::CFakeBlender> Fake;
+};
+
+
+// One process serves sequential requests, started as decision 19 says, each request's log its own lines.
+TEST_F(BlenderBridgeTest, OneProcessServesSequentialRequests)
+{
+	// What the bridge must remove from the environment it passes on: set here, restored after.
+	ASSERT_TRUE(platform::SetEnvironmentValue("PYTHONPATH", "C:/Somewhere/Python"));
+	ASSERT_TRUE(platform::SetEnvironmentValue("Blender_System_Scripts", "C:/Somewhere/Scripts"));   // any case
+	ASSERT_TRUE(platform::SetEnvironmentValue("BLENDER_USER_CONFIG", "C:/Somewhere/Config"));
+	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
+	ASSERT_TRUE(status.bAvailable) << status.Reason.CStr();
+	EXPECT_EQ(status.Exe, FString::FromPath(platform::NormalizePath(platform::GetExecutablePath()), EPathStyle::Generic));
+	std::vector<SToolResult> results(3u);
+	for (SToolResult& result : results)
+	{
+		ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	}
+	(void)platform::SetEnvironmentValue("PYTHONPATH", "");
+	(void)platform::SetEnvironmentValue("Blender_System_Scripts", "");
+	(void)platform::SetEnvironmentValue("BLENDER_USER_CONFIG", "");
+
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "one process";
+	EXPECT_EQ(Counters().Starts, 1u);
+	EXPECT_EQ(Counters().Exports, 3u);
+	EXPECT_EQ(Counters().Retries, 0u);
+	for (const SToolResult& result : results)
+	{
+		ASSERT_EQ(result.Files.size(), 3u);
+		EXPECT_EQ(result.Files[0].Name, "export.bin");
+		EXPECT_EQ(AsText(result.Files[0].Bytes), "BIN0");
+		EXPECT_EQ(result.Files[1].Name, "export.gltf");
+		EXPECT_TRUE(AsText(result.Files[1].Bytes).Contains("Корабель.blend")) << AsText(result.Files[1].Bytes).CStr();
+		EXPECT_EQ(result.Files[2].Name, "tex.png");
+		EXPECT_EQ(result.Identity.Version, "4.5.3 0123456789ab io_scene_gltf2 4.5.47");
+		EXPECT_EQ(result.Identity.BridgeVersion, GetBlenderBridgeVersion());
+		EXPECT_EQ(result.Identity.ScriptHash, status.ScriptHash) << "the script the process read";
+		EXPECT_FALSE(result.bCrashed);
+		ASSERT_EQ(result.Warnings.size(), 1u);
+		// Its own lines, both streams, no marker and nothing of another request.
+		EXPECT_TRUE(result.Log.Contains("fake-blender: exporting")) << result.Log.CStr();
+		EXPECT_TRUE(result.Log.Contains("fake-blender: a warning of request")) << result.Log.CStr();
+		EXPECT_FALSE(result.Log.Contains("[frt-export] end")) << result.Log.CStr();
+		EXPECT_FALSE(result.Log.Contains("starts (pid")) << "the start's line is no request's: " << result.Log.CStr();
+	}
+	EXPECT_NE(results[0].Log, results[1].Log) << "each request's own marker";
+
+	const std::optional<FString> launch = Fake->ReadLaunch(1u);
+	ASSERT_TRUE(launch.has_value());
+	const std::filesystem::path process = ProcessDirs(Ddc).at(0u);
+	const FString script = FString::FromPath(GetBlenderExportScript());
+	FString expected = FString::Format("--background\n--factory-startup\n--disable-autoexec\n--offline-mode\n--python-use-system-env\n"
+		"--python-exit-code\n1\n--python\n{}\n--\n--pipe\n", script);
+	EXPECT_TRUE(launch->Contains(expected.View())) << launch->CStr();
+	EXPECT_TRUE(launch->Contains("\nenv PYTHONHASHSEED=0\n")) << launch->CStr();
+	EXPECT_TRUE(launch->Contains("\nenv PYTHONNOUSERSITE=1\n")) << launch->CStr();
+	EXPECT_TRUE(launch->Contains(FString::Format("\nenv BLENDER_USER_RESOURCES={}\n", FString::FromPath(process / "user")).View())) << launch->CStr();
+	EXPECT_TRUE(launch->Contains(FString::Format("\nenv TEMP={}\n", FString::FromPath(process / "temp")).View())) << launch->CStr();
+	EXPECT_EQ(process, platform::NormalizePath(process)) << "the process directory is a normal path";
+	EXPECT_FALSE(launch->Contains("inherited ")) << "BLENDER_* and PYTHON* are removed: " << launch->CStr();
+	EXPECT_TRUE(FString::FromPath(process.filename()).StartsWith("p"));
+	EXPECT_TRUE(ListNames(process / "export").empty()) << "each request's directory went after its reply";
+}
+
+// The row's "a Blender restart mid-session loses no request" (decision 18): a kill during an export retries it once in a
+// fresh process, and the three requests made after it are served.
+TEST_F(BlenderBridgeTest, AKillDuringAnExportRetriesOnceAndTheRequestsAfterItComplete)
+{
+	std::vector<SToolResult> results(4u);
+	std::vector<EBuildResult> answers(4u, EBuildResult::Failed);
+	std::jthread caller([&] ()
+	{
+		for (size_t i = 0u; i < results.size(); ++i)
+		{
+			answers[i] = Run(results[i], i == 0u ? 1500u : 0u);
+		}
+	});
+	const std::optional<uint64> first = Fake->WaitAnyExporting();
+	ASSERT_TRUE(first.has_value());
+	EXPECT_EQ(CExternalTools::Get().KillProcessesForTest(), 1u);
+	caller.join();
+	for (size_t i = 0u; i < results.size(); ++i)
+	{
+		EXPECT_EQ(answers[i], EBuildResult::Ok) << i << ": " << results[i].Log.CStr();
+		EXPECT_FALSE(results[i].bCrashed);
+		EXPECT_EQ(results[i].Files.size(), 3u);
+	}
+	EXPECT_TRUE(results[0].Log.Contains("ended while it exported")) << "the retried one says what happened: " << results[0].Log.CStr();
+	const SExternalToolCounters counters = Counters();
+	EXPECT_EQ(counters.Starts, 2u);
+	EXPECT_EQ(counters.Retries, 1u);
+	EXPECT_EQ(counters.Kills, 1u);
+	EXPECT_EQ(counters.Exports, 4u) << "the killed export never replied; its retry and the three after it did";
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+}
+
+// Decision 18: a second crash of one request fails it, with bCrashed and both processes' last lines.
+TEST_F(BlenderBridgeTest, TwoKillsInOneRequestFailItWithBothProcessesLastLines)
+{
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Ok;
+	std::jthread caller([&] () { answer = Run(result, 2000u); });
+	std::vector<uint32> killed;
+	for (int kill = 0; kill < 2; ++kill)
+	{
+		const std::optional<uint64> id = Fake->WaitAnyExporting();
+		ASSERT_TRUE(id.has_value());
+		const std::optional<uint32> pid = Fake->WaitExporting(*id);
+		ASSERT_TRUE(pid.has_value());
+		killed.push_back(*pid);
+		(void)std::filesystem::remove(Fake->GetControl() / FString::Format("exporting-{}", *id).ToPath());
+		EXPECT_EQ(CExternalTools::Get().KillProcessesForTest(), 1u);
+	}
+	caller.join();
+	EXPECT_EQ(answer, EBuildResult::Failed);
+	EXPECT_TRUE(result.bCrashed);
+	EXPECT_TRUE(result.Files.empty());
+	for (const uint32 pid : killed)
+	{
+		EXPECT_TRUE(result.Log.Contains(FString::Format("process {} ended while it exported", pid).View())) << pid << ": " << result.Log.CStr();
+	}
+	EXPECT_TRUE(result.Log.Contains("fake-blender: exporting")) << "their last lines: " << result.Log.CStr();
+	EXPECT_EQ(Counters().Starts, 2u);
+	EXPECT_EQ(Counters().Retries, 1u);
+	EXPECT_EQ(Counters().Kills, 2u);
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "a crash is the file's, not the tool's";
+}
+
+// Decision 18 [42]: a process found dead before the request was written is replaced, and no crash is counted.
+TEST_F(BlenderBridgeTest, AProcessKilledWhileIdleIsReplacedWithoutACrash)
+{
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(CExternalTools::Get().KillProcessesForTest(), 1u);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_FALSE(result.Log.Contains("ended while it exported")) << result.Log.CStr();
+	EXPECT_EQ(Counters().Starts, 2u);
+	EXPECT_EQ(Counters().Retries, 0u) << "a process killed while idle is no crash of the request";
+	EXPECT_EQ(Fake->GetExports(), 2u);
+}
+
+// Decision 18 [42]: a tool that cannot start twice is unavailable after exactly two starts; the generation rises, the
+// requests after it fail at once with the IMP010 text and start nothing; a Reconfigure tries again.
+TEST_F(BlenderBridgeTest, AToolThatEndsBeforeItsHelloTwiceIsUnavailableAfterExactlyTwoStarts)
+{
+	Fake->Set("exit-before-connect", "1");
+	Fake->Set("exit-before-hello", "2");
+	CExternalTools& tools = CExternalTools::Get();
+	const SToolStatus before = tools.GetStatus("Blender");
+	ASSERT_TRUE(before.bAvailable);
+	SToolResult result;
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	EXPECT_LT(std::chrono::steady_clock::now() - started, 50s) << "an exit is seen at once, not after the 60 s connect wait";
+	EXPECT_FALSE(result.bCrashed) << "a start failure is the tool's, not the file's";
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Counters().StartFailures, 2u);
+	const SToolStatus after = tools.GetStatus("Blender");
+	EXPECT_FALSE(after.bAvailable);
+	const FString why = DescribeToolUnavailable(after);
+	EXPECT_TRUE(why.Contains("could not start")) << why.CStr();
+	EXPECT_TRUE(why.Contains("before its hello")) << why.CStr();
+	EXPECT_TRUE(why.Contains("told to exit before its hello")) << "its last lines: " << why.CStr();
+	EXPECT_GT(after.Generation, before.Generation);
+	EXPECT_EQ(result.Log, why);
+	for (int queued = 0; queued < 3; ++queued)
+	{
+		EXPECT_EQ(Run(result), EBuildResult::Failed);
+		EXPECT_EQ(result.Log, why) << "the IMP010 text, at once";
+	}
+	EXPECT_EQ(Fake->GetStarts(), 2u) << "nothing started after the second failure";
+	EXPECT_FALSE(tools.EnsureIdentity("Blender").has_value());
+
+	Fake->Set("exit-before-connect", "");
+	Fake->Set("exit-before-hello", "");
+	Configure();
+	EXPECT_TRUE(tools.GetStatus("Blender").bAvailable) << "a Reconfigure tries again";
+	EXPECT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 3u);
+}
+
+// Decision 18: a hello that lacks exporter arguments is a start failure; twice, and the tool is unavailable, the list in
+// its reason.
+TEST_F(BlenderBridgeTest, MissingExporterArgumentsMakeTheToolUnavailableWithTheList)
+{
+	Fake->Set("missing", "export_keep_originals,will_save_settings");
+	SToolResult result;
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
+	EXPECT_FALSE(status.bAvailable);
+	EXPECT_TRUE(status.Reason.Contains("lacks export_keep_originals, will_save_settings")) << status.Reason.CStr();
+	EXPECT_TRUE(status.Reason.StartsWith("Blender at ")) << status.Reason.CStr();
+}
+
+// Decision 18: a hang is killed at ToolTimeoutSec and fails without a retry; the next request starts a fresh process.
+TEST_F(BlenderBridgeTest, AHangIsKilledAtTheTimeoutWithoutARetry)
+{
+	Configure(1u, 300u, 1u);
+	Fake->Set("hang-exports", "1");
+	SToolResult result;
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	EXPECT_LT(std::chrono::steady_clock::now() - started, 15s);
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_TRUE(result.Log.Contains("did not answer within 1 s")) << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains("fake-blender: exporting")) << "its last lines: " << result.Log.CStr();
+	EXPECT_EQ(Counters().Timeouts, 1u);
+	EXPECT_EQ(Counters().Kills, 1u);
+	EXPECT_EQ(Counters().Retries, 0u);
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "not retried";
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u) << "the next request starts a fresh process";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+}
+
+// Decision 18: IdleExitSec after its last reply the pipe closes and the process exits on that EOF (no kill), its
+// directories go; the next request starts one again.
+TEST_F(BlenderBridgeTest, AnIdleProcessExitsAtItsDeadline)
+{
+	Configure(1u, 1u);
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	const std::optional<uint64> id = Fake->WaitAnyExporting(0ms);
+	ASSERT_TRUE(id.has_value());
+	const std::optional<uint32> pid = Fake->WaitExporting(*id);
+	ASSERT_TRUE(pid.has_value());
+	EXPECT_TRUE(platform::IsProcessAlive(*pid));
+	const auto replied = std::chrono::steady_clock::now();
+	ASSERT_TRUE(WaitGone(*pid));
+	EXPECT_GE(std::chrono::steady_clock::now() - replied, 500ms) << "not before its idle time";
+	EXPECT_EQ(Counters().Kills, 0u) << "it exited on EOF";
+	EXPECT_TRUE(test::WaitUntil([&] { return !std::filesystem::exists(HostDir(Ddc)); }, 10s)) << "its directories went";
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+}
+
+// Decision 18 [69]: a request made while the idle close holds the dispatch lock starts a new process and is served, with no
+// retry (the closing process is never given a request).
+TEST_F(BlenderBridgeTest, ARequestMadeAtTheIdleCloseStartsANewProcessAndIsServed)
+{
+	Configure(1u, 1u);
+	// Shared with the hooks, which the bridge's threads may still hold after this body ends.
+	struct SRace
+	{
+		std::atomic<bool> bTaken = false;
+		std::atomic<bool> bStarted = false;   // Racer is set
+		std::mutex Mutex;
+		std::condition_variable Wake;
+		bool bEntered = false;
+		SToolResult Raced;
+		EBuildResult Answer = EBuildResult::Failed;
+		std::jthread Racer;
+	};
+	const auto race = std::make_shared<SRace>();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnRunEntered = [race] ()
+	{
+		const std::lock_guard lock(race->Mutex);
+		race->bEntered = true;
+		race->Wake.notify_all();
+	};
+	hooks.OnIdleClose = [this, race] ()
+	{
+		if (race->bTaken.exchange(true))
+		{
+			return;
+		}
+		{
+			const std::lock_guard lock(race->Mutex);
+			race->bEntered = false;
+		}
+		race->Racer = std::jthread([this, race] () { race->Answer = Run(race->Raced); });
+		race->bStarted = true;
+		// The request has entered Run and is about to wait for the dispatch lock this close holds.
+		std::unique_lock lock(race->Mutex);
+		race->Wake.wait_for(lock, 10s, [&] { return race->bEntered; });
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_TRUE(test::WaitUntil([&] { return race->bTaken.load(); }, 60s)) << "the idle close came";
+	ASSERT_TRUE(test::WaitUntil([&] { return race->bStarted.load(); }, 60s));
+	race->Racer.join();
+	ResetToolBridgeTestHooks();
+	EXPECT_EQ(race->Answer, EBuildResult::Ok) << race->Raced.Log.CStr();
+	EXPECT_FALSE(race->Raced.bCrashed);
+	EXPECT_EQ(Counters().Retries, 0u) << "the closing process was never given the request";
+	EXPECT_EQ(Fake->GetStarts(), 2u) << "a new process served it";
+	EXPECT_EQ(Counters().Kills, 0u);
+}
+
+// Decision 18 [53]: a process that ignores EOF is killed after the exit wait (here shortened to 0.5 s).
+TEST_F(BlenderBridgeTest, AProcessThatIgnoresEofIsKilledAfterTheExitWait)
+{
+	Configure(1u, 1u);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 500u;
+	SetToolBridgeTestHooks(std::move(hooks));
+	Fake->Set("ignore-eof", "1");
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	const std::optional<uint32> pid = Fake->WaitExporting(Fake->WaitAnyExporting(0ms).value_or(0u));
+	ASSERT_TRUE(pid.has_value());
+	ASSERT_TRUE(WaitGone(*pid));
+	EXPECT_TRUE(test::WaitUntil([] { return CExternalTools::Get().GetCounters().Kills == 1u; }, 5s)) << "killed past its wait";
+}
+
+// Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,
+// nothing is retried.
+TEST_F(BlenderBridgeTest, AbortRunningCancelsAnExportInFlightWithinASecond)
+{
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Ok;
+	std::chrono::steady_clock::time_point returned;
+	std::jthread caller([&] ()
+	{
+		answer = Run(result, 20000u);
+		returned = std::chrono::steady_clock::now();
+	});
+	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	const auto aborted = std::chrono::steady_clock::now();
+	CExternalTools::Get().AbortRunning();
+	caller.join();
+	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_LT(returned - aborted, 1s);
+	EXPECT_EQ(Counters().Kills, 1u);
+	EXPECT_EQ(Counters().Retries, 0u);
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "nothing retried";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
+}
+
+// Decision 18: a soft cancel - the worker's task cancelled after the request was sent - is never read by the bridge: the
+// reply arrives, and the run is Ok with its files.
+TEST_F(BlenderBridgeTest, ASoftCancelAfterTheRequestWasSentLetsTheReplyArrive)
+{
+	FRT_TEST_MEMORY_POOL();
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const uint64 group = pool.CreateCancelGroup();
+	std::atomic<bool> bDone = false;
+	std::atomic<bool> bSawCancel = false;
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Failed;
+	pool.Submit(jobs::EWorkPriority::Normal, group, [&] ()
+	{
+		answer = Run(result, 1500u);
+		bSawCancel = jobs::CWorkerPool::IsCancelled();
+		bDone = true;
+	});
+	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	pool.Cancel(group);
+	ASSERT_TRUE(pool.PumpUntil([&] { return bDone.load(); }, 30.0));
+	EXPECT_TRUE(bSawCancel) << "the premise: the task was cancelled while its request ran";
+	EXPECT_EQ(answer, EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(result.Files.size(), 3u);
+	EXPECT_EQ(Counters().Kills, 0u);
+}
+
+// Decision 19 [93]: the process's temporary directory lives as long as the process: two requests that write into %TEMP%
+// both succeed, and what the first wrote is still there when the second comes.
+TEST_F(BlenderBridgeTest, TwoRequestsWritingIntoTempBothSucceedAndTheTempDirectoryStays)
+{
+	Fake->Set("temp-write", "1");
+	SToolResult first;
+	ASSERT_EQ(Run(first), EBuildResult::Ok) << first.Log.CStr();
+	const std::optional<uint64> firstId = Fake->WaitAnyExporting(0ms);
+	ASSERT_TRUE(firstId.has_value());
+	const std::filesystem::path process = ProcessDirs(Ddc).at(0u);
+	EXPECT_TRUE(std::filesystem::exists(process / "temp" / FString::Format("fake-export-{}.tmp", *firstId).ToPath()))
+		<< "temp/ holds the first export's file between the two";
+	SToolResult second;
+	ASSERT_EQ(Run(second), EBuildResult::Ok) << second.Log.CStr();
+	const std::optional<FString> record = Fake->ReadTempRecord(*firstId + 1u);
+	ASSERT_TRUE(record.has_value());
+	EXPECT_EQ(*record, FString::Format("{}\nexists\n", FString::FromPath(process / "temp")));
+	EXPECT_EQ(Fake->GetStarts(), 1u);
+}
+
+// Decision 19 [38]: each request's directory goes after its reply, a refused delete is logged and left, serials are never
+// reused, and the process directory (with what was left) and the bridge's own go once the process exited.
+TEST_F(BlenderBridgeTest, RequestDirectoriesGoAfterTheReplyAndTheProcessDirectoryAfterTheExit)
+{
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	const std::filesystem::path process = ProcessDirs(Ddc).at(0u);
+	EXPECT_TRUE(ListNames(process / "export").empty());
+
+	Fake->Set("keep-open", "1");
+	test::CLogCapture capture;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	std::vector<FString> left = ListNames(process / "export");
+	ASSERT_FALSE(left.empty()) << "the refused delete left its directory";
+	const FString heldSerial = FString::FromPath(std::filesystem::path(left[0].ToPath()).begin()->native());
+	size_t warnings = 0u;
+	for (const FString& line : capture.GetLines())
+	{
+		warnings += line.Contains("could not be deleted, and is left for assets ddc gc") ? 1u : 0u;
+	}
+	EXPECT_EQ(warnings, 1u) << "logged once, never retried";
+	Fake->Set("keep-open", "");
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	left = ListNames(process / "export");
+	EXPECT_TRUE(std::find_if(left.begin(), left.end(), [&] (const FString& Name) { return Name.StartsWith(heldSerial.View()); }) != left.end());
+	EXPECT_EQ(Fake->GetExports(), 3u);
+	std::set<FString> serials;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(Fake->GetControl()))
+	{
+		const FString name = FString::FromPath(entry.path().filename());
+		if (name.StartsWith("exporting-"))
+		{
+			serials.insert(name);
+		}
+	}
+	EXPECT_EQ(serials.size(), 3u) << "three requests, three serials";
+
+	CExternalTools::Get().Shutdown();
+	EXPECT_FALSE(std::filesystem::exists(process)) << "the process directory went once it exited";
+	EXPECT_FALSE(std::filesystem::exists(HostDir(Ddc))) << "and the bridge's own";
+}
+
+// [8]: with BlenderProcesses = 2 two requests run at once in two processes (never three), idle exit is per process, and a
+// kill of one process retries its request and leaves the other's untouched.
+TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyItsOwn)
+{
+	Configure(2u, 2u);
+	ASSERT_EQ(CExternalTools::Get().GetStatus("Blender").ProcessLimit, 2u);
+	SToolResult a;
+	SToolResult b;
+	EBuildResult answerA = EBuildResult::Failed;
+	EBuildResult answerB = EBuildResult::Failed;
+	{
+		std::jthread first([&] () { answerA = Run(a, 200u); });
+		std::jthread second([&] () { answerB = Run(b, 1700u); });
+		first.join();
+		second.join();
+	}
+	ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
+	ASSERT_EQ(answerB, EBuildResult::Ok) << b.Log.CStr();
+	EXPECT_EQ(Fake->GetPeakConcurrency(), 2u) << "two at once, in two processes";
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	const std::vector<test::SFakeBlenderSpan> spans = Fake->GetSpans();
+	ASSERT_EQ(spans.size(), 2u);
+	EXPECT_NE(spans[0].ProcessId, spans[1].ProcessId);
+	// Idle exit per process: the short one's process idles first, and exits while the long one's still runs.
+	const test::SFakeBlenderSpan& shortSpan = spans[0].End < spans[1].End ? spans[0] : spans[1];
+	const test::SFakeBlenderSpan& longSpan = spans[0].End < spans[1].End ? spans[1] : spans[0];
+	ASSERT_TRUE(WaitGone(shortSpan.ProcessId));
+	EXPECT_TRUE(platform::IsProcessAlive(longSpan.ProcessId)) << "its own deadline is later";
+	ASSERT_TRUE(WaitGone(longSpan.ProcessId));
+
+	// A kill of one process: its request is retried, the other's is untouched.
+	{
+		std::jthread first([&] () { answerA = Run(a, 3000u); });
+		std::jthread second([&] () { answerB = Run(b, 3000u); });
+		std::optional<uint32> victim;
+		const bool bBoth = test::WaitUntil([&] ()
+		{
+			std::vector<uint32> pids;
+			std::error_code ec;
+			for (std::filesystem::directory_iterator it(Fake->GetControl(), ec), end; !ec && it != end; it.increment(ec))
+			{
+				const FString name = FString::FromPath(it->path().filename());
+				const std::optional<uint64> id = name.StartsWith("exporting-") ? name.View().RightChop(10u).TryParse<uint64>() : std::nullopt;
+				if (id && *id > (std::max)(shortSpan.Id, longSpan.Id))
+				{
+					if (const std::optional<uint32> pid = Fake->WaitExporting(*id, 0ms))
+					{
+						pids.push_back(*pid);
+					}
+				}
+			}
+			if (pids.size() == 2u)
+			{
+				victim = (std::min)(pids[0], pids[1]);
+			}
+			return victim.has_value();
+		}, 60s);
+		const bool bKilled = bBoth && TerminateById(*victim);
+		first.join();
+		second.join();
+		ASSERT_TRUE(bBoth) << "two requests in two processes; starts " << Fake->GetStarts() << ", A: " << a.Log.CStr() << "\nB: " << b.Log.CStr();
+		EXPECT_TRUE(bKilled);
+		ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
+		ASSERT_EQ(answerB, EBuildResult::Ok) << b.Log.CStr();
+		const FString ended = FString::Format("process {} ended while it exported", *victim);
+		EXPECT_NE(a.Log.Contains(ended.View()), b.Log.Contains(ended.View())) << "exactly one request was retried";
+	}
+	EXPECT_EQ(Counters().Retries, 1u);
+	EXPECT_EQ(Fake->GetStarts(), 5u) << "two, two after the idle exits, one retry";
+	EXPECT_LE(Fake->GetPeakConcurrency(), 2u) << "never three at once";
+}
+
+// Decision 20 [53]: a client posing as the tool - another process opening the pipe first - is refused, and the tool's own
+// process is then served; a tool that connects before the host waits is served too [102].
+TEST_F(BlenderBridgeTest, AClientPosingAsTheToolIsRefusedAndAnEarlyOneIsServed)
+{
+	HANDLE impostor = INVALID_HANDLE_VALUE;
+	Fake->Set("connect-delay-ms", "500");   // so this process opens the pipe first
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnSpawned = [&] (uint32, FStringView Pipe)
+	{
+		// This process (not the spawned one) opens the pipe before the bridge waits for its client.
+		impostor = CreateFileW(FWideString(Pipe).CStr(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
+		if (impostor != INVALID_HANDLE_VALUE)
+		{
+			const char bogus[] = "\x10\0\0\0{\"type\":\"hello\"}";
+			DWORD written = 0u;
+			WriteFile(impostor, bogus, sizeof(bogus) - 1u, &written, nullptr);
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_NE(impostor, INVALID_HANDLE_VALUE) << "the premise: the impostor opened the pipe";
+	DWORD available = 0u;
+	EXPECT_FALSE(PeekNamedPipe(impostor, nullptr, 0u, nullptr, &available, nullptr)) << "the impostor was disconnected";
+	CloseHandle(impostor);
+	EXPECT_EQ(Fake->GetStarts(), 1u);
+	EXPECT_EQ(Counters().StartFailures, 0u);
+	EXPECT_EQ(result.Identity.Version, "4.5.3 0123456789ab io_scene_gltf2 4.5.47") << "the tool's own hello, not the impostor's";
+
+	// Early: the bridge waits only once the tool has connected (ERROR_PIPE_CONNECTED).
+	CExternalTools::Get().Shutdown();
+	SToolBridgeTestHooks early;
+	early.OnSpawned = [this] (uint32 ProcessId, FStringView) { (void)Fake->WaitConnected(ProcessId); };
+	SetToolBridgeTestHooks(std::move(early));
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+}
+#endif
+
+
+// Decision 14 [30]: the bridge never queues - a request that finds every process busy (two callers on a one-process bridge)
+// is a programming error: it asserts in dev, and fails otherwise. A bridge of its own (every configuration).
+namespace
+{
+void RunBusyBridge (const std::filesystem::path& Dir, SToolResult& Second, EBuildResult& SecondAnswer)
+{
+	test::CFakeBlender fake(Dir / "control");
+	CToolBridge bridge(MakeBlenderBridgeDesc());
+	SToolBridgeConfig config;
+	config.Exe = platform::GetExecutablePath();
+	config.PrependArguments = fake.GetPrependArguments();
+	config.DdcRoot = Dir / "ddc";
+	bridge.Configure(config);
+	SToolResult first;
+	std::jthread caller([&] () { (void)bridge.Run(MakeRequest(Dir / "a.blend", 3000u), first); });
+	(void)fake.WaitAnyExporting();
+	SecondAnswer = bridge.Run(MakeRequest(Dir / "b.blend"), Second);
+	caller.join();
+	bridge.Shutdown();
+}
+}
+
+TEST(BlenderBridgeDeathTest, ABusyBridgeAssertsInDevAndFailsOtherwise)
+{
+	// Not by process id: the death test's child, which runs this body too, makes the same folder, and this process removes it.
+	const std::filesystem::path dir = ScratchBase() / FStringView("BBD Блендер").ToPath();
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+		std::filesystem::create_directories(dir, ec);
+	}
+	SToolResult second;
+	EBuildResult answer = EBuildResult::Ok;
+#if FRT_ASSERTIONS_ENABLED
+	EXPECT_DEATH(RunBusyBridge(dir, second, answer), "ASSERT FAILED");
+#else
+	RunBusyBridge(dir, second, answer);
+	EXPECT_EQ(answer, EBuildResult::Failed);
+	EXPECT_TRUE(second.Log.Contains("is busy: more than one build service uses it")) << second.Log.CStr();
+#endif
+	// The child's fake ended with it (its job): its files may still be closing.
+	(void)test::WaitUntil([&dir] { std::error_code ec; std::filesystem::remove_all(dir, ec); return !std::filesystem::exists(dir); }, 10s);
+}
+
+
+// ---------------- The real Blender ----------------
+//
+// BlenderBridgeTest.Real*: the Blender this PC has, found as the engine finds it ([Tools] BlenderExe, Program Files, Steam;
+// decision 15: the locator's seam is withdrawn), run headless through the real bridge. Each skips with "Blender not found
+// (I29): <reason>" when there is none; on PC-ROG that skip fails the gate. The fixtures come from
+// Tools/Blender/Tests/make_fixtures.py, made once per run by the first Real case, in a private folder with a private
+// BLENDER_USER_RESOURCES and TEMP (decision 19). Assertions are shapes and relations, never Blender's own version or bytes
+// [97]. They print what T's result quotes: the cold and warm start's hello times, one export's time, the crash's elapsed
+// time and open_mainfile's load time of the largest fixture.
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// The real-Blender cases' shared fixtures: made once, by the first case that needs them.
+struct SRealFixtures
+{
+	std::filesystem::path Dir;
+	std::filesystem::path Exe;
+	FString Error;
+
+	// They go with the process (Core-Test runs the suite once).
+	~SRealFixtures ()
+	{
+		std::error_code ec;
+		if (!Dir.empty())
+		{
+			std::filesystem::remove_all(Dir, ec);
+		}
+	}
+};
+
+const SRealFixtures& GetRealFixtures (const std::filesystem::path& Exe)
+{
+	static SRealFixtures fixtures;
+	static std::once_flag once;
+	std::call_once(once, [&Exe] ()
+	{
+		fixtures.Exe = Exe;
+		fixtures.Dir = ScratchBase() / FString::Format("BBR Блендер {}", platform::GetCurrentProcessId()).ToPath();
+		std::error_code ec;
+		std::filesystem::remove_all(fixtures.Dir, ec);
+		std::filesystem::create_directories(fixtures.Dir / "fixtures", ec);
+		std::filesystem::create_directories(fixtures.Dir / "temp", ec);
+		platform::SToolProcessDesc desc;
+		desc.Executable = Exe;
+		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fixtures"), "lib,main,determinism" };
+		desc.UnsetEnvironment = { "BLENDER_USER_*", "BLENDER_SYSTEM_*", "PYTHON*" };
+		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
+		desc.TempDir = fixtures.Dir / "temp";
+		desc.WorkingDir = fixtures.Dir;
+		desc.TimeoutMs = 180000u;
+		const platform::SToolProcessResult made = platform::RunToolProcess(desc);
+		fixtures.Error = !made.bStarted ? FString("make_fixtures.py: Blender did not start")
+			: made.ExitCode == 3 ? FString("make_fixtures.py: the %TEMP% refusal (a save refused four times)")
+			: made.ExitCode != 0 ? FString::Format("make_fixtures.py exited with {}: {}", made.ExitCode, made.Stderr)
+			: FString();
+	});
+	return fixtures;
+}
+
+// The blender.exe processes running now (the user's own Blender among them).
+uint32 CountBlenders ()
+{
+	uint32 count = 0u;
+	const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0u);
+	if (snapshot == INVALID_HANDLE_VALUE)
+	{
+		return UINT32_MAX;
+	}
+	PROCESSENTRY32W entry {};
+	entry.dwSize = sizeof(entry);
+	for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+	{
+		count += SStringEqualIgnoreCase()(FString::FromWide(entry.szExeFile).View(), FStringView("blender.exe")) ? 1u : 0u;
+	}
+	CloseHandle(snapshot);
+	return count;
+}
+}
+
+class BlenderBridgeRealCase
+{
+public:
+	// The real Blender in place of the fake: false (the case skips) when this machine has none.
+	static bool Prepare (const std::filesystem::path& Ddc, std::filesystem::path& OutFixtures, FString& OutSkip, FString& OutError)
+	{
+		CExternalTools& tools = CExternalTools::Get();
+		tools.SetLocatorRootsForTest(std::nullopt);
+		SToolSettings settings;
+		settings.DdcRoot = Ddc;
+		tools.Reconfigure(settings);
+		const SToolStatus status = tools.GetStatus("Blender");
+		if (!status.bAvailable)
+		{
+			OutSkip = DescribeToolUnavailable(status);
+			return false;
+		}
+		const SRealFixtures& fixtures = GetRealFixtures(status.Exe.ToPath());
+		OutFixtures = fixtures.Dir / "fixtures";
+		OutError = fixtures.Error;
+		return true;
+	}
+};
+
+#define FRT_PREPARE_REAL_BLENDER()\
+	std::filesystem::path fixtures;\
+	{\
+		FString skip;\
+		FString error;\
+		if (!BlenderBridgeRealCase::Prepare(Ddc, fixtures, skip, error))\
+		{\
+			GTEST_SKIP() << "Blender not found (I29): " << skip.CStr();\
+		}\
+		ASSERT_TRUE(error.IsEmpty()) << error.CStr();\
+	}
+
+// hello's version has decision 16's shape, its x.y is the executable's file version, and the hash seed is pinned (a hello
+// with randomization on is refused). Prints the cold and the warm start's hello times.
+TEST_F(BlenderBridgeTest, RealHelloHasTheVersionShapeOfTheFileVersion)
+{
+	FRT_PREPARE_REAL_BLENDER();
+	CExternalTools& tools = CExternalTools::Get();
+	const SToolStatus status = tools.GetStatus("Blender");
+	CToolBridge bridge(MakeBlenderBridgeDesc());
+	SToolBridgeConfig config;
+	config.Exe = status.Exe.ToPath();
+	config.DdcRoot = Ddc;
+	const std::optional<platform::SFileVersion> file = platform::GetExecutableVersion(config.Exe);
+	ASSERT_TRUE(file.has_value());
+	config.CacheKey = MakeToolIdentityKey("Blender", config.Exe, GetBlenderExporterFile(config.Exe, *file));
+	bridge.Configure(config);
+	SToolIdentity identity;
+	FString why;
+	const auto cold = std::chrono::steady_clock::now();
+	ASSERT_TRUE(bridge.EnsureIdentity(identity, why)) << why.CStr();
+	const double coldMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cold).count();
+	bridge.Shutdown();
+	SToolIdentity warmIdentity;
+	const auto warm = std::chrono::steady_clock::now();
+	ASSERT_TRUE(bridge.EnsureIdentity(warmIdentity, why)) << why.CStr();
+	const double warmMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - warm).count();
+	bridge.Shutdown();
+	std::printf("[ real ] Blender identity: %s (%s)\n", identity.Version.CStr(), identity.Exe.CStr());
+	std::printf("[ real ] Blender start to hello: first %.0f ms, second %.0f ms\n", coldMs, warmMs);
+	// "<x.y.z> <12 hex> io_scene_gltf2 <x.y.z>"
+	FStringView rest = identity.Version.View();
+	const FStringView blender = rest.ConsumeToken(' ');
+	const FStringView build = rest.ConsumeToken(' ');
+	const FStringView exporter = rest.ConsumeToken(' ');
+	const auto isVersion = [] (FStringView Text)
+	{
+		uint32 parts = 0u;
+		for (FStringView left = Text; !left.IsEmpty(); ++parts)
+		{
+			if (!left.ConsumeToken('.').TryParse<uint32>().has_value())
+			{
+				return false;
+			}
+		}
+		return parts == 3u;
+	};
+	ASSERT_TRUE(isVersion(blender)) << identity.Version.CStr();
+	ASSERT_TRUE(build.Len() == 12u && build.TryParse<uint64>(16u).has_value()) << identity.Version.CStr();
+	ASSERT_EQ(exporter, FStringView("io_scene_gltf2")) << identity.Version.CStr();
+	ASSERT_TRUE(isVersion(rest)) << identity.Version.CStr();
+	FStringView versionParts = blender;
+	const std::optional<uint32> major = versionParts.ConsumeToken('.').TryParse<uint32>();
+	const std::optional<uint32> minor = versionParts.ConsumeToken('.').TryParse<uint32>();
+	EXPECT_EQ(major, std::optional<uint32>(file->Major)) << "its x.y is the executable's file version";
+	EXPECT_EQ(minor, std::optional<uint32>(file->Minor));
+	EXPECT_EQ(identity.BridgeVersion, GetBlenderBridgeVersion());
+	EXPECT_EQ(warmIdentity, identity);
+	ASSERT_TRUE(config.CacheKey.has_value());
+	EXPECT_GT(config.CacheKey->ExporterSize, 0u) << "the exporter's file is where decision 16 says";
+	EXPECT_EQ(FindToolIdentity(GetToolIdentityCachePath(Ddc), *config.CacheKey), std::optional<FString>(identity.Version))
+		<< "the hello was stored in the identity cache";
+}
+
+// An export of main.blend (which links lib.blend and uses an external image) writes export.gltf and export.bin and reports
+// its inputs with the stats the script took; the script writes nothing beside the source and no __pycache__; the process's
+// user resources hold only what Blender made at its start, and the user's own Blender profile is untouched when no other
+// Blender runs. Prints one export's time.
+TEST_F(BlenderBridgeTest, RealExportWritesGltfAndReportsItsInputsAndWritesNothingElse)
+{
+	FRT_PREPARE_REAL_BLENDER();
+	CExternalTools& tools = CExternalTools::Get();
+	const std::filesystem::path main = fixtures / "main.blend";
+	const std::filesystem::path lib = fixtures / "lib.blend";
+	ASSERT_TRUE(std::filesystem::exists(main));
+	const std::vector<FString> sourceFolderBefore = ListNames(fixtures);
+	const std::filesystem::path appData = platform::GetEnvironmentPath("APPDATA") / "Blender Foundation";
+	const bool bAlone = CountBlenders() == 0u;
+	const std::vector<FString> profileBefore = bAlone ? ListNames(appData) : std::vector<FString> {};
+	ASSERT_TRUE(tools.EnsureIdentity("Blender").has_value());
+	const std::filesystem::path process = ProcessDirs(Ddc).at(0u);
+	const std::vector<FString> userAtStart = ListNames(process / "user");
+
+	SToolResult result;
+	const auto exported = std::chrono::steady_clock::now();
+	ASSERT_EQ(tools.Run(MakeRequest(main), result), EBuildResult::Ok) << result.Log.CStr();
+	const double exportMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - exported).count();
+	std::printf("[ real ] one export of main.blend in a started process: %.0f ms\n", exportMs);
+	std::vector<FString> names;
+	for (const SToolFile& file : result.Files)
+	{
+		names.push_back(file.Name);
+		EXPECT_FALSE(file.Bytes.empty()) << file.Name.CStr();
+	}
+	EXPECT_NE(std::find(names.begin(), names.end(), "export.gltf"), names.end());
+	EXPECT_NE(std::find(names.begin(), names.end(), "export.bin"), names.end());
+	const SToolInput* library = nullptr;
+	for (const SToolInput& input : result.Inputs)
+	{
+		if (SStringEqualIgnoreCase()(FString::FromPath(platform::NormalizePath(input.AbsolutePath.ToPath())).View(),
+			FString::FromPath(platform::NormalizePath(lib)).View()))
+		{
+			library = &input;
+		}
+	}
+	ASSERT_NE(library, nullptr) << "the linked library is an input";
+	const SToolInput stat = test::StatToolInput(lib);
+	EXPECT_TRUE(library->bExists);
+	EXPECT_EQ(library->Size, stat.Size);
+	EXPECT_EQ(library->LastWriteTimeNs, stat.LastWriteTimeNs);
+	EXPECT_EQ(library->FileIndex, stat.FileIndex);
+	EXPECT_GE(result.Inputs.size(), 2u) << "the library and the external image";
+
+	EXPECT_EQ(ListNames(fixtures), sourceFolderBefore) << "nothing written beside the source";
+	EXPECT_FALSE(std::filesystem::exists(GetBlenderExportScript().parent_path() / "__pycache__")) << "no bytecode in the engine";
+	EXPECT_EQ(ListNames(process / "user"), userAtStart) << "BLENDER_USER_RESOURCES holds only what Blender made at its start";
+	tools.Shutdown();
+	if (bAlone && CountBlenders() == 0u)
+	{
+		EXPECT_EQ(ListNames(appData), profileBefore) << "the user's Blender profile is untouched";
+	}
+	else
+	{
+		std::printf("[ real ] the user's Blender profile: not checked: another Blender runs\n");
+	}
+}
+
+// Decision 18 with the real Blender: a kill during an export (DebugDelayMs holds it there) is retried once and served; a
+// dev-only crash request ends Blender with an access violation and no dialog, and is retried once and served. Prints the
+// crash's elapsed time.
+TEST_F(BlenderBridgeTest, RealKillAndCrashDuringAnExportAreRetriedAndServed)
+{
+	FRT_PREPARE_REAL_BLENDER();
+	CExternalTools& tools = CExternalTools::Get();
+	ASSERT_TRUE(tools.EnsureIdentity("Blender").has_value());
+	const SExternalToolCounters before = tools.GetCounters();
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Failed;
+	std::jthread caller([&] () { answer = tools.Run(MakeRequest(fixtures / "lib.blend", 4000u), result); });
+	std::this_thread::sleep_for(1500ms);   // inside the request's 4 s delay: the file is open, the export not begun
+	EXPECT_EQ(tools.KillProcessesForTest(), 1u);
+	caller.join();
+	EXPECT_EQ(answer, EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_EQ(tools.GetCounters().Retries, before.Retries + 1u);
+
+	SToolResult crashed;
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_EQ(tools.Run(MakeRequest(fixtures / "lib.blend", 0u, true), crashed), EBuildResult::Ok) << crashed.Log.CStr();
+	const double crashMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+	EXPECT_FALSE(crashed.bCrashed);
+	EXPECT_TRUE(crashed.Log.Contains("0xC0000005")) << "an access violation ended it: " << crashed.Log.CStr();
+	EXPECT_EQ(tools.GetCounters().Retries, before.Retries + 2u);
+	std::printf("[ real ] a crash request, retried and served: %.0f ms\n[ real ] the crash's text:\n%s\n", crashMs, crashed.Log.CStr());
+}
+
+// Decision 21's file-sharing window: how long open_mainfile holds the largest fixture (printed, not judged).
+TEST_F(BlenderBridgeTest, RealOpenMainfileOfTheLargestFixtureIsPrinted)
+{
+	FRT_PREPARE_REAL_BLENDER();
+	std::filesystem::path largest;
+	uintmax_t size = 0u;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(fixtures))
+	{
+		if (entry.path().extension() == ".blend" && entry.file_size() > size)
+		{
+			size = entry.file_size();
+			largest = entry.path();
+		}
+	}
+	ASSERT_FALSE(largest.empty());
+	platform::SToolProcessDesc desc;
+	desc.Executable = CExternalTools::Get().GetStatus("Blender").Exe.ToPath();
+	const FString script = FString::Format("import bpy, time\nfor run in range(5):\n    t = time.perf_counter()\n    "
+		"bpy.ops.wm.open_mainfile(filepath=r'{}', load_ui=False, use_scripts=False)\n    print('open_mainfile_ms', (time.perf_counter() - t) * 1000.0)\n",
+		FString::FromPath(largest));
+	desc.Arguments = { "--background", "--factory-startup", "--disable-autoexec", "--python-expr", script };
+	desc.UnsetEnvironment = { "BLENDER_USER_*", "BLENDER_SYSTEM_*", "PYTHON*" };
+	desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(Dir / "user") } };
+	desc.TempDir = Dir / "temp";
+	std::error_code ec;
+	std::filesystem::create_directories(desc.TempDir, ec);
+	desc.WorkingDir = Dir;
+	desc.TimeoutMs = 120000u;
+	const platform::SToolProcessResult run = platform::RunToolProcess(desc);
+	ASSERT_EQ(run.ExitCode, 0) << run.Stderr.CStr();
+	const FString output(FStringView(reinterpret_cast<const char*>(run.Stdout.data()), static_cast<uint32>(run.Stdout.size())));
+	std::vector<FString> times;
+	for (FStringView rest = output.View(); !rest.IsEmpty(); )
+	{
+		const FStringView line = rest.ConsumeToken('\n').TrimEnd("\r");
+		if (line.StartsWith("open_mainfile_ms "))
+		{
+			times.emplace_back(line.RightChop(17u));
+		}
+	}
+	ASSERT_EQ(times.size(), 5u) << output.CStr();
+	std::printf("[ real ] open_mainfile of %s (%llu bytes), 5 loads in ms: %s\n", FString::FromPath(largest.filename()).CStr(),
+		static_cast<unsigned long long>(size), FString::Join(times, ", ").CStr());
+}
+
+#endif

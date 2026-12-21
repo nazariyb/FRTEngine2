@@ -1,0 +1,259 @@
+// The external tools of a process (Assets/Tools/ExternalTools.h; M9c decisions 14, 15 and 38), with the code list's real
+// Blender (BlenderTool.h) located in the locator's seam and, where a process runs, the out-of-process fake Blender
+// (FakeBlenderChild.h). Invariants:
+// - locating is lazy: nothing locates before a tool's first status, a status of a name no tool has locates nothing, and a
+//   Configure locates nothing either;
+// - Configure, then Reconfigure, change availability and the generation: an explicit [Tools] BlenderExe that names no
+//   file is unavailable with decision 15's reason and no fallback, one that names a file is available, the same answer
+//   again bumps nothing;
+// - Shutdown ends every process of the tool and the bridge's directories;
+// - a bridge's destructor without Shutdown returns at once, without joining or waiting: its process is left to its job
+//   (still running when it ignores EOF), and an error is logged;
+// - with no DdcRoot a Run fails with "no scratch directory", starting nothing.
+// Dev builds (the seams). Every case's TearDown resets the tools.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Tools/FakeBlenderChild.h"
+#include "Log/LogCapture.h"
+
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <thread>
+#include <vector>
+
+#include "Assets/Tools/BlenderTool.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
+#include "BuildConfig.h"
+#include "Containers/String.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Module.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+
+#include <Windows.h>
+
+using namespace frt;
+using namespace frt::assets;
+using namespace std::chrono_literals;
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+std::filesystem::path ScratchBase ()
+{
+	if (std::filesystem::path dir = platform::GetEnvironmentPath("FRT_USER_DATA_DIR"); !dir.empty())
+	{
+		return dir;
+	}
+	std::error_code ec;
+	return std::filesystem::temp_directory_path(ec);
+}
+
+SToolRequest MakeRequest (const std::filesystem::path& Source)
+{
+	SToolRequest request;
+	request.Tool = "Blender";
+	request.Source = FString::FromPath(Source);
+	return request;
+}
+}
+
+
+class ExternalToolsTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		CExternalTools::Get().ResetForTest();
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Dir = ScratchBase() / FString::Format("ET Інструменти {}", platform::GetCurrentProcessId()).ToPath() / FStringView(test->name()).ToPath();
+		std::error_code ec;
+		std::filesystem::remove_all(Dir, ec);
+		std::filesystem::create_directories(Dir, ec);
+		Ddc = Dir / "ddc";
+		Source = Dir / FStringView("Човен.blend").ToPath();
+		ASSERT_TRUE(platform::WriteFileText(Source, "BLENDER-v403"));
+	}
+
+	void TearDown () override
+	{
+		CExternalTools::Get().ResetForTest();
+		std::error_code ec;
+		std::filesystem::remove_all(Dir, ec);
+		std::filesystem::remove(Dir.parent_path(), ec);
+	}
+
+	SToolSettings Settings (FStringView BlenderExe = {}, uint32 Processes = 1u) const
+	{
+		SToolSettings settings;
+		settings.BlenderExe = FString(BlenderExe);
+		settings.BlenderProcesses = Processes;
+		settings.DdcRoot = Ddc;
+		return settings;
+	}
+
+	std::filesystem::path Dir;
+	std::filesystem::path Ddc;
+	std::filesystem::path Source;
+};
+
+
+// Decision 14 [48]: nothing locates before a tool's first status; another name's status locates nothing; Configure locates
+// nothing; the first Blender status locates once, and the next ones not again.
+TEST_F(ExternalToolsTest, LocatingIsLazy)
+{
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetLocatorRootsForTest(SToolLocatorRoots {});
+	tools.Configure(Settings());
+	EXPECT_EQ(tools.GetCounters().Locates, 0u) << "no status asked: nothing located";
+	EXPECT_FALSE(tools.GetStatus("Krita").bAvailable);
+	EXPECT_EQ(tools.GetCounters().Locates, 0u) << "a name no tool has locates nothing";
+	const uint64 generation = tools.GetGeneration();
+	EXPECT_FALSE(tools.GetStatus("Blender").bAvailable) << "empty roots, no setting: found nowhere (request 9)";
+	EXPECT_EQ(tools.GetCounters().Locates, 1u);
+	(void)tools.GetStatus("blender");
+	(void)tools.GetStatus("Blender");
+	EXPECT_EQ(tools.GetCounters().Locates, 1u) << "located once";
+	EXPECT_EQ(tools.GetGeneration(), generation) << "a first locate bumps nothing";
+	EXPECT_EQ(tools.GetCounters().Starts, 0u) << "a locate never starts the tool";
+	EXPECT_EQ(DescribeToolUnavailable(tools.GetStatus("Blender")), "Blender not found: set `[Tools] BlenderExe=` in `Local/UserSettings.ini`");
+}
+
+// Decisions 15 and 38: Configure, then Reconfigure, change availability and the generation; an explicit setting is used as
+// given, with no fallback.
+TEST_F(ExternalToolsTest, ConfigureThenReconfigureChangeAvailabilityAndTheGeneration)
+{
+	CExternalTools& tools = CExternalTools::Get();
+	// A Steam root holding a Blender: the explicit setting still wins over it.
+	const std::filesystem::path steam = Dir / "Steam";
+	ASSERT_TRUE(platform::WriteFileText(steam / "steamapps" / "common" / "Blender" / "blender.exe", "MZ"));
+	SToolLocatorRoots roots;
+	roots.SteamRoot = steam;
+	roots.Versions = { { steam / "steamapps" / "common" / "Blender" / "blender.exe", platform::SFileVersion { 5u, 3u, 0u, 0u } } };
+	tools.SetLocatorRootsForTest(roots);
+	const std::filesystem::path missing = Dir / FStringView("Немає/blender.exe").ToPath();
+	tools.Configure(Settings(FString::FromPath(missing).View()));
+	const SToolStatus first = tools.GetStatus("Blender");
+	EXPECT_FALSE(first.bAvailable);
+	EXPECT_EQ(DescribeToolUnavailable(first), FString::Format("Blender not found at {} ([Tools] BlenderExe)", FString::FromPath(missing)))
+		<< "the setting as given, and no fallback to auto-detect";
+	const uint64 before = tools.GetGeneration();
+
+	const std::filesystem::path present = Dir / FStringView("Є/blender.exe").ToPath();
+	ASSERT_TRUE(platform::WriteFileText(present, "MZ"));
+	tools.Reconfigure(Settings(FString::FromPath(present).View()));
+	const SToolStatus second = tools.GetStatus("Blender");
+	EXPECT_TRUE(second.bAvailable) << second.Reason.CStr();
+	EXPECT_EQ(second.Exe, FString::FromPath(platform::NormalizePath(present), EPathStyle::Generic));
+	EXPECT_GT(second.Generation, before);
+	EXPECT_EQ(tools.GetGeneration(), second.Generation);
+	EXPECT_FALSE(second.Identity.has_value()) << "a cold identity cache: no version before a start";
+	EXPECT_NE(second.ScriptHash, hash::SContentHash {}) << "the script's hash, known without a start";
+
+	tools.Reconfigure(Settings(FString::FromPath(present).View()));
+	EXPECT_EQ(tools.GetStatus("Blender").Generation, second.Generation) << "the same answer again bumps nothing";
+	tools.Reconfigure(Settings());
+	const SToolStatus third = tools.GetStatus("Blender");
+	EXPECT_TRUE(third.bAvailable) << "auto-detect: Steam's";
+	EXPECT_EQ(third.Exe, FString::FromPath(platform::NormalizePath(steam / "steamapps" / "common" / "Blender" / "blender.exe"), EPathStyle::Generic));
+	EXPECT_GT(third.Generation, second.Generation);
+	EXPECT_EQ(tools.GetCounters().Starts, 0u);
+}
+
+// Decision 14: Shutdown ends every process of the tool, and the bridge's directories go.
+TEST_F(ExternalToolsTest, ShutdownEndsEveryProcess)
+{
+	test::CFakeBlender fake(Dir / "control");
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetLocatorRootsForTest(fake.MakeRoots());
+	tools.Configure(Settings({}, 2u));
+	SToolResult a;
+	SToolResult b;
+	EBuildResult answerA = EBuildResult::Failed;
+	EBuildResult answerB = EBuildResult::Failed;
+	std::jthread first([&] () { SToolRequest request = MakeRequest(Source); request.DebugDelayMs = 800u; answerA = tools.Run(request, a); });
+	std::jthread second([&] () { SToolRequest request = MakeRequest(Source); request.DebugDelayMs = 800u; answerB = tools.Run(request, b); });
+	first.join();
+	second.join();
+	ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
+	ASSERT_EQ(answerB, EBuildResult::Ok) << b.Log.CStr();
+	ASSERT_EQ(fake.GetStarts(), 2u) << "the premise: two processes";
+	std::vector<uint32> pids;
+	for (uint32 start = 1u; start <= 2u; ++start)
+	{
+		const std::optional<FString> pid = platform::ReadFileText(fake.GetControl() / FString::Format("start-{}", start).ToPath());
+		ASSERT_TRUE(pid.has_value());
+		pids.push_back(pid->View().TrimEnd("\n").TryParse<uint32>().value_or(0u));
+		EXPECT_TRUE(platform::IsProcessAlive(pids.back()));
+	}
+	tools.Shutdown();
+	for (const uint32 pid : pids)
+	{
+		EXPECT_FALSE(platform::IsProcessAlive(pid)) << pid << " ended by Shutdown";
+	}
+	EXPECT_FALSE(std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc))) << "and its directories";
+	EXPECT_EQ(tools.GetCounters().Kills, 0u) << "they exited on EOF";
+}
+
+// Decision 14 [48]: the destructor never joins or waits. Without Shutdown it closes the pipes, leaves a process to its job
+// (one that ignores EOF still runs), and logs an error, at once.
+TEST_F(ExternalToolsTest, ABridgeDestroyedWithoutShutdownReturnsAtOnce)
+{
+	test::CFakeBlender fake(Dir / "control");
+	fake.Set("ignore-eof", "1");
+	auto tool = std::make_unique<CBlenderTool>();
+	SBlenderLocateConfig config;
+	const SToolLocatorRoots roots = fake.MakeRoots();
+	config.ExeOverride = roots.ExeOverride;
+	config.PrependArguments = roots.PrependArguments;
+	config.Versions = roots.Versions;
+	config.DdcRoot = Ddc;
+	tool->SetLocateConfig(config, false);
+	SToolIdentity identity;
+	FString why;
+	ASSERT_TRUE(tool->Locate(identity, why)) << why.CStr();
+	ASSERT_TRUE(tool->EnsureIdentity(identity, why)) << why.CStr();
+	const std::vector<uint32> pids = tool->GetBridge().GetProcessIds();
+	ASSERT_EQ(pids.size(), 1u);
+	test::CLogCapture capture;
+	const auto started = std::chrono::steady_clock::now();
+	tool.reset();
+	EXPECT_LT(std::chrono::steady_clock::now() - started, 1s) << "no join, no wait";
+	EXPECT_TRUE(platform::IsProcessAlive(pids[0])) << "left to its job: it ignores EOF, and nothing killed it";
+	bool bLogged = false;
+	for (const FString& line : capture.GetLines())
+	{
+		bLogged = bLogged || line.Contains("destroyed without Shutdown");
+	}
+	EXPECT_TRUE(bLogged);
+	// The test's own clean-up: what the job would end at this process's exit.
+	const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[0]);
+	ASSERT_NE(process, nullptr);
+	TerminateProcess(process, 1u);
+	WaitForSingleObject(process, 10000u);
+	CloseHandle(process);
+}
+
+// Decision 14: with no DdcRoot (no scratch directory) a Run fails, saying so, and starts nothing.
+TEST_F(ExternalToolsTest, WithNoDdcRootARunFailsWithNoScratchDirectory)
+{
+	test::CFakeBlender fake(Dir / "control");
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetLocatorRootsForTest(fake.MakeRoots());
+	tools.Configure(SToolSettings {});
+	ASSERT_TRUE(tools.GetStatus("Blender").bAvailable);
+	SToolResult result;
+	EXPECT_EQ(tools.Run(MakeRequest(Source), result), EBuildResult::Failed);
+	EXPECT_TRUE(result.Log.Contains("no scratch directory")) << result.Log.CStr();
+	EXPECT_EQ(fake.GetStarts(), 0u);
+	EXPECT_EQ(tools.GetCounters().Starts, 0u);
+	EXPECT_FALSE(tools.EnsureIdentity("Blender").has_value());
+	EXPECT_EQ(fake.GetStarts(), 0u);
+}
+#endif
