@@ -44,6 +44,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Assets/Tools/FakeBlenderChild.h"
 #include "Assets/Tools/FakeExternalTool.h"
 #include "Log/LogCapture.h"
@@ -550,6 +551,76 @@ TEST_F(BlenderBridgeTest, ARequestStartsTwoProcessesAtMostWhateverOtherRequestsS
 	EXPECT_EQ(state->AnswerB, EBuildResult::Ok) << "the premise: the other request was served between: " << state->B.Log.CStr();
 	EXPECT_EQ(Fake->GetStarts(), 3u) << "two for this request, one for the other";
 	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "one failure in a row: still available";
+	ResetToolBridgeTestHooks();
+}
+
+// Decision 38: a Reconfigure to another executable while a request of the old one runs - the old request's identity names
+// its own executable, and it never overwrites the new status nor moves the generation. Seen failing: before, the old
+// request's answer published its identity and executable over the new status.
+TEST_F(BlenderBridgeTest, ARequestOfAnExecutableReconfiguredAwayLeavesTheNewStatus)
+{
+	const std::filesystem::path exe = platform::GetExecutablePath();
+	const std::filesystem::path link = Dir / "bin-link";   // another path to the same executable, its DLLs beside it
+	ASSERT_TRUE(test::discovery::MakeJunction(link, exe.parent_path()));
+	struct SJunction
+	{
+		std::filesystem::path Link;
+		~SJunction () { test::discovery::RemoveJunction(Link); }
+	} const junction { link };
+	CExternalTools& tools = CExternalTools::Get();
+	const SToolStatus before = tools.GetStatus("Blender");
+	ASSERT_TRUE(before.bAvailable) << before.Reason.CStr();
+	SToolResult old;
+	EBuildResult answer = EBuildResult::Failed;
+	std::jthread caller([&] () { answer = Run(old, 1500u); });
+	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	SToolLocatorRoots roots = Fake->MakeRoots();
+	roots.ExeOverride = link / exe.filename();
+	roots.Versions = { { roots.ExeOverride, platform::SFileVersion { 4u, 5u, 0u, 0u } } };
+	tools.SetLocatorRootsForTest(roots);
+	const SToolStatus reconfigured = tools.GetStatus("Blender");
+	ASSERT_TRUE(reconfigured.bAvailable) << reconfigured.Reason.CStr();
+	ASSERT_NE(reconfigured.Exe, before.Exe) << "the premise: another executable";
+	caller.join();
+	ASSERT_EQ(answer, EBuildResult::Ok) << old.Log.CStr();
+	EXPECT_EQ(old.Identity.Exe, before.Exe) << "the old request's identity names its own executable";
+	const SToolStatus after = tools.GetStatus("Blender");
+	EXPECT_EQ(after.Exe, reconfigured.Exe) << "the old request did not overwrite the new status";
+	EXPECT_EQ(after.Generation, reconfigured.Generation);
+}
+
+// Decision 18 with decision 38: a start that fails after the tool was reconfigured says nothing of the new configuration:
+// one failure of the old one and one of the new make no two in a row, and the tool stays available. Seen failing: before,
+// the two made the new configuration unavailable.
+TEST_F(BlenderBridgeTest, AStartFailureOfAConfigurationReconfiguredAwayDoesNotCountAgainstTheNewOne)
+{
+	Fake->Set("exit-before-hello", "1");
+	test::CFakeBlender other(Dir / "control-other");
+	other.Set("exit-before-hello", "1");
+	struct SState
+	{
+		std::atomic<bool> bDone = false;
+		test::CFakeBlender* Other = nullptr;
+	};
+	const auto state = std::make_shared<SState>();
+	state->Other = &other;
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnSpawned = [state] (uint32, FStringView)
+	{
+		if (!state->bDone.exchange(true))
+		{
+			// The first start is under way: the tool is reconfigured (the other fake's arguments).
+			CExternalTools::Get().SetLocatorRootsForTest(state->Other->MakeRoots());
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	EXPECT_EQ(Run(result), EBuildResult::Failed) << "its first start and its retry, one of each configuration, fail";
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_EQ(Fake->GetStarts(), 1u);
+	EXPECT_EQ(other.GetStarts(), 1u) << "the retry ran the new configuration";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "one failure of the new configuration: still available";
 	ResetToolBridgeTestHooks();
 }
 

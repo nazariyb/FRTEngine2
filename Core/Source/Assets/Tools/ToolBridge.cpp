@@ -677,7 +677,10 @@ struct CToolBridge::SImpl
 			if (start == EStart::Ok)
 			{
 				const std::lock_guard lock(Mutex);
-				ConsecutiveStartFailures = 0u;
+				if (Process->ConfigEpoch == ConfigEpoch)
+				{
+					ConsecutiveStartFailures = 0u;
+				}
 				return EStart::Ok;
 			}
 			const bool bGraceful = start == EStart::Failed && Process->Process && Process->Process->IsRunning();
@@ -701,12 +704,18 @@ struct CToolBridge::SImpl
 			}
 			const std::lock_guard lock(Mutex);
 			++Counters.StartFailures;
-			++ConsecutiveStartFailures;
+			// A start of a configuration that a Configure replaced while it ran says nothing of the new one: it counts toward
+			// no unavailability (the Configure began the count again).
+			const bool bCurrent = Process->ConfigEpoch == ConfigEpoch;
+			if (bCurrent)
+			{
+				++ConsecutiveStartFailures;
+			}
 			if (AbortEpoch != Epoch)
 			{
 				return EStart::Aborted;
 			}
-			if (ConsecutiveStartFailures >= 2u)
+			if (bCurrent && ConsecutiveStartFailures >= 2u)
 			{
 				// The tool is unavailable for the session (decision 18) until a Configure tries again.
 				StartFailure = reason;
