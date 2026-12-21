@@ -20,9 +20,12 @@
  *   size, write time and identity and the record's AnalyzeStamp. A record of a tool that is unavailable (GetStatus) is never
  *   held, so never asked: the host's availability watch analyzes it again when the tool comes (decision 38), and that commit
  *   brings it here.
- * - **Tick** (the host's asset tick) asks CBuildService::EnsureTranslate(record, Background) once for each held record not
+ * - **Tick** (the host's asset tick) asks CBuildService::EnsureTranslate(record, Background) for each held record not
  *   asked under its current stat: the export, Translate step alone. A load or a first BuildWorld that needs the record
- *   escalates the same step through MakePlan (decision 30's escalation), and joins it.
+ *   escalates the same step through MakePlan (decision 30's escalation), and joins it. A record asked is asked again at
+ *   every Tick until the hook tells of its export, so an export that ended untold - cancelled by a module barrier or a
+ *   Quiesce - is planned again (a request still open is only escalated); a file saved again while its export runs is asked
+ *   again for its new stat once that export's answer, the earlier stat's, comes.
  * - **The translate-ready hook** (CBuildService::SetTranslateReadyHook, installed here; a service has one): a tool Translate
  *   step that committed Ready - asked here, by a load, by a cook - asks the registry to analyze its record's file again
  *   (CAssetRegistry::RequestAnalyze): the build service wrote the label index at that commit (decision 29), so the re-analysis
@@ -45,7 +48,7 @@ struct SAssetChangeSet;
 // What a resolver did since it was made.
 struct SPendingLabelsCounters
 {
-	uint64 Asked = 0u;        // EnsureTranslate calls (each a record under a stat it was not asked for before)
+	uint64 Asked = 0u;        // records asked under a stat they were not asked under before (Tick's asks again not counted)
 	uint64 Ready = 0u;        // translate-ready hook calls with Ready (any asker's)
 	uint64 Failed = 0u;       // ... with Failed, and asks EnsureTranslate failed at once
 	uint64 Reanalyzed = 0u;   // RequestAnalyze calls the Ready ones made
@@ -67,7 +70,8 @@ public:
 	 * Every LabelsPending record the registry holds now is asked (Tick), then the build service and the registry are pumped
 	 * until none is still waiting - its export failed, or its re-analysis after the export committed (with its labels, or
 	 * still without, the stat it was asked for unchanged: one export per stat) - or TimeoutSeconds (negative: none) ran out.
-	 * True when nothing waits.
+	 * An export that ended without a commit (cancelled) is asked again; when two rounds in a row move nothing and no request
+	 * is open, what still waits is given up. True when nothing waits.
 	 */
 	bool ResolveNow (double TimeoutSeconds = -1.0);
 

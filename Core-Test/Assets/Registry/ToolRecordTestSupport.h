@@ -51,13 +51,15 @@ struct SToolRecordsState
 {
 	std::atomic<uint32> Analyzes { 0u };
 	std::atomic<uint32> Translates { 0u };
+	std::atomic<uint32> SourcesRead { 0u };          // Translates that have read their source (before their delay)
 	std::atomic<bool> bTranslateFails { false };
-	std::atomic<uint32> TranslateDelayMs { 0u };
+	std::atomic<uint32> TranslateDelayMs { 0u };     // after the source is read: an export in flight of the bytes it read
 
 	void Reset () noexcept
 	{
 		Analyzes.store(0u);
 		Translates.store(0u);
+		SourcesRead.store(0u);
 		bTranslateFails.store(false);
 		TranslateDelayMs.store(0u);
 	}
@@ -208,11 +210,12 @@ public:
 	{
 		SToolRecordsState& state = ToolRecordsState();
 		state.Translates.fetch_add(1u, std::memory_order_acq_rel);
+		const std::span<const uint8> source = Context.ReadSource();
+		state.SourcesRead.fetch_add(1u, std::memory_order_acq_rel);
 		if (const uint32 delay = state.TranslateDelayMs.load(std::memory_order_acquire); delay != 0u)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
 		}
-		const std::span<const uint8> source = Context.ReadSource();
 		const FStringView text(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
 		if (state.bTranslateFails.load(std::memory_order_acquire) || text.StartsWith("fail\n") || text.Contains("\nfail\n"))
 		{
@@ -227,8 +230,8 @@ public:
 		std::vector<uint8>& value = Out.Add("Labels");
 		for (const FString& label : labels)
 		{
-			const std::span<const uint8> text = label.View().AsBytes();
-			value.insert(value.end(), text.begin(), text.end());
+			const std::span<const uint8> labelBytes = label.View().AsBytes();
+			value.insert(value.end(), labelBytes.begin(), labelBytes.end());
 			value.push_back('\n');
 		}
 		ToolLabels().Set(Context.GetAsset().MountPath.View(), std::vector<uint8>(source.begin(), source.end()), std::move(labels));
