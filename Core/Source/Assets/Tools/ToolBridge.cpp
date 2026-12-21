@@ -1256,6 +1256,12 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		}
 
 		// The reply: the request's log, then its files.
+#if FRT_WITH_DEV_TOOLS
+		if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnReplied)
+		{
+			hooks->OnReplied(process->ProcessId);
+		}
+#endif
 		process->TakeLines();
 		std::vector<FString> outLines;
 		std::vector<FString> errLines;
@@ -1281,6 +1287,10 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		{
 			for (FString& name : reply.Files)
 			{
+				if (s.IsAborted(epoch))
+				{
+					break;   // a hard cancel: the files of an aborted request are not taken (see below)
+				}
 				const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(outDir / name.ToPath());
 				if (!bytes)
 				{
@@ -1310,6 +1320,13 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 				FString::FromPath(outDir), error);
 		}
 		s.Release(process, true);
+		if (s.IsAborted(epoch))
+		{
+			// A hard cancel that came before the result was taken ends the request too (decision 18): nothing of it is
+			// answered, so nothing of it is committed.
+			Out = SToolResult {};
+			return EBuildResult::Cancelled;
+		}
 		return result;
 	}
 }

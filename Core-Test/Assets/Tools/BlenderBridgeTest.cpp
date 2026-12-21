@@ -608,6 +608,32 @@ TEST_F(BlenderBridgeTest, AbortRunningCancelsAnExportInFlightWithinASecond)
 	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
 }
 
+// Decision 18 [36]: a hard cancel that comes after the reply arrived but before Run took its result ends the request too:
+// Run answers Cancelled with no files, so nothing of an aborted request is committed; the next request runs. Seen failing:
+// before the fix Run answered Ok with the export's three files.
+TEST_F(BlenderBridgeTest, AnAbortAfterTheReplyBeforeItsResultWasTakenCancelsIt)
+{
+	const auto aborted = std::make_shared<std::atomic<bool>>(false);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnReplied = [aborted] (uint32)
+	{
+		if (!aborted->exchange(true))
+		{
+			CExternalTools::Get().AbortRunning();
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	EXPECT_EQ(Run(result), EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_TRUE(result.Files.empty());
+	EXPECT_TRUE(aborted->load()) << "the premise: the hook aborted";
+	EXPECT_EQ(Counters().Retries, 0u);
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
+	EXPECT_EQ(result.Files.size(), 3u);
+}
+
 // Decision 18: a soft cancel - the worker's task cancelled after the request was sent - is never read by the bridge: the
 // reply arrives, and the run is Ok with its files.
 TEST_F(BlenderBridgeTest, ASoftCancelAfterTheRequestWasSentLetsTheReplyArrive)

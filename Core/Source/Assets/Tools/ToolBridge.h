@@ -51,7 +51,8 @@
  *   then waits up to 10 s for the process to exit on that EOF, and kills it otherwise.
  * - **Abort** (decision 18's hard cancel): every process serving a request or starting for one is killed, with no retry,
  *   and every Run or EnsureIdentity blocked in it returns at once (Cancelled; false without a start failure). A Run is
- *   abortable from the moment it is entered. An abort is not sticky: a request made after it runs.
+ *   abortable from the moment it is entered until it returns: one whose reply came but whose files it was still taking
+ *   answers Cancelled too, with no files. An abort is not sticky: a request made after it runs.
  * - **Directories** (decision 19): the bridge's own <DdcRoot>/Tmp/Tools/<host pid, decimal>-<host start time, hex>/ (the
  *   DDC's Tmp sweep reads the decimal pid before the first '-' and never enters a live host's directory); each process its
  *   p<n>/ with temp/ (the process's TEMP and TMP), user/ (the tool's user resources) and export/; each request
@@ -183,6 +184,8 @@ private:
  * - OnRunEntered: a Run or EnsureIdentity, before it takes the dispatch lock.
  * - OnBeforeSend: a Run, holding its process (its OS id), before it looks whether the process still runs and writes the
  *   request: a test that ends the process here has it found dead before the write.
+ * - OnReplied: a Run whose process replied (its OS id), before it takes the reply's files and log: a hard cancel a test
+ *   makes here comes after the reply and before the result.
  * Hooks run on the bridge's threads and must not call the bridge back on the same thread.
  */
 struct SToolBridgeTestHooks
@@ -192,6 +195,7 @@ struct SToolBridgeTestHooks
 	std::function<void ()> OnIdleClose;
 	std::function<void ()> OnRunEntered;
 	std::function<void (uint32 ProcessId)> OnBeforeSend;
+	std::function<void (uint32 ProcessId)> OnReplied;
 };
 // Sets every bridge's hooks; CExternalTools::ResetForTest gives the defaults back.
 FRT_CORE_API void SetToolBridgeTestHooks (SToolBridgeTestHooks Hooks);
