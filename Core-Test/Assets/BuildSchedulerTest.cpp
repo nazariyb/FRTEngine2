@@ -1436,6 +1436,38 @@ TEST(BuildSchedulerTest, AResolverInTheModulesImageIsDroppedByItsBarrier)
 	EXPECT_EQ(log.Count("Step"), 0u);
 }
 
+// The barrier hook (log decision 32) goes the way of the scheduler's other callables: one whose code is the module's (a fake
+// image around its invoker) hears that module's barrier's Gate and is dropped in its Callbacks phase, never called at its
+// AfterUnload, after the unload; one outside the image hears both phases, an empty image's barrier's too. Seen failing
+// without the drop (the module's hook heard the AfterUnload).
+TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
+{
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	const auto moduleHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
+	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> moduleHook = [moduleHeard] (platform::EModuleReleasePhase Phase)
+	{
+		moduleHeard->push_back(Phase);
+	};
+	const uint8* const invoker = static_cast<const uint8*>(moduleHook.GetInvoker());
+	const platform::SModuleImage image { invoker, invoker + 1 };
+	ASSERT_TRUE(moduleHook.RefersToImage(image));
+	scheduler.SetModuleBarrierHook(std::move(moduleHook));
+	platform::RunModuleRelease(image, {});
+	EXPECT_EQ(*moduleHeard, std::vector<platform::EModuleReleasePhase> { platform::EModuleReleasePhase::Gate })
+		<< "heard " << moduleHeard->size() << " phase(s)";
+
+	const auto coreHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
+	scheduler.SetModuleBarrierHook([coreHeard] (platform::EModuleReleasePhase Phase) { coreHeard->push_back(Phase); });
+	platform::RunModuleRelease(image, {});
+	platform::RunModuleRelease(platform::SModuleImage {}, {});
+	const std::vector<platform::EModuleReleasePhase> both { platform::EModuleReleasePhase::Gate, platform::EModuleReleasePhase::AfterUnload };
+	std::vector<platform::EModuleReleasePhase> twice = both;
+	twice.insert(twice.end(), both.begin(), both.end());
+	EXPECT_EQ(*coreHeard, twice) << "heard " << coreHeard->size() << " phase(s)";
+	EXPECT_EQ(moduleHeard->size(), 1u) << "the dropped hook heard more";
+}
+
 /**
  * A request whose step has finished but not committed yet cannot be cancelled, so a barrier leaves it to commit at the
  * next Tick, after the unload. Its step's callable - the module's code here (a fake image around its invoker) - must not

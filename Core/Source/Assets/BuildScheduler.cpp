@@ -354,6 +354,12 @@ void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, cons
 			{
 				Resolver = nullptr;
 			}
+			// So does a barrier hook of the module's (the build service's is Core's): it hears this barrier's Gate, never its
+			// AfterUnload, which comes after the code is gone.
+			if (BarrierHook && BarrierHook.RefersToImage(Image))
+			{
+				BarrierHook = nullptr;
+			}
 			break;
 		}
 		case platform::EModuleReleasePhase::Discard:

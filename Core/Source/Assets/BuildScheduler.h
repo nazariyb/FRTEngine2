@@ -315,7 +315,9 @@ public:
 	 * M9c decision 18 (log decision 32): Hook hears of each module barrier's Gate and AfterUnload phases, first, before the
 	 * scheduler's own handling, and whatever the image (an empty one's too, which cancels nothing): the build service holds
 	 * its external tools' requests from the Gate until the barrier ends, so a step a worker starts between the barrier's
-	 * AbortRunning and the pool's drain sends nothing. Null removes it. Main thread.
+	 * AbortRunning and the pool's drain sends nothing. Null removes it. A hook whose code is in the image a barrier unloads
+	 * goes in that barrier's Callbacks phase, as the resolver and the requests' callbacks do (it hears the Gate, never the
+	 * AfterUnload). Main thread.
 	 */
 	void SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook);
 
