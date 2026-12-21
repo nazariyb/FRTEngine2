@@ -338,7 +338,7 @@ struct SKeyParts
 	FString TargetRhi;
 	FString TargetName;
 	FString Label;
-	FString Folder;                     // a Translate step's: its source's folder, as a mount path (see MakeKeyBlob)
+	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -531,16 +531,19 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
  * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
  *
- * Folder (a Translate step's; S1 amendment, I9's finding B1): the mount path of its source's folder (GetMountPathParent,
- * the rule Translate resolves by). What a Translate step reads and probes is named relative to its source (a glTF's
- * buffers and images), and Model.Gltf's intermediate stores the probed textures' mount paths (decisions 13, 15), so its
- * output follows its folder. Without the folder two byte-identical sources in two folders shared one StaticKey, and the
- * DDC's manifest, which judges each recorded input by its mount path (the first folder's buffer, unchanged), served the
- * first's intermediate to the second. A path in a KeyBlob, against §7.4's "Never in a key: paths", for the reason Label
- * is in one: content of the step, not identity; the companions' content would not do, as the stored mount paths differ
- * between folders whose files are byte-identical. A mount path is the same on every machine and checkout ("/Engine",
- * "/Project" or "/Plugin.<Name>", then the on-disk spelling EnumerateDirectory gives, '/' separated: RegistryTypes.h),
- * never a disk path; a source moved to another folder translates again once.
+ * Path (a Translate step's; S1 amendment, I9's finding B1; M9c's G fix pass): the mount path of its source. What a
+ * Translate step reads and probes is named relative to its source's folder (a glTF's buffers and images), and Model.Gltf's
+ * intermediate stores the probed textures' mount paths (decisions 13, 15), so its output follows its folder; since M9c
+ * (decision 47, FRMI v2) an embedded image's slot names the model's own mount path, so it follows its file's name too.
+ * Without the folder two byte-identical sources in two folders shared one StaticKey, and the DDC's manifest, which judges
+ * each recorded input by its mount path (the first folder's buffer, unchanged), served the first's intermediate to the
+ * second; with the folder alone two byte-identical .glb files in one folder (a copy beside its original) did, and a file
+ * renamed in its folder kept the intermediate naming its old name, its materials then naming the other file's embedded
+ * images or none. A path in a KeyBlob, against §7.4's "Never in a key: paths", for the reason Label is in one: content of
+ * the step, not identity; the companions' content would not do, as the stored mount paths differ between files that are
+ * byte-identical. A mount path is the same on every machine and checkout ("/Engine", "/Project" or "/Plugin.<Name>", then
+ * the on-disk spelling EnumerateDirectory gives, '/' separated: RegistryTypes.h), never a disk path; a source renamed or
+ * moved translates again once.
  *
  * Tool (a Translate step whose importer names an external tool; M9c decision 23): after the settings record, "Tool" { Name,
  * Version, Host, ScriptHash, BridgeVersion } - the code list's name, the identity's version string (decision 16), the host
@@ -643,7 +646,7 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	}
 	if (Parts.bTranslate)
 	{
-		key.WriteStr("Folder", Parts.Folder);   // where its source's relative names resolve (above)
+		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
 	if (!Declared.empty())
 	{
@@ -3525,7 +3528,7 @@ struct CBuildService::SImpl
 		parts.bTranslate = true;
 		parts.Origin = EBuilderOrigin::Core;
 		parts.Facet = ETargetFacet::None;   // a Translate step's outputs never depend on the cook target (§7.13)
-		parts.Folder = FString(GetMountPathParent(data.MountPath));   // the folder its relative names resolve in (MakeKeyBlob)
+		parts.Path = data.MountPath;   // its relative names resolve in its folder, and its output may name the file (MakeKeyBlob)
 
 		plan.Step.Asset = data.Id.Guid.ToString();
 		plan.Step.Builder = translateBuilder;

@@ -19,8 +19,14 @@
 // a glTF-native mesh. A meta's SubAssets.Remap drops its material's edge (the sub-entry's Remap edge, Hard, names the target)
 // and the Types filter's removal of a sub-entry drops the edge naming it; a Remap of the mesh or of a NoBuild material
 // replaces no edge, and its own edge is Declared without Hard.
+// M9c (decisions 26, 45; piece G): the declarations are DescribeGltfLabels' (shared with Model.Blender) over Analyze's file
+// probes. An image: entry whose image is embedded (a `data:` URI Assimp decodes, a buffer view) and which a built material
+// uses through a texture slot of the intermediate is flagged Embedded, and the builds name a Texture build for it; an
+// external one, one only a NoBuild material or an extension's texture uses, and one no material uses are not. Demo's six
+// analyze as before (no flag), so only their stamps move.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "ImporterTestUtils.h"
@@ -658,13 +664,13 @@ SResolvedModel ResolveAndAnalyzeModel (FStringView Name, FStringView Rules, FStr
 // Decision 11: every frt.GltfSettings field is Analyze-relevant, so a rule edit and a meta edit of Hierarchy (and of
 // Tangents and ScaleFactor) each give the record another AnalyzeStamp - the file is analyzed again and the catalog's
 // InputsOf moves - while the same effective settings give the same stamp wherever they are set; the importer's
-// AnalyzeVersion is M9a's.
+// AnalyzeVersion is M9c's (decision 45: the Embedded flag).
 TEST(GltfImporterTest, ARuleEditAndAMetaEditOfEachSettingChangeTheAnalyzeStamp)
 {
 	const SImporterDesc* importer = FindImporter("Model.Gltf");
 	ASSERT_NE(importer, nullptr);
 	EXPECT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant);
-	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("fbd29c61d9064828982ef5e8dd82105a").value_or(SGuid {}));
+	EXPECT_EQ(importer->AnalyzeVersion, SGuid::Parse("02a3d75ba6dc45959e787747ffbe5f56").value_or(SGuid {}));
 
 	const SResolvedModel plain = ResolveAndAnalyzeModel("Модель штамп", "FormatVersion: 1\n", "");
 	ASSERT_EQ(plain.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(plain.Result).CStr();
@@ -763,6 +769,119 @@ TEST(GltfImporterTest, TheBuildsAreTheModelItsFlatMeshAndEveryMaterialButNoImage
 			EXPECT_TRUE(builds[i].second.View().StartsWith("material:")) << builds[i].second.CStr();
 		}
 	}
+}
+
+TEST(GltfImporterTest, DemosSixAnalyzeAsBeforeWithNoImageFlaggedEmbedded)
+{
+	// M9c decision 45 (critic edit 56): Demo's six glTFs reference 79 external images and embed none, so their Analyze results
+	// are M9b's (Registry-Demo.txt moves only their six stamp= lines, under Model.Gltf's new AnalyzeVersion): no sub-entry is
+	// flagged Embedded, every image: entry is external (its file's edge), and no Texture build is named.
+	const CMountTable mounts = ResolveDemoMounts();
+	int64 images = 0;
+	for (const SDemoModel& model : DemoModels)
+	{
+		SCOPED_TRACE(model.Path.GetData());
+		const SAnalyzeResult result = AnalyzeAt(mounts, model.Path);
+		ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+		for (const SSubEntryDecl& sub : result.SubEntries)
+		{
+			EXPECT_FALSE(HasAnyFlags(sub.Flags, ERecordFlags::Embedded)) << sub.Label.CStr();
+			if (sub.Label.View().StartsWith("image:"))
+			{
+				++images;
+				EXPECT_TRUE(std::any_of(result.Edges.begin(), result.Edges.end(), [&] (const SEdgeDecl& Edge) { return Edge.FromSub == sub.SubId; }))
+					<< sub.Label.CStr() << " is external";
+			}
+		}
+		for (const auto& [builder, label] : DescribeBuilds(result))
+		{
+			EXPECT_NE(builder, FString("Texture")) << label.CStr();
+		}
+	}
+	EXPECT_EQ(images, 79);
+}
+
+TEST(GltfImporterTest, AnEmbeddedImageABuiltMaterialUsesIsFlaggedAndItsTextureBuildIsNamed)
+{
+	// M9c decision 45: an image: entry is flagged Embedded when its image is embedded - a `data:` URI Assimp decodes (base64)
+	// or a buffer view - and a material that has a build (one Assimp imports, not NoBuild) uses it through a texture slot the
+	// intermediate stores (base colour, normal, metallic-roughness, emissive, occlusion); GetBuilds then names a Texture build
+	// for it, also over the record as the registry holds it. Not flagged: an external image (its file has a record), an
+	// embedded one only a NoBuild material uses, one no material uses, one only an extension's texture uses (clearcoat: no
+	// slot of the intermediate), a `data:` URI Assimp holds no bytes of (not base64), and one that is no PNG or JPEG (a KTX2:
+	// no texture builds from it).
+	constexpr FStringLiteral Json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("extensionsUsed":["KHR_materials_clearcoat"],)"
+		R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],)"
+		R"("materials":[{"name":"Drawn","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":2}},)"
+		R"("normalTexture":{"index":1},"occlusionTexture":{"index":5},"emissiveTexture":{"index":7},)"
+		R"("extensions":{"KHR_materials_clearcoat":{"clearcoatTexture":{"index":6}}}},)"
+		R"({"name":"Undrawn","pbrMetallicRoughness":{"baseColorTexture":{"index":3}}}],)"
+		R"("textures":[{"source":0},{"source":1},{"source":2},{"source":3},{"source":4},{"source":5},{"source":6},{"source":7}],)"
+		R"("images":[{"name":"Data","uri":"data:image/png;base64,iVBORw0KGgo="},{"name":"View","bufferView":1,"mimeType":"image/png"},)"
+		R"({"name":"External","uri":"external.png"},{"name":"NoBuildOnly","uri":"data:image/png;base64,iVBORw0KGgo="},)"
+		R"({"name":"Unused","bufferView":1,"mimeType":"image/png"},{"name":"NotBase64","uri":"data:image/png,raw"},)"
+		R"({"name":"Coat","uri":"data:image/png;base64,iVBORw0KGgo="},{"name":"Ktx","uri":"data:image/ktx2;base64,AAAAAAAA"}],)"
+		R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
+		R"("bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8}],)"
+		R"("buffers":[{"uri":"buffer.bin","byteLength":44}]})";
+	const CImporterTree tree("Embedded");
+	tree.Write("Модель/embedded.gltf", Json);
+	const SAnalyzeResult result = tree.Analyze("Модель/embedded.gltf");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	for (const FStringView label : { FStringView("image:Data"), FStringView("image:View"), FStringView("image:External"), FStringView("image:NoBuildOnly"),
+		FStringView("image:Unused"), FStringView("image:NotBase64"), FStringView("image:Coat"), FStringView("image:Ktx") })
+	{
+		const SSubEntryDecl* sub = FindSubEntry(result, label);
+		ASSERT_NE(sub, nullptr) << FString(label).CStr();
+		EXPECT_EQ(HasAnyFlags(sub->Flags, ERecordFlags::Embedded), label == FStringView("image:Data") || label == FStringView("image:View"))
+			<< FString(label).CStr();
+	}
+	EXPECT_TRUE(HasAnyFlags(FindSubEntry(result, "material:Undrawn")->Flags, ERecordFlags::NoBuild));
+	ASSERT_NE(FindEdgeTo(result, "/Project/Модель/external.png"), nullptr) << "the external image keeps its edge";
+	using SBuild = std::pair<FString, FString>;
+	const std::vector<SBuild> expected { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:Drawn" }, { "Texture", "image:Data" }, { "Texture", "image:View" } };
+	EXPECT_EQ(DescribeBuilds(result), expected);
+	EXPECT_EQ(DescribeBuilds(AsRecorded(result)), expected) << "the record keeps the flag";
+
+	// A .glb holds the same images: the same flags.
+	FString glbJson(Json);
+	glbJson.ReplaceInline("{\"uri\":\"buffer.bin\",\"byteLength\":44}", "{\"byteLength\":44}");
+	tree.WriteBinary("Модель/embedded.glb", MakeGlb(glbJson.View(), 44u));
+	const SAnalyzeResult glb = tree.Analyze("Модель/embedded.glb");
+	ASSERT_EQ(glb.Status, EImportStatus::Analyzed) << DescribeDiagnostics(glb).CStr();
+	EXPECT_EQ(DescribeBuilds(glb), expected);
+}
+
+TEST(GltfImporterTest, AGlbsUnusedEmbeddedImageAndOneOnlyANoBuildMaterialUsesGetNoFlagAndNoBuild)
+{
+	// M9c decision 45 (critic edit 6): a .glb embeds every image; one no material uses and one only a material Assimp drops
+	// uses (nothing draws it: NoBuild) keep their entries with no flag and no build - a build would fail the cook, which cooks
+	// every built sub-asset (decision 49), since Translate writes no value for them. (The cook of such a model passing is
+	// GltfTranslateTest's case: it needs geometry Assimp imports.)
+	constexpr FStringLiteral Json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],)"
+		R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],)"
+		R"("materials":[{"name":"Drawn"},{"name":"Dropped","pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}],)"
+		R"("textures":[{"source":0},{"source":1}],)"
+		R"("images":[{"name":"Unused","bufferView":1,"mimeType":"image/png"},{"name":"DroppedOnly","bufferView":1,"mimeType":"image/png"}],)"
+		R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],)"
+		R"("bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":8}],"buffers":[{"byteLength":44}]})";
+	const CImporterTree tree("Embedded");
+	tree.WriteBinary("Модель/dropped.glb", MakeGlb(Json, 44u));
+	const SAnalyzeResult result = tree.Analyze("Модель/dropped.glb");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	for (const FStringView label : { FStringView("image:Unused"), FStringView("image:DroppedOnly") })
+	{
+		const SSubEntryDecl* sub = FindSubEntry(result, label);
+		ASSERT_NE(sub, nullptr) << FString(label).CStr();
+		EXPECT_FALSE(HasAnyFlags(sub->Flags, ERecordFlags::Embedded)) << FString(label).CStr();
+	}
+	EXPECT_TRUE(HasAnyFlags(FindSubEntry(result, "material:Dropped")->Flags, ERecordFlags::NoBuild));
+	using SBuild = std::pair<FString, FString>;
+	EXPECT_EQ(DescribeBuilds(result), (std::vector<SBuild> { { "Model", "(record)" }, { "Mesh", "mesh:#flat" }, { "Material", "material:#default" },
+		{ "Material", "material:Drawn" } }));
 }
 
 TEST(GltfImporterTest, AMaterialWhoseLabelCollidesHasNoEntryAndSoNoBuild)
