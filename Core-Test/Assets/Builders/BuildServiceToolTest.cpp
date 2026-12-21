@@ -1176,6 +1176,39 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
 }
 
+// Quiesce while a determinism check's warm-up export hangs: its hard cancel ends the warm-up, and nothing more is sent - not
+// the check's first build (an abort ends only the Runs blocked when it comes, so a request sent after it would run to its end
+// and hold the exit) - and Quiesce returns within its window and 5 s, with no BUILD002, no verdict and every B line ended.
+// Seen failing with the warm-up's Cancelled ignored (the first build sent after the abort: the fake's runs one more, and
+// Quiesce waited for that export's 120 s).
+TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAfterItsAbort)
+{
+	StartRegistry();
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	}
+	EndServices();
+	const uint32 runs = Tool.GetRuns();
+	Tool.SetDelayMs(120000u);
+	CBuildService& service = MakeService();
+	service.SetQuiesceWindowForTest(1.0);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
+	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's warm-up export is in flight";
+	ASSERT_TRUE(Tool.GetRequests().back().bFreshProcess == false);
+
+	const auto start = std::chrono::steady_clock::now();
+	service.Quiesce();
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	EXPECT_LT(seconds, 6.0) << "Quiesce waited for an export sent after its abort";
+	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "a request was sent after the warm-up's abort";
+	EXPECT_FALSE(Tool.IsProcessRunning());
+	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
+	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "a B line has no E";
+}
+
 
 // ---------------- Crashed (decision 18) ----------------
 

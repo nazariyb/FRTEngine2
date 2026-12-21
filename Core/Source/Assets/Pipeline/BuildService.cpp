@@ -197,6 +197,10 @@ FString MakeToolVerdict (FStringView Tool, const SToolIdentity& Identity)
 	return FString::Format("{} {}", Tool, Identity.Version);
 }
 
+// How long Quiesce repeats its hard cancel (M9c decision 18) while a tool request is still counted in flight: an aborted Run
+// returns at once, so this only bounds a request that does not end at its abort (the exit then waits for it).
+constexpr double QuiesceAbortSeconds = 5.0;
+
 // FILETIME ticks (100 ns since 1601-01-01 UTC) of 1970-01-01 UTC: the export script's os.stat counts st_mtime_ns from there.
 constexpr int64 UnixEpochFileTime = 116444736000000000ll;
 
@@ -1019,6 +1023,47 @@ struct SToolRunOptions
 	bool bFreshProcess = false;
 };
 
+// Whether a request reached the tool (decision 18): it was sent (Run answered); the hard cancel's gate was closed (Quiesce's
+// window ended) or a Run answered Cancelled (an abort); or the step was cancelled before it was sent (a soft cancel).
+enum class ESent : uint8
+{
+	Sent,
+	Aborted,
+	Cancelled,
+};
+
+/**
+ * A tool request in flight (decision 18), counted in the service's ToolsInFlight for its scope: Quiesce's window waits for the
+ * count, and its hard cancel aborts while it is not 0. Counted before the gate is looked at, as Quiesce closes the gate before
+ * it reads the count, so a request either finds the gate closed or is counted while Quiesce aborts.
+ */
+class CToolsInFlight
+{
+public:
+	explicit CToolsInFlight (std::atomic<uint32>* InCount) noexcept
+		: Count(InCount)
+	{
+		if (Count != nullptr)
+		{
+			Count->fetch_add(1u, std::memory_order_seq_cst);
+		}
+	}
+
+	~CToolsInFlight ()
+	{
+		if (Count != nullptr)
+		{
+			Count->fetch_sub(1u, std::memory_order_seq_cst);
+		}
+	}
+
+	CToolsInFlight (const CToolsInFlight&) = delete;
+	CToolsInFlight& operator= (const CToolsInFlight&) = delete;
+
+private:
+	std::atomic<uint32>* Count;
+};
+
 /**
  * What a Build:Path input names, through View, the one resolution ResolvePath records and both currency checks repeat:
  * a mount path (with an optional `#label`) by FindByPath, and the §4.4 name forms a reference text may take instead
@@ -1491,11 +1536,13 @@ public:
 	 *   (the tool types are Core's, and not pinned: M9c decision 50), so its request is refused from the plan alone; only an
 	 *   importer that names a tool - one of Core's - has its arguments read.
 	 * - Before sending: the source's stat is the one the runner took when it read the source (SourceStat), and every input
-	 *   the step's last BuildState entry recorded (its FileStamps) is statted now. A step cancelled before its request is
-	 *   sent sends none (decision 18: a queued tool step never reaches the tool).
+	 *   the step's last BuildState entry recorded (its FileStamps) is statted now.
 	 * - CExternalTools::Run, with the request's Source filled (absolute) and bFreshProcess as the determinism check asks;
-	 *   its first build sends the same request once more first and discards that answer (the warm-up export). The tool's
-	 *   log for the request is an info diagnostic of the step, each of its warnings a warning diagnostic.
+	 *   its first build sends the same request once more first and discards that answer (the warm-up export). Right before
+	 *   each Run (decision 18): no request is sent once Quiesce closed the gate (a hard cancel), nor for a step the scheduler
+	 *   cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool); a warm-up that a hard cancel ended,
+	 *   or that ended two processes, is the step's answer, and nothing more is sent. The tool's log for the request is an
+	 *   info diagnostic of the step, each of its warnings a warning diagnostic.
 	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (ListedSpelling), then
 	 *   CMountTable::ToMountPath. One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
 	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
@@ -1536,9 +1583,9 @@ public:
 			Report(diagnostic);
 			return EInputResult::Missing;
 		}
-		if (KeyedTool == nullptr || CBuildStepContext::IsCancelled())
+		if (KeyedTool == nullptr)
 		{
-			return EInputResult::Failed;   // not keyed with a tool (no tool step runs so), or cancelled before it was sent
+			return EInputResult::Failed;   // not keyed with a tool (no tool step runs so)
 		}
 
 		// The pre-send stats of the inputs the step's last entry recorded.
@@ -1557,37 +1604,49 @@ public:
 		request.bFreshProcess = ToolOptions.bFreshProcess;
 		CExternalTools& tools = CExternalTools::Get();
 		EBuildResult result = EBuildResult::Failed;
+		ESent sent = ESent::Sent;
 		FString warmUp;
 		{
-			// Decision 18's hard cancel: once Quiesce closed the gate, no request is sent; one in flight it aborts.
-			if (Plan.ToolsInFlight != nullptr)
+			// Decision 18's hard cancel: counted in flight while a request may be sent or answered, so Quiesce's window waits for
+			// it and its abort reaches it (Quiesce repeats the abort while any is counted: a Run that was not blocked yet when
+			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before each Run.
+			const CToolsInFlight inFlight(Plan.ToolsInFlight);
+			bool bSend = true;
+			if (ToolOptions.bWarmUp)
 			{
-				Plan.ToolsInFlight->fetch_add(1u, std::memory_order_seq_cst);
-			}
-			if (Plan.ToolsAborted == nullptr || !Plan.ToolsAborted->load(std::memory_order_seq_cst))
-			{
-				if (ToolOptions.bWarmUp)
+				// The determinism check's first build follows an export of this process (decision 24): the same request once
+				// first, its answer discarded, so a leak between two exports of one process shows. A hard cancel that ended it
+				// ends the step (nothing more is sent: an abort is not sticky, and a request sent after it would hold the exit),
+				// and a warm-up that ended two processes is the step's crash.
+				SToolResult discarded;
+				EBuildResult warm = EBuildResult::Failed;
+				sent = SendTool(tools, request, discarded, warm);
+				if (sent != ESent::Sent || warm == EBuildResult::Cancelled)
 				{
-					// The determinism check's first build follows an export of this process (decision 24): the same request once
-					// first, its answer discarded, so a leak between two exports of one process shows.
-					SToolResult discarded;
-					if (tools.Run(request, discarded) == EBuildResult::Ok)
-					{
-						warmUp = FString::Format("{} exported {} once first, in the process this build runs in, and that export was discarded (the "
-							"determinism check's warm-up)", Plan.ToolName, Plan.FileMountPath);
-					}
+					sent = sent == ESent::Sent ? ESent::Aborted : sent;
+					bSend = false;
 				}
-				result = tools.Run(request, Out);
-				Tool.bAsked = true;
+				else if (discarded.bCrashed)
+				{
+					result = warm;
+					Out = std::move(discarded);
+					bSend = false;
+				}
+				else if (warm == EBuildResult::Ok)
+				{
+					warmUp = FString::Format("{} exported {} once first, in the process this build runs in, and that export was discarded (the "
+						"determinism check's warm-up)", Plan.ToolName, Plan.FileMountPath);
+				}
 			}
-			else
+			if (bSend)
 			{
-				result = EBuildResult::Cancelled;
+				sent = SendTool(tools, request, Out, result);
 			}
-			if (Plan.ToolsInFlight != nullptr)
-			{
-				Plan.ToolsInFlight->fetch_sub(1u, std::memory_order_seq_cst);
-			}
+			Tool.bAsked = sent == ESent::Sent;
+		}
+		if (sent == ESent::Cancelled)
+		{
+			return EInputResult::Failed;   // cancelled before it was sent: nothing reported (the run's result is discarded)
 		}
 		if (!Out.Identity.Version.IsEmpty())
 		{
@@ -1601,7 +1660,7 @@ public:
 		{
 			ReportInfo(FString::Format("{} log for {}:\n{}", Plan.ToolName, Plan.FileMountPath, Out.Log));
 		}
-		if (result == EBuildResult::Cancelled)
+		if (sent == ESent::Aborted || result == EBuildResult::Cancelled)
 		{
 			Tool.bAborted = true;   // a hard cancel: nothing reported, nothing committed
 			return EInputResult::Failed;
@@ -1710,6 +1769,22 @@ public:
 			return EInputResult::Failed;
 		}
 		return EInputResult::Ok;
+	}
+
+	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate (Aborted), nor for a step the
+	// scheduler cancelled (Cancelled: a soft cancel before the request reached the tool); else Run's answer in OutResult.
+	ESent SendTool (CExternalTools& Tools, const SToolRequest& Request, SToolResult& Result, EBuildResult& OutResult)
+	{
+		if (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+		{
+			return ESent::Aborted;
+		}
+		if (CBuildStepContext::IsCancelled())
+		{
+			return ESent::Cancelled;
+		}
+		OutResult = Tools.Run(Request, Result);
+		return ESent::Sent;
 	}
 
 	// An info diagnostic of the step (the tool's log).
@@ -2072,7 +2147,25 @@ public:
 			std::optional<SToolIdentity> identity = tools.GetStatus(Plan.ToolName).Identity;
 			if (!identity)
 			{
-				identity = tools.EnsureIdentity(Plan.ToolName);
+				// A start for the tool's hello is a tool request too (decision 18): counted in flight, so Quiesce's window waits
+				// for it and its abort reaches it, and never made once the hard cancel's gate closed or the step was cancelled
+				// (RunTool would send nothing after it).
+				const CToolsInFlight inFlight(Plan.ToolsInFlight);
+				if (!IsToolsGateClosed() && !CBuildStepContext::IsCancelled())
+				{
+					identity = tools.EnsureIdentity(Plan.ToolName);
+				}
+				if (IsToolsGateClosed())
+				{
+					Out.bToolAborted = true;   // a hard cancel: nothing committed
+					Out.bRecordFailure = false;
+					return SBuildStepResult::Failure("cancelled: a hard cancel ended the external tool's request");
+				}
+				if (CBuildStepContext::IsCancelled())
+				{
+					Out.bRecordFailure = false;
+					return SBuildStepResult::Failure("cancelled");
+				}
 			}
 			if (!identity)
 			{
@@ -2408,6 +2501,12 @@ private:
 	[[nodiscard]] bool IsToolStep () const noexcept
 	{
 		return Plan.Translator != nullptr && !Plan.ToolName.IsEmpty();
+	}
+
+	// Quiesce closed the hard cancel's gate (decision 18): no tool request is made from here on.
+	[[nodiscard]] bool IsToolsGateClosed () const noexcept
+	{
+		return Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst);
 	}
 
 	/**
@@ -5754,14 +5853,31 @@ void CBuildService::Quiesce ()
 	// Decision 18's hard cancel, after the window: no tool request is sent from here on, and one still in flight is aborted
 	// (CExternalTools::AbortRunning kills the processes serving a request, with no retry): its Run returns Cancelled, RunTool
 	// answers Failed with nothing reported, and the run commits nothing - so an export never holds an exit or a module reload
-	// for its ToolTimeoutSec, and WaitForLiveSteps below never waits on one. The gate closes first: a request RunTool was about
-	// to send is refused, or counted in flight here and aborted.
+	// for its ToolTimeoutSec, and WaitForLiveSteps below never waits on one. The gate closes first: a request RunTool (or a
+	// start for a hello, EnsureIdentity) was about to make is refused, or is counted in flight here. An abort ends only the Runs
+	// blocked when it comes, so it is repeated while any request is counted: one counted but not yet blocked in its Run (between
+	// RunTool's gate and the bridge) is caught by the next - for at most QuiesceAbortSeconds, then the wait below takes over.
 	Impl->bToolsAborted.store(true);
 	if (Impl->ToolsInFlight.load() != 0u)
 	{
 		log::Warning(log::Assets, "build service: {} external tool request(s) still running after the {:.0f} s exit window: aborted",
 			Impl->ToolsInFlight.load(), Impl->QuiesceWindowSeconds);
-		CExternalTools::Get().AbortRunning();
+		const auto abortDeadline = std::chrono::steady_clock::now()
+			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(QuiesceAbortSeconds));
+		do
+		{
+			CExternalTools::Get().AbortRunning();
+			Impl->Desc.Pool->PumpCompletions();
+			Impl->Scheduler->Tick();
+			Impl->CommitUpstreamRuns();
+			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
+		}
+		while (Impl->ToolsInFlight.load() != 0u && std::chrono::steady_clock::now() < abortDeadline);
+		if (Impl->ToolsInFlight.load() != 0u)
+		{
+			log::Error(log::Assets, "build service: {} external tool request(s) did not end within {:.0f} s of their abort",
+				Impl->ToolsInFlight.load(), QuiesceAbortSeconds);
+		}
 	}
 	Impl->Scheduler->Tick();
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
