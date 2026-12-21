@@ -2639,6 +2639,9 @@ struct SDccSmoke
 	std::atomic<uint64> SentAt { 0u };      // platform::ReadTimestamp ticks of the request's write
 	uint32 Killed = 0u;
 	uint64 StartsAtKill = 0u;
+	// The GpuTextures pool before the step: its distinct claims and publications, which the step's textures raise (FRT.bat verify
+	// adds the difference to what the copy's exit line must show), and its residency, which the clean-up waits to come back to.
+	assets::STexturePoolStats PoolBefore;
 	// The Unavailable step (V2).
 	assets::SToolSettings Saved;
 	uint64 AnalyzedBefore = 0u;
@@ -3096,6 +3099,7 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			return;
 		}
 		state.Folder = paths::GetProjectContentDir() / DccFolderName.ToPath();
+		state.PoolBefore = GetTexturePool(Engine).GetStats();
 		std::error_code ec;
 		std::filesystem::remove_all(state.Folder, ec);
 		state.bWatching = true;
@@ -3526,24 +3530,33 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			bLeft = bLeft || FindDccRecord(Engine, file.MountPath).has_value();
 		}
 		bLeft = bLeft || (state.bBlender && FindDccRecord(Engine, state.Library.MountPath).has_value());
-		// And no slot of theirs left (Ready or Cached), so the texture edits after this step count only the template's.
+		// And no live slot of the folder's assets left - the files', the model's mesh and materials, its own PNGs' textures - so the
+		// texture edits after this step count only the template's.
 		uint32 slots = 0u;
-		for (const SDccFile& file : state.Files)
 		{
-			slots += file.Id.IsValid() && assets::detail::FindResident(file.Id).IsValid() ? 1u : 0u;
+			const FString prefix = FString::Format("/Project/{}/", DccFolderName);
+			ui::CLoadedAssetsModel loaded;
+			loaded.Refresh(manager);
+			for (uint32 i = 0u; i < loaded.GetRowCount(); ++i)
+			{
+				slots += loaded.GetRowSlot(i).IsValid() && loaded.DescribeRow(i).Name.StartsWith(prefix.View()) ? 1u : 0u;
+			}
 		}
+		const assets::STexturePoolStats pool = GetTexturePool(Engine).GetStats();
 		std::error_code ec;
-		if (bLeft || slots != 0u || std::filesystem::exists(state.Folder, ec) || !manager.IsIdle())
+		if (bLeft || slots != 0u || pool.ResidentCount != state.PoolBefore.ResidentCount || std::filesystem::exists(state.Folder, ec) || !manager.IsIdle())
 		{
 			if (bLate)
 			{
-				fail(FString::Format("dcc clean-up: Content/{}, its records and their slots gone within {} s ({} record(s), {} slot(s) left)", DccFolderName,
-					timeout(), bLeft ? "some" : "no", slots));
+				fail(FString::Format("dcc clean-up: Content/{}, its records and their slots gone within {} s ({} record(s), {} slot(s) left, {} textures "
+					"resident, {} before the step)", DccFolderName, timeout(), bLeft ? "some" : "no", slots, pool.ResidentCount, state.PoolBefore.ResidentCount));
 			}
 			return;
 		}
-		Check(true, FString::Format("dcc clean-up: Content/{} deleted, its records and metas gone after {} frames, the watcher off{}", DccFolderName, frames,
-			state.RenameRetries != 0u ? FString::Format("; {} refused rename(s) retried", state.RenameRetries) : FString()));
+		Check(true, FString::Format("dcc clean-up: Content/{} deleted, its records, metas and slots gone after {} frames, the watcher off; the GpuTextures "
+			"pool claimed {} -> {}, published {} -> {} distinct textures, resident {} again{}", DccFolderName, frames, state.PoolBefore.Claimed, pool.Claimed,
+			state.PoolBefore.Published, pool.Published, pool.ResidentCount, state.RenameRetries != 0u ? FString::Format("; {} refused rename(s) retried",
+			state.RenameRetries) : FString()));
 		done();
 		return;
 	}

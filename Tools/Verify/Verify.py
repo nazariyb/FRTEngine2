@@ -2957,7 +2957,7 @@ class Gate:
         ('Redo and Save', re.compile(r'^\[smoke\]\s+ok\s+Redo and Save wrote .+ canonically', re.MULTILINE)),
     )
 
-    def check_smoke_assets(self, name, text, log, scratch):
+    def check_smoke_assets(self, name, text, log, scratch, dcc_textures=0):
         """What one editor smoke run over Name (its output Text; Scratch: on a scratch copy, the copy's writer) shows of the
         asset runtime (M6 pieces K6 and L6, M7): no LOAD00x line; the "[assets] idle at frame" line with the template's data
         (TEMPLATE_DATA), materials (TEMPLATE_MATERIALS) and the engine's fonts (ENGINE_FONTS) loaded, none failed, no
@@ -2969,10 +2969,13 @@ class Gate:
         the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
         checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
         DATA_SCRATCH_CHECKS; and V7's inspector over Blank's Floor material (DATA_SMOKE_MATERIAL_INSPECTOR: Floor.frt with
-        MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
+        MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Dcc_Textures: the distinct textures a scratch
+        run's DCC step made the GpuTextures pool claim and publish (M9c piece V: its clean-up line's counts). Returns a detail
+        text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
-        # M8: a scratch copy's texture edits claim one texture more than the world draws at its first idle (SCRATCH_TEXTURE_EDITS).
-        extra = SCRATCH_TEXTURE_EDITS.get(name, 0) if scratch else 0
+        # M8: a scratch copy's texture edits claim one texture more than the world draws at its first idle (SCRATCH_TEXTURE_EDITS);
+        # M9c: its DCC step's textures more (its files' and its model's).
+        extra = SCRATCH_TEXTURE_EDITS.get(name, 0) + dcc_textures if scratch else 0
         reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
         # M9a decision 44: in place (nothing edited) the pool's exit line is exact for a world built once and again at each of the
         # smoke test's module reloads; a scratch copy's edits reload and release meshes on purpose (their own checks).
@@ -3058,6 +3061,14 @@ class Gate:
             raise StepFailed(ended(code, log, since) + f' ({provider})' +
                              (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '') +
                              f' (the copy is kept: {root})')
+        # M9c (piece V): the textures the DCC step loaded, which the pool's exit line counts beside the template's.
+        dcc_textures = 0
+        if dcc:
+            pool = self.DCC_POOL_LINE.search(text)
+            if not pool or int(pool.group(2)) - int(pool.group(1)) != int(pool.group(4)) - int(pool.group(3)):
+                raise StepFailed(f'no "[smoke] ok dcc clean-up: ... claimed <a> -> <b>, published <c> -> <d> distinct textures" line with as many claimed as '
+                                 f'published ({provider}; the copy is kept: {root})')
+            dcc_textures = int(pool.group(2)) - int(pool.group(1))
         missing = [what for what, pattern in self.SCRATCH_EDIT_CHECKS if not pattern.search(text)]
         if template == SCRATCH_TEMPLATE:
             missing += [what for what, pattern in self.SCRATCH_TEXTURE_CHECKS + self.SCRATCH_MODEL_CHECKS if not pattern.search(text)]
@@ -3072,7 +3083,7 @@ class Gate:
         self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
         try:
             self.check_module(text, log, SCRATCH_NAME)
-            self.check_smoke_assets(template, text, log, scratch=True)
+            self.check_smoke_assets(template, text, log, scratch=True, dcc_textures=dcc_textures)
             self.check_smoke_textures(template, text, log, contents=False)
         except StepFailed as failure:
             raise StepFailed(f'{failure} ({provider}; the copy is kept: {root})') from None
@@ -3515,6 +3526,8 @@ class Gate:
     DCC_RELOADED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc reloaded: (\S+) version (\d+) -> (\d+), after (\d+) frames', re.MULTILINE)
     DCC_RESTART_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc restart: killed (\d+), started (\d+) -> (\d+), retries (\d+)', re.MULTILINE)
     DCC_SKIP_LINE = re.compile(r'^\[smoke\]\s+skip\s+dcc: the \.blend steps: Blender not found', re.MULTILINE)
+    DCC_POOL_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: .*?the GpuTextures pool claimed (\d+) -> (\d+), published (\d+) -> (\d+) distinct textures',
+                               re.MULTILINE)
     SCRATCH_DCC_CHECKS = (
         ('the excludes', re.compile(r'^\[smoke\]\s+ok\s+dcc excludes: ', re.MULTILINE)),
         ('the clean-up', re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: ', re.MULTILINE)),

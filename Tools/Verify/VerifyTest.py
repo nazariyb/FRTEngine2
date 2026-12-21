@@ -2178,7 +2178,8 @@ def dcc_smoke_text(blender=True, restart='killed 1, started 1 -> 2, retries 1', 
                   '[smoke] ok    dcc unavailable: Smoke.blend ImporterUnavailable with IMP010, back after the Reconfigure']
     else:
         lines.append('[smoke] skip  dcc: the .blend steps: Blender not found (I29)')
-    lines.append('[smoke] ok    dcc clean-up: Content/DccSmoke deleted, its records and metas gone, the watcher off')
+    lines.append('[smoke] ok    dcc clean-up: Content/DccSmoke deleted, its records, metas and slots gone after 3 frames, the watcher off; the '
+                 'GpuTextures pool claimed 74 -> 77, published 74 -> 77 distinct textures, resident 73 again')
     return '\n'.join(line for line in lines if not any(word in line for word in drop)) + '\n'
 
 
@@ -2193,6 +2194,10 @@ class SmokeDccLines(unittest.TestCase):
         textures = [{'file': name, 'importer': importer} for name, importer in dcc.TEXTURES]
         self.with_blender = {'textures': textures, 'blender': {'model': 'Smoke.blend', 'library': 'SmokeLib.blend'}}
         self.without = {'textures': textures, 'blender': None}
+
+    def test_the_pool_counts_of_the_clean_up_line(self):
+        pool = verify.Gate.DCC_POOL_LINE.search(dcc_smoke_text())
+        self.assertEqual(pool.groups(), ('74', '77', '74', '77'))
 
     def test_every_line_passes_with_blender_and_without(self):
         detail = self.gate.check_smoke_dcc(dcc_smoke_text(), self.with_blender, 'log')
