@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
@@ -58,6 +59,17 @@
  * "cancelled only when no other request pins its output"). A cancelled step's queued run is dropped, a
  * running one sees IsCancelled() and its result is discarded, and the steps it needed are released in
  * turn.
+ *
+ * Admission (M9c decision 17; §7.8, §7.3 "the per-tool queue"). A step may carry an admission class
+ * (SBuildStep::Admission): the steps of one class run at most its Limit at once - 1 for the serial class of a builder
+ * that is not thread-safe (SAssetBuilderInfo::bThreadSafe false), the tool's process limit for the steps that run an
+ * external tool (SToolStatus::ProcessLimit) - so a tool step blocks at most that many workers, and the tool's bridge
+ * never queues. Admit starts queued steps in (priority, sequence) order and passes over one whose class is full: it
+ * stays queued in its place, and steps of other classes, and of none, start beside it. The one queue for both: no
+ * second admission queue exists anywhere. A class's place is held from a step's start until its run has let go of the
+ * step's callable, not until the scheduler stops counting it: a running step cancelled because nothing needs it any more
+ * (it may go on to its end, as a tool's export does) keeps its class's place until it returns, so two runs of one class
+ * never exceed the limit. A cancelled queued step is dropped, never started.
  *
  * Epochs. The pool discards, unrun, the completion of a task submitted before its epoch moved on
  * (CWorkerPool::BumpEpoch, CancelAllAndDrain: a game-module reload, §6.7), so a step running across a new
@@ -151,6 +163,14 @@ private:
 
 using FBuildStepFunction = TUniqueFunction<SBuildStepResult (CBuildStepContext& Context)>;
 
+// A step's admission class (see Admission in the class comment): an empty Class admits the step whenever a worker is free;
+// otherwise at most Limit steps of Class run at once (a Limit of 0 counts as 1).
+struct SBuildAdmission
+{
+	FString Class;
+	uint32 Limit = 0u;
+};
+
 // A step: its key and what runs it. The callable may run more than once (restarts), never twice at once.
 struct SBuildStep
 {
@@ -158,6 +178,8 @@ struct SBuildStep
 	FBuildStepFunction Run;
 	// The revision of what its plan read (see Stamps in the class comment); 0: none.
 	uint64 Stamp = 0u;
+	// Its admission class (see Admission in the class comment); fixed when its step is made.
+	SBuildAdmission Admission;
 };
 
 // The step for a key that a running step needs, or nullopt when there is none (the needing step fails).
@@ -276,6 +298,16 @@ public:
 	[[nodiscard]] SBuildSchedulerStats GetStats () const;
 	// The state of the step with Key, while anything holds it; nullopt otherwise.
 	[[nodiscard]] std::optional<EBuildStepState> FindStepState (FStringView Key) const;
+	// How many steps of the admission class Class hold a place now (see Admission in the class comment): started and not
+	// yet let go of their callable, a cancelled one still on a worker included.
+	[[nodiscard]] uint32 GetAdmitted (FStringView Class) const;
+	/**
+	 * While the resolver runs: the priority of what it resolves a step for - the request a Request(Key) makes, or the step
+	 * whose Need names the key (its inherited priority) - so a resolver that asks for more work on the side (the build
+	 * service's escalation of a record's Translate step, M9c decision 30) asks at that priority. nullopt outside the
+	 * resolver.
+	 */
+	[[nodiscard]] std::optional<EBuildPriority> GetResolvePriority () const noexcept { return ResolvePriority; }
 
 	// The module barrier (see the class comment). Main thread.
 	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
@@ -310,6 +342,8 @@ private:
 		std::vector<FString> Diagnostics;
 		uint64 Stamp = 0u;                 // its step's (see Stamps)
 		uint64 OldestStamp = 0u;           // its own, and once it finished the oldest of its needs' too (MakeOutcome's)
+		SBuildAdmission Admission;         // its step's (see Admission)
+		bool bAdmitted = false;            // it holds a place of its class: from its start until its run let go of it
 	};
 
 	struct SRequestRecord
@@ -342,6 +376,13 @@ private:
 	void Enqueue (SNode& Node);
 	void Dequeue (SNode& Node);
 	void Admit ();
+	// Node's class has a place free (see Admission): always for a step of no class.
+	[[nodiscard]] bool HasAdmissionRoom (const SNode& Node) const;
+	// Node's run let go of its callable: its class's place is free again.
+	void ReleaseAdmission (SNode& Node);
+	void ReleaseAdmissionPlace (const FString& Class);
+	// The places of cancelled runs that have let go since (ReleasedFlag) are free again.
+	void ReleaseDrainedAdmissions ();
 	// Queues again every running step whose run the pool will discard (an older epoch), once that run has
 	// let go of the step's callable.
 	void RequeueStaleRuns ();
@@ -367,6 +408,10 @@ private:
 	std::set<uint64> ReadyToCommit;              // requests whose outcome is known
 	std::set<SQueueEntry> Queue;
 	uint32 InFlight = 0u;
+	std::map<FString, uint32> Admitted;          // places held per admission class (see Admission)
+	// The places of runs cancelled while they ran (Unpin): held until each run has let go of its step's callable.
+	std::vector<std::pair<FString, std::shared_ptr<std::atomic<bool>>>> DrainingAdmissions;
+	std::optional<EBuildPriority> ResolvePriority;   // while the resolver runs (GetResolvePriority)
 	uint64 CheckedEpoch = 0u;                    // the pool's epoch when RequeueStaleRuns last looked
 	uint32 StaleRuns = 0u;                       // stale runs it found still holding their step's callable
 	uint64 NextNodeId = 1u;
