@@ -311,6 +311,13 @@ public:
 
 	// The module barrier (see the class comment). Main thread.
 	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
+	/**
+	 * M9c decision 18 (log decision 32): Hook hears of each module barrier's Gate and AfterUnload phases, first, before the
+	 * scheduler's own handling, and whatever the image (an empty one's too, which cancels nothing): the build service holds
+	 * its external tools' requests from the Gate until the barrier ends, so a step a worker starts between the barrier's
+	 * AbortRunning and the pool's drain sends nothing. Null removes it. Main thread.
+	 */
+	void SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook);
 
 private:
 	struct SStepDefinition
@@ -399,6 +406,7 @@ private:
 
 	jobs::CWorkerPool& Pool;
 	FBuildStepResolver Resolver;
+	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> BarrierHook;   // SetModuleBarrierHook
 	uint32 MaxInFlight = 1u;
 	jobs::ECommitOrder CommitOrder = jobs::ECommitOrder::Completion;
 

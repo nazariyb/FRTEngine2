@@ -19,6 +19,8 @@
 //   priority order, beside other steps; a builder that is not thread-safe runs one step at a time;
 // - cancellation: a queued tool step that is cancelled is never sent, and a running one a soft cancel lets go of finishes and
 //   commits; Quiesce aborts a request still in flight after its window, and that run commits nothing but its journal E line;
+//   a module barrier holds the tool requests from its Gate until it ends, so a step a worker starts during its drain sends
+//   nothing; an available tool that cannot say its identity fails the step with an IMP010 text that says so;
 //   every premise that an export is still running is the fake's latch, which the case opens - never a delay (log decision 22);
 // - a crash (both processes) fails the step with the tool's lines and refuses it for the session, without starting a process,
 //   until a Retry or a key change; the next service tries once more;
@@ -47,6 +49,7 @@
 #include "TestProcess.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Tools/FakeBlenderChild.h"
 #include "Assets/Tools/FakeExternalTool.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -71,6 +74,7 @@
 #include "BuildConfig.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
+#include "Platform/ModuleRelease.h"
 #include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 
@@ -1343,6 +1347,91 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "a B line has no E";
+}
+
+
+namespace
+{
+std::atomic<bool> GAtRunTool { false };      // a Translate step's worker waits right before RunTool (WaitBeforeRunTool)
+std::atomic<bool> GLetRunToolGo { false };   // ... until the case lets it go
+
+// Runs on the worker right before the Translate's RunTool call: waits there (at most 30 s) until the case lets it go - a tool
+// step a worker has picked up and that is about to ask its tool.
+void WaitBeforeRunTool ()
+{
+	GAtRunTool.store(true, std::memory_order_release);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	while (!GLetRunToolGo.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+}
+}
+
+// R's note to T2 and S (log decision 32): a module barrier holds the tool requests from its Gate until it ends, so a tool step
+// that a worker picks up between the barrier's AbortRunning and the pool's drain sends nothing - the barrier as
+// CGameModule::LoadFrom runs it before a first load (an empty image: the scheduler cancels no request), with the Translate's
+// worker let go right after the abort and the drain begun only once its RunTool decided (it answered, or its request reached
+// the tool) - and the drain does not wait for an export (the fake holds any request at its latch). After the barrier the
+// step runs again in the new epoch, and the tool serves it. Seen failing without the hold (the request was sent after the
+// abort: the fake ran 1, and the drain waited for it until the latch's 60 s bound).
+TEST_F(BuildServiceToolTest, AModuleBarrierHoldsToolRequestsSoAStepAWorkerStartsDuringItsDrainSendsNothing)
+{
+	StartRegistry();
+	GAtRunTool.store(false);
+	GLetRunToolGo.store(false);
+	Tool.HoldExports();
+	CBuildService& service = MakeService();
+	GBeforeRunTool.store(&WaitBeforeRunTool);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GAtRunTool.load(); }, 10.0)) << "the Translate step is on a worker, about to ask the tool";
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [this]
+	{
+		CExternalTools::Get().AbortRunning();   // the barrier's hard cancel (CGameModule's drain), then the worker goes on
+		GLetRunToolGo.store(true, std::memory_order_release);
+		// The worker's RunTool decides before the drain begins: it refused (it returned), or its request reached the tool.
+		(void)test::WaitUntil([this] { return GRunToolCalls.load() >= 1u || Tool.GetHeld() >= 1u; }, std::chrono::seconds(10));
+		Pool->CancelAllAndDrain();
+	};
+	const auto start = std::chrono::steady_clock::now();
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo {});
+	EXPECT_LT(seconds, 10.0) << "the drain waited for an export sent after the barrier's abort";
+	EXPECT_EQ(Tool.GetRuns(), 0u) << "a request reached the tool during the barrier";
+
+	Tool.OpenExports();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), 1u) << "the step ran again after the barrier, and the tool served it";
+}
+
+// T-Result request C5 (log decision 32): a tool that stays available but cannot say its identity - the code list's Blender,
+// located (the fake Blender's executable) but configured with no DDC root, so its bridge starts no process ("no scratch
+// directory") and its identity stays unknown - fails the step with IMP010 and a text that says so, not an empty one
+// (DescribeToolUnavailable is empty for an available tool). Seen failing without the fallback (the failure's IMP010 text
+// was empty).
+TEST_F(BuildServiceToolTest, AnAvailableToolThatCannotSayItsIdentityFailsWithAnImp010ThatSaysSo)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	CExternalTools::Get().SetToolForTest(nullptr);   // the code list's Blender, through its bridge
+	const test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	CExternalTools::Get().Configure(SToolSettings {});   // no DdcRoot
+	CExternalTools::Get().SetLocatorRootsForTest(fake.MakeRoots());
+	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
+	ASSERT_TRUE(status.bAvailable) << status.Reason.CStr();
+	ASSERT_FALSE(status.Identity.has_value()) << "the premise: no identity known (no identity cache without a DDC root)";
+	StartRegistry();
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const FString why = Failure(service, Model);
+	EXPECT_TRUE(why.Contains("IMP010: Blender could not report its identity (its process did not start; the log says why)")) << why.CStr();
+	EXPECT_EQ(fake.GetStarts(), 0u) << "no process starts without a scratch directory";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+#endif
 }
 
 

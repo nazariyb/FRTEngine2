@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 #include "Asserts.h"
@@ -831,10 +832,12 @@ struct SStepPlan
 	const IAssetImporter* Translator = nullptr;
 	// M9c (decisions 17, 22-24): the external tool a Translate step's importer runs (GetExternalTool), empty for every other
 	// step - a tool step's key holds the tool's identity, it is admitted through the tool's class, and RunTool answers it -
-	// and the service's count of tool requests in flight and hard-cancel gate (CBuildService::Quiesce, decision 18).
+	// and the service's count of tool requests in flight and hard-cancel gate (CBuildService::Quiesce, decision 18), and its
+	// hold of tool requests while a module barrier runs (log decision 32).
 	FString ToolName;
 	std::atomic<uint32>* ToolsInFlight = nullptr;
 	std::atomic<bool>* ToolsAborted = nullptr;
+	std::atomic<bool>* ToolsHeld = nullptr;
 	SAssetBuilderInfo BuilderInfo;               // a Translate step's: Facet None, Store, deterministic (no name: BuilderName)
 	FString BuilderName;                         // the builder's name, or the Translate step's TranslateBuilder
 	SKeyParts KeyParts;
@@ -1736,11 +1739,13 @@ public:
 		return EInputResult::Ok;
 	}
 
-	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate (Aborted), nor for a step the
-	// scheduler cancelled (Cancelled: a soft cancel before the request reached the tool); else Run's answer in OutResult.
+	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate, nor while a module barrier
+	// holds the tools' requests (Aborted, both: log decision 32), nor for a step the scheduler cancelled (Cancelled: a soft
+	// cancel before the request reached the tool); else Run's answer in OutResult.
 	ESent SendTool (CExternalTools& Tools, const SToolRequest& Request, SToolResult& Result, EBuildResult& OutResult)
 	{
-		if (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+		if ((Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst)))
 		{
 			return ESent::Aborted;
 		}
@@ -2135,7 +2140,14 @@ public:
 			if (!identity)
 			{
 				Out.bRecordFailure = false;   // the tool's, not the step's: the next plan asks again
-				return Fail(FString::Format("{}: {}", FormatDiagnosticCode(Imp010), DescribeToolUnavailable(tools.GetStatus(Plan.ToolName))));
+				// An available tool that could not say its identity (no scratch directory, its start ended by an abort) has no
+				// IMP010 text of its own (T-Result request C5): the host log has the reason (CExternalTools::EnsureIdentity logs it).
+				FString why = DescribeToolUnavailable(tools.GetStatus(Plan.ToolName));
+				if (why.IsEmpty())
+				{
+					why = FString::Format("{} could not report its identity (its process did not start; the log says why)", Plan.ToolName);
+				}
+				return Fail(FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why));
 			}
 			Out.KeyedTool = std::move(identity);
 			toolKey = SToolKey { Plan.ToolName.View(), &*Out.KeyedTool };
@@ -2480,10 +2492,12 @@ private:
 		return Plan.Translator != nullptr && !Plan.ToolName.IsEmpty();
 	}
 
-	// Quiesce closed the hard cancel's gate (decision 18): no tool request is made from here on.
+	// Quiesce closed the hard cancel's gate (decision 18), or a module barrier holds the tools' requests (log decision 32): no
+	// tool request is made now.
 	[[nodiscard]] bool IsToolsGateClosed () const noexcept
 	{
-		return Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst);
+		return (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst));
 	}
 
 	/**
@@ -3164,6 +3178,45 @@ struct CBuildService::SImpl
 	// closes it after its window, no request is sent, and one in flight is aborted (CExternalTools::AbortRunning).
 	std::atomic<uint32> ToolsInFlight { 0u };
 	std::atomic<bool> bToolsAborted { false };
+	// Log decision 32 (R's note to T2 and S): a module barrier holds the tool requests from its Gate until it ends
+	// (OnModuleBarrier, through the scheduler's barrier hook), so a step a worker starts between the barrier's AbortRunning
+	// and the pool's drain sends nothing, and a request already counted in flight is aborted at the Gate.
+	std::atomic<bool> bToolsHeld { false };
+
+	/**
+	 * The scheduler's barrier hook (log decision 32): at a module barrier's Gate the tool requests are held - RunTool and the
+	 * hello start of a cold identity (EnsureIdentity) look at the hold right before they ask the tool, and refuse as at
+	 * Quiesce's hard cancel, so the run commits nothing and runs again in the new epoch - and every request already counted in
+	 * flight is aborted, again every 5 ms while one is (an abort ends only the Runs blocked when it comes), for at most
+	 * QuiesceAbortSeconds; at its AfterUnload the hold ends. So the barrier's own AbortRunning and the pool's drain meet no
+	 * export, whenever a worker picks up a tool step. Main thread.
+	 */
+	void OnModuleBarrier (platform::EModuleReleasePhase Phase)
+	{
+		if (Phase == platform::EModuleReleasePhase::AfterUnload)
+		{
+			bToolsHeld.store(false, std::memory_order_seq_cst);
+			return;
+		}
+		bToolsHeld.store(true, std::memory_order_seq_cst);
+		if (ToolsInFlight.load(std::memory_order_seq_cst) == 0u)
+		{
+			return;
+		}
+		const auto deadline = std::chrono::steady_clock::now()
+			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(QuiesceAbortSeconds));
+		do
+		{
+			CExternalTools::Get().AbortRunning();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		while (ToolsInFlight.load(std::memory_order_seq_cst) != 0u && std::chrono::steady_clock::now() < deadline);
+		if (const uint32 left = ToolsInFlight.load(std::memory_order_seq_cst); left != 0u)
+		{
+			log::Error(log::Assets, "build service: {} external tool request(s) did not end within {:.0f} s of the module barrier's abort", left,
+				QuiesceAbortSeconds);
+		}
+	}
 	// Quiesce's window for the running steps (and the tool requests in flight) to finish and commit; SetQuiesceWindowForTest.
 	double QuiesceWindowSeconds = 60.0;
 	// A tool step's crash this session (decision 18), by step text beside its Crashed entry: what its refusal says again.
@@ -3459,6 +3512,7 @@ struct CBuildService::SImpl
 		plan.ToolName = FString(GetExternalTool(*importer));   // M9c decision 51: the one reader of the tool column
 		plan.ToolsInFlight = &ToolsInFlight;
 		plan.ToolsAborted = &bToolsAborted;
+		plan.ToolsHeld = &bToolsHeld;
 		const SSettingsSchema* const settingsSchema = importer->GetSettings();
 		plan.bImporterHasSettings = settingsSchema != nullptr;
 		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
@@ -6124,6 +6178,7 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 	schedulerDesc.MaxInFlight = Desc.MaxInFlight;
 	schedulerDesc.CommitOrder = Desc.CommitOrder;
 	impl->Scheduler = std::make_unique<CBuildScheduler>(*Desc.Pool, [self] (FStringView Key) { return self->Resolve(Key); }, schedulerDesc);
+	impl->Scheduler->SetModuleBarrierHook([self] (platform::EModuleReleasePhase Phase) { self->OnModuleBarrier(Phase); });
 
 	// BuildState and the crash journal: the owner's are opened for appending, anyone else's read once (decision 36).
 	if (!Desc.StateRoot.empty())

@@ -88,12 +88,14 @@ class CWorkerPool;
  *   Admission), as a builder that is not thread-safe is through the serial class, one at a time.
  * - A tool step the scheduler cancels while its request is in flight (a soft cancel) goes on to its end and commits its
  *   success; Quiesce aborts a request still in flight after its window (CExternalTools::AbortRunning), and that run commits
- *   nothing.
+ *   nothing. A module barrier holds the tool requests from its Gate until it ends (the scheduler's barrier hook): a request
+ *   already in flight is aborted then, and none is made meanwhile, so the barrier's drain never waits for an export.
  * - A request that ended two processes (a crash, retried once, decision 18) fails the step and enters it in the Crashed map for
  *   the session, its refusal naming the tool's last lines, until a Retry or a key change; BuildState does not record it, so the
  *   next start tries once more.
- * - Determinism (decision 24): a tool step's check exports once before its first build (in the process the first build runs
- *   in) and runs its second in a fresh process; a change of the inputs or of the identity between the builds checks again
+ * - Determinism (decision 24): a tool step's check asks for the tool's warm-up for its first build (SToolRequest::
+ *   bWarmUpIfFresh: a process that has served nothing exports the source once first, in the process that answers) and runs
+ *   its second in a fresh process; a change of the inputs or of the identity between the builds checks again
  *   once, then fails without BUILD002; only a difference with equal stamps and identities is BUILD002 and appends the tool's
  *   "<Name> <Version>" to ToolVerdicts.txt (CDerivedDataCache::AppendToolVerdict), as a -Ddc:Verify difference does; a tool
  *   that is not deterministic, or whose identity is listed there, writes local-only records (bDeterministic false).

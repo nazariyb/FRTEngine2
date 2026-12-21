@@ -297,6 +297,12 @@ void CBuildScheduler::CancelAll ()
 	}
 }
 
+void CBuildScheduler::SetModuleBarrierHook (TUniqueFunction<void (platform::EModuleReleasePhase Phase)> Hook)
+{
+	CheckOwnerThread();
+	BarrierHook = std::move(Hook);
+}
+
 bool CBuildScheduler::DetachFinished (FStringView Key)
 {
 	CheckOwnerThread();
@@ -314,6 +320,10 @@ bool CBuildScheduler::DetachFinished (FStringView Key)
 void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
 {
 	CheckOwnerThread();
+	if (BarrierHook && (Phase == platform::EModuleReleasePhase::Gate || Phase == platform::EModuleReleasePhase::AfterUnload))
+	{
+		BarrierHook(Phase);   // the build service's hold of its tools' requests, an empty image's barrier included
+	}
 	if (Image.Begin == Image.End)
 	{
 		// A barrier that unloads no code (CGameModule::LoadFrom's before registering, when no module was loaded): no step,
