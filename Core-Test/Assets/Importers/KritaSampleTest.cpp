@@ -26,10 +26,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <optional>
-#include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -71,13 +69,13 @@ const std::filesystem::path KritaTemplates = std::filesystem::path("steamapps") 
 std::optional<std::pair<uint32, FString>> ReadKritaSteamState (const std::filesystem::path& Library)
 {
 	// One quoted value of an .acf's "Key" "Value" line (a flat search: the keys read here occur once in an app manifest).
-	const auto value = [] (const std::string& Text, const char* Key) -> std::optional<std::string>
+	const auto value = [] (FStringView Text, FStringView Key) -> std::optional<FStringView>
 	{
-		const std::string quoted = std::string("\"") + Key + "\"";
-		size_t at = Text.find(quoted);
-		at = at == std::string::npos ? at : Text.find('"', at + quoted.size());
-		const size_t end = at == std::string::npos ? at : Text.find('"', at + 1u);
-		return end == std::string::npos ? std::nullopt : std::optional<std::string>(Text.substr(at + 1u, end - at - 1u));
+		const FString quoted = FString::Format("\"{}\"", Key);
+		uint32 at = Text.Find(quoted.View());
+		at = at == FStringView::NotFound ? at : Text.Find('"', at + quoted.View().Len());
+		const uint32 end = at == FStringView::NotFound ? at : Text.Find('"', at + 1u);
+		return end == FStringView::NotFound ? std::nullopt : std::optional<FStringView>(Text.Mid(at + 1u, end - at - 1u));
 	};
 	std::error_code ec;
 	std::vector<std::filesystem::path> manifests;
@@ -93,15 +91,17 @@ std::optional<std::pair<uint32, FString>> ReadKritaSteamState (const std::filesy
 	for (const std::filesystem::path& manifest : manifests)
 	{
 		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(manifest);
-		const std::string text = bytes.has_value() ? std::string(bytes->begin(), bytes->end()) : std::string();
-		const std::optional<std::string> folder = value(text, "installdir");
-		if (!folder.has_value() || !FStringView(folder->c_str()).Equals<ESearchCase::IgnoreCaseAscii>("Krita"))
+		const FString text = bytes.has_value()
+			? FString::FromUtf8Lossy(FStringView(reinterpret_cast<const char*>(bytes->data()), bytes->size()))
+			: FString();
+		const std::optional<FStringView> folder = value(text.View(), "installdir");
+		if (!folder.has_value() || !folder->Equals<ESearchCase::IgnoreCaseAscii>("Krita"))
 		{
 			continue;
 		}
-		const std::optional<std::string> flags = value(text, "StateFlags");
-		return std::pair<uint32, FString>(flags.has_value() ? static_cast<uint32>(std::strtoul(flags->c_str(), nullptr, 10)) : 0u,
-			FString::FromPath(manifest.filename()));
+		// A value that is no number reads as 0, which is not 4: "updating", as before.
+		const std::optional<FStringView> flags = value(text.View(), "StateFlags");
+		return std::pair<uint32, FString>(flags.has_value() ? flags->ToUInt32().value_or(0u) : 0u, FString::FromPath(manifest.filename()));
 	}
 	return std::nullopt;
 }
