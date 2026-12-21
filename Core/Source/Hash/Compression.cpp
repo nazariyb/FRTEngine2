@@ -4,6 +4,9 @@
 #include <iterator>
 #include <memory>
 
+// zstd's advanced API for DecompressZstdPrefix's buffer-less decode (ZSTD_decompressBegin, ZSTD_decompressContinue): stable in
+// the vendored 1.5.7, declared only under this macro; this file is the only one that sees zstd (Compression.h).
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
 
@@ -67,29 +70,34 @@ std::optional<std::vector<uint8>> DecompressZstdPrefix (std::span<const uint8> F
 	}
 
 	const std::unique_ptr<ZSTD_DCtx, size_t (*)(ZSTD_DCtx*)> context(ZSTD_createDCtx(), &ZSTD_freeDCtx);
-	if (context == nullptr)
+	if (context == nullptr || ZSTD_isError(ZSTD_decompressBegin(context.get())))
 	{
 		return std::nullopt;
 	}
-	std::vector<uint8> bytes(capacity);
-	ZSTD_inBuffer in { Frame.data(), Frame.size(), 0u };
-	ZSTD_outBuffer out { bytes.data(), bytes.size(), 0u };
-	while (out.pos < out.size)
+	// Buffer-less: each block decodes into the output right after the one before it (the output is its own window), so
+	// nothing is allocated for the window the frame's header claims - ZSTD_decompressStream allocates it, up to 128 MiB per
+	// call, from a frame header a damaged or crafted .blend chooses, on each worker that analyzes one. The output has room for
+	// one whole block past capacity: a block regenerates at most ZSTD_BLOCKSIZE_MAX bytes, more is zstd's error.
+	std::vector<uint8> decoded(capacity != 0u ? capacity + ZSTD_BLOCKSIZE_MAX : 0u);
+	size_t read = 0u;
+	size_t written = 0u;
+	while (written < capacity)
 	{
-		const size_t inBefore = in.pos;
-		const size_t outBefore = out.pos;
-		const size_t result = ZSTD_decompressStream(context.get(), &out, &in);
+		// 0: the frame ended (whatever follows it is not read). More than is left: Frame ends inside the frame (a header, a
+		// block or a checksum zstd takes only whole).
+		const size_t next = ZSTD_nextSrcSizeToDecompress(context.get());
+		if (next == 0u || next > Frame.size() - read)
+		{
+			break;
+		}
+		const size_t result = ZSTD_decompressContinue(context.get(), decoded.data() + written, decoded.size() - written, Frame.data() + read, next);
 		if (ZSTD_isError(result))
 		{
 			return std::nullopt;
 		}
-		// 0: the frame ended (whatever follows it is not read). No progress either way: Frame ended inside the frame.
-		if (result == 0u || (in.pos == inBefore && out.pos == outBefore))
-		{
-			break;
-		}
+		read += next;
+		written += result;
 	}
-	bytes.resize(out.pos);
-	return bytes;
+	return std::vector<uint8>(decoded.begin(), decoded.begin() + static_cast<std::ptrdiff_t>((std::min)(written, capacity)));
 }
 }

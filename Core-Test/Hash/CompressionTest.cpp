@@ -55,13 +55,13 @@ std::vector<uint8> MakeWords (size_t Length)
 }
 
 // A zstd frame written by hand (RFC 8878): ContentSize bytes of Byte as RLE blocks of 128 KiB (4 bytes
-// each, so a GiB is a 32 KiB frame), the content size recorded or not, a 128 KiB window. BlockType 3 makes
-// every block of the reserved type, which zstd refuses.
-std::vector<uint8> MakeRleFrame (uint64 ContentSize, bool bRecordSize, uint8 Byte, uint32 BlockType = 1u)
+// each, so a GiB is a 32 KiB frame), the content size recorded or not, a window of 2^WindowLog (128 KiB;
+// 17 to 31). BlockType 3 makes every block of the reserved type, which zstd refuses.
+std::vector<uint8> MakeRleFrame (uint64 ContentSize, bool bRecordSize, uint8 Byte, uint32 BlockType = 1u, uint32 WindowLog = 17u)
 {
 	std::vector<uint8> frame = { 0x28u, 0xB5u, 0x2Fu, 0xFDu };
 	frame.push_back(bRecordSize ? uint8 { 0xC0u } : uint8 { 0x00u });   // 8-byte content size, or none; a window descriptor
-	frame.push_back(uint8 { 7u << 3u });                                // window 2^(10 + 7): 128 KiB
+	frame.push_back(static_cast<uint8>((WindowLog - 10u) << 3u));       // window 2^(10 + exponent), no mantissa
 	if (bRecordSize)
 	{
 		for (uint32 i = 0u; i < 8u; ++i)
@@ -288,5 +288,21 @@ TEST(CompressionTest, APrefixOfABombFrameStopsAtMaxBytes)
 			EXPECT_LE(prefix->capacity(), maxBytes) << bRecord;
 			EXPECT_TRUE(std::all_of(prefix->begin(), prefix->end(), [] (uint8 Byte) { return Byte == 0x5Au; })) << bRecord;
 		}
+	}
+}
+
+// A frame's header chooses its window, up to 2 GiB, and a streaming decode allocates it (ZSTD_decompressStream: up to its 128
+// MiB limit, refusing more): a damaged or crafted .blend's would cost that per Analyze, on each worker. The prefix decode
+// allocates no window: a frame that claims the largest one zstd's format allows still gives its first bytes, and one at the
+// streaming limit too. (Seen failing with the streaming decode restored: the frame claiming 2 GiB was refused, nullopt.)
+TEST(CompressionTest, APrefixAllocatesNoWindowWhateverTheFrameClaims)
+{
+	for (const bool bRecord : { true, false })
+	{
+		const std::vector<uint8> claims = MakeRleFrame(uint64 { 1u } << 30u, bRecord, 0x33u, 1u, 31u);
+		ASSERT_TRUE(compression::DecompressZstdPrefix(claims, 64u).has_value()) << bRecord;
+		EXPECT_EQ(*compression::DecompressZstdPrefix(claims, 64u), std::vector<uint8>(64u, 0x33u)) << bRecord;
+		const std::vector<uint8> atTheLimit = MakeRleFrame(3u * 128u * 1024u, bRecord, 0x44u, 1u, 27u);
+		EXPECT_EQ(compression::DecompressZstdPrefix(atTheLimit, 64u), std::optional<std::vector<uint8>>(std::vector<uint8>(64u, 0x44u))) << bRecord;
 	}
 }
