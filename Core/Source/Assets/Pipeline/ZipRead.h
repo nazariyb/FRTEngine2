@@ -94,8 +94,9 @@ enum class EZipRead : uint8
 	Damaged,       // the bytes are not what the central directory says (see the comment at the top)
 	Unsupported,   // encrypted, or a method other than stored (0) and deflated (8)
 	TooLarge,      // over ZipEntryMaxBytes uncompressed (or a compressed size past INT_MAX): refused before any allocation
-	Undecided,     // DecodeZipEntryPrefix only: its data was cut short of the entry's end, and the inflate failed before the
-	               // prefix was complete, which the cut can cause (a stored block or a symbol across it): ExtractZipEntry decides
+	Undecided,     // DecodeZipEntryPrefix only: its data was cut short of the entry's end, and the inflate failed or ended before
+	               // the prefix was complete, which the cut can cause (a stored block or a symbol across it, the zero bits padded
+	               // past it read as a final block's end): ExtractZipEntry decides
 };
 
 /**
@@ -137,9 +138,10 @@ enum class EZipRead : uint8
  *   length (Krita writes some), empty ones (a sync flush) included.
  * No CRC is checked (the whole entry is not read). Damaged for a deflated entry claiming more than ZipDeflateMaxRatio bytes a
  * byte of its data, a stream that fails or ends early within the whole data, a stream that inflates past UncompressedSize,
- * or a first block of the reserved type; Undecided for one that fails within data
- * cut short of the entry's end (read it whole). The zero bits the decoder pads past the data's end never reach the first
- * 64 KiB: the buffer's 65535 bytes past them are far more than the few symbols those bits decode.
+ * or a first block of the reserved type; Undecided for one that fails, or ends, within data cut short of the entry's end
+ * (read it whole: the zero bits the decoder pads past a cut can read as a final block's end). When the inflate stops at the
+ * buffer's end, those bits never reach the first 64 KiB: the buffer's 65535 bytes past them are far more than the few
+ * symbols they decode.
  */
 [[nodiscard]] FRT_CORE_API EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out,
 	FString& OutError);

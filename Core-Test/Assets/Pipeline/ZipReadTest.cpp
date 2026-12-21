@@ -18,8 +18,9 @@
 //   literal-only Huffman block, a Huffman block then stored blocks, and any of them after empty stored blocks (a sync flush) -
 //   from the whole data and from the data cut at ZipPrefixInputBytes alike - are the full extraction's first bytes, so
 //   GetImageInfo reads the same header from each; a stream that fails within cut data (a stored block across the cut, 60000
-//   empty blocks first) is Undecided and decided by its whole data, one that fails within its whole data Damaged; a stream
-//   corrupted early fails the prefix or the extraction;
+//   empty blocks first) is Undecided and decided by its whole data, one that fails within its whole data Damaged; a valid
+//   stream the bound cuts one byte into its final block ends within the cut (stb's zero padding reads as the block's end)
+//   and is Undecided too, not Damaged; a stream corrupted early fails the prefix or the extraction;
 // - a block of the reserved type 3 after the first fails the prefix as damaged, whatever reason an earlier call left on the
 //   thread (stb names none for it);
 // - the sweep: every prefix length and every single-byte flip (XOR 0x01 and 0xFF) of one small `.kra` gives a defined result -
@@ -559,6 +560,60 @@ TEST(ZipReadTest, AStreamThatFailsWithinCutDataIsUndecidedAndTheExtractionDecide
 	std::vector<uint8> prefix;
 	FString error;
 	EXPECT_EQ(DecodeZipEntryPrefix(broken, cut, prefix, error), EZipRead::Damaged) << error.CStr();
+}
+
+// A valid stream the bound cuts one byte into its final block - empty stored blocks, a stored block of a PNG's first bytes,
+// then a final fixed-Huffman block whose first byte holds its header and the first five bits of a copy's code, all zero -
+// ends within the bounded data, at the stored bytes: stb's zero padding past the cut reads as the block's end. That is no
+// damage: the prefix is Undecided, and the extraction gives the PNG.
+TEST(ZipReadTest, AStreamThatEndsWithinCutDataIsUndecidedNotDamaged)
+{
+	// One colour: the IDAT's stored data repeats bytes, so the final block can start with a copy of 3 bytes from 1 back.
+	const std::vector<uint8> png = test::MakePng(20u, 10u, std::vector<uint8>(20u * 10u * 4u, uint8(0x37)));
+	constexpr size_t BlockBytes = 5u;   // an empty stored block, and a stored block's header
+	size_t split = 0u;
+	for (size_t at = 48u; at + 3u < png.size() && split == 0u; ++at)
+	{
+		const bool bRun = png[at - 1u] == png[at] && png[at] == png[at + 1u] && png[at + 1u] == png[at + 2u];
+		if (bRun && (ZipPrefixInputBytes - 1u - BlockBytes - at) % BlockBytes == 0u)
+		{
+			split = at;
+		}
+	}
+	ASSERT_GT(split, 0u);
+	std::vector<uint8> stream;
+	for (size_t i = 0u; i < (ZipPrefixInputBytes - 1u - BlockBytes - split) / BlockBytes; ++i)
+	{
+		stream.insert(stream.end(), { 0x00u, 0x00u, 0x00u, 0xFFu, 0xFFu });
+	}
+	stream.insert(stream.end(), { 0x00u, uint8(split), uint8(split >> 8u), uint8(~split), uint8(~split >> 8u) });
+	stream.insert(stream.end(), png.begin(), png.begin() + static_cast<ptrdiff_t>(split));
+	ASSERT_EQ(stream.size(), ZipPrefixInputBytes - 1u);
+	std::vector<test::SDeflateToken> tokens = { { 0u, 3u, 1u } };
+	for (size_t at = split + 3u; at < png.size(); ++at)
+	{
+		tokens.push_back({ png[at], 0u, 0u });
+	}
+	const std::vector<uint8> last = test::DeflateFixedBlock(tokens, true);
+	ASSERT_EQ(last[0], 0x03u) << "the final block's header, then five zero bits of the copy's code";
+	stream.insert(stream.end(), last.begin(), last.end());
+
+	test::SZipSpec spec;
+	spec.Entries.push_back(Entry("mergedimage.png", png, test::EZipEncoding::FixedHuffman));
+	spec.Entries[0].RawData = stream;
+	const std::vector<uint8> zip = test::MakeZip(spec);
+	const SZipDirectory directory = Directory(zip);
+	ASSERT_EQ(directory.Entries.size(), 1u);
+	const SZipEntry& entry = directory.Entries[0];
+	EXPECT_EQ(Extract(zip, entry), png) << "a valid stream";
+	const std::span<const uint8> data = DataOf(zip, entry);
+	ASSERT_GT(data.size(), size_t { ZipPrefixInputBytes });
+	std::vector<uint8> prefix;
+	FString error;
+	EXPECT_EQ(DecodeZipEntryPrefix(data.first(ZipPrefixInputBytes), entry, prefix, error), EZipRead::Undecided) << error.CStr();
+	EXPECT_TRUE(prefix.empty());
+	EXPECT_TRUE(error.Contains(FString::Format("ends after {} bytes", split))) << error.CStr();
+	EXPECT_TRUE(error.Contains("its whole data decides")) << error.CStr();
 }
 
 TEST(ZipReadTest, AStreamCorruptedBeforeTheBoundedInflateFillsFailsThePrefixOrTheExtraction)

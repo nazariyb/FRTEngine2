@@ -141,7 +141,7 @@ FRT_BUILDER("Texture", "f16abb2322a5411ca9fd66f88bc067f3", "4b338d0c8ddfe8d8",
 // column). The sources are the step (KritaTranslate.*: the importer's Analyze and its reads are KritaImporter.cpp's, in no
 // row), the zip reader, the CRC, the translated image's format and the inflate (stb_image's zlib, the output-affecting
 // third-party code, §7.3 "Versions are composite").
-FRT_BUILDER("Translate:Texture.Krita", "597c8b56b7684b998028a38a84bde579", "f36259319f8ecdb7",
+FRT_BUILDER("Translate:Texture.Krita", "a9b700da3ea044cda2a780451ddf6e77", "0fa96deb6edcfe49",
 	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
 	"Core/Source/Assets/Pipeline/ZipRead.*;"
 	"Core/Source/Hash/Crc32.*;"

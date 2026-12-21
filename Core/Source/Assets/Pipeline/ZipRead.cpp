@@ -499,7 +499,17 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 		reinterpret_cast<const char*>(Data.data()), static_cast<int>(input));
 	if (decoded >= 0)
 	{
-		// The stream ended inside the buffer: it is the whole entry, which must be exactly the directory's size.
+		// The stream ended inside the buffer. Within data cut short of the entry's end that proves nothing: the zero bits stb
+		// pads past the cut read as an end of block when the cut leaves a final block's first bits (its header and a code
+		// starting with zeros), and a symbol across the cut can be finished from them. Only the whole entry decides.
+		if (input < Entry.CompressedSize)
+		{
+			OutError = FString::Format("entry '{}' ends after {} bytes within its first {} of {} bytes of data: its whole data decides", NameOf(Entry),
+				decoded, input, Entry.CompressedSize);
+			Out.clear();
+			return EZipRead::Undecided;
+		}
+		// The whole data: the stream is the whole entry, which must be exactly the directory's size.
 		if (static_cast<uint64>(decoded) != Entry.UncompressedSize)
 		{
 			OutError = FString::Format("entry '{}' inflates to {} bytes, and the central directory says {}", NameOf(Entry), decoded,
