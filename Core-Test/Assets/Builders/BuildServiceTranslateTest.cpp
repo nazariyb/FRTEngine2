@@ -2599,6 +2599,33 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordWhoseTranslateFailedFailsW
 #endif
 }
 
+// Decision 30 with a Retry: once an Ensure of the LabelsPending record settled on its Translate's failure, a Retry of the record
+// asks again - the next Ensure plans anew (Building, not the failure it settled on) and its Translate step runs again. Seen
+// failing with the Retry leaving the asset's settled failure (the next Ensure answered Failed, and nothing ran again).
+TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordWhoseEnsureFailedAsksItsTranslateAgain)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	StartRegistry();
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Failed) << "the premise: settled";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	service.Retry(Ship);
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Building) << "the Retry left the settled failure";
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateRuns.load() == 2u; }, 10.0)) << "its Translate step did not run again";
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready);
+	EXPECT_EQ(GMainRuns.load(), 0u);
+#endif
+}
+
 // S0's routed request 4 (S0-8): a LabelsPending record's plan made from the resolver's "A:" branch - another step needs its main
 // asset (the reader's GetUpstream) - asks for its Translate step inside the scheduler's resolve, where EnsureTranslate calls
 // nothing of the scheduler: the call is deferred, and made at the next commit point outside the resolve, which translates the

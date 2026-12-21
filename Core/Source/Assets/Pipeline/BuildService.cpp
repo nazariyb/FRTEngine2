@@ -5586,8 +5586,14 @@ void CBuildService::Retry (SAssetId64 Id)
 		if (!plan.Run)
 		{
 			// M9c decision 30: a record whose labels wait for its tool's export has no step of its own yet - its Translate step
-			// is what ran and failed, and what the Retry asks again.
+			// is what ran and failed, and what the Retry asks again. The failure an Ensure settled on for it (that Translate's,
+			// through MakePlan) goes too: the next Ensure plans again, and so asks for the Translate step anew.
 			Impl->RetryLabelsPendingTranslate(Id);
+			state.Failure.Clear();
+			if (state.Status != SImpl::EAssetStatus::Building)
+			{
+				state.Status = SImpl::EAssetStatus::Unknown;
+			}
 			return;
 		}
 		state.StepText = plan.Run->Plan.StepText;
