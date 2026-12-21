@@ -144,6 +144,22 @@ void PutFixedSymbol (CBitWriter& Writer, uint32 Symbol)
 	}
 }
 
+constexpr uint32 LengthBase[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227,
+	258 };
+constexpr uint32 LengthExtra[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+
+// A copy's length (3 to 258) as its fixed code (symbols 257 to 285) and extra bits.
+void PutFixedLength (CBitWriter& Writer, uint32 Length)
+{
+	uint32 code = 28u;
+	while (LengthBase[code] > Length)
+	{
+		--code;
+	}
+	PutFixedSymbol(Writer, 257u + code);
+	Writer.Put(Length - LengthBase[code], LengthExtra[code]);
+}
+
 constexpr uint32 DistanceBase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
 	6145, 8193, 12289, 16385, 24577 };
 constexpr uint32 DistanceExtra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
@@ -411,14 +427,33 @@ std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding,
 	return out;
 }
 
+std::vector<uint8> DeflateFixedBlock (std::span<const SDeflateToken> Tokens, bool bFinal)
+{
+	CBitWriter writer;
+	writer.Put(bFinal ? 1u : 0u, 1u);
+	writer.Put(1u, 2u);   // BTYPE 01: fixed Huffman
+	for (const SDeflateToken& token : Tokens)
+	{
+		if (token.Length == 0u)
+		{
+			PutFixedSymbol(writer, token.Literal);
+			continue;
+		}
+		PutFixedLength(writer, token.Length);
+		PutFixedDistance(writer, token.Distance);
+	}
+	PutFixedSymbol(writer, 256u);
+	return writer.Finish();
+}
+
 std::vector<uint8> MakeZip (const SZipSpec& Spec)
 {
 	std::vector<uint8> zip;
 	std::vector<uint8> directory;
 	for (const SZipEntrySpec& entry : Spec.Entries)
 	{
-		const std::vector<uint8> data = entry.Encoding == EZipEncoding::Stored ? entry.Bytes : Deflate(entry.Bytes, entry.Encoding,
-			entry.LeadingEmptyBlocks);
+		const std::vector<uint8> data = entry.RawData.has_value() ? *entry.RawData
+			: entry.Encoding == EZipEncoding::Stored ? entry.Bytes : Deflate(entry.Bytes, entry.Encoding, entry.LeadingEmptyBlocks);
 		const uint32 crc = hash::Crc32(entry.Bytes);
 		const uint16 method = entry.Method.value_or(entry.Encoding == EZipEncoding::Stored ? 0u : 8u);
 		const uint16 flags = static_cast<uint16>(entry.ExtraFlags | (entry.bDataDescriptor ? 0x0008u : 0u));
@@ -511,7 +546,7 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 	{
 		const uint64 zip64End = zip.size();
 		AppendLe(zip, 0x06064B50u, 4u);
-		AppendLe(zip, 44u, 4u);
+		AppendLe(zip, 44u + Spec.Zip64ExtensibleBytes, 4u);
 		AppendLe(zip, 0u, 4u);
 		AppendLe(zip, 45u, 2u);
 		AppendLe(zip, 45u, 2u);
@@ -522,6 +557,7 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 			AppendLe(zip, static_cast<uint32>(value), 4u);
 			AppendLe(zip, static_cast<uint32>(value >> 32u), 4u);
 		}
+		zip.insert(zip.end(), Spec.Zip64ExtensibleBytes, uint8(0xE5));
 		AppendLe(zip, 0x07064B50u, 4u);
 		AppendLe(zip, 0u, 4u);
 		AppendLe(zip, static_cast<uint32>(zip64End), 4u);

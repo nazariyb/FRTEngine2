@@ -42,6 +42,11 @@ inline constexpr uint64 ZipDirectoryMaxBytes = 64ull * 1024u * 1024u;
 // int lengths. The largest merged image seen on this PC is 69.7 MB; the Texture builder's own limits refuse what it
 // cannot mip.
 inline constexpr uint64 ZipEntryMaxBytes = 1ull << 30;
+// The most bytes one byte of deflate data inflates to: a 258-byte copy from a one-bit length code and a one-bit distance code,
+// the shortest codes there are. A deflated entry whose central directory says more than this many bytes a byte of its data,
+// and one byte's worth more (the zero bits stb pads past the data's end finish at most the symbol across it), is damaged,
+// refused before anything is allocated: a few hundred bytes claiming 1 GiB cost nothing.
+inline constexpr uint64 ZipDeflateMaxRatio = 1032u;
 // The fixed part of a local header, which its name and extra field follow.
 inline constexpr uint32 ZipLocalHeaderBytes = 30u;
 // The bounded prefix of an entry (decision 7): the decoded bytes DecodeZipEntryPrefix gives, at most, and the data it reads
@@ -115,8 +120,9 @@ enum class EZipRead : uint8
  * Entry's bytes, whole, into Out, from Archive: the archive's bytes (or any span holding the entry's local header at
  * Entry.LocalHeaderOffset and its data after it, the span's end standing for the file's). Stored entries are copied;
  * deflated ones go through stbi_zlib_decode_noheader_buffer into exactly UncompressedSize bytes, which the stream must fill
- * exactly. Then the CRC-32 is checked. The cap and the method are checked before anything is allocated: a TooLarge or
- * Unsupported call leaves Out empty with its capacity untouched. Out is empty after any failure.
+ * exactly. Then the CRC-32 is checked. The cap, the method and the sizes (a deflated entry may claim at most
+ * ZipDeflateMaxRatio bytes a byte of its data) are checked before anything is allocated: a TooLarge, an Unsupported or such
+ * a Damaged call leaves Out empty with its capacity untouched. Out is empty after any failure.
  */
 [[nodiscard]] FRT_CORE_API EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry, std::vector<uint8>& Out,
 	FString& OutError);
@@ -129,8 +135,9 @@ enum class EZipRead : uint8
  * - deflated: a bounded inflate into min(UncompressedSize, ZipPrefixOutputBytes + ZipStoredBlockMaxBytes) bytes, which stops
  *   at the buffer's end (stb's "output buffer limit", this call's), whatever the blocks: Huffman, or stored ones of any
  *   length (Krita writes some), empty ones (a sync flush) included.
- * No CRC is checked (the whole entry is not read). Damaged for a stream that fails or ends early within the whole data, a
- * stream that inflates past UncompressedSize, or a first block of the reserved type; Undecided for one that fails within data
+ * No CRC is checked (the whole entry is not read). Damaged for a deflated entry claiming more than ZipDeflateMaxRatio bytes a
+ * byte of its data, a stream that fails or ends early within the whole data, a stream that inflates past UncompressedSize,
+ * or a first block of the reserved type; Undecided for one that fails within data
  * cut short of the entry's end (read it whole). The zero bits the decoder pads past the data's end never reach the first
  * 64 KiB: the buffer's 65535 bytes past them are far more than the few symbols those bits decode.
  */

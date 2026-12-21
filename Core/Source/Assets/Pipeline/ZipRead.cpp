@@ -91,6 +91,25 @@ EZipRead CheckReadable (const SZipEntry& Entry, FString& OutError)
 	return EZipRead::Ok;
 }
 
+// Whether a deflated entry's data can inflate to the size the central directory says (ZipDeflateMaxRatio bytes a byte, and
+// one byte's worth more), checked before anything is read or allocated: no allocation follows from a size its data cannot fill.
+EZipRead CheckInflatable (const SZipEntry& Entry, FString& OutError)
+{
+	if (Entry.Method != 8u)
+	{
+		return EZipRead::Ok;
+	}
+	const uint64 most = Entry.CompressedSize >= (~uint64 { 0u } - ZipDeflateMaxRatio) / ZipDeflateMaxRatio
+		? ~uint64 { 0u } : (Entry.CompressedSize + 1u) * ZipDeflateMaxRatio;
+	if (Entry.UncompressedSize > most)
+	{
+		OutError = FString::Format("entry '{}' is {} bytes uncompressed from {} deflated bytes, which inflate to {} at most: the central directory's "
+			"sizes are damaged", NameOf(Entry), Entry.UncompressedSize, Entry.CompressedSize, most);
+		return EZipRead::Damaged;
+	}
+	return EZipRead::Ok;
+}
+
 /**
  * stb_image's failure reason is per thread and set only by a failure that names one, and a deflate block of the reserved type
  * 3 after the first block fails naming none (stbi__parse_zlib): a reason an earlier call left on this thread - another
@@ -383,6 +402,10 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 			Entry.UncompressedSize, Entry.CompressedSize, ZipEntryMaxBytes / (1024u * 1024u));
 		return EZipRead::TooLarge;
 	}
+	if (const EZipRead inflatable = CheckInflatable(Entry, OutError); inflatable != EZipRead::Ok)
+	{
+		return inflatable;
+	}
 	if (Entry.LocalHeaderOffset >= Archive.size())
 	{
 		OutError = FString::Format("entry '{}' has its local header at {}, past the archive's {} bytes", NameOf(Entry), Entry.LocalHeaderOffset,
@@ -442,7 +465,11 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 	{
 		return readable;
 	}
-	const size_t want = static_cast<size_t>((std::min)(Entry.UncompressedSize, uint64 { ZipPrefixOutputBytes }));
+	if (const EZipRead inflatable = CheckInflatable(Entry, OutError); inflatable != EZipRead::Ok)
+	{
+		return inflatable;   // Analyze refuses what the extraction would
+	}
+	const size_t want =static_cast<size_t>((std::min)(Entry.UncompressedSize, uint64 { ZipPrefixOutputBytes }));
 	if (Entry.Method == 0u || want == 0u)
 	{
 		const size_t available = (std::min)(Data.size(), static_cast<size_t>((std::min)(Entry.CompressedSize, uint64 { want })));

@@ -10,8 +10,10 @@
 //   needs (TailBytesNeeded) and reads from it;
 // - an end record pointing further back than ZipDirectoryMaxBytes and the tail is refused, never asked for;
 // - a ZIP64 extra whose offset plus size wraps 2^64, a truncated central directory and a bad CRC are damaged; an entry claiming
-//   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); encryption and method 12 are
-//   Unsupported, naming the method; two root entries of one name are counted;
+//   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); a deflated entry claiming more than
+//   ZipDeflateMaxRatio bytes a byte of its data (1 GiB from 984 bytes) is Damaged with Out's capacity still 0, and its prefix
+//   Damaged too, while a run of 258-byte copies extracts; encryption and method 12 are Unsupported, naming the method; two
+//   root entries of one name are counted;
 // - the bounded prefix (decision 7): the first 64 KiB of a stored entry and of the bounded inflate of stored blocks, a 320 KiB
 //   literal-only Huffman block, a Huffman block then stored blocks, and any of them after empty stored blocks (a sync flush) -
 //   from the whole data and from the data cut at ZipPrefixInputBytes alike - are the full extraction's first bytes, so
@@ -360,6 +362,82 @@ TEST(ZipReadTest, AnEntryClaiming2GiBIsRefusedBeforeAnyAllocationAndEncryptionAn
 	EXPECT_EQ(count, 2u) << "two root mergedimage.png: the importer's damaged archive";
 }
 
+// Deflate gives at most ZipDeflateMaxRatio bytes a byte: an entry whose central directory claims more than its data can
+// inflate to is damaged before anything is allocated - the extraction (Out's capacity stays 0, where it was 1 GiB of zeros)
+// and the bounded prefix alike, so Analyze refuses what the Translate would - while a long run of 258-byte copies, fixed
+// codes' best ratio, extracts, and a claim of exactly the bound is inflated and found short.
+TEST(ZipReadTest, ADeflatedEntryClaimingMoreThanItsDataCanInflateToIsDamagedBeforeAnyAllocation)
+{
+	// A PNG's signature, then 600 copies of its last byte 258 at a time: about 984 bytes of data for 154 808 bytes, past the
+	// bounded inflate's buffer, so the prefix alone would stop at its limit with a full 64 KiB.
+	static constexpr uint8 Signature[] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	std::vector<test::SDeflateToken> tokens;
+	std::vector<uint8> bytes(std::begin(Signature), std::end(Signature));
+	for (const uint8 byte : Signature)
+	{
+		tokens.push_back({ byte, 0u, 0u });
+	}
+	for (uint32 i = 0u; i < 600u; ++i)
+	{
+		tokens.push_back({ 0u, 258u, 1u });
+		bytes.insert(bytes.end(), 258u, bytes.back());
+	}
+	const std::vector<uint8> stream = test::DeflateFixedBlock(tokens, true);
+	ASSERT_LT(stream.size(), 1000u);
+	ASSERT_GT(bytes.size(), size_t { ZipPrefixOutputBytes + ZipStoredBlockMaxBytes });
+
+	std::vector<uint8> out;
+	FString error;
+	// The whole stream, at the size it inflates to: extracted.
+	test::SZipSpec spec;
+	spec.Entries.push_back(Entry("mergedimage.png", bytes, test::EZipEncoding::FixedHuffman));
+	spec.Entries[0].RawData = stream;
+	const std::vector<uint8> zip = test::MakeZip(spec);
+	const SZipDirectory directory = Directory(zip);
+	ASSERT_EQ(directory.Entries.size(), 1u);
+	EXPECT_EQ(Extract(zip, directory.Entries[0]), bytes);
+
+	const struct
+	{
+		uint64 Claim;
+		bool bRefused;   // before any allocation
+	} claims[] = {
+		{ ZipEntryMaxBytes, true },
+		{ (stream.size() + 1u) * ZipDeflateMaxRatio + 1u, true },
+		{ (stream.size() + 1u) * ZipDeflateMaxRatio, false },   // the bound itself: inflated, and found short
+	};
+	for (const auto& claim : claims)
+	{
+		SCOPED_TRACE(claim.Claim);
+		SZipEntry claimed = directory.Entries[0];
+		claimed.UncompressedSize = claim.Claim;
+		out = std::vector<uint8> {};
+		EXPECT_EQ(ExtractZipEntry(zip, claimed, out, error), EZipRead::Damaged);
+		EXPECT_TRUE(out.empty());
+		if (claim.bRefused)
+		{
+			EXPECT_EQ(out.capacity(), 0u) << "refused before Out grew";
+			EXPECT_TRUE(error.Contains("the central directory's sizes are damaged")) << error.CStr();
+		}
+		else
+		{
+			EXPECT_TRUE(error.Contains(FString::Format("inflates to {} bytes", bytes.size()))) << error.CStr();
+		}
+		std::vector<uint8> prefix;
+		const EZipRead read = DecodeZipEntryPrefix(DataOf(zip, directory.Entries[0]), claimed, prefix, error);
+		if (claim.bRefused)
+		{
+			EXPECT_EQ(read, EZipRead::Damaged) << "Analyze refuses what the extraction would";
+			EXPECT_TRUE(prefix.empty());
+			EXPECT_TRUE(error.Contains("the central directory's sizes are damaged")) << error.CStr();
+		}
+		else
+		{
+			EXPECT_EQ(read, EZipRead::Ok) << error.CStr();   // the buffer's limit: the bound admits it
+		}
+	}
+}
+
 // Decision 7: the first decoded bytes are the full extraction's first bytes however the entry is stored - stored; stored blocks
 // (each copied whole or not at all, so the buffer's end can fall a whole block short of it); one Huffman block; a Huffman block
 // then stored blocks, the first crossing 96 KiB of data; any of them after an empty stored block (a sync flush) - from the
@@ -531,8 +609,10 @@ TEST(ZipReadTest, AReservedBlockTypeAfterTheFirstBlockIsDamagedWhateverAnEarlier
 	ASSERT_EQ(prefix.size(), ZipPrefixOutputBytes);
 
 	// A fixed-Huffman block (not final) of one literal 'A', then a final block of the reserved type 3: bits 0, 10 (fixed),
-	// 0x71's eight, seven zeros (end of block), 1, 11.
-	const std::vector<uint8> stream = { 0x72u, 0x04u, 0x1Cu };
+	// 0x71's eight, seven zeros (end of block), 1, 11. Zero bytes after it, never read, make the data long enough to claim
+	// 1 MiB (ZipDeflateMaxRatio), so the reserved block, not the size, is what fails.
+	std::vector<uint8> stream = { 0x72u, 0x04u, 0x1Cu };
+	stream.resize(1100u, 0u);
 	SZipEntry entry;
 	entry.Name = FString("mergedimage.png");
 	entry.NameBytes = 15u;
@@ -542,6 +622,7 @@ TEST(ZipReadTest, AReservedBlockTypeAfterTheFirstBlockIsDamagedWhateverAnEarlier
 	EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::Damaged);
 	EXPECT_TRUE(prefix.empty());
 	EXPECT_FALSE(error.Contains("output buffer limit")) << error.CStr();
+	EXPECT_TRUE(error.Contains("does not inflate")) << error.CStr();
 }
 
 // Decision 54's sweep: every prefix length and every single-byte flip of one small `.kra` gives a defined result.
