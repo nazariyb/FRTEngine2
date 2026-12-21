@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <utility>
 
 #include "Jobs/WorkerPool.h"
 
@@ -205,7 +206,13 @@ uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuil
 		// the resolver's step - its own plan, when it offered one.
 		NodesByKey.erase(existing);
 	}
-	std::optional<SBuildStep> step = Resolver ? Resolver(Key) : std::nullopt;
+	std::optional<SBuildStep> step;
+	if (Resolver)
+	{
+		const std::optional<EBuildPriority> outer = std::exchange(ResolvePriority, Priority);
+		step = Resolver(Key);
+		ResolvePriority = outer;
+	}
 	if (step && step->Run)
 	{
 		step->Key = Key;
@@ -377,6 +384,7 @@ uint64 CBuildScheduler::GetOrCreateNode (SBuildStep&& Step, EBuildPriority Prior
 	node.Sequence = Sequence;
 	node.Stamp = Step.Stamp;
 	node.OldestStamp = Step.Stamp;
+	node.Admission = std::move(Step.Admission);
 	if (Step.Run)
 	{
 		auto definition = std::make_shared<SStepDefinition>();
@@ -417,6 +425,20 @@ void CBuildScheduler::Unpin (uint64 Id)
 		{
 			Pool.Cancel(node->CancelGroup);
 			--InFlight;
+			// Its run may go on to its end (it sees IsCancelled when it polls; a tool's export does not): its class's place
+			// stays taken until the run lets go of the step's callable (see Admission).
+			if (node->bAdmitted)
+			{
+				node->bAdmitted = false;
+				if (node->Run)
+				{
+					DrainingAdmissions.emplace_back(node->Admission.Class, node->Run->ReleasedFlag);
+				}
+				else
+				{
+					ReleaseAdmissionPlace(node->Admission.Class);
+				}
+			}
 		}
 		node->State = EBuildStepState::Cancelled;
 		++Totals.Cancelled;
@@ -477,13 +499,72 @@ void CBuildScheduler::Dequeue (SNode& Node)
 	Queue.erase(SQueueEntry(static_cast<uint8>(Node.Priority), Node.Sequence, Node.Id));
 }
 
+bool CBuildScheduler::HasAdmissionRoom (const SNode& Node) const
+{
+	if (Node.Admission.Class.IsEmpty())
+	{
+		return true;
+	}
+	const auto admitted = Admitted.find(Node.Admission.Class);
+	return admitted == Admitted.end() || admitted->second < std::max(Node.Admission.Limit, 1u);
+}
+
+void CBuildScheduler::ReleaseAdmissionPlace (const FString& Class)
+{
+	if (const auto admitted = Admitted.find(Class); admitted != Admitted.end() && --admitted->second == 0u)
+	{
+		Admitted.erase(admitted);
+	}
+}
+
+void CBuildScheduler::ReleaseAdmission (SNode& Node)
+{
+	if (Node.bAdmitted)
+	{
+		Node.bAdmitted = false;
+		ReleaseAdmissionPlace(Node.Admission.Class);
+	}
+}
+
+void CBuildScheduler::ReleaseDrainedAdmissions ()
+{
+	std::erase_if(DrainingAdmissions, [this] (const std::pair<FString, std::shared_ptr<std::atomic<bool>>>& Draining)
+	{
+		if (!Draining.second->load(std::memory_order_acquire))
+		{
+			return false;
+		}
+		ReleaseAdmissionPlace(Draining.first);
+		return true;
+	});
+}
+
+uint32 CBuildScheduler::GetAdmitted (FStringView Class) const
+{
+	const auto admitted = Admitted.find(FString(Class));
+	return admitted != Admitted.end() ? admitted->second : 0u;
+}
+
 void CBuildScheduler::Admit ()
 {
-	while (InFlight < MaxInFlight && !Queue.empty())
+	ReleaseDrainedAdmissions();
+	// In (priority, sequence) order; a step whose class is full keeps its place in the queue, and the steps after it start
+	// (see Admission in the class comment).
+	for (auto entry = Queue.begin(); entry != Queue.end() && InFlight < MaxInFlight;)
 	{
-		const uint64 id = std::get<2>(*Queue.begin());
-		Queue.erase(Queue.begin());
+		const uint64 id = std::get<2>(*entry);
 		SNode& node = Nodes.at(id);
+		if (!HasAdmissionRoom(node))
+		{
+			++entry;
+			continue;
+		}
+		entry = Queue.erase(entry);
+		if (!node.Admission.Class.IsEmpty())
+		{
+			++Admitted[node.Admission.Class];
+			node.bAdmitted = true;
+		}
 		node.State = EBuildStepState::Running;
 		node.CancelGroup = Pool.CreateCancelGroup();
 		++InFlight;
@@ -549,6 +630,7 @@ void CBuildScheduler::RequeueStaleRuns ()
 			continue;
 		}
 		--InFlight;
+		ReleaseAdmission(node);   // the stale run let go: its class's place is free for whichever step admits next
 		node.CancelGroup = 0u;
 		node.Run.reset();
 		node.bRunStale = false;
@@ -565,6 +647,7 @@ void CBuildScheduler::OnRunFinished (uint64 Id, uint64 CancelGroup, SBuildStepRe
 		return;   // cancelled meanwhile (the pool discards those; this is the belt to its braces)
 	}
 	--InFlight;
+	ReleaseAdmission(*node);   // its run returned (the pool runs a completion after its work)
 	node->CancelGroup = 0u;
 	node->Run.reset();
 	switch (Result.Status)
@@ -642,7 +725,13 @@ void CBuildScheduler::HandleNeed (SNode& Node, std::vector<FString>&& Keys)
 		}
 		if (need == 0u)
 		{
-			std::optional<SBuildStep> step = Resolver ? Resolver(key) : std::nullopt;
+			std::optional<SBuildStep> step;
+			if (Resolver)
+			{
+				const std::optional<EBuildPriority> outer = std::exchange(ResolvePriority, waiter->Priority);
+				step = Resolver(key);
+				ResolvePriority = outer;
+			}
 			if (!step || !step->Run)
 			{
 				Fail(*waiter, FString::Format("needs '{}', and there is no build step for it", key));
