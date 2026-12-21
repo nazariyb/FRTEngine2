@@ -1,23 +1,19 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 
 #include <algorithm>
-#include <climits>
+#include <iterator>
 #include <span>
 #include <vector>
 
 // The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
-// file sees only the declarations.
+// file sees only the declarations (stbi_failure_reason after GetImageInfo, on this thread).
 #include <stb_image.h>
 
-#include "Assets/Meta/MetaFile.h"
-#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
-#include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/TextureImport.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Platform/BlockingFileReader.h"
-#include "Platform/Platform.h"
-#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets::importers
@@ -34,118 +30,6 @@ constexpr uint32 HeaderPrefixBytes = 64u * 1024u;
 constexpr uint64 FirstLongerReadBytes = 256u * 1024u;
 constexpr uint64 MaxHeaderReadBytes = 16u * 1024u * 1024u;
 
-bool MayNeedMoreThanThePrefix (std::span<const uint8> Prefix) noexcept
-{
-	static constexpr uint8 PngSignature[] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-	static constexpr uint8 JpegStart[] = { 0xFF, 0xD8, 0xFF };
-	const auto startsWith = [&] (std::span<const uint8> Signature)
-	{
-		return Prefix.size() >= Signature.size() && std::equal(Signature.begin(), Signature.end(), Prefix.begin());
-	};
-	return startsWith(PngSignature) || startsWith(JpegStart);
-}
-
-struct SImageInfo
-{
-	int Width = 0;
-	int Height = 0;
-	int Channels = 0;
-};
-
-std::optional<SImageInfo> GetImageInfo (std::span<const uint8> Bytes) noexcept
-{
-	if (Bytes.empty() || Bytes.size() > static_cast<size_t>(INT_MAX))
-	{
-		return std::nullopt;
-	}
-	SImageInfo info;
-	if (stbi_info_from_memory(Bytes.data(), static_cast<int>(Bytes.size()), &info.Width, &info.Height, &info.Channels) == 0)
-	{
-		return std::nullopt;
-	}
-	return info;
-}
-
-/**
- * Points Diagnostic (a problem of the settings field Field, FieldPath Settings.<Field>) at the file that sets it, which is
- * what a person edits to fix it: the resolver's provenance when it kept one (`explain` asks for it; a scan's resolution
- * does not), else the file's `.meta` when its Settings hold the field (at the key's line), read only now, on this error
- * path. False when neither says: a rule or the field's default sets it. The CSV importer's LocateSetting is the same
- * rule; it stays there until DataTable.Csv's row is bumped anyway (Pipeline/Importers/CsvTableImporter.* is a source of
- * the DataTable builder, M8 decision 47).
- */
-bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
-{
-	if (Settings.Table != nullptr)
-	{
-		for (const SSettingValue& value : Settings.Values)
-		{
-			if (value.Field < Settings.Table->Fields.size() && Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
-				&& !value.Source.File.IsEmpty())
-			{
-				Diagnostic.File = value.Source.File;
-				Diagnostic.Line = value.Source.Line;
-				Diagnostic.Column = 0u;
-				return true;
-			}
-		}
-	}
-	if (In.Path.empty())
-	{
-		return false;
-	}
-	std::filesystem::path metaPath = In.Path;
-	metaPath += ".meta";
-	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(metaPath);
-	if (!bytes.has_value() || bytes->size() > 0xFFFFFFFFull)
-	{
-		return false;
-	}
-	SMetaParseResult meta;
-	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
-	for (const reflect::SDataChild& child : meta.Meta.Settings.GetRoot().GetChildren())
-	{
-		if (child.Key.Equals<ESearchCase::IgnoreCase>(Field))
-		{
-			Diagnostic.File = GetMetaPath(In.SourceFile);
-			Diagnostic.Line = child.KeyLine;
-			Diagnostic.Column = child.KeyColumn;
-			return true;
-		}
-	}
-	return false;
-}
-
-/**
- * The texture's variants (M8 decision 26): Settings.Variants parsed against the main ColorSpace (ParseTextureVariants, the
- * one parser) into OutVariants, in enum order. False after one error naming the setting, its value and where it is set
- * (LocateSetting): the file is not analyzed.
- */
-bool ReadVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, std::vector<ETextureColorSpace>& OutVariants)
-{
-	OutVariants.clear();
-	if (Settings.Table == nullptr)
-	{
-		return true;   // no settings resolved (a test calling Analyze directly): the type's defaults, no variant
-	}
-	const std::optional<ETextureColorSpace> main = ParseTextureColorSpaceName(FindSettingValue(Settings, "ColorSpace"));
-	FString error;
-	if (!ParseTextureVariants(FindSettingValue(Settings, "Variants"), main.value_or(ETextureColorSpace::Srgb), OutVariants, error))
-	{
-		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
-			"the setting Variants (\"{}\") names no variant this texture can have: {}", FindSettingValue(Settings, "Variants"), error));
-		diagnostic.FieldPath = FString("Settings.Variants");
-		if (!LocateSetting(In, Settings, "Variants", diagnostic))
-		{
-			diagnostic.Message += FString::Format(" (not in the file's meta: a rule sets it; `FRT.bat assets explain {}` says which)",
-				In.FileMountPath);
-		}
-		Out.Diagnostics.push_back(std::move(diagnostic));
-		return false;
-	}
-	return true;
-}
-
 /**
  * Texture (§7.11, Analyze in M3): the image's header facts - Width, Height, Channels as stored in the file (1
  * grey, 2 grey + alpha, 3 RGB, 4 RGBA, as stb_image counts them: a palette with transparency counts 4) and
@@ -154,7 +38,8 @@ bool ReadVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, S
  * declares one sub-asset `variant:<Space>` per name of Settings.Variants (decision 26), after checking them first, before
  * any read, and names the Texture builder (Pipeline/Builders/TextureBuilder.h) for the image and each variant (decision
  * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
- * first reader, M11 (M8 decision 14).
+ * first reader, M11 (M8 decision 14). Since M9c, bytes starting with `8BPS` (a `.psd` pinned to this importer) are analyzed
+ * as Texture.Psd analyzes them, since stb's PSD path is compiled out and the build reads them with the PSD reader.
  */
 class CTextureImporter final : public IAssetImporter
 {
@@ -168,7 +53,7 @@ public:
 	bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const override
 	{
 		std::vector<ETextureColorSpace> variants;
-		if (!ReadVariants(In, Settings, Out, variants))
+		if (!ReadTextureVariants(In, Settings, Out, variants))
 		{
 			return false;
 		}
@@ -201,6 +86,15 @@ public:
 		if (!readUpTo(HeaderPrefixBytes))
 		{
 			return false;
+		}
+		// A Photoshop file - a `.psd` a rule or a meta pins to this importer, or one under another extension - is read as
+		// Texture.Psd reads it: stb's PSD path is compiled out (M9c decision 9), and the build decodes it with the PSD reader
+		// (DecodeTextureImage's `8BPS` dispatch), so its tags and IMP011 come from the same reader.
+		static constexpr uint8 PsdSignature[] = { '8', 'B', 'P', 'S' };
+		if (bytes.size() >= std::size(PsdSignature) && std::equal(std::begin(PsdSignature), std::end(PsdSignature), bytes.begin()))
+		{
+			reader.Close();
+			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
 		std::optional<SImageInfo> info = GetImageInfo(bytes);
 		if (!info && MayNeedMoreThanThePrefix(bytes))
@@ -240,18 +134,7 @@ public:
 			return false;
 		}
 
-		Out.Tags.push_back({ "Width", STagValue::FromInt64(info->Width) });
-		Out.Tags.push_back({ "Height", STagValue::FromInt64(info->Height) });
-		Out.Tags.push_back({ "Channels", STagValue::FromInt64(info->Channels) });
-		Out.Tags.push_back({ "HasAlpha", STagValue::FromBool(info->Channels == 2 || info->Channels == 4) });
-		// One sub-asset per variant (decision 26), typed frt.Texture: the Texture builder builds each in its space.
-		for (const ETextureColorSpace space : variants)
-		{
-			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
-			sub.Label = FString(TextureVariantLabel(space));
-			sub.SubId = MakeLabelSubId(sub.Label);
-			sub.Type = reflect::core_types::Get().Texture;
-		}
+		AddTextureRecord(Out, info->Width, info->Height, info->Channels, info->Channels == 2 || info->Channels == 4, variants);
 		return true;
 	}
 
@@ -259,14 +142,7 @@ public:
 	// 22, 26): every one a step of its own, built in its own space. A sub-entry of another label names no build.
 	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
 	{
-		Out.push_back(SBuildRequest { TextureBuilderName, 0u });
-		for (const SSubEntryDecl& sub : Analysis.SubEntries)
-		{
-			if (ParseTextureVariantLabel(sub.Label).has_value())
-			{
-				Out.push_back(SBuildRequest { TextureBuilderName, sub.SubId });
-			}
-		}
+		GetTextureBuilds(Analysis, Out);
 	}
 };
 }

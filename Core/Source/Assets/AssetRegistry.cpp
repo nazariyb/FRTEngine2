@@ -22,6 +22,7 @@
 #include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/Journal.h"
@@ -98,6 +99,42 @@ private:
 bool IsAtOrBelowAny (FStringView Path, std::span<const FString> Ancestors) noexcept
 {
 	return std::any_of(Ancestors.begin(), Ancestors.end(), [Path] (const FString& Ancestor) { return IsMountPathAtOrBelow(Path, Ancestor.View()); });
+}
+
+namespace
+{
+/**
+ * M9c decision 38, for one conversion chunk: whether a stored record was analyzed with another availability of the external
+ * tool its importer runs than the tool has now - ImporterUnavailable while the tool is available, or Analyzed while it is
+ * missing (an AnalyzeFailed record failed for its own bytes, and stays) - so the scan's fast path does not skip it. The
+ * answer per importer is cached by the view's interned importer name (one FindImporter and one status per importer and
+ * chunk); an importer without a tool never asks a tool's status, so a scan that meets no such record locates no tool.
+ */
+class CToolTerms
+{
+public:
+	[[nodiscard]] bool Differs (const SStoredFile& Stored)
+	{
+		if (!Stored.Record.IsValid() || Stored.Importer.IsEmpty())
+		{
+			return false;
+		}
+		const char* const key = Stored.Importer.GetData();
+		auto it = std::find_if(Terms.begin(), Terms.end(), [key] (const std::pair<const char*, int8>& Term) { return Term.first == key; });
+		if (it == Terms.end())
+		{
+			const SImporterDesc* const importer = FindImporter(Stored.Importer);
+			const FStringView tool = importer != nullptr ? GetExternalTool(*importer) : FStringView();
+			const int8 term = tool.IsEmpty() ? int8(-1) : CExternalTools::Get().GetStatus(tool).bAvailable ? int8(1) : int8(0);
+			it = Terms.insert(Terms.end(), std::pair<const char*, int8>(key, term));
+		}
+		return (it->second == 1 && Stored.ImportStatus == EImportStatus::ImporterUnavailable)
+			|| (it->second == 0 && Stored.ImportStatus == EImportStatus::Analyzed);
+	}
+
+private:
+	std::vector<std::pair<const char*, int8>> Terms;
+};
 }
 
 // The folder a scan of a changed path covers: its parent, or the mount root for the root itself.
@@ -930,6 +967,7 @@ SConversion ConvertBatch (SConvertInput& In)
 	RunChunks(In.Pool, chunks, [&] (uint32 Chunk, uint32 Begin, uint32 End)
 	{
 		SChunkOut& chunkOut = chunkOuts[Chunk];
+		CToolTerms toolTerms;
 		chunkOut.FirstPart = Begin / ConversionDeltaFiles;
 		chunkOut.Parts.resize(End > Begin ? (End - 1u) / ConversionDeltaFiles - chunkOut.FirstPart + 1u : 0u);
 		for (uint32 index = Begin; index < End; ++index)
@@ -979,7 +1017,11 @@ SConversion ConvertBatch (SConvertInput& In)
 					meta->Identity);
 			}
 			const bool bMetaBytesChanged = meta != nullptr && (metaState == EScanFileState::New || metaState == EScanFileState::Changed);
-			if (!bStatChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord && !bMetaBytesChanged)
+			// M9c decision 38: last, so only a file that would take the fast path pays for it - a record of an importer that runs
+			// an external tool, analyzed with the tool's other availability, takes the slow path, where its stamp's tool term
+			// analyzes it again: a scan re-analyzes such a file when its tool appears or goes, and no other file.
+			if (!bStatChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord && !bMetaBytesChanged
+				&& !toolTerms.Differs(*stored))
 			{
 				if (meta != nullptr && metaState == EScanFileState::IdentityChanged)
 				{
@@ -4379,6 +4421,36 @@ bool CAssetRegistry::RequestAnalyze (FStringView MountPath)
 	impl.AnalyzeRequests.insert(FString(MountPath));
 	impl.RequestScan(mount->Id, ScanRootOf(MountPath).View(), false);
 	return true;
+}
+
+uint32 CAssetRegistry::RequestAnalyzeImporter (FStringView Importer)
+{
+	SImpl& impl = *Impl;
+	// While the snapshots load, a worker owns the store (SubmitLoad): its live view is not the owner thread's to walk. Nothing
+	// is asked then; the scan that follows the load puts every file through the conversion, whose tool term (CToolTerms)
+	// analyzes again each record of the other availability.
+	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced || impl.bLoading || Importer.IsEmpty())
+	{
+		return 0u;
+	}
+	// One walk of the records, on an availability change of a tool only (M9c decision 38): never a frame's poll.
+	const CRegistryView& view = impl.Store->Live();
+	const SStringEqualIgnoreCase equal;
+	std::vector<FString> paths;
+	view.ForEachRecord([&] (SRecordId Record)
+	{
+		SAssetData data;
+		if (equal(view.GetImporterName(Record), Importer) && view.GetRecord(Record, data))
+		{
+			paths.push_back(std::move(data.MountPath));
+		}
+	});
+	uint32 requested = 0u;
+	for (const FString& path : paths)
+	{
+		requested += RequestAnalyze(path.View()) ? 1u : 0u;
+	}
+	return requested;
 }
 
 bool CAssetRegistry::Flush (double TimeoutSeconds)

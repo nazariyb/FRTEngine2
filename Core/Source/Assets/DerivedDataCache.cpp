@@ -13,6 +13,7 @@
 #include "Hash/Compression.h"
 #include "Log/Log.h"
 #include "Platform/BlockingFileReader.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Random.h"
 #include "Profiler/CpuProfiler.h"
@@ -74,6 +75,8 @@ constexpr FStringLiteral ManifestsDir = "Manifests";
 constexpr FStringLiteral RecordsDir = "Records";
 constexpr FStringLiteral ValuesDir = "Values";
 constexpr FStringLiteral TmpDir = "Tmp";
+// The external-tool bridge's directories below Tmp/ (M9c decision 19): Tmp/Tools/<host pid>-<host start time, hex>/p<n>/.
+constexpr FStringLiteral ToolsTmpDir = "Tools";
 constexpr FStringLiteral AccessDir = "Access";
 constexpr FStringLiteral FormatFile = "FORMAT";
 constexpr FStringLiteral ToolVerdictsFile = "ToolVerdicts.txt";
@@ -916,12 +919,51 @@ std::vector<FString> CDerivedDataCache::ReadToolVerdicts () const
 	for (const FStringView line : text.Lines())
 	{
 		const FStringView trimmed = line.TrimStartAndEnd();
-		if (!trimmed.IsEmpty() && !trimmed.StartsWith('#'))
+		// A duplicate (two hosts appended one verdict at once, AppendToolVerdict) is read once.
+		if (!trimmed.IsEmpty() && !trimmed.StartsWith('#')
+			&& std::none_of(verdicts.begin(), verdicts.end(), [trimmed] (const FString& Verdict) { return Verdict.View() == trimmed; }))
 		{
 			verdicts.emplace_back(trimmed);
 		}
 	}
 	return verdicts;
+}
+
+bool CDerivedDataCache::AppendToolVerdict (FStringView Line, FString* OutError)
+{
+	const SCallScope call(*this);
+	const FStringView verdict = Line.TrimStartAndEnd();
+	const auto fail = [OutError] (FStringView Why)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = Why;
+		}
+		return false;
+	};
+	if (Root.empty())
+	{
+		return fail("the derived-data cache is not open");
+	}
+	if (verdict.IsEmpty() || verdict.Contains('\n') || verdict.Contains('\r') || verdict.StartsWith('#'))
+	{
+		return fail(FString::Format("'{}' is not one verdict line", Line).View());
+	}
+	const std::vector<FString> verdicts = ReadToolVerdicts();
+	if (std::any_of(verdicts.begin(), verdicts.end(), [verdict] (const FString& Existing) { return Existing.View() == verdict; }))
+	{
+		return true;
+	}
+	const std::filesystem::path path = Root / ToolVerdictsFile.ToPath();
+	FString text = FString::Format("{}\n", verdict);
+	std::vector<uint8> bytes;
+	if (ReadWholeFile(path, bytes) == EReadResult::Ok && !bytes.empty() && bytes.back() != static_cast<uint8>('\n'))
+	{
+		text = FString::Format("\n{}", text);   // a hand edit's last line keeps its own
+	}
+	// One write of the whole line at the end of the file (CAppendFile: the system positions it under the file's lock).
+	platform::CAppendFile file;
+	return file.Open(path, true, OutError) && file.Append(text.View().AsBytes(), OutError);
 }
 
 void CDerivedDataCache::SetRaceHookForTest (FDdcRaceHook Hook, void* Context) noexcept
@@ -1706,14 +1748,68 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 		}
 	};
 
-	// Tmp/: what crashed writers left.
-	WalkFiles(GetTmpDir(), [&] (const std::filesystem::path& Path, const platform::SFileStat& Stat)
+	// Tmp/: what crashed writers left - files over an hour old, and the directories that leaves empty whose own last change
+	// is over an hour old too (M9c decision 19: the external-tool bridge's process and export directories under Tmp/Tools/,
+	// which a crashed host leaves; a live bridge deletes its own). A directory's time is read before anything in it goes, so
+	// an empty one a bridge just made, or one a file younger than an hour keeps, stays; a link is never followed or deleted.
+	// A live host's directory, Tmp/Tools/<host pid>-<start time>/, is never entered: its processes' temp/, user/ and export/
+	// are theirs however long they sat unchanged (Blender's TEMP and user resources), so only a host that is gone leaves
+	// anything to collect - a pid another process took since keeps a crashed host's leftovers until that one ends too.
+	const auto removeDirectory = [&result] (const std::filesystem::path& Path)
 	{
-		if (isLeftoverAge(Stat.LastWriteTime) && removeFile(Path))
+		std::error_code ec;
+		return result.bDryRun || (std::filesystem::remove(Path, ec) && !ec);   // fails, and keeps it, unless it is empty
+	};
+	const std::filesystem::path toolsDir = GetTmpDir() / ToolsTmpDir.ToPath();
+	const auto isLiveHost = [&toolsDir] (const std::filesystem::path& Directory, FStringView Name)
+	{
+		if (Directory != toolsDir)
 		{
-			++result.TmpFilesDeleted;
+			return false;
 		}
-	});
+		FStringView rest = Name;
+		const std::optional<uint32> pid = rest.ConsumeToken('-').TryParse<uint32>();
+		return pid.has_value() && platform::IsProcessAlive(*pid);
+	};
+	const auto collectTmp = [&] (const auto& Self, const std::filesystem::path& Directory) -> bool
+	{
+		bool bEmpty = true;
+		std::vector<std::filesystem::path> subdirectories;
+		const bool bListed = ListDirectory(Directory, [&] (const platform::SDirectoryEntry& Entry)
+		{
+			std::filesystem::path path = Directory / Entry.Name.ToPath();
+			if (Entry.bReparsePoint || (Entry.Stat.bDirectory && isLiveHost(Directory, Entry.Name)))
+			{
+				bEmpty = false;
+			}
+			else if (Entry.Stat.bDirectory)
+			{
+				subdirectories.push_back(std::move(path));
+			}
+			else if (isLeftoverAge(Entry.Stat.LastWriteTime) && removeFile(path))
+			{
+				++result.TmpFilesDeleted;
+			}
+			else
+			{
+				bEmpty = false;
+			}
+		});
+		for (const std::filesystem::path& subdirectory : subdirectories)
+		{
+			const std::optional<platform::SFileStat> before = platform::Stat(subdirectory);
+			if (Self(Self, subdirectory) && before && isLeftoverAge(before->LastWriteTime) && removeDirectory(subdirectory))
+			{
+				++result.TmpDirectoriesDeleted;
+			}
+			else
+			{
+				bEmpty = false;
+			}
+		}
+		return bListed && bEmpty;
+	};
+	(void)collectTmp(collectTmp, GetTmpDir());
 
 	// The access logs: the last use of every record they mention. Lines are processed day by day in
 	// file order, so a later line wins a tie of equal times.

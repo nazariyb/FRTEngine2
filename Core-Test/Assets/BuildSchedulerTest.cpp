@@ -12,7 +12,10 @@
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
 // module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
-// nothing) and drops the module's callbacks unrun; and a random
+// nothing) and drops the module's callbacks unrun; the steps of an admission class (M9c decision 17: a tool's, the serial
+// class) run at most its limit at once, queued ones in (priority, sequence) order beside steps of other classes, and a
+// cancelled running one holds its place until it returns while a cancelled queued one never starts; the resolver sees the
+// priority it resolves a step for; and a random
 // graph of steps under random delays
 // always completes with the outputs a sequential build gives - an owner that waits by pumping never
 // deadlocks.
@@ -1433,6 +1436,47 @@ TEST(BuildSchedulerTest, AResolverInTheModulesImageIsDroppedByItsBarrier)
 	EXPECT_EQ(log.Count("Step"), 0u);
 }
 
+// The barrier hook (log decision 32) goes the way of the scheduler's other callables: one whose code is the module's (a fake
+// image around its invoker) hears that module's barrier's Gate and is dropped in its Callbacks phase, never called at its
+// AfterUnload, after the unload; one whose code another module's barrier does not unload (an image around a byte of the
+// test's own) hears both phases of it, and of an empty image's barrier. Seen failing without the drop (the module's hook
+// heard the AfterUnload). The second image is no lambda's: a linker that folds identical code (Release's /OPT:ICF) gives
+// both hooks one invoker.
+TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
+{
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	const auto moduleHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
+	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> moduleHook = [moduleHeard] (platform::EModuleReleasePhase Phase)
+	{
+		moduleHeard->push_back(Phase);
+	};
+	const uint8* const invoker = static_cast<const uint8*>(moduleHook.GetInvoker());
+	const platform::SModuleImage image { invoker, invoker + 1 };
+	ASSERT_TRUE(moduleHook.RefersToImage(image));
+	scheduler.SetModuleBarrierHook(std::move(moduleHook));
+	platform::RunModuleRelease(image, {});
+	EXPECT_EQ(*moduleHeard, std::vector<platform::EModuleReleasePhase> { platform::EModuleReleasePhase::Gate })
+		<< "heard " << moduleHeard->size() << " phase(s)";
+
+	static const uint8 OtherModule[1] = {};
+	const platform::SModuleImage other { OtherModule, OtherModule + 1 };
+	const auto coreHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
+	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> coreHook = [coreHeard] (platform::EModuleReleasePhase Phase)
+	{
+		coreHeard->push_back(Phase);
+	};
+	ASSERT_FALSE(coreHook.RefersToImage(other));
+	scheduler.SetModuleBarrierHook(std::move(coreHook));
+	platform::RunModuleRelease(other, {});
+	platform::RunModuleRelease(platform::SModuleImage {}, {});
+	const std::vector<platform::EModuleReleasePhase> both { platform::EModuleReleasePhase::Gate, platform::EModuleReleasePhase::AfterUnload };
+	std::vector<platform::EModuleReleasePhase> twice = both;
+	twice.insert(twice.end(), both.begin(), both.end());
+	EXPECT_EQ(*coreHeard, twice) << "heard " << coreHeard->size() << " phase(s)";
+	EXPECT_EQ(moduleHeard->size(), 1u) << "the dropped hook heard more";
+}
+
 /**
  * A request whose step has finished but not committed yet cannot be cancelled, so a barrier leaves it to commit at the
  * next Tick, after the unload. Its step's callable - the module's code here (a fake image around its invoker) - must not
@@ -1513,4 +1557,210 @@ TEST(BuildSchedulerTest, ABarrierWithAnEmptyImageCancelsNothingAndItsDrainedStep
 	EXPECT_EQ(log.Count("Queued"), 1u);
 	EXPECT_EQ(mostAtOnce.load(), 1);
 	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+
+// ---- Admission classes (M9c decision 17): the per-tool queue, and the serial class of a builder that is not thread-safe ----
+
+namespace
+{
+// Counts the steps of a class that run at once, and the most at once.
+struct SClassCount
+{
+	std::atomic<uint32> Now = 0u;
+	std::atomic<uint32> Most = 0u;
+
+	void Enter ()
+	{
+		const uint32 now = Now.fetch_add(1u) + 1u;
+		uint32 most = Most.load();
+		while (most < now && !Most.compare_exchange_weak(most, now))
+		{
+		}
+	}
+
+	void Leave () { Now.fetch_sub(1u); }
+};
+
+// A gate a step waits at whatever its cancel says (as a tool's export blocks its worker until the tool answers): opened by
+// the test, or a minute passes.
+struct SStubbornGate
+{
+	std::atomic<bool> bOpen = false;
+	std::atomic<uint32> Reached = 0u;
+
+	void Wait ()
+	{
+		Reached.fetch_add(1u);
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+		while (!bOpen.load() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::microseconds(100));
+		}
+	}
+};
+
+// A step of class Class (Limit at once) that logs, counts itself in Count, waits at Gate and succeeds.
+SBuildStep ClassStep (FStringView Key, FStringView Class, uint32 Limit, SStubbornGate& Gate, CRunLog& Log, SClassCount& Count)
+{
+	SBuildStep step = MakeStep(Key, [&Gate, &Log, &Count] (CBuildStepContext& Context)
+	{
+		Log.Add(Context.GetKey());
+		Count.Enter();
+		Gate.Wait();
+		Count.Leave();
+		return SBuildStepResult::Success(Bytes("class"));
+	});
+	step.Admission = SBuildAdmission { FString(Class), Limit };
+	return step;
+}
+
+// The keys Log holds that start with Prefix, in the order they started.
+std::vector<FString> Started (const CRunLog& Log, FStringView Prefix)
+{
+	std::vector<FString> started;
+	for (const FString& key : Log.Get())
+	{
+		if (key.View().StartsWith(Prefix))
+		{
+			started.push_back(key);
+		}
+	}
+	return started;
+}
+}
+
+// A class of limit 1 runs one step at a time, the queued ones in (priority, sequence) order, while steps of no class start
+// beside the running one on the other workers; a class of limit 2 runs two at a time, in the same order. The queued steps of
+// a full class keep their place: none starts before the one more urgent than it. Seen failing with Admit ignoring the class
+// (the queued steps started past the limit, none of them queued).
+TEST(BuildSchedulerTest, AStepsOfAnAdmissionClassRunAtMostItsLimitAtOnceInPriorityOrderBesideOtherSteps)
+{
+	for (const uint32 limit : { 1u, 2u })
+	{
+		SCOPED_TRACE(limit);
+		SStubbornGate first;
+		SStubbornGate rest;
+		CRunLog log;
+		SClassCount count;
+		jobs::CWorkerPool pool(Threads(6));
+		CBuildScheduler scheduler(pool);
+		SOutcomes outcomes;
+
+		for (uint32 i = 0u; i < limit; ++i)
+		{
+			scheduler.Request(ClassStep(FString::Format("tool.first{}", i).View(), "tool:Fake", limit, first, log, count), EBuildPriority::Background,
+				outcomes.Collect());
+		}
+		ASSERT_TRUE(test::WaitUntil([&] { return first.Reached.load() == limit; }, WorkerTimeout));
+		scheduler.Request(ClassStep("tool.background", "tool:Fake", limit, rest, log, count), EBuildPriority::Background, outcomes.Collect());
+		scheduler.Request(ClassStep("tool.cook", "tool:Fake", limit, rest, log, count), EBuildPriority::Cook, outcomes.Collect());
+		scheduler.Request(ClassStep("tool.escalated", "tool:Fake", limit, rest, log, count), EBuildPriority::Escalated, outcomes.Collect());
+		const uint64 other = scheduler.Request(MakeStep("other", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(other) != nullptr; }, TestTimeoutSeconds))
+			<< "a step of no class waited behind the full class";
+		(void)scheduler.PumpUntil([] { return false; }, 0.1);
+		EXPECT_EQ(rest.Reached.load(), 0u) << "a step started past the class's limit";
+		EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), limit);
+		EXPECT_EQ(scheduler.GetStats().Queued, 3u);
+
+		first.bOpen.store(true);
+		if (limit == 1u)
+		{
+			rest.bOpen.store(true);   // one place: each starts after the one before it returned, so the log is their order
+			ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 5u; }, TestTimeoutSeconds));
+			EXPECT_EQ(Started(log, "tool."), (std::vector<FString> { "tool.first0", "tool.escalated", "tool.background", "tool.cook" }));
+		}
+		else
+		{
+			// The two places go to the two most urgent queued steps; the third waits for one of them.
+			ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&] { return rest.Reached.load() == 2u; }));
+			(void)scheduler.PumpUntil([] { return false; }, 0.1);
+			EXPECT_EQ(log.Count("tool.escalated"), 1u);
+			EXPECT_EQ(log.Count("tool.background"), 1u);
+			EXPECT_EQ(log.Count("tool.cook"), 0u);
+			EXPECT_EQ(rest.Reached.load(), 2u);
+			rest.bOpen.store(true);
+			ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 6u; }, TestTimeoutSeconds));
+			EXPECT_EQ(log.Count("tool.cook"), 1u);
+		}
+		EXPECT_EQ(count.Most.load(), limit);
+		for (const SBuildOutcome& outcome : outcomes.List)
+		{
+			EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr();
+		}
+		EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 0u);
+		EXPECT_TRUE(scheduler.IsIdle());
+	}
+}
+
+// Cancelling the request of a queued step of a full class drops it unrun. Cancelling the running one - which goes on to its
+// end, as a tool's export does - frees no place until its run returns: the next queued step of its class starts only then,
+// so the class never runs more than its limit. Seen failing with the place freed at the cancel (the next step started beside
+// the cancelled run, still on its worker).
+TEST(BuildSchedulerTest, ACancelledRunningStepOfAClassHoldsItsPlaceUntilItReturnsAndACancelledQueuedOneNeverRuns)
+{
+	SStubbornGate gate;
+	CRunLog log;
+	SClassCount count;
+	jobs::CWorkerPool pool(Threads(4));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+
+	const uint64 running = scheduler.Request(ClassStep("tool.running", "serial", 1u, gate, log, count), EBuildPriority::Visible,
+		outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.Reached.load() == 1u; }, WorkerTimeout));
+	const uint64 dropped = scheduler.Request(ClassStep("tool.dropped", "serial", 1u, gate, log, count), EBuildPriority::Escalated,
+		outcomes.Collect());
+	const uint64 next = scheduler.Request(ClassStep("tool.next", "serial", 1u, gate, log, count), EBuildPriority::Visible, outcomes.Collect());
+
+	EXPECT_TRUE(scheduler.Cancel(dropped));
+	EXPECT_TRUE(scheduler.Cancel(running));
+	(void)scheduler.PumpUntil([] { return false; }, 0.2);
+	EXPECT_EQ(log.Count("tool.next"), 0u) << "started beside the cancelled run, which is still on its worker";
+	EXPECT_EQ(scheduler.GetAdmitted("serial"), 1u);
+
+	gate.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.Find(next) != nullptr; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.Find(next)->Outcome, EBuildOutcome::Succeeded);
+	ASSERT_NE(outcomes.Find(dropped), nullptr);
+	EXPECT_EQ(outcomes.Find(dropped)->Outcome, EBuildOutcome::Cancelled);
+	EXPECT_EQ(outcomes.Find(running)->Outcome, EBuildOutcome::Cancelled);
+	EXPECT_EQ(log.Count("tool.dropped"), 0u) << "a cancelled queued step is never started";
+	EXPECT_EQ(count.Most.load(), 1u);
+	EXPECT_TRUE(scheduler.PumpUntil([&] { return scheduler.IsIdle() && scheduler.GetAdmitted("serial") == 0u; }, TestTimeoutSeconds));
+}
+
+// The resolver sees the priority of what it resolves a step for: a request's, or the inherited priority of the step whose
+// Need names the key (GetResolvePriority); none outside it. Seen failing with the priority not set around the Need's
+// resolve (nullopt).
+TEST(BuildSchedulerTest, TheResolverSeesThePriorityItResolvesFor)
+{
+	CRunLog log;
+	std::map<FString, std::optional<EBuildPriority>> seen;
+	CBuildScheduler* self = nullptr;
+	jobs::CWorkerPool pool(Threads(2));
+	CBuildScheduler scheduler(pool, [&] (FStringView Key) -> std::optional<SBuildStep>
+	{
+		seen[FString(Key)] = self->GetResolvePriority();
+		if (Key == "needed")
+		{
+			return MakeStep(Key, QuickStep(log));
+		}
+		return MakeStep(Key, [] (CBuildStepContext& Context)
+		{
+			return Context.FindInput("needed") != nullptr ? SBuildStepResult::Success() : SBuildStepResult::Need({ "needed" });
+		});
+	});
+	self = &scheduler;
+	SOutcomes outcomes;
+	EXPECT_FALSE(scheduler.GetResolvePriority().has_value());
+	scheduler.Request("asker", EBuildPriority::Escalated, outcomes.Collect());
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Succeeded) << Join(outcomes.List[0].Diagnostics).CStr();
+	ASSERT_TRUE(seen["asker"].has_value());
+	EXPECT_EQ(*seen["asker"], EBuildPriority::Escalated);
+	ASSERT_TRUE(seen["needed"].has_value()) << "no priority around the Need's resolve";
+	EXPECT_EQ(*seen["needed"], EBuildPriority::Escalated) << "the asker's inherited priority";
+	EXPECT_FALSE(scheduler.GetResolvePriority().has_value());
 }

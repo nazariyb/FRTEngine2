@@ -34,8 +34,8 @@
 // - a Win64-Headless cook after a Win64-D3D12 one into the same DDC cooks the meshes without their RtVertices stream (two
 //   bulk chunks, RT layout None, the Vertices and Indices bytes unchanged) from the same intermediate (no Translate), and the
 //   model's material imports of its texture, target-excluded there, pass;
-// - a reference to a glTF's `image:#0` entry, to a glTF-native `mesh:#0` entry and to a glTF material Assimp does not import
-//   is COOK001 each, naming why (decisions 14, 9 and 10);
+// - a reference to a glTF's external `image:#0` entry, to a glTF-native `mesh:#0` entry and to a glTF material Assimp does
+//   not import is COOK001 each, naming why (decisions 14, 9 and 10; the image's text names its file, M9c decision 48);
 // - a model whose Translate fails (its .bin is missing) fails the cook with BUILD001 naming the buffer, and nothing moves
 //   into place;
 // - a model's imports inside its own file are judged too: under Types.Exclude [frt.Mesh] the registry holds no mesh:#flat,
@@ -777,9 +777,10 @@ TEST_F(CookModelTest, AWin64HeadlessCookAfterAWin64D3D12OneCooksTheMeshWithoutRt
 		<< "the model and its companion, and the image a headless package ships in no form";
 }
 
-// Decisions 14, 9 and 10: a reference to a glTF's `image:#0` entry (no build in M9a: its image file has a texture record of
-// its own), to its glTF-native `mesh:#0` entry (built only under Hierarchy: Preserve) and to a glTF material Assimp does not
-// import (used by no mesh Assimp imports) is COOK001 each, naming why, at its field; none of them is a member of the cook set.
+// Decisions 14, 9 and 10: a reference to a glTF's external `image:#0` entry (no build: its image file has a texture record of
+// its own, which the text names, M9c decision 48), to its glTF-native `mesh:#0` entry (built only under Hierarchy: Preserve)
+// and to a glTF material Assimp does not import (used by no mesh Assimp imports) is COOK001 each, naming why, at its field;
+// none of them is a member of the cook set.
 TEST_F(CookModelTest, AReferenceToAnImageAGltfNativeMeshOrAnUnimportedMaterialIsCook001NamingWhy)
 {
 	const test::CScopedTestTypes types({ test::TypeDescOf<cookmodeltest::SModelParts>() }, "Core-Test.CookModel");
@@ -807,7 +808,7 @@ TEST_F(CookModelTest, AReferenceToAnImageAGltfNativeMeshOrAnUnimportedMaterialIs
 		EXPECT_EQ((*it)->Subject, PartsPath);
 		EXPECT_TRUE((*it)->Message.Contains(Text)) << (*it)->Message.CStr();
 	};
-	expect("Image", FString::Format("{}: no build in M9a: reference the image file", SubPath(ModelPath, "image:#0")).View());
+	expect("Image", FString::Format("{}: reference the image file {} (its texture record)", SubPath(ModelPath, "image:#0"), TilePath).View());
 	expect("Mesh", FString::Format("{}: mesh:#0 is built only under Hierarchy: Preserve", SubPath(ModelPath, "mesh:#0")).View());
 	expect("Material", FString::Format("{}: material:C is used by no mesh Assimp imports", SubPath(ModelPath, "material:C")).View());
 	for (const FStringView label : { FStringView("mesh:#0"), FStringView("image:#0"), FStringView("material:C") })

@@ -1,5 +1,7 @@
 #include "ToolProcess.h"
 
+#include <vector>
+
 #include <Windows.h>
 
 #include "EnginePaths.h"
@@ -49,12 +51,28 @@ bool CToolProcess::Start (FStringView CommandLine, const std::filesystem::path& 
 	SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0u);
 	HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, 0u, nullptr);
 
-	STARTUPINFOW startup {};
-	startup.cb = sizeof(startup);
-	startup.dwFlags = STARTF_USESTDHANDLES;
-	startup.hStdInput = input;
-	startup.hStdOutput = write;
-	startup.hStdError = write;
+	STARTUPINFOEXW startup {};
+	startup.StartupInfo.cb = sizeof(startup.StartupInfo);
+	startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	startup.StartupInfo.hStdInput = input;
+	startup.StartupInfo.hStdOutput = write;
+	startup.StartupInfo.hStdError = write;
+
+	// Only these two reach the command. Inheriting by default would also hand it whatever inheritable handle another thread
+	// holds at that moment - the write end of a tool's output pipe that the platform layer is just giving its own child
+	// (RunToolProcess, SpawnToolProcess) - and the build would hold that tool's output open after the tool ended.
+	HANDLE inherited[] = { input, write };
+	SIZE_T attributeBytes = 0u;
+	InitializeProcThreadAttributeList(nullptr, 1u, 0u, &attributeBytes);
+	std::vector<uint8> attributeStorage(attributeBytes);
+	const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+	const bool bAttributes = input != INVALID_HANDLE_VALUE && InitializeProcThreadAttributeList(attributes, 1u, 0u, &attributeBytes);
+	if (bAttributes && UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
+		nullptr, nullptr))
+	{
+		startup.StartupInfo.cb = sizeof(startup);
+		startup.lpAttributeList = attributes;
+	}
 
 	// MSBuild's worker nodes would otherwise stay behind after a build, holding the pipe.
 	SetEnvironmentVariableW(L"MSBUILDDISABLENODEREUSE", L"1");
@@ -65,7 +83,12 @@ bool CToolProcess::Start (FStringView CommandLine, const std::filesystem::path& 
 	FWideString command = ToWide(FString::Format("cmd.exe /d /s /c \"chcp 65001>nul & {}\"", CommandLine));
 	PROCESS_INFORMATION process {};
 	const BOOL started = CreateProcessW(nullptr, command.GetData(), nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup, &process);
+		CREATE_NO_WINDOW | CREATE_SUSPENDED | (startup.lpAttributeList != nullptr ? EXTENDED_STARTUPINFO_PRESENT : 0u), nullptr,
+		WorkingDir.empty() ? nullptr : WorkingDir.c_str(), &startup.StartupInfo, &process);
+	if (bAttributes)
+	{
+		DeleteProcThreadAttributeList(attributes);
+	}
 	CloseHandle(write);
 	if (input != INVALID_HANDLE_VALUE)
 	{

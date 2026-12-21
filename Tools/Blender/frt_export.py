@@ -1,0 +1,600 @@
+r"""FRTEngine2's Blender export script: the Blender side of the external-tool bridge (design 7.12; M9c decisions 19-21).
+
+The engine's bridge (Core/Source/Assets/Tools/ToolBridge.cpp, BlenderTool.cpp) starts Blender as
+
+    blender --background --factory-startup --disable-autoexec --offline-mode --python-use-system-env
+            --python-exit-code 1 --python <engine>/Tools/Blender/frt_export.py -- --pipe \\.\pipe\frt-<host pid>-blender-<n>
+
+with PYTHONHASHSEED=0, PYTHONNOUSERSITE=1, a private BLENDER_USER_RESOURCES and a private temporary folder. This script
+connects to that pipe, says hello, then serves one export request at a time until the host closes the pipe.
+
+**This file's hash keys every export.** The bridge hashes these bytes (BLAKE3-160) before it starts each Blender, and the
+hash is part of the key of every Blender Translate step (decision 23). Any edit, a comment included, re-exports every
+.blend of every project on its next build. Edit it only for a change you mean; a change of the command line, the
+environment or the export message's fields also bumps BlenderTool.cpp's BridgeVersion.
+
+The protocol (decision 20; Core/Source/Assets/Tools/ToolProtocol.h): frames of a little-endian uint32 length and that
+many bytes of UTF-8 JSON (ASCII here: every other character is escaped), one object per frame, at most 64 MiB.
+  - hello (first): version_string, build_hash, exporter_version, python, hash_randomization, missing_arguments.
+  - export (from the host): id, source, out_dir, settings, and in the engine's dev builds only delay_ms and crash.
+  - exported: id, files (written below out_dir, '/'-separated), inputs (path, exists, size, mtime_ns, ino),
+    passthrough (file, source), warnings.
+  - failed: id, message.
+Before each reply the script flushes both streams and writes "[frt-export] end <id>" to each, so the host can tell which
+output lines belong to which request.
+
+Per request (decision 21):
+  - bpy.ops.wm.open_mainfile(load_ui=False, use_scripts=False) replaces the whole file state, so nothing leaks between
+    exports; after the reply, read_homefile(use_empty=True, use_factory_startup=True) drops the file's data again.
+  - It never saves, never unpacks, never writes beside the source: only into out_dir.
+  - The settings (by name, as text; names ignore case): Scene (empty: the file's active scene), Collection (empty: the
+    whole scene), ApplyModifiers ("true"/"false", default true), IncludeHidden (default false). Any other name fails the
+    request: the engine sends exactly these.
+  - The exporter's arguments, each for a reason:
+      export_format='GLTF_SEPARATE'   a .gltf, a .bin and image files the engine's glTF translation reads; its enum is
+                                      dynamic, so it is always passed;
+      use_active_scene=True           one scene: the file's active one, or Scene's through a context override (the
+                                      exporter's default exports every scene);
+      use_active_collection=False,
+      collection=<Collection>         the whole scene, or only the named collection's objects (the collection exporter);
+      export_apply=<ApplyModifiers>   modifiers applied, as the artist sees the mesh;
+      use_visible=not IncludeHidden   hidden objects left out unless asked for;
+      export_animations=False         the engine imports no animation yet; skins and morph targets keep the defaults;
+      export_yup=True                 glTF's own +Y up, which the engine's glTF translation expects;
+      export_extras=False             custom properties are not part of the engine's model;
+      will_save_settings=False        nothing is written into the .blend's scene;
+      export_image_format='AUTO'      PNG stays PNG and JPEG JPEG: an image's bytes pass through when nothing composes it;
+      export_materials='EXPORT'       materials and their textures, which the engine builds;
+      export_keep_originals=False     every image written into out_dir: with it on, Blender 5.3 drops missing, packed-only
+                                      and other-drive images and turns channel packing off.
+  - Inputs, from typed data (never bpy.utils.blend_paths, which reports copy-buffer leftovers): libraries (statted right
+    after the file is opened), then images (file, sequence and UDIM tiles; not packed ones), fonts, sounds, volumes, cache
+    files, geometry-nodes bakes on disk, disk point caches and fluid caches (statted right before the export). Each with
+    os.stat's size, st_mtime_ns and the low 64 bits of st_ino; a missing one with exists false. A kind it cannot follow
+    is a warning.
+  - Pass-through images: a written image that is a byte-equal copy of the existing, unpacked file image it was written
+    from is reported with that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
+    The exporter names a written image after the image datablock it copies (or, composing one from a single file, after
+    that file's stem), so the source is that datablock's file (or a file of that stem) with the written bytes; among
+    several, the one an exported material's image node uses; a match that stays ambiguous reports nothing, and the image
+    stays a written file (its pixels are the same either way).
+  - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, a file saved
+    by a newer Blender, input kinds not followed.
+  - hello's missing_arguments lists the arguments above that this Blender's exporter lacks: the engine then reports the
+    tool unavailable.
+
+Python 3 only, the standard library and bpy, one file that imports no sibling, ASCII source, and no bytecode written
+anywhere (the first statement below).
+"""
+import sys
+sys.dont_write_bytecode = True
+
+import ctypes
+import json
+import os
+import re
+import stat
+import struct
+import time
+import traceback
+import urllib.parse
+
+import bpy
+
+
+FRAME_MAX = 64 * 1024 * 1024
+MARKER = "[frt-export] end {}"
+INO_MASK = (1 << 64) - 1
+EXPORTER_ARGUMENTS = ("filepath", "export_format", "use_active_scene", "use_active_collection", "collection", "export_apply",
+                      "use_visible", "export_animations", "export_yup", "export_extras", "will_save_settings",
+                      "export_image_format", "export_materials", "export_keep_originals")
+SETTINGS = {"scene": "Scene", "collection": "Collection", "applymodifiers": "ApplyModifiers", "includehidden": "IncludeHidden"}
+BOOL_SETTINGS = ("ApplyModifiers", "IncludeHidden")
+DRIVER_OWNERS = ("objects", "meshes", "materials", "node_groups", "shape_keys", "armatures", "cameras", "lights", "worlds",
+                 "scenes", "curves", "textures", "particles", "lattices", "metaballs", "speakers", "volumes", "pointclouds",
+                 "hair_curves", "grease_pencils", "grease_pencils_v3", "linestyles")
+
+
+class ProtocolError(Exception):
+    pass
+
+
+class RequestError(Exception):
+    pass
+
+
+# ---------------- The pipe ----------------
+
+class Pipe:
+    """The host's named pipe, opened as a plain binary file: short reads and writes are looped, EOF ends the script."""
+
+    def __init__(self, path):
+        self.file = open(path, "r+b", buffering=0)
+
+    def read_exact(self, count):
+        chunks = []
+        while count > 0:
+            chunk = self.file.read(count)
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            count -= len(chunk)
+        return b"".join(chunks)
+
+    def read_message(self):
+        header = self.read_exact(4)
+        if header is None:
+            return None
+        (length,) = struct.unpack("<I", header)
+        if length == 0 or length > FRAME_MAX:
+            raise ProtocolError(f"a frame of {length} bytes")
+        body = self.read_exact(length)
+        if body is None:
+            return None
+        message = json.loads(body.decode("utf-8"))
+        if not isinstance(message, dict):
+            raise ProtocolError("a frame that is not a JSON object")
+        return message
+
+    def write_message(self, message):
+        body = json.dumps(message, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        if len(body) > FRAME_MAX:
+            raise ProtocolError(f"a reply of {len(body)} bytes")
+        view = memoryview(struct.pack("<I", len(body)) + body)
+        while view:
+            written = self.file.write(view)
+            view = view[written:]
+
+
+def flush_streams():
+    """Python's and the C runtime's buffered output, so a marker follows every line of its request."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if sys.platform == "win32":
+        try:
+            ctypes.cdll.ucrtbase.fflush(None)
+        except (OSError, AttributeError):
+            pass
+
+
+def write_marker(request_id):
+    flush_streams()
+    marker = MARKER.format(request_id)
+    print(marker, file=sys.stdout, flush=True)
+    print(marker, file=sys.stderr, flush=True)
+
+
+# ---------------- hello ----------------
+
+def ensure_exporter():
+    if not hasattr(bpy.types, "EXPORT_SCENE_OT_gltf"):
+        import addon_utils
+        addon_utils.enable("io_scene_gltf2", default_set=False, persistent=False)
+
+
+def exporter_version():
+    module = sys.modules.get("io_scene_gltf2")
+    if module is None:
+        import addon_utils
+        module = next((m for m in addon_utils.modules() if m.__name__.split(".")[-1] == "io_scene_gltf2"), None)
+    version = getattr(module, "bl_info", {}).get("version") if module is not None else None
+    return ".".join(str(part) for part in version) if version else ""
+
+
+def hello():
+    try:
+        known = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
+    except (AttributeError, KeyError, RuntimeError):
+        known = set()
+    return {
+        "type": "hello",
+        "version_string": bpy.app.version_string,
+        "build_hash": bpy.app.build_hash.decode("ascii", errors="replace"),
+        "exporter_version": exporter_version(),
+        "python": sys.version.split()[0],
+        "hash_randomization": int(sys.flags.hash_randomization),
+        "missing_arguments": [name for name in EXPORTER_ARGUMENTS if name not in known],
+    }
+
+
+# ---------------- Paths and inputs ----------------
+
+def resolve(path, library):
+    """A datablock's file path as an absolute path: "//" is relative to the file the datablock comes from."""
+    if path.startswith("//"):
+        base = os.path.dirname(library_path(library)) if library is not None else os.path.dirname(bpy.data.filepath)
+        path = os.path.join(base, path[2:])
+    return os.path.normpath(os.path.abspath(path))
+
+
+def library_path(library):
+    """A library's absolute path. Blender rewrites every library's filepath relative to the opened file when it loads it,
+    indirect ones too (seen on 5.3.1: "//..\\l2.blend" in l1.blend reads "//deep\\l2.blend" in the main file), so it
+    resolves against the main file, never its parent."""
+    return resolve(library.filepath, None)
+
+
+class Inputs:
+    """The reported inputs, each path once (the first stat taken counts), in path order when written."""
+
+    def __init__(self):
+        self.records = {}
+
+    def add(self, path):
+        key = os.path.normcase(path)
+        if key in self.records:
+            return
+        record = {"path": path, "exists": False, "size": 0, "mtime_ns": 0, "ino": 0}
+        try:
+            info = os.stat(path)
+            if stat.S_ISREG(info.st_mode):
+                record.update(exists=True, size=info.st_size, mtime_ns=info.st_mtime_ns, ino=info.st_ino & INO_MASK)
+        except OSError:
+            pass
+        self.records[key] = record
+
+    def add_files_below(self, folder, recursive=True):
+        if not os.path.isdir(folder):
+            return
+        for root, folders, files in os.walk(folder):
+            folders.sort()
+            for name in sorted(files):
+                self.add(os.path.join(root, name))
+            if not recursive:
+                break
+
+    def add_sequence(self, path):
+        """path and every existing frame of its numbered sequence (the digits before the extension vary)."""
+        self.add(path)
+        folder, name = os.path.split(path)
+        stem, extension = os.path.splitext(name)
+        digits = len(stem) - len(stem.rstrip("0123456789"))
+        if digits == 0 or not os.path.isdir(folder):
+            return
+        head = stem[:-digits]
+        for entry in sorted(os.listdir(folder)):
+            entry_stem, entry_extension = os.path.splitext(entry)
+            if (os.path.normcase(entry_extension) == os.path.normcase(extension) and os.path.normcase(entry_stem[:len(head)]) == os.path.normcase(head)
+                    and entry_stem[len(head):].isdigit()):
+                self.add(os.path.join(folder, entry))
+
+    def as_list(self):
+        return [self.records[key] for key in sorted(self.records)]
+
+
+def is_packed(datablock):
+    return getattr(datablock, "packed_file", None) is not None or len(getattr(datablock, "packed_files", ())) > 0
+
+
+def add_library_inputs(inputs):
+    for library in bpy.data.libraries:
+        if not is_packed(library):
+            inputs.add(library_path(library))
+
+
+def tile_path(path, number):
+    u, v = (number - 1001) % 10 + 1, (number - 1001) // 10 + 1
+    return path.replace("<UDIM>", str(number)).replace("<UVTILE>", f"u{u}_v{v}")
+
+
+def add_inputs(inputs, warnings):
+    for image in bpy.data.images:
+        if image.source == 'MOVIE' and image.filepath:
+            warnings.append(f"not tracked as an input: movie image {resolve(image.filepath, image.library)}")
+            continue
+        if image.source not in ('FILE', 'SEQUENCE', 'TILED') or is_packed(image) or not image.filepath:
+            continue
+        path = resolve(image.filepath, image.library)
+        if image.source == 'TILED':
+            for tile in image.tiles:
+                inputs.add(tile_path(path, tile.number))
+        elif image.source == 'SEQUENCE':
+            inputs.add_sequence(path)
+        else:
+            inputs.add(path)
+    for font in bpy.data.fonts:
+        if font.filepath and font.filepath != "<builtin>" and not is_packed(font):
+            inputs.add(resolve(font.filepath, font.library))
+    for sound in bpy.data.sounds:
+        if sound.filepath and not is_packed(sound):
+            inputs.add(resolve(sound.filepath, sound.library))
+    for volume in bpy.data.volumes:
+        if volume.filepath and not is_packed(volume):
+            path = resolve(volume.filepath, volume.library)
+            inputs.add_sequence(path) if getattr(volume, "is_sequence", False) else inputs.add(path)
+    for cache in bpy.data.cache_files:
+        if cache.filepath:
+            path = resolve(cache.filepath, cache.library)
+            inputs.add_sequence(path) if getattr(cache, "is_sequence", False) else inputs.add(path)
+    for clip in bpy.data.movieclips:
+        if clip.filepath:
+            warnings.append(f"not tracked as an input: movie clip {resolve(clip.filepath, clip.library)}")
+    for obj in bpy.data.objects:
+        for modifier in obj.modifiers:
+            if modifier.type == 'NODES':
+                for bake in getattr(modifier, "bakes", ()):
+                    target = getattr(bake, "bake_target", "DISK")
+                    if target == 'INHERIT':
+                        target = getattr(modifier, "bake_target", "DISK")
+                    folder = bake.directory if getattr(bake, "use_custom_path", False) else getattr(modifier, "bake_directory", "")
+                    if target == 'DISK' and folder:
+                        inputs.add_files_below(resolve(folder, obj.library))
+            elif modifier.type == 'FLUID' and getattr(modifier, "fluid_type", "") == 'DOMAIN':
+                folder = modifier.domain_settings.cache_directory
+                if folder:
+                    inputs.add_files_below(resolve(folder, obj.library))
+            cache = getattr(modifier, "point_cache", None)
+            if cache is not None:
+                add_point_cache(inputs, cache, obj)
+        for system in obj.particle_systems:
+            add_point_cache(inputs, system.point_cache, obj)
+    for scene in bpy.data.scenes:
+        world = scene.rigidbody_world
+        if world is not None and world.point_cache is not None:
+            add_point_cache(inputs, world.point_cache, scene)
+
+
+def add_point_cache(inputs, cache, owner):
+    if not cache.use_disk_cache:
+        return
+    if cache.use_external and cache.filepath:
+        folder = resolve(cache.filepath, owner.library)
+    else:
+        stem = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
+        folder = os.path.join(os.path.dirname(bpy.data.filepath), f"blendcache_{stem}")
+    inputs.add_files_below(folder, recursive=False)
+
+
+def add_driver_warnings(warnings):
+    for collection in DRIVER_OWNERS:
+        for datablock in getattr(bpy.data, collection, ()):
+            for owner in (datablock, getattr(datablock, "node_tree", None)):
+                animation = getattr(owner, "animation_data", None) if owner is not None else None
+                if animation is None:
+                    continue
+                for curve in animation.drivers:
+                    driver = curve.driver
+                    if driver.type == 'SCRIPTED' and not driver.is_simple_expression:
+                        warnings.append(f"scripted driver left off (--disable-autoexec): {datablock.name} "
+                                        f"{curve.data_path}[{curve.array_index}] = {driver.expression}")
+
+
+# ---------------- One export ----------------
+
+def read_settings(raw):
+    if not isinstance(raw, dict):
+        raise RequestError("the settings are not an object")
+    values = {"Scene": "", "Collection": "", "ApplyModifiers": True, "IncludeHidden": False}
+    for name, text in raw.items():
+        key = SETTINGS.get(str(name).casefold())
+        if key is None:
+            raise RequestError(f"unknown setting '{name}' (the script takes {', '.join(SETTINGS.values())})")
+        if not isinstance(text, str):
+            raise RequestError(f"the setting {key} is not text")
+        if key in BOOL_SETTINGS:
+            if text.casefold() not in ("true", "false"):
+                raise RequestError(f"the setting {key} is '{text}', not true or false")
+            values[key] = text.casefold() == "true"
+        else:
+            values[key] = text
+    return values
+
+
+def written_files(out_dir):
+    files = []
+    for root, folders, names in os.walk(out_dir):
+        folders.sort()
+        for name in sorted(names):
+            files.append(os.path.relpath(os.path.join(root, name), out_dir).replace(os.sep, "/"))
+    return sorted(files)
+
+
+def file_images():
+    """The unpacked file images whose file exists: (datablock name, absolute path), in path order."""
+    images = set()
+    for image in bpy.data.images:
+        if image.source == 'FILE' and not is_packed(image) and image.filepath:
+            path = resolve(image.filepath, image.library)
+            if os.path.isfile(path):
+                images.add((image.name, path))
+    return sorted(images, key=lambda entry: (os.path.normcase(entry[1]), entry[0]))
+
+
+def same_bytes(a, b):
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    with open(a, "rb") as first, open(b, "rb") as second:
+        return first.read() == second.read()
+
+
+def material_image_paths(document):
+    """The files (normcase) of the image nodes of the materials the .gltf names: the images the export used."""
+    paths = set()
+    for entry in document.get("materials", ()):
+        material = bpy.data.materials.get(entry.get("name", ""))
+        if material is None or material.node_tree is None:
+            continue
+        for node in material.node_tree.nodes:
+            image = getattr(node, "image", None) if node.type == 'TEX_IMAGE' else None
+            if image is not None and image.source == 'FILE' and not is_packed(image) and image.filepath:
+                paths.add(os.path.normcase(resolve(image.filepath, image.library)))
+    return paths
+
+
+def written_stems(name):
+    """A written image's stem, and the stem without the "-<n>" the exporter adds when two images would share a name
+    (io_scene_gltf2's set_adjusted_name), casefolded."""
+    stem = os.path.splitext(name.rsplit("/", 1)[-1])[0]
+    return {stem.casefold(), re.sub(r"-\d+$", "", stem).casefold()}
+
+
+def find_pass_through(out_dir, gltf_path, files):
+    """Each written image that is a byte-equal copy of the file image it was written from. io_scene_gltf2 names an image
+    it copies after the image datablock (image.py's __gather_name: original.name, the .gltf image's "name"), and one it
+    composes from a single PNG or JPEG file after that file's stem; so a source is the file of the datablock of that name
+    (else a file of that stem) with the written bytes; among several, the one an image node of an exported material uses.
+    A match that stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record
+    would then stand in for the image the .blend uses."""
+    with open(gltf_path, "rb") as gltf:
+        document = json.loads(gltf.read().decode("utf-8"))
+    sources = file_images()
+    used = material_image_paths(document)
+    result = []
+    for image in document.get("images", ()):
+        uri = image.get("uri", "")
+        if not uri or uri.startswith("data:"):
+            continue
+        name = urllib.parse.unquote(uri)
+        if name not in files or any(entry["file"] == name for entry in result):
+            continue
+        written = os.path.join(out_dir, *name.split("/"))
+        image_name = image.get("name", "")
+        named = [path for datablock, path in sources if image_name and datablock == image_name]
+        if not named:
+            stems = written_stems(name) | ({image_name.casefold()} if image_name else set())
+            named = [path for _, path in sources if os.path.splitext(os.path.basename(path))[0].casefold() in stems]
+        candidates = sorted({path for path in named if same_bytes(written, path)}, key=os.path.normcase)
+        if len(candidates) > 1:
+            candidates = [path for path in candidates if os.path.normcase(path) in used]
+        if len(candidates) == 1:
+            result.append({"file": name, "source": candidates[0]})
+    return result
+
+
+def add_image_warnings(warnings, files, pass_through, gltf_path):
+    """An image that a material of the export uses (an image node whose output is linked) and whose pixels are in no
+    written file, by the exporter's naming (a file named after the image's file or name, or a pass-through of it)."""
+    with open(gltf_path, "rb") as gltf:
+        names = [entry.get("name", "") for entry in json.loads(gltf.read().decode("utf-8")).get("materials", ())]
+    written = [os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold() for name in files]
+    sources = {os.path.normcase(entry["source"]) for entry in pass_through}
+    for name in sorted(set(names)):
+        material = bpy.data.materials.get(name)
+        if material is None or material.node_tree is None:
+            continue
+        for node in material.node_tree.nodes:
+            image = getattr(node, "image", None) if node.type == 'TEX_IMAGE' else None
+            if image is None or not any(output.is_linked for output in node.outputs):
+                continue
+            stems = {os.path.splitext(image.name)[0].casefold(), image.name.casefold()}
+            if image.filepath:
+                path = resolve(image.filepath, image.library)
+                stems.add(os.path.splitext(os.path.basename(path))[0].casefold())
+                if os.path.normcase(path) in sources:
+                    continue
+            if not any(stem and stem in name for stem in stems for name in written):
+                warnings.append(f"image '{image.name}' of material '{material.name}' is not in the export")
+
+
+def export(request):
+    source = request.get("source")
+    out_dir = request.get("out_dir")
+    if not isinstance(source, str) or not isinstance(out_dir, str):
+        raise RequestError("the request has no source or out_dir")
+    settings = read_settings(request.get("settings", {}))
+
+    bpy.ops.wm.open_mainfile(filepath=source, load_ui=False, use_scripts=False)
+    inputs = Inputs()
+    add_library_inputs(inputs)   # known only now, statted at once
+
+    warnings = []
+    if tuple(bpy.data.version) > tuple(getattr(bpy.app, "version_file", bpy.app.version)):
+        warnings.append("saved by Blender {}, newer than this Blender {}: the export may lose data".format(
+            ".".join(str(part) for part in bpy.data.version[:2]), ".".join(str(part) for part in bpy.app.version[:2])))
+    scene = bpy.context.scene
+    if settings["Scene"]:
+        scene = bpy.data.scenes.get(settings["Scene"])
+        if scene is None:
+            raise RequestError(f"the file has no scene '{settings['Scene']}'")
+    if settings["Collection"] and bpy.data.collections.get(settings["Collection"]) is None:
+        raise RequestError(f"the file has no collection '{settings['Collection']}'")
+    add_driver_warnings(warnings)
+
+    delay_ms = request.get("delay_ms", 0)
+    if delay_ms:
+        time.sleep(delay_ms / 1000.0)
+    if request.get("crash"):
+        flush_streams()
+        # The engine's dev builds only: an access violation, as a crash in Blender would be. Not ctypes.string_at(0):
+        # ctypes guards its foreign calls and raises that one as OSError. An int read at address 0 is unguarded (a
+        # c_char's is not a read: ctypes copies nothing from a null address).
+        ctypes.c_int.from_address(0).value
+
+    add_inputs(inputs, warnings)   # right before the exporter reads them
+    os.makedirs(out_dir, exist_ok=True)
+    gltf_path = os.path.join(out_dir, "export.gltf")
+    arguments = dict(
+        filepath=gltf_path,
+        export_format='GLTF_SEPARATE',
+        use_active_scene=True,
+        use_active_collection=False,
+        collection=settings["Collection"],
+        export_apply=settings["ApplyModifiers"],
+        use_visible=not settings["IncludeHidden"],
+        export_animations=False,
+        export_yup=True,
+        export_extras=False,
+        will_save_settings=False,
+        export_image_format='AUTO',
+        export_materials='EXPORT',
+        export_keep_originals=False,
+    )
+    with bpy.context.temp_override(scene=scene):
+        result = bpy.ops.export_scene.gltf(**arguments)
+    if 'FINISHED' not in result or not os.path.isfile(gltf_path):
+        raise RequestError(f"the glTF exporter did not finish ({', '.join(sorted(result))})")
+
+    files = written_files(out_dir)
+    pass_through = find_pass_through(out_dir, gltf_path, files)
+    add_image_warnings(warnings, files, pass_through, gltf_path)
+    return {
+        "type": "exported",
+        "id": request["id"],
+        "files": files,
+        "inputs": inputs.as_list(),
+        "passthrough": pass_through,
+        "warnings": warnings,
+    }
+
+
+def describe(error):
+    text = str(error).strip() or type(error).__name__
+    return text if isinstance(error, RequestError) else f"{type(error).__name__}: {text}"
+
+
+def reset():
+    """No user file's data stays in the idle process."""
+    bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
+
+
+# ---------------- The loop ----------------
+
+def pipe_argument():
+    arguments = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    if len(arguments) != 2 or arguments[0] != "--pipe":
+        raise ProtocolError("frt_export.py runs from the engine's bridge: -- --pipe \\\\.\\pipe\\<name>")
+    return arguments[1]
+
+
+def main():
+    pipe = Pipe(pipe_argument())
+    ensure_exporter()
+    pipe.write_message(hello())
+    while True:
+        request = pipe.read_message()
+        if request is None:
+            return 0   # the host closed the pipe: the process ends
+        if request.get("type") != "export" or not isinstance(request.get("id"), int):
+            raise ProtocolError(f"expected an export request, got {str(request)[:200]}")
+        try:
+            reply = export(request)
+        except Exception as error:
+            traceback.print_exc()
+            reply = {"type": "failed", "id": request["id"], "message": describe(error)}
+        write_marker(request["id"])
+        pipe.write_message(reply)
+        reset()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

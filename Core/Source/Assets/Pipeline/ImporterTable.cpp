@@ -17,6 +17,7 @@
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
@@ -227,16 +228,16 @@ static_assert(std::is_base_of_v<importer_settings::SGltfSettings, importer_setti
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("fbd29c61d9064828982ef5e8dd82105a"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("02a3d75ba6dc45959e787747ffbe5f56"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
 	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },
 	{ "DataTable.Csv", {}, VersionGuid("4630b304c9eb4939a869b6556789f1ad"), EAssetTypeIndex::DataTable, CsvTableSettings, true },
 
-	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, true },
 
-	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, true },
 
 	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, BlenderSettings, false },
 };
@@ -254,7 +255,7 @@ constexpr SImporterTableRow ImporterRows[] = {
 
 	{ "Texture.Psd", {}, {} },
 
-	{ "Texture.Krita", {}, {} },
+	{ "Texture.Krita", "Translate:Texture.Krita", {} },
 
 	{ "Model.Blender", {}, {} },
 };
@@ -914,9 +915,13 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64
 
 uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash)
 {
-	// M9c's stage 0: every importer's ToolTerm is 0, the stamp of before M9c; piece R makes a tool importer's the
-	// availability of GetExternalTool(Importer) (1 available, 2 not).
-	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, 0u);
+	// M9c decision 38: an importer without an external tool has ToolTerm 0, the stamp of before M9c exactly; one with a tool
+	// has the tool's availability on this machine (1 available, 2 not), never its version, so a scan analyzes its files again
+	// when the tool appears or goes, and no other file. GetStatus locates the tool on its first call (a few stats, never a
+	// start): only a host that meets a file of such an importer ever asks.
+	const FStringView tool = GetExternalTool(Importer);
+	const uint64 toolTerm = tool.IsEmpty() ? 0u : CExternalTools::Get().GetStatus(tool).bAvailable ? 1u : 2u;
+	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, toolTerm);
 }
 }
 

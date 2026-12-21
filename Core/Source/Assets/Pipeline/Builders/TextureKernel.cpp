@@ -8,19 +8,31 @@
 #include <cmath>
 #include <functional>
 
+#include "Assets/Pipeline/Builders/PsdKernel.h"
+
 // stb_image's implementation, compiled once in the engine (M8 decision 20): here, so the Texture builder's row
 // (Assets/BuilderVersions.inl), whose globs list this file and ThirdParty/Stb/stb_image.h, covers the decoder its output
-// comes from; it lived in Graphics/Model.cpp until M8. The Texture importer's Analyze (stbi_info_from_memory) links
+// comes from; it lived in Graphics/Model.cpp until M8. The Texture importers' Analyze (stbi_info_from_memory,
+// Importers/TextureImport.cpp) and the zip reader's inflate (stbi_zlib_decode_noheader_buffer, Pipeline/ZipRead.cpp) link
 // against it too. Bytes only: STBI_NO_STDIO compiles out stb's file API (no FRT code opens a file through stb), and
 // STBI_NO_HDR and STBI_NO_LINEAR compile out the HDR and LDR-to-float conversions, stb's only CRT transcendentals (pow),
-// which no claimed extension reaches and no FRT code calls (no stbi_loadf, no stbi_is_hdr). Nothing calls stbi_set_*, so
-// every decode, on any thread, reads stb's defaults.
+// which no claimed extension reaches and no FRT code calls (no stbi_loadf, no stbi_is_hdr). STBI_NO_PSD (M9c decision 9)
+// compiles out its PSD path: a PSD's composite is the engine's own reader's (PsdKernel.h), one decoder per format. Nothing
+// calls stbi_set_*, so every decode, on any thread, reads stb's defaults.
 #define STBI_NO_STDIO
 #define STBI_NO_HDR
 #define STBI_NO_LINEAR
+#define STBI_NO_PSD
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ASSERT(x) frt_assert(x)
+// stb calls MSVC's __cpuid(int[4], int). Under clang (the editor's reader of this code) DirectXMath has brought in
+// <cpuid.h>, where __cpuid is a macro of five arguments; without it the call reaches the function of that name. MSVC has no
+// such macro, and the two pragmas do nothing there (main's c93aa156 did the same in Graphics/Model.cpp; M9c decision 11
+// brings it here with the Texture row's new GUID).
+#pragma push_macro("__cpuid")
+#undef __cpuid
 #include <stb_image.h>
+#pragma pop_macro("__cpuid")
 
 
 namespace frt::assets
@@ -228,11 +240,26 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 }
 
 
-bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error)
+bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error, bool* bOutUnsupported)
 {
 	Out = STextureImage {};
+	if (bOutUnsupported != nullptr)
+	{
+		*bOutUnsupported = false;
+	}
 	// Every call counts, a failed one too: the count is the evidence that a run decoded nothing.
 	ImagesDecoded.fetch_add(1u, std::memory_order_relaxed);
+	// A Photoshop file: its composite through the engine's reader (decision 9), whatever its size.
+	if (FileBytes.size() >= 4u && FileBytes[0] == '8' && FileBytes[1] == 'B' && FileBytes[2] == 'P' && FileBytes[3] == 'S')
+	{
+		FString why;
+		if (!DecodePsdComposite(FileBytes, Out, why, bOutUnsupported))
+		{
+			Error = FString::Format("the PSD's composite cannot be read: {}", why);
+			return false;
+		}
+		return true;
+	}
 	if (FileBytes.empty() || FileBytes.size() > static_cast<size_t>(INT_MAX))
 	{
 		Error = FString::Format("stb_image cannot decode {} bytes: it reads 1 to {}", FileBytes.size(), INT_MAX);

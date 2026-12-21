@@ -52,8 +52,9 @@
  * 3'. its description as a frt.Material tree, as a document would state it: the factors (each scalar float in its
  *     shortest round-trip text, each colour channel in its exact value's, so the stream holds Translate's bits; see
  *     WriteColour), the alpha mode by frt.AlphaMode's name, and each slot's texture through ModelTextureSlots'
- *     variant-first rule (M9a decision 15); normal.scale and occlusion.strength, which the glTF import never reads, are
- *     the C++ defaults' layer;
+ *     variant-first rule (M9a decision 15), or, for a slot whose intermediate names a label (FRMI v2, M9c decision 47: an
+ *     embedded image), that sub-asset of the slot's file alone; normal.scale and occlusion.strength, which the glTF import
+ *     never reads, are the C++ defaults' layer;
  * 4'. WriteCookedFromTree over [GetDefaultsTree(frt.Material), the description], the import table over the description;
  *     the payload's mask is every leaf (MaterialAllLeavesMask, §14.1): an imported material decides all of them, so a
  *     document whose base it is only changes what it states itself.
@@ -175,21 +176,32 @@ void WriteNumberField (CDataTreeBuilder& Builder, FStringView Key, float Value)
  * input, so a texture or variant that appears or goes rebuilds the material - written as `{ $asset, sub?, path }`; a null
  * when no record answers (an image no importer claims, a file gone), which renders the factors alone, as today's texture
  * manager did for a file it could not load, and is no error. An empty MountPath is no texture in the slot and asks nothing.
+ * A slot with a Label (FRMI v2, M9c decision 47: an embedded image, the model's own `image:<label>` entry) names that
+ * sub-asset alone - ResolvePath(MountPath, Label), with no variant probe - written as `{ $asset, sub: image:<label>, path }`.
  */
-void WriteSlotTexture (IBuildContext& Context, CDataTreeBuilder& Builder, FStringView Key, FStringView MountPath, FStringView Variant)
+void WriteSlotTexture (IBuildContext& Context, CDataTreeBuilder& Builder, FStringView Key, FStringView MountPath, FStringView Label,
+	FStringView Variant)
 {
 	Builder.Key(Key, 0u, 0u);
 	SAssetId id;
 	FStringView label;
-	if (!MountPath.IsEmpty() && !Variant.IsEmpty())
+	if (!MountPath.IsEmpty() && !Label.IsEmpty())
 	{
-		id = Context.ResolvePath(MountPath, Variant);
-		label = Variant;
+		id = Context.ResolvePath(MountPath, Label);
+		label = Label;
 	}
-	if (!MountPath.IsEmpty() && !id.IsValid())
+	else
 	{
-		id = Context.ResolvePath(MountPath, FStringView());
-		label = {};
+		if (!MountPath.IsEmpty() && !Variant.IsEmpty())
+		{
+			id = Context.ResolvePath(MountPath, Variant);
+			label = Variant;
+		}
+		if (!MountPath.IsEmpty() && !id.IsValid())
+		{
+			id = Context.ResolvePath(MountPath, FStringView());
+			label = {};
+		}
 	}
 	if (!id.IsValid())
 	{
@@ -216,7 +228,8 @@ void WriteModelMaterialTree (IBuildContext& Context, const reflect::CTypeRegistr
 	const auto slot = [&] (EModelMaterialSlot Slot)
 	{
 		const uint32 index = static_cast<uint32>(Slot);
-		WriteSlotTexture(Context, Builder, ModelTextureSlots[index].Key, Material.SlotMountPaths[index].View(), ModelTextureSlots[index].Variant);
+		WriteSlotTexture(Context, Builder, ModelTextureSlots[index].Key, Material.SlotMountPaths[index].View(), Material.SlotLabels[index].View(),
+			ModelTextureSlots[index].Variant);
 	};
 	Builder.BeginMap(0u, 0u, reflect::ECollectionStyle::Block);
 
@@ -572,8 +585,9 @@ private:
 	 * form or a row reference is DATA009. A sub-asset is a base when its label says it is a model's `material:` entry
 	 * (built from the model's intermediate, M9a decision 17). Any other is BUILD001, refused before anything is asked for:
 	 * a sub-asset of another kind (`mesh:`, `image:`, a texture's `variant:`), and one named by its native id (`sub:
-	 * $<hex>`), whose kind the builder cannot tell - asked for, an `image:` entry (no build in M9a) would fail in the
-	 * scheduler with no code and no field path, and a `mesh:` one would build an unrelated mesh first. Canonical writers
+	 * $<hex>`), whose kind the builder cannot tell - asked for, an external `image:` entry (no build) would fail in the
+	 * scheduler with no code and no field path, and a `mesh:` one, or an embedded image's entry (M9c decision 45), would build
+	 * an unrelated mesh or texture first. Canonical writers
 	 * spell a sub-asset by its label whenever the label gives its id, so only a hand-written base meets this.
 	 */
 	static EBuildResult ReadBaseReference (IBuildContext& Context, HDataNode Node, SArchiveRef& Out)

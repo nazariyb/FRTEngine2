@@ -12,6 +12,10 @@
 //   one for EnsureIdentity when no process runs; a crash reports bCrashed and its retry's start; a start failure two starts,
 //   and the tool is unavailable from then on, with "could not start" in GetStatus' reason;
 // - Abort (AbortRunning) ends a request waiting out its DelayMs at once, Cancelled;
+// - a bWarmUpIfFresh request exports twice on a process that has served nothing (the first dropped) and once on one that
+//   has served;
+// - the latch holds requests until the test lets them through (a permit each, in arrival order, or all), and an Abort ends
+//   a held one;
 // - mutate grows the named file inside the run, after the reported inputs were statted (an input it grows is reported with
 //   its stat from before); leaky bytes depend on the process's export count and nondeterministic bytes on every export's;
 //   canned exports report their inputs with the stat the script would take, missing ones included;
@@ -35,6 +39,7 @@
 #include <vector>
 
 #include "TestCommon.h"
+#include "TestProcess.h"
 #include "Assets/Tools/FakeExternalTool.h"
 
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -348,6 +353,87 @@ TEST_F(FakeExternalToolTest, AbortEndsAWaitingRequestAtOnce)
 	EXPECT_EQ(run.get(), EBuildResult::Cancelled);
 	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10)) << "not the 20 s delay";
 	EXPECT_FALSE(Fake.IsProcessRunning()) << "the hard cancel ends the process";
+#endif
+}
+
+// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): on a process that has served nothing one request exports twice and
+// answers the second - its leaky byte (the exports its process made before it) is 1, as after another request's export - and
+// its Log says so; on a process that has served one it exports once. Seen failing with the flag ignored (one export each, the
+// fresh request's leaky byte 0).
+// The latch (log decision 22): held requests wait until the test lets them through - one per ReleaseExports permit, in
+// arrival order, every one after OpenExports - and an Abort ends a held one, Cancelled; nothing of it is timed. Seen failing
+// with ReleaseExports letting every held request through (both answered after one permit).
+TEST_F(FakeExternalToolTest, TheLatchHoldsRequestsUntilTheTestLetsThemThrough)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the seam is a dev tool";
+#else
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetToolForTest(&Fake);
+	Fake.HoldExports();
+	const auto run = [this]
+	{
+		return std::async(std::launch::async, [this]
+		{
+			SToolResult result;
+			return CExternalTools::Get().Run(MakeRequest(true), result);
+		});
+	};
+	const auto heldReach = [this] (uint32 Count) { return test::WaitUntil([&] { return Fake.GetHeld() == Count; }, std::chrono::seconds(10)); };
+	std::future<EBuildResult> first = run();
+	ASSERT_TRUE(heldReach(1u));
+	std::future<EBuildResult> second = run();
+	ASSERT_TRUE(heldReach(2u));
+	EXPECT_EQ(Fake.GetExports(), 0u);
+	Fake.ReleaseExports(1u);
+	ASSERT_EQ(first.wait_for(std::chrono::seconds(10)), std::future_status::ready) << "the first arrival passed";
+	EXPECT_EQ(first.get(), EBuildResult::Ok);
+	EXPECT_EQ(Fake.GetHeld(), 1u) << "the second still waits";
+	EXPECT_EQ(Fake.GetExports(), 1u);
+	tools.AbortRunning();
+	ASSERT_EQ(second.wait_for(std::chrono::seconds(10)), std::future_status::ready) << "Abort ended the held one";
+	EXPECT_EQ(second.get(), EBuildResult::Cancelled);
+	std::future<EBuildResult> third = run();
+	ASSERT_TRUE(heldReach(1u));
+	Fake.OpenExports();
+	ASSERT_EQ(third.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+	EXPECT_EQ(third.get(), EBuildResult::Ok);
+	SToolResult result;
+	EXPECT_EQ(tools.Run(MakeRequest(), result), EBuildResult::Ok) << "an open latch holds nothing";
+	EXPECT_EQ(Fake.GetHeld(), 0u);
+#endif
+}
+
+TEST_F(FakeExternalToolTest, AWarmUpRequestExportsTwiceOnAFreshProcessAndOnceOnAServedOne)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the seam is a dev tool";
+#else
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetToolForTest(&Fake);
+	Fake.SetLeaky(true);
+	SToolResult result;
+	ASSERT_EQ(tools.Run(MakeRequest(true), result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_EQ(result.Files.size(), 1u);
+	EXPECT_EQ(result.Files[0].Bytes.back(), 0u) << "the premise: a fresh process's first export";
+	EXPECT_EQ(Fake.GetExports(), 1u);
+
+	SToolRequest warm = MakeRequest(true);
+	warm.bWarmUpIfFresh = true;
+	ASSERT_EQ(tools.Run(warm, result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetRuns(), 2u) << "one request";
+	EXPECT_EQ(Fake.GetExports(), 3u) << "two exports: the warm-up, then the answer";
+	ASSERT_EQ(result.Files.size(), 1u);
+	EXPECT_EQ(result.Files[0].Bytes.back(), 1u) << "the answer followed an export of its process";
+	EXPECT_TRUE(result.Log.Contains("(the warm-up)")) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetStarts(), 2u);
+
+	warm.bFreshProcess = false;   // the same process, which has served
+	ASSERT_EQ(tools.Run(warm, result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetExports(), 4u) << "one export: no warm-up on a process that has served";
+	EXPECT_EQ(result.Files[0].Bytes.back(), 2u);
+	EXPECT_FALSE(result.Log.Contains("warm-up")) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetStarts(), 2u);
 #endif
 }
 

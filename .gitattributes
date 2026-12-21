@@ -28,6 +28,8 @@ Templates/*/Plugins/*/Content/** -text
 *.frtinputaction text eol=lf
 # Every shader file, Shared/*.h included, is hashed into the keys of the programs that use it.
 Core/Content/Shaders/** text eol=lf
+# The Blender export script's bytes are hashed into every Blender step's key (its ScriptHash, M9c decision 16).
+Tools/Blender/frt_export.py text eol=lf
 
 # The registry's golden dumps (FRT.bat verify --update-goldens writes them with LF): Core-Test and verify compare
 # them line for line, and LF keeps them byte-identical to the dump in every working copy.
