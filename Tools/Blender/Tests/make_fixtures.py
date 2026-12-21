@@ -1,0 +1,512 @@
+"""Writes the .blend fixtures of FRTEngine2's Blender tests (M9c decision 54; the brief's "Fixtures" section).
+
+Nothing binary is committed: a 4.x Blender cannot open a 5.x file, so the tests make their .blend files at test time with
+the Blender they run against, through this script:
+
+    blender --background --factory-startup --python make_fixtures.py -- <out> <cases> [--name [<family>=]<stem> ...]
+            [--lib-name <stem>] [--outside-dir <dir>] [--compress]
+
+<cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
+A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin; main-b and main-c
+are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
+library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
+which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
+stem, their relative paths written as if they lived in <out>, so a test "saves" a variant by moving it over the file in
+<out>. --compress saves every .blend zstd-compressed, as a user's "Compress" preference does (the default is Blender's
+factory setting: uncompressed).
+
+The cases:
+    lib          <lib>.blend: one mesh, "LibMesh" (a cube), on object "LibObject".
+    lib-b        B/<lib>.blend: the same with one vertex moved.
+    main         <name>.blend, which links lib's mesh (<lib>.blend must exist, or "lib" be given) on "LinkedCube", and
+                 holds a material with an external PNG (base colour), a packed PNG (emission), and separate metallic and
+                 roughness PNGs that force a composed texture; a Subdivision modifier; a hidden object; a collection
+                 "Props" with one object; and a second scene "Second" with one object. Its PNGs are in <out>/textures/.
+    main-b       B/<name>.blend: main with only the 3D view moved (a "viewport-only save"); writes main too.
+    main-c       C/<name>.blend: main with one vertex of its own mesh moved; writes main too.
+    outside      <name>.blend: a material whose image lies outside <out> (an input outside the mount: IMP012).
+    missing      <name>.blend: a material whose image file does not exist (yet).
+    cache        <name>.blend: a mesh read from an Alembic cache this script writes to <out>/caches/ (USD when this
+                 Blender has no Alembic).
+    determinism  <name>.blend: main's content, the cache's, and a material that reads two corner attributes (not UV
+                 maps) through Attribute nodes, so the exporter's set of attribute names is iterated (decision 13: pinned
+                 by PYTHONHASHSEED=0 in the bridge).
+    twin         <name>.blend: a material whose base colour is <out>/textures/<name>_twin.png, and two byte-equal copies
+                 of that file that nothing uses (kept by a fake user): <out>/backup/<name>_twin.png (the same name in
+                 another folder, first by path) and <out>/textures/<name>_copy.png (another name). The export's
+                 pass-through must name the file the material uses (decision 21).
+
+Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
+a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
+
+Saves: Blender writes "<file>@" and renames it over the file, and Windows sometimes refuses that rename in a just-written
+folder under %TEMP%. A refused save is retried three times, 100 ms apart, each retry printed; the fourth refusal exits
+with code 3, which the tests and verify report as "the %TEMP% refusal". Exit codes: 0 done, 1 any other failure, 2 bad
+arguments, 3 the refusal.
+
+Python 3 only, standard library and bpy, one file that imports no sibling, and no bytecode written anywhere.
+"""
+import sys
+sys.dont_write_bytecode = True
+
+import argparse
+import os
+import shutil
+import time
+import traceback
+
+import bpy
+
+
+PREFIX = "[make_fixtures]"
+REFUSAL_EXIT = 3
+COMPRESS = [False]   # --compress
+CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin")
+MAIN_FAMILY = ("main", "main-b", "main-c")
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin")   # the non-library case families, each one .blend stem
+
+
+class Refusal(Exception):
+    pass
+
+
+def log(text):
+    print(f"{PREFIX} {text}", flush=True)
+
+
+def is_refusal(error):
+    text = str(error).lower()
+    return "permission denied" in text or "access is denied" in text or "cannot change old file" in text
+
+
+def save(path, copy=False):
+    """Saves the current file to path (relative paths written as they are); retries a refused save three times."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    for attempt in range(4):
+        try:
+            bpy.ops.wm.save_as_mainfile(filepath=path, copy=copy, relative_remap=False, compress=COMPRESS[0], check_existing=False)
+            log(f"wrote {path}")
+            return
+        except RuntimeError as error:
+            if not is_refusal(error):
+                raise
+            if attempt == 3:
+                try:
+                    os.remove(path + "@")   # Blender's own temporary file, left by the refused rename
+                except OSError:
+                    pass
+                raise Refusal(f"the save of {path} was refused four times: {error}")
+            log(f"save of {path} refused ({str(error).strip()}); retry {attempt + 1} of 3 in 100 ms")
+            time.sleep(0.1)
+
+
+def fresh_file():
+    """An empty file (no objects), every datablock of the last case gone."""
+    bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
+    bpy.context.preferences.filepaths.save_version = 0   # no <file>.blend1 when a case saves twice
+
+
+# ---------------- Data ----------------
+
+def pixels(width, height, seed):
+    """RGBA floats of a fixed pattern: each test image differs from the others by its seed."""
+    out = []
+    for y in range(height):
+        for x in range(width):
+            out += [((x * 37 + seed * 11) % 256) / 255.0, ((y * 53 + seed * 29) % 256) / 255.0,
+                    (((x + y) * 17 + seed * 71) % 256) / 255.0, 1.0]
+    return out
+
+
+def write_png(path, seed, size=8):
+    """A PNG file at path, written by Blender (a generated image saved, then dropped)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    image = bpy.data.images.new(f"frt-png-{seed}", width=size, height=size, alpha=True)
+    image.pixels.foreach_set(pixels(size, size, seed))
+    image.filepath_raw = path
+    image.file_format = 'PNG'
+    image.save()
+    bpy.data.images.remove(image)
+    log(f"wrote {path}")
+
+
+def load_image(path, non_color=False):
+    """The image file at path, referenced relative to the saved .blend ("//...") when it is below its folder."""
+    image = bpy.data.images.load(path, check_existing=False)
+    image.filepath = bpy.path.relpath(path) if is_below(path, os.path.dirname(bpy.data.filepath)) else path
+    if non_color:
+        image.colorspace_settings.name = 'Non-Color'
+    return image
+
+
+def is_below(path, folder):
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(folder)]) == os.path.abspath(folder)
+    except ValueError:
+        return False
+
+
+def mesh(name, vertices, faces, uv=None):
+    data = bpy.data.meshes.new(name)
+    data.from_pydata(vertices, [], faces)
+    if uv is not None:
+        layer = data.uv_layers.new(name="UVMap")
+        for loop in data.loops:
+            layer.data[loop.index].uv = uv[loop.vertex_index]
+    data.update()
+    return data
+
+
+def cube_mesh(name):
+    vertices = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    faces = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return mesh(name, vertices, faces)
+
+
+def quad_mesh(name, offset=(0.0, 0.0, 0.0)):
+    ox, oy, oz = offset
+    vertices = [(ox - 1, oy - 1, oz), (ox + 1, oy - 1, oz), (ox + 1, oy + 1, oz), (ox - 1, oy + 1, oz)]
+    uv = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    return mesh(name, vertices, [(0, 1, 2, 3)], uv)
+
+
+def add_object(name, data, collection):
+    obj = bpy.data.objects.new(name, data)
+    collection.objects.link(obj)
+    return obj
+
+
+def new_material(name):
+    material = bpy.data.materials.new(name)
+    if material.node_tree is None:
+        material.use_nodes = True   # before Blender 5.0, a new material has no node tree of its own
+    tree = material.node_tree
+    bsdf = next(node for node in tree.nodes if node.type == 'BSDF_PRINCIPLED')
+    return material, tree, bsdf
+
+
+def image_node(tree, image, socket, location):
+    node = tree.nodes.new('ShaderNodeTexImage')
+    node.image = image
+    node.location = location
+    tree.links.new(node.outputs['Color'], socket)
+    return node
+
+
+# ---------------- The cases ----------------
+
+def make_lib(out, lib_stem, variant):
+    fresh_file()
+    scene = bpy.context.scene
+    data = cube_mesh("LibMesh")
+    if variant == "B":
+        data.vertices[0].co.z += 0.25   # one vertex moved
+    add_object("LibObject", data, scene.collection)
+    save(os.path.join(out, variant, f"{lib_stem}.blend") if variant else os.path.join(out, f"{lib_stem}.blend"))
+
+
+def require_lib(out, lib_stem):
+    """The library main's content links; checked before a case writes anything."""
+    lib_path = os.path.join(out, f"{lib_stem}.blend")
+    if not os.path.isfile(lib_path):
+        raise RuntimeError(f"{lib_path} does not exist: give the 'lib' case too")
+    return lib_path
+
+
+def build_main(out, stem, lib_stem):
+    """Main's content in the current (saved) file: the linked mesh, the textured panel, the hidden object, the collection
+    and the second scene."""
+    scene = bpy.context.scene
+    lib_path = require_lib(out, lib_stem)
+    with bpy.data.libraries.load(lib_path, link=True, relative=True) as (source, target):
+        target.meshes = ["LibMesh"]
+    add_object("LinkedCube", target.meshes[0], scene.collection)
+
+    textures = os.path.join(out, "textures")
+    color = os.path.join(textures, f"{stem}_color.png")
+    metal = os.path.join(textures, f"{stem}_metal.png")
+    rough = os.path.join(textures, f"{stem}_rough.png")
+    write_png(color, 1)
+    write_png(metal, 2)
+    write_png(rough, 3)
+    packed = bpy.data.images.new("PackedEmission", width=8, height=8, alpha=True)
+    packed.pixels.foreach_set(pixels(8, 8, 4))
+    packed.pack()
+
+    material, tree, bsdf = new_material("PanelMaterial")
+    image_node(tree, load_image(color), bsdf.inputs['Base Color'], (-600, 300))
+    image_node(tree, packed, bsdf.inputs['Emission Color'], (-600, 0))
+    bsdf.inputs['Emission Strength'].default_value = 1.0
+    image_node(tree, load_image(metal, non_color=True), bsdf.inputs['Metallic'], (-600, -300))
+    image_node(tree, load_image(rough, non_color=True), bsdf.inputs['Roughness'], (-600, -600))
+    panel_mesh = quad_mesh("PanelMesh", (3.0, 0.0, 0.0))
+    panel_mesh.materials.append(material)
+    panel = add_object("Panel", panel_mesh, scene.collection)
+    subdivision = panel.modifiers.new("Subdivision", 'SUBSURF')
+    subdivision.levels = 1
+    subdivision.render_levels = 1
+
+    hidden = add_object("Hidden", quad_mesh("HiddenMesh", (0.0, 3.0, 0.0)), scene.collection)
+    hidden.hide_set(True, view_layer=scene.view_layers[0])
+
+    props = bpy.data.collections.new("Props")
+    scene.collection.children.link(props)
+    add_object("Prop", quad_mesh("PropMesh", (0.0, -3.0, 0.0)), props)
+
+    second = bpy.data.scenes.new("Second")
+    add_object("SecondObject", mesh("SecondMesh", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]), second.collection)
+
+
+def move_viewport():
+    """Moves every 3D view of the file's screens (UI data only: the export loads no UI); the 3D cursor when there is none."""
+    moved = 0
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            for space in area.spaces:
+                if space.type == 'VIEW_3D' and space.region_3d is not None:
+                    space.region_3d.view_location.x += 1.5
+                    space.region_3d.view_distance += 2.0
+                    moved += 1
+    if moved == 0:
+        bpy.context.scene.cursor.location.x += 1.5
+        log("no 3D view in this file: the 3D cursor moved instead")
+    return moved
+
+
+def make_main(out, stem, lib_stem, variants):
+    require_lib(out, lib_stem)
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)   # saved first, so its paths are written relative to <out>
+    build_main(out, stem, lib_stem)
+    save(path)
+    if "B" in variants:
+        move_viewport()
+        save(os.path.join(out, "B", f"{stem}.blend"), copy=True)
+        bpy.ops.wm.revert_mainfile(use_scripts=False)
+    if "C" in variants:
+        bpy.data.meshes["PanelMesh"].vertices[0].co.z += 0.1   # one vertex of the file's own mesh moved
+        save(os.path.join(out, "C", f"{stem}.blend"), copy=True)
+
+
+def make_image_case(out, stem, image_path, write):
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    if write:
+        write_png(image_path, 5)
+        image = load_image(image_path)
+        image.filepath = os.path.abspath(image_path)   # absolute: outside the mount wherever the .blend is copied
+    else:
+        image = bpy.data.images.new("MissingImage", width=4, height=4)
+        image.source = 'FILE'
+        image.filepath = bpy.path.relpath(image_path)
+    material, tree, bsdf = new_material("ImageMaterial")
+    image_node(tree, image, bsdf.inputs['Base Color'], (-600, 300))
+    quad = quad_mesh("ImageMesh")
+    quad.materials.append(material)
+    add_object("ImageObject", quad, bpy.context.scene.collection)
+    save(path)
+
+
+def write_cache(cache_path):
+    """An Alembic (or USD) file holding one mesh, written from a scratch scene."""
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    fresh_file()
+    add_object("CacheSource", cube_mesh("CacheSourceMesh"), bpy.context.scene.collection)
+    if cache_path.endswith(".abc"):
+        bpy.ops.wm.alembic_export(filepath=cache_path, start=1, end=1, as_background_job=False)
+    else:
+        bpy.ops.wm.usd_export(filepath=cache_path)
+    log(f"wrote {cache_path}")
+
+
+def import_cache(cache_path):
+    """The cache's mesh, read through a cache file (a MeshSequenceCache modifier) even though it is not animated."""
+    if cache_path.endswith(".abc"):
+        bpy.ops.wm.alembic_import(filepath=cache_path, as_background_job=False, always_add_cache_reader=True)
+    else:
+        bpy.ops.wm.usd_import(filepath=cache_path)
+    if not bpy.data.cache_files:
+        raise RuntimeError(f"importing {cache_path} made no cache file")
+    for cache in bpy.data.cache_files:
+        cache.filepath = bpy.path.relpath(cache_path)
+
+
+def cache_extension():
+    return ".abc" if hasattr(bpy.ops.wm, "alembic_export") and bpy.ops.wm.alembic_export.poll() else ".usdc"
+
+
+def make_cache(out, stem):
+    cache_path = os.path.join(out, "caches", f"{stem}{cache_extension()}")
+    write_cache(cache_path)
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    import_cache(cache_path)
+    save(path)
+
+
+def build_attributes(out, stem):
+    """A quad whose material reads two corner attributes (not UV maps) through Attribute nodes."""
+    data = quad_mesh("AttributesMesh", (0.0, 6.0, 0.0))
+    for name, scale in (("UVA", 1.0), ("UVB", 0.5)):
+        attribute = data.attributes.new(name, 'FLOAT_VECTOR', 'CORNER')
+        for loop in data.loops:
+            u, v = data.uv_layers["UVMap"].data[loop.index].uv
+            attribute.data[loop.index].vector = (u * scale, v * scale, 0.0)
+    material, tree, bsdf = new_material("AttributeMaterial")
+    textures = os.path.join(out, "textures")
+    for name, socket, seed, y in (("UVA", 'Base Color', 6, 300), ("UVB", 'Emission Color', 7, 0)):
+        path = os.path.join(textures, f"{stem}_attr_{name.lower()}.png")
+        write_png(path, seed)
+        node = image_node(tree, load_image(path), bsdf.inputs[socket], (-600, y))
+        attribute = tree.nodes.new('ShaderNodeAttribute')
+        attribute.attribute_type = 'GEOMETRY'
+        attribute.attribute_name = name
+        attribute.location = (-900, y)
+        tree.links.new(attribute.outputs['Vector'], node.inputs['Vector'])
+    bsdf.inputs['Emission Strength'].default_value = 1.0
+    data.materials.append(material)
+    add_object("Attributes", data, bpy.context.scene.collection)
+
+
+def make_determinism(out, stem, lib_stem):
+    require_lib(out, lib_stem)
+    cache_path = os.path.join(out, "caches", f"{stem}{cache_extension()}")
+    write_cache(cache_path)
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    build_main(out, stem, lib_stem)
+    import_cache(cache_path)
+    build_attributes(out, stem)
+    save(path)
+
+
+def make_twin(out, stem):
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    used = os.path.join(out, "textures", f"{stem}_twin.png")
+    write_png(used, 8)
+    for copy in (os.path.join(out, "backup", f"{stem}_twin.png"), os.path.join(out, "textures", f"{stem}_copy.png")):
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        shutil.copyfile(used, copy)
+        load_image(copy).use_fake_user = True   # in the file, used by nothing
+        log(f"wrote {copy}")
+    material, tree, bsdf = new_material("TwinMaterial")
+    image_node(tree, load_image(used), bsdf.inputs['Base Color'], (-600, 300))
+    quad = quad_mesh("TwinMesh")
+    quad.materials.append(material)
+    add_object("TwinObject", quad, bpy.context.scene.collection)
+    save(path)
+
+
+# ---------------- Arguments ----------------
+
+def is_stem(stem):
+    return bool(stem) and not any(c in stem for c in '/\\:*?"<>|')
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(prog="make_fixtures.py", description="Writes FRTEngine2's .blend test fixtures.")
+    parser.add_argument("out", help="the folder every file goes below")
+    parser.add_argument("cases", help="comma-separated cases, or 'all': " + ", ".join(CASES))
+    parser.add_argument("--name", action="append", default=[],
+                        help="<stem>: the stem of the one non-library case family given; or <family>=<stem>, once per family "
+                             "(" + ", ".join(FAMILIES) + ")")
+    parser.add_argument("--lib-name", default="lib", help="the library's stem (default: lib)")
+    parser.add_argument("--outside-dir", help="where the outside case's image goes (default: <out>/../outside)")
+    parser.add_argument("--compress", action="store_true", help="save every .blend zstd-compressed")
+    args = parser.parse_args(argv)
+    cases = list(CASES) if args.cases == "all" else [case.strip() for case in args.cases.split(",") if case.strip()]
+    unknown = [case for case in cases if case not in CASES]
+    if unknown or not cases:
+        parser.error(f"unknown case(s) {', '.join(unknown) or '(none given)'}; the cases are: {', '.join(CASES)}")
+    families = sorted({("main" if case in MAIN_FAMILY else case) for case in cases if case not in ("lib", "lib-b")})
+    names = {}
+    for value in args.name:
+        family, separator, stem = value.partition("=")
+        if not separator:
+            stem = value
+            if len(args.name) > 1 or len(families) != 1:
+                parser.error(f"--name {value} without a family names the only case family, but the cases give "
+                             f"{len(families)} ({', '.join(families) or 'none'}) and --name is given {len(args.name)} "
+                             "time(s): use --name <family>=<stem>")
+            family = families[0]
+        elif family not in FAMILIES:
+            parser.error(f"--name {value}: '{family}' is not a case family ({', '.join(FAMILIES)})")
+        elif family not in families:
+            parser.error(f"--name {value}: no case of the family '{family}' was given")
+        elif family in names:
+            parser.error(f"--name names the family '{family}' twice")
+        if not is_stem(stem):
+            parser.error(f"'{stem}' is not a file stem")
+        names[family] = stem
+    if not is_stem(args.lib_name):
+        parser.error(f"'{args.lib_name}' is not a file stem")
+    stems = {family: names.get(family, family) for family in families}
+    for family, stem in stems.items():
+        clash = [other for other, other_stem in stems.items() if other != family and other_stem.casefold() == stem.casefold()]
+        if clash or stem.casefold() == args.lib_name.casefold():
+            parser.error(f"the {family} case's stem '{stem}' is also the {clash[0] if clash else 'library'}'s: one file "
+                         "would overwrite the other")
+    args.cases = cases
+    args.names = stems
+    args.out = os.path.abspath(args.out)
+    args.outside_dir = os.path.abspath(args.outside_dir or os.path.join(args.out, os.pardir, "outside"))
+    return args
+
+
+def main():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    try:
+        args = parse_arguments(argv)
+    except SystemExit as exit:
+        return 2 if exit.code else 0
+    log(f"Blender {bpy.app.version_string} ({bpy.app.build_hash.decode(errors='replace')}), Python {sys.version.split()[0]}; "
+        f"writing {', '.join(args.cases)} to {args.out}")
+    cases = set(args.cases)
+    COMPRESS[0] = args.compress
+    lib = args.lib_name
+    stem = args.names.get
+    try:
+        # A fixed order: the library before every case that links it.
+        if "lib" in cases:
+            make_lib(args.out, lib, "")
+        if "lib-b" in cases:
+            make_lib(args.out, lib, "B")
+        if cases & set(MAIN_FAMILY):
+            variants = ({"B"} if "main-b" in cases else set()) | ({"C"} if "main-c" in cases else set())
+            make_main(args.out, stem("main"), lib, variants)
+        if "outside" in cases:
+            name = stem("outside")
+            make_image_case(args.out, name, os.path.join(args.outside_dir, f"{name}_outside.png"), write=True)
+        if "missing" in cases:
+            name = stem("missing")
+            make_image_case(args.out, name, os.path.join(args.out, "textures", f"{name}_missing.png"), write=False)
+        if "cache" in cases:
+            make_cache(args.out, stem("cache"))
+        if "determinism" in cases:
+            make_determinism(args.out, stem("determinism"), lib)
+        if "twin" in cases:
+            make_twin(args.out, stem("twin"))
+    except Refusal as refusal:
+        log(f"the %TEMP% refusal: {refusal}")
+        return REFUSAL_EXIT
+    except Exception:
+        traceback.print_exc()
+        sys.stderr.flush()
+        log("failed")
+        return 1
+    log("done")
+    return 0
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    sys.exit(code)
