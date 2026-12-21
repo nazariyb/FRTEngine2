@@ -8,7 +8,11 @@ mesh contents against MeshKernel-Demo.txt, the GpuGeometry pool's exit and first
 smoke test's and the launcher step's), play shares handles, the inspector's base: line, the scratch copy's model lines, and
 the nightly's per-cook Translate counts and mesh determinism pass (the mesh assets counted apart from their Translate steps);
 and V9's refix: a packaged capture's geometry line (exact, imports 0), the headless host's run over a warm DDC, the module
-reloads' builds, and the raw Content/ a package of the headless cook would copy. No Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
+reloads' builds, and the raw Content/ a package of the headless cook would copy; and M9c's (piece V): every template host's and
+AssetTool summary's tools counters (located 0, started 0), the scratch copy's DCC stage (the notice without Blender, the .blend part
+and its one make_fixtures.py run with it, Steam's state), the smoke's DCC lines against dcc.json, and the determinism check of a
+.blend (its two outcomes and a malformed third), with Tools/Verify/DccFixturesTest.py's cases of the Python DCC writers. No
+Core-Test, editor or game process runs: the steps run on files this test writes, with Verify's process
 runner or its step runner replaced where a step would start one, except the forwarding case, which runs FRT.bat verify
 (Premake, then Verify.py, which refuses before it runs anything). Verify runs it in every mode (the 'verify self-test'
 step).
@@ -1704,7 +1708,7 @@ class ModuleReloadStep(unittest.TestCase):
     twice - published = cooked + 2 x transient meshes (Demo 15, Blank 8; M9b decision 22), and so blas built (one record per
     drawn mesh since M9b's C4, decision 15; Demo 17 before it) - the counters seen to count."""
 
-    def run_step(self, name, reload, geometry):
+    def run_step(self, name, reload, geometry, tools='[assets] tools: located 0 started 0 exports 0 retries 0 kills 0\n'):
         gate = verify.Gate(verify.parse_options(['--quick']))
         gate.ddc_warmth[name] = 'warm'
         textures = verify.TEMPLATE_TEXTURES[name]
@@ -1726,7 +1730,7 @@ class ModuleReloadStep(unittest.TestCase):
                           'claim-order breaks 0, uploaded 1.0 MiB, peak staging 1.0 MiB\n'
                           + geometry +
                           f'[assets] builds: 0 run, 0 ddc hits, {hits} state hits ({hits} main thread), 0 state appends, 0 images decoded, 0 '
-                          'translated, 0 imports\n[assets] exit: released 2 game payloads, 0 leaked\n')
+                          'translated, 0 imports\n[assets] exit: released 2 game payloads, 0 leaked\n' + tools)
             return 0, 2.0
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -1765,6 +1769,11 @@ class ModuleReloadStep(unittest.TestCase):
                 for what, (bad_reload, bad_geometry) in slips:
                     with self.subTest(name=name, what=what):
                         self.assertIsInstance(self.run_step(name, bad_reload, bad_geometry), verify.StepFailed)
+                # M9c [15], [72]: the launcher's stage counts its tools once at exit, and a template's locates none.
+                self.assertIn('tools: located 0 started 0', result)
+                for what, tools in (('no tools line', ''), ('Blender located', '[assets] tools: located 1 started 0 exports 0 retries 0 kills 0\n')):
+                    with self.subTest(name=name, what=what):
+                        self.assertIsInstance(self.run_step(name, reload, geometry, tools=tools), verify.StepFailed)
 
 
 class SmokeLines(unittest.TestCase):
@@ -1875,7 +1884,8 @@ class NightlyModels(unittest.TestCase):
             checked = (verify.BASE_COOKED[(name, target)] + verify.COOK_MODELS[name] + verify.COOK_MESHES[name]
                        + (verify.COOK_TEXTURES[name] if target in verify.TEXTURE_COOK_TARGETS else 0))
             lines.append({'kind': 'verify', 'target': target, 'files': 3, 'differences': 0, 'assetsChecked': checked, 'chunksChecked': checked,
-                          'milliseconds': 10, 'cooks': [{'translated': count, 'imports': count}, {'translated': count, 'imports': verify.COOK_MODELS[name]}]})
+                          'milliseconds': 10, 'cooks': [{'translated': count, 'imports': count}, {'translated': count, 'imports': verify.COOK_MODELS[name]}],
+                          'tools': {'located': 0, 'started': 0, 'exports': 0, 'retries': 0, 'kills': 0}})
         return lines
 
     def run_cook_verify(self, by_template):
@@ -1903,10 +1913,20 @@ class NightlyModels(unittest.TestCase):
         for line in no_counts:
             del line['cooks']
         self.assertIsInstance(self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, 'Demo': no_counts}), verify.StepFailed)
+        # M9c [15], [72]: a cook of a template that located Blender, or whose summaries name no tools, fails.
+        located = self.cook_lines('Demo')
+        located[0]['tools']['located'] = 1
+        uncounted = self.cook_lines('Blank')
+        for line in uncounted:
+            del line['tools']
+        for what, lines in (('located', {'Demo': located}), ('no tools', {'Blank': uncounted})):
+            with self.subTest(what=what):
+                self.assertIsInstance(self.run_cook_verify({**{name: self.cook_lines(name) for name in verify.TEMPLATES}, **lines}), verify.StepFailed)
 
     def test_the_determinism_checks_mesh_pass(self):
         def summary(checked, assets=None):
-            return [{'kind': 'summary', 'checked': checked, 'differed': 0, 'failed': 0, **({} if assets is None else {'assets': assets})}]
+            return [{'kind': 'summary', 'checked': checked, 'differed': 0, 'failed': 0, **({} if assets is None else {'assets': assets}),
+                     'tools': {'located': 0, 'started': 0, 'exports': 0, 'retries': 0, 'kills': 0}}]
 
         def run(mesh_checked, mesh_assets=verify.COOK_MESHES['Demo']):
             def fake(log, command, code, timeout=None):
@@ -2030,6 +2050,251 @@ class RefixRunChecks(unittest.TestCase):
         for name, scratch, counts in ((other, True, (0, 2)), (data, False, (0, 0, 2)), (data, True, (2, 0, 2)), (other, False, (1,))):
             with self.subTest(name=name, scratch=scratch, counts=counts), self.assertRaises(verify.StepFailed):
                 verify.Gate.check_reload_builds(name, reloads(*counts), 'log', scratch=scratch)
+
+
+# ---- M9c (piece V): the tools lines, the DCC stage, the smoke's DCC lines, V2 and V3 ----
+
+TOOLS_ZERO = '[assets] tools: located 0 started 0 exports 0 retries 0 kills 0\n'
+
+
+class ToolsCounters(unittest.TestCase):
+    """M9c [15], [72]: a template's host never locates Blender - its asset stage's teardown line (check_tools_line) once with
+    located 0 and started 0 - and nor does a template's AssetTool run (check_tools_json over its JSON summary)."""
+
+    def test_one_line_of_zeros_passes_and_each_slip_fails(self):
+        self.assertEqual(verify.Gate.check_tools_line(None, f'[assets] stage: up\n{TOOLS_ZERO}', 'log', 'Demo'), 'tools: located 0 started 0')
+        for what, text in (('no line', '[assets] exit: released 2 game payloads, 0 leaked\n'),
+                           ('two lines', TOOLS_ZERO + TOOLS_ZERO),
+                           ('located', '[assets] tools: located 1 started 0 exports 0 retries 0 kills 0\n'),
+                           ('started', '[assets] tools: located 1 started 1 exports 1 retries 0 kills 0\n')):
+            with self.subTest(what=what), self.assertRaises(verify.StepFailed):
+                verify.Gate.check_tools_line(None, text, 'log', 'Demo')
+
+    def test_a_summary_s_tools_must_be_zeros(self):
+        verify.Gate.check_tools_json({'tools': {'located': 0, 'started': 0, 'exports': 0, 'retries': 0, 'kills': 0}}, 'scan')
+        for tools in (None, {}, {'located': 1, 'started': 0}, {'located': 0, 'started': 2}, {'located': '0', 'started': 0}):
+            with self.subTest(tools=tools), self.assertRaises(verify.StepFailed):
+                verify.Gate.check_tools_json({} if tools is None else {'tools': tools}, 'scan')
+
+
+class DccStage(unittest.TestCase):
+    """Gate.dcc_stage over a copy this test makes, AssetTool and Blender replaced: without Blender the notice is printed and
+    dcc.json has no .blend part; with it make_fixtures.py runs once (its exit code 3 once more) and dcc.json names its files;
+    Steam's state is read from the library's appmanifest (steam_state): an update stops every Blender start."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.project_dir = self.root / 'Scratch'
+        self.project_dir.mkdir()
+
+    def stage(self, blender, fixtures=None):
+        printed = io.StringIO()
+        with mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project: blender), \
+                mock.patch.object(verify.Gate, 'make_blend_fixtures', fixtures or (lambda gate, log, exe, out, private: self.fail('Blender ran'))), \
+                contextlib.redirect_stdout(printed):
+            stage, manifest, detail = self.gate.dcc_stage(self.root / 'log', self.project_dir, self.project_dir / 'Scratch.frtproject')
+        return stage, manifest, detail, printed.getvalue()
+
+    def test_without_blender_the_notice_is_printed_and_the_manifest_has_no_blend_part(self):
+        for blender in (None, {'name': 'Blender', 'available': False, 'reason': 'Blender not found: set [Tools] BlenderExe='}):
+            with self.subTest(blender=blender):
+                stage, manifest, detail, printed = self.stage(blender)
+                self.assertEqual(stage, self.project_dir / 'Local' / 'Smoke' / 'Dcc')
+                self.assertIn(verify.BLENDER_SKIP_NOTICE, printed)
+                self.assertIn(verify.BLENDER_SKIP_NOTICE, detail)
+                self.assertIsNone(manifest['blender'])
+                self.assertEqual(json.loads((stage / 'dcc.json').read_text(encoding='utf-8')), manifest)
+                self.assertEqual(sorted(path.name for path in (stage / 'A').iterdir()), ['Smoke.kra', 'Smoke.ora', 'Smoke.psd'])
+
+    def test_with_blender_one_fixture_run_and_the_manifest_names_its_files(self):
+        runs = []
+
+        def fixtures(gate, log, exe, out, private):
+            runs.append((exe, out))
+            (out / 'textures').mkdir(parents=True)
+            for name in ('Smoke.blend', 'SmokeLib.blend', 'Determinism.blend', 'textures/Smoke_color.png'):
+                (out / name).write_bytes(b'x')
+            return 1.5, 1
+        blender = {'name': 'Blender', 'available': True, 'exe': str(self.root / 'blender.exe'), 'version': '5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43'}
+        _, manifest, detail, printed = self.stage(blender, fixtures)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][1], self.project_dir / 'Local' / 'Smoke' / 'Dcc' / 'Blend')
+        self.assertNotIn(verify.BLENDER_SKIP_NOTICE, printed)
+        self.assertEqual(manifest['blender']['files'], ['Smoke.blend', 'SmokeLib.blend', 'textures/Smoke_color.png'])
+        self.assertEqual(manifest['blender']['version'], blender['version'])
+        self.assertIn('Smoke.blend, SmokeLib.blend and Determinism.blend made in 1.5 s', detail)
+
+    def test_make_fixtures_is_run_headless_once_more_after_the_refusal_and_fails_after_two(self):
+        commands = []
+        codes = [3, 0]
+
+        def fake_run(command, log, cwd=None, env=None, timeout=None, **_):
+            commands.append((command, env))
+            return codes.pop(0), 0.5
+        with mock.patch.object(verify, 'run', fake_run), contextlib.redirect_stdout(io.StringIO()):
+            seconds, runs = self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private')
+        self.assertEqual(runs, 2)
+        command, env = commands[0]
+        self.assertEqual(command[:5], ['blender.exe', '--background', '--factory-startup', '--python', str(verify.BLENDER_FIXTURES)])
+        self.assertEqual(command[6:], [str(self.root / 'out'), 'lib,lib-b,main,main-c,determinism', '--name', 'main=Smoke', '--name',
+                                       'determinism=Determinism', '--lib-name', 'SmokeLib'])
+        self.assertEqual((env['BLENDER_USER_RESOURCES'], env['TEMP']), (str(self.root / 'private' / 'BlenderUser'), str(self.root / 'private' / 'BlenderTemp')))
+        codes[:] = [3, 3]
+        with mock.patch.object(verify, 'run', fake_run), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(verify.StepFailed) as raised:
+            self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private')
+        self.assertIn('the %TEMP% refusal, twice', str(raised.exception))
+
+    def test_steam_s_state_is_the_appmanifest_of_the_library_that_installed_blender(self):
+        library = self.root / 'SteamLibrary' / 'steamapps'
+        exe = library / 'common' / 'Blender' / 'blender.exe'
+        exe.parent.mkdir(parents=True)
+        manifest = library / 'appmanifest_365670.acf'
+        manifest.write_text('"AppState"\n{\n\t"appid"\t\t"365670"\n\t"StateFlags"\t\t"4"\n\t"installdir"\t\t"Blender"\n\t"buildid"\t\t"27227549"\n}\n')
+        (library / 'appmanifest_280680.acf').write_text('"AppState"\n{\n\t"StateFlags"\t\t"6"\n\t"installdir"\t\t"Krita"\n}\n')
+        self.assertEqual(verify.Gate.steam_state(exe), (4, '27227549', manifest))
+        self.assertEqual(self.gate.check_steam_blender(str(exe)), 'Steam build 27227549')
+        self.assertIsNone(verify.Gate.steam_state(self.root / 'Blender Foundation' / 'Blender 5.3' / 'blender.exe'))
+        manifest.write_text(manifest.read_text().replace('"4"', '"1030"'))
+        with self.assertRaises(verify.StepFailed) as raised:
+            self.gate.check_steam_blender(str(exe))
+        self.assertIn('StateFlags 1030', str(raised.exception))
+
+
+def dcc_smoke_text(blender=True, restart='killed 1, started 1 -> 2, retries 1', drop=()):
+    """A scratch run's DCC lines as EditorSmokeTest.cpp's SDccSmoke prints them, the lines named in Drop left out."""
+    files = [('Smoke.psd', 'Texture.Psd'), ('Smoke.kra', 'Texture.Krita'), ('Smoke.ora', 'Texture.Krita')] + ([('Smoke.blend', 'Model.Blender')] if blender else [])
+    lines = []
+    for name, importer in files:
+        lines += [f'[smoke] ok    dcc registered: /Project/DccSmoke/{name} as {importer}, meta 0123456789abcdef0123456789abcdef',
+                  f'[smoke] ok    dcc loaded: /Project/DccSmoke/{name} mean [0.5, 0.04, 0.02, 1] (dcc.json A)',
+                  f'[smoke] ok    dcc reloaded: /Project/DccSmoke/{name} version 2 -> 3, after 14 frames; its read-back is B\'s']
+    lines.append('[smoke] ok    dcc excludes: no record and no RULE002 for Smoke.psd.tmp, Smoke.kra~, Smoke.ora~, Smoke.blend1, Smoke.blend@')
+    if blender:
+        lines += ['[smoke] ok    dcc library: SmokeLib.blend saved as its B, Smoke.blend\'s model version 3 -> 4 after 20 frames',
+                  f'[smoke] ok    dcc restart: {restart}, the model back to A\'s read-back',
+                  '[smoke] ok    dcc unavailable: Smoke.blend ImporterUnavailable with IMP010, back after the Reconfigure']
+    else:
+        lines.append('[smoke] skip  dcc: the .blend steps: Blender not found (I29)')
+    lines.append('[smoke] ok    dcc clean-up: Content/DccSmoke deleted, its records and metas gone, the watcher off')
+    return '\n'.join(line for line in lines if not any(word in line for word in drop)) + '\n'
+
+
+class SmokeDccLines(unittest.TestCase):
+    """Gate.check_smoke_dcc (SCRATCH_DCC_CHECKS) over a scratch run's output this test writes, against dcc.json's manifest: every
+    file registered with its importer, loaded, reloaded after its B save; with Blender the library save, a restart that killed
+    exactly 1, and the Unavailable step; without it the smoke's skip line and the notice."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        dcc = verify.dcc_fixtures()
+        textures = [{'file': name, 'importer': importer} for name, importer in dcc.TEXTURES]
+        self.with_blender = {'textures': textures, 'blender': {'model': 'Smoke.blend', 'library': 'SmokeLib.blend'}}
+        self.without = {'textures': textures, 'blender': None}
+
+    def test_every_line_passes_with_blender_and_without(self):
+        detail = self.gate.check_smoke_dcc(dcc_smoke_text(), self.with_blender, 'log')
+        self.assertIn('Smoke.blend 2 -> 3 after 14 frames', detail)
+        self.assertIn('killed 1, started 1 -> 2, retries 1', detail)
+        detail = self.gate.check_smoke_dcc(dcc_smoke_text(blender=False), self.without, 'log')
+        self.assertIn(verify.BLENDER_SKIP_NOTICE, detail)
+
+    def test_each_missing_line_fails(self):
+        for word in ('Smoke.kra as', 'loaded: /Project/DccSmoke/Smoke.ora', 'reloaded: /Project/DccSmoke/Smoke.blend', 'excludes', 'library',
+                     'restart', 'unavailable', 'clean-up'):
+            with self.subTest(word=word), self.assertRaises(verify.StepFailed):
+                self.gate.check_smoke_dcc(dcc_smoke_text(drop=(word,)), self.with_blender, 'log')
+        with self.assertRaises(verify.StepFailed):
+            self.gate.check_smoke_dcc(dcc_smoke_text(blender=False, drop=('skip',)), self.without, 'log')
+
+    def test_a_restart_that_killed_no_export_in_flight_or_retried_nothing_fails(self):
+        for restart in ('killed 0, started 1 -> 1, retries 0', 'killed 1, started 1 -> 1, retries 1', 'killed 2, started 1 -> 2, retries 1',
+                        'killed 1, started 1 -> 2, retries 0'):
+            with self.subTest(restart=restart), self.assertRaises(verify.StepFailed):
+                self.gate.check_smoke_dcc(dcc_smoke_text(restart=restart), self.with_blender, 'log')
+
+    def test_a_wrong_importer_or_a_version_that_did_not_rise_fails(self):
+        for old, new in (('Smoke.psd as Texture.Psd', 'Smoke.psd as Texture'), ('Smoke.ora version 2 -> 3', 'Smoke.ora version 3 -> 3')):
+            with self.subTest(new=new), self.assertRaises(verify.StepFailed):
+                self.gate.check_smoke_dcc(dcc_smoke_text().replace(old, new), self.with_blender, 'log')
+
+
+class DccDeterminism(unittest.TestCase):
+    """Gate.dcc_determinism (V3) over AssetTool's JSON this test gives, on a copy and stage it makes: the two outcomes -
+    deterministic (differed 0, exit 0, no verdict) and not (differed >= 1, exit 1, BUILD002 naming the Translate step, one
+    `Blender <identity>` verdict) - pass and say which; a malformed third (a BUILD002 without its verdict) and counts that a
+    warm-up or a missing fresh process would make (exports 8, started 2) fail; without Blender the notice."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project_dir = Path(folder.name) / 'Scratch'
+        stage = self.project_dir / verify.DCC_STAGE
+        dcc = verify.dcc_fixtures()
+        blend = stage / dcc.BLEND_DIR
+        (blend / 'textures').mkdir(parents=True)
+        for name in ('Smoke.blend', 'SmokeLib.blend', 'Determinism.blend', 'textures/Smoke_color.png'):
+            (blend / name).write_bytes(b'x')
+        manifest = dcc.write_stage(stage, dcc.blender_manifest(stage, '5.3.1'))
+        self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', stage, manifest)
+
+    def run_step(self, code, summary, failures=(), verdicts=None):
+        def fake(gate, log, command, codes, env=None):
+            if verdicts is not None:
+                (Path(env['FRT_DDC_DIR']) / 'ToolVerdicts.txt').write_text(''.join(f'{line}\n' for line in verdicts), encoding='utf-8')
+            return code, [*failures, {'kind': 'summary', **summary}]
+        with mock.patch.object(verify.Gate, 'assets_json_codes', fake), \
+                mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project: {'name': 'Blender', 'available': True, 'exe': ''}):
+            try:
+                return self.gate.dcc_determinism(Path(self.project_dir.parent) / 'log')
+            except verify.StepFailed as failure:
+                return failure
+
+    @staticmethod
+    def counts(differed=0, exports=7, started=3, checked=12):
+        return {'checked': checked, 'differed': differed, 'tools': {'located': 1, 'started': started, 'exports': exports, 'retries': 0, 'kills': 0}}
+
+    def test_the_deterministic_outcome(self):
+        result = self.run_step(0, self.counts())
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('the outcome: deterministic', result)
+        self.assertIn('Determinism.blend 2 exports', result)
+
+    def test_the_nondeterministic_outcome(self):
+        failure = {'kind': 'build', 'asset': '/Project/DccSmoke/Determinism.blend', 'result': 'failed',
+                   'message': 'BUILD002: Translate:Model.Blender built twice gave different bytes'}
+        result = self.run_step(1, self.counts(differed=1), [failure], ['Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43'])
+        self.assertIsInstance(result, str, str(result))
+        self.assertIn('not deterministic (differed 1, exit 1, BUILD002 on the Translate step', result)
+
+    def test_a_malformed_outcome_and_wrong_counts_fail(self):
+        failure = {'kind': 'build', 'asset': '/Project/DccSmoke/Determinism.blend', 'result': 'failed', 'message': 'BUILD002: Translate:Model.Blender'}
+        cases = {
+            'BUILD002 without its verdict': (1, self.counts(differed=1), [failure], []),
+            'two verdicts': (1, self.counts(differed=1), [failure], ['Blender 5.3.1', 'Blender 5.3.1 x']),
+            'a verdict without BUILD002': (0, self.counts(), [], ['Blender 5.3.1']),
+            'differed but exit 0': (0, self.counts(differed=1), [failure], ['Blender 5.3.1']),
+            'a warm-up somewhere': (0, self.counts(exports=8), [], None),
+            'no fresh second process': (0, self.counts(started=2), [], None),
+            'nothing checked': (0, self.counts(checked=1), [], None),
+        }
+        for what, (code, summary, failures, verdicts) in cases.items():
+            with self.subTest(what=what):
+                self.assertIsInstance(self.run_step(code, summary, failures, verdicts), verify.StepFailed)
+
+    def test_without_blender_the_notice(self):
+        project_dir, project, stage, manifest = self.gate.dcc_copy
+        self.gate.dcc_copy = (project_dir, project, stage, dict(manifest, blender=None))
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(self.gate.dcc_determinism('log'), verify.BLENDER_SKIP_NOTICE)
+        self.assertIn(verify.BLENDER_SKIP_NOTICE, printed.getvalue())
+
+
+# Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.
+from DccFixturesTest import Archives as DccArchives, Pixels as DccPixels, Png as DccPng, Psd as DccPsd, Stage as DccStageFiles  # noqa: E402,F401
 
 
 if __name__ == '__main__':

@@ -133,6 +133,19 @@ class CEditor;
  * restored, and back in its slot, its mesh written again once and read back ("[smoke] geometry budget contents: <model mount
  * path> vb <h> ib <h> rt <h> sec <h> stats <h>", which verify compares with MeshKernel-Demo.txt; "[smoke] ok geometry budget:
  * <m> MiB released by the LRU under a <b> MiB budget, nothing else released, re-uploaded on respawn, model handle kept ...").
+ *
+ * And the DCC sources (asset-manager M9c, piece V; verification V1, V2, V4, V5): with [Editor] SmokeTestEdits on a scratch copy and
+ * [Editor] SmokeTestDcc naming the stage FRT.bat verify wrote below it (Tools/Verify/DccFixtures.py's Smoke.psd, Smoke.kra and
+ * Smoke.ora in A and B, its dcc.json, and make_fixtures.py's Smoke.blend and SmokeLib.blend when Blender was found), after the
+ * model reload and before the texture edits, one state a frame with the copy's watcher on: the A files written into
+ * Content/DccSmoke/, each registered with its importer and a meta ("[smoke] ok dcc registered: <path> as <importer>, meta ..."),
+ * loaded by id and read back against dcc.json ("dcc loaded: ..."), saved as B through its application's sequence and updated
+ * once the watcher settled ("dcc reloaded: <path> version <a> -> <b>, after <n> frames; ..."), the sequences' temporary and
+ * backup names never registered ("dcc excludes: ..."); with the .blend files the library saved as its B ("dcc library: ..."),
+ * the model saved back as A with its export killed in flight and retried ("dcc restart: killed 1, started <a> -> <b>, retries
+ * <c>; ..."), Blender reconfigured missing and back ("dcc unavailable: ..."); then the folder deleted ("dcc clean-up: ...").
+ * Without the .blend files: "skip  dcc: the .blend steps: Blender not found (I29)". EditorSmokeTest.cpp's SDccSmoke has the
+ * details.
  */
 class CEditorSmokeTest
 {
@@ -236,6 +249,8 @@ private:
 	// ---- asset-manager M8's run modes ----
 	bool bTexturesOnly = false;                // [Editor] SmokeTestTextures: the texture checks alone
 	bool bOwnerRestart = false;                // [Editor] SmokeTestOwnerRestart: an owner start closed through its window
+	// ---- asset-manager M9c's DCC step ----
+	std::filesystem::path DccStage;            // [Editor] SmokeTestDcc: the scratch copy's DCC stage; empty: no DCC step
 	uint32 OwnerIdleFrames = 0u;               // frames the asset manager has been idle in a row
 	uint64 OwnerDeadline = 0u;                 // platform::ReadTimestamp ticks
 	// ---- [Editor] SmokeTestEdits ----
