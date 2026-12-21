@@ -309,11 +309,13 @@ struct SStartedTool
  * The one spawn routine of RunToolProcess and SpawnToolProcess (M9c decision 19, [19]). Desc's executable runs with Desc's
  * arguments, working directory and environment (MakeEnvironment), with no window, and inherits exactly the three standard
  * handles given (PROC_THREAD_ATTRIBUTE_HANDLE_LIST): inheriting by default would also hand it the write end of a pipe that
- * another worker's tool has just been given, and that tool's reader would then wait for this one to end. It starts
- * suspended and is assigned to a job of its own with JobLimits before it runs, so nothing it starts escapes the job.
+ * another worker's tool has just been given, and that tool's reader would then wait for this one to end. It is created
+ * suspended inside a job of its own with JobLimits (PROC_THREAD_ATTRIBUTE_JOB_LIST), then resumed: nothing it starts escapes
+ * the job, and there is no moment at which it exists outside it - a host that died between CreateProcessW and an
+ * AssignProcessToJobObject would leave it there, suspended, for good.
  *
- * A job that cannot be made or assigned: with bJobRequired the child is killed and the start fails (a long-lived tool never
- * runs without one); otherwise it runs without a job, and its caller can kill only the tool itself (RunToolProcess's
+ * A job that cannot be made, or that CreateProcessW will not put it in: with bJobRequired the start fails (a long-lived tool
+ * never runs without one); otherwise it runs without a job, and its caller can kill only the tool itself (RunToolProcess's
  * fallback). False, with "<what> '<executable>': <reason>" in OutError, when it did not start.
  */
 bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDLE Error, DWORD JobLimits, bool bJobRequired,
@@ -334,17 +336,19 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 		return false;
 	}
 
-	HANDLE inherited[] = { Input, Output, Error };
-	SIZE_T attributeBytes = 0u;
-	InitializeProcThreadAttributeList(nullptr, 1u, 0u, &attributeBytes);
-	std::vector<uint8> attributeStorage(attributeBytes);
-	const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
-	if (!InitializeProcThreadAttributeList(attributes, 1u, 0u, &attributeBytes))
+	CScopedHandle job(CreateJobObjectW(nullptr, nullptr));
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+	limits.BasicLimitInformation.LimitFlags = JobLimits;
+	if (job.IsValid() && !SetInformationJobObject(job.Get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
 	{
-		return fail("Cannot prepare the handles for", GetLastError());
+		const DWORD limitsError = GetLastError();
+		job.Reset();
+		SetLastError(limitsError);
 	}
-	const bool bAttributes = UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
-		nullptr, nullptr) != 0;
+	if (!job.IsValid() && bJobRequired)
+	{
+		return fail("Cannot make a job for", GetLastError());
+	}
 
 	FString commandLine;
 	AppendToolArgument(commandLine, executable);
@@ -355,63 +359,64 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 	}
 	FWideString wideCommandLine(commandLine.View());
 
-	STARTUPINFOEXW startup = {};
-	startup.StartupInfo.cb = sizeof(startup);
-	startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	startup.StartupInfo.hStdInput = Input;
-	startup.StartupInfo.hStdOutput = Output;
-	startup.StartupInfo.hStdError = Error;
-	startup.lpAttributeList = attributes;
+	// Creates it, suspended, in the job when bInJob; ERROR_SUCCESS, or the error with what failed in OutWhat.
+	HANDLE inherited[] = { Input, Output, Error };
+	HANDLE jobs[] = { job.Get() };
 	PROCESS_INFORMATION process = {};
-	const bool bStarted = bAttributes && CreateProcessW(Desc.Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE,
-		CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-		environment->empty() ? nullptr : const_cast<wchar_t*>(environment->data()),
-		Desc.WorkingDir.empty() ? nullptr : Desc.WorkingDir.c_str(), &startup.StartupInfo, &process) != 0;
-	const DWORD startError = GetLastError();
-	DeleteProcThreadAttributeList(attributes);
-	if (!bStarted)
+	const auto create = [&] (bool bInJob, FStringView& OutWhat) -> DWORD
 	{
-		return fail("Cannot start", startError);
+		const DWORD attributeCount = bInJob ? 2u : 1u;
+		SIZE_T attributeBytes = 0u;
+		InitializeProcThreadAttributeList(nullptr, attributeCount, 0u, &attributeBytes);
+		std::vector<uint8> attributeStorage(attributeBytes);
+		const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+		if (!InitializeProcThreadAttributeList(attributes, attributeCount, 0u, &attributeBytes))
+		{
+			OutWhat = "Cannot prepare the handles for";
+			return GetLastError();
+		}
+		STARTUPINFOEXW startup = {};
+		startup.StartupInfo.cb = sizeof(startup);
+		startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+		startup.StartupInfo.hStdInput = Input;
+		startup.StartupInfo.hStdOutput = Output;
+		startup.StartupInfo.hStdError = Error;
+		startup.lpAttributeList = attributes;
+		const bool bStarted = UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, sizeof(inherited),
+				nullptr, nullptr)
+			&& (!bInJob || UpdateProcThreadAttribute(attributes, 0u, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, sizeof(jobs), nullptr, nullptr))
+			&& CreateProcessW(Desc.Executable.c_str(), wideCommandLine.GetData(), nullptr, nullptr, TRUE,
+				CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+				environment->empty() ? nullptr : const_cast<wchar_t*>(environment->data()),
+				Desc.WorkingDir.empty() ? nullptr : Desc.WorkingDir.c_str(), &startup.StartupInfo, &process);
+		const DWORD error = bStarted ? ERROR_SUCCESS : GetLastError();
+		DeleteProcThreadAttributeList(attributes);
+		OutWhat = "Cannot start";
+		return error;
+	};
+	FStringView what;
+	DWORD startError = create(job.IsValid(), what);
+	if (startError != ERROR_SUCCESS && job.IsValid() && !bJobRequired)
+	{
+		job.Reset();   // a job it cannot be created in: it runs without one
+		startError = create(false, what);
+	}
+	if (startError != ERROR_SUCCESS)
+	{
+		return fail(what, startError);
 	}
 	const CScopedHandle thread(process.hThread);
 	Out.Process = process.hProcess;
 	Out.ProcessId = static_cast<uint32>(process.dwProcessId);
-
-	// Killed before it ran a single instruction: nothing of it to wait for but its handle.
-	const auto abandon = [&] (FStringView What, DWORD Code)
-	{
-		TerminateProcess(Out.Process, 1u);
-		WaitForSingleObject(Out.Process, ToolKillWaitMs);
-		return fail(What, Code);
-	};
-
-	// In its job before it runs, so that nothing it starts escapes.
-	HANDLE job = CreateJobObjectW(nullptr, nullptr);
-	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
-	limits.BasicLimitInformation.LimitFlags = JobLimits;
-	const bool bInJob = job != nullptr
-		&& SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
-		&& AssignProcessToJobObject(job, Out.Process);
-	const DWORD jobError = GetLastError();
-	if (bInJob)
-	{
-		Out.Job = job;
-	}
-	else
-	{
-		if (job != nullptr)
-		{
-			CloseHandle(job);
-		}
-		if (bJobRequired)
-		{
-			return abandon("Cannot give a job of its own to", jobError);
-		}
-	}
+	Out.Job = job.Release();
 
 	if (ResumeThread(thread.Get()) == static_cast<DWORD>(-1) && bJobRequired)
 	{
-		return abandon("Cannot resume", GetLastError());
+		// Killed before it ran a single instruction: nothing of it to wait for but its handle.
+		const DWORD resumeError = GetLastError();
+		TerminateJobObject(Out.Job, 1u);
+		WaitForSingleObject(Out.Process, ToolKillWaitMs);
+		return fail("Cannot resume", resumeError);
 	}
 	return true;
 }
