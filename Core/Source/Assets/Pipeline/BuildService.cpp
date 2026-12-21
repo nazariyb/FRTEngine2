@@ -2219,13 +2219,17 @@ public:
 		}
 
 		// 4. BuildState: the recorded entry is still current. A Translate step's File inputs' stamps are taken anew as they are
-		// judged (RecordsFileStamps).
+		// judged (RecordsFileStamps). A tool step's hit is one only while its stored record still gives its Labels value
+		// (TakeHitLabels); else it builds again, overwriting what of the record it finds.
 		std::vector<SBuildFileStamp> stamps;
+		bool bLabelsLost = false;
 		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey
 			&& AreInputsCurrent(Plan.Previous->Inputs, RecordsFileStamps(Plan) ? &stamps : nullptr))
 		{
 			Out.Entry.FileStamps = std::move(stamps);
-			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty())
+			bLabelsLost = Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty()
+				&& !TakeHitLabels(Plan.Previous->Key, Plan.Previous->ValueNames);
+			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty() && !bLabelsLost)
 			{
 				Out.Entry.Key = Plan.Previous->Key;
 				Out.Entry.Inputs = Plan.Previous->Inputs;
@@ -2268,7 +2272,7 @@ public:
 		{
 			return RunTransient(source, settings, "its DDC files are held: a damaged one cannot be replaced, or the loads cannot open them");
 		}
-		if (!Plan.bBypass)
+		if (!Plan.bBypass && !bLabelsLost)
 		{
 			SDdcManifestMatch match;
 			// The stamps of every input set the manifest tried, a Translate step's: kept for the matched set's files.
@@ -2280,7 +2284,9 @@ public:
 			{
 				std::vector<SDdcValueLocation> locations;
 				std::vector<FString> names;
-				if (Locate(*record, match.Key, locations, names))
+				const bool bLocated = Locate(*record, match.Key, locations, names);
+				bLabelsLost = bLocated && !TakeHitLabels(match.Key, names);
+				if (bLocated && !bLabelsLost)
 				{
 					Out.Entry.Key = match.Key;
 					Out.Entry.Inputs = std::move(match.Inputs);
@@ -2389,7 +2395,7 @@ public:
 		// one of the expected size: it may be the damaged file the read failed on (M8 decision 2), and a same-size damaged file
 		// never matches. One that reads back with them stays for the loads of the same key (M8 XF5).
 		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
-			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
+			Plan.bBypass || bLabelsLost ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
 		{
 			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
@@ -2549,11 +2555,37 @@ private:
 	}
 
 	/**
+	 * Whether a hit of a tool step (decision 29) still gives its Labels value - read from its stored record under Key, and kept
+	 * for NoteLabels - when its record names one (ValueNames). The commit writes the label index's record from it, and a
+	 * LabelsPending record's re-analysis needs that record: a hit without it (a DDC emptied or damaged under a kept BuildState
+	 * entry) would tell the hook Ready with no labels to find, and the record would wait for them for good. So such a hit is
+	 * none: the step builds again. True for every other step, and for a tool step whose Translate writes no Labels value.
+	 */
+	[[nodiscard]] bool TakeHitLabels (const hash::SContentHash& Key, std::span<const FString> ValueNames)
+	{
+		if (!IsToolStep() || Plan.Kind != EStepKind::Store
+			|| std::none_of(ValueNames.begin(), ValueNames.end(), [] (const FString& Name) { return Name == ToolLabelsValueName; }))
+		{
+			return true;
+		}
+		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(Plan.Bucket, Key, EDdcRead::Values);
+		const SDdcValue* const value = record ? record->FindValue(ToolLabelsValueName) : nullptr;
+		if (value == nullptr)
+		{
+			log::Info(log::Assets, "build step {}: its stored Labels value is not readable from the DDC: it is built again", Plan.StepText);
+			return false;
+		}
+		FreshLabels = value->Bytes;
+		return true;
+	}
+
+	/**
 	 * A tool step that succeeded (a build, a DDC or BuildState hit) keeps the label index's record for its commit (decision
 	 * 29): keyed by the importer's AnalyzeVersion, the Translate row's version, the script hash of the identity its key holds
 	 * (the result's: RunTool checked they are one), the AnalyzeHash its record's Analyze sees and the source's stat when it
 	 * was read; holding the step's "Labels" value (the build's, else its stored record's) and its Build:File inputs' stamps
-	 * (a pass-through image's source is no Build:File input). None for a step whose Translate writes no Labels value.
+	 * (a pass-through image's source is no Build:File input). None for a step whose Translate writes no Labels value. A hit's
+	 * value is the one TakeHitLabels read.
 	 */
 	void NoteLabels ()
 	{
@@ -3142,6 +3174,9 @@ struct CBuildService::SImpl
 		uint64 BuilderRevision = 0u;
 	};
 	std::map<SAssetId64, STranslateRequest> TranslateRequests;   // by record id
+	// The tool records whose last Translate commit could not write the label index (CommitUpstreamRuns): EnsureTranslate settles
+	// on Failed for them, as the hook is told (decision 29).
+	std::set<SAssetId64> LabelIndexFailed;
 	// SetTranslateReadyHook's hook, and the commits of tool Translate steps it has not been told of yet: told at the end of
 	// CommitUpstreamRuns, never inside the scheduler's resolve (ResolveDepth), where a hook that requests a step would
 	// re-enter the scheduler.
@@ -4129,6 +4164,10 @@ struct CBuildService::SImpl
 			// M9c decisions 29 and 30: the commit of a tool's Translate step is the translate-ready hook's (told below). A success
 			// writes the label index's record first (decision 29; whoever asked for the step: a load, a build, a cook, the
 			// resolver), so the re-analysis the hook asks for finds it; a state hit writes it again (self-healing after a GC).
+			// A label index that cannot be written (a full disk, a held file) leaves the re-analysis nothing to find: the commit is
+			// then the hook's Failed, and EnsureTranslate's (LabelIndexFailed), with why - so a load waiting for the labels fails
+			// with the cause instead of waiting for good - and a Retry, or the next stat, asks again.
+			FString labelFailure;
 			if (plan.Translator != nullptr && RunsExternalTool(plan))
 			{
 				if (commit.bSucceeded && commit.Labels)
@@ -4136,10 +4175,19 @@ struct CBuildService::SImpl
 					FString error;
 					if (!WriteToolLabels(*Desc.Ddc, commit.Labels->first, commit.Labels->second, &error))
 					{
-						log::Warning(log::Assets, "build step {}: the label index of {} could not be written: {}", plan.StepText, plan.FileMountPath, error);
+						labelFailure = FString::Format("the label index of {} could not be written: {}", plan.FileMountPath, error);
+						log::Warning(log::Assets, "build step {}: {}", plan.StepText, labelFailure);
 					}
 				}
-				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded ? EEnsureResult::Ready : EEnsureResult::Failed);
+				if (labelFailure.IsEmpty())
+				{
+					LabelIndexFailed.erase(plan.RecordId);
+				}
+				else
+				{
+					LabelIndexFailed.insert(plan.RecordId);
+				}
+				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded && labelFailure.IsEmpty() ? EEnsureResult::Ready : EEnsureResult::Failed);
 			}
 			// Decision 18: a tool step whose request ended two processes is refused for the session, under its key, naming the
 			// tool's last lines (its refusal says them again), until a Retry or a key change - the Crashed map's, which the
@@ -4178,7 +4226,14 @@ struct CBuildService::SImpl
 			}
 			if (commit.bSucceeded)
 			{
-				UpstreamFailures.erase(plan.SchedulerKey);
+				if (labelFailure.IsEmpty())
+				{
+					UpstreamFailures.erase(plan.SchedulerKey);
+				}
+				else
+				{
+					UpstreamFailures[plan.SchedulerKey] = labelFailure;   // what a plan waiting for the labels fails with (MakePlan)
+				}
 				if (!commit.bStateHit || previous == nullptr || !(commit.Entry.Source == previous->Source)
 					|| commit.Entry.AnalyzeStamp != previous->AnalyzeStamp || plan.bRecordKeyBlob || commit.Entry.FileStamps != previous->FileStamps)
 				{
@@ -4345,7 +4400,7 @@ struct CBuildService::SImpl
 				STranslateRequest& done = TranslateRequests[Record];
 				done.Request = 0u;
 				done.bDecided = Outcome.Outcome != EBuildOutcome::Cancelled;   // cancelled: asked again at the next call
-				done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
+				done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded || LabelIndexFailed.contains(Record);
 				// Decided as of the oldest plan it rests on, as MarkCommitted decides a requested step: the request may have joined
 				// a run planned at an older revision (a step's need started it before the source was saved), whose outcome's
 				// stamp says so - then the next call plans again.

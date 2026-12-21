@@ -62,6 +62,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -1557,6 +1558,78 @@ TEST_F(BuildServiceToolTest, TheLogAndWarningsAreTheStepsDiagnosticsAndACommitWr
 	EXPECT_EQ(record.Inputs, entry->FileStamps);
 	ASSERT_EQ(record.Inputs.size(), 1u);
 	EXPECT_EQ(record.Inputs[0].Name, "/Project/Бібліотеки/Ліб.tlib");
+}
+
+namespace
+{
+// EnsureTranslate of Record until it settles (30 s at most).
+EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
+{
+	EEnsureResult result = Service.EnsureTranslate(Record, EBuildPriority::Visible);
+	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Visible)) != EEnsureResult::Building; }, 30.0);
+	return result;
+}
+}
+
+// A tool step's hit is one only while its stored record still gives its Labels value (decision 29): with the DDC emptied under
+// a kept BuildState entry, EnsureTranslate exports again, and its commit writes the label index's record and tells the hook
+// Ready - not a state hit that tells the hook Ready with no record for the re-analysis to find (a LabelsPending record would
+// wait for its labels for good). Seen failing with the state hit taken (no export, ReadToolLabels missed).
+TEST_F(BuildServiceToolTest, AToolStepsHitWithoutItsLabelsValueExportsAgainAndWritesTheLabelIndex)
+{
+	StartRegistry();
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	}
+	EndServices();
+	Chunks.clear();
+	const std::filesystem::path root = Ddc.GetRoot();
+	Ddc.Close();
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	FString error;
+	ASSERT_TRUE(Ddc.Open(root, &error)) << error.CStr();
+	ASSERT_TRUE(EntryOf(ToolTranslateBuilderName).has_value()) << "the premise: BuildState keeps the Translate step's entry";
+
+	const uint32 runs = Tool.GetRuns();
+	CBuildService& service = MakeService();
+	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	EXPECT_EQ(EnsureTranslateNow(service, Model), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "a hit without its Labels value";
+	SToolLabelRecord record;
+	EXPECT_TRUE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record));
+	ASSERT_EQ(told.size(), 1u);
+	EXPECT_EQ(told[0].second, EEnsureResult::Ready);
+}
+
+// A label index that cannot be written (a directory where its record goes) leaves the re-analysis nothing to find: the
+// Translate's commit tells the hook Failed and EnsureTranslate settles on Failed, so a load waiting for the labels fails with
+// the cause instead of waiting for good; once the obstacle is gone a Retry asks again, and the record is written. Seen failing
+// with the write's failure only logged (the hook told Ready, EnsureTranslate Ready).
+TEST_F(BuildServiceToolTest, ALabelIndexThatCannotBeWrittenFailsTheTranslateForTheHookAndEnsureTranslate)
+{
+	StartRegistry();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath(CTreeCache::Bucket, ExpectedLabelKey(ModelPath));
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::create_directories(recordPath, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+	CBuildService& service = MakeService();
+	std::vector<std::pair<SAssetId64, EEnsureResult>> told;
+	service.SetTranslateReadyHook([&told] (SAssetId64 Record, EEnsureResult Result) { told.emplace_back(Record, Result); });
+	EXPECT_EQ(EnsureTranslateNow(service, Model), EEnsureResult::Failed);
+	ASSERT_EQ(told.size(), 1u);
+	EXPECT_EQ(told[0].second, EEnsureResult::Failed);
+
+	std::filesystem::remove(recordPath, ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	service.Retry(Model);
+	EXPECT_EQ(EnsureTranslateNow(service, Model), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	SToolLabelRecord record;
+	EXPECT_TRUE(ReadToolLabels(Ddc, ExpectedLabelKey(ModelPath), record));
+	ASSERT_EQ(told.size(), 2u);
+	EXPECT_EQ(told[1].second, EEnsureResult::Ready);
 }
 
 // RunTool outside a Translate step (a builder's), and in a Translate step whose importer names no external tool (a game
