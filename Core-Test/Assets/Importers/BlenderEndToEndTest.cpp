@@ -901,7 +901,9 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 	{
 		if (entry.is_regular_file() && entry.path().extension() == ".blend")
 		{
-			blends.push_back(FString::Format("/Engine/{}", FString::FromPath(entry.path().lexically_relative(EngineContent).generic_wstring())));
+			FString relative = FString::FromPath(entry.path().lexically_relative(EngineContent));
+			relative.ReplaceCharInline('\\', '/');
+			blends.push_back(FString::Format("/Engine/{}", relative));
 			bytes += entry.file_size();
 		}
 	}
