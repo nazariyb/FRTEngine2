@@ -535,14 +535,16 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 	Out.Width = info.Width;
 	Out.Height = info.Height;
 	Out.Texels.assign(static_cast<size_t>(pixels * 4u), 0u);
-	// The planes' destinations: colour 0-2 (a Grayscale's one into 0, copied after), alpha 3.
+	// The planes' destinations: colour 0-2 (a Grayscale's one into 0, copied after), alpha 3. Each texel is indexed from the
+	// row's start, so no pointer steps past the image's end (a pointer stepped by 4 from channel 1 to 3 would, after a row's
+	// last texel).
 	const auto store = [&] (uint32 Plane, uint32 Row, std::span<const uint8> Samples)
 	{
 		const size_t channel = Plane < colors ? Plane : 3u;
-		uint8* texel = Out.Texels.data() + static_cast<size_t>(Row) * info.Width * 4u + channel;
-		for (uint32 x = 0u; x < info.Width; ++x, texel += 4)
+		uint8* const row = Out.Texels.data() + static_cast<size_t>(Row) * info.Width * 4u;
+		for (uint32 x = 0u; x < info.Width; ++x)
 		{
-			*texel = Samples[static_cast<size_t>(x * sampleBytes)];   // 16 bits: the high byte, stb's `>> 8`
+			row[static_cast<size_t>(x) * 4u + channel] = Samples[static_cast<size_t>(x * sampleBytes)];   // 16 bits: the high byte, stb's `>> 8`
 		}
 	};
 

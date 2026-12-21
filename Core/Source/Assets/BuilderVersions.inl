@@ -125,7 +125,7 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // reader (PsdKernel; stb's PSD path compiled out), the translated image a record with a Translate step builds from
 // (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
 // container's little-endian codec and type ids, which the texture header is written through (M8's carried rule).
-FRT_BUILDER("Texture", "5b3636bd7e124824aa1ce47a0ff37ddd", "9e4d47a677f6fe36",
+FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
