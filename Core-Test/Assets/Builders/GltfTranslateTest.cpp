@@ -1628,6 +1628,68 @@ TEST_F(GltfTranslateTest, AGlbWithAnUnusedEmbeddedImageAndOneOnlyANoBuildMateria
 	EXPECT_EQ(result.Builds.Translated, 1u);
 }
 
+TEST_F(GltfTranslateTest, TwoByteIdenticalGlbsInOneFolderAndARenamedOneEachNameTheirOwnEmbeddedImage)
+{
+	// Decision 47 with the Translate key (the G fix pass's review finding): an embedded image's slot names the model's own
+	// mount path, so a Translate step's output follows its file's name, not only its folder - its key holds the source's
+	// mount path. Two byte-identical .glb files in one folder (a copy beside its original) each translate, and each
+	// intermediate names its own file's image entry; a file renamed in its folder translates again and names its new name.
+	// (Seen failing with the key holding the folder alone: one Translate for the two, the copy's intermediate naming the
+	// original's image:Skin, and the renamed file's its old name.)
+	SEmbeddedGltfSpec spec;
+	spec.Images = { { "Skin", SImageSpec::EForm::BufferView, MakeColourPng(11u, 12u, 13u) } };
+	SMaterialSpec& material = spec.Materials.emplace_back();
+	material.Name = "Body";
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
+	spec.Drawn = { 0 };
+	std::vector<uint8> buffer;
+	const std::vector<uint8> glb = WriteEmbeddedGltf(spec, true, buffer);
+	WriteBytes("Двійня/Оригінал.glb", glb);
+	WriteBytes("Двійня/Копія.glb", glb);
+	WriteMeta("Двійня/Копія.glb", "5a4b3c2d1e0f4a1b8c2d3e4f5a6b7c8d");
+	StartRegistry();
+	const auto expectOwn = [this] (FStringView ModelPath)
+	{
+		// The Translate step's first value is the intermediate (its second, Image:Skin, the embedded image's).
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(ModelPath);
+		ASSERT_TRUE(entry.has_value() && entry->Locations.size() == 2u) << FString(ModelPath).CStr();
+		const std::vector<uint8> bytes = ReadDdcValue(Ddc.GetRoot(), entry->Locations[0]).value_or(std::vector<uint8>());
+		ASSERT_FALSE(bytes.empty()) << FString(ModelPath).CStr();
+		const SIntermediate read = ReadIntermediate(bytes);
+		ASSERT_FALSE(read.Value.Materials.empty()) << FString(ModelPath).CStr();
+		EXPECT_EQ(read.Value.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(ModelPath)) << "its own file";
+		EXPECT_EQ(read.Value.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("image:Skin"));
+	};
+	{
+		CBuildService& service = MakeService();
+		for (const FStringView model : { FStringView("/Project/Двійня/Оригінал.glb"), FStringView("/Project/Двійня/Копія.glb") })
+		{
+			FString failure;
+			ASSERT_EQ(Build(service, IdOf(FString::Format("{}#material:Body", model).View()), &failure), EEnsureResult::Ready) << failure.CStr();
+		}
+		EXPECT_EQ(service.GetCounters().Translated, 2u) << "each file translated: each intermediate names its own file";
+		EndServices();
+	}
+	expectOwn("/Project/Двійня/Оригінал.glb");
+	expectOwn("/Project/Двійня/Копія.glb");
+
+	// The copy renamed in its folder (its meta with it: the same record).
+	std::error_code ec;
+	std::filesystem::rename(ContentPath("Двійня/Копія.glb"), ContentPath("Двійня/Перейменована.glb"), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	std::filesystem::rename(ContentPath("Двійня/Копія.glb.meta"), ContentPath("Двійня/Перейменована.glb.meta"), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	Rescan({ FStringView("/Project/Двійня/Копія.glb"), FStringView("/Project/Двійня/Перейменована.glb") });
+	{
+		CBuildService& service = MakeService();
+		FString failure;
+		ASSERT_EQ(Build(service, IdOf("/Project/Двійня/Перейменована.glb#material:Body"), &failure), EEnsureResult::Ready) << failure.CStr();
+		EXPECT_EQ(service.GetCounters().Translated, 1u) << "the renamed file translated again";
+		EndServices();
+	}
+	expectOwn("/Project/Двійня/Перейменована.glb");
+}
+
 TEST(GltfTranslateDirectTest, TranslateResolvesEveryUriToTheMountPathAnalyzeResolvesItTo)
 {
 	// Translate's output depends on the relative-path rule - the file each buffer is read from, the mount path each slot's
