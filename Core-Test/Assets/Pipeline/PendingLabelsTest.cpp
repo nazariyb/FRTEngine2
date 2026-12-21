@@ -10,9 +10,9 @@
 //   record labelled and the failed one still pending;
 // - a record of an unavailable tool is never asked for (ImporterUnavailable, so never pending), and one whose tool goes
 //   while it waits is dropped by its re-analysis.
-// - an export that ended without telling the hook (a module barrier's Gate cancelled its request) is asked again, by Tick and
-//   by ResolveNow, and a file saved again while its export ran is asked again for its new bytes once that export's answer
-//   came (R-fix, the reviews' first finding);
+// - an export that ended without telling the hook (a module barrier's Gate dropped its request while it waited for its tool's
+//   admission) is asked again, by Tick and by ResolveNow, and a file saved again while its export ran is asked again for its
+//   new bytes once that export's answer came (R-fix, the reviews' first finding);
 // - a record analyzed while its tool was there that commits after the tool went is analyzed again at its commit (R-fix,
 //   the reviews' second finding).
 // Pending on piece S's merge (R's result lists them): the round trip through S's own label index written at the commit, and
@@ -144,7 +144,9 @@ protected:
 	}
 
 	// A game module's barrier as a reload makes it, over an image that holds none of this code: the scheduler's Gate cancels
-	// every open request (BuildScheduler.h "Modules"), so the export in flight ends with no commit the hook is told of.
+	// every open request (BuildScheduler.h "Modules"). A tool step already running goes on to its end and commits (piece S's
+	// soft cancel, decision 18); one still waiting for its tool's admission (FakeTool: one process) is dropped unrun, and the
+	// hook is told nothing of it.
 	static void RunModuleBarrier ()
 	{
 		static const uint8 fakeImage[64] = {};
@@ -337,23 +339,28 @@ TEST_F(PendingLabelsTest, AnUnavailableToolsRecordsAreNeverRequested)
 	EXPECT_EQ(Labels->GetCounters().Asked, 0u);
 }
 
-// A module barrier cancels the export in flight (the scheduler's Gate): the run commits nothing, the hook is told nothing,
-// and the request ends Cancelled. The record stays asked, and the next Ticks plan its export again, which commits Ready and
-// gives the record its labels. Seen failing with Tick asking only records not asked yet (as before R-fix): no second
-// Translate, the ship pending for good.
-TEST_F(PendingLabelsTest, AnExportAModuleBarrierCancelledIsAskedForAgain)
+// Two pending records, one tool process: the first export runs, the second waits for the tool's admission. A module barrier
+// cancels both requests (the scheduler's Gate): the running export goes on to its end and commits (S's soft cancel), the
+// waiting one is dropped unrun and the hook is told nothing of it, so its record stays asked - and the next Ticks plan its
+// export again, which commits Ready and gives it its labels. Seen failing with Tick asking only records not asked yet (as
+// before R-fix): the queued record was never exported, pending for good.
+TEST_F(PendingLabelsTest, AnExportAModuleBarrierDroppedIsAskedForAgain)
 {
+	Tree->WriteProjectContent(BoatRelative, "label oar\n");
 	ToolRecordsState().TranslateDelayMs.store(300u);
 	Start();
+	ASSERT_EQ(Labels->GetWaitingCount(), 2u);
 	Labels->Tick();
 	ASSERT_TRUE(WaitForExportInFlight());
+	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the second export waits for the tool";
 	RunModuleBarrier();
-	EXPECT_TRUE(TicksUntil([&] { return !HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending); }))
+	const auto labelled = [&] (FStringView Path) { return !HasAnyFlags(RecordAt(Path).Flags, ERecordFlags::LabelsPending); };
+	EXPECT_TRUE(TicksUntil([&] { return labelled(ShipPath) && labelled(BoatPath); }))
 		<< "Translates " << ToolRecordsState().Translates.load() << ", Ready " << Labels->GetCounters().Ready;
 	EXPECT_EQ(SubEntriesAt(ShipPath), 2u);
-	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u) << "the cancelled export, then the one asked again";
-	EXPECT_EQ(Labels->GetCounters().Asked, 1u) << "one stat";
-	EXPECT_EQ(Labels->GetCounters().Ready, 1u) << "the cancelled run told nothing";
+	EXPECT_EQ(SubEntriesAt(BoatPath), 1u);
+	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u) << "the running export, then the dropped one asked again";
+	EXPECT_EQ(Labels->GetCounters().Asked, 2u) << "one stat each";
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
 }
 
@@ -410,20 +417,24 @@ TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCo
 	EXPECT_EQ(changed, (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } })) << "the host's watch is told too";
 }
 
-// ResolveNow asks again an export cancelled before it (a barrier while the host ran), and waits for that one: it returns with
-// the record labelled, not while the second export still runs. Seen failing with ResolveNow's old end of the wait (as before
-// R-fix: the ask again answered Building with no request open, and the record was given up): ResolveNow returned true with
-// the ship still pending.
+// ResolveNow asks again an export a barrier dropped before it (a host's reload while it waited for its tool), and waits for
+// that one: it returns with both records labelled, not while an export still runs. Seen failing with ResolveNow's old end of
+// the wait (as before R-fix: the ask again answered Building with no request open, and the record was given up): ResolveNow
+// returned true with a record still pending.
 TEST_F(PendingLabelsTest, ResolveNowWaitsForAnExportItAsksAgainAfterACancellation)
 {
+	Tree->WriteProjectContent(BoatRelative, "label oar\n");
 	ToolRecordsState().TranslateDelayMs.store(300u);
 	Start();
 	Labels->Tick();
 	ASSERT_TRUE(WaitForExportInFlight());
+	ASSERT_EQ(ToolRecordsState().Translates.load(), 1u) << "the premise: the second export waits for the tool";
 	RunModuleBarrier();
 	EXPECT_TRUE(Labels->ResolveNow(60.0));
 	EXPECT_FALSE(HasAnyFlags(RecordAt(ShipPath).Flags, ERecordFlags::LabelsPending));
+	EXPECT_FALSE(HasAnyFlags(RecordAt(BoatPath).Flags, ERecordFlags::LabelsPending));
 	EXPECT_EQ(SubEntriesAt(ShipPath), 2u);
+	EXPECT_EQ(SubEntriesAt(BoatPath), 1u);
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
 }
