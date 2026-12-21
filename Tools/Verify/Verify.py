@@ -3184,7 +3184,7 @@ class Gate:
         output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
         # M9c (piece V): the DCC stage below the copy, which the Git run's DCC step reads (the None run has none: its exports would
         # be DDC hits of the Git run's, and the restart step needs an export in flight).
-        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project)
+        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project, env)
         text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root, dcc=stage)
         dcc_detail = self.check_smoke_dcc(text, manifest, log)
         checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
@@ -3199,7 +3199,7 @@ class Gate:
         owner = self.owner_restart(log, env, config, project, project_dir, shaders, root)
         # M9c: the DCC AssetTool steps (V2, V3) run on this copy next, and the step after them deletes it.
         if self.selected(self.DCC_WITHOUT_BLENDER_STEP) or self.selected(self.DCC_DETERMINISM_STEP):
-            self.dcc_copy = (project_dir, project, project_dir / DCC_STAGE, manifest)
+            self.dcc_copy = (project_dir, project, project_dir / DCC_STAGE, manifest, env)
         else:
             remove_tree(root)
         stage = self.expected_backend()[1]
@@ -3420,10 +3420,11 @@ class Gate:
             objects.append(value)
         return code, objects
 
-    def blender_status(self, log, project):
+    def blender_status(self, log, project, env):
         """What `FRT.bat assets status --json` over Project says of Blender (its "tools" line's entry: name, exe, version,
-        available, reason; decision 41), which locates and never starts it; None when it lists no Blender."""
-        _, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'status', '--json'], (0, 1))
+        available, reason; decision 41), which locates and never starts it; None when it lists no Blender. Env: the one FRT.bat
+        new registered the copy's engine in (another user-data directory would send FRT.bat to another engine's checkout)."""
+        _, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'status', '--json'], (0, 1), env=env)
         tools = next((o.get('tools') for o in lines if o.get('kind') == 'tools'), None) or []
         return next((tool for tool in tools if tool.get('name') == 'Blender'), None)
 
@@ -3460,14 +3461,14 @@ class Gate:
                              f'step again once the update is done')
         return f'Steam build {build}'
 
-    def make_blend_fixtures(self, log, exe, out, private):
+    def make_blend_fixtures(self, log, exe, out, private, env):
         """Tools/Blender/Tests/make_fixtures.py in one headless Blender run (decision 54, the brief's amendment C3: DccFixtures'
         BLEND_CASES with BLEND_ARGUMENTS) writing below Out: `--background --factory-startup`, its environment the run's
         without BLENDER_*, OCIO*, PYTHON* and TMPDIR, and a private BLENDER_USER_RESOURCES and TEMP below Private (decision 19);
-        never a window. Exit code 3, a save refused four times (the %TEMP% refusal), makes the files once more. Returns
-        (seconds, runs)."""
+        never a window. Exit code 3, a save refused four times (the %TEMP% refusal), makes the files once more. Env: the step's
+        (a copy is changed here). Returns (seconds, runs)."""
         dcc = dcc_fixtures()
-        env = self.env_for(log)
+        env = dict(env)
         for key in [key for key in env if key.upper().startswith(('BLENDER_', 'OCIO', 'PYTHON')) or key.upper() == 'TMPDIR']:
             env.pop(key)
         user, temp = private / 'BlenderUser', private / 'BlenderTemp'
@@ -3490,17 +3491,17 @@ class Gate:
                              + '; '.join(tail(log, lines=3, pattern=r'make_fixtures|Error|error') if Path(log).exists() else []) + f' (log: {log})')
         raise StepFailed(f'make_fixtures.py did not finish (log: {log})')
 
-    def dcc_stage(self, log, project_dir, project):
+    def dcc_stage(self, log, project_dir, project, env):
         """M9c piece V: the DCC stage of a scratch copy at Project_Dir (DCC_STAGE, emptied first): DccFixtures.py's A and B of
         Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available and Steam is
         not updating it, make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures); else
         BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when they were
-        made). Returns (the stage, the manifest, a detail text)."""
+        made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
         dcc = dcc_fixtures()
         stage = project_dir / DCC_STAGE
         remove_tree(stage)
         stage.mkdir(parents=True, exist_ok=True)
-        blender = self.blender_status(log, project)
+        blender = self.blender_status(log, project, env)
         part = None
         if blender is None or not blender.get('available'):
             why = (blender or {}).get('reason') or 'assets status lists no Blender'
@@ -3508,11 +3509,11 @@ class Gate:
             detail = f'{BLENDER_SKIP_NOTICE} ({why})'
         else:
             steam = self.check_steam_blender(blender.get('exe', ''))
-            seconds, runs = self.make_blend_fixtures(log, blender['exe'], stage / dcc.BLEND_DIR, project_dir / 'Local' / 'Smoke')
+            seconds, runs = self.make_blend_fixtures(log, blender['exe'], stage / dcc.BLEND_DIR, project_dir / 'Local' / 'Smoke', env)
             part = dcc.blender_manifest(stage, blender.get('version', ''))
             self.timings.append(('make_fixtures.py, the scratch copy\'s .blend files (one Blender run)', f'{seconds:.1f} s'
                                  + (' (the second run: the first met the %TEMP% refusal)' if runs > 1 else '')))
-            detail = (f'Blender {blender.get("version", "?")} at {blender.get("exe")}' + (f' ({steam})' if steam else '')
+            detail = (f'Blender {blender.get("version") or "(its version is learnt at its first export)"} at {blender.get("exe")}' + (f' ({steam})' if steam else '')
                       + f': {", ".join(part["files"][:2])} and {part["determinism"]} made in {seconds:.1f} s')
         manifest = dcc.write_stage(stage, part)
         return stage, manifest, detail
@@ -3589,9 +3590,9 @@ class Gate:
             blends.append(f'/Project/{DCC_CONTENT}/Smoke.blend')
         return folder, blends
 
-    def dcc_scan(self, log, assets, *extra):
-        """One `assets scan --json` (exit 0 or 1) of the copy: its summary, or StepFailed."""
-        _, lines = self.assets_json_codes(log, [*assets, *extra, 'scan', '--json'], (0, 1))
+    def dcc_scan(self, log, env, assets, *extra):
+        """One `assets scan --json` (exit 0 or 1) of the copy, in its Env: its summary, or StepFailed."""
+        _, lines = self.assets_json_codes(log, [*assets, *extra, 'scan', '--json'], (0, 1), env=env)
         summary = next((o for o in lines if o.get('verb') == 'scan'), None)
         if summary is None:
             raise StepFailed(f'scan {" ".join(extra)}: no summary in {json.dumps(lines)[:160]} (log: {log})')
@@ -3609,7 +3610,7 @@ class Gate:
         scan analyzes none). Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
         if not getattr(self, 'dcc_copy', None):
             raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
-        project_dir, project, stage, manifest = self.dcc_copy
+        project_dir, project, stage, manifest, env = self.dcc_copy
         blender = manifest.get('blender')
         folder, blends = self.dcc_copy_files(project_dir, stage, manifest, [blender['model'], blender['library']] if blender else [],
                                              header_only=not blender)
@@ -3618,13 +3619,13 @@ class Gate:
             raise StepFailed(f'{missing_exe} exists: the forced-missing executable must not')
         override = f'-Tools:BlenderExe={missing_exe}'
         assets = [FRT, 'assets', f'-Project={project}']
-        self.assets_json_codes(log, [*assets, 'new-meta', *[str(folder / Path(path).name) for path in blends], '--json'], (0,))
+        self.assets_json_codes(log, [*assets, 'new-meta', *[str(folder / Path(path).name) for path in blends], '--json'], (0,), env=env)
         model = blends[0]
         meta = folder / (Path(model).name + '.meta')
-        first = self.dcc_scan(log, assets, override)
+        first = self.dcc_scan(log, env, assets, override)
         if (first.get('tools') or {}).get('started') != 0:
             raise StepFailed(f'scan with Blender forced missing started a tool: {json.dumps(first.get("tools"))}')
-        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1))
+        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
         tool = next((t for o in status if o.get('kind') == 'tools' for t in o.get('tools') or [] if t.get('name') == 'Blender'), None)
         named = str(missing_exe).lower().replace('\\', '/') in str((tool or {}).get('reason', '')).lower().replace('\\', '/')
         if tool is None or tool.get('available') or not named:
@@ -3636,30 +3637,30 @@ class Gate:
                              f'{json.dumps([o for o in status if o.get("kind") == "importerUnavailable"])[:200]}')
         if not meta.is_file():
             raise StepFailed(f'{model} has no meta after new-meta and the scan')
-        _, validate = self.assets_json_codes(log, [*assets, override, 'validate', '--json'], (0, 1))
+        _, validate = self.assets_json_codes(log, [*assets, override, 'validate', '--json'], (0, 1), env=env)
         imp010 = [o for o in validate if o.get('kind') == 'problem' and o.get('code') == 'IMP010' and str(o.get('subject', '')).startswith(model)]
         if not imp010:
             raise StepFailed(f'validate with Blender forced missing lists no IMP010 for {model}: '
                              f'{json.dumps([o for o in validate if o.get("kind") == "problem"])[:200]}')
-        code, built = self.assets_json_codes(log, [*assets, override, 'build', model, '--json'], (0, 1))
+        code, built = self.assets_json_codes(log, [*assets, override, 'build', model, '--json'], (0, 1), env=env)
         summary = next((o for o in built if o.get('kind') == 'summary'), {})
         failure = next((o for o in built if o.get('kind') == 'build' and o.get('asset') == model), None)
         if (code != 1 or failure is None or failure.get('result') != 'failed' or 'IMP010' not in failure.get('message', '')
                 or summary.get('built') != 0 or summary.get('translated') != 0 or (summary.get('tools') or {}).get('started') != 0):
             raise StepFailed(f'build {model} with Blender forced missing: exit code {code}, {json.dumps(failure)}, summary {json.dumps(summary)[:200]}: '
                              f'not a failure with IMP010 that built nothing (built 0, translated 0, started 0)')
-        self.dcc_scan(log, assets, override)
-        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1))
+        self.dcc_scan(log, env, assets, override)
+        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
         if not any(o.get('kind') == 'importerUnavailable' and o.get('asset') == model for o in status) or not meta.is_file():
             raise StepFailed(f'a second scan with Blender forced missing dropped {model} or its meta: never dropped (decision 37)')
-        third = self.dcc_scan(log, assets)
+        third = self.dcc_scan(log, env, assets)
         expected = len(blends) if blender else 0
         if third.get('analyzed') != expected:
             raise StepFailed(f'a scan without the override analyzed {third.get("analyzed")} file(s), not the {expected} .blend file(s) '
                              + ('whose tool came back' if blender else '(Blender is not found here either: nothing changed)')
                              + ' (decision 38: exactly the files of that tool\'s importer)')
         remove_tree(folder)
-        self.dcc_scan(log, assets)
+        self.dcc_scan(log, env, assets)
         return (f'{model} registered ImporterUnavailable with IMP010 and its meta (started 0), listed by status with the reason naming '
                 f'{NO_BLENDER.as_posix()}, IMP010 in validate, its build failed with IMP010 (built 0, translated 0), kept by a second scan; a '
                 f'scan without the override analyzed {third.get("analyzed")} file(s)' + ('' if blender else f' ({BLENDER_SKIP_NOTICE})'))
@@ -3678,12 +3679,12 @@ class Gate:
         Returns a detail text, or raises StepFailed."""
         if not getattr(self, 'dcc_copy', None):
             raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
-        project_dir, project, stage, manifest = self.dcc_copy
+        project_dir, project, stage, manifest, copy_env = self.dcc_copy
         blender = manifest.get('blender')
         if not blender:
             print(f'[verify] {BLENDER_SKIP_NOTICE}', flush=True)
             return BLENDER_SKIP_NOTICE
-        found = self.blender_status(log, project) or {}
+        found = self.blender_status(log, project, copy_env) or {}
         steam = self.check_steam_blender(found.get('exe', ''))
         companions = [path.relative_to(stage / blender['dir']).as_posix() for folder in ('textures', 'caches')
                       for path in sorted((stage / blender['dir'] / folder).glob('*')) if path.is_file()]
@@ -3691,7 +3692,7 @@ class Gate:
         ddc = project_dir / 'Local' / 'DdcDeterminism'
         remove_tree(ddc)
         ddc.mkdir(parents=True, exist_ok=True)
-        env = dict(self.env_for(log), FRT_DDC_DIR=str(ddc))
+        env = dict(copy_env, FRT_DDC_DIR=str(ddc))
         model, determinism = (f'/Project/{DCC_CONTENT}/{name}' for name in (blender['model'], blender['determinism']))
         start = time.monotonic()
         code, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'build', '--determinism-check', f'{model} OR {determinism}',
@@ -3750,7 +3751,7 @@ class Gate:
         if code != 0 or not project.exists():
             raise StepFailed(f'FRT.bat new of {DATA_SMOKE_TEMPLATE}: exit code {code} (log: {log})')
         self.build(log, f'--project={project}', '--config=Development', env=env)
-        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project)
+        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project, env)
         blender = manifest.get('blender')
         manifest = dict(manifest, textures=[entry for entry in manifest['textures'] if entry['file'] in ('Smoke.psd', 'Smoke.kra')])
         folder, blends = self.dcc_copy_files(project_dir, stage, manifest, list(blender['files']) if blender else [])

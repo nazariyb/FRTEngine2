@@ -2092,10 +2092,10 @@ class DccStage(unittest.TestCase):
 
     def stage(self, blender, fixtures=None):
         printed = io.StringIO()
-        with mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project: blender), \
-                mock.patch.object(verify.Gate, 'make_blend_fixtures', fixtures or (lambda gate, log, exe, out, private: self.fail('Blender ran'))), \
+        with mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project, env: blender), \
+                mock.patch.object(verify.Gate, 'make_blend_fixtures', fixtures or (lambda gate, log, exe, out, private, env: self.fail('Blender ran'))), \
                 contextlib.redirect_stdout(printed):
-            stage, manifest, detail = self.gate.dcc_stage(self.root / 'log', self.project_dir, self.project_dir / 'Scratch.frtproject')
+            stage, manifest, detail = self.gate.dcc_stage(self.root / 'log', self.project_dir, self.project_dir / 'Scratch.frtproject', {'FRT_USER_DATA_DIR': 'x'})
         return stage, manifest, detail, printed.getvalue()
 
     def test_without_blender_the_notice_is_printed_and_the_manifest_has_no_blend_part(self):
@@ -2112,7 +2112,7 @@ class DccStage(unittest.TestCase):
     def test_with_blender_one_fixture_run_and_the_manifest_names_its_files(self):
         runs = []
 
-        def fixtures(gate, log, exe, out, private):
+        def fixtures(gate, log, exe, out, private, env):
             runs.append((exe, out))
             (out / 'textures').mkdir(parents=True)
             for name in ('Smoke.blend', 'SmokeLib.blend', 'Determinism.blend', 'textures/Smoke_color.png'):
@@ -2135,16 +2135,20 @@ class DccStage(unittest.TestCase):
             commands.append((command, env))
             return codes.pop(0), 0.5
         with mock.patch.object(verify, 'run', fake_run), contextlib.redirect_stdout(io.StringIO()):
-            seconds, runs = self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private')
+            seconds, runs = self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private',
+                                                          {'BLENDER_USER_SCRIPTS': 'x', 'OCIO': 'y', 'TMPDIR': 'z', 'FRT_USER_DATA_DIR': 'w'})
         self.assertEqual(runs, 2)
         command, env = commands[0]
         self.assertEqual(command[:5], ['blender.exe', '--background', '--factory-startup', '--python', str(verify.BLENDER_FIXTURES)])
         self.assertEqual(command[6:], [str(self.root / 'out'), 'lib,lib-b,main,main-c,determinism', '--name', 'main=Smoke', '--name',
                                        'determinism=Determinism', '--lib-name', 'SmokeLib'])
         self.assertEqual((env['BLENDER_USER_RESOURCES'], env['TEMP']), (str(self.root / 'private' / 'BlenderUser'), str(self.root / 'private' / 'BlenderTemp')))
+        # The step's environment, without Blender's, OpenColorIO's and Python's own settings (decision 19), and the copy's user data.
+        self.assertEqual({key for key in ('BLENDER_USER_SCRIPTS', 'OCIO', 'TMPDIR') if key in env}, set())
+        self.assertEqual(env['FRT_USER_DATA_DIR'], 'w')
         codes[:] = [3, 3]
         with mock.patch.object(verify, 'run', fake_run), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(verify.StepFailed) as raised:
-            self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private')
+            self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private', {})
         self.assertIn('the %TEMP% refusal, twice', str(raised.exception))
 
     def test_steam_s_state_is_the_appmanifest_of_the_library_that_installed_blender(self):
@@ -2244,15 +2248,16 @@ class DccDeterminism(unittest.TestCase):
         for name in ('Smoke.blend', 'SmokeLib.blend', 'Determinism.blend', 'textures/Smoke_color.png'):
             (blend / name).write_bytes(b'x')
         manifest = dcc.write_stage(stage, dcc.blender_manifest(stage, '5.3.1'))
-        self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', stage, manifest)
+        self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', stage, manifest, {'FRT_USER_DATA_DIR': 'copy'})
 
     def run_step(self, code, summary, failures=(), verdicts=None):
         def fake(gate, log, command, codes, env=None):
+            self.assertEqual(env['FRT_USER_DATA_DIR'], 'copy', 'the copy\'s user data, where FRT.bat new registered its engine')
             if verdicts is not None:
                 (Path(env['FRT_DDC_DIR']) / 'ToolVerdicts.txt').write_text(''.join(f'{line}\n' for line in verdicts), encoding='utf-8')
             return code, [*failures, {'kind': 'summary', **summary}]
         with mock.patch.object(verify.Gate, 'assets_json_codes', fake), \
-                mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project: {'name': 'Blender', 'available': True, 'exe': ''}):
+                mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project, env: {'name': 'Blender', 'available': True, 'exe': ''}):
             try:
                 return self.gate.dcc_determinism(Path(self.project_dir.parent) / 'log')
             except verify.StepFailed as failure:
@@ -2291,8 +2296,8 @@ class DccDeterminism(unittest.TestCase):
                 self.assertIsInstance(self.run_step(code, summary, failures, verdicts), verify.StepFailed)
 
     def test_without_blender_the_notice(self):
-        project_dir, project, stage, manifest = self.gate.dcc_copy
-        self.gate.dcc_copy = (project_dir, project, stage, dict(manifest, blender=None))
+        project_dir, project, stage, manifest, env = self.gate.dcc_copy
+        self.gate.dcc_copy = (project_dir, project, stage, dict(manifest, blender=None), env)
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(self.gate.dcc_determinism('log'), verify.BLENDER_SKIP_NOTICE)
         self.assertIn(verify.BLENDER_SKIP_NOTICE, printed.getvalue())
