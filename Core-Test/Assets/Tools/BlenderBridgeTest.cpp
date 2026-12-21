@@ -65,7 +65,6 @@
 #include <mutex>
 #include <optional>
 #include <set>
-#include <string>
 #include <thread>
 #include <vector>
 
@@ -475,7 +474,7 @@ TEST_F(BlenderBridgeTest, ARequestNoProcessReceivedIsNeverACrash)
 	EXPECT_EQ(Fake->GetStarts(), 3u);
 
 	SToolRequest huge = MakeRequest(Source);
-	const std::string bytes(ToolFrameMaxBytes, 'x');
+	const std::vector<char> bytes(ToolFrameMaxBytes, 'x');
 	huge.Settings.emplace_back("Huge", FString(bytes.data(), bytes.size()));
 	EXPECT_EQ(CExternalTools::Get().Run(huge, result), EBuildResult::Failed);
 	EXPECT_FALSE(result.bCrashed);
