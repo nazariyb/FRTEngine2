@@ -787,29 +787,47 @@ TEST_F(CookTextureTest, ATextureWhoseImageDoesNotDecodeFailsTheCookWithBuild001A
 // a reference names that), so a material that references it is COOK001 naming why and the file to reference (M9c decision
 // 48) (the glTF holds no scene, so from M9a,
 // which cooks models, its model's Translate fails too: a BUILD001 the case does not look at), where
-// a reference to a texture's variant is satisfied (the case above).
+// a reference to a texture's variant is satisfied (the case above). An embedded `image:` entry with no build - here a KTX2,
+// which no texture builds from (M9c decision 46), in a glTF no material of which is built - has no file to name, and its
+// COOK001 names every reason it can have (the registry does not tell them apart).
 TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCook001)
 {
 	WriteAsset("/Project/Моделі/Пісок.tga", TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 9u)));
-	WriteAsset(ModelPath, ModelGuid, FStringView(R"({"asset":{"version":"2.0"},"images":[{"name":"Sand","uri":"Пісок.tga"}]})").AsBytes());
+	WriteAsset(ModelPath, ModelGuid, FStringView(R"({"asset":{"version":"2.0"},"images":[{"name":"Sand","uri":"Пісок.tga"},)"
+		R"({"name":"Packed","uri":"data:image/ktx2;base64,q0tUWCAyMLsNChoK"}]})").AsBytes());
 	WriteAsset(MaterialPath, MaterialGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, sub: \"image:Sand\", "
-		"path: {} }} }}\n", ModelGuid, ModelPath).View().AsBytes());
+		"path: {} }} }}\nnormal: {{ texture: {{ $asset: {}, sub: \"image:Packed\", path: {} }} }}\n", ModelGuid, ModelPath, ModelGuid, ModelPath)
+		.View().AsBytes());
 	StartRegistry();
 	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Sand")).has_value()) << "the premise: the model's image sub-entry";
+	ASSERT_TRUE(Registry->Live().Find(IdOfGuid(ModelGuid, "image:Packed")).has_value()) << "the premise: the model's embedded image's sub-entry";
 	CBuildService& service = MakeService();
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
 	SCookOptions options;
 	options.bKeepGoing = true;
 	const SCookResult result = Cook(service, output, options);
 	EXPECT_FALSE(result.bSucceeded);
-	const auto cook001 = std::find_if(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Cook001; });
+	const auto cook001At = [&result] (FStringView FieldPath)
+	{
+		return std::find_if(result.Problems.begin(), result.Problems.end(), [FieldPath] (const SDiagnostic& Problem)
+		{
+			return Problem.Code == Cook001 && Problem.FieldPath.View() == FieldPath;
+		});
+	};
+	const auto cook001 = cook001At("albedo.texture");
 	ASSERT_NE(cook001, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
 	EXPECT_EQ(cook001->Subject, MaterialPath);
-	EXPECT_EQ(cook001->FieldPath, "albedo.texture");
 	EXPECT_TRUE(cook001->Message.Contains(FString::Format("{}#image:Sand: reference the image file /Project/Моделі/Пісок.tga (its texture record)",
 		ModelPath).View()))
 		<< cook001->Message.CStr();
+	const auto embedded = cook001At("normal.texture");
+	ASSERT_NE(embedded, result.Problems.end()) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(embedded->Subject, MaterialPath);
+	EXPECT_TRUE(embedded->Message.Contains(FString::Format("{}#image:Packed: image:Packed has no build: an image embedded in the model that no "
+		"built material uses or that is no PNG or JPEG, or a file no importer claims", ModelPath).View()))
+		<< embedded->Message.CStr();
 	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
+	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Packed", ModelPath).View()), nullptr) << "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
 	EXPECT_FALSE(std::filesystem::exists(output));
 }
