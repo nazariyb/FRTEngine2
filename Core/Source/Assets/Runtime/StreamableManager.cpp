@@ -1777,6 +1777,23 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				}
 			}
 		}
+		// M9c (piece M; R's R-6): and what those loads depend on now. A request's pins are the closure it walked when it was
+		// made; a load the wait needs that started again inside it with another closure (DeferWaitChanges: a .blend model whose
+		// mesh and materials arrived with the re-analysis its own build escalated) depends on slots no pin holds, and its
+		// Finalize waits for theirs.
+		std::vector<uint32> frontier(needed.begin(), needed.end());
+		while (!frontier.empty())
+		{
+			const uint32 index = frontier.back();
+			frontier.pop_back();
+			for (const HAsset dep : Loads[index].Deps)
+			{
+				if (Table.IsLive(dep) && needed.insert(dep.Index).second)
+				{
+					frontier.push_back(dep.Index);
+				}
+			}
+		}
 	}
 	std::vector<uint32> order;
 	for (const uint32 index : ActiveLoads)
@@ -2101,6 +2118,13 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	// after such a commit - the very slot that wait then loads - reads the new record, so the change is not its; and a load
 	// still Queued has not asked for its data yet. Only a slot further on keeps the change, for the next full Pump: a wait
 	// frees nothing (§8.11).
+	// M9c (piece M; R's R-6, decision 30): a load still Building - waiting for its own build, nothing read or decoded, no
+	// payload - whose record a commit of this wait changed starts again at once, as the next full Pump would start it
+	// (StartQueuedReloads), and so walks its closure again from the catalog: a .blend model imported for the first time is
+	// LabelsPending, with no sub-entry and so no hard dependency, until the export its own build escalated re-analyzes it
+	// inside this very wait - its mesh and materials join the closure only then, and its Finalize finds their slots.
+	// RestartInPlace frees nothing in that state (StopInFlight has no read, decode or payload to drop).
+	std::vector<HAsset> restart;
 	const auto defer = [this] (SAssetId64 Id)
 	{
 		const HAsset slot = Table.Find(Id);
@@ -2109,10 +2133,31 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 			WaitChanges.push_back(SDeferredChange { Id, slot, Table.GetLoadEpoch(slot) });
 		}
 	};
-	Catalog.DrainChanged(defer);
+	Catalog.DrainChanged([this, &restart, &defer] (SAssetId64 Id)
+	{
+		const HAsset slot = Table.Find(Id);
+		const SSlotLoad* const load = LoadOf(slot);
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building && load != nullptr && load->Type != nullptr && !load->bRevive
+			&& !load->bReserved && !load->bTransient)
+		{
+			if (std::find(restart.begin(), restart.end(), slot) == restart.end())
+			{
+				restart.push_back(slot);
+			}
+			return;
+		}
+		defer(Id);
+	});
 	if (Provider != nullptr)
 	{
 		Provider->DrainChanged(defer);
+	}
+	for (const HAsset slot : restart)
+	{
+		if (const SSlotLoad* const load = LoadOf(slot); load != nullptr && Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building)
+		{
+			RestartInPlace(slot, load->Priority);
+		}
 	}
 }
 

@@ -38,11 +38,18 @@
 #include "TestCommon.h"
 #include "Assets/Builders/ModelBuildTestSupport.h"
 #include "Assets/DccFixtures.h"
+#include "Assets/Runtime/BoundedWaits.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/TestAssetTypes.h"
 #include "Assets/Tools/FakeExternalTool.h"
+#include "Assets/Types/RecordingGeometryPool.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/BuildState.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
 #include "Assets/Pipeline/Builders/ModelIntermediate.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/GltfParse.h"
@@ -53,10 +60,17 @@
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Tools/ToolLabelIndex.h"
+#include "Assets/Types/MeshType.h"
+#include "Assets/Types/ModelType.h"
+#include "Graphics/Model.h"
 #include "BuildConfig.h"
 #include "Platform/FileSystem.h"
+#include "Platform/IoBackend.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -760,5 +774,176 @@ TEST_F(BlenderImporterTest, AFileANewerBlenderSavedIsAWarning)
 	ASSERT_NE(newer, ship.Problems.end()) << ship.Describe().CStr();
 	EXPECT_EQ(newer->Severity, ESeverity::Warning);
 	EXPECT_TRUE(Read("/Project/Кораблі/Older.blend").Problems.empty()) << Read("/Project/Кораблі/Older.blend").Describe().CStr();
+}
+
+
+// ---------------- A blocking load of a first import (R's R-6) ----------------
+
+namespace
+{
+// The types a .blend's records load as: frt.Model's and frt.Mesh's real loaders, test blobs for Texture and Material (their
+// loaders want a renderer); 0 and 1 load nothing.
+struct SBlendLoadTypes
+{
+	test::CTestAssetType Texture { test::CTestAssetType::EKind::Blob, "Test.TextureBlob" };
+	test::CTestAssetType Material { test::CTestAssetType::EKind::Blob, "Test.MaterialBlob" };
+	CAssetTypeRegistry Registry;
+
+	SBlendLoadTypes ()
+	{
+		for (const FStringView name : { FStringView("Test.Unknown"), FStringView("Test.Raw") })
+		{
+			SAssetTypeInfo none;
+			none.Name = name;
+			(void)Registry.Register(none);
+		}
+		(void)Registry.Register(Texture.GetInfoRef());
+		(void)Registry.Register(GetModelAssetType().GetInfo());
+		(void)Registry.Register(GetMeshAssetType().GetInfo());
+		(void)Registry.Register(Material.GetInfoRef());
+	}
+
+	[[nodiscard]] bool IsRegistered () const noexcept
+	{
+		return Registry.GetCount() == 6u && Registry.Get(EAssetTypeIndex::Texture).Runtime == &Texture
+			&& Registry.Get(EAssetTypeIndex::Model).Runtime == &GetModelAssetType() && Registry.Get(EAssetTypeIndex::Mesh).Runtime == &GetMeshAssetType()
+			&& Registry.Get(EAssetTypeIndex::Material).Runtime == &Material;
+	}
+};
+
+class BlenderImporterLoadTest : public BlenderImporterTest
+{
+protected:
+	void TearDown () override
+	{
+		// The stage's order (M6 decision 50): manager, resolver, service, catalog, I/O, slots; then the project's.
+		if (Manager)
+		{
+			test::CStreamableTestAccess::Engine(*Manager).UnloadAll();
+			test::CStreamableTestAccess::Engine(*Manager).UnregisterPool(GeometryPool);
+			Manager.reset();
+		}
+		Installed.reset();
+		Resolver.reset();
+		if (Service)
+		{
+			Service->Quiesce();
+			Service.reset();
+		}
+		Catalog.reset();
+		if (Dispatcher)
+		{
+			Dispatcher->DrainForBarrier();
+			(void)Dispatcher->DrainCompletions([] (SIoGroupResult&) {});
+		}
+		if (Pool)
+		{
+			Pool->CancelAllAndDrain();
+		}
+		Dispatcher.reset();
+		Source.reset();
+		if (bTableStarted)
+		{
+			(void)Table.ShutDown();
+		}
+		MemoryPool.reset();   // after every payload it backs
+		BlenderImporterTest::TearDown();
+	}
+
+	// The dev runtime over the project, as the asset stage builds it: the build service with its pending-label resolver (the
+	// translate-ready hook), the registry's catalog and a manager whose frt.Model and frt.Mesh are the real loaders.
+	::testing::AssertionResult StartRuntime ()
+	{
+		if (!Types.IsRegistered())
+		{
+			return ::testing::AssertionFailure() << "the types are not at the .blend records' indices";
+		}
+		Backend = platform::CreateBlockingIoBackend();
+		Source = std::make_unique<CDdcChunkSource>(Ddc.GetRoot());
+		Dispatcher = std::make_unique<CIoDispatcher>(*Backend, *Source, *Pool, &Heap);
+		SBuildServiceDesc service;
+		service.Ddc = &Ddc;
+		service.Registry = Registry.get();
+		service.Pool = Pool.get();
+		service.ChunkSource = Source.get();
+		service.Dispatcher = Dispatcher.get();
+		service.Heap = &Heap;
+		service.StateRoot = ProjectDir();
+		service.bWriter = true;
+		FString error;
+		Service = CreateBuildService(service, &error);
+		if (Service == nullptr)
+		{
+			return ::testing::AssertionFailure() << "no build service: " << error.CStr();
+		}
+		Resolver.emplace(*Registry, *Service);
+		Catalog = std::make_unique<CRegistryCatalog>(*Registry);
+		// The TLSF arena the payloads live in (FRT_TEST_MEMORY_POOL's, held by the fixture: the manager outlives the case's body).
+		MemoryPool.emplace(64ull * 1024ull * 1024ull);
+		MemoryPool->MakeThisPrimaryInstance();
+		Table.StartUp();
+		bTableStarted = true;
+		Installed.emplace(GeometryPool);
+		SStreamableDesc desc;
+		desc.Catalog = Catalog.get();
+		desc.Dispatcher = Dispatcher.get();
+		desc.BuildProvider = Service.get();
+		desc.AssetTypes = &Types.Registry;
+		desc.WorkerPool = Pool.get();
+		desc.Heap = &Heap;
+		Manager = std::make_unique<CStreamableManager>(desc);
+		test::CStreamableTestAccess::Engine(*Manager).RegisterPool(GeometryPool);
+		return ::testing::AssertionSuccess();
+	}
+
+	SBlendLoadTypes Types;
+	std::optional<memory::CMemoryPool> MemoryPool;
+	CSlotTable Table { 4096u };
+	bool bTableStarted = false;
+	test::CRecordingGeometryPool GeometryPool;
+	std::optional<CScopedGeometryPool> Installed;
+	std::unique_ptr<platform::IIoBackend> Backend;
+	std::unique_ptr<CDdcChunkSource> Source;
+	std::unique_ptr<CIoDispatcher> Dispatcher;
+	std::unique_ptr<CBuildService> Service;
+	std::unique_ptr<CRegistryCatalog> Catalog;
+	std::unique_ptr<CStreamableManager> Manager;
+};
+}
+
+
+// R's R-6 (decision 30's escalation): a blocking LoadNow of a .blend model imported for the first time - LabelsPending, with no
+// sub-entry and so no closure yet - escalates its export (MakePlan's EnsureTranslate), the export's commit re-analyzes the
+// record inside the same wait (the resolver's translate-ready hook, the wait's registry pump), and the model ends Ready, its
+// Finalize finding its mesh's and materials' slots. Through the manager's own wait, with the real frt.Model and frt.Mesh
+// loaders. (Seen failing at the merged stage-1 code: "LOAD001 ... finalize failed: its mesh (import 0: this asset, ...) is no
+// asset this load holds", the wait having deferred the record's change; and with the restart alone, the wait's finalize set
+// still the request's pins: the new mesh and materials never finalized in the wait, and the load did not complete in 60 s.)
+TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
+{
+	WriteShip();
+	SetShipExport(false);
+	StartRegistryWithDdc();
+	ASSERT_TRUE(StartRuntime());
+	{
+		const SRecordReading first = Read(ShipPath);
+		ASSERT_TRUE(HasAnyFlags(first.Flags, ERecordFlags::LabelsPending) && first.Subs.empty()) << "a first import: " << first.Describe().CStr();
+	}
+	const SAssetId64 model = IdOf(ShipPath);
+	const HAsset slot = test::LoadNowWithin(*Manager, model, 60.0);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready) << "the model's load";
+	const SRecordReading ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.size(), 7u) << ship.Describe().CStr();
+	if (assets::detail::GetState(slot) == EAssetState::Ready)
+	{
+		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(slot));
+		const HAsset mesh = Table.Find(IdOf(FString::Format("{}#mesh:#flat", ShipPath).View()));
+		EXPECT_TRUE(mesh.IsValid());
+		EXPECT_EQ(payload.Mesh.Handle, mesh) << "its Finalize found its own mesh:#flat";
+		EXPECT_EQ(payload.Materials.size(), 3u) << "Hull, Sail and the default";
+	}
+	EXPECT_EQ(ShipExports(), 1u);
 }
 #endif
