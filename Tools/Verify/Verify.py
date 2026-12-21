@@ -3061,9 +3061,16 @@ class Gate:
             raise StepFailed(ended(code, log, since) + f' ({provider})' +
                              (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '') +
                              f' (the copy is kept: {root})')
-        # M9c (piece V): the textures the DCC step loaded, which the pool's exit line counts beside the template's.
+        # M9c (piece V): the textures the DCC step loaded, which the pool's exit line counts beside the template's; and the loads its
+        # Unavailable step fails on purpose (LOAD001 naming a DccSmoke asset with IMP010: the held model's reload, then the Failed
+        # placeholder of its new request), which leave the run's other checks.
         dcc_textures = 0
         if dcc:
+            expected_failures = self.DCC_EXPECTED_LOAD.findall(text)
+            text = self.DCC_EXPECTED_LOAD.sub('', text)
+            if self.DCC_UNAVAILABLE_FAILED.search(text) and not expected_failures:
+                raise StepFailed(f'the DCC step\'s Unavailable step saw its model Failed, but no "[assets] LOAD001 /Project/DccSmoke/... IMP010" line was '
+                                 f'logged ({provider}; the copy is kept: {root})')
             pool = self.DCC_POOL_LINE.search(text)
             if not pool or int(pool.group(2)) - int(pool.group(1)) != int(pool.group(4)) - int(pool.group(3)):
                 raise StepFailed(f'no "[smoke] ok dcc clean-up: ... claimed <a> -> <b>, published <c> -> <d> distinct textures" line with as many claimed as '
@@ -3527,6 +3534,11 @@ class Gate:
     DCC_RELOADED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc reloaded: (\S+) version (\d+) -> (\d+), after (\d+) frames', re.MULTILINE)
     DCC_RESTART_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc restart: killed (\d+), started (\d+) -> (\d+), retries (\d+)', re.MULTILINE)
     DCC_SKIP_LINE = re.compile(r'^\[smoke\]\s+skip\s+dcc: the \.blend steps: Blender not found', re.MULTILINE)
+    # The loads the Unavailable step fails on purpose (Blender reconfigured missing): the held model's reload and the Failed
+    # placeholder of its new request, each naming a DccSmoke asset and IMP010; and the smoke's line that saw it Failed.
+    DCC_EXPECTED_LOAD = re.compile(r'^\[assets\] LOAD001 /Project/DccSmoke/[^\r\n]*\bIMP010\b[^\r\n]*\r?\n?', re.MULTILINE)
+    DCC_UNAVAILABLE_FAILED = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: \S+ model requested with Blender missing is the Failed placeholder',
+                                        re.MULTILINE)
     DCC_POOL_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: .*?the GpuTextures pool claimed (\d+) -> (\d+), published (\d+) -> (\d+) distinct textures',
                                re.MULTILINE)
     SCRATCH_DCC_CHECKS = (
@@ -3760,6 +3772,8 @@ class Gate:
             rules = project_dir / 'Config' / 'Assets.yml'
             rules.write_text(rules.read_text(encoding='utf-8').rstrip('\n') + f'\nRules:\n  - {{ Match: "{library}", Cook: EditorOnly }}\n',
                              encoding='utf-8', newline='\n')
+        # Their metas first, as a project commits them (a cook refuses a file with none: META001).
+        self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'fix', '--json'], (0, 1), env=env)
         _, cooked = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'cook', '--json'], (0,), env=env)
         cook = next((o for o in cooked if o.get('kind') == 'cook'), None)
         if cook is None or not cook.get('succeeded'):

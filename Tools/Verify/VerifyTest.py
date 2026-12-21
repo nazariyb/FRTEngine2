@@ -2199,6 +2199,17 @@ class SmokeDccLines(unittest.TestCase):
         self.with_blender = {'textures': textures, 'blender': {'model': 'Smoke.blend', 'library': 'SmokeLib.blend'}}
         self.without = {'textures': textures, 'blender': None}
 
+    def test_only_the_unavailable_steps_imp010_loads_are_expected(self):
+        text = ('[assets] LOAD001 /Project/DccSmoke/Smoke.blend: its reload failed and the old payload stays: its build failed: /Project/DccSmoke/'
+                'Smoke.blend: IMP010: Blender not found at C:/x/NoBlender/blender.exe ([Tools] BlenderExe)\n'
+                '[assets] LOAD001 /Project/DccSmoke/Smoke.blend → /Project/DccSmoke/Smoke.blend#mesh:#flat: its build failed: IMP010: Blender not found\n'
+                '[assets] LOAD001 /Project/DccSmoke/Smoke.psd: its build failed: BUILD001: the PSD cannot be read\n'
+                '[assets] LOAD001 /Project/Models/Duck/Duck.gltf: its build failed: IMP010: Blender not found\n')
+        self.assertEqual(len(verify.Gate.DCC_EXPECTED_LOAD.findall(text)), 2)
+        left = verify.Gate.DCC_EXPECTED_LOAD.sub('', text)
+        self.assertEqual([line.split(':')[0] for line in left.splitlines()], ['[assets] LOAD001 /Project/DccSmoke/Smoke.psd',
+                                                                               '[assets] LOAD001 /Project/Models/Duck/Duck.gltf'])
+
     def test_the_pool_counts_of_the_clean_up_line(self):
         pool = verify.Gate.DCC_POOL_LINE.search(dcc_smoke_text())
         self.assertEqual(pool.groups(), ('74', '77', '74', '77'))
