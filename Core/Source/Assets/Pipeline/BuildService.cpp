@@ -198,9 +198,11 @@ FString MakeToolVerdict (FStringView Tool, const SToolIdentity& Identity)
 	return FString::Format("{} {}", Tool, Identity.Version);
 }
 
-// How long Quiesce repeats its hard cancel (M9c decision 18) while a tool request is still counted in flight: an aborted Run
-// returns at once, so this only bounds a request that does not end at its abort (the exit then waits for it).
-constexpr double QuiesceAbortSeconds = 5.0;
+// How long a hard cancel of the tool requests (M9c decision 18: Quiesce's, a module barrier's) aborts one that is still
+// counted in flight before an error says so; it goes on aborting until none is (CBuildService::SImpl::AbortToolRequests). An
+// aborted Run returns at once, so only a request that does not end at its abort is still counted then.
+// SetToolAbortWarningForTest.
+constexpr double DefaultToolAbortWarningSeconds = 5.0;
 
 // FILETIME ticks (100 ns since 1601-01-01 UTC) of 1970-01-01 UTC: the export script's os.stat counts st_mtime_ns from there.
 constexpr int64 UnixEpochFileTime = 116444736000000000ll;
@@ -3234,9 +3236,8 @@ struct CBuildService::SImpl
 	 * The scheduler's barrier hook (log decision 32): at a module barrier's Gate the tool requests are held - RunTool and the
 	 * hello start of a cold identity (EnsureIdentity) look at the hold right before they ask the tool, and refuse as at
 	 * Quiesce's hard cancel, so the run commits nothing and runs again in the new epoch - and every request already counted in
-	 * flight is aborted, again every 5 ms while one is (an abort ends only the Runs blocked when it comes), for at most
-	 * QuiesceAbortSeconds; at its AfterUnload the hold ends. So the barrier's own AbortRunning and the pool's drain meet no
-	 * export, whenever a worker picks up a tool step. Main thread.
+	 * flight is aborted until none is (AbortToolRequests); at its AfterUnload the hold ends. So the barrier's own AbortRunning
+	 * and the pool's drain meet no export, whenever a worker picks up a tool step. Main thread.
 	 */
 	void OnModuleBarrier (platform::EModuleReleasePhase Phase)
 	{
@@ -3246,24 +3247,39 @@ struct CBuildService::SImpl
 			return;
 		}
 		bToolsHeld.store(true, std::memory_order_seq_cst);
-		if (ToolsInFlight.load(std::memory_order_seq_cst) == 0u)
-		{
-			return;
-		}
-		const auto deadline = std::chrono::steady_clock::now()
-			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(QuiesceAbortSeconds));
-		do
+		AbortToolRequests("the module barrier's abort", [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+	}
+
+	/**
+	 * Decision 18's hard cancel of the tool requests counted in flight, once their gate is closed (Quiesce's after its window,
+	 * a module barrier's at its Gate): CExternalTools::AbortRunning, again after each Pump (Quiesce's pumps commit meanwhile)
+	 * until no request is counted. An abort ends only the Runs blocked in the bridge when it comes, so a request counted but not
+	 * there yet - between RunTool's look at the gate and the bridge's own abort epoch, however long a stalled worker takes from
+	 * one to the other - is caught by a later one; a deadline would let such a request begin its export after the last abort,
+	 * and the drain or the wait that follows would wait for it, up to ToolTimeoutSec. An aborted Run returns at once, so this
+	 * only lasts for a request that does not end at its abort - which the drain or the wait after it would wait for as long -
+	 * and an error says so once ToolAbortWarningSeconds have passed. Main thread.
+	 */
+	template <typename FPump>
+	void AbortToolRequests (FStringView What, FPump&& Pump)
+	{
+		const auto warnAt = std::chrono::steady_clock::now()
+			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(ToolAbortWarningSeconds));
+		bool bWarned = false;
+		while (ToolsInFlight.load(std::memory_order_seq_cst) != 0u)
 		{
 			CExternalTools::Get().AbortRunning();
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		}
-		while (ToolsInFlight.load(std::memory_order_seq_cst) != 0u && std::chrono::steady_clock::now() < deadline);
-		if (const uint32 left = ToolsInFlight.load(std::memory_order_seq_cst); left != 0u)
-		{
-			log::Error(log::Assets, "build service: {} external tool request(s) did not end within {:.0f} s of the module barrier's abort", left,
-				QuiesceAbortSeconds);
+			Pump();
+			if (const uint32 left = ToolsInFlight.load(std::memory_order_seq_cst); left != 0u && !bWarned && std::chrono::steady_clock::now() >= warnAt)
+			{
+				log::Error(log::Assets, "build service: {} external tool request(s) still running {:.1f} s after {}; aborting them again until they end", left,
+					ToolAbortWarningSeconds, What);
+				bWarned = true;
+			}
 		}
 	}
+	// AbortToolRequests' error, after this long; SetToolAbortWarningForTest.
+	double ToolAbortWarningSeconds = DefaultToolAbortWarningSeconds;
 	// Quiesce's window for the running steps (and the tool requests in flight) to finish and commit; SetQuiesceWindowForTest.
 	double QuiesceWindowSeconds = 60.0;
 	// A tool step's crash this session (decision 18), by step text beside its Crashed entry: what its refusal says again.
@@ -6028,29 +6044,20 @@ void CBuildService::Quiesce ()
 	// answers Failed with nothing reported, and the run commits nothing - so an export never holds an exit or a module reload
 	// for its ToolTimeoutSec, and WaitForLiveSteps below never waits on one. The gate closes first: a request RunTool (or a
 	// start for a hello, EnsureIdentity) was about to make is refused, or is counted in flight here. An abort ends only the Runs
-	// blocked when it comes, so it is repeated while any request is counted: one counted but not yet blocked in its Run (between
-	// RunTool's gate and the bridge) is caught by the next - for at most QuiesceAbortSeconds, then the wait below takes over.
+	// blocked when it comes, so it is repeated until no request is counted (AbortToolRequests): one counted but not yet blocked
+	// in its Run (between RunTool's gate and the bridge) is caught by a later one, however late it gets there.
 	Impl->bToolsAborted.store(true);
 	if (Impl->ToolsInFlight.load() != 0u)
 	{
 		log::Warning(log::Assets, "build service: {} external tool request(s) still running after the {:.0f} s exit window: aborted",
 			Impl->ToolsInFlight.load(), Impl->QuiesceWindowSeconds);
-		const auto abortDeadline = std::chrono::steady_clock::now()
-			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(QuiesceAbortSeconds));
-		do
+		Impl->AbortToolRequests("their abort", [this]
 		{
-			CExternalTools::Get().AbortRunning();
 			Impl->Desc.Pool->PumpCompletions();
 			Impl->Scheduler->Tick();
 			Impl->CommitUpstreamRuns();
 			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
-		}
-		while (Impl->ToolsInFlight.load() != 0u && std::chrono::steady_clock::now() < abortDeadline);
-		if (Impl->ToolsInFlight.load() != 0u)
-		{
-			log::Error(log::Assets, "build service: {} external tool request(s) did not end within {:.0f} s of their abort",
-				Impl->ToolsInFlight.load(), QuiesceAbortSeconds);
-		}
+		});
 	}
 	Impl->Scheduler->Tick();
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
@@ -6165,6 +6172,11 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& 
 void CBuildService::SetQuiesceWindowForTest (double Seconds)
 {
 	Impl->QuiesceWindowSeconds = Seconds;
+}
+
+void CBuildService::SetToolAbortWarningForTest (double Seconds)
+{
+	Impl->ToolAbortWarningSeconds = Seconds;
 }
 #endif
 

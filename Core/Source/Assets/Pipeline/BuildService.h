@@ -89,7 +89,9 @@ class CWorkerPool;
  * - A tool step the scheduler cancels while its request is in flight (a soft cancel) goes on to its end and commits its
  *   success; Quiesce aborts a request still in flight after its window (CExternalTools::AbortRunning), and that run commits
  *   nothing. A module barrier holds the tool requests from its Gate until it ends (the scheduler's barrier hook): a request
- *   already in flight is aborted then, and none is made meanwhile, so the barrier's drain never waits for an export.
+ *   already in flight is aborted then, and none is made meanwhile, so the barrier's drain never waits for an export. Either
+ *   hard cancel aborts again until no request is counted in flight, so one that reaches the bridge after an abort - a worker
+ *   stalled between RunTool's look at the gate and the bridge - is caught by the next.
  * - A request that ended two processes (a crash, retried once, decision 18) fails the step and enters it in the Crashed map for
  *   the session, its refusal naming the tool's last lines, until a Retry or a key change; BuildState does not record it, so the
  *   next start tries once more.
@@ -336,6 +338,10 @@ public:
 	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
 	// Quiesce.
 	void SetQuiesceWindowForTest (double Seconds);
+	// Core-Test (dev only): how long a hard cancel (Quiesce's, a module barrier's) aborts the tool requests still counted in
+	// flight before its error says so - Seconds instead of 5; it goes on aborting until none is either way - so a test of a
+	// request that reaches the bridge late does not wait 5 s. Owner thread, while no barrier or Quiesce runs.
+	void SetToolAbortWarningForTest (double Seconds);
 #endif
 
 	struct SImpl;

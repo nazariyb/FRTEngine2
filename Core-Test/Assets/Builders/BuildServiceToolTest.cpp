@@ -70,6 +70,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
 #include "Assets/Tools/ToolLabelIndex.h"
 #include "BuildConfig.h"
 #include "Jobs/WorkerPool.h"
@@ -1467,6 +1468,150 @@ TEST_F(BuildServiceToolTest, AModuleBarrierHoldsToolRequestsSoAStepAWorkerStarts
 	Tool.OpenExports();
 	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), 1u) << "the step ran again after the barrier, and the tool served it";
+}
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+// A tool request that reaches the bridge late (log decision 32 with decision 18; XW's review): the bridge's OnRunEntered hook
+// holds the next Run once armed - before the Run takes its abort epoch, so no abort ends this wait: a worker stalled between
+// RunTool's look at the gate and the bridge - until bRelease (at most 30 s).
+struct SLateRequest
+{
+	std::atomic<bool> bArmed { false };
+	std::atomic<bool> bEntered { false };
+	std::atomic<bool> bRelease { false };
+};
+
+// Lets the late request go when it leaves scope (a case that stopped early must not leave a worker held).
+struct SLetTheLateRequestGo
+{
+	std::shared_ptr<SLateRequest> Late;
+	~SLetTheLateRequestGo () { Late->bRelease.store(true); }
+};
+
+/**
+ * The code list's Blender through its real bridge, the fake Blender behind it (Fake), with the scratch directory Ddc: its
+ * identity known through one hello (so a Translate step asks for nothing but its export), every export held at the fake
+ * (hold-exports=all: an export that began is in flight until the case lets it go), and the bridge's OnRunEntered hook holding
+ * the first Run after it (SLateRequest).
+ */
+std::shared_ptr<SLateRequest> HoldTheNextBlenderRunAtTheBridge (test::CFakeBlender& Fake, const std::filesystem::path& Ddc)
+{
+	CExternalTools::Get().SetToolForTest(nullptr);
+	SToolSettings settings;
+	settings.DdcRoot = Ddc;
+	CExternalTools::Get().Configure(settings);
+	CExternalTools::Get().SetLocatorRootsForTest(Fake.MakeRoots());
+	const auto late = std::make_shared<SLateRequest>();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnRunEntered = [late] ()
+	{
+		if (!late->bArmed.exchange(false))
+		{
+			return;
+		}
+		late->bEntered.store(true);
+		(void)test::WaitUntil([&late] { return late->bRelease.load(); }, std::chrono::seconds(30));
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	EXPECT_TRUE(CExternalTools::Get().EnsureIdentity("Blender").has_value()) << "the fake Blender's hello";
+	Fake.Set("hold-exports", "all");
+	late->bArmed.store(true);
+	return late;
+}
+}
+#endif
+
+// Log decision 32 with decision 18 (XW's review): a module barrier's hard cancel goes on aborting until no tool request is
+// counted in flight, however late a counted request reaches the bridge - a worker that passed RunTool's look at the hold and
+// stalled before the bridge took its abort epoch (held there past the cancel's 0.2 s warning, through the service's seam) is
+// aborted once it gets there, so the barrier's drain never meets an export; after the barrier the step runs again and the tool
+// serves it. Seen failing with the hard cancel ending at its warning (the request began its export after the barrier's last
+// abort, and the drain found it running: the case had to let the held export go).
+TEST_F(BuildServiceToolTest, AModuleBarrierAbortsAToolRequestThatReachesTheBridgeAfterItsWarning)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	const std::shared_ptr<SLateRequest> late = HoldTheNextBlenderRunAtTheBridge(fake, Tree->Tree.Root / "tool-ddc");
+	const SLetTheLateRequestGo letGo { late };
+	StartRegistry();
+	CBuildService& service = MakeService();
+	service.SetToolAbortWarningForTest(0.2);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+
+	std::atomic<bool> bDrainBegan = false;
+	// Lets the held Run go once the drain began (the hard cancel gave up) or 1 s passed (the hard cancel still aborts, past its
+	// 0.2 s warning).
+	std::jthread releaser([&late, &bDrainBegan] ()
+	{
+		(void)test::WaitUntil([&bDrainBegan] { return bDrainBegan.load(); }, std::chrono::seconds(1));
+		late->bRelease.store(true);
+	});
+	bool bInFlightAtTheDrain = false;
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [this, &fake, &bDrainBegan, &bInFlightAtTheDrain]
+	{
+		CExternalTools::Get().AbortRunning();   // CGameModule's, before its drain
+		bDrainBegan.store(true);
+		// The step's RunTool has returned, or its request is still in flight (its export held at the fake): let it go then, so
+		// the drain does not wait for it.
+		bInFlightAtTheDrain = !test::WaitUntil([] { return GInTool.load() == 0u; }, std::chrono::seconds(3));
+		fake.ReleaseAll();
+		Pool->CancelAllAndDrain();
+	};
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo {});
+	releaser.join();
+	EXPECT_FALSE(bInFlightAtTheDrain) << "a request reached the tool after the barrier's last abort, and its export ran into the drain";
+
+	fake.ReleaseAll();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	EXPECT_GE(fake.GetExports(), 1u) << "the step ran again after the barrier, and the tool served it";
+#endif
+}
+
+// Decision 18 (XW's review): Quiesce's hard cancel goes on aborting until no tool request is counted in flight, as the
+// barrier's does - a request that reaches the bridge after the cancel's 0.2 s warning is aborted there, so the exit never
+// waits for its export - and the aborted run commits nothing. Seen failing with the hard cancel ending at its warning (the
+// request began its export, and Quiesce's wait for the live steps found it running: the case had to let the held export go).
+TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestThatReachesTheBridgeAfterItsWarning)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(ToolImporterName, ToolTranslateBuilderName, MakeSeamVersion(), "Blender");
+	GRequestBlender.store(true);
+	test::CFakeBlender fake(Tree->Tree.Root / "fake-blender");
+	const std::shared_ptr<SLateRequest> late = HoldTheNextBlenderRunAtTheBridge(fake, Tree->Tree.Root / "tool-ddc");
+	const SLetTheLateRequestGo letGo { late };
+	StartRegistry();
+	CBuildService& service = MakeService();
+	service.SetQuiesceWindowForTest(0.1);
+	service.SetToolAbortWarningForTest(0.2);
+	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&late] { return late->bEntered.load(); }, 10.0)) << "the step's request is held at the bridge";
+
+	// Lets the held Run go 1 s on - the window (0.1 s) and the cancel's warning (0.2 s) long past - then looks whether its
+	// request is still in flight 3 s later (its export held at the fake: Quiesce would wait for it), and lets that go.
+	std::atomic<bool> bInFlightAfterTheCancel = false;
+	std::jthread releaser([&late, &fake, &bInFlightAfterTheCancel] ()
+	{
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		late->bRelease.store(true);
+		bInFlightAfterTheCancel.store(!test::WaitUntil([] { return GInTool.load() == 0u; }, std::chrono::seconds(3)));
+		fake.ReleaseAll();
+	});
+	service.Quiesce();
+	releaser.join();
+	EXPECT_FALSE(bInFlightAfterTheCancel.load()) << "a request reached the tool after Quiesce's last abort, and the exit waited for its export";
+	EXPECT_FALSE(EntryOf(ToolTranslateBuilderName).has_value()) << "the aborted run committed";
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
+#endif
 }
 
 // T-Result request C5 (log decision 32): a tool that stays available but cannot say its identity - the code list's Blender,
