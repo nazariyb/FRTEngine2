@@ -2151,6 +2151,24 @@ class DccStage(unittest.TestCase):
             self.gate.make_blend_fixtures(self.root / 'log', 'blender.exe', self.root / 'out', self.root / 'private', {})
         self.assertIn('the %TEMP% refusal, twice', str(raised.exception))
 
+    def test_a_broken_status_fails_and_never_reads_as_no_blender(self):
+        # assets status always lists Blender, available or not (PrintToolsSection): no tools line, no Blender in it, or no
+        # availability is a failed AssetTool, never a machine without Blender (which would skip every .blend step).
+        answers = {
+            'an empty answer': [],
+            'no tools line': [{'kind': 'summary'}],
+            'no Blender in it': [{'kind': 'tools', 'tools': []}],
+            'no availability': [{'kind': 'tools', 'tools': [{'name': 'Blender'}]}],
+        }
+        for what, lines in answers.items():
+            with self.subTest(what=what), mock.patch.object(verify.Gate, 'assets_json_codes', lambda gate, log, command, codes, env=None: (1, lines)), \
+                    self.assertRaises(verify.StepFailed) as raised:
+                self.gate.blender_status('log', 'Scratch.frtproject', {})
+            self.assertIn('a broken status', str(raised.exception))
+        unavailable = {'name': 'Blender', 'available': False, 'reason': 'Blender not found: set [Tools] BlenderExe='}
+        with mock.patch.object(verify.Gate, 'assets_json_codes', lambda gate, log, command, codes, env=None: (0, [{'kind': 'tools', 'tools': [unavailable]}])):
+            self.assertEqual(self.gate.blender_status('log', 'Scratch.frtproject', {}), unavailable)
+
     def test_steam_s_state_is_the_appmanifest_of_the_library_that_installed_blender(self):
         library = self.root / 'SteamLibrary' / 'steamapps'
         exe = library / 'common' / 'Blender' / 'blender.exe'

@@ -3431,11 +3431,17 @@ class Gate:
 
     def blender_status(self, log, project, env):
         """What `FRT.bat assets status --json` over Project says of Blender (its "tools" line's entry: name, exe, version,
-        available, reason; decision 41), which locates and never starts it; None when it lists no Blender. Env: the one FRT.bat
-        new registered the copy's engine in (another user-data directory would send FRT.bat to another engine's checkout)."""
+        available, reason; decision 41), which locates and never starts it. Status always lists Blender, available or not with
+        its reason (PrintToolsSection), so an answer without a "tools" line or without Blender in it is a broken status, never
+        "no Blender here": StepFailed, so a failing AssetTool cannot turn the .blend steps into a skip. Env: the one FRT.bat new
+        registered the copy's engine in (another user-data directory would send FRT.bat to another engine's checkout)."""
         _, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'status', '--json'], (0, 1), env=env)
-        tools = next((o.get('tools') for o in lines if o.get('kind') == 'tools'), None) or []
-        return next((tool for tool in tools if tool.get('name') == 'Blender'), None)
+        tools = next((o.get('tools') for o in lines if o.get('kind') == 'tools'), None)
+        blender = next((tool for tool in tools if isinstance(tool, dict) and tool.get('name') == 'Blender'), None) if isinstance(tools, list) else None
+        if blender is None or not isinstance(blender.get('available'), bool):
+            raise StepFailed(f'assets status --json lists no Blender with its availability (its tools line: {json.dumps(tools)[:160]}; '
+                             f'{len(lines)} JSON line(s)): a broken status, not a machine without Blender (log: {log})')
+        return blender
 
     @staticmethod
     def steam_state(exe):
@@ -3513,7 +3519,7 @@ class Gate:
         blender = self.blender_status(log, project, env)
         part = None
         if blender is None or not blender.get('available'):
-            why = (blender or {}).get('reason') or 'assets status lists no Blender'
+            why = (blender or {}).get('reason') or 'assets status says Blender is unavailable'
             print(f'[verify] {BLENDER_SKIP_NOTICE}: {why}', flush=True)
             detail = f'{BLENDER_SKIP_NOTICE} ({why})'
         else:
