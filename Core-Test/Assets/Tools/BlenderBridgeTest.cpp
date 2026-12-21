@@ -770,12 +770,17 @@ TEST_F(BlenderBridgeTest, AClientPosingAsTheToolIsRefusedAndAnEarlyOneIsServed)
 
 
 // Decision 14 [30]: the bridge never queues - a request that finds every process busy (two callers on a one-process bridge)
-// is a programming error: it asserts in dev, and fails otherwise. A bridge of its own (every configuration).
+// is a programming error: it asserts in dev, and fails otherwise. A bridge of its own (every configuration). The first
+// request is held by the fake's hang, not by a delay: seen failing in Release (4 of 20 runs) while it was a 3 s
+// DebugDelayMs, which Release does not send, so the first export could end before the second request came.
 namespace
 {
 void RunBusyBridge (const std::filesystem::path& Dir, SToolResult& Second, EBuildResult& SecondAnswer)
 {
 	test::CFakeBlender fake(Dir / "control");
+	// The first request holds its process until the abort below, in every configuration: a request's delay_ms is a dev
+	// field (Release sends none), and without it the first export could end before the second request came.
+	fake.Set("hang-exports", "1");
 	CToolBridge bridge(MakeBlenderBridgeDesc());
 	SToolBridgeConfig config;
 	config.Exe = platform::GetExecutablePath();
@@ -783,9 +788,10 @@ void RunBusyBridge (const std::filesystem::path& Dir, SToolResult& Second, EBuil
 	config.DdcRoot = Dir / "ddc";
 	bridge.Configure(config);
 	SToolResult first;
-	std::jthread caller([&] () { (void)bridge.Run(MakeRequest(Dir / "a.blend", 3000u), first); });
+	std::jthread caller([&] () { (void)bridge.Run(MakeRequest(Dir / "a.blend"), first); });
 	(void)fake.WaitAnyExporting();
 	SecondAnswer = bridge.Run(MakeRequest(Dir / "b.blend"), Second);
+	bridge.Abort();   // ends the held request
 	caller.join();
 	bridge.Shutdown();
 }
