@@ -11,7 +11,8 @@
 
 /**
  * The texture kernel (AssetManager-Design §7.3, §7.7, §14.2 "pure kernel first"; M8 decisions 20, 22; pieces S0b and K8):
- * the one image decoder (stb_image, from memory) and the one mip filter of the engine, pure - spans in, std::vector out, no
+ * the one image decoder (stb_image, from memory; since M9c a PSD's composite through PsdKernel.h) and the one mip filter of
+ * the engine, pure - spans in, std::vector out, no
  * TArray, TRefShared, file access, std::filesystem or paths:: - so the Texture builder (TextureBuilder.h) and, until R8b,
  * CTextureManager::Decode make the same bytes. Rule 2 (no CRT transcendental on an output path) is met bit-exactly: the
  * sRGB conversions are committed tables. Any thread; compiled into every configuration (decision 20), called in dev hosts
@@ -46,11 +47,15 @@ struct STextureMips
 };
 
 /**
- * Decodes FileBytes (PNG, JPEG, TGA, BMP: what the Texture importer claims) to RGBA8 with stb_image's
- * stbi_load_from_memory, 4 channels - the same decoder as the runtime's stbi_load_from_file - and counts it
- * (GetImagesDecodedCount). False with Error saying why.
+ * Decodes FileBytes to RGBA8 and counts it (GetImagesDecodedCount), one decoder per format (M9c decision 9):
+ * - bytes starting with `8BPS` (a Photoshop file, the Texture.Psd importer's) through the engine's PSD composite reader,
+ *   DecodePsdComposite (PsdKernel.h); stb_image's PSD path is compiled out (STBI_NO_PSD);
+ * - everything else (PNG, JPEG, TGA, BMP: what the Texture importer claims, and a Krita file's merged PNG) through stb_image's
+ *   stbi_load_from_memory, 4 channels - the same decoder as the runtime's stbi_load_from_file.
+ * False with Error saying why; then *bOutUnsupported (when given) says whether the image is one the decoders refuse by design
+ * - a PSD composite CheckPsdSupported refuses, which the Texture builder reports as IMP011 - rather than a damaged one.
  */
-[[nodiscard]] FRT_CORE_API bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error);
+[[nodiscard]] FRT_CORE_API bool DecodeTextureImage (std::span<const uint8> FileBytes, STextureImage& Out, FString& Error, bool* bOutUnsupported = nullptr);
 
 /**
  * The box mip chain of Image in Space (today's Downsample: colour filtered in linear space, normals renormalised, alpha

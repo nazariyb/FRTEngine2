@@ -7,7 +7,8 @@
 // single passes there, 1.9 ms alone). The material kinds read committed bytes from literals (BASE's, 0b338aa), not Demo's
 // files, so their figures stay comparable with main's across the content migrations (M7, piece L7); kinds are only
 // appended, so no index moves: K7 a v3 legacy material, K8 the same material's `.frt` document (§5.11's "Analyze of a
-// typical file" target reads K4, K7 and K8).
+// typical file" target reads K4, K7 and K8); M9c's piece X appends K9, a 64x64 PSD, and K10, a 64x64 `.kra`, both written by
+// DccFixtures (their figures are new in M9c, judged relative from M10 on; the §7.1 target of about 5 ms is reported).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "../BenchmarkBudget.h"
+#include "../DccFixtures.h"
 #include "ImporterTestUtils.h"
 
 #include "BuildConfig.h"
@@ -37,6 +39,7 @@ struct SKind
 	FStringLiteral Extension;
 	uint32 Copies;
 	FStringLiteral Literal = {};
+	std::vector<uint8> (*Make) () = nullptr;   // M9c: the file's bytes, written by test code (DccFixtures)
 };
 
 // BASE's bytes of Models/Duck/Duck_mat0.frtmat.yml (v2) and Models/Sponza/Sponza_mat12.frtmat.yml (v3), and Duck_mat0 as the
@@ -97,6 +100,21 @@ constexpr FStringLiteral DuckMat0Document =
 	"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
 	"roughness: 0.9\n";
 
+// M9c (piece X): a 64x64 RGBA PSD with merged transparency, RLE, as Photoshop writes one; and a 64x64 `.kra` whose merged PNG
+// is deflated (the bounded inflate's path).
+std::vector<uint8> MakeBenchmarkPsd ()
+{
+	test::SPsdSpec spec;
+	spec.Channels = 4u;
+	spec.LayerCount = -1;
+	return test::MakePsd(spec);
+}
+
+std::vector<uint8> MakeBenchmarkKra ()
+{
+	return test::MakeKra(test::MakePng(64u, 64u, test::MakeNoiseRgba(64u, 64u, 1u)), test::EZipEncoding::FixedHuffman);
+}
+
 constexpr SKind Kinds[] = {
 	{ "Texture .png (512x512 RGBA)", "Models/Cube/Cube_BaseColor.png", ".png", 200u },
 	{ "Texture .jpg (1024x1024)", "Models/Sponza/8773302468495022225.jpg", ".jpg", 200u },
@@ -107,6 +125,8 @@ constexpr SKind Kinds[] = {
 	{ "Input.Legacy action", "Input/IA_MoveForward.frtinputaction", ".frtinputaction", 200u },
 	{ "Material.Legacy v3", {}, ".frtmat.yml", 200u, SponzaMat12V3 },
 	{ "Document frt.Material", {}, ".frt", 200u, DuckMat0Document },
+	{ "Texture.Psd (64x64 RGBA RLE)", {}, ".psd", 200u, {}, &MakeBenchmarkPsd },
+	{ "Texture.Krita (.kra, 64x64)", {}, ".kra", 200u, {}, &MakeBenchmarkKra },
 };
 
 // §5.11's cold scan per file of one thread (see above); the guard is twice it in either optimized build.
@@ -127,10 +147,15 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 		{
 			const std::filesystem::path folder = tree.File(FString::Format("K{}", k));
 			std::filesystem::create_directories(folder, ec);
+			const std::vector<uint8> made = Kinds[k].Make != nullptr ? Kinds[k].Make() : std::vector<uint8> {};
 			for (uint32 i = 0u; i < Kinds[k].Copies; ++i)
 			{
 				const std::filesystem::path file = folder / FString::Format("f{}{}", i, Kinds[k].Extension).ToPath();
-				if (Kinds[k].Source.IsEmpty())
+				if (Kinds[k].Make != nullptr)
+				{
+					WriteBytes(file, made);
+				}
+				else if (Kinds[k].Source.IsEmpty())
 				{
 					WriteText(file, Kinds[k].Literal);
 				}
