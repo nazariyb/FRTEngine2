@@ -612,12 +612,20 @@ private:
 	/**
 	 * M9c decision 30's keep-labels rule. A tool-backed record's Analyze that found no label index entry for the file's stat
 	 * (an upsert flagged LabelsPending with no sub-entries of its own) does not know the file's labels: the record keeps its
-	 * current sub-entries - their rows, types, flags and tags, their renamed-label aliases - the edges they declare and their
-	 * Analyze problems, while the upsert's own record-level parts (its type, tags, flags, the record's edges and companions,
-	 * the file's own problems) replace the old ones. So a re-save never takes the labels of a model in use away: what
-	 * references its sub-assets keeps resolving until the re-analysis after the export replaces them, and vanished labels then
-	 * follow the usual rules. Only a first import has none. Run before anything of the delta applies, against the state the
-	 * delta changes (a replayed journal gets the same answer: its deltas apply in order over the same state).
+	 * current sub-entries - their rows, types, flags and tags, their renamed-label aliases - the edges they declare, the
+	 * record's own edges to them (an importer's AddOwnSubAssetEdge: a model's hard dependencies on its meshes and materials,
+	 * which pin them when it loads) and their Analyze problems, while the upsert's own record-level parts (its type, tags,
+	 * flags, its other edges and companions, the file's own problems) replace the old ones. So a re-save never takes the
+	 * labels of a model in use away: what references its sub-assets keeps resolving, and the model keeps loading with them,
+	 * until the re-analysis after the export replaces them; vanished labels then follow the usual rules. Only a first import
+	 * has none.
+	 * - **Which record.** The one at the file's path when it is this asset - its GUID (the upsert's, else the path's
+	 *   provisional one) and its importer - so another asset placed at the path (a file replaced by one with another meta)
+	 *   inherits nothing. Else, for a move inside one pass (the file and its meta moved, the file saved too: the new file's
+	 *   delta removes the old path, AssetRegistry's pairing), the record of the upsert's GUID where it is now; then the kept
+	 *   edges that name a sub-asset of the old path by path, and the kept problems' subjects, are spelled at the new path.
+	 * Run before anything of the delta applies, against the state the delta changes (a replayed journal gets the same answer:
+	 * its deltas apply in order over the same state).
 	 */
 	void KeepLabelsOfPendingResults (SRegistryDelta& Delta)
 	{
@@ -628,36 +636,82 @@ private:
 				continue;
 			}
 			const uint32 file = FindFileRowExact(T, upsert.FileMountPath);
-			const uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
+			uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
+			if (row == InvalidRow && upsert.Guid.IsValid())
+			{
+				const std::optional<SRecordId> moved = Store.LiveView.Find(MakeAssetId64(SAssetId { upsert.Guid, 0u }));
+				row = moved.has_value() && !moved->IsSubEntry() ? moved->Value : InvalidRow;
+			}
 			if (row == InvalidRow || T.Assets.File[row] == InvalidRow || T.Assets.NumSubs[row] == 0u)
 			{
 				continue;
 			}
 			SRecordUpsert current = MakeRecordUpsertFromView(Store.LiveView, SRecordId { row, static_cast<uint32>(T.Revision) });
+			const SGuid guid = upsert.Guid.IsValid() ? upsert.Guid : MakeProvisionalGuid(upsert.FileMountPath);
+			if (current.Guid != guid || current.Importer != upsert.Importer)
+			{
+				continue;   // another asset, or another importer's record: a first import
+			}
+			// "<from>#<label>" spelled at the new path (a move); FromPrefix's length when Path names a sub-asset of the old path.
+			const FStringView from = current.FileMountPath.View();
+			const bool bMoved = from != upsert.FileMountPath.View();
+			const auto subLabelOf = [from] (FStringView Path) -> std::optional<FStringView>
+			{
+				if (Path.Len() <= from.Len() || Path[from.Len()] != '#' || !Path.Left(from.Len()).Equals<ESearchCase::IgnoreCase>(from))
+				{
+					return std::nullopt;
+				}
+				return Path.RightChop(from.Len() + 1u);
+			};
+			const auto relocate = [&] (FString& Path)
+			{
+				if (const std::optional<FStringView> label = bMoved ? subLabelOf(Path.View()) : std::nullopt)
+				{
+					Path = FString::Format("{}#{}", upsert.FileMountPath, *label);
+				}
+			};
 			upsert.SubEntries = std::move(current.SubEntries);
 			for (SEdgeDecl& edge : current.Edges)
 			{
-				if (edge.FromSub != 0u)
+				const bool bByPath = !edge.Target.IsValid() && edge.TargetName.IsEmpty();
+				const std::optional<FStringView> ownLabel = edge.FromSub == 0u && bByPath ? subLabelOf(edge.TargetPath.View()) : std::nullopt;
+				const bool bOwnUse = ownLabel.has_value() && std::any_of(upsert.SubEntries.begin(), upsert.SubEntries.end(),
+					[&ownLabel] (const SSubEntryDecl& Sub) { return Sub.Label.View() == *ownLabel; });
+				if (edge.FromSub == 0u && !bOwnUse)
+				{
+					continue;   // the record's other edges are the new result's
+				}
+				if (bByPath)
+				{
+					relocate(edge.TargetPath);
+				}
+				const bool bDeclared = std::any_of(upsert.Edges.begin(), upsert.Edges.end(), [&edge] (const SEdgeDecl& Edge)
+				{
+					return Edge.FromSub == edge.FromSub && Edge.Target == edge.Target && Edge.TargetPath == edge.TargetPath
+						&& Edge.TargetName == edge.TargetName && Edge.FieldPath == edge.FieldPath;
+				});
+				if (!bDeclared)
 				{
 					upsert.Edges.push_back(std::move(edge));
 				}
 			}
-			const SGuid guid = upsert.Guid.IsValid() ? upsert.Guid : MakeProvisionalGuid(upsert.FileMountPath);
 			AppendRenamedSubAliases(guid, upsert.SubEntries, upsert.Aliases);
-			// The sub-entries' Analyze problems ("<file>#<label>"), set again after the delta's clear of the file's Analyze
-			// problems, unless the delta sets that subject itself.
-			const FString prefix = FString::Format("{}#", upsert.FileMountPath);
+			// The sub-entries' Analyze problems ("<file>#<label>"), set again - at the new path after a move - after the delta's
+			// clear of the file's Analyze problems, unless the delta sets that subject itself.
+			const FString prefix = FString::Format("{}#", from);
 			const uint32 analyze = SourceIndex(EProblemSource::Analyze);
 			for (auto it = W.SubjectsByText.lower_bound(prefix); it != W.SubjectsByText.end() && it->first.View().StartsWith(prefix.View()); ++it)
 			{
 				const FProblemList& list = T.Problems.Lists[analyze][it->second];
+				FString subject = it->first;
+				relocate(subject);
 				const bool bSetByDelta = std::any_of(Delta.Problems.begin(), Delta.Problems.end(), [&] (const SProblemsSet& Set)
 				{
-					return Set.Source == EProblemSource::Analyze && Set.Subject == it->first;
+					return Set.Source == EProblemSource::Analyze && Set.Subject == subject;
 				});
 				if (list != nullptr && !list->empty() && !bSetByDelta)
 				{
-					Delta.Problems.push_back(SProblemsSet { it->first, EProblemSource::Analyze, *list });
+					Delta.Problems.push_back(SProblemsSet { std::move(subject), EProblemSource::Analyze, *list });
 				}
 			}
 		}

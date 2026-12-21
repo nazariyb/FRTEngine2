@@ -6,9 +6,13 @@
 // the catalog counts it among VolatileFlags, so a re-analysis that only clears it lists nothing a loader follows. Seen
 // failing: without KeepLabelsOfPendingResults (the pending re-save dropped the record's two parts, its edge and its
 // warning); with LabelsPending left out of VolatileFlags (DrainChanged listed the followed record when the hit cleared the
-// flag). Dev builds only (the test seams); non-ASCII scratch paths, a registry of its own, no DDC.
+// flag). R-fix (the registry review's third and fourth findings): the record's own hard edges to its kept parts are kept
+// too; another asset placed at the path inherits nothing; a move with the meta and a save in one pass keeps the parts at
+// the new path, their path-named edges and problems spelled there. Dev builds only (the test seams); non-ASCII scratch
+// paths, a registry of its own, no DDC.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -158,6 +162,32 @@ protected:
 		return edges;
 	}
 
+	// The record's own edges (FromSub 0) at Path, as "<field> -> <target path>[ hard]".
+	[[nodiscard]] std::vector<FString> OwnEdges (FStringView Path) const
+	{
+		std::vector<FString> edges;
+		const CRegistryView& view = Registry->Live();
+		const std::optional<SRecordId> record = view.FindByPath(Path);
+		if (record)
+		{
+			view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+			{
+				if (Edge.FromSub == 0u)
+				{
+					edges.push_back(FString::Format("{} -> {}{}{}", Edge.FieldPath, Edge.TargetPath, HasAnyFlags(Edge.Flags, EDepFlags::Hard) ? " hard" : "",
+						Edge.To.IsValid() ? "" : " (unresolved)"));
+				}
+			});
+		}
+		std::sort(edges.begin(), edges.end());
+		return edges;
+	}
+
+	void WriteMeta (FStringView Relative, FStringView Guid) const
+	{
+		Tree->WriteProjectContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
+	}
+
 	// The Analyze problems whose subject is a sub-asset of the ship.
 	[[nodiscard]] std::vector<FString> PartProblems () const
 	{
@@ -236,6 +266,118 @@ TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsSubEntriesTheirEdgesAndPr
 	ASSERT_EQ(after.size(), 1u);
 	EXPECT_EQ(after[0], FString::Format("{}#part:sail: {}", ShipPath, PartWarning)) << "the vanished part's problem went with it";
 	EXPECT_EQ(hit.Id.Guid, pending.Id.Guid);
+}
+
+// The record's own hard edges to its parts (a model's to its meshes and materials, which pin them when it loads) are kept
+// with the parts by a pending re-save, still resolved, and replaced by the hit's. Seen failing with the rule keeping only the
+// edges the parts declare (as before R-fix): the pending ship had no own edge, so a load of it would pin no part.
+TEST_F(LabelsPendingTest, APendingResultKeepsTheRecordsOwnEdgesToItsKeptParts)
+{
+	ToolRecordsState().bOwnEdges.store(true);
+	Write(ShipV1);
+	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
+	StartRegistry();
+	const std::vector<FString> own = {
+		FString::Format("Parts -> {}#part:hull hard", ShipPath), FString::Format("Parts -> {}#part:mast hard", ShipPath) };
+	ASSERT_EQ(OwnEdges(ShipPath), own);
+
+	Write(ShipV2);
+	Rescan();
+	ASSERT_TRUE(HasAnyFlags(Ship().Flags, ERecordFlags::LabelsPending));
+	EXPECT_EQ(OwnEdges(ShipPath), own) << "kept with the parts, resolved";
+
+	ToolLabels().Set(ShipPath, BytesOf(ShipV2), { FString("hull"), FString("sail") });
+	AnalyzeAgain();
+	EXPECT_EQ(OwnEdges(ShipPath), (std::vector<FString> {
+		FString::Format("Parts -> {}#part:hull hard", ShipPath), FString::Format("Parts -> {}#part:sail hard", ShipPath) }));
+}
+
+// Another asset placed at the path in one pass (the file and its meta replaced by ones with another GUID) is a first import:
+// its pending result inherits none of the parts of the asset that was there. Seen failing with the path alone deciding (as
+// before R-fix): the new asset got the old one's two parts.
+TEST_F(LabelsPendingTest, AnotherAssetAtThePathInheritsNoParts)
+{
+	Write(ShipV1);
+	WriteMeta(ShipRelative, "5d1e7a3b9c0f42d68e1a2b3c4d5e6f70");
+	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
+	StartRegistry();
+	ASSERT_EQ(Labels().size(), 2u);
+	const SGuid before = Ship().Id.Guid;
+
+	Write(ShipV2);
+	WriteMeta(ShipRelative, "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b");
+	Rescan();
+	const SAssetData replaced = Ship();
+	ASSERT_NE(replaced.Id.Guid, before) << "the premise: another asset";
+	EXPECT_TRUE(HasAnyFlags(replaced.Flags, ERecordFlags::LabelsPending));
+	EXPECT_TRUE(Labels().empty()) << "nothing inherited";
+}
+
+// The file and its meta move to another folder and the file is saved in the same pass (a miss): the record of its GUID keeps
+// its parts at the new path, the part's edge to its sibling and the record's own edges spelled at the new path (resolved),
+// and the part's problem under the new subject. Seen failing with the lookup by path alone (as before R-fix): the moved
+// record had no parts.
+TEST_F(LabelsPendingTest, AMoveWithItsMetaAndASaveInOnePassKeepsThePartsAtTheNewPath)
+{
+	constexpr FStringView movedRelative = "Флот/Корабель.rtool";
+	constexpr FStringView movedPath = "/Project/Флот/Корабель.rtool";
+	ToolRecordsState().bOwnEdges.store(true);
+	Write(ShipV1);
+	WriteMeta(ShipRelative, "1c7e0a9b33d24f1e9a6b0c1d2e3f4a5b");
+	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
+	StartRegistry();
+	ASSERT_EQ(Labels().size(), 2u);
+	const SGuid guid = Ship().Id.Guid;
+
+	std::error_code ec;
+	const std::filesystem::path content = Tree->Tree.ProjectContent();
+	std::filesystem::create_directories((content / movedRelative.ToPath()).parent_path(), ec);
+	std::filesystem::rename(content / ShipRelative.ToPath(), content / movedRelative.ToPath(), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	std::filesystem::rename(content / FString::Format("{}.meta", ShipRelative).ToPath(), content / FString::Format("{}.meta", movedRelative).ToPath(), ec);
+	ASSERT_FALSE(ec) << ec.message();
+	Tree->WriteProjectContent(movedRelative, ShipV2);
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
+	ASSERT_TRUE(Settle());
+
+	const CRegistryView& view = Registry->Live();
+	ASSERT_FALSE(view.FindByPath(ShipPath).has_value()) << "the old path is gone";
+	const std::optional<SRecordId> record = view.FindByPath(movedPath);
+	ASSERT_TRUE(record.has_value());
+	SAssetData moved;
+	ASSERT_TRUE(view.GetRecord(*record, moved));
+	EXPECT_EQ(moved.Id.Guid, guid);
+	EXPECT_TRUE(HasAnyFlags(moved.Flags, ERecordFlags::LabelsPending));
+	std::vector<FString> labels;
+	std::vector<FString> partEdges;
+	view.ForEachSubEntry(*record, [&] (SRecordId Sub)
+	{
+		SAssetData data;
+		if (view.GetRecord(Sub, data))
+		{
+			labels.push_back(data.Name);
+		}
+	});
+	view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+	{
+		if (Edge.FromSub != 0u)
+		{
+			partEdges.push_back(FString::Format("{} -> {}{}", Edge.FieldPath, Edge.TargetPath, Edge.To.IsValid() ? "" : " (unresolved)"));
+		}
+	});
+	EXPECT_EQ(labels, (std::vector<FString> { FString("part:hull"), FString("part:mast") }));
+	EXPECT_EQ(partEdges, std::vector<FString> { FString::Format("Parts.1 -> {}#part:hull", movedPath) });
+	EXPECT_EQ(OwnEdges(movedPath), (std::vector<FString> {
+		FString::Format("Parts -> {}#part:hull hard", movedPath), FString::Format("Parts -> {}#part:mast hard", movedPath) }));
+	std::vector<FString> problems;
+	view.ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
+	{
+		if (Source == EProblemSource::Analyze && Subject.Contains(FStringView("#part:")))
+		{
+			problems.push_back(FString::Format("{}: {}", Subject, Diagnostic.Message));
+		}
+	});
+	EXPECT_EQ(problems, std::vector<FString> { FString::Format("{}#part:mast: {}", movedPath, PartWarning) });
 }
 
 // The flag is persisted: a writer's snapshot carries it to the next start, whose scan finds the stamp current and analyzes

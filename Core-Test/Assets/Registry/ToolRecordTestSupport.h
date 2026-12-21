@@ -58,6 +58,9 @@ struct SToolRecordsState
 	// tool's availability under an analysis that saw the other one.
 	std::atomic<bool> bHoldAnalyze { false };
 	std::atomic<uint32> AnalyzesHeld { 0u };
+	// While set, a hit also declares the record's own hard edge to each part (an importer's AddOwnSubAssetEdge: "<file>#part:
+	// <name>", field "Parts"), as a model declares its meshes and materials.
+	std::atomic<bool> bOwnEdges { false };
 
 	void Reset () noexcept
 	{
@@ -68,6 +71,7 @@ struct SToolRecordsState
 		TranslateDelayMs.store(0u);
 		bHoldAnalyze.store(false);
 		AnalyzesHeld.store(0u);
+		bOwnEdges.store(false);
 	}
 };
 
@@ -191,6 +195,13 @@ public:
 				sub.Label = label;
 				sub.SubId = assets::MakeSubId(label);
 				sub.Type = assets::GetReflectedTypeOf(assets::EAssetTypeIndex::Raw);
+				if (ToolRecordsState().bOwnEdges.load(std::memory_order_acquire))
+				{
+					assets::SEdgeDecl& own = Out.Edges.emplace_back();
+					own.TargetPath = FString::Format("{}#{}", In.FileMountPath, label);
+					own.Flags = assets::EDepFlags::Hard | assets::EDepFlags::Declared;
+					own.FieldPath = FString("Parts");
+				}
 				if (i > 0u)
 				{
 					assets::SEdgeDecl& edge = Out.Edges.emplace_back();
