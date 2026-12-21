@@ -135,7 +135,8 @@ enum class EPipeRead : uint8
  * A long-lived child process (SpawnToolProcess): started suspended and assigned to a job that kills it when this process
  * goes and ends it at once on an unhandled exception (never a crash dialog), then resumed, with no window. Both streams are
  * drained into rings of SToolProcessDesc::OutputLines lines each while it runs, so a chatty tool never blocks on a full
- * pipe; stdin is the null device. Any thread; one caller at a time per object.
+ * pipe; stdin is the null device. Any thread, and its members from several threads at once (the tool bridge's exit
+ * watcher waits in WaitExit while the request's thread reads lines and an Abort kills it).
  */
 class IToolProcess          // a long-lived child in a kill-on-close, die-on-unhandled-exception job; both streams drained
 {
@@ -144,11 +145,17 @@ public:
 	// The process's OS id: what IToolPipe::WaitForClient expects, and what a test that kills it names.
 	[[nodiscard]] virtual uint32 GetId () const = 0;
 	[[nodiscard]] virtual bool IsRunning () const = 0;
-	// Its exit code once it has exited, waiting up to TimeoutMs for that (0: a poll); nullopt while it runs.
+	// Its exit code once it has exited, waiting up to TimeoutMs for that (0: a poll); nullopt while it runs. Once it has
+	// exited this also waits for the rest of its output to be read, so that TakeLines then has its last lines: moments, or
+	// about a second when a process outside its job holds its output open (one that inherited it from another
+	// CreateProcess of this process).
 	virtual std::optional<int32> WaitExit (uint32 TimeoutMs) = 0;
-	// Ends it (its job) and returns once it is gone.
+	// Ends it (its job: everything it started too) and returns once it is gone, or after 30 s, which only a process stuck in
+	// the kernel takes (IsRunning then says so); a running one's exit code is then 1.
 	virtual void Kill () = 0;
-	// The lines each stream produced since the last call (the ring's newest OutputLines at most).
+	// Appends to Out the lines each stream produced since the last call (the ring's newest OutputLines at most), oldest
+	// first; an unended last line counts once the stream ends, and a line longer than 64 KiB comes as lines of 64 KiB at
+	// most. After WaitExit or Kill, the last lines are in.
 	virtual void TakeLines (EToolStream Stream, std::vector<FString>& Out) = 0;
 };
 
@@ -163,13 +170,16 @@ public:
 	virtual ~IToolPipe () = default;
 	[[nodiscard]] virtual FStringView GetName () const = 0;   // what the child opens
 	// Waits for the client; true only when the connected client is the process ExpectedPid (a fast client that
-	// connected before the wait counts).
+	// connected before the wait counts). Another client is disconnected; the next call listens again.
 	virtual bool WaitForClient (uint32 ExpectedPid, uint32 TimeoutMs) = 0;
 	// Writes all of Bytes; false when the pipe failed or the other end closed.
 	virtual bool Write (std::span<const uint8> Bytes) = 0;
-	// Reads exactly Out.size() bytes, waiting up to TimeoutMs for them.
+	// Reads exactly Out.size() bytes, waiting up to TimeoutMs for them (UINT32_MAX: no deadline). A read that ends in
+	// Timeout may have taken some of them: the stream is no longer framed.
 	virtual EPipeRead ReadExact (std::span<uint8> Out, uint32 TimeoutMs) = 0;
-	// Closes this end: the child reads EOF.
+	// Closes this end, from any thread: a waiting WaitForClient, Write or ReadExact ends (false, Closed), and the child
+	// reads what was written, then EOF. A Close while another runs returns once that one is done, so a thread whose wait a
+	// Close ended may destroy the pipe at once; otherwise destroy it only once no other thread can still call it.
 	virtual void Close () = 0;
 };
 
@@ -177,7 +187,7 @@ public:
 // (one of that name exists).
 [[nodiscard]] FRT_CORE_API std::unique_ptr<IToolPipe> CreateToolPipe (FStringView Name, FString* OutError = nullptr);
 // Starts Desc's executable as a long-lived tool process (see IToolProcess); null, with the reason, when it cannot start, or
-// when its job cannot be made or assigned (a long-lived tool never runs without one: the child is killed first). Desc's
+// when its job cannot be made or it cannot be created in it (a long-lived tool never exists outside one). Desc's
 // TimeoutMs is RunToolProcess's alone.
 [[nodiscard]] FRT_CORE_API std::unique_ptr<IToolProcess> SpawnToolProcess (const SToolProcessDesc& Desc, FString* OutError = nullptr);
 

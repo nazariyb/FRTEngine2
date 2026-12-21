@@ -167,8 +167,8 @@ public:
 	 */
 	void SetToolForTest (IExternalTool* Tool);
 	// Tests (dev only): auto-detect looks in Roots instead of the platform's Program Files and Steam folders (and, with its
-	// ExeOverride, locates every tool there; SToolLocatorRoots); nullopt gives the platform's back. Located state is dropped.
-	// Owner thread.
+	// ExeOverride, locates every tool there; SToolLocatorRoots); nullopt gives the platform's back. A tool located before is
+	// located again at once in the new roots (a change of its answer bumps the generation). Owner thread.
 	void SetLocatorRootsForTest (std::optional<SToolLocatorRoots> Roots);
 	// Tests (dev only): kills every process of every tool, as a crash would, and returns how many it ended.
 	uint32 KillProcessesForTest ();
