@@ -311,8 +311,9 @@ protected:
 		ASSERT_TRUE(Settle());
 	}
 
-	// A build service and its pending-label resolver.
-	CBuildService& StartService ()
+	// A build service and its pending-label resolver; null, with the failure added, when none could be made (a BuildState or
+	// journal file that cannot be opened): the caller asserts before it uses one.
+	[[nodiscard]] CBuildService* StartService ()
 	{
 		SBuildServiceDesc desc;
 		desc.Ddc = &Ddc;
@@ -325,10 +326,14 @@ protected:
 		desc.bWriter = true;
 		FString error;
 		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
-		EXPECT_NE(service, nullptr) << error.CStr();
+		if (service == nullptr)
+		{
+			ADD_FAILURE() << "no build service: " << error.CStr();
+			return nullptr;
+		}
 		Services.push_back(std::move(service));
 		Resolver.emplace(*Registry, *Services.back());
-		return *Services.back();
+		return Services.back().get();
 	}
 
 	void EndServices ()
@@ -475,7 +480,9 @@ TEST_F(BlenderEndToEndTest, AFirstImportWaitsForItsExportThenGetsItsLabelsAndBui
 	StartRegistry();
 	ASSERT_TRUE(HasAnyFlags(FlagsOf(MainPath), ERecordFlags::LabelsPending));
 	ASSERT_EQ(SubEntryCount(MainPath), 0u);
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	ASSERT_TRUE(Resolve());
 	EXPECT_FALSE(HasAnyFlags(FlagsOf(MainPath), ERecordFlags::LabelsPending));
 	EXPECT_GT(SubEntryCount(MainPath), 4u) << "mesh:#flat, the default material and the export's own";
@@ -506,7 +513,9 @@ TEST_F(BlenderEndToEndTest, TheDeterminismCheckOfABlendEitherPassesOrIsBuild002W
 		}
 	}
 	StartRegistry();
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	{
 		// lib.blend first: the check's first build follows another export of its process.
 		FString failure;
@@ -556,7 +565,9 @@ TEST_F(BlenderEndToEndTest, ALinkedLibrarysEditExportsTheModelAgainWithExactlyTh
 	StartRegistry();
 	std::vector<uint8> a;
 	{
-		CBuildService& service = StartService();
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
 		ASSERT_TRUE(Resolve());
 		FString failure;
 		ASSERT_EQ(Build(service, IdOf(MainPath), &failure), EEnsureResult::Ready) << failure.CStr();
@@ -569,7 +580,9 @@ TEST_F(BlenderEndToEndTest, ALinkedLibrarysEditExportsTheModelAgainWithExactlyTh
 	Rescan({ LibPath });
 	std::vector<uint8> b;
 	{
-		CBuildService& service = StartService();
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
 		FString failure;
 		ASSERT_EQ(Build(service, IdOf(MainPath), &failure), EEnsureResult::Ready) << failure.CStr();
 		EXPECT_EQ(service.GetCounters().Translated, 1u) << "main.blend exported again (its library is a Build:File input)";
@@ -614,7 +627,9 @@ TEST_F(BlenderEndToEndTest, AViewportOnlySaveExportsAgainAndBuildsNothingDownstr
 	StartRegistry();
 	std::vector<SAssetId64> steps;
 	{
-		CBuildService& service = StartService();
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
 		ASSERT_TRUE(Resolve());
 		const CRegistryView& view = Registry->Live();
 		const std::optional<SRecordId> record = view.FindByPath(MainPath);
@@ -638,7 +653,9 @@ TEST_F(BlenderEndToEndTest, AViewportOnlySaveExportsAgainAndBuildsNothingDownstr
 	}
 	Replace("main.blend", "B/main.blend");
 	Rescan({ MainPath });
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	for (const SAssetId64 id : steps)
 	{
 		FString failure;
@@ -704,7 +721,9 @@ TEST_F(BlenderEndToEndTest, ABlenderKilledDuringAnExportLosesNoRequest)
 	};
 	SetToolBridgeTestHooks(std::move(hooks));
 	StartRegistry();
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	// The three first imports' exports queued at once behind the one process (the resolver's ResolveNow asks for each), then
 	// the models built from them.
 	ASSERT_TRUE(Resolve());
@@ -750,7 +769,9 @@ TEST_F(BlenderEndToEndTest, AMissingFileCreatedOrACacheEditedExportsAgainAndAnOu
 	ASSERT_FALSE(cacheName.IsEmpty());
 	StartRegistry();
 	{
-		CBuildService& service = StartService();
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
 		ASSERT_TRUE(Resolve());   // the first imports' labels (outside.blend's export fails: IMP012)
 		FString failure;
 		ASSERT_EQ(Build(service, IdOf("/Project/missing.blend"), &failure), EEnsureResult::Ready) << failure.CStr();
@@ -775,7 +796,9 @@ TEST_F(BlenderEndToEndTest, AMissingFileCreatedOrACacheEditedExportsAgainAndAnOu
 		ASSERT_TRUE(test::RenameWithRetry(temporary, ContentPath(cacheName.View()), &error)) << error.CStr();
 	}
 	Rescan({ "/Project/textures/missing_missing.png", MountPathOf(cacheName.View()).View() });
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	FString failure;
 	ASSERT_EQ(Build(service, IdOf("/Project/missing.blend"), &failure), EEnsureResult::Ready) << failure.CStr();
 	EXPECT_EQ(service.GetCounters().Translated, 1u) << "the created image's model exported again";
@@ -795,7 +818,9 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 		Copy(texture);
 	}
 	StartRegistry();
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	ASSERT_TRUE(Resolve());
 	FString failure;
 	ASSERT_EQ(Build(service, IdOf(MainPath), &failure), EEnsureResult::Ready) << failure.CStr();
@@ -843,7 +868,9 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/main_color.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
 		.value_or(std::vector<uint8>())));
 	Rescan({ "/Project/textures/main_color.png" });
-	CBuildService& again = StartService();
+	CBuildService* const againStarted = StartService();
+	ASSERT_NE(againStarted, nullptr);
+	CBuildService& again = *againStarted;
 	ASSERT_EQ(Build(again, color, &failure), EEnsureResult::Ready) << failure.CStr();
 	ASSERT_EQ(Build(again, IdOf(MainPath), &failure), EEnsureResult::Ready) << failure.CStr();
 	EXPECT_EQ(again.GetCounters().Builds, 1u) << "the texture alone";
@@ -867,7 +894,9 @@ TEST_F(BlenderEndToEndTest, QuiesceDuringAnExportKillsItAndTheTranslateCommitsNo
 	hooks.OnBeforeSend = [&bSent] (uint32 /*ProcessId*/) { bSent.store(true); };
 	SetToolBridgeTestHooks(std::move(hooks));
 	StartRegistry();
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	service.SetQuiesceWindowForTest(1.0);
 	const SAssetId64 lib = IdOf(LibPath);
 	ASSERT_EQ(service.EnsureTranslate(lib, EBuildPriority::Escalated), EEnsureResult::Building);
@@ -933,7 +962,9 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 	}
 	const double analyze = seconds(start);
 
-	CBuildService& service = StartService();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
 	start = clock::now();
 	const bool bResolved = Resolver->ResolveNow(1800.0);
 	ASSERT_TRUE(Settle());
