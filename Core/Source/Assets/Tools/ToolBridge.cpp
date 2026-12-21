@@ -186,6 +186,7 @@ enum class EStart : uint8
 enum class ESend : uint8
 {
 	Replied,    // the tool replied (exported or failed)
+	Unsendable, // the request cannot be framed (over ToolFrameMaxBytes): nothing written, the process untouched
 	Dead,       // the process was gone before the request was written: restart, no crash counted
 	Crashed,    // it ended after the request was written
 	TimedOut,   // killed by the timeout
@@ -737,6 +738,12 @@ struct CToolBridge::SImpl
 	ESend Send (SProcess& Process, const SToolRequest& Request, uint64 Epoch, bool bFirstSend, SToolReply& OutReply, std::filesystem::path& OutDir,
 		FString& OutWhy)
 	{
+#if FRT_WITH_DEV_TOOLS
+		if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnBeforeSend)
+		{
+			hooks->OnBeforeSend(Process.ProcessId);
+		}
+#endif
 		if (Process.bExited.load(std::memory_order_acquire) || !Process.Process->IsRunning())
 		{
 			return ESend::Dead;
@@ -769,10 +776,20 @@ struct CToolBridge::SImpl
 #else
 		(void)bFirstSend;
 #endif
+		const FString frame = WriteToolExport(message);
+		if (frame.IsEmpty() || frame.Len() > ToolFrameMaxBytes)
+		{
+			// The bridge's own limit, not the process's fault: nothing is written, and the process serves the next request.
+			std::error_code ec;
+			std::filesystem::remove_all(OutDir, ec);
+			OutWhy = FString::Format("{}'s request for {} is {} bytes, over the pipe protocol's {} MiB frame: it was not sent", ToolName(), Request.Source,
+				frame.Len(), ToolFrameMaxBytes / (1024u * 1024u));
+			return ESend::Unsendable;
+		}
 		Process.TakeLines();   // what it said while idle is no request's
 		Process.PendingOut.clear();
 		Process.PendingErr.clear();
-		if (!WriteToolFrame(*Process.Pipe, WriteToolExport(message).View()))
+		if (!WriteToolFrame(*Process.Pipe, frame.View()))
 		{
 			return IsAborted(Epoch) ? ESend::Aborted : ESend::Dead;
 		}
@@ -1088,8 +1105,8 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		}
 	}
 
-	std::vector<FString> crashes;    // each ended process's text
-	uint32 deadRestarts = 0u;
+	std::vector<FString> crashes;    // each process's text that ended after the request was written to it
+	std::vector<FString> deadEnds;   // each process's text found ended before the request was written
 	bool bFirstSend = true;
 	for (;;)
 	{
@@ -1143,10 +1160,15 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		{
 		case ESend::Replied:
 			break;
+		case ESend::Unsendable:
+			s.Release(process, false);
+			Out.Log = std::move(why);
+			return EBuildResult::Failed;
 		case ESend::Dead:
 		{
 			// Found dead before the request was written (killed while idle): replaced, no crash counted (decision 18). Twice
-			// in a row is no longer chance: the second is a crash.
+			// in a row is no longer chance, and the request fails - but never as a crash (bCrashed): no process received
+			// it, so it cannot be the file's, and the step must not be refused for the session.
 			{
 				const std::lock_guard lock(s.Mutex);
 				if (process->bListed)
@@ -1155,13 +1177,14 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 				}
 			}
 			s.Finalize(*process, 0u, false);
-			if (++deadRestarts <= 1u)
+			deadEnds.push_back(s.DescribeEnd(*process, "was gone before the request was written"));
+			if (deadEnds.size() <= 1u)
 			{
 				continue;
 			}
-			crashes.push_back(s.DescribeEnd(*process, "was gone before the request was written"));
-			Out.bCrashed = true;
-			Out.Log = FString::Join(crashes, "\n");
+			crashes.insert(crashes.end(), deadEnds.begin(), deadEnds.end());
+			Out.Log = FString::Format("{}\n{} could not send the request for {}: each process it took had ended before the request was written",
+				FString::Join(crashes, "\n"), s.ToolName(), Request.Source);
 			return EBuildResult::Failed;
 		}
 		case ESend::Aborted:

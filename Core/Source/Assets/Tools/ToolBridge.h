@@ -42,7 +42,8 @@
  * - **A crash** - EOF on the pipe or the process's exit after the request was written - is retried once in a fresh
  *   process; a second one fails the request with bCrashed, the last 50 lines of both processes and the first 50 lines of
  *   each crash report the tool wrote into its temporary folder (Blender's "<file>.crash.txt"). A process found dead before
- *   the request was written (killed while idle) is replaced without counting a crash.
+ *   the request was written (killed while idle) is replaced without counting a crash; a second one in the same request
+ *   fails it, never with bCrashed (no process received it). A request too large for one frame fails without being sent.
  * - **A hang**: TimeoutMs after the request was sent the process is killed and the request fails with its last 50 lines,
  *   without a retry; the next request starts a fresh process.
  * - **Idleness**: the bridge's own thread waits on a condition variable with a deadline (no poll). IdleExitMs after a
@@ -180,6 +181,8 @@ private:
  * - OnIdleClose: the idle thread, holding the dispatch lock, about to close the processes whose idle time ran out (the
  *   request-8 hook of S0's hand-off): a request a test submits here must start a new process and be served.
  * - OnRunEntered: a Run or EnsureIdentity, before it takes the dispatch lock.
+ * - OnBeforeSend: a Run, holding its process (its OS id), before it looks whether the process still runs and writes the
+ *   request: a test that ends the process here has it found dead before the write.
  * Hooks run on the bridge's threads and must not call the bridge back on the same thread.
  */
 struct SToolBridgeTestHooks
@@ -188,6 +191,7 @@ struct SToolBridgeTestHooks
 	std::function<void (uint32 ProcessId, FStringView PipeName)> OnSpawned;
 	std::function<void ()> OnIdleClose;
 	std::function<void ()> OnRunEntered;
+	std::function<void (uint32 ProcessId)> OnBeforeSend;
 };
 // Sets every bridge's hooks; CExternalTools::ResetForTest gives the defaults back.
 FRT_CORE_API void SetToolBridgeTestHooks (SToolBridgeTestHooks Hooks);

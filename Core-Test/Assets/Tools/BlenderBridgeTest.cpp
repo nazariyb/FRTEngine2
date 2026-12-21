@@ -57,6 +57,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -370,6 +371,48 @@ TEST_F(BlenderBridgeTest, AProcessKilledWhileIdleIsReplacedWithoutACrash)
 	EXPECT_EQ(Counters().Starts, 2u);
 	EXPECT_EQ(Counters().Retries, 0u) << "a process killed while idle is no crash of the request";
 	EXPECT_EQ(Fake->GetExports(), 2u);
+}
+
+// Decision 18 [42]: a request no process received is never a crash - two processes found ended before the write (each
+// killed at the hook, as an idle process dies) fail the request without bCrashed, so the step is not refused for the
+// session, and the tool stays available; a request too large for one frame (over 64 MiB) fails without being sent, and
+// its process serves the next request untouched. Seen failing: before the fix the two ended processes set bCrashed, and
+// the oversized request was taken for a dead process, killing two healthy ones (starts 4) and setting bCrashed too.
+TEST_F(BlenderBridgeTest, ARequestNoProcessReceivedIsNeverACrash)
+{
+	const auto sends = std::make_shared<std::atomic<uint32>>(0u);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnBeforeSend = [sends] (uint32 ProcessId)
+	{
+		if (sends->fetch_add(1u) < 2u)
+		{
+			(void)TerminateById(ProcessId);
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	EXPECT_FALSE(result.bCrashed) << "no process received it: " << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains("was gone before the request was written")) << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains("could not send the request")) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Fake->GetExports(), 0u) << "neither process received it";
+	EXPECT_EQ(Counters().Retries, 0u);
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 3u);
+
+	SToolRequest huge = MakeRequest(Source);
+	const std::string bytes(ToolFrameMaxBytes, 'x');
+	huge.Settings.emplace_back("Huge", FString(bytes.data(), bytes.size()));
+	EXPECT_EQ(CExternalTools::Get().Run(huge, result), EBuildResult::Failed);
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_TRUE(result.Log.Contains("over the pipe protocol's 64 MiB frame")) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 3u) << "its process was not touched";
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 3u) << "and served the next request";
+	EXPECT_EQ(Counters().Kills, 0u);
 }
 
 // Decision 18 [42]: a tool that cannot start twice is unavailable after exactly two starts; the generation rises, the
