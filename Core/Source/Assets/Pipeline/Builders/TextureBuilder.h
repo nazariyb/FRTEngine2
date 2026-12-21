@@ -13,6 +13,13 @@
  * `variant:<Space>` sub-asset in that space. Registered in dev hosts and AssetTool (Pipeline/BuilderRegistry.cpp) once
  * its BuilderVersions.inl row exists.
  *
+ * Its input (M9c decision 11): the source's bytes (ReadSource) when the record has no Translate step; when it has one
+ * (IBuildContext::HasTranslate: a Texture.Krita record, a model's), the record's translated image (TranslatedImage.h) -
+ * `Image` for the main asset and its variants, `Image:<label>` for an `image:<label>` sub-asset (a model's embedded image,
+ * decision 46) - read through ReadTranslatedImage: a FromSettings image builds with the record's settings, any other space
+ * with the Texture defaults (Mips Box, MaxSize 0, Compression None) in that space. A PSD source decodes through the PSD
+ * composite reader (TextureKernel.h, PsdKernel.h); a composite it refuses fails with IMP011 (decision 10).
+ *
  * S0b declares it; K8 implements it (TextureBuilder.cpp).
  */
 namespace frt::assets

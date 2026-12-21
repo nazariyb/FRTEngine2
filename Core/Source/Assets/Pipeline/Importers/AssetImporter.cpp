@@ -324,11 +324,13 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetRawImporter(),
 		&importers::GetDocumentImporter(),
 		&importers::GetCsvTableImporter(),
+		&importers::GetPsdImporter(),
+		&importers::GetKritaImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 7u;
+constexpr uint32 ImporterCount = 9u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)

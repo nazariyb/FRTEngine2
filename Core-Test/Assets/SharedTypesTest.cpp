@@ -516,15 +516,15 @@ TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
 	ASSERT_NE(FindImporter("Texture.Psd"), nullptr);
 	ASSERT_NE(FindImporter("Texture.Krita"), nullptr);
 	ASSERT_NE(FindImporter("Model.Blender"), nullptr);
-	EXPECT_FALSE(FindImporter("Texture.Psd")->bAvailable);
-	EXPECT_FALSE(FindImporter("Texture.Krita")->bAvailable);
+	EXPECT_TRUE(FindImporter("Texture.Psd")->bAvailable);   // M9c piece X
+	EXPECT_TRUE(FindImporter("Texture.Krita")->bAvailable);   // M9c piece X
 	EXPECT_FALSE(FindImporter("Model.Blender")->bAvailable);
 	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->bAvailable);   // M5: CSV tables, claimed through a rule or a meta only
 	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
-	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "<none>");
-	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "<none>");
-	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "<none>");
+	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "Texture.Psd");
+	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "Texture.Krita");
+	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "Texture.Krita");
 	EXPECT_EQ(ImporterNameForFile("Ship.blend"), "<none>");
 	EXPECT_EQ(ImporterNameForFile("Ammo.csv"), "<none>");
 

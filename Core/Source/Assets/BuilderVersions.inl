@@ -121,12 +121,31 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // copy layout, one chunk a mip, a band of one or the tail. The sources are the builder, the texture kernel (the decoder's
 // TU and the mip filter, the sRGB tables), the texture formats (the chunk plan, the footprints, the header's codec and the
 // variant labels, which decide a variant's space), the cooked container's writer and the decoder itself (stb_image, the
-// output-affecting third-party code, §7.3 "Versions are composite").
-FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
+// output-affecting third-party code, §7.3 "Versions are composite"). M9c (piece X, decisions 9-11, 46, 56): the PSD composite
+// reader (PsdKernel; stb's PSD path compiled out), the translated image a record with a Translate step builds from
+// (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
+// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule).
+FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
 	"Core/Source/Assets/Types/TextureTypes.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"ThirdParty/Stb/stb_image.h")
+
+// The Texture.Krita importer's Translate step (M9c piece X, decisions 5-8): a `.kra` or `.ora` archive's root mergedimage.png,
+// extracted byte for byte (its CRC-32 checked) into the record's translated image `Image`, which its Texture steps decode
+// with the record's settings (DDC bucket Intermediate; the build service keys it by this row, ImporterTable's TranslateBuilder
+// column). The sources are the step (KritaTranslate.*: the importer's Analyze and its reads are KritaImporter.cpp's, in no
+// row), the zip reader, the CRC, the translated image's format and the inflate (stb_image's zlib, the output-affecting
+// third-party code, §7.3 "Versions are composite").
+FRT_BUILDER("Translate:Texture.Krita", "9880d65ccba94deba445997d6d8998c8", "d3032e183d311f87",
+	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
+	"Core/Source/Assets/Pipeline/ZipRead.*;"
+	"Core/Source/Hash/Crc32.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
 	"ThirdParty/Stb/stb_image.h")
 
 // The Model.Gltf importer's Translate step (M9a piece K9b, decisions 10-15, 18, 48): Assimp once per source change through
