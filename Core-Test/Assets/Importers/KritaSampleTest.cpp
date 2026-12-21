@@ -14,7 +14,9 @@
 // Each file is judged alone: its checks run in a lambda of their own, so a fatal check of one file (an ASSERT) ends that
 // file's checks only, the others are still judged and the counts still printed.
 // Without Krita the test skips with "Krita not found: <why>", which fails the gate on PC-ROG in Debug and Development
-// (decision 54; the orchestrator reads every skip's reason from the XML report).
+// (decision 54; the orchestrator reads every skip's reason from the XML report). While Steam updates Krita (its app manifest's
+// StateFlags not 4, the rule verify's steam_state keeps for Blender) it skips with "Steam is updating Krita (...)" instead:
+// its files may be changing under the reads.
 // Seen failing (Development, 2026-12-21): with KritaTranslate.h's KritaMergedImageName "mergedimage.PNG" every template was IMP011
 // ("0 with a root mergedimage.png ... 32 without") and the at-least-one checks failed; with the decode cap at 0 texels, "0
 // decoded" failed the decode check; with the Steam folder looked for as "Krita-gone" the test skipped with "Krita not found: no
@@ -24,9 +26,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "ImporterTestUtils.h"
@@ -59,8 +64,51 @@ constexpr uint64 DecodeMaxTexels = FRT_BUILD_DEBUG ? 4096ull * 4096ull : ~0ull;
 // Where Krita keeps its templates below a Steam library.
 const std::filesystem::path KritaTemplates = std::filesystem::path("steamapps") / "common" / "Krita" / "krita" / "share" / "krita" / "templates";
 
-// The templates folder of the first Steam library that has one; else nullopt and Why says what was looked at.
-std::optional<std::filesystem::path> FindKritaTemplates (FString& Why)
+// Steam's state of the Krita a library installed (its steamapps/appmanifest_*.acf whose "installdir" is "Krita"): the
+// manifest's "StateFlags" (4: fully installed; anything else an update pending or running, which may be replacing the very
+// files read here - the brief's machine section: "Steam updates Blender and Krita by itself"), and the manifest's name; nullopt
+// when no manifest of that library names Krita (a copy Steam does not manage).
+std::optional<std::pair<uint32, FString>> ReadKritaSteamState (const std::filesystem::path& Library)
+{
+	// One quoted value of an .acf's "Key" "Value" line (a flat search: the keys read here occur once in an app manifest).
+	const auto value = [] (const std::string& Text, const char* Key) -> std::optional<std::string>
+	{
+		const std::string quoted = std::string("\"") + Key + "\"";
+		size_t at = Text.find(quoted);
+		at = at == std::string::npos ? at : Text.find('"', at + quoted.size());
+		const size_t end = at == std::string::npos ? at : Text.find('"', at + 1u);
+		return end == std::string::npos ? std::nullopt : std::optional<std::string>(Text.substr(at + 1u, end - at - 1u));
+	};
+	std::error_code ec;
+	std::vector<std::filesystem::path> manifests;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(Library / "steamapps", ec))
+	{
+		const FString name = FString::FromPath(entry.path().filename());
+		if (name.View().StartsWith("appmanifest_") && name.View().EndsWith(".acf"))
+		{
+			manifests.push_back(entry.path());
+		}
+	}
+	std::sort(manifests.begin(), manifests.end());
+	for (const std::filesystem::path& manifest : manifests)
+	{
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(manifest);
+		const std::string text = bytes.has_value() ? std::string(bytes->begin(), bytes->end()) : std::string();
+		const std::optional<std::string> folder = value(text, "installdir");
+		if (!folder.has_value() || !FStringView(folder->c_str()).Equals<ESearchCase::IgnoreCaseAscii>("Krita"))
+		{
+			continue;
+		}
+		const std::optional<std::string> flags = value(text, "StateFlags");
+		return std::pair<uint32, FString>(flags.has_value() ? static_cast<uint32>(std::strtoul(flags->c_str(), nullptr, 10)) : 0u,
+			FString::FromPath(manifest.filename()));
+	}
+	return std::nullopt;
+}
+
+// The templates folder of the first Steam library that has one; else nullopt and Why says what was looked at. Library: that
+// Steam library.
+std::optional<std::filesystem::path> FindKritaTemplates (FString& Why, std::filesystem::path* Library = nullptr)
 {
 	const std::optional<std::filesystem::path> steam = platform::FindSteamRoot();
 	if (!steam.has_value())
@@ -75,6 +123,10 @@ std::optional<std::filesystem::path> FindKritaTemplates (FString& Why)
 		std::error_code ec;
 		if (std::filesystem::is_directory(templates, ec))
 		{
+			if (Library != nullptr)
+			{
+				*Library = library;
+			}
 			return templates;
 		}
 		looked += looked.IsEmpty() ? FString::FromPath(templates) : ", " + FString::FromPath(templates);
@@ -174,10 +226,18 @@ FString Describe (std::span<const SDiagnostic> Diagnostics)
 TEST(KritaSampleTest, EveryKritaTemplateIsATextureOrIsImp011OnItsOwn)
 {
 	FString why;
-	const std::optional<std::filesystem::path> templates = FindKritaTemplates(why);
+	std::filesystem::path library;
+	const std::optional<std::filesystem::path> templates = FindKritaTemplates(why, &library);
 	if (!templates.has_value())
 	{
 		GTEST_SKIP() << "Krita not found: " << why.CStr();
+	}
+	// Never while Steam updates Krita: its files may be half written or gone, which would read as an importer's fault. A reason
+	// of its own, which the orchestrator tells from "Krita not found".
+	if (const std::optional<std::pair<uint32, FString>> steam = ReadKritaSteamState(library); steam.has_value() && steam->first != 4u)
+	{
+		GTEST_SKIP() << "Steam is updating Krita (" << steam->second.CStr() << ": StateFlags " << steam->first << ", not 4): its templates are not "
+			"read meanwhile; run the test again once the update is done";
 	}
 	const std::vector<std::filesystem::path> files = ListKritaFiles(*templates);
 	ASSERT_FALSE(files.empty()) << "Krita's templates folder holds no .source/*.kra file: " << FString::FromPath(*templates).CStr();
