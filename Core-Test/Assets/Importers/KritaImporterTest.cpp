@@ -3,7 +3,8 @@
 // - `.kra` and `.ora` are claimed by Texture.Krita (frt.TextureSettings, the Translate step Translate:Texture.Krita) and give the
 //   Texture importer's record: Width, Height, Channels and HasAlpha from the merged PNG's header (GetImageInfo, the `.png`'s
 //   reader) - stored, or a bounded inflate whatever the blocks (Huffman, stored ones across 96 KiB of data, an empty first one),
-//   or the whole entry when the bounded data does not decide - one `variant:<Space>` sub-asset per Settings.Variants name,
+//   or the whole entry when the bounded data does not decide - also behind a ZIP64 end record that starts before the first
+//   tail (two longer reads) - one `variant:<Space>` sub-asset per Settings.Variants name,
 //   the Texture builder for the image and each variant, and ContentHash nullopt;
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
@@ -209,6 +210,21 @@ TEST(KritaImporterTest, AnalyzeGivesTheMergedPngsHeaderFactsHoweverItIsStored)
 		tree.WriteBinary(c.Name, c.Bytes);
 		const SAnalyzeResult result = tree.Analyze(c.Name);
 		ExpectTags(result, c.Width, c.Height, 4, true);
+		EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	}
+
+	// A ZIP64 end record with extensible data behind a 65535-byte comment: it starts before the first tail, so the tail is read
+	// twice more (the record, then its directory).
+	{
+		SCOPED_TRACE("Zip64 behind a comment.kra");
+		test::SZipSpec spec;
+		spec.Entries = test::MakeKraEntries(std::span<const uint8>(little), test::EZipEncoding::FixedHuffman);
+		spec.bZip64End = true;
+		spec.Zip64ExtensibleBytes = 1u;
+		spec.Comment.assign(65535u, uint8('c'));
+		tree.WriteBinary("Zip64 behind a comment.kra", test::MakeZip(spec));
+		const SAnalyzeResult result = tree.Analyze("Zip64 behind a comment.kra");
+		ExpectTags(result, 30, 20, 4, true);
 		EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
 	}
 

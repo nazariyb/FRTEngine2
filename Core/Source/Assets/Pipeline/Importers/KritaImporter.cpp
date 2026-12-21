@@ -179,17 +179,22 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		return EArchive::Fault;
 	}
 	SZipDirectory directory;
-	if (!ReadZipDirectory(tail, size, directory, Error))
+	// A directory before the tail asks for a longer one; a ZIP64 end record before it asks first for itself, and then its
+	// directory may ask again. Each ask is longer than the last and bounded (ReadZipDirectory refuses past
+	// ZipDirectoryMaxBytes), so this reads at most twice more.
+	bool bDirectory = ReadZipDirectory(tail, size, directory, Error);
+	while (!bDirectory && directory.TailBytesNeeded > tail.size() && directory.TailBytesNeeded <= size)
 	{
-		if (directory.TailBytesNeeded <= tail.size() || directory.TailBytesNeeded > size)
-		{
-			return EArchive::Fault;
-		}
 		const uint64 longer = directory.TailBytesNeeded;
-		if (!Reads.Read(size - longer, longer, tail, Error) || !ReadZipDirectory(tail, size, directory, Error))
+		if (!Reads.Read(size - longer, longer, tail, Error))
 		{
 			return EArchive::Fault;
 		}
+		bDirectory = ReadZipDirectory(tail, size, directory, Error);
+	}
+	if (!bDirectory)
+	{
+		return EArchive::Fault;
 	}
 	uint32 count = 0u;
 	const SZipEntry* const merged = FindKritaMergedImage(directory, count);

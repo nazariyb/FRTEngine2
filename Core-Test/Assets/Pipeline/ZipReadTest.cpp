@@ -7,7 +7,7 @@
 //   or method differs from the central directory's is a damaged archive;
 // - a ZIP64 end record is honoured; the end record is the last signature whose comment reaches the file's end (a fake one in
 //   a 65535-byte comment is passed over); a central directory that starts before the tail given asks for the longer tail it
-//   needs (TailBytesNeeded) and reads from it;
+//   needs (TailBytesNeeded) and reads from it; a ZIP64 end record before the tail asks for itself, then for its directory;
 // - an end record pointing further back than ZipDirectoryMaxBytes and the tail is refused, never asked for;
 // - the counted records must fill the directory: a second mergedimage.png the end record does not count makes the archive
 //   damaged; a digital signature record that ends the directory exactly is allowed;
@@ -64,19 +64,27 @@ test::SZipEntrySpec Entry (const char* Name, std::vector<uint8> Bytes, test::EZi
 	return entry;
 }
 
-// The directory of a whole archive as the importer reads it: its tail, then the longer tail it asks for when the central
-// directory starts before it.
-SZipDirectory Directory (std::span<const uint8> Archive)
+// The directory of a whole archive as the importer reads it: its tail, then each longer tail it asks for when the central
+// directory or the ZIP64 end record starts before the one given (OutReads: how many reads that took).
+SZipDirectory Directory (std::span<const uint8> Archive, uint32* OutReads = nullptr)
 {
 	SZipDirectory directory;
 	FString error;
-	bool bRead = ReadZipDirectory(Archive.last(static_cast<size_t>(GetZipTailBytes(Archive.size()))), Archive.size(), directory, error);
-	if (!bRead && directory.TailBytesNeeded > 0u)
+	size_t tail = static_cast<size_t>(GetZipTailBytes(Archive.size()));
+	uint32 reads = 1u;
+	bool bRead = ReadZipDirectory(Archive.last(tail), Archive.size(), directory, error);
+	while (!bRead && directory.TailBytesNeeded > tail)
 	{
 		EXPECT_LE(directory.TailBytesNeeded, Archive.size());
-		bRead = ReadZipDirectory(Archive.last(static_cast<size_t>(directory.TailBytesNeeded)), Archive.size(), directory, error);
+		tail = static_cast<size_t>((std::min)(directory.TailBytesNeeded, uint64 { Archive.size() }));
+		++reads;
+		bRead = ReadZipDirectory(Archive.last(tail), Archive.size(), directory, error);
 	}
 	EXPECT_TRUE(bRead) << error.CStr();
+	if (OutReads != nullptr)
+	{
+		*OutReads = reads;
+	}
 	return directory;
 }
 
@@ -211,6 +219,33 @@ TEST(ZipReadTest, AZip64EndRecordIsHonoured)
 	spec.bZip64End = true;
 	const std::vector<uint8> zip = test::MakeZip(spec);
 	const SZipDirectory directory = Directory(zip);
+	EXPECT_TRUE(directory.bZip64);
+	ASSERT_EQ(directory.Entries.size(), spec.Entries.size());
+	uint32 count = 0u;
+	ASSERT_NE(FindKritaMergedImage(directory, count), nullptr);
+	EXPECT_EQ(Extract(zip, *FindKritaMergedImage(directory, count)), png);
+}
+
+// A ZIP64 end record with extensible data behind a maximal comment starts before the first tail: the first call asks for
+// the record, the second (the record read) for its directory before it, the third reads the directory.
+TEST(ZipReadTest, AZip64EndRecordBeforeTheTailAsksForItselfThenForItsDirectory)
+{
+	const std::vector<uint8> png = Png(8u, 8u, 16u);
+	test::SZipSpec spec;
+	spec.Entries = test::MakeKraEntries(std::span<const uint8>(png));
+	spec.bZip64End = true;
+	spec.Zip64ExtensibleBytes = 1u;            // a 57-byte record: it starts one byte before the first tail
+	spec.Comment.assign(65535u, uint8('c'));
+	const std::vector<uint8> zip = test::MakeZip(spec);
+	ASSERT_EQ(GetZipTailBytes(zip.size()), ZipTailMaxBytes);
+	SZipDirectory first;
+	FString error;
+	EXPECT_FALSE(ReadZipDirectory(std::span<const uint8>(zip).last(ZipTailMaxBytes), zip.size(), first, error));
+	EXPECT_EQ(first.TailBytesNeeded, ZipTailMaxBytes + 1u) << error.CStr();
+	EXPECT_TRUE(error.Contains("ZIP64 end record")) << error.CStr();
+	uint32 reads = 0u;
+	const SZipDirectory directory = Directory(zip, &reads);
+	EXPECT_EQ(reads, 3u);
 	EXPECT_TRUE(directory.bZip64);
 	ASSERT_EQ(directory.Entries.size(), spec.Entries.size());
 	uint32 count = 0u;

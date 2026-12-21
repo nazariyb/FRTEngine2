@@ -79,8 +79,9 @@ struct SZipDirectory
 	uint64 DirectoryOffset = 0u;      // the central directory's offset and size in the file
 	uint64 DirectorySize = 0u;
 	bool bZip64 = false;              // the end record named a ZIP64 end record
-	// Set (non-zero) by a ReadZipDirectory that failed because the central directory starts before the tail it was given:
-	// the call succeeds with the file's last TailBytesNeeded bytes instead. 0 for every other failure.
+	// Set (non-zero) by a ReadZipDirectory that failed because the central directory, or the ZIP64 end record, starts before
+	// the tail it was given: call it again with the file's last TailBytesNeeded bytes (more than were given). A call for a
+	// ZIP64 end record can then ask once more, for the directory before the record. 0 for every other failure.
 	uint64 TailBytesNeeded = 0u;
 
 	// The entry named Name exactly (bytes, case and all), the first of several; with OutCount, how many have it.
@@ -106,7 +107,8 @@ enum class EZipRead : uint8
  * says so. The records the end record counts must fill the directory's size (only a digital signature record may follow
  * them): a record it does not count would be an entry other readers see and this one would not. False with OutError saying
  * what is wrong, and Out.TailBytesNeeded set when only more of the file's end is needed
- * (the directory starts before the tail; at most ZipDirectoryMaxBytes of directory).
+ * (the directory or the ZIP64 end record starts before the tail; at most ZipDirectoryMaxBytes of directory): a caller asks
+ * again while that grows, at most twice.
  */
 [[nodiscard]] FRT_CORE_API bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirectory& Out, FString& OutError);
 
