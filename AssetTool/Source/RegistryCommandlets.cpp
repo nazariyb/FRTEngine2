@@ -211,13 +211,17 @@ int32 OpenRegistry (CCommandletContext& Context, FStringView Verb, const SRegist
 	// M9c: the external tools before the first Analyze, whose stamp of a tool importer's file asks the tool's status.
 	Context.ConfigureTools();
 	assets::CDerivedDataCache* ddc = nullptr;
-	if (Options.bDdc)
+	if (Options.bDdc || Options.bDdcIfOpens)
 	{
 		FString error;
 		ddc = Context.GetDdc(&error);
-		if (ddc == nullptr)
+		if (ddc == nullptr && Options.bDdc)
 		{
 			return Context.Fail(ExitInternalError, FString::Format("{}: {}", Verb, error));
+		}
+		if (ddc == nullptr)
+		{
+			Context.Print(FString::Format("{}: no label index of a tool importer is read ({})", Verb, error));
 		}
 	}
 
@@ -344,7 +348,7 @@ int32 RunScan (CCommandletContext& Context)
 	// The host took the mount's writer lock exactly when the run is not read-only (bWritesProject).
 	const bool bWriter = !Context.bReadOnly;
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "scan", { .bWriter = bWriter }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "scan", { .bWriter = bWriter, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -480,7 +484,7 @@ int32 RunStatus (CCommandletContext& Context)
 		return Context.Fail(ExitUsage, "status: takes no arguments");
 	}
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "status", { .bProviders = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "status", { .bProviders = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}

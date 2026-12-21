@@ -314,7 +314,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	}
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, Verb, { .bWriter = bFix, .bLifecycle = true, .bRepairs = bFix }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, Verb, { .bWriter = bFix, .bLifecycle = true, .bRepairs = bFix, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -472,7 +472,7 @@ int32 RunNewMeta (CCommandletContext& Context)
 		return RefuseReadOnly(Context, "new-meta");
 	}
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "new-meta", { .bWriter = true, .bLifecycle = true, .bRepairs = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "new-meta", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -632,7 +632,7 @@ int32 RunMigrate (CCommandletContext& Context)
 	// neither content nor the registry's own Local/Assets files, and rolls no unfinished operation forward.
 	SRegistryRun run;
 	const bool bWriter = !Context.bReadOnly && !bDryRun;
-	if (const int32 result = OpenRegistry(Context, "migrate", { .bWriter = bWriter, .bLifecycle = true, .bRepairs = bWriter }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "migrate", { .bWriter = bWriter, .bLifecycle = true, .bRepairs = bWriter, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -670,7 +670,7 @@ constexpr FStringLiteral ResaveUsage = "resave --metas|--type=<T>|--redirected [
 int32 ResaveDocumentsVerb (CCommandletContext& Context, const assets::SResaveDocumentsOptions& Options, FStringView Mode)
 {
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -774,7 +774,7 @@ int32 RunResave (CCommandletContext& Context)
 	}
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true }, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "resave", { .bWriter = true, .bLifecycle = true, .bRepairs = true, .bDdcIfOpens = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}

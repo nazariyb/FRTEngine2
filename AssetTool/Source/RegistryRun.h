@@ -31,8 +31,13 @@ struct SRegistryOpenOptions
 	bool bRepairs = false;       // the lifecycle repairs (an owner's writing verb); false: it reports only
 	// The registry reads the run's DDC (CCommandletContext::GetDdc): its tree cache, and a tool importer's label index, which
 	// the build service writes there at each export (M9c decision 29) - so build and cook, which resolve pending labels
-	// before they plan (decision 30), see the labels the export found. The other verbs read none, as before M9c.
+	// before they plan (decision 30), see the labels the export found. Required: the verb fails when the DDC cannot open.
 	bool bDdc = false;
+	// The same when the DDC opens, and the registry without one otherwise (as before M9c, with a note): the verbs whose
+	// registry analyzes files and writes its snapshot or reports Analyze's results - scan, status and the meta verbs - so a
+	// .blend analyzed there has the label index's sub-entries (decision 37: an ImporterUnavailable record's, a re-save's)
+	// as in the editor, and a snapshot they write never drops them. The read verbs (query, refs, dump, ...) read none.
+	bool bDdcIfOpens = false;
 };
 
 /**
