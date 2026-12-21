@@ -326,11 +326,12 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetCsvTableImporter(),
 		&importers::GetPsdImporter(),
 		&importers::GetKritaImporter(),
+		&importers::GetBlenderImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 9u;
+constexpr uint32 ImporterCount = 10u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -600,6 +601,13 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		diagnostic.FieldPath = FString::Format("SubAssets.{}.{}", Section, Entry.Key);
 		Result.Diagnostics.push_back(std::move(diagnostic));
 	};
+	// M9c (decision 30; R's observation): a result whose labels this machine does not know yet - LabelsPending, its export not
+	// made, or ImporterUnavailable, its tool missing (or its importer not in this build: AnalyzeFile) - has no sub-entry for an
+	// entry to name, which says nothing of the file: the registry keeps a pending record's parts with their remap edges, and
+	// the labels come with the export. Such an entry is no "the file has no sub-asset"; a malformed one still warns, and an
+	// unavailable result that still has labels (a label index hit) checks its entries against them.
+	const bool bLabelsUnknown = Result.SubEntries.empty()
+		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending) || Result.Status == EImportStatus::ImporterUnavailable);
 	// A sub-asset by its label; a table row also as "row:<key>" (§3.6: a CSV row renamed in its meta, "row:New": "row:Old",
 	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*
@@ -638,7 +646,10 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			}
 			if (sub == nullptr)
 			{
-				warn(entry, "Renamed", FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
+				if (!bLabelsUnknown)
+				{
+					warn(entry, "Renamed", FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
+				}
 				continue;
 			}
 			const uint64 current = sub->SubId != 0u ? sub->SubId : MakeSubId(sub->Label);
@@ -681,7 +692,10 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			const SSubEntryDecl* sub = findSub(entry.Key);
 			if (sub == nullptr)
 			{
-				warn(entry, "Remap", FString::Format("SubAssets.Remap: the file has no sub-asset '{}'", entry.Key));
+				if (!bLabelsUnknown)
+				{
+					warn(entry, "Remap", FString::Format("SubAssets.Remap: the file has no sub-asset '{}'", entry.Key));
+				}
 				continue;
 			}
 			const FString fieldPath = FString("Remap.") + entry.Key;
@@ -724,7 +738,7 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 	{
 		for (const reflect::SDataChild& entry : overrides.GetChildren())
 		{
-			if (findSub(entry.Key) == nullptr)
+			if (findSub(entry.Key) == nullptr && !bLabelsUnknown)
 			{
 				warn(entry, "Overrides", FString::Format("SubAssets.Overrides: the file has no sub-asset '{}'", entry.Key));
 			}

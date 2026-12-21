@@ -616,6 +616,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		context.IsTypeIncluded = &STypeFilter::IsIncluded;
 		context.TreeCache = TreeCache;
 		context.Lookup = View != nullptr ? &lookup : nullptr;
+		context.Mounts = &Mounts;
 		input->Context = &context;
 		if (AnalyzeHook != nullptr)
 		{

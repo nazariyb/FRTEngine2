@@ -74,8 +74,11 @@ struct SDocumentTimings;
  * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
  * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
  * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
- * over the view the Analyze was issued under). Every member may be null: every type included, no cache, no lookups.
- * The registry fills one per file (RunAnalyze); it outlives the call.
+ * over the view the Analyze was issued under), and (M9c) the registry's mount table. Every member may be null: every type
+ * included, no cache, no lookups, no table.
+ * The registry fills one per file (RunAnalyze); it outlives the call. Game code reads the one it is handed and passes it on by
+ * pointer (In.Context), never a copy or one of its own: the struct grows by appending within an ABI version (M9c's Mounts,
+ * §14.7), so a copy made by code built before an append would hand Core fewer bytes than Core reads.
  */
 struct SAnalyzeContext
 {
@@ -84,6 +87,11 @@ struct SAnalyzeContext
 	CTreeCache* TreeCache = nullptr;
 	const reflect::SValidateLookup* Lookup = nullptr;
 	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+	// The registry's mount table (RunAnalyze's; appended, so the members before it keep their offsets), so an Analyze that
+	// stats a file of another mount than its own - Model.Blender's check of the inputs a label index entry records (M9c
+	// decision 28) - finds it in every host, AssetTool's included, where no process-wide table (paths::SetMountTable) is
+	// installed. Immutable, and alive while the registry runs any Analyze, so every worker may read it. Null: none.
+	const CMountTable* Mounts = nullptr;
 
 	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
 };
@@ -238,7 +246,9 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
  *   enter the AnalyzeStamp (Rules.h).
  * A label the file has no sub-entry for, and a malformed entry, is a warning (code 0) naming the meta (MetaFile, as
- * provenance names it) with its line: the rest applies. Safe on workers.
+ * provenance names it) with its line: the rest applies. While the record's labels are unknown - no sub-entry, and
+ * LabelsPending (its export not made) or ImporterUnavailable (its tool missing, or no implementation in this build) - a
+ * label it has no sub-entry for is no warning (M9c, decision 30). Safe on workers.
  */
 FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile);
 

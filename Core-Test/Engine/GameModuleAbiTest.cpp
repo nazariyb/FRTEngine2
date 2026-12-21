@@ -491,12 +491,16 @@ static_assert(sizeof(assets::SImporterDesc) == 80u && alignof(assets::SImporterD
 static_assert(offsetof(assets::SImporterDesc, Name) == 0u && offsetof(assets::SImporterDesc, Extensions) == 16u);
 static_assert(offsetof(assets::SImporterDesc, AnalyzeVersion) == 32u && offsetof(assets::SImporterDesc, MainType) == 48u);
 static_assert(offsetof(assets::SImporterDesc, SettingsType) == 56u && offsetof(assets::SImporterDesc, bAvailable) == 72u);
-static_assert(sizeof(assets::SAnalyzeContext) == 40u);
+// SAnalyzeContext: 48 bytes since M9c's append (log decision 38, an S0 amendment): Mounts after Timings, so a v10 module,
+// which reads a context the registry made, finds every member before it where it was (40 bytes before M9c).
+static_assert(sizeof(assets::SAnalyzeContext) == 48u);   // M9c (append)
 static_assert(offsetof(assets::SAnalyzeContext, FilterUser) == 0u && offsetof(assets::SAnalyzeContext, IsTypeIncluded) == 8u);
 static_assert(offsetof(assets::SAnalyzeContext, TreeCache) == 16u && offsetof(assets::SAnalyzeContext, Lookup) == 24u);
 static_assert(offsetof(assets::SAnalyzeContext, Timings) == 32u);
+static_assert(offsetof(assets::SAnalyzeContext, Mounts) == 40u);   // M9c (append)
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::IsTypeIncluded), bool (*) (const void*, TypeId)>);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Lookup), const SValidateLookup*>);
+static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Mounts), const assets::CMountTable*>);   // M9c (append)
 // SAnalyzeInput: 88 bytes, SourceFile at 56, Context at 80.
 static_assert(sizeof(assets::SAnalyzeInput) == 56u + PathBytes);
 static_assert(offsetof(assets::SAnalyzeInput, FileMountPath) == 0u && offsetof(assets::SAnalyzeInput, Path) == 24u);
