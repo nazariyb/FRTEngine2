@@ -25,8 +25,8 @@
 // - settings: the four of frt.BlenderSettings reach the request by name, resolved; a Model.Gltf/* preset and a For: Model.Gltf
 //   rule apply to a .blend (derived matching, decision 31), while a For: Model.Blender rule never reaches a .gltf;
 // - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33);
-// - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready (R's R-6), and a linked
-//   library's edit reloads the held model's mesh.
+// - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
+//   (R's R-6), and a linked library's edit reloads the held model's mesh.
 // Seen failing: see each case. Dev builds only (the build service, the seams and the fake are dev tools); every wait bounded.
 #include <gtest/gtest.h>
 
@@ -1033,6 +1033,30 @@ TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
 		EXPECT_TRUE(mesh.IsValid());
 		EXPECT_EQ(payload.Mesh.Handle, mesh) << "its Finalize found its own mesh:#flat";
 		EXPECT_EQ(payload.Materials.size(), 3u) << "Hull, Sail and the default";
+	}
+	EXPECT_EQ(ShipExports(), 1u);
+}
+
+// R-6 in deterministic streaming (§8.10; every scripted run streams so, Automation.cpp): the wait finalizes only the loads
+// keyed up to the request it waits for, in issue order, so the restart inside the wait keeps the load's own issue order, and
+// the mesh and materials it walks to order before it. (Seen failing with the restart under a new request's sequence, as
+// RestartInPlace walks: the model and its new dependencies were past the wait's bound, and the load did not complete in 30 s.)
+TEST_F(BlenderImporterLoadTest, ADeterministicBlockingLoadOfAFirstImportBlendModelEndsReady)
+{
+	WriteShip();
+	SetShipExport(false);
+	StartRegistryWithDdc();
+	ASSERT_TRUE(StartRuntime());
+	test::CStreamableTestAccess::Engine(*Manager).SetDeterministic(true, 0u);
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "a first import";
+	const HAsset slot = test::LoadNowWithin(*Manager, IdOf(ShipPath), 30.0);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready) << "the model's load";
+	if (assets::detail::GetState(slot) == EAssetState::Ready)
+	{
+		const auto& payload = *static_cast<const graphics::SRenderModel*>(assets::detail::GetPayload(slot));
+		EXPECT_EQ(payload.Mesh.Handle, Table.Find(IdOf(FString::Format("{}#mesh:#flat", ShipPath).View()))) << "its own mesh:#flat";
+		EXPECT_EQ(payload.Materials.size(), 3u);
 	}
 	EXPECT_EQ(ShipExports(), 1u);
 }
