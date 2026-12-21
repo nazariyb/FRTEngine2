@@ -1375,6 +1375,79 @@ TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPat
 #endif
 }
 
+TEST(GltfTranslateDirectTest, TwoImagesOfOneUriTheResolverHoldsEachGetTheirOwnValueAndLabel)
+{
+	// Decisions 45, 46 (the G fix pass's review finding): Analyze flags Embedded, and GetGltfBuilds names a Texture build for,
+	// every used image the resolver holds, image by image - so two glTF images of one written `uri`, each the base colour of a
+	// material of its own, are two flagged entries, and each needs its own value. Assimp reports both slots by that one `uri`,
+	// so Translate matches a slot to its image through the glTF (GltfMaterialSlotImages), not to the first image of the `uri`:
+	// each slot names its own image's entry, and both values are written. (Seen failing with the match by image turned off, so
+	// the first image of the `uri` answered every slot: the second material's slot named image:A; with the pass over the
+	// images no slot named turned off too - ad5cb2f1's code - Image:B, whose Texture build Analyze names, was not written
+	// either, a BUILD001 in the cook.)
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Translate step is a dev tool";
+#else
+	SEmbeddedGltfSpec spec;
+	spec.Images = { { "A", SImageSpec::EForm::File, {}, FString("textures/written.png") },
+		{ "B", SImageSpec::EForm::File, {}, FString("textures/written.png") } };
+	spec.Materials.resize(2u);
+	spec.Materials[0].Name = "First";
+	spec.Materials[0].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
+	spec.Materials[1].Name = "Second";
+	spec.Materials[1].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 1;
+	spec.Drawn = { 0, 1 };
+	CMemorySource files;
+	files.Root = WriteEmbeddedGltf(spec, false, files.Files["Export/buffer.bin"]);
+	const std::vector<uint8> written = MakeColourPng(7u, 8u, 9u);
+
+	class CExportResolver final : public IGltfSlotResolver
+	{
+	public:
+		explicit CExportResolver (const std::vector<uint8>& InWritten) : Written(InWritten) {}
+		SGltfSlotImage ResolveImage (FStringView Uri, FStringView /*DecodedUri*/) override
+		{
+			++Asked;
+			SGltfSlotImage image;
+			if (Uri == "textures/written.png")
+			{
+				image.Kind = SGltfSlotImage::EKind::Embedded;
+				image.Bytes = Written;
+			}
+			return image;
+		}
+		const std::vector<uint8>& Written;
+		uint32 Asked = 0u;
+	} slots(written);
+
+	CDirectContext context({}, "/Project/Сцена/Scene.blend", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	SBuildOutputs outputs;
+	const SResolvedSettings settings;
+	ASSERT_EQ(TranslateGltf(context, SGltfTranslateInput { settings, files, slots, "Export/Scene.gltf", "/Project/Сцена/Scene.blend" }, outputs),
+		EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
+	EXPECT_EQ(slots.Asked, 2u) << "once per slot, and no image left unasked";
+	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:A"), FString("Image:B") }));
+	for (const char* const name : { "Image:A", "Image:B" })
+	{
+		const SBuildOutputValue* const value = FindValue(outputs, name);
+		ASSERT_NE(value, nullptr) << name;
+		const std::optional<STranslatedImage> translated = ReadTranslatedImage(value->Bytes);
+		ASSERT_TRUE(translated.has_value()) << name;
+		EXPECT_EQ(translated->Space, ETranslatedImageSpace::Srgb) << name;
+		EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), written) << name;
+	}
+	const SIntermediate read = ReadIntermediate(FindValue(outputs, ModelIntermediateValue)->Bytes);
+	ASSERT_EQ(read.Value.Materials.size(), 3u);
+	for (const auto& [m, label] : { std::pair<uint32, const char*> { 0u, "image:A" }, std::pair<uint32, const char*> { 1u, "image:B" } })
+	{
+		const SModelMaterial& material = read.Value.Materials[m];
+		EXPECT_EQ(material.SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString("/Project/Сцена/Scene.blend")) << m;
+		EXPECT_EQ(material.SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)], FString(label)) << m << ": its own image's entry";
+	}
+#endif
+}
+
 namespace
 {
 // The intermediate Bytes (FRMI v2) without its slots' label fields, each an empty label's zero u32, and its version word 1:

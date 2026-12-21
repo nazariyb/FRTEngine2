@@ -139,7 +139,7 @@ FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 // either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h). Since M9c (piece G, decisions
 // 26, 45-47) the translation is TranslateGltf, shared with Model.Blender's Translate, and it also writes each embedded image a
 // built material uses as a value `Image:<label>` in TranslatedImage.h's format, the intermediate being FRMI v2.
-FRT_BUILDER("Translate:Model.Gltf", "f06323680e17427692a20004f3bc3d3f", "e21569eaa137c615",
+FRT_BUILDER("Translate:Model.Gltf", "55db84786c5c45cfa182a5b3f0c05942", "df4e507786767f78",
 	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"

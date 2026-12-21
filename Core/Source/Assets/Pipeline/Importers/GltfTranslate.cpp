@@ -22,6 +22,7 @@
 #include "Assets/Pipeline/Importers/AssimpRecordingIo.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Types/MeshTypes.h"
+#include "Text/Uri.h"
 
 
 // The one Assimp import and the glTF translation (GltfTranslate.h; M9a decisions 10, 11, 18; M9c decisions 26, 45-47). A
@@ -474,6 +475,41 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 		Material.SlotMountPaths[Slot] = FString(In.ModelMountPath);
 		Material.SlotLabels[Slot] = Value.Use->Label;
 	};
+	// Whether glTF image Image is an external file whose `uri`, JSON escapes decoded, is Uri (Assimp reports a slot's external
+	// image by it).
+	const auto isExternalUri = [&data] (uint32 Image, FStringView Uri)
+	{
+		const cgltf_image& gltfImage = data.images[Image];
+		bool bReplaced = false;
+		return gltfImage.uri != nullptr && gltfImage.buffer_view == nullptr && DecodeGltfJsonString(gltfImage.uri, bReplaced).View() == Uri;
+	};
+	// The value of the used image a slot whose external image the resolver holds reads (index + 1; 0: none): the image the
+	// replay gives that slot of that material (GltfMaterialSlotImages, which GltfUsedImages and so Analyze's flags follow), when
+	// its `uri` is the one Assimp reported, so two images of one `uri` each get their own value and label; else the first
+	// used image of that `uri`.
+	const auto externalValue = [&] (const SModelMaterial& Material, uint32 Slot, FStringView Uri) -> uint32
+	{
+		if (Material.GltfIndex < data.materials_count)
+		{
+			const cgltf_image* images[ModelMaterialSlotCount] = {};
+			GltfMaterialSlotImages(data, data.materials[Material.GltfIndex], images);
+			const size_t index = images[Slot] != nullptr ? static_cast<size_t>(images[Slot] - data.images) : data.images_count;
+			if (index < data.images_count && valueOf[index] != 0u && isExternalUri(static_cast<uint32>(index), Uri))
+			{
+				return valueOf[index];
+			}
+		}
+		for (const SImageValue& candidate : values)
+		{
+			if (isExternalUri(candidate.Use->Image, Uri))
+			{
+				return valueOf[candidate.Use->Image];
+			}
+		}
+		return 0u;
+	};
+	// Each `uri` a slot asked the resolver about, and the value its Embedded answer filled (index + 1; 0: none).
+	std::vector<std::pair<FString, uint32>> asked;
 	for (SModelMaterial& material : materials)
 	{
 		for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
@@ -503,24 +539,18 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 				continue;
 			}
 			SGltfSlotImage image = In.Slots.ResolveImage(uri.View(), material.SlotDecodedUris[slot].View());
+			auto entry = std::find_if(asked.begin(), asked.end(), [&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
+			if (entry == asked.end())
+			{
+				entry = asked.insert(asked.end(), { uri, 0u });
+			}
 			if (image.Kind == SGltfSlotImage::EKind::MountPath)
 			{
 				material.SlotMountPaths[slot] = std::move(image.MountPath);
 			}
 			else if (image.Kind == SGltfSlotImage::EKind::Embedded)
 			{
-				// The glTF image the slot's URI is (Assimp reports an external image's `uri` as written).
-				uint32 value = 0u;
-				for (const SImageValue& candidate : values)
-				{
-					const cgltf_image& gltfImage = data.images[candidate.Use->Image];
-					bool bReplaced = false;
-					if (gltfImage.uri != nullptr && gltfImage.buffer_view == nullptr && DecodeGltfJsonString(gltfImage.uri, bReplaced) == uri)
-					{
-						value = valueOf[candidate.Use->Image];
-						break;
-					}
-				}
+				const uint32 value = externalValue(material, slot, uri.View());
 				if (value == 0u)
 				{
 					warnUnused(material, uri.View());
@@ -533,8 +563,46 @@ EBuildResult TranslateGltf (IBuildContext& Context, const SGltfTranslateInput& I
 					target.Bytes = target.Owned;
 					target.bEmbedded = true;
 				}
+				entry->second = entry->second != 0u ? entry->second : value;
 				nameEmbedded(material, slot, target);
 			}
+		}
+	}
+	// A used external image no slot named (the replay and Assimp disagree on a slot, or a second image of a `uri` a slot of
+	// another image asked about): the resolver's answer for its `uri`, so that every image Analyze flags Embedded - a used one
+	// the resolver holds, by image - has its value, as a glTF-native one does through Assimp's textures above.
+	for (SImageValue& value : values)
+	{
+		const cgltf_image& gltfImage = data.images[value.Use->Image];
+		if (value.bEmbedded || gltfImage.uri == nullptr || gltfImage.buffer_view != nullptr || IsGltfImageEmbedded(gltfImage))
+		{
+			continue;
+		}
+		bool bReplaced = false;
+		const FString uri = DecodeGltfJsonString(gltfImage.uri, bReplaced);
+		if (uri.View().StartsWith<ESearchCase::IgnoreCaseAscii>("data:"))
+		{
+			continue;   // no file, and no bytes Assimp reads (Analyze declares nothing for it either)
+		}
+		const auto entry = std::find_if(asked.begin(), asked.end(), [&uri] (const std::pair<FString, uint32>& Asked) { return Asked.first == uri; });
+		if (entry != asked.end())
+		{
+			if (entry->second != 0u)
+			{
+				const std::span<const uint8> bytes = values[entry->second - 1u].Bytes;
+				value.Owned.assign(bytes.begin(), bytes.end());
+				value.Bytes = value.Owned;
+				value.bEmbedded = true;
+			}
+			continue;
+		}
+		const std::optional<FString> decoded = text::DecodeUriEscapes(uri.View());
+		SGltfSlotImage image = In.Slots.ResolveImage(uri.View(), decoded ? decoded->View() : FStringView());
+		if (image.Kind == SGltfSlotImage::EKind::Embedded)
+		{
+			value.Owned = std::move(image.Bytes);
+			value.Bytes = value.Owned;
+			value.bEmbedded = true;
 		}
 	}
 

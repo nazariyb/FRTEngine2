@@ -118,8 +118,11 @@ struct SGltfTranslateInput
  * A slot's texture (FRMI v2: a mount path and a label): none for an empty slot; an embedded image Assimp holds (`*<n>`,
  * GltfAssimpEmbeddedImageOrder: a `data:` URI or a buffer view) - and an external one In.Slots answers Embedded - is
  * In.ModelMountPath with the image's `image:<label>`, probing nothing; an external one In.Slots answers with a mount path is
- * that path with no label. An image a slot names that no built material's slots name in the glTF's JSON (GltfUsedImages)
- * gives the slot no texture and one warning per image. A later use of an embedded image in another colour space is one
+ * that path with no label. An external image In.Slots answers Embedded is matched by image, not by `uri` alone: the one the
+ * glTF gives that slot of that material (GltfMaterialSlotImages), so two images of one `uri` keep their own labels and
+ * values; and a used external image no slot reaches still gets its value when In.Slots answers its `uri` Embedded, so the
+ * values are exactly the images Analyze flags. An image a slot names that no built material's slots name in the glTF's JSON
+ * (GltfUsedImages) gives the slot no texture and one warning per image. A later use of an embedded image in another colour space is one
  * warning. Every failure is one BUILD001 naming what failed, Out then holds no value; among them Assimp's embedded images
  * not matching the glTF's (their count, or an image's name), checked whenever an embedded image is used. Pure but for
  * Assimp's own code (exempt by name, decision 18), any thread.
