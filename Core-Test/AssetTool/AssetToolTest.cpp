@@ -2186,8 +2186,11 @@ TEST_F(AssetToolRegistryTest, StatusListsTheToolsAndTheRecordsWithoutTheirImport
 }
 
 // Every JSON summary of build, cook, scan, status and validate carries "translated" and the "tools" counters (decision 41,
-// [57], [72]): in a project with no tool importer's file, no tool was located or started. Seen failing with the counters
-// left out of the build summary.
+// [57], [72]): in a project with no tool importer's file, no tool was started, and only status located one. Status lists
+// every tool of the code list with its executable and version (decision 41), so it makes one locate pass per listed tool -
+// whether or not this machine has the tool - and never starts it; the verbs verify checks for "located 0" (scan, validate,
+// cook; package) locate nothing. Seen failing with the counters left out of the build summary; the located count of status
+// was 0 only under S0's stub, which counted no locate.
 TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounters)
 {
 	struct SVerb
@@ -2195,10 +2198,11 @@ TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounter
 		std::vector<FString> Arguments;
 		FStringView Field;
 		FStringView Value;
+		bool bListsTools = false;   // status: its "tools" line names each tool it located
 	};
 	const SVerb verbs[] = {
 		{ { "scan", "--json", "--ci" }, "verb", "scan" },
-		{ { "status", "--json" }, "kind", "summary" },
+		{ { "status", "--json" }, "kind", "summary", true },
 		{ { "validate", "--json", "--ci" }, "verb", "validate" },
 		{ { "build", "--json", "--ci" }, "kind", "summary" },
 		{ { "cook", "--json" }, "kind", "cook" },
@@ -2207,8 +2211,21 @@ TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounter
 	{
 		const test::SProcessResult result = RunOnProject(verb.Arguments);
 		SCOPED_TRACE(verb.Arguments[0].CStr());
+		const std::vector<reflect::CDataTree> lines = ParseJsonLines(result.Output);
+		int64 listed = 0;
+		for (const reflect::CDataTree& line : lines)
+		{
+			if (JsonText(line, "kind") == "tools")
+			{
+				while (line.Find(FString::Format("tools.{}.name", listed).View()).IsValid())
+				{
+					++listed;
+				}
+			}
+		}
+		EXPECT_EQ(listed > 0, verb.bListsTools) << result.Output.CStr();
 		uint32 summaries = 0u;
-		for (const reflect::CDataTree& line : ParseJsonLines(result.Output))
+		for (const reflect::CDataTree& line : lines)
 		{
 			if (JsonText(line, verb.Field) != verb.Value || !line.Find("tools").IsValid())
 			{
@@ -2216,8 +2233,8 @@ TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounter
 			}
 			++summaries;
 			EXPECT_GE(JsonInt(line, "translated"), 0) << result.Output.CStr();
-			for (const FStringView counter : { FStringView("located"), FStringView("started"), FStringView("exports"), FStringView("retries"),
-				FStringView("kills") })
+			EXPECT_EQ(JsonInt(line, "tools.located"), listed) << "located: " << result.Output.CStr();
+			for (const FStringView counter : { FStringView("started"), FStringView("exports"), FStringView("retries"), FStringView("kills") })
 			{
 				EXPECT_EQ(JsonInt(line, FString::Format("tools.{}", counter).View()), 0) << FString(counter).CStr() << ": " << result.Output.CStr();
 			}
