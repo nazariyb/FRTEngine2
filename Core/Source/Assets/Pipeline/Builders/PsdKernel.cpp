@@ -307,7 +307,9 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 		else if (Out.Depth == 16u || Out.Depth == 32u)
 		{
 			// A 16- or 32-bit file keeps its layers in an Lr16 / Lr32 block after the global layer mask info, whose data starts
-			// with the layer count.
+			// with the layer count. A length here that passes the layer section's end is damage, as the layer info's is: the
+			// count is taken only from a block that fits, and a block before it that does not cannot hide it (the composite's
+			// transparency would be dropped unsaid).
 			uint64 block = Out.LayerSectionOffset + 4u + *layerInfo;
 			if (block + 4u <= sectionEnd)
 			{
@@ -316,15 +318,19 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 				{
 					return false;
 				}
-				if (!AddChecked(block + 4u, *maskLength, block))
+				if (*maskLength > sectionEnd - (block + 4u))
 				{
-					block = sectionEnd;
+					OutError = FString::Format("the global layer mask info ({} bytes at {}) passes the layer section's end at {}", *maskLength, block + 4u,
+						sectionEnd);
+					return false;
 				}
+				block += 4u + *maskLength;
 			}
 			while (block <= sectionEnd && sectionEnd - block >= 12u)
 			{
 				bool bLayers = false;
 				uint64 size = 0u;
+				char key[5] = {};
 				{
 					const std::optional<std::span<const uint8>> tagged = get(block, 12u, "additional layer information");
 					if (!tagged.has_value())
@@ -333,15 +339,26 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 					}
 					if (!HasTag(*tagged, 0u, "8BIM") && !HasTag(*tagged, 0u, "8B64"))
 					{
-						break;   // not a tagged block: no layer count to find
+						break;   // not a tagged block (a writer's filler): no layer count to find
 					}
 					bLayers = HasTag(*tagged, 4u, "Lr16") || HasTag(*tagged, 4u, "Lr32");
 					size = Be32(*tagged, 8u);
+					for (size_t i = 0u; i < 4u; ++i)
+					{
+						const uint8 c = (*tagged)[4u + i];
+						key[i] = c >= 0x20u && c < 0x7Fu ? static_cast<char>(c) : '?';
+					}
 				}
 				const uint64 data = block + 12u;
+				if (size > sectionEnd - data)
+				{
+					OutError = FString::Format("the additional layer information '{}' at {} ({} bytes) passes the layer section's end at {}",
+						FStringView(key), block, size, sectionEnd);
+					return false;
+				}
 				if (bLayers)
 				{
-					if (size >= 2u && data + 2u <= sectionEnd)
+					if (size >= 2u)
 					{
 						const std::optional<uint16> count = be16At(data, "Lr16 block's layer count");
 						if (!count.has_value())
@@ -350,10 +367,6 @@ bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd
 						}
 						Out.LayerCount = static_cast<int16>(*count);
 					}
-					break;
-				}
-				if (size > sectionEnd - data)
-				{
 					break;
 				}
 				block = data + size + (size & 1u);

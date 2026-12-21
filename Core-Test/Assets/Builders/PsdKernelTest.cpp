@@ -15,6 +15,8 @@
 //   none past a header), a named block's size is read after its name, and a source's failure fails the call;
 // - a file cut short in every section fails with the offset where it ends, also in a channel the reader does not use (a
 //   saved alpha channel, a spot channel);
+// - a length in the layer section passing its end (the Lr16 block's, a tagged block's before it, the global layer mask
+//   info's) is damage, never a count read from it or a count silently missed;
 // - stb_image's PSD path, compiled into this file alone (STB_IMAGE_STATIC; the engine's copy has STBI_NO_PSD): the 8-bit RGB
 //   composites (raw, RLE) and the 8-bit RGBA ones with merged transparency (raw, RLE) decode byte-equal to stb's - texels of
 //   low colour and middling alpha included, where the un-matting formula goes below zero - while stb decodes 16-bit RLE wrongly,
@@ -366,6 +368,55 @@ TEST(PsdKernelTest, AFileCutShortInEverySectionFailsWithItsOffset)
 	const std::vector<uint8> notPsd = { 'P', 'K', 3, 4, 0, 0 };
 	EXPECT_FALSE(DecodePsdComposite(notPsd, image, error));
 	EXPECT_TRUE(error.Contains("8BPS")) << error.CStr();
+}
+
+// A length in the layer section that passes the section's end is damage, as the layer info's is: an Lr16 block claiming
+// 0xFFFFFFFF bytes around its negative count, a tagged block before it running past the end (which would hide the count and
+// drop the composite's transparency unsaid), and a global layer mask info running past it (the same) all fail ReadPsdInfo,
+// so Analyze and the build say the same.
+TEST(PsdKernelTest, ALayerSectionBlockPassingTheSectionsEndIsDamaged)
+{
+	test::SPsdSpec spec = Spec(3u, 16u, 4u, -1, 0u);
+	spec.bCountInLr16 = true;
+	const std::vector<uint8> psd = test::MakePsd(spec);
+	SPsdInfo info;
+	FString error;
+	ASSERT_TRUE(ReadPsdInfo(psd, psd.size(), info, error)) << error.CStr();
+	ASSERT_TRUE(info.HasMergedAlpha()) << "the count is in the Lr16 block";
+	// Where MakePsd put each length: the global layer mask info's after the empty layer info's, each tagged block's after its key.
+	const auto keyAt = [&] (const char* Key)
+	{
+		const auto at = std::search(psd.begin() + static_cast<ptrdiff_t>(info.LayerSectionOffset), psd.end(), Key, Key + 4);
+		EXPECT_NE(at, psd.end()) << Key;
+		return static_cast<size_t>(at - psd.begin());
+	};
+	const struct
+	{
+		const char* Name;
+		size_t LengthAt;
+		uint32 Length;
+		const char* Damage;
+	} cases[] = {
+		{ "the Lr16 block", keyAt("Lr16") + 4u, 0xFFFFFFFFu, "'Lr16'" },
+		{ "a tagged block before it", keyAt("FMsk") + 4u, 0x00100000u, "'FMsk'" },
+		{ "the global layer mask info", static_cast<size_t>(info.LayerSectionOffset) + 4u, 0x00100000u, "the global layer mask info" },
+	};
+	for (const auto& c : cases)
+	{
+		SCOPED_TRACE(c.Name);
+		std::vector<uint8> damaged = psd;
+		for (uint32 i = 0u; i < 4u; ++i)
+		{
+			damaged[c.LengthAt + i] = static_cast<uint8>(c.Length >> (24u - 8u * i));
+		}
+		EXPECT_FALSE(ReadPsdInfo(damaged, damaged.size(), info, error));
+		EXPECT_TRUE(error.Contains("passes the layer section's end")) << error.CStr();
+		EXPECT_TRUE(error.Contains(c.Damage)) << error.CStr();
+		STextureImage image;
+		bool bUnsupported = true;
+		EXPECT_FALSE(DecodePsdComposite(damaged, image, error, &bUnsupported));
+		EXPECT_FALSE(bUnsupported) << "damaged, not IMP011";
+	}
 }
 
 // Decision 9: a truncated file is a failure, also when what the cut takes is a channel the reader does not use - a saved

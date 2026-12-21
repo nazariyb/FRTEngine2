@@ -87,8 +87,9 @@ using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Off
  * thumbnail, an ICC profile or Photoshop's XMP of any size costs nothing), the layer and mask section's length and its layer
  * count's sign, the composite's offset and its compression. A version 2 file stops after the header (CheckPsdSupported
  * refuses it). False with OutError for a file that is no PSD or is damaged (an RGB or Grayscale header with fewer channels
- * than its colour ones, a section or a resource block passing the file's end, with its offset), or when Bytes fails (its
- * error, with the field and offset asked for).
+ * than its colour ones, a section or a resource block passing the file's end, a block of the layer section - the layer info,
+ * the global layer mask info, a tagged block before the layer count - passing that section's end, with its offset), or when
+ * Bytes fails (its error, with the field and offset asked for).
  */
 [[nodiscard]] FRT_CORE_API bool ReadPsdInfo (FPsdBytes Bytes, uint64 FileSize, SPsdInfo& Out, FString& OutError);
 
