@@ -45,6 +45,7 @@
 #include <optional>
 #include <span>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "TestCommon.h"
@@ -691,13 +692,18 @@ TEST_F(BlenderEndToEndTest, ABlenderKilledDuringAnExportLosesNoRequest)
 	std::atomic<bool> bFirst { true };
 	std::thread killer;
 	std::mutex killerMutex;
-	// On every exit: the hooks withdrawn (they name these locals), then the killer joined.
+	// On every exit, an assertion's early one included: the services ended first - their Quiesce aborts the export in flight
+	// and drains the workers that send requests, so no thread holds a copy of the hooks (the bridge calls a shared_ptr it took
+	// before the reset) once they are withdrawn - then the hooks withdrawn (they name these locals), then the killer joined.
+	using SFixture = std::remove_reference_t<decltype(*this)>;   // this case's class: its local classes reach the fixture's protected members
 	struct SEndKiller
 	{
+		SFixture& Test;
 		std::thread& Killer;
 		std::mutex& Mutex;
 		~SEndKiller ()
 		{
+			Test.EndServices();
 			ResetToolBridgeTestHooks();
 			const std::lock_guard lock(Mutex);
 			if (Killer.joinable())
@@ -705,7 +711,7 @@ TEST_F(BlenderEndToEndTest, ABlenderKilledDuringAnExportLosesNoRequest)
 				Killer.join();
 			}
 		}
-	} const endKiller { killer, killerMutex };
+	} const endKiller { *this, killer, killerMutex };
 	SToolBridgeTestHooks hooks;
 	hooks.OnBeforeSend = [&] (uint32 /*ProcessId*/)
 	{
@@ -886,10 +892,18 @@ TEST_F(BlenderEndToEndTest, QuiesceDuringAnExportKillsItAndTheTranslateCommitsNo
 	Delaying = std::make_unique<CDelayingBlender>(DdcRoot(), 1u, 20000u);
 	CExternalTools::Get().SetToolForTest(Delaying.get());
 	std::atomic<bool> bSent { false };
+	// On every exit: the services ended (no worker left inside a send, holding a copy of the hooks), then the hooks withdrawn
+	// (they name bSent).
+	using SFixture = std::remove_reference_t<decltype(*this)>;   // as above
 	struct SResetHooks
 	{
-		~SResetHooks () { ResetToolBridgeTestHooks(); }   // they name bSent
-	} const resetHooks;
+		SFixture& Test;
+		~SResetHooks ()
+		{
+			Test.EndServices();
+			ResetToolBridgeTestHooks();
+		}
+	} const resetHooks { *this };
 	SToolBridgeTestHooks hooks;
 	hooks.OnBeforeSend = [&bSent] (uint32 /*ProcessId*/) { bSent.store(true); };
 	SetToolBridgeTestHooks(std::move(hooks));
