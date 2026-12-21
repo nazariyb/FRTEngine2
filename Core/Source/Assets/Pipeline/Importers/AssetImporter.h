@@ -28,7 +28,8 @@
  * declared edges (glTF URIs, legacy texture paths, input actions, $asset references, a glTF model's own mesh and materials), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
  * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
- * CsvTableImporter.h).
+ * CsvTableImporter.h), Texture.Psd and Texture.Krita (M9c: `.psd`, `.kra` and `.ora`, PsdImporter.cpp and KritaImporter.cpp,
+ * with the Texture importer's record and settings through Importers/TextureImport.h).
  *
  * A record's AnalyzeStamp is MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash, which covers
  * the Analyze-relevant settings: DataTable.Csv's four (how the file is read, which row type gathers it), and since M8 and
@@ -40,7 +41,11 @@
  * are ports of the runtime's line readers, not calls into them (those fill TArray-based structs). Nothing reads
  * or writes registry state; the owner thread commits what AppendRecordUpsert puts in a delta.
  *
- * What an importer reads: Texture a header prefix (stb_image's info functions on bytes, never a file name);
+ * What an importer reads: Texture a header prefix (stb_image's info functions on bytes, never a file name; since M9c a
+ * Photoshop file's header sections as Texture.Psd reads them); Texture.Psd its header sections block header by block header
+ * and the composite's compression field, in bounded ranges (Builders/PsdKernel.h); Texture.Krita the zip archive's directory
+ * and the merged PNG's first decoded bytes (Pipeline/ZipRead.h; the whole entry only for a paletted PNG whose palette lies
+ * past them, or a stream they do not decide); both stat the file before their first read and after their last;
  * Model.Gltf the JSON only (a .gltf whole, a .glb's JSON chunk alone - never its BIN chunk, never a buffer); the
  * legacy text formats whole. Importers that read the whole file (Material.Legacy, Input.Legacy, .gltf) hash it in
  * the same pass through platform::ReadFileChunksStable and return the hash in SAnalyzeResult::ContentHash, so the
