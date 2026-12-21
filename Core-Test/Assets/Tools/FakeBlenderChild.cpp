@@ -345,12 +345,19 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		if (InList(Find(behaviour, "hold-exports"), exportIndex))
 		{
 			// Held until the test lets it through (release-<export> or release-all in the control folder): an export in flight
-			// that no delay decides (log decision 22). A kill or the bridge's abort ends the process meanwhile.
+			// that no delay decides (log decision 22). A kill or the bridge's abort ends the process meanwhile. Never longer than
+			// HoldBoundMs: a case that fails before it lets the export go must not hold its request for ToolTimeoutSec.
 			WriteRecord(control, FString::Format("held-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
 			const std::filesystem::path release = control / FString::Format("release-{}", exportIndex).ToPath();
 			const std::filesystem::path releaseAll = control / "release-all";
+			const auto holdEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(test::CFakeBlender::HoldBoundMs);
 			while (!std::filesystem::exists(release, ec) && !std::filesystem::exists(releaseAll, ec))
 			{
+				if (std::chrono::steady_clock::now() >= holdEnd)
+				{
+					WriteRecord(control, FString::Format("hold-timeout-{}", exportIndex).View(), FString::Format("{}\n", GetCurrentProcessId()).View());
+					break;
+				}
 				Sleep(2u);
 			}
 		}

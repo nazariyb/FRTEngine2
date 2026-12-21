@@ -353,6 +353,7 @@ TEST_F(BlenderBridgeTest, AKillDuringAnExportRetriesOnceAndTheRequestsAfterItCom
 			answers[i] = Run(results[i]);
 		}
 	});
+	const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held export go before the join
 	ASSERT_TRUE(Fake->WaitHeld(1u)) << "the first export is in flight";
 	const std::optional<uint64> first = Fake->WaitAnyExporting();
 	ASSERT_TRUE(first.has_value());
@@ -381,6 +382,7 @@ TEST_F(BlenderBridgeTest, TwoKillsInOneRequestFailItWithBothProcessesLastLines)
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
 	std::jthread caller([&] () { answer = Run(result); });
+	const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held exports go before the join
 	std::vector<uint32> killed;
 	for (int kill = 0; kill < 2; ++kill)
 	{
@@ -599,6 +601,7 @@ TEST_F(BlenderBridgeTest, ARequestOfAnExecutableReconfiguredAwayLeavesTheNewStat
 	EBuildResult answer = EBuildResult::Failed;
 	Fake->Set("hold-exports", "1");   // the old request runs until the Reconfigure is done (log decision 22)
 	std::jthread caller([&] () { answer = Run(old); });
+	const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held export go before the join
 	ASSERT_TRUE(Fake->WaitHeld(1u));
 	SToolLocatorRoots roots = Fake->MakeRoots();
 	roots.ExeOverride = link / exe.filename();
@@ -799,6 +802,7 @@ TEST_F(BlenderBridgeTest, IdleProcessesThatIgnoreEofAreEachKilledOneExitWaitAfte
 	{
 		std::jthread first([&] () { answerA = Run(a); });
 		std::jthread second([&] () { answerB = Run(b); });
+		const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held exports go before the joins
 		ASSERT_TRUE(Fake->WaitHeld(2u)) << "two exports at once";
 		Fake->ReleaseAll();
 	}
@@ -826,14 +830,20 @@ TEST_F(BlenderBridgeTest, AbortRunningCancelsAnExportInFlightWithinASecond)
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
 	std::chrono::steady_clock::time_point returned;
+	std::atomic<bool> bReturned = false;
 	std::jthread caller([&] ()
 	{
 		answer = Run(result);
 		returned = std::chrono::steady_clock::now();
+		bReturned = true;
 	});
+	const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held export go before the join
 	ASSERT_TRUE(Fake->WaitHeld(1u));
 	const auto aborted = std::chrono::steady_clock::now();
 	CExternalTools::Get().AbortRunning();
+	// An abort that left the request running (the regression this case is for) fails below at once: the hold is let go.
+	(void)test::WaitUntil([&] { return bReturned.load(); }, 10s);
+	Fake->ReleaseAll();
 	caller.join();
 	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
 	EXPECT_LT(returned - aborted, 1s);
@@ -973,14 +983,20 @@ TEST_F(BlenderBridgeTest, AnAbortDuringOrAfterTheWarmUpCancelsTheRequest)
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
 	std::chrono::steady_clock::time_point returned;
+	std::atomic<bool> bReturned = false;
 	std::jthread caller([&] ()
 	{
 		answer = CExternalTools::Get().Run(MakeWarmUpRequest(Source), result);
 		returned = std::chrono::steady_clock::now();
+		bReturned = true;
 	});
+	const test::SReleaseOnExit release { *Fake, {} };   // a failed assertion lets the held export go before the join
 	ASSERT_TRUE(Fake->WaitHeld(1u)) << "the warm-up export is in flight";
 	const auto aborted = std::chrono::steady_clock::now();
 	CExternalTools::Get().AbortRunning();
+	// An abort that left the request running fails below at once: the hold is let go.
+	(void)test::WaitUntil([&] { return bReturned.load(); }, 10s);
+	Fake->ReleaseAll();
 	caller.join();
 	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
 	EXPECT_LT(returned - aborted, 1s);
@@ -1116,12 +1132,15 @@ TEST_F(BlenderBridgeTest, AnAbortDuringAHelloStartEndsItWithoutAStartFailure)
 TEST_F(BlenderBridgeTest, ASoftCancelAfterTheRequestWasSentLetsTheReplyArrive)
 {
 	FRT_TEST_MEMORY_POOL();
-	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
-	const uint64 group = pool.CreateCancelGroup();
+	// What the task writes is declared before the pool, and the release after it: a failed assertion lets the held export
+	// go, then the pool's destructor drains the task, and only then do these go.
 	std::atomic<bool> bDone = false;
 	std::atomic<bool> bSawCancel = false;
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Failed;
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const test::SReleaseOnExit release { *Fake, {} };
+	const uint64 group = pool.CreateCancelGroup();
 	Fake->Set("hold-exports", "1");   // the request is in flight until the cancel came (log decision 22)
 	pool.Submit(jobs::EWorkPriority::Normal, group, [&] ()
 	{
@@ -1221,6 +1240,8 @@ TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyI
 	{
 		std::jthread first([&] () { answerA = Run(a); ++answered; });
 		std::jthread second([&] () { answerB = Run(b); ++answered; });
+		// A failed assertion lets the held exports go before the joins (by number: the kill below holds two more).
+		const test::SReleaseOnExit release { *Fake, { 1u, 2u } };
 		ASSERT_TRUE(Fake->WaitHeld(2u)) << "two exports at once";
 		Fake->Release(1u);
 		ASSERT_TRUE(test::WaitUntil([&] { return answered.load() == 1u; }, 60s)) << "export 1's request answered";
@@ -1248,6 +1269,7 @@ TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyI
 		Fake->Set("hold-exports", "3,4");   // both in flight until the kill (log decision 22); the retry's export 5 is not held
 		std::jthread first([&] () { answerA = Run(a); });
 		std::jthread second([&] () { answerB = Run(b); });
+		const test::SReleaseOnExit release { *Fake, {} };
 		std::optional<uint32> victim;
 		const bool bBoth = test::WaitUntil([&] ()
 		{

@@ -30,7 +30,9 @@
  * - crash-exports=<exports> (an access violation), hang-exports=<exports> (sleeps until killed), fail-exports=<exports>
  *   (a failed reply), wrong-id-exports=<exports> (a reply naming another request: a protocol error);
  * - hold-exports=<exports> (after it arrived - exporting-<id>, its span's start - it writes held-<export> with its pid and
- *   waits until the test lets it through: release-<export> or release-all; log decision 22's events instead of delays),
+ *   waits until the test lets it through: release-<export> or release-all; log decision 22's events instead of delays;
+ *   a hold never outlasts CFakeBlender::HoldBoundMs, then it writes hold-timeout-<export> and goes on, so a case whose
+ *   code never lets it go fails on its assertions instead of holding its request for the bridge's ToolTimeoutSec),
  * - late-log-exports=<exports> (writes the reply first, then 300 ms later a last line on each stream and the markers),
  *   ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
  *   exits), temp-write=1 (writes into its TEMP during each export), nondeterministic=1 (the export's index in its bytes);
@@ -76,6 +78,8 @@ public:
 
 	[[nodiscard]] uint32 GetStarts () const;
 	[[nodiscard]] uint32 GetExports () const;
+	// hold-exports' bound, as the in-process fake's latch (CFakeExternalTool::HoldBoundMs).
+	static constexpr uint32 HoldBoundMs = 60000u;
 	// hold-exports: lets the held export Export through, or every held one (and every later one) for good.
 	void Release (uint32 Export) const;
 	void ReleaseAll () const;
@@ -99,5 +103,30 @@ public:
 
 private:
 	std::filesystem::path Control;
+};
+
+/**
+ * Lets Fake's held exports go when it leaves scope: those of Exports (Release), or every one for good when Exports is empty
+ * (ReleaseAll; a case that holds exports again later names its own). A case that holds exports declares one after its
+ * request threads (and after a worker pool its tasks run on), so a fatal assertion that returns before the case's own
+ * release lets the held requests go before those threads are joined or that pool drained: the case fails at once, instead
+ * of waiting out the hold's bound (CFakeBlender::HoldBoundMs).
+ */
+struct SReleaseOnExit
+{
+	const CFakeBlender& Fake;
+	std::vector<uint32> Exports;
+
+	~SReleaseOnExit ()
+	{
+		if (Exports.empty())
+		{
+			Fake.ReleaseAll();
+		}
+		for (const uint32 exportIndex : Exports)
+		{
+			Fake.Release(exportIndex);
+		}
+	}
 };
 }

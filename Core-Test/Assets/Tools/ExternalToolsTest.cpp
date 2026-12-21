@@ -185,6 +185,7 @@ TEST_F(ExternalToolsTest, ShutdownEndsEveryProcess)
 	fake.Set("hold-exports", "1,2");   // both in flight at once, so two processes (log decision 22: not a delay)
 	std::jthread first([&] () { answerA = tools.Run(MakeRequest(Source), a); });
 	std::jthread second([&] () { answerB = tools.Run(MakeRequest(Source), b); });
+	const test::SReleaseOnExit release { fake, {} };   // a failed assertion lets the held exports go before the joins
 	ASSERT_TRUE(fake.WaitHeld(2u)) << "two exports at once";
 	fake.ReleaseAll();
 	first.join();
@@ -267,7 +268,10 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 	const SToolRequest request = MakeRequest(Source);
 	fake.Set("hold-exports", "1");   // its reply comes only once the case lets it (log decision 22: not a delay)
 	CToolBridge* const raw = bridge.get();
-	std::thread worker([&] () { answer = raw->Run(request, result); });
+	// A jthread, and the release after it: an assertion that fails before the case lets the export go joins the worker once
+	// the hold is let go (a std::thread still running at its destruction ends the process).
+	std::jthread worker([&] () { answer = raw->Run(request, result); });
+	const test::SReleaseOnExit release { fake, {} };
 	ASSERT_TRUE(fake.WaitAnyExporting().has_value());
 	const std::vector<uint32> pids = bridge->GetProcessIds();
 	ASSERT_EQ(pids.size(), 1u);

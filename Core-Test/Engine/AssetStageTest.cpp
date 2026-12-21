@@ -3556,6 +3556,18 @@ TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTh
 	fake.HoldExports();
 	Start();
 	std::atomic<int> result { -1 };
+	// A failed assertion returns while the job may still wait at the latch on the stage's pool, which outlives the body: it
+	// is let go and waited for before the result it writes and the seam's fake it runs on go.
+	struct SLetTheJobEnd
+	{
+		test::CFakeExternalTool& Fake;
+		const std::atomic<int>& Result;
+		~SLetTheJobEnd ()
+		{
+			Fake.OpenExports();
+			(void)test::WaitUntil([this] { return Result.load() != -1; }, std::chrono::seconds(10));
+		}
+	} const letTheJobEnd { fake, result };
 	const auto runOne = [&]
 	{
 		result.store(-1);
