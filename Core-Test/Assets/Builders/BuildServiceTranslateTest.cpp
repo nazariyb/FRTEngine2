@@ -24,8 +24,8 @@
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
 // - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
-//   holds its source's folder, where what it reads and probes resolves), and two checkouts of one project key a Translate
-//   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
+//   holds its source's mount path, the folder where what it reads and probes resolves with it), and two checkouts of one
+//   project key a Translate step alike (a mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)

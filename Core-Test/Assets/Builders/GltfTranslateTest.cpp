@@ -1634,8 +1634,9 @@ TEST_F(GltfTranslateTest, TwoByteIdenticalGlbsInOneFolderAndARenamedOneEachNameT
 	// mount path, so a Translate step's output follows its file's name, not only its folder - its key holds the source's
 	// mount path. Two byte-identical .glb files in one folder (a copy beside its original) each translate, and each
 	// intermediate names its own file's image entry; a file renamed in its folder translates again and names its new name.
-	// (Seen failing with the key holding the folder alone: one Translate for the two, the copy's intermediate naming the
-	// original's image:Skin, and the renamed file's its old name.)
+	// (Seen failing with the key holding the folder alone: one Translate for the two, the copy's entry a DDC hit on the
+	// original's intermediate, which names the original's image:Skin, and no Translate for the renamed copy, a state hit on
+	// that same intermediate. A renamed file with no byte-identical twin would keep one naming its old name.)
 	SEmbeddedGltfSpec spec;
 	spec.Images = { { "Skin", SImageSpec::EForm::BufferView, MakeColourPng(11u, 12u, 13u) } };
 	SMaterialSpec& material = spec.Materials.emplace_back();
