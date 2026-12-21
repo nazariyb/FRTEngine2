@@ -14,13 +14,15 @@
  * `Model.Gltf` importer's cached Translate step (decision 12) makes of a source once per source change, and what the Mesh,
  * Model and Material builders read through IBuildContext::GetIntermediate - the model kernel's output (Builders/
  * ModelKernel.h), not Assimp's raw scene: the flattened vertex and index streams, the sections in Assimp's mesh order, and
- * per Assimp material its label, its glTF index, its factors and its texture slots' mount paths. Embedded image bytes are
- * not in it (decision 14: M9c).
+ * per Assimp material its label, its glTF index, its factors and its texture slots' textures, each a mount path and a label
+ * (M9c decision 47, FRMI v2: the label of the sub-asset the slot names, empty for the file's main asset; an embedded image's
+ * slot names the model's own mount path and its `image:<label>` entry). Embedded image bytes are not in it: the Translate
+ * step writes each as a value of its own, `Image:<label>` (TranslatedImage.h, decision 46).
  *
  * One DDC value, `Intermediate`, little endian, fixed width, every padding byte zero, every float as its raw bits; no
  * runtime struct is copied as bytes:
  *
- *   offset  0  'F' 'R' 'M' 'I'                   4  u32 Version (ModelIntermediateVersion)
+ *   offset  0  'F' 'R' 'M' 'I'                   4  u32 Version (ModelIntermediateVersion, 2)
  *           8  u32 VertexCount   12 u32 IndexCount   16 u32 SectionCount   20 u32 MaterialCount
  *          24  u8 Hierarchy   25 u8 Tangents   26 u16 0   28 u32 0       the source's settings echo (EModelHierarchy,
  *          32  f64 ScaleFactor                                            EModelTangents, frt.GltfSettings' ScaleFactor)
@@ -33,18 +35,22 @@
  *                u32 GltfIndex (Order[N], NoGltfMaterial for the appended default)
  *                f32 BaseColor[4]   f32 Metallic   f32 Roughness   f32 Emissive[3]   f32 EmissiveIntensity
  *                u8 AlphaMode   u8 DoubleSided (0 or 1)   u16 0   f32 AlphaCutoff   f32 SpecularFactor   f32 Ior   f32 Transmission
- *                per slot (EModelMaterialSlot order): u32 Bytes, the texture's mount path (UTF-8; empty: none), zeros to 4
+ *                per slot (EModelMaterialSlot order): u32 Bytes, the texture's mount path (UTF-8; empty: none), zeros to 4,
+ *                  then u32 LabelBytes, the label of the sub-asset of that file the slot names (UTF-8; empty: its main
+ *                  asset), zeros to 4
  *
- * The reader refuses every malformed field once: the magic, the version, the echo's enums, a size that is not exactly the
- * counts', a section outside the streams or naming no material, a label that is empty or no `material:` label, an alpha
- * mode or flag out of range, a mount path that is not one, a non-zero padding byte.
+ * The reader refuses every malformed field once: the magic, the version (v1, M9a's, which has no labels, too: its DDC
+ * entries are keyed by an older Translate:Model.Gltf GUID and never read), the echo's enums, a size that is not exactly
+ * the counts', a section outside the streams or naming no material, a label that is empty or no `material:` label, an
+ * alpha mode or flag out of range, a mount path that is not one, a slot label that is no `image:` label or has no mount
+ * path, a non-zero padding byte.
  *
  * Dev pipeline only (never in a runtime path): a builder source of the Translate:Model.Gltf, Mesh, Model and Material rows
  * (decision 48). Pure functions of their arguments, any thread.
  */
 namespace frt::assets
 {
-inline constexpr uint32 ModelIntermediateVersion = 1u;
+inline constexpr uint32 ModelIntermediateVersion = 2u;
 // The Translate step's value name (IBuildContext::GetIntermediate's Value).
 inline constexpr FStringLiteral ModelIntermediateValue = "Intermediate";
 // SModelMaterial::GltfIndex of Assimp's appended default material (decision 10).
@@ -102,7 +108,9 @@ struct SModelSection
  * `material:#default`); GltfIndex: the glTF material it is (Order[N]), NoGltfMaterial for the appended default. The factors
  * as today's ImportMaterial reads them (the defaults are what it gives when a key is absent). SlotUris and SlotDecodedUris
  * are what ConvertMaterial read (the URI as Assimp reports it, and its URI escapes decoded when that differs; empty: no
- * texture in the slot) and are not stored; SlotMountPaths are what Translate's registry probe chose (decision 15), stored.
+ * texture in the slot) and are not stored; SlotMountPaths are what Translate's registry probe chose (decision 15), stored,
+ * and SlotLabels (M9c decision 47) the sub-asset of that file each slot names, stored: empty for its main asset, an
+ * embedded image's `image:<label>` with the model's own mount path.
  */
 struct SModelMaterial
 {
@@ -122,6 +130,7 @@ struct SModelMaterial
 	FString SlotUris[ModelMaterialSlotCount];
 	FString SlotDecodedUris[ModelMaterialSlotCount];
 	FString SlotMountPaths[ModelMaterialSlotCount];
+	FString SlotLabels[ModelMaterialSlotCount];
 
 	// Everything the intermediate stores (SlotUris and SlotDecodedUris are not).
 	[[nodiscard]] FRT_CORE_API bool IsStoredEqual (const SModelMaterial& Other) const noexcept;
@@ -137,8 +146,8 @@ struct SModelSettingsEcho
 
 /**
  * An intermediate as ReadModelIntermediate read it: the echo, views of the two streams in the value's bytes (valid while
- * they are; the vertex bytes are the cooked Vertices chunk's), the sections and the materials (their slots' mount paths;
- * SlotUris and SlotDecodedUris empty).
+ * they are; the vertex bytes are the cooked Vertices chunk's), the sections and the materials (their slots' mount paths and
+ * labels; SlotUris and SlotDecodedUris empty).
  */
 struct SModelIntermediate
 {

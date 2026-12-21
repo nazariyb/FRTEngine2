@@ -24,8 +24,8 @@
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
 // - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
-//   holds its source's folder, where what it reads and probes resolves), and two checkouts of one project key a Translate
-//   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
+//   holds its source's mount path, the folder where what it reads and probes resolves with it), and two checkouts of one
+//   project key a Translate step alike (a mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)
@@ -1671,7 +1671,8 @@ TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllH
 // Byte-identical sources in three folders, each beside a companion and a texture of its own (I9's bit-exactness finding B1:
 // two copies of one .gltf beside different .bin buffers): each translates from its own folder. What a Translate step reads
 // and probes is named relative to its source, and Model.Gltf's intermediate stores the probed mount paths (decisions 13,
-// 15), so its output follows its folder, and its key holds the folder's mount path. Without it the copies share one key,
+// 15), so its output follows its folder, and its key holds its source's mount path, the folder's with it (since M9c's G
+// fix pass the file's own name too: GltfTranslateTest's two copies in one folder). Without it the copies share one key,
 // and the DDC's manifest, which judges each recorded input by its mount path (the first folder's companion and probe, both
 // unchanged), serves the first copy's intermediate to the others. The third copy's companion is byte-identical to the
 // first's, so only its texture tells them apart: a key from the companions' content would still serve it the first's.
@@ -1717,7 +1718,7 @@ TEST_F(BuildServiceTranslateTest, ByteIdenticalSourcesInThreeFoldersEachTranslat
 	}
 }
 
-// The folder enters the key as its mount path, never a disk path: two checkouts of one project (two worktrees over the
+// The source enters the key by its mount path, never a disk path: two checkouts of one project (two worktrees over the
 // machine's one DDC) key the record's Translate step alike, so the second checkout translates nothing and builds nothing -
 // every step a DDC hit. (Seen failing against a mutation keying the source's folder on disk: the second checkout translated
 // again, under a StaticKey and a Key of its own.)
