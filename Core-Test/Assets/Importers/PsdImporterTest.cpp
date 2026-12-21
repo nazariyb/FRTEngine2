@@ -11,11 +11,14 @@
 //   reader refuses: CMYK, 32 bits, no real composite, a ZIP composite, version 2;
 // - a damaged file (cut short, or an RGB header with two channels, which the build refuses) is AnalyzeFailed with a code-0
 //   error;
+// - a file rewritten between Analyze's reads (its test callback: in place at the same length, or cut past every field read)
+//   gives bSourceChanged, never one version's header with the next one's facts;
 // - the presets apply as to a `.png`: Rock_n.psd under a `*_n.*` rule is Texture/Normal (ColorSpace Normal);
 // - PSD bytes the Texture importer gets (a `.psd` a rule pins to it, or a misnamed `.png`) are analyzed as Texture.Psd
 //   analyzes them: its tags and its IMP011.
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <system_error>
 #include <vector>
@@ -26,9 +29,13 @@
 
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/PsdKernel.h"
 #include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/TextureImport.h"
 #include "Assets/Pipeline/Rules.h"
+#include "BuildConfig.h"
+#include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -182,6 +189,80 @@ TEST(PsdImporterTest, ADamagedPsdIsAnalyzeFailedWithACodeZeroError)
 		EXPECT_NE(FindDiagnostic(result, "the PSD cannot be read"), nullptr) << DescribeDiagnostics(result).CStr();
 	}
 	EXPECT_NE(FindDiagnostic(tree.Analyze("Two channels.psd"), "2 channels"), nullptr);
+}
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+std::vector<uint8> GPsdRewrite;
+bool GPsdRewritten = false;
+
+void RewritePsdBeforeTheSecondRead (const std::filesystem::path& File, uint32 Read)
+{
+	if (Read == 1u && !GPsdRewritten)
+	{
+		GPsdRewritten = platform::WriteFileBytes(File, GPsdRewrite);
+	}
+}
+}
+#endif
+
+// Analyze stats the PSD before its first read and after its last, as Krita's reads do (decision 6): a file rewritten between
+// the first 64 KiB and a field past them - in place at the same length, which only its write time tells, or cut short past
+// every field Analyze needs - is changing (bSourceChanged), never the header of one version with the layer count of the next.
+// The next Analyze reads the new file.
+TEST(PsdImporterTest, APsdRewrittenBetweenAnalyzesReadsGivesBSourceChanged)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the ranged reads' test callback is a dev seam";
+#else
+	const CImporterTree tree("Psd rewritten");
+	// The version info resource after a 70 000-byte ICC profile: past the first 64 KiB, so Analyze reads twice.
+	test::SPsdSpec first = Spec(3u, 8u, 3u, 0, 0u);
+	first.IccBytes = 70000u;
+	test::SPsdSpec second = first;
+	second.Width = 20u;
+	second.Height = 48u;   // the same composite size: a file of the same length
+	const std::vector<uint8> bytes = test::MakePsd(first);
+	const std::vector<uint8> rewritten = test::MakePsd(second);
+	ASSERT_EQ(bytes.size(), rewritten.size());
+	SPsdInfo info;
+	FString error;
+	ASSERT_TRUE(ReadPsdInfo(rewritten, rewritten.size(), info, error)) << error.CStr();
+	const struct
+	{
+		const char* Name;
+		std::vector<uint8> Rewrite;
+		int64 Width;
+		int64 Height;
+	} cases[] = {
+		{ "rewritten at the same length", rewritten, 20, 48 },
+		{ "cut after the compression field", std::vector<uint8>(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(info.CompositeOffset + 2u)), 40, 24 },
+	};
+	for (const auto& c : cases)
+	{
+		SCOPED_TRACE(c.Name);
+		tree.WriteBinary("Шар.psd", bytes);
+		// The first version an hour old, so the rewrite's write time differs whatever the file system clock's tick.
+		std::error_code ec;
+		std::filesystem::last_write_time(tree.File("Шар.psd"), std::filesystem::file_time_type::clock::now() - std::chrono::hours(1), ec);
+		ASSERT_FALSE(ec) << ec.message();
+		GPsdRewrite = c.Rewrite;
+		GPsdRewritten = false;
+		importers::SetPsdReadHookForTest(&RewritePsdBeforeTheSecondRead);
+		const SAnalyzeResult result = tree.Analyze("Шар.psd");
+		importers::SetPsdReadHookForTest(nullptr);
+		ASSERT_TRUE(GPsdRewritten);
+		EXPECT_TRUE(result.bSourceChanged);
+		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+		EXPECT_TRUE(result.Tags.empty());
+		EXPECT_NE(FindDiagnostic(result, "changed while it was read"), nullptr) << DescribeDiagnostics(result).CStr();
+		if (c.Rewrite.size() == bytes.size())
+		{
+			ExpectTags(tree.Analyze("Шар.psd"), c.Width, c.Height, 3, false);   // read again once it settles: the new file
+		}
+	}
+#endif
 }
 
 namespace

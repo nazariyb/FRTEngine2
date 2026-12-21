@@ -64,5 +64,10 @@ void GetTextureBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest
  * can rewrite the file between the tail read and the entry read; null removes it. Set while no Analyze runs.
  */
 FRT_CORE_API void SetKritaReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read));
+/**
+ * Core-Test: the same for the Texture.Psd importer's ranged reads (PsdImporter.cpp): Hook runs before each read but the
+ * first, so a test can rewrite or cut the file between the first 64 KiB and a field past them. Set while no Analyze runs.
+ */
+FRT_CORE_API void SetPsdReadHookForTest (void (*Hook) (const std::filesystem::path& File, uint32 Read));
 #endif
 }
