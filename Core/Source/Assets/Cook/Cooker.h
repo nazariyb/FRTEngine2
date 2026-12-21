@@ -39,8 +39,10 @@
  * registry's mounts, and every sub-asset of such a kind whose importer names a build for it (M8 decision 29: a texture's
  * `variant:<Space>` sub-assets; M9a decision 38: a model's `mesh:#flat` and the `material:` entries Assimp imports, a
  * remapped one included), each with its own build step, chunk file, record and PATHS entries - a sub-asset follows its
- * file's cook rule and flags; one nothing builds (a glTF's `image:` and glTF-native `mesh:<name>` entries, and a glTF
- * material Assimp does not import, which Analyze flags NoBuild) is no member of the set. Minus those whose effective cook
+ * file's cook rule and flags; one nothing builds (a glTF's external `image:` entries and the embedded ones no built material
+ * uses or that are no PNG or JPEG, its glTF-native `mesh:<name>` entries, and a glTF material Assimp does not import, which Analyze flags NoBuild) is no
+ * member of the set - an embedded image a built material uses has a Texture build since M9c (decisions 45, 49) and is one,
+ * with its own chunk file and a PATHS entry `file#image:<label>`. Minus those whose effective cook
  * rule for the target (the rule files and the meta, the target's Targets: blocks applied) is Never or EditorOnly, or DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded
  * records, minus the main assets whose importer (one this build has) names no build for them: nothing is ever built for
  * them, so nothing is cooked - a `.frtmat.yml`, as Material.Legacy names none since M7's piece C7d, which a migrated root
@@ -58,7 +60,8 @@
  * the report; Model and Mesh were until M9a) - an edge to a sub-asset of a cooked kind needs that sub-asset itself cooked
  * or target-excluded, and a row edge its table; anything else - an edge that resolves to nothing, a
  * Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form, a sub-asset nothing builds - is COOK001 with the
- * instigator chain and why: a glTF's `image:` entry has no build in M9a (reference the image file, M9a decision 14), a
+ * instigator chain and why: a glTF's external `image:` entry names the image file to reference (its texture record; M9a
+ * decision 14, M9c decision 48), an embedded one that no built material uses or that is no PNG or JPEG says so, a
  * glTF-native `mesh:<name>` entry is built only under `Hierarchy: Preserve` (decision 9), a glTF material Assimp does not
  * import is used by no mesh Assimp imports (decision 10; from its own file too, a `SubAssets.Remap` naming it). An edge
  * inside its own file is not judged (a sibling is cooked with its file), but a Hard one whose target is cooked is a hard

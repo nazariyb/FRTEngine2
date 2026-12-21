@@ -366,7 +366,9 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 		                            // stamps again under decision 10's AnalyzeVersion, which flags NoBuild, again under the G1
 		                            // amendment's, whose records declare Hard edges to what the model imports, again under
 		                            // the cross-piece review's G1-2, whose escaped URIs name their companions in both spellings,
-		                            // and again under its refix review's, whose buffers name no claimed file in either spelling)
+		                            // again under its refix review's, whose buffers name no claimed file in either spelling,
+		                            // and again under M9c piece G's, whose embedded images a built material uses are flagged
+		                            // Embedded: decision 45)
 		FStringView Values;
 	};
 	constexpr FStringLiteral Head = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n";
@@ -382,12 +384,12 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 			0x47a34210d20d73ecull, 0x6b9b5e4bd661553aull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=64 Variants=" },
 		{ "/Project/A.gltf", "Settings:\n  ScaleFactor: 1.0e0\n  Tangents: IMPORT\n  Hierarchy: preserve\n",
 			"Settings:\n  Hierarchy: Preserve\n  Tangents: Import\n  ScaleFactor: 1\n",
-			0xdfad436e275bdb3eull, 0xb3c3eef891977accull, "Hierarchy=Preserve Tangents=Import ScaleFactor=1" },
+			0xdfad436e275bdb3eull, 0x7c35fa76916a2cdaull, "Hierarchy=Preserve Tangents=Import ScaleFactor=1" },
 		{ "/Project/A.gltf", "Settings:\n  ScaleFactor: 0.010\n", "Settings:\n  ScaleFactor: 0.01\n",
-			0xd97cf29b4f02c777ull, 0xe9df47426484e241ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=0.01" },
+			0xd97cf29b4f02c777ull, 0x8c60196d6d40409aull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=0.01" },
 		{ "/Project/A.gltf", "Settings: { ScaleFactor: 2.50 }\nTargets:\n  Win64: { ScaleFactor: 1.50 }\nSubAssets:\n  Renamed:\n    \"mesh:Body\": \"mesh:Torso\"\n",
 			"Settings:\n  ScaleFactor: 2.5\nTargets:\n  Win64: { ScaleFactor: 1.5 }\nSubAssets:\n  Renamed:\n    \"mesh:Body\": \"mesh:Torso\"\n",
-			0xb4f15967af0bfd03ull, 0xb3d8019ce5b10dc0ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=2.5" },
+			0xb4f15967af0bfd03ull, 0x9dbb42de31111eb4ull, "Hierarchy=Flatten Tangents=Generate ScaleFactor=2.5" },
 	};
 	const auto resolve = [&] (FStringView File, FStringView Meta)
 	{
@@ -425,11 +427,11 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 		hash::Xxh3_64(FStringView(TextureBytes, sizeof(TextureBytes)).AsBytes()));   // each pair a name and a value, NUL-ended
 
 	// A model's hash since M9a: its three fields' name/value pairs in declared order (decision 11), and its stamp under the
-	// importer's M9a AnalyzeVersion.
+	// importer's AnalyzeVersion (M9c's since piece G, decision 45).
 	constexpr char GltfBytes[] = "Hierarchy\0Preserve\0Tangents\0Import\0ScaleFactor\0" "1";
 	const SEffectiveFileSettings model = resolve("/Project/A.gltf", "Settings:\n  Hierarchy: Preserve\n  Tangents: Import\n");
 	EXPECT_EQ(model.Settings.AnalyzeHash, hash::Xxh3_64(FStringView(GltfBytes, sizeof(GltfBytes)).AsBytes()));
-	EXPECT_EQ(model.Importer->AnalyzeVersion, SGuid::Parse("fbd29c61d9064828982ef5e8dd82105a").value_or(SGuid {}));
+	EXPECT_EQ(model.Importer->AnalyzeVersion, SGuid::Parse("02a3d75ba6dc45959e787747ffbe5f56").value_or(SGuid {}));
 
 	// The CSV table's hash: its four fields' name/value pairs in declared order, however the meta orders them.
 	const SEffectiveFileSettings csv = resolve("/Project/Ammo.csv", "Settings:\n  RowType: Game.AmmoRow\n  KeyColumn: Id\n  DecimalSeparator: \",\"\n  Delimiter: \";\"\n");
