@@ -537,8 +537,11 @@ private:
 
 /**
  * One output stream of a long-lived tool, as lines: the newest Capacity complete lines. A line ends at '\n', and a '\r' just
- * before it is dropped; one longer than ToolLineMaxBytes is cut. The unended last line counts once the stream ends (Finish).
- * Lines are UTF-8 as far as the bytes are (FromUtf8Lossy). Not thread-safe: its owner locks.
+ * before it is dropped; the unended last line counts once the stream ends (Finish). A line longer than ToolLineMaxBytes is
+ * cut into lines of that many bytes at most, a cut that would split a UTF-8 sequence moved back to its start. The cuts
+ * depend on the stream's bytes alone, never on how its reads split them: a line is cut only once two bytes past the cut
+ * have arrived, so that a '\n' or "\r\n" right after a full line still just ends it. Lines are UTF-8 as far as the bytes
+ * are (FromUtf8Lossy). Not thread-safe: its owner locks.
  */
 class CLineRing
 {
@@ -548,24 +551,28 @@ public:
 	void Append (std::span<const uint8> Bytes)
 	{
 		const char* text = reinterpret_cast<const char*>(Bytes.data());
-		size_t at = 0u;
-		while (at < Bytes.size())
+		const char* const end = text + Bytes.size();
+		while (text < end)
 		{
-			const void* newline = std::memchr(text + at, '\n', Bytes.size() - at);
-			const size_t end = newline != nullptr ? static_cast<size_t>(static_cast<const char*>(newline) - text) : Bytes.size();
-			// Up to the line's end, or as much as the cut leaves room for.
-			const size_t take = std::min<size_t>(end - at, ToolLineMaxBytes - Partial.size());
-			Partial.insert(Partial.end(), text + at, text + at + take);
-			at += take;
-			if (at < Bytes.size() && text[at] == '\n')
+			const char* const newline = static_cast<const char*>(std::memchr(text, '\n', static_cast<size_t>(end - text)));
+			Partial.insert(Partial.end(), text, newline != nullptr ? newline : end);
+			// Cut as it grows, so that no line grows without bound. Once two bytes past the cut have arrived, the last byte -
+			// the only one that could be the '\r' of a "\r\n" ending the line - is one the cut neither takes nor looks at, so
+			// the cut falls where it would if the whole line had come at once.
+			while (Partial.size() > ToolLineMaxBytes + 1u)
 			{
-				++at;
-				EndLine();
+				EmitPiece();
 			}
-			else if (Partial.size() >= ToolLineMaxBytes)
+			if (newline == nullptr)
 			{
-				EndLine();
+				break;
 			}
+			text = newline + 1;
+			if (!Partial.empty() && Partial.back() == '\r')
+			{
+				Partial.pop_back();
+			}
+			EmitLine();
 		}
 	}
 
@@ -574,7 +581,7 @@ public:
 	{
 		if (!Partial.empty())
 		{
-			EndLine();
+			EmitLine();
 		}
 	}
 
@@ -589,21 +596,44 @@ public:
 	}
 
 private:
-	void EndLine ()
+	// The rest of the line, an empty one included, as lines of ToolLineMaxBytes at most.
+	void EmitLine ()
 	{
-		if (!Partial.empty() && Partial.back() == '\r')
+		do
 		{
-			Partial.pop_back();
+			EmitPiece();
+		}
+		while (!Partial.empty());
+	}
+
+	// Partial's first ToolLineMaxBytes bytes, or all of it when it holds no more, as a line. A cut that would split a UTF-8
+	// sequence (the byte after it a continuation byte) moves back to the sequence's first byte, unless the bytes there are no
+	// UTF-8.
+	void EmitPiece ()
+	{
+		size_t cut = Partial.size();
+		if (cut > ToolLineMaxBytes)
+		{
+			const auto isContinuation = [this] (size_t At) { return (static_cast<uint8>(Partial[At]) & 0xC0u) == 0x80u; };
+			cut = ToolLineMaxBytes;
+			while (cut > ToolLineMaxBytes - 3u && isContinuation(cut))
+			{
+				--cut;
+			}
+			if (isContinuation(cut))
+			{
+				cut = ToolLineMaxBytes;
+			}
 		}
 		if (Capacity > 0u)
 		{
-			Lines.push_back(FString::FromUtf8Lossy(FStringView(Partial.data(), static_cast<uint32>(Partial.size()))));
+			Lines.push_back(FString::FromUtf8Lossy(FStringView(Partial.data(), static_cast<uint32>(cut))));
 			if (Lines.size() > Capacity)
 			{
 				Lines.pop_front();
 			}
 		}
-		Partial.clear();
+		Partial.erase(Partial.begin(), Partial.begin() + static_cast<ptrdiff_t>(cut));
 	}
 
 	uint32 Capacity;

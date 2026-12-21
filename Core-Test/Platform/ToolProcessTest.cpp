@@ -3,13 +3,15 @@
 // - SpawnToolProcess starts it with the descriptor's environment - this process's, minus UnsetEnvironment (a name in any
 //   case, or a prefix ending in '*'), plus SetEnvironment, plus TEMP and TMP for TempDir - and RunToolProcess, which shares
 //   the spawn routine, does the same;
-// - both its streams are drained into rings of the last OutputLines lines, so a chatty tool never blocks;
+// - both its streams are drained into rings of the last OutputLines lines, so a chatty tool never blocks; the drain takes
+//   the streams and the exit in turn, so a stream that always has more starves neither the other nor the exit; a line
+//   longer than 64 KiB is cut by its bytes alone, never by how the reads fell;
 // - it runs in a job: destroying the IToolProcess ends it and everything it started, and so does its host dying without
 //   destroying it (KILL_ON_JOB_CLOSE); an unhandled exception ends it at once, never at a crash dialog, whatever error mode
 //   its host gave it (DIE_ON_UNHANDLED_EXCEPTION);
 // - the pipe is local, one instance, made only if no pipe of that name exists, and refuses a remote client; a client that
 //   opened it before the wait is connected; only the expected process may be its client; its waits time out, and Close
-//   ends them from any thread and gives the client EOF.
+//   ends them from any thread and gives the client EOF; a reader whose wait a Close ended may destroy the pipe at once.
 // RunToolProcess's own tests are in ProcessTest.cpp, unchanged.
 #include <gtest/gtest.h>
 
@@ -389,6 +391,26 @@ int RunSpawnFloodParent (std::span<const FString> Arguments)
 }
 const bool bSpawnFloodParentRegistered = test::RegisterChildMode("tool-spawn-flood-parent", &RunSpawnFloodParent);
 
+// "tool-spawn-long-lines": on stdout, lines of the cut's length (64 KiB) and past it, each whole before the next, with a
+// pause where a read should end:
+//   65536 'a', a pause, then "\n";   65536 'b' then "\r\n";   65535 'c' then "é\n" (the cut falls inside the 'é');
+//   65535 'd' then "\r", a pause, then "e\n" (that '\r' ends no line);   "end" without a newline.
+int RunSpawnLongLines (std::span<const FString>)
+{
+	const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };
+	WriteTo(STD_OUTPUT_HANDLE, FString::Repeat("a", 65536u));
+	pause();
+	WriteTo(STD_OUTPUT_HANDLE, "\n");
+	WriteTo(STD_OUTPUT_HANDLE, FString::Repeat("b", 65536u) + "\r\n");
+	WriteTo(STD_OUTPUT_HANDLE, FString::Repeat("c", 65535u) + "é\n");
+	WriteTo(STD_OUTPUT_HANDLE, FString::Repeat("d", 65535u) + "\r");
+	pause();
+	WriteTo(STD_OUTPUT_HANDLE, "e\n");
+	WriteTo(STD_OUTPUT_HANDLE, "end");
+	return 0;
+}
+const bool bSpawnLongLinesRegistered = test::RegisterChildMode("tool-spawn-long-lines", &RunSpawnLongLines);
+
 std::atomic<uint32> gPipeCounter = 0u;
 
 // A pipe name of this test's own: "\\.\pipe\frt-test-<pid>-<n>-<tag>".
@@ -430,6 +452,39 @@ FString JoinLines (const std::vector<FString>& Lines)
 	return text;
 }
 
+// A line short enough to print: a run of eight or more of one ASCII character as "<character>*<count>", a '\r' as "\r"
+// spelled out, the rest as it is.
+FString DescribeRuns (FStringView Line)
+{
+	FString text;
+	for (uint32 at = 0u; at < Line.Len(); )
+	{
+		const uint8 lead = static_cast<uint8>(Line[at]);
+		if (lead >= 0x80u)
+		{
+			// A whole UTF-8 sequence (a line is valid UTF-8: FromUtf8Lossy made it).
+			const uint32 length = lead >= 0xF0u ? 4u : lead >= 0xE0u ? 3u : 2u;
+			text.Append(Line.Mid(at, length));
+			at += length;
+			continue;
+		}
+		uint32 run = 1u;
+		while (at + run < Line.Len() && Line[at + run] == Line[at])
+		{
+			++run;
+		}
+		const uint32 shown = run >= 8u ? 1u : run;
+		for (uint32 i = 0u; i < shown; ++i)
+		{
+			text.Append(Line[at] == '\r' ? FStringView("\\r") : Line.Mid(at, 1u));
+		}
+		if (run >= 8u)
+		{
+			text.Append(FString::Format("*{}", run));
+		}
+		at += run;
+	}
+	return text;
 }
 
 // The process's error mode for as long as it exists, then the one before: what a child started meanwhile inherits.
@@ -689,6 +744,28 @@ TEST_F(SpawnToolProcessTest, ItsExitIsSeenWhileWhatItStartedFloodsItsOutput)
 	ASSERT_TRUE(child.has_value());
 	EXPECT_TRUE(test::WaitUntil([&] { return !platform::IsProcessAlive(*child); }, std::chrono::seconds(5)))
 		<< "the process " << *child << " that floods the tool's output outlived the tool";
+}
+
+TEST_F(SpawnToolProcessTest, ALongLineIsCutTheSameWayWhateverItsReads)
+{
+	// A line longer than the cut (64 KiB) becomes lines of 64 KiB at most, by what the stream holds, never by how its reads
+	// fell: a newline that arrives in the read after a full line ends that line and makes no empty one; a cut never splits a
+	// UTF-8 sequence; only a '\r' before a '\n' is dropped.
+	platform::SToolProcessDesc desc = MakeDesc("tool-spawn-long-lines");
+	desc.OutputLines = 16u;
+	FString error;
+	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
+	ASSERT_NE(process, nullptr) << error.CStr();
+	ASSERT_EQ(process->WaitExit(30000u), std::optional<int32>(0));
+	std::vector<FString> lines;
+	process->TakeLines(platform::EToolStream::Stdout, lines);
+	std::vector<FString> described;
+	for (const FString& line : lines)
+	{
+		described.push_back(DescribeRuns(line));
+	}
+	EXPECT_EQ(described, std::vector<FString>({ "a*65536", "b*65536", "c*65535", "é", "d*65535\\r", "e", "end" }))
+		<< JoinLines(described).CStr();
 }
 
 TEST_F(SpawnToolProcessTest, KillEndsItAndWaitExitSaysSo)
