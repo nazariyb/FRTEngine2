@@ -3618,10 +3618,11 @@ class Gate:
         IMP010 and its meta, and starts nothing (tools.started 0); status --json lists the record and Blender's reason, which
         names the missing path; validate lists IMP010 for it; build of it fails with IMP010 and builds nothing (built 0,
         translated 0); a second scan keeps the record and its meta; and a third scan without the override analyzes exactly the
-        .blend files more than the second (where Blender is not found it is still missing, nothing changed and it analyzes no
-        more). The second scan is the baseline: nothing changed since the first, and what it analyzes all the same - a document
-        whose game type AssetTool cannot load (TYPE001: its module not built for this host) is analyzed again by every scan - the
-        third analyzes too. Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
+        .blend files again, judged on the records (dcc_records before and after it): the .blend records ImporterUnavailable ->
+        Analyzed, every other record's GUID and status unchanged (where Blender is not found it is still missing: the .blend
+        records stay ImporterUnavailable). The scans' "analyzed" totals are printed, never judged: a document whose game type
+        AssetTool cannot load (TYPE001: its module not built for this host) is analyzed again by any scan, a number that moves
+        from scan to scan. Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
         if not getattr(self, 'dcc_copy', None):
             raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
         project_dir, project, stage, manifest, env = self.dcc_copy
@@ -3667,19 +3668,43 @@ class Gate:
         _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
         if not any(o.get('kind') == 'importerUnavailable' and o.get('asset') == model for o in status) or not meta.is_file():
             raise StepFailed(f'a second scan with Blender forced missing dropped {model} or its meta: never dropped (decision 37)')
+        # Decision 38 on the records themselves, never on the scans' "analyzed" totals (a document whose game type AssetTool
+        # cannot load is analyzed again by any scan, 1 to 4 a scan here: a total moves by chance): each record's GUID and
+        # status before the third scan (still forced missing) and after it (without the override). Where Blender is found the
+        # .blend records left ImporterUnavailable for Analyzed (their tool came back, so they were analyzed again); where it is
+        # not they stay ImporterUnavailable; every other record keeps its GUID and its status.
+        before = self.dcc_records(log, env, assets, override)
         third = self.dcc_scan(log, env, assets)
-        expected = len(blends) if blender else 0
-        baseline = second.get('analyzed')
-        if not isinstance(baseline, int) or third.get('analyzed') != baseline + expected:
-            raise StepFailed(f'a scan without the override analyzed {third.get("analyzed")} file(s), not the {expected} .blend file(s) '
-                             + ('whose tool came back' if blender else '(Blender is not found here either: nothing changed)')
-                             + f' more than the second scan\'s {baseline} (decision 38: exactly the files of that tool\'s importer)')
+        after = self.dcc_records(log, env, assets)
+        wanted = 'Analyzed' if blender else 'ImporterUnavailable'
+        wrong = [f'{path} {before.get(path, ("", "none"))[1]} -> {after.get(path, ("", "none"))[1]}' for path in blends
+                 if before.get(path, ('', ''))[1] != 'ImporterUnavailable' or after.get(path, ('', ''))[1] != wanted
+                 or before[path][0] != after[path][0]]
+        others = [f'{path} {before[path]} -> {after.get(path)}' for path in sorted(before)
+                  if path not in blends and before[path] != after.get(path)]
+        others += [f'{path} new' for path in sorted(after) if path not in before]
+        if wrong or others:
+            raise StepFailed(f'a scan without the override: ' + '; '.join(filter(None, (
+                f'the .blend record(s) not ImporterUnavailable -> {wanted} with their GUIDs ({", ".join(wrong)})' if wrong else '',
+                f'{len(others)} other record(s) changed, e.g. {others[0]}' if others else '')))
+                + ' (decision 38: the tool\'s return analyzes exactly its importer\'s files again' + ('' if blender else '; Blender is not found here '
+                'either: nothing changes') + f'; scans analyzed {second.get("analyzed")} then {third.get("analyzed")})')
         remove_tree(folder)
         self.dcc_scan(log, env, assets)
         return (f'{model} registered ImporterUnavailable with IMP010 and its meta (started 0), listed by status with the reason naming '
                 f'{NO_BLENDER.as_posix()}, IMP010 in validate, its build failed with IMP010 (built 0, translated 0), kept by a second scan; a '
-                f'scan without the override analyzed {third.get("analyzed")} file(s), the second {baseline}'
+                f'scan without the override: {len(blends)} .blend record(s) ImporterUnavailable -> {wanted}, the {len(before) - len(blends)} other '
+                f'record(s) unchanged (scans analyzed {second.get("analyzed")} then {third.get("analyzed")} file(s))'
                 + ('' if blender else f' ({BLENDER_SKIP_NOTICE})'))
+
+    def dcc_records(self, log, env, assets, *extra):
+        """`assets dump registry --mount=Project --json` of the copy, with Extra's settings (its own initial scan runs with them):
+        each record's mount path -> (GUID, import status), or StepFailed when it lists none."""
+        _, lines = self.assets_json_codes(log, [*assets, *extra, 'dump', 'registry', '--mount=Project', '--json'], (0, 1), env=env)
+        records = {o['path']: (o.get('guid', ''), o.get('status', '')) for o in lines if o.get('kind') == 'record' and o.get('path')}
+        if not records:
+            raise StepFailed(f'dump registry --mount=Project {" ".join(extra)}: no record (log: {log})')
+        return records
 
     def dcc_determinism(self, log):
         """M9c V3 (decision 24; [57], [58]; XW's note to V): on the scratch copy the smoke step left, with a private DDC

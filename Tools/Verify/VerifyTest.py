@@ -2316,9 +2316,9 @@ class DccDeterminism(unittest.TestCase):
 
 class DccWithoutBlender(unittest.TestCase):
     """Gate.dcc_without_blender (V2) over AssetTool's JSON this test gives, with a stage it makes: the third scan, without the
-    override, must analyze exactly the .blend files more than the second, whatever the second analyzes on its own (a
-    document whose game type AssetTool cannot load is analyzed again by every scan); one more or one fewer fails; without
-    Blender, no more at all."""
+    override, is judged on the records (dump registry before and after it), never on the scans' "analyzed" totals, which a
+    document whose game type AssetTool cannot load moves by chance: the .blend records ImporterUnavailable -> Analyzed with their
+    GUIDs, every other record unchanged; without Blender the .blend records stay ImporterUnavailable."""
 
     def setUp(self):
         self.gate = verify.Gate(verify.parse_options(['--quick']))
@@ -2334,23 +2334,40 @@ class DccWithoutBlender(unittest.TestCase):
         self.manifest = dcc.write_stage(stage, dcc.blender_manifest(stage, '5.3.1'))
         self.stage = stage
 
-    def run_step(self, analyzed, blender=True):
-        """Analyzed: the three scans' counts, first, second, third (the fourth, after the folder's removal, is not looked at)."""
+    def records(self, blends, blend_status, other=None):
+        """A dump's records: the .blend files at Blend_Status, two others (one at Other's status when given)."""
+        rows = {path: ('g-' + path.rsplit('/', 1)[-1], blend_status) for path in blends}
+        rows['/Project/Data/Scene.frt'] = ('g-scene', 'Analyzed')
+        rows['/Project/Data/Game.frt'] = ('g-game', other or 'AnalyzeFailed')   # its game type not loadable: analyzed again by any scan
+        return rows
+
+    def run_step(self, after, analyzed=(5, 1, 3), blender=True):
+        """After: the records the dump after the third scan lists (the one before lists the .blend files ImporterUnavailable);
+        Analyzed: the three scans' totals (printed only)."""
         manifest = self.manifest if blender else dict(self.manifest, blender=None)
         self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', self.stage, manifest, {'FRT_USER_DATA_DIR': 'copy'})
         model = '/Project/DccSmoke/Smoke.blend'
         missing = str(self.project_dir / verify.NO_BLENDER)
         scans = iter([*analyzed, 0])
+        blends = [model, '/Project/DccSmoke/SmokeLib.blend'] if blender else [model]
+        dumps = iter([self.records(blends, 'ImporterUnavailable'), after(blends)])
 
         def fake(gate, log, command, codes, env=None):
             self.assertEqual(env['FRT_USER_DATA_DIR'], 'copy')
-            verb = next(word for word in command if word in ('new-meta', 'scan', 'status', 'validate', 'build'))
+            verb = next(word for word in command if word in ('new-meta', 'scan', 'status', 'validate', 'build', 'dump'))
             if verb == 'new-meta':
                 for path in command[command.index('new-meta') + 1:-1]:
                     Path(path + '.meta').write_text('FormatVersion: 1\n', encoding='utf-8')
                 return 0, []
             if verb == 'scan':
                 return 1, [{'verb': 'scan', 'analyzed': next(scans), 'tools': {'located': 1, 'started': 0}}]
+            if verb == 'dump':
+                # The dump before the third scan keeps Blender missing (its own initial scan would analyze the .blend files).
+                overridden = any(str(word).startswith('-Tools:BlenderExe=') for word in command)
+                self.assertEqual(overridden, self.dump_override_expected.pop(0), 'only the dump before the third scan keeps Blender missing')
+                records = next(dumps)
+                return 0, [{'kind': 'mount', 'mount': '/Project'}] + [{'kind': 'record', 'mount': '/Project', 'path': path, 'guid': guid, 'status': status}
+                                                                      for path, (guid, status) in records.items()]
             if verb == 'status':
                 return 1, [{'kind': 'tools', 'tools': [{'name': 'Blender', 'available': False, 'exe': '', 'reason': f'IMP010: not found at {missing}'}]},
                            {'kind': 'importerUnavailable', 'asset': model, 'importer': 'Model.Blender', 'reason': 'IMP010'}]
@@ -2358,27 +2375,46 @@ class DccWithoutBlender(unittest.TestCase):
                 return 1, [{'kind': 'problem', 'code': 'IMP010', 'subject': model}]
             return 1, [{'kind': 'build', 'asset': model, 'result': 'failed', 'message': 'IMP010: Blender not found'},
                        {'kind': 'summary', 'built': 0, 'translated': 0, 'tools': {'located': 1, 'started': 0}}]
+        self.dump_override_expected = [True, False]
         with mock.patch.object(verify.Gate, 'assets_json_codes', fake):
             try:
                 return self.gate.dcc_without_blender(Path(self.project_dir.parent) / 'log')
             except verify.StepFailed as failure:
                 return failure
 
-    def test_the_blend_files_more_than_the_second_scan(self):
-        for baseline in (0, 1, 2):
-            with self.subTest(baseline=baseline):
-                result = self.run_step((5 + baseline, baseline, baseline + 2))
+    def test_the_blend_records_analyzed_again_and_nothing_else_changed(self):
+        for analyzed in ((5, 1, 3), (5, 2, 2), (6, 4, 2)):   # the totals move by chance: never judged
+            with self.subTest(analyzed=analyzed):
+                result = self.run_step(lambda blends: self.records(blends, 'Analyzed'), analyzed)
                 self.assertIsInstance(result, str, str(result))
-                self.assertIn(f'analyzed {baseline + 2} file(s), the second {baseline}', result)
+                self.assertIn('2 .blend record(s) ImporterUnavailable -> Analyzed, the 2 other record(s) unchanged', result)
 
-    def test_one_more_or_one_fewer_fails(self):
-        for third in (2, 4):
-            with self.subTest(third=third):
-                self.assertIsInstance(self.run_step((6, 1, third)), verify.StepFailed)
+    def test_a_blend_record_left_unavailable_or_another_record_changed_fails(self):
+        def one_left(blends):
+            rows = self.records(blends, 'Analyzed')
+            rows[blends[1]] = (rows[blends[1]][0], 'ImporterUnavailable')
+            return rows
 
-    def test_without_blender_no_more_at_all(self):
-        self.assertIsInstance(self.run_step((4, 1, 1), blender=False), str)
-        self.assertIsInstance(self.run_step((4, 1, 2), blender=False), verify.StepFailed)
+        def new_guid(blends):
+            rows = self.records(blends, 'Analyzed')
+            rows[blends[0]] = ('g-other', 'Analyzed')
+            return rows
+
+        def added(blends):
+            return {**self.records(blends, 'Analyzed'), '/Project/DccSmoke/Smoke.blend1': ('g-backup', 'Analyzed')}
+        cases = {
+            'a .blend record left ImporterUnavailable': one_left,
+            'a .blend record with another GUID': new_guid,
+            'another record changed its status': lambda blends: self.records(blends, 'Analyzed', other='Analyzed'),
+            'a record added': added,
+        }
+        for what, after in cases.items():
+            with self.subTest(what=what):
+                self.assertIsInstance(self.run_step(after), verify.StepFailed)
+
+    def test_without_blender_the_blend_record_stays_unavailable(self):
+        self.assertIsInstance(self.run_step(lambda blends: self.records(blends, 'ImporterUnavailable'), blender=False), str)
+        self.assertIsInstance(self.run_step(lambda blends: self.records(blends, 'Analyzed'), blender=False), verify.StepFailed)
 
 
 # Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.
