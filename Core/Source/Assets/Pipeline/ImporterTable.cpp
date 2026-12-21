@@ -17,6 +17,7 @@
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
@@ -914,9 +915,13 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64
 
 uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash)
 {
-	// M9c's stage 0: every importer's ToolTerm is 0, the stamp of before M9c; piece R makes a tool importer's the
-	// availability of GetExternalTool(Importer) (1 available, 2 not).
-	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, 0u);
+	// M9c decision 38: an importer without an external tool has ToolTerm 0, the stamp of before M9c exactly; one with a tool
+	// has the tool's availability on this machine (1 available, 2 not), never its version, so a scan analyzes its files again
+	// when the tool appears or goes, and no other file. GetStatus locates the tool on its first call (a few stats, never a
+	// start): only a host that meets a file of such an importer ever asks.
+	const FStringView tool = GetExternalTool(Importer);
+	const uint64 toolTerm = tool.IsEmpty() ? 0u : CExternalTools::Get().GetStatus(tool).bAvailable ? 1u : 2u;
+	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, toolTerm);
 }
 }
 

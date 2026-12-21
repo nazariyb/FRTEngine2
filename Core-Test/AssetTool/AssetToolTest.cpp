@@ -18,6 +18,8 @@
 #include <gtest/gtest.h>
 
 #include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Registry/ToolRecordTestSupport.h"
+#include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "TestCommon.h"
 #include "TestGame/TestGame.h"
@@ -36,17 +38,25 @@
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Targets.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/FileLock.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
@@ -1741,7 +1751,9 @@ TEST_F(AssetToolRegistryTest, AProjectBehindTheEngineIsWrittenOnlyByItsMigration
 	for (const reflect::CDataTree& line : ParseJsonLines(status.Output))
 	{
 		const FString kind = JsonText(line, "kind");
-		EXPECT_TRUE(kind == "scan" || kind == "mount" || kind == "problems" || kind == "unclaimed" || kind == "ddc" || kind == "summary")
+		// M9c decision 41 added the tools section: "tools", and one "importerUnavailable" per record registered without its importer.
+		EXPECT_TRUE(kind == "scan" || kind == "mount" || kind == "problems" || kind == "unclaimed" || kind == "ddc" || kind == "tools"
+			|| kind == "importerUnavailable" || kind == "summary")
 			<< "status sends only the kinds it documents: " << kind.CStr();
 		if (kind == "problems" && JsonText(line, "code") == "MIG001")
 		{
@@ -2135,3 +2147,229 @@ TEST_F(AssetToolTest, SchemasCheckWithEngineFindsACrlfCopyOfTheSchemaOfCoresType
 	ASSERT_TRUE(bytes.has_value());
 	EXPECT_EQ(*bytes, crlf) << "a check writes nothing";
 }
+
+// ---------------- M9c (piece R): the tools in AssetTool's verbs (decisions 30, 37, 41) ----------------
+
+// status' tools section (decision 41): each tool of the code list with its executable and version, or why it is unavailable
+// - here Blender, forced missing by -Tools:BlenderExe= (the explicit setting wins: decision 15), so its reason is IMP010's -
+// then the records registered without their importer (none in a project without a tool importer's file). Text and --json.
+// Seen failing with status' tools section removed (no "tools" line).
+TEST_F(AssetToolRegistryTest, StatusListsTheToolsAndTheRecordsWithoutTheirImporter)
+{
+	const FString missing = FString::FromPath(Dir / FStringView("Немає 无/blender.exe").ToPath());
+	const FString setting = "-Tools:BlenderExe=" + missing;
+	const test::SProcessResult json = RunOnProject({ "status", "--json", setting });
+	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
+	uint32 toolsLines = 0u;
+	uint32 unavailableLines = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(json.Output))
+	{
+		if (JsonText(line, "kind") == "tools")
+		{
+			++toolsLines;
+			EXPECT_EQ(JsonText(line, "tools.0.name"), "Blender") << json.Output.CStr();
+			EXPECT_EQ(line.Find("tools.0.available").AsBool(), std::optional<bool>(false));
+			EXPECT_FALSE(JsonText(line, "tools.0.reason").IsEmpty()) << json.Output.CStr();
+			EXPECT_TRUE(line.Find("tools.0.exe").IsValid());
+			EXPECT_TRUE(line.Find("tools.0.version").IsValid());
+		}
+		unavailableLines += JsonText(line, "kind") == "importerUnavailable" ? 1u : 0u;
+	}
+	EXPECT_EQ(toolsLines, 1u) << json.Output.CStr();
+	EXPECT_EQ(unavailableLines, 0u) << json.Output.CStr();
+
+	const test::SProcessResult text = RunOnProject({ "status", setting });
+	ASSERT_EQ(text.ExitCode, 0) << text.Errors.CStr();
+	EXPECT_TRUE(text.Output.Contains("Tools:")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("  Blender: unavailable (IMP010): ")) << text.Output.CStr();
+	EXPECT_TRUE(text.Output.Contains("Importer unavailable: none")) << text.Output.CStr();
+}
+
+// Every JSON summary of build, cook, scan, status and validate carries "translated" and the "tools" counters (decision 41,
+// [57], [72]): in a project with no tool importer's file, no tool was located or started. Seen failing with the counters
+// left out of the build summary.
+TEST_F(AssetToolRegistryTest, EveryJsonSummaryCarriesTranslatedAndTheToolCounters)
+{
+	struct SVerb
+	{
+		std::vector<FString> Arguments;
+		FStringView Field;
+		FStringView Value;
+	};
+	const SVerb verbs[] = {
+		{ { "scan", "--json", "--ci" }, "verb", "scan" },
+		{ { "status", "--json" }, "kind", "summary" },
+		{ { "validate", "--json", "--ci" }, "verb", "validate" },
+		{ { "build", "--json", "--ci" }, "kind", "summary" },
+		{ { "cook", "--json" }, "kind", "cook" },
+	};
+	for (const SVerb& verb : verbs)
+	{
+		const test::SProcessResult result = RunOnProject(verb.Arguments);
+		SCOPED_TRACE(verb.Arguments[0].CStr());
+		uint32 summaries = 0u;
+		for (const reflect::CDataTree& line : ParseJsonLines(result.Output))
+		{
+			if (JsonText(line, verb.Field) != verb.Value || !line.Find("tools").IsValid())
+			{
+				continue;
+			}
+			++summaries;
+			EXPECT_GE(JsonInt(line, "translated"), 0) << result.Output.CStr();
+			for (const FStringView counter : { FStringView("located"), FStringView("started"), FStringView("exports"), FStringView("retries"),
+				FStringView("kills") })
+			{
+				EXPECT_EQ(JsonInt(line, FString::Format("tools.{}", counter).View()), 0) << FString(counter).CStr() << ": " << result.Output.CStr();
+			}
+		}
+		EXPECT_EQ(summaries, 1u) << result.Output.CStr() << result.Errors.CStr();
+	}
+}
+
+
+// ---------------- In process: the cook's IMP010 and validate's (decisions 37, 41) ----------------
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+using namespace frt::assets;
+
+// A scratch project with one Test.ToolRecords file (ToolRecordTestSupport.h) whose tool is missing, its registry and a build
+// service over a DDC of its own, in this process: what the cook and validate verbs run over.
+class AssetToolToolRecordsTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		ASSERT_TRUE(Records.IsRegistered());
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Інструмент 工具 {}", test->line()).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		test::meta::WriteCurrentMigrations(Tree->Tree.EngineDir());
+		test::meta::WriteCurrentMigrations(Tree->Tree.ProjectDir());
+		Tree->WriteProjectContent("Флот/Човен.rtool", "label hull\n");
+		Tree->WriteProjectContent("Флот/Човен.rtool.meta", "FormatVersion: 1\nGuid: 1a2b3c4d5e6f40718293a4b5c6d7e8f9\n");
+		Records.Tool.SetMissing();
+		CExternalTools::Get().SetToolForTest(&Records.Tool);
+		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT AssetTool tools" });
+		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC").ToPath()));
+	}
+
+	void TearDown () override
+	{
+		if (Service)
+		{
+			Service->Quiesce();
+			Service.reset();
+		}
+		Source.reset();
+		if (Registry)
+		{
+			Registry->ShutDown();
+			Registry.reset();
+		}
+		Pool.reset();
+		Ddc.Close();
+		Tree.reset();
+	}
+
+	void Start (FStringView ProjectRules)
+	{
+		Tree->WriteProjectRules(ProjectRules);
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Pool = Pool.get();
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
+		ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		Source = std::make_unique<CDdcChunkSource>(Ddc.GetRoot());
+		SBuildServiceDesc service;
+		service.Ddc = &Ddc;
+		service.Registry = Registry.get();
+		service.Pool = Pool.get();
+		service.ChunkSource = Source.get();
+		Service = CreateBuildService(service);
+		ASSERT_NE(Service, nullptr);
+	}
+
+	// validate's problems over the project (AssetTool's RunValidate, without its lifecycle and VCS parts).
+	[[nodiscard]] std::vector<SDiagnostic> Validate () const
+	{
+		SValidateOptions options;
+		options.Mounts = &Registry->GetMounts();
+		options.Rules = &Registry->GetRules();
+		std::vector<SDiagnostic> problems;
+		RunValidation(Registry->Live(), options, problems);
+		return problems;
+	}
+
+	test::tool_records::CScopedToolRecords Records;
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::unique_ptr<jobs::CWorkerPool> Pool;
+	CDerivedDataCache Ddc;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::unique_ptr<CDdcChunkSource> Source;
+	std::unique_ptr<CBuildService> Service;
+};
+}
+
+// A cook-set member whose tool is missing (an ImporterUnavailable record) fails the cook with IMP010 as an error - not the
+// editor's warning, and no BUILD001 for it - with the tool's reason; nothing is built and no tool is asked to run. Seen
+// failing with the cooker's IMP010 removed (the cook failed with BUILD001 "its build failed: ... IMP010: ...").
+TEST_F(AssetToolToolRecordsTest, ACookOfAnImporterUnavailableMemberFailsWithIMP010)
+{
+	Start("FormatVersion: 1\n");
+	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus, EImportStatus::ImporterUnavailable);
+	SCookDesc cook;
+	cook.Registry = Registry.get();
+	cook.Service = Service.get();
+	cook.OutputDir = Tree->Tree.ProjectDir() / "Local" / "Cooked" / "Out";
+	cook.Options.bKeepGoing = true;
+	cook.Options.BuildWaitSeconds = 60.0;
+	const SCookResult result = RunCook(cook);
+	EXPECT_FALSE(result.bSucceeded);
+	uint32 imp010 = 0u;
+	for (const SDiagnostic& problem : result.Problems)
+	{
+		EXPECT_NE(problem.Code, Build001) << problem.Message.CStr();
+		if (problem.Code == Imp010)
+		{
+			++imp010;
+			EXPECT_EQ(problem.Severity, ESeverity::Error);
+			EXPECT_EQ(problem.Subject, "/Project/Флот/Човен.rtool");
+			EXPECT_EQ(problem.Message, DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
+		}
+	}
+	EXPECT_EQ(imp010, 1u);
+	EXPECT_EQ(Service->GetCounters().Translated, 0u);
+	EXPECT_EQ(Records.Tool.GetRuns(), 0u);
+}
+
+// validate lists IMP010 for the unavailable record, a warning: clean without --ci, not clean with it (the opt-in pre-commit
+// hook fails on a staged file whose tool is missing); a mount rule lowering it (Validation: { IMP010: Info }) makes --ci pass.
+TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers)
+{
+	Start("FormatVersion: 1\n");
+	std::vector<SDiagnostic> problems = Validate();
+	const auto imp010 = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
+	ASSERT_NE(imp010, problems.end());
+	EXPECT_EQ(imp010->Severity, ESeverity::Warning);
+	EXPECT_EQ(imp010->Subject, "/Project/Флот/Човен.rtool");
+	const SValidationCounts counts = CountValidation(problems);
+	EXPECT_TRUE(IsValidationClean(counts, false)) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_FALSE(IsValidationClean(counts, true));
+
+	Service->Quiesce();
+	Service.reset();
+	Source.reset();
+	Registry->ShutDown();
+	Registry.reset();
+	Start("FormatVersion: 1\nValidation:\n  IMP010: Info\n");
+	problems = Validate();
+	const auto lowered = std::find_if(problems.begin(), problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Imp010; });
+	ASSERT_NE(lowered, problems.end());
+	EXPECT_EQ(lowered->Severity, ESeverity::Info);
+	EXPECT_TRUE(IsValidationClean(CountValidation(problems), true)) << test::rules::DescribeDiagnostics(problems).CStr();
+}
+#endif

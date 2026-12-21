@@ -384,7 +384,11 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 	if (Settings.Importer != nullptr)
 	{
 		record.Importer = FString(Settings.Importer->Name);
-		if (Result.Status == EImportStatus::Analyzed || Result.Status == EImportStatus::AnalyzeFailed)
+		// M9c decision 37: an ImporterUnavailable record of an importer that runs an external tool (the tool missing on this
+		// machine) is stamped too, its ToolTerm saying so, so a scan analyzes it again exactly when the tool appears. One of a
+		// row with no implementation in this build stays unstamped, analyzed again at every scan.
+		if (Result.Status == EImportStatus::Analyzed || Result.Status == EImportStatus::AnalyzeFailed
+			|| (Result.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty()))
 		{
 			record.AnalyzeStamp = MakeRecordAnalyzeStamp(*Settings.Importer, Settings.Settings.AnalyzeHash);
 		}
@@ -507,8 +511,15 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	}
 
 	const bool bAnalyzed = importer->Analyze(In, Settings.Settings, Out);
-	Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
-	if (!bAnalyzed)
+	// An ImporterUnavailable the importer set is its own verdict (M9c decisions 36 and 37): the external tool it runs is
+	// missing on this machine. The record is registered, explained (its IMP010), stamped (AppendRecordUpsert), never built and
+	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can.
+	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable;
+	if (!bToolMissing)
+	{
+		Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
+	}
+	if (!bAnalyzed && !bToolMissing)
 	{
 		bool bReported = false;
 		for (const SDiagnostic& diagnostic : Out.Diagnostics)
@@ -529,7 +540,7 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 		CheckTags(sub.Type, sub.Tags);
 	}
 #endif
-	return bAnalyzed;
+	return bAnalyzed || bToolMissing;
 }
 
 void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool (reflect::TypeId)> Keep)
