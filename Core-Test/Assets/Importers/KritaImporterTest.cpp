@@ -7,7 +7,8 @@
 //   the Texture builder for the image and each variant, and ContentHash nullopt;
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
-//   two merged images, a merged image claiming 1 GiB from 1 KB of deflate data) is AnalyzeFailed with a code-0 error naming
+//   two merged images, counted or hidden from the end record's count, a merged image claiming 1 GiB from 1 KB of deflate
+//   data) is AnalyzeFailed with a code-0 error naming
 //   the damage; a mimetype that is neither Krita's nor
 //   OpenRaster's is a warning - one FRT cannot read (encrypted, method 12) too - and a missing one nothing;
 // - the ranged-read helper: a file rewritten between the tail read and the entry read (its test callback) gives
@@ -260,6 +261,10 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		claims.Entries[4].RawData = test::DeflateFixedBlock(tokens, true);
 		claims.Entries[4].CentralUncompressedSize = ZipEntryMaxBytes;
 	}
+	// The second merged image hidden from the count: the end record counts one record less than the directory holds.
+	std::vector<uint8> undercounted = test::MakeZip(twice);
+	undercounted[undercounted.size() - 22u + 8u] = static_cast<uint8>(twice.Entries.size() - 1u);
+	undercounted[undercounted.size() - 22u + 10u] = static_cast<uint8>(twice.Entries.size() - 1u);
 	const struct
 	{
 		const char* Name;
@@ -268,6 +273,7 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 	} damaged[] = {
 		{ "Cut.kra", std::vector<uint8>(kra.begin(), kra.begin() + static_cast<ptrdiff_t>(kra.size() / 2u)), "no zip end record" },
 		{ "Twice.kra", test::MakeZip(twice), "2 entries named mergedimage.png" },
+		{ "Twice counted once.kra", undercounted, "past the 6 records its end record counts" },
 		{ "Mismatched.kra", test::MakeZip(mismatched), "does not match the central directory" },
 		{ "Claims 1 GiB.kra", test::MakeZip(claims), "the central directory's sizes are damaged" },
 		{ "Text.kra", std::vector<uint8>(64u, uint8('t')), "no zip end record" },

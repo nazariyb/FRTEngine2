@@ -22,6 +22,7 @@ constexpr uint32 Zip64LocatorSignature = 0x07064B50u;
 constexpr uint32 Zip64EndSignature = 0x06064B50u;
 constexpr uint32 CentralSignature = 0x02014B50u;
 constexpr uint32 LocalSignature = 0x04034B50u;
+constexpr uint32 DigitalSignatureSignature = 0x05054B50u;   // the central directory's optional last record
 constexpr uint64 EndBytes = 22u;
 constexpr uint64 Zip64LocatorBytes = 20u;
 constexpr uint64 Zip64EndBytes = 56u;
@@ -354,6 +355,16 @@ bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirecto
 			return false;
 		}
 		at += CentralBytes + nameLength + extraLength + commentLength;
+	}
+	// The counted records must fill the directory: bytes past them are records the end record does not count - a second
+	// mergedimage.png, which a reader walking the directory by its size sees and this one would not. Only a digital signature
+	// record (APPNOTE 4.3.13) that ends the directory exactly may follow them.
+	if (const std::span<const uint8> rest = directory.subspan(at);
+		!rest.empty() && !(rest.size() >= 6u && Le32(rest, 0u) == DigitalSignatureSignature && 6u + Le16(rest, 4u) == rest.size()))
+	{
+		OutError = FString::Format("the central directory holds {} bytes past the {} records its end record counts", rest.size(), entries);
+		Out.Entries.clear();
+		return false;
 	}
 	Out.DirectoryOffset = directoryOffset;
 	Out.DirectorySize = directorySize;

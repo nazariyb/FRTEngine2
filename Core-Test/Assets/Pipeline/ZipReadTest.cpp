@@ -9,6 +9,8 @@
 //   a 65535-byte comment is passed over); a central directory that starts before the tail given asks for the longer tail it
 //   needs (TailBytesNeeded) and reads from it;
 // - an end record pointing further back than ZipDirectoryMaxBytes and the tail is refused, never asked for;
+// - the counted records must fill the directory: a second mergedimage.png the end record does not count makes the archive
+//   damaged; a digital signature record that ends the directory exactly is allowed;
 // - a ZIP64 extra whose offset plus size wraps 2^64, a truncated central directory and a bad CRC are damaged; an entry claiming
 //   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); a deflated entry claiming more than
 //   ZipDeflateMaxRatio bytes a byte of its data (1 GiB from 984 bytes) is Damaged with Out's capacity still 0, and its prefix
@@ -311,6 +313,48 @@ TEST(ZipReadTest, AWrappingZip64ExtraATruncatedDirectoryAndABadCrcAreDamaged)
 		const std::span<const uint8> cut = std::span<const uint8>(zip).first(zip.size() - 10u);
 		EXPECT_FALSE(ReadZipDirectory(cut, cut.size(), directory, error));
 	}
+}
+
+// The end record's count must account for the whole directory: two root mergedimage.png counted as one would hide the
+// second (a reader walking the directory by its size sees both), so the archive is damaged; a digital signature record that
+// ends the directory is the one structure allowed after the counted records.
+TEST(ZipReadTest, ADirectoryHoldingRecordsItsEndRecordDoesNotCountIsDamaged)
+{
+	const std::vector<uint8> png = Png(8u, 8u, 15u);
+	test::SZipSpec spec;
+	spec.Entries = test::MakeKraEntries(std::span<const uint8>(png));
+	spec.Entries.push_back(spec.Entries[4]);   // a second mergedimage.png, last
+	const std::vector<uint8> zip = test::MakeZip(spec);
+	ASSERT_EQ(Directory(zip).Entries.size(), spec.Entries.size());
+	const size_t end = zip.size() - 22u;
+
+	std::vector<uint8> undercounted = zip;
+	undercounted[end + 8u] = static_cast<uint8>(spec.Entries.size() - 1u);
+	undercounted[end + 10u] = static_cast<uint8>(spec.Entries.size() - 1u);
+	SZipDirectory directory;
+	FString error;
+	EXPECT_FALSE(ReadZipDirectory(undercounted, undercounted.size(), directory, error));
+	EXPECT_TRUE(error.Contains(FString::Format("past the {} records its end record counts", spec.Entries.size() - 1u))) << error.CStr();
+	EXPECT_TRUE(directory.Entries.empty());
+
+	// A digital signature record (8 bytes, 2 of data) inserted before the end record, whose directory size counts it.
+	std::vector<uint8> signedZip = zip;
+	const uint8 signature[] = { 0x50u, 0x4Bu, 0x05u, 0x05u, 0x02u, 0x00u, 0xABu, 0xCDu };
+	signedZip.insert(signedZip.begin() + static_cast<ptrdiff_t>(end), std::begin(signature), std::end(signature));
+	const size_t sizeField = end + sizeof(signature) + 12u;
+	const uint32 size = signedZip[sizeField] | (signedZip[sizeField + 1u] << 8u) | (signedZip[sizeField + 2u] << 16u)
+		| (static_cast<uint32>(signedZip[sizeField + 3u]) << 24u);
+	const uint32 signedSize = size + static_cast<uint32>(sizeof(signature));
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		signedZip[sizeField + i] = static_cast<uint8>(signedSize >> (8u * i));
+	}
+	EXPECT_TRUE(ReadZipDirectory(signedZip, signedZip.size(), directory, error)) << error.CStr();
+	EXPECT_EQ(directory.Entries.size(), spec.Entries.size());
+	// A signature record whose size leaves bytes after it does not end the directory.
+	signedZip[end + 4u] = 0x00u;
+	EXPECT_FALSE(ReadZipDirectory(signedZip, signedZip.size(), directory, error));
+	EXPECT_TRUE(error.Contains("past the")) << error.CStr();
 }
 
 // A damaged end record must not make the importer read the file: a directory (or a ZIP64 end record) further from the end

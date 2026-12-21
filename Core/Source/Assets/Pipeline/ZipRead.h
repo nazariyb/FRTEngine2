@@ -103,7 +103,9 @@ enum class EZipRead : uint8
  * The central directory of a zip archive of FileSize bytes from Tail, its last bytes: GetZipTailBytes(FileSize) of them
  * first, the whole archive at most. The end record is the last signature in the tail whose comment length reaches the file's
  * end (a signature inside a comment is passed over); its ZIP64 locator and end record are read where one of its fields
- * says so. False with OutError saying what is wrong, and Out.TailBytesNeeded set when only more of the file's end is needed
+ * says so. The records the end record counts must fill the directory's size (only a digital signature record may follow
+ * them): a record it does not count would be an entry other readers see and this one would not. False with OutError saying
+ * what is wrong, and Out.TailBytesNeeded set when only more of the file's end is needed
  * (the directory starts before the tail; at most ZipDirectoryMaxBytes of directory).
  */
 [[nodiscard]] FRT_CORE_API bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirectory& Out, FString& OutError);
