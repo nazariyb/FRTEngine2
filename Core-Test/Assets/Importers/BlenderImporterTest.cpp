@@ -28,7 +28,7 @@
 //   rule apply to a .blend (derived matching, decision 31), while a For: Model.Blender rule never reaches a .gltf;
 // - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33);
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
-//   missing), and are checked against the labels once the export gave them;
+//   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
 //   (R's R-6), and a linked library's edit reloads the held model's mesh.
 // Seen failing: see each case. Dev builds only (the build service, the seams and the fake are dev tools); every wait bounded.
@@ -937,9 +937,11 @@ TEST_F(BlenderImporterTest, AMissingInputWhosePathIsAFolderIsNoCreatedInput)
 
 // R's observation (decision 30): the meta's SubAssets name labels the record has once exported; while its labels wait - a first
 // import LabelsPending, or the tool missing (ImporterUnavailable) - there is no sub-entry for them, which says nothing of the
-// file, so no "the file has no sub-asset" is reported; once the export gave the labels, an entry naming none of them still is.
+// file, so no "the file has no sub-asset" is reported; once the export gave the labels, an entry naming none of them still is,
+// also while the tool is missing as long as the label index has the file (decision 37: an unavailable hit has the labels).
 // (Seen failing without bLabelsUnknown in ApplySubAssetOverrides: the pending and the unavailable record each reported four
-// "the file has no sub-asset" warnings, one per entry.)
+// "the file has no sub-asset" warnings, one per entry; and with bLabelsUnknown not asking for an empty SubEntries: the
+// unavailable hit reported none.)
 TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreOnceTheExportGaveThem)
 {
 	WriteShip();
@@ -967,6 +969,11 @@ TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreO
 
 	Tool.SetMissing();
 	CExternalTools::Get().SetToolForTest(&Tool);
+	Reanalyze(ShipPath);
+	ASSERT_EQ(Read(ShipPath).Status, EImportStatus::ImporterUnavailable);
+	ASSERT_FALSE(Read(ShipPath).Subs.empty()) << "the premise, the label index's hit: " << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(noSubAsset(), 1u) << "unavailable, the labels known: " << Read(ShipPath).Describe().CStr();
+
 	WriteBytes(ShipRelative, MakeBlend(503u, "saved again while Blender is missing"));
 	Reanalyze(ShipPath);
 	ASSERT_EQ(Read(ShipPath).Status, EImportStatus::ImporterUnavailable);
