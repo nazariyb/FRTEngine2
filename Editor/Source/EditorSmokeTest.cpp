@@ -2592,9 +2592,10 @@ using FPositions = std::vector<std::array<float, 3>>;
  *	   same source and the same library), which exports nothing to kill; with the library's B it is a new export;
  *	8. Unavailable (V2): CExternalTools::Reconfigure with BlenderExe=<copy>/Local/NoBlender/blender.exe (never created): the
  *	   stage's availability watch re-analyzes the .blend records (the registry's Analyzed counter rises by their count):
- *	   Smoke.blend ImporterUnavailable with IMP010, its GUID and meta kept, and its model, requested again, the Failed
- *	   placeholder with that IMP010; the settings restored with Reconfigure, the records analyzed again and the model Ready
- *	   ("dcc unavailable: ...");
+ *	   Smoke.blend ImporterUnavailable with IMP010, its GUID and meta kept; its model, held through the change (its reload
+ *	   fails and keeps the old payload, so the slot is marked changed), let go until its slot is freed and requested again:
+ *	   the Failed placeholder with that IMP010; the settings restored with Reconfigure, the records analyzed again and the
+ *	   model Ready ("dcc unavailable: ...");
  *	9. Clean-up: the folder deleted, its records and metas gone, the watcher off ("dcc clean-up: ...").
  * Without a .blend part in dcc.json (Blender not found) the .blend files and steps 6-8 are left out: "skip  dcc: the .blend
  * steps: Blender not found (I29)". A texture step waits at most TextureStepTimeoutSeconds, one that waits on Blender
@@ -2607,7 +2608,7 @@ struct SDccSmoke
 	{
 		Idle, AwaitOthers,
 		AwaitRegistered, AwaitLoaded, AwaitUpdated, AwaitLibrary,
-		AwaitRestartSent, AwaitRestart, AwaitUnavailable, AwaitFailed, AwaitAvailable, AwaitCleanUp,
+		AwaitRestartSent, AwaitRestart, AwaitUnavailable, AwaitFreed, AwaitFailed, AwaitAvailable, AwaitCleanUp,
 		Done,
 	};
 	EStep Step = EStep::Idle;
@@ -3001,6 +3002,14 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 	const bool bLate = platform::ReadTimestamp() >= state.Deadline;
 	const uint64 frames = Engine.GetFrameIndex() - state.StepFrame;
 	const auto timeout = [&state] { return state.bBlender ? DccBlenderStepTimeoutSeconds : TextureStepTimeoutSeconds; };
+	// Nothing loads and nothing builds: no export in flight (SmokeLib.blend's own export, which nothing waits for, included), as
+	// the tool seam may change only then.
+	const auto settled = [&] ()
+	{
+		const CAssetStage* stage = Engine.GetAssetStage();
+		const assets::CBuildService* service = stage != nullptr ? stage->GetBuildService() : nullptr;
+		return manager.IsIdle() && (service == nullptr || service->IsIdle());
+	};
 	const auto next = [&] (EStep Step, double Seconds)
 	{
 		state.Step = Step;
@@ -3209,7 +3218,7 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 				continue;
 			}
 			const assets::HAsset slot = assets::detail::FindResident(file.Id);
-			if (!slot.IsValid() || !assets::detail::IsReady(slot) || !manager.IsIdle())
+			if (!slot.IsValid() || !assets::detail::IsReady(slot) || !settled())
 			{
 				bAll = false;
 				continue;
@@ -3428,7 +3437,8 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			missing.BlenderExe = FString::FromPath(paths::GetProjectDir() / "Local" / "NoBlender" / "blender.exe");
 			state.AnalyzedBefore = registry->GetCounters().Analyzed;
 			state.BlendRecords = 2u;   // Smoke.blend and SmokeLib.blend
-			state.Request.Release();
+			// The model stays held through the change: its reload then fails and keeps the old payload, marking the slot changed
+			// (StreamableManager's FailShadow), so once let go it is freed rather than Cached and a new request loads it anew.
 			assets::CExternalTools::Get().Reconfigure(missing);
 			next(EStep::AwaitUnavailable, DccBlenderStepTimeoutSeconds);
 			return;
@@ -3492,6 +3502,23 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		Check(analyzed == state.BlendRecords && stored->Guid == model.Guid && bMeta, FString::Format("dcc unavailable: after the Reconfigure to a missing "
 			"Blender {} is ImporterUnavailable with IMP010, its GUID {} and its meta {}; the availability watch analyzed {} record(s) (its .blend records: {})",
 			model.MountPath, stored->Guid == model.Guid ? "kept" : "CHANGED", bMeta ? "kept" : "GONE", analyzed, state.BlendRecords));
+		state.Request.Release();
+		next(EStep::AwaitFreed, DccBlenderStepTimeoutSeconds);
+		return;
+	}
+	case EStep::AwaitFreed:
+	{
+		// Let go, the changed model's slot is freed (not Cached); then a request resolves it anew, with Blender missing.
+		SDccFile& model = state.Files.back();
+		if (assets::detail::FindResident(model.Id).IsValid() || !manager.IsIdle())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("dcc unavailable: {}'s model, let go with Blender missing, freed within {} s (it stays {})", model.MountPath,
+					DccBlenderStepTimeoutSeconds, static_cast<uint32>(DescribeAsset(Engine, model.Id).State)));
+			}
+			return;
+		}
 		const assets::SAssetId64 ids[] = { model.Id };
 		state.Request = manager.Request(ids, assets::ELoadPriority::High);
 		next(EStep::AwaitFailed, DccBlenderStepTimeoutSeconds);
