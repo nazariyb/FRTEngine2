@@ -14,7 +14,8 @@
 //   facts from the label table (MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount) beside BlenderVersion; a
 //   miss of an available tool is LabelsPending;
 // - a Build:File input's edit (the library rewritten) or a missing input created is a miss; a pass-through image's repaint is
-//   still a hit (its content never changes the labels), and none of these analyses starts the tool;
+//   still a hit (its content never changes the labels), and none of these analyses starts the tool; a missing input whose
+//   path is a folder is missing still (no miss);
 // - the Translate over the canned export writes the intermediate a .gltf of the same files writes (its pass-through image's
 //   slot naming the same mount path), and its Labels value is the label table of DescribeGltfLabels over the canned JSON; a
 //   written image's slot names the model's own image:<label>, whose value Image:<label> the step writes; a pass-through image
@@ -810,6 +811,27 @@ TEST_F(BlenderImporterTest, APassThroughImageNoRecordAnswersIsNoImageOfTheModel)
 	ASSERT_EQ(decoded.Materials.size(), 3u);
 	EXPECT_TRUE(decoded.Materials[0].SlotMountPaths[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no texture in the slot";
 	EXPECT_TRUE(decoded.Materials[0].SlotLabels[static_cast<uint32>(EModelMaterialSlot::BaseColor)].IsEmpty()) << "no image of the model's own";
+}
+
+// A reported input missing because its path names a folder (frt_export.py's Inputs, and the fake's, count a regular file
+// only) is missing still while the folder stands: the re-analysis after the export is a hit, not a miss whose export would
+// meet the same folder again. (Seen failing with Analyze taking any stat for a created input: the ship stayed LabelsPending.)
+TEST_F(BlenderImporterTest, AMissingInputWhosePathIsAFolderIsNoCreatedInput)
+{
+	WriteShip();
+	const std::filesystem::path folder = ContentPath("Текстури/Папка");
+	std::error_code ec;
+	std::filesystem::create_directories(folder, ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	SetShipExport(false, { folder });
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	const SRecordReading ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.size(), 7u) << ship.Describe().CStr();
+	EXPECT_EQ(ShipExports(), 1u);
+	EndAll();
 }
 
 

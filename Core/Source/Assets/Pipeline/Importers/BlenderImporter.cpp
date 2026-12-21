@@ -409,8 +409,11 @@ private:
 		{
 			if (!input.bExists && !input.bPassThrough)
 			{
+				// Missing as the export script judges it (frt_export.py's Inputs: a regular file or nothing), so a folder at the path
+				// - an image whose path names a folder - is no created input, and the next re-analysis is not a miss again.
 				const std::optional<std::filesystem::path> path = ToDiskPath(In, input.MountPath.View());
-				if (path && platform::Stat(*path).has_value())
+				const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
+				if (now && !now->bDirectory)
 				{
 					return false;   // a missing input created since the export: export again
 				}
