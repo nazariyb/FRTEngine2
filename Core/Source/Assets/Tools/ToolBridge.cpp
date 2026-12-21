@@ -668,6 +668,17 @@ struct CToolBridge::SImpl
 		}
 	}
 
+	// The tool's script's hash now (nullopt: no script, or it cannot be read - then no process is stale for it).
+	[[nodiscard]] std::optional<hash::SContentHash> HashScript () const
+	{
+		if (Desc.Script.empty())
+		{
+			return std::nullopt;
+		}
+		const std::optional<std::vector<uint8>> script = platform::ReadFileBytes(Desc.Script);
+		return script ? std::optional<hash::SContentHash>(hash::HashContent(*script)) : std::nullopt;
+	}
+
 	// ---- Picking a process ----
 
 	enum class EPick : uint8
@@ -680,14 +691,19 @@ struct CToolBridge::SImpl
 	/**
 	 * Picks for a request (Mutex held): an idle process (one that served nothing for bFresh), else a new one while fewer
 	 * than Processes run - for bFresh, an idle one that served is taken out for it (OutClose). Idle processes that exited
-	 * or went stale are taken out too (OutDead: replaced, no crash counted).
+	 * or went stale - another configuration, or a script that is no longer ScriptHash (the process read the script at its
+	 * start, decision 16) - are taken out too (OutDead: replaced, no crash counted).
 	 */
-	EPick Pick (bool bFresh, bool bIdentityOnly, FProcessPtr& Out, std::vector<FProcessPtr>& OutDead)
+	EPick Pick (bool bFresh, bool bIdentityOnly, const std::optional<hash::SContentHash>& ScriptHash, FProcessPtr& Out, std::vector<FProcessPtr>& OutDead)
 	{
+		const auto isCurrent = [this, &ScriptHash] (const SProcess& Process)
+		{
+			return Process.ConfigEpoch == ConfigEpoch && (!ScriptHash || Process.State == EProcessState::Starting || Process.Identity.ScriptHash == *ScriptHash);
+		};
 		for (size_t i = 0u; i < Processes.size(); )
 		{
 			const FProcessPtr& process = Processes[i];
-			if (process->State == EProcessState::Idle && (process->bExited.load(std::memory_order_acquire) || process->ConfigEpoch != ConfigEpoch))
+			if (process->State == EProcessState::Idle && (process->bExited.load(std::memory_order_acquire) || !isCurrent(*process)))
 			{
 				OutDead.push_back(process);
 				Unlist(OutDead.back());
@@ -699,7 +715,7 @@ struct CToolBridge::SImpl
 		{
 			for (const FProcessPtr& process : Processes)
 			{
-				if (process->State != EProcessState::Starting && process->ConfigEpoch == ConfigEpoch)
+				if (process->State != EProcessState::Starting && isCurrent(*process))
 				{
 					Out = process;
 					return EPick::Idle;   // a running process's identity: no start
@@ -1065,6 +1081,7 @@ bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
 	std::vector<FProcessPtr> dead;
 	uint64 epoch = 0u;
 	SImpl::EPick pick = SImpl::EPick::Busy;
+	const std::optional<hash::SContentHash> scriptHash = s.HashScript();
 	{
 		const std::lock_guard lock(s.Mutex);
 		epoch = s.AbortEpoch;
@@ -1079,7 +1096,7 @@ bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
 				: FString::Format("{} cannot start: no scratch directory (the host configured no DDC root)", s.ToolName());
 			return false;
 		}
-		pick = s.Pick(false, true, process, dead);
+		pick = s.Pick(false, true, scriptHash, process, dead);
 		if (pick == SImpl::EPick::Idle)
 		{
 			Out = process->Identity;
@@ -1147,6 +1164,7 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		}
 	}
 
+	const std::optional<hash::SContentHash> scriptHash = s.HashScript();   // a process that read another script is stale
 	std::vector<FString> crashes;    // each process's text that ended after the request was written to it
 	std::vector<FString> deadEnds;   // each process's text found ended before the request was written
 	bool bFirstSend = true;
@@ -1161,7 +1179,7 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 			{
 				return EBuildResult::Cancelled;
 			}
-			pick = s.Pick(Request.bFreshProcess || !bFirstSend, false, process, dead);   // a retry's process is fresh too
+			pick = s.Pick(Request.bFreshProcess || !bFirstSend, false, scriptHash, process, dead);   // a retry's process is fresh too
 		}
 		for (const FProcessPtr& gone : dead)
 		{

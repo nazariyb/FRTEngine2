@@ -25,7 +25,8 @@
  * through the same bridge. Host code, outside every builder row and the pipeline lint (§7.3).
  *
  * - **Processes.** A request takes an idle process of the bridge, or starts one while fewer than Processes run: the
- *   export script's hash is taken right before the spawn (when the tool reads the script), the pipe
+ *   export script's hash is taken right before the spawn (when the tool reads the script) - and again by every request,
+ *   so an idle process that read another script than the one on disk now is stale and replaced - the pipe
  *   "\\.\pipe\frt-<host pid>-<tag>-<n>" is made first (n a process-global counter, so no two bridges of one host share a
  *   name), the process connects to it within 60 s (only the spawned process may: another client is refused and the wait
  *   goes on) and says hello within 60 s more. The hello's version string, the script hash and the BridgeVersion are the

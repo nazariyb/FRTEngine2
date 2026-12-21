@@ -69,6 +69,7 @@
 #include "Containers/String.h"
 #include "Containers/WideString.h"
 #include "EnginePaths.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Module.h"
@@ -392,6 +393,39 @@ TEST_F(BlenderBridgeTest, AProcessKilledWhileIdleIsReplacedWithoutACrash)
 	EXPECT_EQ(Counters().Starts, 2u);
 	EXPECT_EQ(Counters().Retries, 0u) << "a process killed while idle is no crash of the request";
 	EXPECT_EQ(Fake->GetExports(), 2u);
+}
+
+// Decision 16: a process reads the export script at its start, so an edit of the script makes the idle processes stale:
+// the next request is served by a process that read the new script, and its result names the new hash (a status that
+// re-located after the edit and a process of the old script never answer each other's hash back and forth). Seen failing:
+// before, the process of the old script served the request (starts 1, the old hash).
+TEST_F(BlenderBridgeTest, AnEditedExportScriptMakesTheIdleProcessesStale)
+{
+	SToolBridgeDesc desc = MakeBlenderBridgeDesc();
+	desc.Script = Dir / "frt_export.py";
+	ASSERT_TRUE(platform::WriteFileText(desc.Script, "# the script, version 1\n"));
+	CToolBridge bridge(std::move(desc));
+	SToolBridgeConfig config;
+	config.Exe = platform::GetExecutablePath();
+	config.PrependArguments = Fake->GetPrependArguments();
+	config.DdcRoot = Ddc;
+	bridge.Configure(config);
+	SToolResult first;
+	ASSERT_EQ(bridge.Run(MakeRequest(Source), first), EBuildResult::Ok) << first.Log.CStr();
+	SToolResult same;
+	ASSERT_EQ(bridge.Run(MakeRequest(Source), same), EBuildResult::Ok) << same.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "an unchanged script keeps its process";
+	EXPECT_EQ(same.Identity.ScriptHash, first.Identity.ScriptHash);
+
+	ASSERT_TRUE(platform::WriteFileText(bridge.GetDesc().Script, "# the script, version 2\n"));
+	SToolResult second;
+	ASSERT_EQ(bridge.Run(MakeRequest(Source), second), EBuildResult::Ok) << second.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u) << "a process that read the new script served it";
+	const std::optional<std::vector<uint8>> script = platform::ReadFileBytes(bridge.GetDesc().Script);
+	ASSERT_TRUE(script.has_value());
+	EXPECT_EQ(second.Identity.ScriptHash, hash::HashContent(*script));
+	EXPECT_NE(second.Identity.ScriptHash, first.Identity.ScriptHash);
+	bridge.Shutdown();
 }
 
 // Decision 18 [42]: a request no process received is never a crash - two processes found ended before the write (each
