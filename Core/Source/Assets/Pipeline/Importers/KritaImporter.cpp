@@ -165,9 +165,9 @@ EZipRead ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vecto
 
 /**
  * The archive's facts through Reads (decisions 5-7): its tail and directory (a longer tail when the directory starts before
- * it), the mimetype entry when there is one (OutMimetypeWarning when it is neither Krita's nor OpenRaster's), and the root
- * merged image's header from the first decoded bytes of its entry - the whole entry when they do not suffice (a paletted
- * PNG whose PLTE or tRNS follows large ancillary chunks).
+ * it), the mimetype entry when there is one (OutMimetypeWarning when it is neither Krita's nor OpenRaster's, or cannot be
+ * read), and the root merged image's header from the first decoded bytes of its entry - the whole entry when they do not
+ * suffice (a paletted PNG whose PLTE or tRNS follows large ancillary chunks) or its bounded data does not decide them.
  */
 EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMimetypeWarning, FString& Error)
 {
@@ -249,12 +249,16 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		return EArchive::Fault;
 	}
 	std::vector<uint8> prefix;
-	if (DecodeZipEntryPrefix(data, *merged, prefix, Error) != EZipRead::Ok)
+	const EZipRead prefixRead = DecodeZipEntryPrefix(data, *merged, prefix, Error);
+	if (prefixRead != EZipRead::Ok && prefixRead != EZipRead::Undecided)
 	{
 		return EArchive::Fault;
 	}
-	std::optional<SImageInfo> info = GetImageInfo(prefix);
-	if (!info.has_value() && MayNeedMoreThanThePrefix(prefix) && prefix.size() < merged->UncompressedSize)
+	std::optional<SImageInfo> info = prefixRead == EZipRead::Ok ? GetImageInfo(prefix) : std::nullopt;
+	// The whole entry when the bounded data does not decide (a stream that needs more of it than any encoder writes), or the
+	// prefix holds no header that a longer one may (a paletted PNG's PLTE or tRNS after large chunks).
+	if (prefixRead == EZipRead::Undecided
+		|| (!info.has_value() && MayNeedMoreThanThePrefix(prefix) && prefix.size() < merged->UncompressedSize))
 	{
 		std::vector<uint8> whole;
 		if (ReadWholeEntry(Reads, *merged, whole, Error) != EZipRead::Ok)
@@ -277,8 +281,9 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 /**
  * Texture.Krita (§7.11, §7.12; M9c decisions 5-8, 12): a Krita document (`.kra`) or an OpenRaster image (`.ora`) - a zip
  * archive whose root mergedimage.png is the flattened image - is a texture with the Texture importer's record and settings
- * (TextureImport.h). Analyze reads the archive's directory and the start of the merged PNG, never the whole image (about 5
- * ms, §7.1): the header facts come from the Texture importer's own reader (GetImageInfo), so a `.kra`'s merged PNG and a
+ * (TextureImport.h). Analyze reads the archive's directory and the start of the merged PNG (about 5 ms, §7.1) - the whole
+ * entry only for a paletted PNG whose palette lies past that start, or a stream whose start does not decide (one no deflate
+ * encoder writes): the header facts come from the Texture importer's own reader (GetImageInfo), so a `.kra`'s merged PNG and a
  * `.png` get them from one function; ContentHash stays nullopt (the file was not read whole). A whole archive without the
  * entry is IMP011; a fault found while the file changed is bSourceChanged, one found with a stable stat a damaged archive
  * (AnalyzeFailed, recovered by the watcher's next Modified once the rest of the file lands). A mimetype that is neither

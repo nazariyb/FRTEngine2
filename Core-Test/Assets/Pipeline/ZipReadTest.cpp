@@ -12,9 +12,12 @@
 // - a ZIP64 extra whose offset plus size wraps 2^64, a truncated central directory and a bad CRC are damaged; an entry claiming
 //   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); encryption and method 12 are
 //   Unsupported, naming the method; two root entries of one name are counted;
-// - the bounded prefix (decision 7): a stored entry's first 64 KiB, a stored first block's bytes, and the bounded inflate of a
-//   200 KiB literal-only entry - from its whole data and from its data cut at 96 KiB alike - are the full extraction's first
-//   bytes, so GetImageInfo reads the same header from each; a stream corrupted early fails the prefix or the extraction;
+// - the bounded prefix (decision 7): the first 64 KiB of a stored entry and of the bounded inflate of stored blocks, a 320 KiB
+//   literal-only Huffman block, a Huffman block then stored blocks, and any of them after empty stored blocks (a sync flush) -
+//   from the whole data and from the data cut at ZipPrefixInputBytes alike - are the full extraction's first bytes, so
+//   GetImageInfo reads the same header from each; a stream that fails within cut data (a stored block across the cut, 60000
+//   empty blocks first) is Undecided and decided by its whole data, one that fails within its whole data Damaged; a stream
+//   corrupted early fails the prefix or the extraction;
 // - a block of the reserved type 3 after the first fails the prefix as damaged, whatever reason an earlier call left on the
 //   thread (stb names none for it);
 // - the sweep: every prefix length and every single-byte flip (XOR 0x01 and 0xFF) of one small `.kra` gives a defined result -
@@ -357,19 +360,38 @@ TEST(ZipReadTest, AnEntryClaiming2GiBIsRefusedBeforeAnyAllocationAndEncryptionAn
 	EXPECT_EQ(count, 2u) << "two root mergedimage.png: the importer's damaged archive";
 }
 
-// Decision 7: the three ways to the first decoded bytes all give the full extraction's first bytes, so GetImageInfo reads the
-// same header from each - the 200 KiB literal-only entry's bounded inflate from its whole data and from its data cut at 96 KiB.
-TEST(ZipReadTest, TheStoredStoredBlockAndBoundedInflatePrefixesAreTheExtractionsFirstBytes)
+// Decision 7: the first decoded bytes are the full extraction's first bytes however the entry is stored - stored; stored blocks
+// (each copied whole or not at all, so the buffer's end can fall a whole block short of it); one Huffman block; a Huffman block
+// then stored blocks, the first crossing 96 KiB of data; any of them after an empty stored block (a sync flush) - from the
+// whole data and from the data cut at ZipPrefixInputBytes alike, so GetImageInfo reads the same header from each.
+TEST(ZipReadTest, TheBoundedPrefixIsTheExtractionsFirstBytesWhateverTheBlocks)
 {
-	const std::vector<uint8> big = Png(256u, 200u, 9u);   // about 200 KiB, incompressible
-	ASSERT_GT(big.size(), 200u * 1024u);
+	const std::vector<uint8> big = Png(320u, 256u, 9u);   // about 320 KiB, incompressible: past ZipPrefixInputBytes
+	ASSERT_GT(big.size(), size_t { ZipPrefixInputBytes });
 	const std::vector<uint8> little = Png(30u, 20u, 10u);
+	const struct
+	{
+		test::EZipEncoding Encoding;
+		uint32 EmptyBlocks;
+	} shapes[] = {
+		{ test::EZipEncoding::Stored, 0u },
+		{ test::EZipEncoding::StoredBlocks, 0u },
+		{ test::EZipEncoding::FixedHuffman, 0u },
+		{ test::EZipEncoding::HuffmanThenStored, 0u },
+		{ test::EZipEncoding::StoredBlocks, 1u },
+		{ test::EZipEncoding::FixedHuffman, 1u },
+		{ test::EZipEncoding::HuffmanThenStored, 3u },
+	};
 	for (const std::vector<uint8>* png : { &big, &little })
 	{
-		for (const test::EZipEncoding encoding : { test::EZipEncoding::Stored, test::EZipEncoding::StoredBlocks, test::EZipEncoding::FixedHuffman })
+		for (const auto& shape : shapes)
 		{
-			SCOPED_TRACE(::testing::Message() << png->size() << " bytes, encoding " << static_cast<int>(encoding));
-			const std::vector<uint8> zip = test::MakeKra(*png, encoding);
+			SCOPED_TRACE(::testing::Message() << png->size() << " bytes, encoding " << static_cast<int>(shape.Encoding) << " after "
+				<< shape.EmptyBlocks << " empty blocks");
+			test::SZipSpec spec;
+			spec.Entries = test::MakeKraEntries(std::span<const uint8>(*png), shape.Encoding);
+			spec.Entries[4].LeadingEmptyBlocks = shape.EmptyBlocks;
+			const std::vector<uint8> zip = test::MakeZip(spec);
 			const SZipDirectory directory = Directory(zip);
 			uint32 count = 0u;
 			const SZipEntry* merged = FindKritaMergedImage(directory, count);
@@ -380,17 +402,14 @@ TEST(ZipReadTest, TheStoredStoredBlockAndBoundedInflatePrefixesAreTheExtractions
 			std::vector<std::span<const uint8>> inputs = { data };
 			if (data.size() > ZipPrefixInputBytes)
 			{
-				inputs.push_back(data.first(ZipPrefixInputBytes));   // the data cut at 96 KiB
+				inputs.push_back(data.first(ZipPrefixInputBytes));   // what the importer reads
 			}
 			for (const std::span<const uint8> input : inputs)
 			{
 				std::vector<uint8> prefix;
 				FString error;
 				ASSERT_EQ(DecodeZipEntryPrefix(input, *merged, prefix, error), EZipRead::Ok) << error.CStr();
-				// A stored first block gives its own bytes (MakeZip's are 65535 long), the other shapes 64 KiB.
-				const size_t expected = (std::min)(whole.size(), encoding == test::EZipEncoding::StoredBlocks ? size_t { 65535u }
-					: size_t { ZipPrefixOutputBytes });
-				EXPECT_EQ(prefix.size(), expected);
+				EXPECT_EQ(prefix.size(), (std::min)(whole.size(), size_t { ZipPrefixOutputBytes }));
 				EXPECT_TRUE(std::equal(prefix.begin(), prefix.end(), whole.begin())) << "the prefix is the extraction's first bytes";
 				const std::optional<importers::SImageInfo> fromPrefix = importers::GetImageInfo(prefix);
 				const std::optional<importers::SImageInfo> fromWhole = importers::GetImageInfo(whole);
@@ -401,6 +420,67 @@ TEST(ZipReadTest, TheStoredStoredBlockAndBoundedInflatePrefixesAreTheExtractions
 			}
 		}
 	}
+}
+
+// A stream that fails within data cut short of the entry's end may be whole and fine past the cut - a stored block across it,
+// or more data before the first 64 KiB than the bound allows (here 60000 empty stored blocks) - so the prefix is Undecided,
+// and the extraction decides (the importer reads the entry whole); a stream that fails within its whole data is Damaged.
+TEST(ZipReadTest, AStreamThatFailsWithinCutDataIsUndecidedAndTheExtractionDecides)
+{
+	const std::vector<uint8> png = Png(320u, 256u, 14u);
+	const auto entryOf = [&] (test::EZipEncoding Encoding, uint32 EmptyBlocks)
+	{
+		test::SZipSpec spec;
+		spec.Entries.push_back(Entry("mergedimage.png", png, Encoding));
+		spec.Entries[0].LeadingEmptyBlocks = EmptyBlocks;
+		return test::MakeZip(spec);
+	};
+	const struct
+	{
+		const char* Name;
+		std::vector<uint8> Zip;
+		size_t Cut;
+		bool bBoundDecides;   // whether the data the importer reads (ZipPrefixInputBytes) holds the first 64 KiB
+	} cases[] = {
+		{ "a stored block across the cut", entryOf(test::EZipEncoding::HuffmanThenStored, 0u), 100000u, true },
+		{ "60000 empty blocks first", entryOf(test::EZipEncoding::StoredBlocks, 60000u), size_t { ZipPrefixInputBytes }, false },
+	};
+	for (const auto& c : cases)
+	{
+		SCOPED_TRACE(c.Name);
+		const SZipDirectory directory = Directory(c.Zip);
+		ASSERT_EQ(directory.Entries.size(), 1u);
+		const SZipEntry& entry = directory.Entries[0];
+		const std::span<const uint8> data = DataOf(c.Zip, entry);
+		ASSERT_GT(data.size(), c.Cut);
+		std::vector<uint8> prefix;
+		FString error;
+		EXPECT_EQ(DecodeZipEntryPrefix(data.first(c.Cut), entry, prefix, error), EZipRead::Undecided);
+		EXPECT_TRUE(prefix.empty());
+		EXPECT_TRUE(error.Contains("its whole data decides")) << error.CStr();
+		EXPECT_EQ(Extract(c.Zip, entry), png);
+		const EZipRead bounded = DecodeZipEntryPrefix(data.first((std::min)(data.size(), size_t { ZipPrefixInputBytes })), entry, prefix, error);
+		if (c.bBoundDecides)
+		{
+			ASSERT_EQ(bounded, EZipRead::Ok) << error.CStr();
+			EXPECT_TRUE(prefix.size() == ZipPrefixOutputBytes && std::equal(prefix.begin(), prefix.end(), png.begin()));
+		}
+		else
+		{
+			EXPECT_EQ(bounded, EZipRead::Undecided) << error.CStr();
+		}
+	}
+	// The whole data of a stream that fails: damaged, not undecided.
+	std::vector<uint8> zip = entryOf(test::EZipEncoding::HuffmanThenStored, 0u);
+	const SZipDirectory directory = Directory(zip);
+	const std::span<const uint8> data = DataOf(zip, directory.Entries[0]);
+	std::vector<uint8> broken(data.begin(), data.end());
+	broken.resize(60000u);
+	SZipEntry cut = directory.Entries[0];
+	cut.CompressedSize = broken.size();   // the directory says the stream ends there
+	std::vector<uint8> prefix;
+	FString error;
+	EXPECT_EQ(DecodeZipEntryPrefix(broken, cut, prefix, error), EZipRead::Damaged) << error.CStr();
 }
 
 TEST(ZipReadTest, AStreamCorruptedBeforeTheBoundedInflateFillsFailsThePrefixOrTheExtraction)

@@ -28,7 +28,6 @@ constexpr uint64 Zip64EndBytes = 56u;
 constexpr uint64 CentralBytes = 46u;
 constexpr uint16 Zip64ExtraId = 0x0001u;
 constexpr uint16 EncryptedFlag = 0x0001u;
-constexpr uint32 MaxDeflateSymbolBytes = 258u;
 
 uint16 Le16 (std::span<const uint8> Bytes, size_t At) noexcept
 {
@@ -456,33 +455,15 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 		return EZipRead::Damaged;
 	}
 	const uint32 blockType = (Data[0] >> 1u) & 3u;
-	if (blockType == 0u)
-	{
-		// A stored first block: bit 0 BFINAL, bits 1-2 the type, the byte's other bits padding; then LEN and NLEN.
-		if (Data.size() < 5u || Le16(Data, 3u) != static_cast<uint16>(~Le16(Data, 1u)))
-		{
-			OutError = FString::Format("entry '{}' starts with a stored block whose lengths disagree", NameOf(Entry));
-			return EZipRead::Damaged;
-		}
-		const size_t length = Le16(Data, 1u);
-		if (length > Entry.UncompressedSize)
-		{
-			OutError = FString::Format("entry '{}' starts with a stored block of {} bytes, more than its {}", NameOf(Entry), length,
-				Entry.UncompressedSize);
-			return EZipRead::Damaged;
-		}
-		const size_t available = (std::min)({ length, Data.size() - 5u, want });
-		Out.assign(Data.begin() + 5, Data.begin() + 5 + static_cast<ptrdiff_t>(available));
-		return EZipRead::Ok;
-	}
 	if (blockType == 3u)
 	{
 		OutError = FString::Format("entry '{}' starts with a deflate block of the reserved type 3", NameOf(Entry));
 		return EZipRead::Damaged;
 	}
-	// The bounded inflate: stb stops at the buffer's end, so at least the first ZipPrefixOutputBytes are complete.
-	const bool bWhole = Entry.UncompressedSize <= ZipPrefixOutputBytes + MaxDeflateSymbolBytes;
-	const size_t room = static_cast<size_t>(bWhole ? Entry.UncompressedSize : uint64 { ZipPrefixOutputBytes + MaxDeflateSymbolBytes });
+	// The bounded inflate. stb stops at the buffer's end having written all of it but at most the last symbol (258 bytes) or
+	// the last stored block (65535 bytes, copied whole or not at all), so the first ZipPrefixOutputBytes are complete.
+	const bool bWhole = Entry.UncompressedSize <= ZipPrefixOutputBytes + ZipStoredBlockMaxBytes;
+	const size_t room = static_cast<size_t>(bWhole ? Entry.UncompressedSize : uint64 { ZipPrefixOutputBytes + ZipStoredBlockMaxBytes });
 	const size_t input = (std::min)({ Data.size(), static_cast<size_t>(ZipPrefixInputBytes), static_cast<size_t>((std::min)(Entry.CompressedSize,
 		uint64 { ZipPrefixInputBytes })) });
 	Out.resize(room);
@@ -503,13 +484,23 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 		return EZipRead::Ok;
 	}
 	const char* const reason = stbi_failure_reason();
-	if (!bWhole && reason != nullptr && FStringView(reason) == FStringView("output buffer limit"))
+	const FStringView why = reason != nullptr ? FStringView(reason) : FStringView("no reason given");
+	const bool bLimit = why == FStringView("output buffer limit");
+	if (bLimit && !bWhole)
 	{
 		Out.resize(want);
 		return EZipRead::Ok;
 	}
-	OutError = FString::Format("entry '{}' does not inflate: {}", NameOf(Entry), reason != nullptr ? FStringView(reason) : FStringView("no reason given"));
 	Out.clear();
+	if (input < Entry.CompressedSize)
+	{
+		// The data was cut: a stored block or a symbol across the cut fails as damage would. Only the whole entry decides.
+		OutError = FString::Format("entry '{}' does not inflate from its first {} of {} bytes ({}): its whole data decides", NameOf(Entry), input,
+			Entry.CompressedSize, why);
+		return EZipRead::Undecided;
+	}
+	OutError = bLimit ? FString::Format("entry '{}' inflates past the {} bytes the central directory says", NameOf(Entry), Entry.UncompressedSize)
+		: FString::Format("entry '{}' does not inflate: {}", NameOf(Entry), why);
 	return EZipRead::Damaged;
 }
 }

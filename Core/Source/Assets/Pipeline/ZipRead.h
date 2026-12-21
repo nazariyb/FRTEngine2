@@ -45,9 +45,13 @@ inline constexpr uint64 ZipEntryMaxBytes = 1ull << 30;
 // The fixed part of a local header, which its name and extra field follow.
 inline constexpr uint32 ZipLocalHeaderBytes = 30u;
 // The bounded prefix of an entry (decision 7): the decoded bytes DecodeZipEntryPrefix gives, at most, and the data it reads
-// for them, at most (deflate writes at most 258 bytes per symbol, so stopping past 64 KiB + 258 leaves 64 KiB complete).
+// for them, at most. Its inflate stops at a buffer of ZipPrefixOutputBytes + ZipStoredBlockMaxBytes: a symbol writes at most
+// 258 bytes, but stb copies a stored block (up to 65535 bytes) whole or not at all, so stopping there still leaves the first
+// 64 KiB complete. The data bound gives that buffer 1.5 bytes of data a byte and one stored block that crosses it (stb
+// checks a stored block's data before the buffer's room); no deflate encoder needs more.
 inline constexpr uint32 ZipPrefixOutputBytes = 64u * 1024u;
-inline constexpr uint32 ZipPrefixInputBytes = 96u * 1024u;
+inline constexpr uint32 ZipStoredBlockMaxBytes = 65535u;
+inline constexpr uint32 ZipPrefixInputBytes = 256u * 1024u;
 
 // One central directory record.
 struct SZipEntry
@@ -85,6 +89,8 @@ enum class EZipRead : uint8
 	Damaged,       // the bytes are not what the central directory says (see the comment at the top)
 	Unsupported,   // encrypted, or a method other than stored (0) and deflated (8)
 	TooLarge,      // over ZipEntryMaxBytes uncompressed (or a compressed size past INT_MAX): refused before any allocation
+	Undecided,     // DecodeZipEntryPrefix only: its data was cut short of the entry's end, and the inflate failed before the
+	               // prefix was complete, which the cut can cause (a stored block or a symbol across it): ExtractZipEntry decides
 };
 
 /**
@@ -117,16 +123,16 @@ enum class EZipRead : uint8
 
 /**
  * The first decoded bytes of Entry (decision 7) into Out, from Data: the entry's data from its start (ReadZipLocalHeader's
- * offset), at most ZipPrefixInputBytes of it are read. Out holds min(UncompressedSize, ZipPrefixOutputBytes) bytes, or fewer
- * where a stored first block ends sooner:
+ * offset), of which at most ZipPrefixInputBytes are read (give min(CompressedSize, ZipPrefixInputBytes)). Out holds exactly
+ * the entry's first min(UncompressedSize, ZipPrefixOutputBytes) bytes:
  * - stored (method 0): the data's first bytes;
- * - deflated with a first block of type 0 (stored; Krita writes some so): that block's bytes, after its five header bytes;
- * - otherwise a bounded inflate into min(UncompressedSize, ZipPrefixOutputBytes + 258) bytes, which stops at the buffer's
- *   end (stb's "output buffer limit").
- * No CRC is checked (the whole entry is not read). Damaged for a stream that fails before the buffer fills, a stored
- * block whose lengths disagree, or a block of the reserved type. A stream that expands past 1.47x could fill the buffer with
- * the decoder's end-of-input padding: no deflate encoder writes one (zlib falls back to stored blocks), and the extraction's
- * CRC is the integrity check.
+ * - deflated: a bounded inflate into min(UncompressedSize, ZipPrefixOutputBytes + ZipStoredBlockMaxBytes) bytes, which stops
+ *   at the buffer's end (stb's "output buffer limit", this call's), whatever the blocks: Huffman, or stored ones of any
+ *   length (Krita writes some), empty ones (a sync flush) included.
+ * No CRC is checked (the whole entry is not read). Damaged for a stream that fails or ends early within the whole data, a
+ * stream that inflates past UncompressedSize, or a first block of the reserved type; Undecided for one that fails within data
+ * cut short of the entry's end (read it whole). The zero bits the decoder pads past the data's end never reach the first
+ * 64 KiB: the buffer's 65535 bytes past them are far more than the few symbols those bits decode.
  */
 [[nodiscard]] FRT_CORE_API EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out,
 	FString& OutError);

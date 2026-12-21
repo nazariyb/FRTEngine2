@@ -2,7 +2,8 @@
 // archives the test writes (DccFixtures.h). Invariants:
 // - `.kra` and `.ora` are claimed by Texture.Krita (frt.TextureSettings, the Translate step Translate:Texture.Krita) and give the
 //   Texture importer's record: Width, Height, Channels and HasAlpha from the merged PNG's header (GetImageInfo, the `.png`'s
-//   reader) - stored, a stored first block or a bounded inflate - one `variant:<Space>` sub-asset per Settings.Variants name,
+//   reader) - stored, or a bounded inflate whatever the blocks (Huffman, stored ones across 96 KiB of data, an empty first one),
+//   or the whole entry when the bounded data does not decide - one `variant:<Space>` sub-asset per Settings.Variants name,
 //   the Texture builder for the image and each variant, and ContentHash nullopt;
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
@@ -175,6 +176,14 @@ TEST(KritaImporterTest, AnalyzeGivesTheMergedPngsHeaderFactsHoweverItIsStored)
 	const CImporterTree tree("Krita tags");
 	const std::vector<uint8> little = Png(30u, 20u, 1u);
 	const std::vector<uint8> big = Png(256u, 200u, 2u);   // over 64 KiB: the bounded inflate's buffer limit
+	// A Krita archive whose mergedimage.png is Image in Encoding after EmptyBlocks empty stored blocks (a sync flush's).
+	const auto kraAfter = [] (const std::vector<uint8>& Image, test::EZipEncoding Encoding, uint32 EmptyBlocks)
+	{
+		test::SZipSpec spec;
+		spec.Entries = test::MakeKraEntries(std::span<const uint8>(Image), Encoding);
+		spec.Entries[4].LeadingEmptyBlocks = EmptyBlocks;
+		return test::MakeZip(spec);
+	};
 	const struct
 	{
 		const char* Name;
@@ -187,6 +196,9 @@ TEST(KritaImporterTest, AnalyzeGivesTheMergedPngsHeaderFactsHoweverItIsStored)
 		{ "Huffman.kra", test::MakeKra(little, test::EZipEncoding::FixedHuffman), 30, 20 },
 		{ "Великий.kra", test::MakeKra(big, test::EZipEncoding::FixedHuffman), 256, 200 },
 		{ "Великий stored.kra", test::MakeKra(big, test::EZipEncoding::StoredBlocks), 256, 200 },
+		{ "Mixed.kra", test::MakeKra(big, test::EZipEncoding::HuffmanThenStored), 256, 200 },   // a stored block across 96 KiB
+		{ "Sync flush.kra", kraAfter(little, test::EZipEncoding::StoredBlocks, 1u), 30, 20 },   // an empty first block
+		{ "Empty blocks.kra", kraAfter(big, test::EZipEncoding::StoredBlocks, 60000u), 256, 200 },   // undecided: read whole
 		{ "Image.ora", test::MakeOra(little, test::EZipEncoding::FixedHuffman), 30, 20 },
 	};
 	for (const auto& c : cases)

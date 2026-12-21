@@ -13,9 +13,10 @@
 /**
  * Fixtures of DCC sources, written by test code (M9c decision 54: no binary fixture is committed). S0 started this header
  * with the one PNG writer the DCC tests share - a Krita archive's merged image, an embedded glTF image, a translated image -
- * and M9c's piece X adds the DCC writers (DccFixtures.cpp): Photoshop files (MakePsd), zip archives with two raw-deflate
- * encoders (MakeZip: stored blocks, Krita 5's shape, and a literal-only fixed-Huffman stream with one length/distance pair,
- * which the zip reader's bounded inflate needs), and Krita and OpenRaster archives over them (MakeKra, MakeOra). Every CRC
+ * and M9c's piece X adds the DCC writers (DccFixtures.cpp): Photoshop files (MakePsd), zip archives with three raw-deflate
+ * encoders (MakeZip: stored blocks, Krita 5's shape; a literal-only fixed-Huffman stream with one length/distance pair, which
+ * the zip reader's bounded inflate needs; a fixed-Huffman block then stored blocks; any of them after empty stored blocks), and
+ * Krita and OpenRaster archives over them (MakeKra, MakeOra). Every CRC
  * is hash::Crc32's. Pure functions of their arguments.
  */
 namespace frt::test
@@ -130,6 +131,8 @@ enum class EZipEncoding : uint8
 	Stored,         // method 0
 	StoredBlocks,   // method 8: raw deflate of stored blocks (`01 LEN NLEN data`, Krita 5's shape)
 	FixedHuffman,   // method 8: one fixed-Huffman block, every byte its literal code, plus one length/distance pair
+	HuffmanThenStored,   // method 8: a fixed-Huffman block (not final) of the first 40000 bytes, then stored blocks (zlib's and
+	                     // 7-Zip's shape for data that stops compressing)
 };
 
 // One entry of MakeZip, and the faults it can carry.
@@ -138,6 +141,7 @@ struct SZipEntrySpec
 	FString Name;
 	std::vector<uint8> Bytes;
 	EZipEncoding Encoding = EZipEncoding::StoredBlocks;
+	uint32 LeadingEmptyBlocks = 0u;              // method 8: this many empty stored blocks (a sync flush's) before the stream
 	uint16 ExtraFlags = 0u;                      // more general-purpose bits (bit 0: encrypted)
 	std::optional<uint16> Method;                // the method written in both headers instead of the encoding's (12: bzip2)
 	std::optional<FString> LocalName;            // the local header's name, when it differs from the central directory's
@@ -160,8 +164,9 @@ struct SZipSpec
 	std::vector<uint8> Comment;      // the end record's comment (at most 65535 bytes)
 };
 
-// The raw deflate stream of Bytes in Encoding (StoredBlocks or FixedHuffman).
-[[nodiscard]] std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding);
+// The raw deflate stream of Bytes in Encoding (StoredBlocks, FixedHuffman or HuffmanThenStored), after LeadingEmptyBlocks empty
+// stored blocks.
+[[nodiscard]] std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding, uint32 LeadingEmptyBlocks = 0u);
 
 // A zip archive as Spec says: each entry's local header, data and descriptor, the central directory, the end records.
 [[nodiscard]] std::vector<uint8> MakeZip (const SZipSpec& Spec);

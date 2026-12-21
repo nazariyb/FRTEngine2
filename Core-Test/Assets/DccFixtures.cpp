@@ -212,6 +212,50 @@ std::vector<uint8> EncodeStoredBlocks (std::span<const uint8> Bytes)
 	return out;
 }
 
+// zlib's and 7-Zip's shape for data that stops compressing: a fixed-Huffman block (not final) of the first
+// HuffmanThenStoredSplit bytes, every byte its literal, then stored blocks of up to 65535 bytes - the first one's header bits
+// right after the end-of-block code, its LEN at the next byte.
+constexpr size_t HuffmanThenStoredSplit = 40000u;
+
+std::vector<uint8> EncodeHuffmanThenStored (std::span<const uint8> Bytes)
+{
+	const size_t split = (std::min)(Bytes.size(), HuffmanThenStoredSplit);
+	CBitWriter writer;
+	writer.Put(0u, 1u);   // not final
+	writer.Put(1u, 2u);   // BTYPE 01: fixed Huffman
+	for (size_t at = 0u; at < split; ++at)
+	{
+		PutFixedSymbol(writer, Bytes[at]);
+	}
+	PutFixedSymbol(writer, 256u);
+	const std::span<const uint8> rest = Bytes.subspan(split);
+	std::vector<uint8> out;
+	size_t at = 0u;
+	bool bFirst = true;
+	do
+	{
+		const size_t length = (std::min)(rest.size() - at, size_t { 65535u });
+		const uint32 final = at + length == rest.size() ? 1u : 0u;
+		if (bFirst)
+		{
+			writer.Put(final, 1u);
+			writer.Put(0u, 2u);   // BTYPE 00: stored; the rest of the byte is padding
+			out = writer.Finish();
+			bFirst = false;
+		}
+		else
+		{
+			out.push_back(static_cast<uint8>(final));
+		}
+		AppendLe(out, static_cast<uint32>(length), 2u);
+		AppendLe(out, static_cast<uint32>(~length & 0xFFFFu), 2u);
+		out.insert(out.end(), rest.begin() + static_cast<ptrdiff_t>(at), rest.begin() + static_cast<ptrdiff_t>(at + length));
+		at += length;
+	}
+	while (at < rest.size());
+	return out;
+}
+
 std::vector<uint8> TextBytes (const char* Text)
 {
 	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text), reinterpret_cast<const uint8*>(Text) + std::strlen(Text));
@@ -352,9 +396,19 @@ std::vector<uint8> MakePsd (const SPsdSpec& Spec)
 	return psd;
 }
 
-std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding)
+std::vector<uint8> Deflate (std::span<const uint8> Bytes, EZipEncoding Encoding, uint32 LeadingEmptyBlocks)
 {
-	return Encoding == EZipEncoding::FixedHuffman ? EncodeFixedHuffman(Bytes) : EncodeStoredBlocks(Bytes);
+	// Empty stored blocks, not final (`00 0000 FFFF`, a sync flush's), each a whole byte-aligned block before the stream.
+	std::vector<uint8> out;
+	out.reserve(static_cast<size_t>(LeadingEmptyBlocks) * 5u);
+	for (uint32 i = 0u; i < LeadingEmptyBlocks; ++i)
+	{
+		out.insert(out.end(), { 0x00u, 0x00u, 0x00u, 0xFFu, 0xFFu });
+	}
+	const std::vector<uint8> stream = Encoding == EZipEncoding::FixedHuffman ? EncodeFixedHuffman(Bytes)
+		: Encoding == EZipEncoding::HuffmanThenStored ? EncodeHuffmanThenStored(Bytes) : EncodeStoredBlocks(Bytes);
+	out.insert(out.end(), stream.begin(), stream.end());
+	return out;
 }
 
 std::vector<uint8> MakeZip (const SZipSpec& Spec)
@@ -363,7 +417,8 @@ std::vector<uint8> MakeZip (const SZipSpec& Spec)
 	std::vector<uint8> directory;
 	for (const SZipEntrySpec& entry : Spec.Entries)
 	{
-		const std::vector<uint8> data = entry.Encoding == EZipEncoding::Stored ? entry.Bytes : Deflate(entry.Bytes, entry.Encoding);
+		const std::vector<uint8> data = entry.Encoding == EZipEncoding::Stored ? entry.Bytes : Deflate(entry.Bytes, entry.Encoding,
+			entry.LeadingEmptyBlocks);
 		const uint32 crc = hash::Crc32(entry.Bytes);
 		const uint16 method = entry.Method.value_or(entry.Encoding == EZipEncoding::Stored ? 0u : 8u);
 		const uint16 flags = static_cast<uint16>(entry.ExtraFlags | (entry.bDataDescriptor ? 0x0008u : 0u));
