@@ -1276,6 +1276,7 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 	const std::optional<hash::SContentHash> scriptHash = s.HashScript();   // a process that read another script is stale
 	std::vector<FString> crashes;    // each process's text that ended after the request was written to it
 	std::vector<FString> deadEnds;   // each process's text found ended before the request was written
+	FString warmUpNote;              // the answer's log says that a warm-up export came first (decision 24)
 	bool bFirstSend = true;
 	for (;;)
 	{
@@ -1321,10 +1322,59 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 			}
 		}
 
+		// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): on a process that has served nothing - just started, or idle
+		// since its start for an identity's hello - the request is sent once first and that reply is dropped, then sent again
+		// on the same process, so the answer is that process's second export. Each send keeps every rule a send has: the
+		// abort checks, the wait for its log's markers and the dead-before-write rule. A crash during the warm-up is a crash
+		// of the request: retried once in a fresh process, which warms up again (it has served nothing either); a second
+		// crash, in either of its exports, fails the request with bCrashed.
+		bool bWarmUp = false;
+		{
+			const std::lock_guard lock(s.Mutex);
+			bWarmUp = Request.bWarmUpIfFresh && process->Served == 0u;
+		}
 		SToolReply reply;
 		std::filesystem::path outDir;
 		FString why;
-		const ESend sent = s.Send(*process, Request, epoch, bFirstSend, reply, outDir, why);
+		ESend sent = s.Send(*process, Request, epoch, bFirstSend, reply, outDir, why);
+		if (bWarmUp && sent == ESend::Replied)
+		{
+#if FRT_WITH_DEV_TOOLS
+			if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnReplied)
+			{
+				hooks->OnReplied(process->ProcessId);
+			}
+#endif
+			// The warm-up's log is waited for and taken, so none of it reaches the answer's; its files go with its directory.
+			process->TakeRequestLines(reply.Id, FClock::now() + std::chrono::milliseconds(RequestLogWaitMs), [&s, epoch] { return s.IsAborted(epoch); });
+			std::vector<FString> dropped;
+			(void)TakeToolRequestLog(process->PendingOut, reply.Id, dropped);
+			(void)TakeToolRequestLog(process->PendingErr, reply.Id, dropped);
+			FString error;
+			if (!platform::RemoveTree(outDir, &error))
+			{
+				log::Warning(log::Assets, "{}: the export directory {} could not be deleted, and is left for assets ddc gc: {}", s.ToolName(),
+					FString::FromPath(outDir), error);
+			}
+			{
+				const std::lock_guard lock(s.Mutex);
+				++s.Counters.Exports;
+				++process->Served;
+			}
+			warmUpNote = FString::Format("{} exported {} once first in process {}, which had served nothing, and dropped that export (the "
+				"determinism check's warm-up){}{}", s.ToolName(), Request.Source, process->ProcessId, reply.Kind == EToolReplyKind::Failed ? ": " : "",
+				reply.Kind == EToolReplyKind::Failed ? reply.Message.View() : FStringView());
+			if (s.IsAborted(epoch))
+			{
+				s.Release(process, false);   // aborted: finalized
+				return EBuildResult::Cancelled;
+			}
+			bFirstSend = false;   // a dev crash goes with the first send only
+			reply = SToolReply {};
+			outDir.clear();
+			why.Clear();
+			sent = s.Send(*process, Request, epoch, bFirstSend, reply, outDir, why);
+		}
 		switch (sent)
 		{
 		case ESend::Replied:
@@ -1477,6 +1527,10 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 				Out.PassThrough = std::move(reply.PassThrough);
 				Out.Warnings = std::move(reply.Warnings);
 			}
+		}
+		if (!warmUpNote.IsEmpty())
+		{
+			Out.Log = Out.Log.IsEmpty() ? warmUpNote : FString::Format("{}\n{}", warmUpNote, Out.Log);
 		}
 		if (!crashes.empty())
 		{

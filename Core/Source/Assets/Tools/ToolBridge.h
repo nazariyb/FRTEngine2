@@ -35,6 +35,11 @@
  * - **One request per process; the bridge never queues** (decision 17). A request that finds every process busy is a
  *   programming error - more than one build service uses the tool: frt_assert in dev, otherwise Failed with "the tool is
  *   busy: more than one build service uses it". The build scheduler's per-tool admission is the only queue.
+ * - **The determinism check's warm-up** (decision 24, SToolRequest::bWarmUpIfFresh): when the process a request takes -
+ *   picked or started - has served nothing, the request is sent once first and that reply dropped (its log and files
+ *   too; it counts as an export and as a request the process served), then sent again on the same process, whose reply
+ *   is the answer; the answer's Log begins with a line that says so. Each send keeps every rule of a send below (the abort
+ *   checks, the log's markers, a process found dead before the write); a crash during the warm-up is the request's crash.
  * - **Start failures** (decision 18): a process that ends before a valid hello, does not connect or say hello in time,
  *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start. One is
  *   retried at once; a second consecutive one makes the tool unavailable for the session (GetStartFailure: "<Tool> at

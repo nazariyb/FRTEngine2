@@ -62,7 +62,10 @@ struct SToolFile
  * One request (decision 13). Source is the source file's absolute path, which RunTool fills; Settings are the importer's
  * tool settings by name, as rule-file text (the export script maps them to the exporter's arguments). There is no mount
  * table: the script never maps paths, RunTool maps every reported path once, in C++ (decisions 21, 22). bFreshProcess asks
- * for a process that served no request before (the determinism check's second build, decision 24). DebugDelayMs and
+ * for a process that served no request before (the determinism check's second build, decision 24); bWarmUpIfFresh, for its
+ * first build, that the export follows another one of its process: when the process that takes the request (picked or
+ * started) has served none, it exports the same source once first, that export's answer is dropped, and the request is
+ * sent again on the same process, whose answer is the result (its Log says so). DebugDelayMs and
  * bDebugCrash are honoured in dev builds only, and set only by Core-Test and the dev editor's smoke (decision 18's tests):
  * the tool waits that long before it exports, or ends its process in the middle of the request.
  */
@@ -72,6 +75,7 @@ struct SToolRequest
 	FString Source;                                         // absolute; RunTool fills it
 	std::vector<std::pair<FString, FString>> Settings;      // the tool settings by name, as text
 	bool bFreshProcess = false;
+	bool bWarmUpIfFresh = false;   // M9c decision 24: when the process that takes this request has served none, it exports the same source once first and discards that export (Log says so)
 	uint32 DebugDelayMs = 0u;
 	bool bDebugCrash = false;
 };

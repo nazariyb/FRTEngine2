@@ -12,6 +12,8 @@
 //   one for EnsureIdentity when no process runs; a crash reports bCrashed and its retry's start; a start failure two starts,
 //   and the tool is unavailable from then on, with "could not start" in GetStatus' reason;
 // - Abort (AbortRunning) ends a request waiting out its DelayMs at once, Cancelled;
+// - a bWarmUpIfFresh request exports twice on a process that has served nothing (the first dropped) and once on one that
+//   has served;
 // - mutate grows the named file inside the run, after the reported inputs were statted (an input it grows is reported with
 //   its stat from before); leaky bytes depend on the process's export count and nondeterministic bytes on every export's;
 //   canned exports report their inputs with the stat the script would take, missing ones included;
@@ -348,6 +350,43 @@ TEST_F(FakeExternalToolTest, AbortEndsAWaitingRequestAtOnce)
 	EXPECT_EQ(run.get(), EBuildResult::Cancelled);
 	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10)) << "not the 20 s delay";
 	EXPECT_FALSE(Fake.IsProcessRunning()) << "the hard cancel ends the process";
+#endif
+}
+
+// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): on a process that has served nothing one request exports twice and
+// answers the second - its leaky byte (the exports its process made before it) is 1, as after another request's export - and
+// its Log says so; on a process that has served one it exports once. Seen failing with the flag ignored (one export each, the
+// fresh request's leaky byte 0).
+TEST_F(FakeExternalToolTest, AWarmUpRequestExportsTwiceOnAFreshProcessAndOnceOnAServedOne)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the seam is a dev tool";
+#else
+	CExternalTools& tools = CExternalTools::Get();
+	tools.SetToolForTest(&Fake);
+	Fake.SetLeaky(true);
+	SToolResult result;
+	ASSERT_EQ(tools.Run(MakeRequest(true), result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_EQ(result.Files.size(), 1u);
+	EXPECT_EQ(result.Files[0].Bytes.back(), 0u) << "the premise: a fresh process's first export";
+	EXPECT_EQ(Fake.GetExports(), 1u);
+
+	SToolRequest warm = MakeRequest(true);
+	warm.bWarmUpIfFresh = true;
+	ASSERT_EQ(tools.Run(warm, result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetRuns(), 2u) << "one request";
+	EXPECT_EQ(Fake.GetExports(), 3u) << "two exports: the warm-up, then the answer";
+	ASSERT_EQ(result.Files.size(), 1u);
+	EXPECT_EQ(result.Files[0].Bytes.back(), 1u) << "the answer followed an export of its process";
+	EXPECT_TRUE(result.Log.Contains("(the warm-up)")) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetStarts(), 2u);
+
+	warm.bFreshProcess = false;   // the same process, which has served
+	ASSERT_EQ(tools.Run(warm, result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetExports(), 4u) << "one export: no warm-up on a process that has served";
+	EXPECT_EQ(result.Files[0].Bytes.back(), 2u);
+	EXPECT_FALSE(result.Log.Contains("warm-up")) << result.Log.CStr();
+	EXPECT_EQ(Fake.GetStarts(), 2u);
 #endif
 }
 

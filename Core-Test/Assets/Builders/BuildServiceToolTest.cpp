@@ -1197,11 +1197,11 @@ TEST_F(BuildServiceToolTest, QuiesceAbortsAToolRequestStillInFlightAfterItsWindo
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line has no E";
 }
 
-// Quiesce while a determinism check's warm-up export hangs: its hard cancel ends the warm-up, and nothing more is sent - not
-// the check's first build (an abort ends only the Runs blocked when it comes, so a request sent after it would run to its end
-// and hold the exit) - and Quiesce returns within its window and 5 s, with no BUILD002, no verdict and every B line ended.
-// Seen failing with the warm-up's Cancelled ignored (the first build sent after the abort: the fake's runs one more, and
-// Quiesce waited for that export's 120 s).
+// Quiesce while a determinism check's first build hangs in the tool before its warm-up export (a fresh process: the request
+// asks for the warm-up, bWarmUpIfFresh): its hard cancel ends that request, and nothing more is sent - not the check's second
+// build (an abort ends only the Runs blocked when it comes, so a request sent after it would run to its end and hold the exit)
+// - and Quiesce returns within its window and 5 s, with no BUILD002, no verdict and every B line ended. Seen failing with
+// Quiesce's AbortRunning removed (Quiesce waited for the export's 120 s).
 TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAfterItsAbort)
 {
 	StartRegistry();
@@ -1210,7 +1210,9 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
 	}
 	EndServices();
+	Tool.Shutdown();   // the check's first build takes a fresh process: its request warms up first
 	const uint32 runs = Tool.GetRuns();
+	const uint32 exports = Tool.GetExports();
 	Tool.SetDelayMs(120000u);
 	CBuildService& service = MakeService();
 #if FRT_WITH_DEV_TOOLS
@@ -1218,14 +1220,17 @@ TEST_F(BuildServiceToolTest, QuiesceDuringADeterminismChecksWarmUpSendsNothingAf
 #endif
 	ASSERT_EQ(service.Ensure(Model, EBuildPriority::Visible, EBuildCheck::Determinism), EEnsureResult::Building);
 	ASSERT_TRUE(service.PumpUntil([] { return GInTool.load() == 1u; }, 10.0));
-	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's warm-up export is in flight";
-	ASSERT_TRUE(Tool.GetRequests().back().bFreshProcess == false);
+	ASSERT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: the check's first build is in flight";
+	ASSERT_TRUE(Tool.GetRequests().back().bWarmUpIfFresh) << "the premise: it asks for the warm-up";
+	ASSERT_FALSE(Tool.GetRequests().back().bFreshProcess);
+	ASSERT_EQ(Tool.GetExports(), exports) << "the premise: its warm-up export has not run";
 
 	const auto start = std::chrono::steady_clock::now();
 	service.Quiesce();
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	EXPECT_LT(seconds, 6.0) << "Quiesce waited for an export sent after its abort";
 	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "a request was sent after the warm-up's abort";
+	EXPECT_EQ(Tool.GetExports(), exports) << "the aborted request exported";
 	EXPECT_FALSE(Tool.IsProcessRunning());
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
@@ -1326,9 +1331,10 @@ TEST_F(BuildServiceToolTest, AToolThatCannotStartFailsTheStepWithImp010AndTheNex
 
 // ---------------- Determinism (decision 24) ----------------
 
-// The deterministic fake passes the check with no BUILD002 and no verdict; the check's first build follows a warm-up export in
-// the same process and its second runs in a fresh one (the fake's starts). Seen failing with no fresh process asked for (one
-// start, no request with bFreshProcess).
+// The deterministic fake passes the check with no BUILD002 and no verdict; the check's first build asks for the tool's warm-up
+// (bWarmUpIfFresh) and follows the Translate step's export in the same process, which has served one already, so it exports
+// once; its second runs in a fresh one (the fake's starts). Seen failing with no fresh process asked for (one start, no request
+// with bFreshProcess).
 TEST_F(BuildServiceToolTest, TheDeterministicFakePassesItsSecondBuildInAFreshProcess)
 {
 	StartRegistry();
@@ -1337,9 +1343,13 @@ TEST_F(BuildServiceToolTest, TheDeterministicFakePassesItsSecondBuildInAFreshPro
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	const std::vector<SToolRequest> requests = Tool.GetRequests();
-	ASSERT_EQ(requests.size(), 4u) << "the Translate step, the check's warm-up and its two builds";
-	EXPECT_FALSE(requests[2].bFreshProcess);
-	EXPECT_TRUE(requests[3].bFreshProcess);
+	ASSERT_EQ(requests.size(), 3u) << "the Translate step and the check's two builds";
+	EXPECT_FALSE(requests[0].bWarmUpIfFresh);
+	EXPECT_TRUE(requests[1].bWarmUpIfFresh);
+	EXPECT_FALSE(requests[1].bFreshProcess);
+	EXPECT_FALSE(requests[2].bWarmUpIfFresh);
+	EXPECT_TRUE(requests[2].bFreshProcess);
+	EXPECT_EQ(Tool.GetExports(), 3u) << "no warm-up: the first build's process had served the Translate step's export";
 	EXPECT_EQ(Tool.GetStarts(), 2u) << "the first process, and the fresh one of the second build";
 }
 
@@ -1376,8 +1386,9 @@ TEST_F(BuildServiceToolTest, TheNondeterministicFakeGivesBuild002OneVerdictAndLo
 }
 
 // The leaky fake (each export's bytes carry how many its process served before it) gives BUILD002 when another export preceded
-// the check's first build in its process - after the record's own export - and, through the check's warm-up export, on a fresh
-// process too. Seen failing with no warm-up export (the fresh case passed: its first build was its process's first export).
+// the check's first build in its process - after the record's own export - and, through the tool's warm-up export inside the
+// first build's request (bWarmUpIfFresh: one request, two exports), on a fresh process too. Seen failing with no warm-up asked
+// for (RunTool not setting bWarmUpIfFresh: the fresh case passed, its first build its process's first export).
 TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWarmUpMakesItSoOnAFreshProcess)
 {
 	StartRegistry();
@@ -1398,10 +1409,12 @@ TEST_F(BuildServiceToolTest, TheLeakyFakeGivesBuild002AfterAnotherExportAndTheWa
 		EndServices();
 		Tool.Shutdown();
 		const size_t before = Tool.GetRequests().size();
+		const uint32 exports = Tool.GetExports();
 		CBuildService& service = MakeService();
 		EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
 		EXPECT_EQ(service.GetCounters().DeterminismMismatches, 1u);
-		EXPECT_EQ(Tool.GetRequests().size(), before + 3u) << "the warm-up export and the two builds (the Translate step a state hit)";
+		EXPECT_EQ(Tool.GetRequests().size(), before + 2u) << "the two builds (the Translate step a state hit)";
+		EXPECT_EQ(Tool.GetExports(), exports + 3u) << "the first build's request exported twice: its warm-up, then its answer";
 	}
 }
 

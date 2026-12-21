@@ -1019,8 +1019,9 @@ struct SToolRun
 	std::optional<SToolIdentity> Identity;   // the identity of the process that answered
 };
 
-// How a run asks its tool (the determinism check, decision 24): its first build has a warm-up export of the same source
-// before it, discarded, and its second runs in a fresh process.
+// How a run asks its tool (the determinism check, decision 24): its first build asks for the tool's warm-up
+// (SToolRequest::bWarmUpIfFresh: a process that has served nothing exports the same source once first, dropped), and its
+// second runs in a fresh process.
 struct SToolRunOptions
 {
 	bool bWarmUp = false;
@@ -1541,12 +1542,13 @@ public:
 	 *   importer that names a tool - one of Core's - has its arguments read.
 	 * - Before sending: the source's stat is the one the runner took when it read the source (SourceStat), and every input
 	 *   the step's last BuildState entry recorded (its FileStamps) is statted now.
-	 * - CExternalTools::Run, with the request's Source filled (absolute) and bFreshProcess as the determinism check asks;
-	 *   its first build sends the same request once more first and discards that answer (the warm-up export). Right before
-	 *   each Run (decision 18): no request is sent once Quiesce closed the gate (a hard cancel), nor for a step the scheduler
-	 *   cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool); a warm-up that a hard cancel ended,
-	 *   or that ended two processes, is the step's answer, and nothing more is sent. The tool's log for the request is an
-	 *   info diagnostic of the step, each of its warnings a warning diagnostic.
+	 * - CExternalTools::Run, with the request's Source filled (absolute), and bFreshProcess and bWarmUpIfFresh as the
+	 *   determinism check asks (decision 24: its first build sets bWarmUpIfFresh, so a process that has served nothing
+	 *   exports the source once first and drops it - the tool's own warm-up, in the process that answers - and its second
+	 *   sets bFreshProcess). Right before the Run (decision 18): no request is sent once Quiesce closed the gate (a hard
+	 *   cancel), nor for a step the scheduler cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool).
+	 *   The tool's log for the request (a warm-up says so there) is an info diagnostic of the step, each of its warnings a
+	 *   warning diagnostic.
 	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (ListedSpelling), then
 	 *   CMountTable::ToMountPath. One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
 	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
@@ -1607,46 +1609,16 @@ public:
 		SToolRequest request = Request;
 		request.Source = FString::FromPath(Plan.SourcePath);
 		request.bFreshProcess = ToolOptions.bFreshProcess;
+		request.bWarmUpIfFresh = ToolOptions.bWarmUp;
 		CExternalTools& tools = CExternalTools::Get();
 		EBuildResult result = EBuildResult::Failed;
 		ESent sent = ESent::Sent;
-		FString warmUp;
 		{
 			// Decision 18's hard cancel: counted in flight while a request may be sent or answered, so Quiesce's window waits for
 			// it and its abort reaches it (Quiesce repeats the abort while any is counted: a Run that was not blocked yet when
-			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before each Run.
+			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before the Run.
 			const CToolsInFlight inFlight(Plan.ToolsInFlight);
-			bool bSend = true;
-			if (ToolOptions.bWarmUp)
-			{
-				// The determinism check's first build follows an export of this process (decision 24): the same request once
-				// first, its answer discarded, so a leak between two exports of one process shows. A hard cancel that ended it
-				// ends the step (nothing more is sent: an abort is not sticky, and a request sent after it would hold the exit),
-				// and a warm-up that ended two processes is the step's crash.
-				SToolResult discarded;
-				EBuildResult warm = EBuildResult::Failed;
-				sent = SendTool(tools, request, discarded, warm);
-				if (sent != ESent::Sent || warm == EBuildResult::Cancelled)
-				{
-					sent = sent == ESent::Sent ? ESent::Aborted : sent;
-					bSend = false;
-				}
-				else if (discarded.bCrashed)
-				{
-					result = warm;
-					Out = std::move(discarded);
-					bSend = false;
-				}
-				else if (warm == EBuildResult::Ok)
-				{
-					warmUp = FString::Format("{} exported {} once first, in the process this build runs in, and that export was discarded (the "
-						"determinism check's warm-up)", Plan.ToolName, Plan.FileMountPath);
-				}
-			}
-			if (bSend)
-			{
-				sent = SendTool(tools, request, Out, result);
-			}
+			sent = SendTool(tools, request, Out, result);
 			Tool.bAsked = sent == ESent::Sent;
 		}
 		if (sent == ESent::Cancelled)
@@ -1656,10 +1628,6 @@ public:
 		if (!Out.Identity.Version.IsEmpty())
 		{
 			Tool.Identity = Out.Identity;
-		}
-		if (!warmUp.IsEmpty())
-		{
-			ReportInfo(warmUp);
 		}
 		if (!Out.Log.IsEmpty())
 		{
@@ -2794,8 +2762,9 @@ private:
 
 	/**
 	 * A determinism check (decision 48): two builds with the DDC bypassed, compared. A tool step's (M9c decision 24) checks
-	 * across processes: its first build follows an export of the same source in the process it runs in (RunTool's warm-up),
-	 * its second runs in a fresh process, both carry RunTool's re-check, and the two builds' input stamps and identities must
+	 * across processes: its first build follows an export in the process it runs in (one of another step, or, on a process
+	 * that has served nothing, the tool's warm-up export of the same source: SToolRequest::bWarmUpIfFresh), its second runs
+	 * in a fresh process, both carry RunTool's re-check, and the two builds' input stamps and identities must
 	 * be equal - a change is "changed while checked" and an identity change voids the check (each checked again once, then
 	 * failed without BUILD002 and without a verdict: Execute). Only a difference with equal stamps and identities is BUILD002,
 	 * and for a tool step its verdict line (ToolVerdicts.txt).

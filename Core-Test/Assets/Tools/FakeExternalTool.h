@@ -34,8 +34,11 @@
  * - outcomes (SetOutcome): exported, the tool's failure, a crash (bCrashed: the request ended two processes) and a start
  *   failure (two starts fail, and from then on the tool is unavailable: Locate and EnsureIdentity answer "could not start");
  *   a request's bDebugCrash is a crash;
+ * - a request's bWarmUpIfFresh (decision 24): on a process that has served nothing, the request exports twice - the first
+ *   export dropped (it moves the nondeterministic and leaky bytes on), the second its answer - and its Log says so;
  * - counters: Starts (processes started: the first request's, a bFreshProcess request's, EnsureIdentity's when none runs, a
- *   crash's retry, a failed start's two attempts), Runs (requests), Locates.
+ *   crash's retry, a failed start's two attempts), Runs (requests), Exports (exports made: a warm-up's too, a failed one's
+ *   too), Locates.
  * A process is a flag: it starts on demand and ends with a crash, a start failure, Abort or Shutdown.
  */
 namespace frt::test
@@ -99,6 +102,8 @@ public:
 	[[nodiscard]] uint32 GetStarts () const;
 	[[nodiscard]] uint32 GetRuns () const;
 	[[nodiscard]] uint32 GetLocates () const;
+	// Exports made: one per request that reached an export, two for one whose warm-up ran (bWarmUpIfFresh).
+	[[nodiscard]] uint32 GetExports () const;
 	[[nodiscard]] bool IsProcessRunning () const;
 	// The requests it ran, in order (copies of Source, Settings and the flags).
 	[[nodiscard]] std::vector<assets::SToolRequest> GetRequests () const;
@@ -130,6 +135,7 @@ private:
 	uint32 Starts = 0u;
 	uint32 Runs = 0u;
 	uint32 Locates = 0u;
+	uint32 ExportsMade = 0u;               // GetExports
 	uint32 ExportCounter = 0u;             // every export, for the nondeterministic byte
 	std::vector<assets::SToolRequest> Requests;
 };

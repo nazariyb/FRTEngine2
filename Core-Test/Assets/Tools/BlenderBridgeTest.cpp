@@ -22,6 +22,10 @@
 // - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; it also ends
 //   a request waiting for an old process's exit (starting nothing after it) and one whose reply came but whose result was
 //   not taken yet; a soft cancel (the worker's task cancelled) is never read once a request was sent: the reply arrives;
+// - the determinism check's warm-up (bWarmUpIfFresh, decision 24): on a process that has served nothing (started for the
+//   request, or for a hello) a request exports twice there and answers the second, its log saying so; on one that has
+//   served, once; an abort during the warm-up or after its reply cancels the request; a crash during it is the request's,
+//   retried once in a fresh process that warms up again;
 // - the process's temporary directory stays between two requests that write into it; each request directory is deleted
 //   after its reply, one whose delete is refused is logged and left, the serials are never reused, and the process
 //   directory and the bridge's own go once the process exited;
@@ -883,6 +887,139 @@ TEST_F(BlenderBridgeTest, AnAbortEndsARequestThatWaitsForAnOldProcessToExit)
 	EXPECT_TRUE(WaitGone(*pid, 5s)) << "the abort ended the process that ignored EOF";
 	Fake->Set("ignore-eof", "");
 	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
+}
+
+namespace
+{
+SToolRequest MakeWarmUpRequest (const std::filesystem::path& Source, uint32 DelayMs = 0u)
+{
+	SToolRequest request = MakeRequest(Source, DelayMs);
+	request.bWarmUpIfFresh = true;
+	return request;
+}
+}
+
+// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): a request that takes a fresh process - one that only said its hello
+// (EnsureIdentity), or one it starts - exports twice on it and answers the second: the fake's two exports in one process, the
+// counters' two exports and no other start, the answer's bytes the second export's (the fake writes its export number), the
+// answer's log its own request's lines after the warm-up's note, and both request directories gone. Seen failing with the flag
+// ignored by the bridge (one export, the answer the first).
+TEST_F(BlenderBridgeTest, AWarmUpRequestOnAFreshProcessExportsTwiceAndAnswersTheSecond)
+{
+	Fake->Set("nondeterministic", "1");   // each export's number in its export.gltf
+	ASSERT_TRUE(CExternalTools::Get().EnsureIdentity("Blender").has_value()) << "a process that said its hello and served nothing";
+	ASSERT_EQ(Fake->GetStarts(), 1u);
+	SToolResult result;
+	ASSERT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "the hello's process took it";
+	EXPECT_EQ(Fake->GetExports(), 2u) << "the warm-up, then the answer";
+	EXPECT_EQ(Counters().Starts, 1u);
+	EXPECT_EQ(Counters().Exports, 2u);
+	EXPECT_EQ(Counters().Retries, 0u);
+	const std::vector<test::SFakeBlenderSpan> spans = Fake->GetSpans();
+	ASSERT_EQ(spans.size(), 2u);
+	EXPECT_EQ(spans[0].ProcessId, spans[1].ProcessId) << "one process";
+	ASSERT_EQ(result.Files.size(), 3u);
+	EXPECT_TRUE(AsText(result.Files[1].Bytes).Contains("\"export\":2")) << "the second export answers: " << AsText(result.Files[1].Bytes).CStr();
+	EXPECT_TRUE(result.Log.StartsWith("Blender exported ")) << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains("(the determinism check's warm-up)")) << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains(FString::Format("a warning of request {}", spans[1].Id).View())) << result.Log.CStr();
+	EXPECT_FALSE(result.Log.Contains(FString::Format("a warning of request {}", spans[0].Id).View())) << "the warm-up's own lines: " << result.Log.CStr();
+	EXPECT_TRUE(ListNames(ProcessDirs(Ddc).at(0u) / "export").empty()) << "the warm-up's directory went too";
+
+	// A process the request starts has served nothing either.
+	CExternalTools::Get().Shutdown();
+	ASSERT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Fake->GetExports(), 4u);
+	EXPECT_EQ(Counters().Exports, 4u);
+	EXPECT_TRUE(AsText(result.Files[1].Bytes).Contains("\"export\":4")) << AsText(result.Files[1].Bytes).CStr();
+}
+
+// Decision 24: on a process that has served a request the warm-up flag sends the request once - one export, no note. Seen
+// failing with the warm-up made whatever the process served (three exports).
+TEST_F(BlenderBridgeTest, AWarmUpRequestOnAServedProcessExportsOnce)
+{
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 1u);
+	EXPECT_EQ(Fake->GetExports(), 2u) << "one each";
+	EXPECT_EQ(Counters().Exports, 2u);
+	EXPECT_FALSE(result.Log.Contains("warm-up")) << result.Log.CStr();
+}
+
+// Decision 18 with decision 24: a hard cancel during the warm-up ends the request - Cancelled within a second, its process
+// killed, nothing retried, the answer's export never sent - and so does one that comes after the warm-up's reply and before
+// the second send (the OnReplied hook); the next request runs. Seen failing with the abort epoch taken again after the
+// warm-up (the abort after its reply was lost: the request restarted on a new process and answered Ok).
+TEST_F(BlenderBridgeTest, AnAbortDuringOrAfterTheWarmUpCancelsTheRequest)
+{
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Ok;
+	std::chrono::steady_clock::time_point returned;
+	std::jthread caller([&] ()
+	{
+		answer = CExternalTools::Get().Run(MakeWarmUpRequest(Source, 20000u), result);
+		returned = std::chrono::steady_clock::now();
+	});
+	ASSERT_TRUE(Fake->WaitAnyExporting().has_value()) << "the warm-up export is in flight";
+	const auto aborted = std::chrono::steady_clock::now();
+	CExternalTools::Get().AbortRunning();
+	caller.join();
+	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_LT(returned - aborted, 1s);
+	EXPECT_EQ(Fake->GetExports(), 1u) << "the answer's export was never sent";
+	EXPECT_EQ(Counters().Exports, 0u);
+	EXPECT_EQ(Counters().Kills, 1u);
+	EXPECT_EQ(Counters().Retries, 0u);
+	EXPECT_EQ(Fake->GetStarts(), 1u) << "nothing retried";
+
+	const auto bAborted = std::make_shared<std::atomic<bool>>(false);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnReplied = [bAborted] (uint32)
+	{
+		if (!bAborted->exchange(true))
+		{
+			CExternalTools::Get().AbortRunning();   // after the warm-up's reply, before the second send
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	EXPECT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_TRUE(bAborted->load()) << "the premise: the hook aborted";
+	EXPECT_TRUE(result.Files.empty());
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Fake->GetExports(), 2u) << "the warm-up's export alone: the second send never came";
+	EXPECT_EQ(Counters().Retries, 0u);
+	ResetToolBridgeTestHooks();
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "an abort is not sticky: " << result.Log.CStr();
+}
+
+// Decision 18 with decision 24: a crash during the warm-up is a crash of the request - retried once in a fresh process,
+// which warms up again (it has served nothing) and answers; a second crash, in the retry's warm-up, fails the request with
+// bCrashed and both processes' last lines. Seen failing with the warm-up made only on a request's first process (the
+// retry answered its first export: one export of the retry's process, Exports 1).
+TEST_F(BlenderBridgeTest, ACrashDuringTheWarmUpIsTheRequestsCrashAndIsRetriedOnce)
+{
+	Fake->Set("crash-exports", "1");   // the fake's first export: the first process's warm-up
+	SToolResult result;
+	ASSERT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_TRUE(result.Log.Contains("ended while it exported")) << result.Log.CStr();
+	EXPECT_TRUE(result.Log.Contains("(the determinism check's warm-up)")) << "the retry warmed up: " << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Fake->GetExports(), 3u) << "the crashed warm-up, the retry's warm-up and its answer";
+	EXPECT_EQ(Counters().Retries, 1u);
+	EXPECT_EQ(Counters().Exports, 2u) << "the retry's two replies";
+
+	CExternalTools::Get().Shutdown();
+	Fake->Set("crash-exports", "4,5");   // both warm-ups of the next request
+	EXPECT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Failed);
+	EXPECT_TRUE(result.bCrashed) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 4u);
+	EXPECT_EQ(Fake->GetExports(), 5u);
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "a crash is the file's, not the tool's";
 }
 
 // Decision 18: a soft cancel - the worker's task cancelled after the request was sent - is never read by the bridge: the

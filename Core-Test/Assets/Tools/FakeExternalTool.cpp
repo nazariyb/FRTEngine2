@@ -147,9 +147,22 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		return assets::EBuildResult::Cancelled;
 	}
 
+	// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): a process that has served nothing exports the source once first,
+	// and that export is dropped; the request's answer is its second export, in the same process. Only the counters see it:
+	// the dropped export moves the nondeterministic and leaky bytes on, and nothing else of the request.
+	const std::filesystem::path source = Request.Source.ToPath();
+	FString warmUp;
+	if (Request.bWarmUpIfFresh && ProcessExports == 0u)
+	{
+		++ExportCounter;
+		++ProcessExports;
+		++ExportsMade;
+		warmUp = FString::Format("[fake] {}: exported {} once first, in a process that had served nothing, and dropped that export (the "
+			"warm-up)\n", Info.Name, Request.Source);
+	}
+
 	// The canned export's inputs are statted first, as the export script stats them before Blender reads them (decision 22):
 	// a file Mutate changes below is reported with its stat from before the change.
-	const std::filesystem::path source = Request.Source.ToPath();
 	const auto canned = Exports.find(PathKey(source));
 	std::vector<assets::SToolInput> inputs;
 	if (canned != Exports.end())
@@ -172,7 +185,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 	if (outcome == EFakeToolOutcome::Failed)
 	{
 		++ProcessExports;
-		Out.Log = FString::Format("[fake] {}: the tool failed (as the test asked)", Info.Name);
+		++ExportsMade;
+		Out.Log = FString::Format("{}[fake] {}: the tool failed (as the test asked)", warmUp, Info.Name);
 		return assets::EBuildResult::Failed;
 	}
 	if (outcome == EFakeToolOutcome::Crashed)
@@ -181,7 +195,7 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		bProcessRunning = false;
 		ProcessExports = 0u;
 		Out.bCrashed = true;
-		Out.Log = FString::Format("[fake] {}: the process crashed during the request, and so did the retry's", Info.Name);
+		Out.Log = FString::Format("{}[fake] {}: the process crashed during the request, and so did the retry's", warmUp, Info.Name);
 		return assets::EBuildResult::Failed;
 	}
 
@@ -198,7 +212,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		if (!bytes)
 		{
 			++ProcessExports;
-			Out.Log = FString::Format("[fake] {}: cannot read {}", Info.Name, Request.Source);
+			++ExportsMade;
+			Out.Log = FString::Format("{}[fake] {}: cannot read {}", warmUp, Info.Name, Request.Source);
 			return assets::EBuildResult::Failed;
 		}
 		Out.Files.push_back(assets::SToolFile { FString("export.gltf"), std::move(*bytes) });
@@ -213,7 +228,8 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 		Out.Files.front().Bytes.push_back(static_cast<uint8>(ProcessExports));
 	}
 	++ProcessExports;
-	Out.Log = FString::Format("[fake] {}: exported {}", Info.Name, Request.Source);
+	++ExportsMade;
+	Out.Log = FString::Format("{}[fake] {}: exported {}", warmUp, Info.Name, Request.Source);
 	return assets::EBuildResult::Ok;
 }
 
@@ -320,6 +336,12 @@ uint32 CFakeExternalTool::GetLocates () const
 {
 	const std::lock_guard lock(Mutex);
 	return Locates;
+}
+
+uint32 CFakeExternalTool::GetExports () const
+{
+	const std::lock_guard lock(Mutex);
+	return ExportsMade;
 }
 
 bool CFakeExternalTool::IsProcessRunning () const
