@@ -1129,10 +1129,15 @@ TEST(ToolProcessPipeTest, ARemoteClientIsRefused)
 	ASSERT_NE(plain, INVALID_HANDLE_VALUE);
 	const HANDLE accepted = CreateFileW(ToLoopbackName(plainName).c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, OPEN_EXISTING, 0u, nullptr);
 	const DWORD acceptedError = GetLastError();
-	ASSERT_NE(accepted, INVALID_HANDLE_VALUE) << "the SMB loopback did not reach a pipe that accepts remote clients: "
-		<< platform::GetSystemErrorMessage(acceptedError).CStr();
-	CloseHandle(accepted);
 	CloseHandle(plain);
+	if (accepted == INVALID_HANDLE_VALUE)
+	{
+		// The Server service runs, but the loopback reaches no pipe all the same (the Workstation service stopped, a policy or
+		// a firewall): the tool pipe's refusal below would prove nothing.
+		GTEST_SKIP() << "the SMB loopback does not reach even a pipe that takes remote clients ("
+			<< platform::GetSystemErrorMessage(acceptedError).CStr() << "), so no remote client can be made";
+	}
+	CloseHandle(accepted);
 
 	const FString name = MakePipeName("remote");
 	FString error;
