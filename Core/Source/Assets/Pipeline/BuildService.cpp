@@ -219,52 +219,6 @@ bool IsSameStat (const platform::SFileStat& A, const platform::SFileStat& B) noe
 	return A.Size == B.Size && A.LastWriteTime == B.LastWriteTime && std::memcmp(A.Identity.Bytes, B.Identity.Bytes, sizeof(A.Identity.Bytes)) == 0;
 }
 
-/**
- * Absolute as its directories list it (decision 22's step 2): the contract of platform::GetListedSpelling
- * (Platform/FileSystem.h) - normalized lexically first, each existing segment spelled as a listing of its parent spells it, no
- * link followed, a missing segment and those below it keeping the given spelling. The platform layer implements that helper
- * (piece T1); until it reaches this branch the build service lists the segments here through platform::EnumerateDirectory,
- * and then this calls it (one helper, never two).
- */
-std::filesystem::path ListedSpelling (const std::filesystem::path& Absolute)
-{
-	const std::filesystem::path normalized = platform::NormalizePath(Absolute);
-	std::filesystem::path listed = normalized.root_path();
-	bool bListing = true;
-	for (const std::filesystem::path& segment : normalized.relative_path())
-	{
-		if (bListing)
-		{
-			const FString given = FString::FromPath(segment);
-			const FString key = MakePathKey(given.View());
-			FString exact;
-			FString folded;
-			(void)platform::EnumerateDirectory(listed, [&] (const platform::SDirectoryEntry& Entry) -> bool
-			{
-				if (Entry.Name == given.View())
-				{
-					exact = FString(Entry.Name);
-					return false;
-				}
-				if (folded.IsEmpty() && MakePathKey(Entry.Name) == key)
-				{
-					folded = FString(Entry.Name);
-				}
-				return true;
-			});
-			const FString& spelled = !exact.IsEmpty() ? exact : folded;
-			if (!spelled.IsEmpty())
-			{
-				listed /= spelled.ToPath();
-				continue;
-			}
-			bListing = false;   // a segment that does not exist: it and those below keep the given spelling
-		}
-		listed /= segment;
-	}
-	return listed;
-}
-
 // The DDC bucket of every Translate step's values (§7.1).
 constexpr FStringLiteral IntermediateBucket = "Intermediate";
 // A discovered input "Remap" <label> (M9a decision 16): what GetSubAssetRemap answered for the label - the target's id (the zero
@@ -1549,7 +1503,7 @@ public:
 	 *   cancel), nor for a step the scheduler cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool).
 	 *   The tool's log for the request (a warm-up says so there) is an info diagnostic of the step, each of its warnings a
 	 *   warning diagnostic.
-	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (ListedSpelling), then
+	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (platform::GetListedSpelling), then
 	 *   CMountTable::ToMountPath. One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
 	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
 	 *   input, ResolvePath, as Model.Gltf's slot textures), and neither is a reported input at the same path; every other
@@ -1677,7 +1631,7 @@ public:
 		bool bOutside = false;
 		const auto toMountPath = [this, &bOutside] (FStringView Reported) -> FString
 		{
-			std::optional<FString> mountPath = Plan.Mounts != nullptr ? Plan.Mounts->ToMountPath(ListedSpelling(Reported.ToPath())) : std::nullopt;
+			std::optional<FString> mountPath = Plan.Mounts != nullptr ? Plan.Mounts->ToMountPath(platform::GetListedSpelling(Reported.ToPath())) : std::nullopt;
 			if (!mountPath)
 			{
 				SDiagnostic diagnostic;

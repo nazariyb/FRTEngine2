@@ -73,6 +73,8 @@
 #include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 
+#include <Windows.h>
+
 using namespace frt;
 using namespace frt::assets;
 
@@ -939,6 +941,53 @@ TEST_F(BuildServiceToolTest, AnInputReportedInAnotherCaseMapsToItsListedSpelling
 	EXPECT_TRUE(file->Hash.IsValid());
 	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
 	EXPECT_TRUE(FString(AsText(ValueOf(*entry, ToolLabelsValueName))).Contains("\"input\":\"/Project/Бібліотеки/Ліб.timg\""));
+}
+
+namespace
+{
+// Path's last segment as its 8.3 alias (GetShortPathNameW), or nullopt; equal to its name on a volume that makes none.
+std::optional<std::filesystem::path> GetShortName (const std::filesystem::path& Path)
+{
+	std::filesystem::path::value_type buffer[1024] = {};
+	const DWORD length = GetShortPathNameW(Path.c_str(), buffer, static_cast<DWORD>(std::size(buffer)));
+	if (length == 0u || length >= std::size(buffer))
+	{
+		return std::nullopt;
+	}
+	return std::filesystem::path(buffer).filename();
+}
+}
+
+// A path the tool reports through an 8.3 alias of a folder (Blender keeps a path as the artist typed or relinked it,
+// "...\БІБЛІ~1\Ліб.timg") maps to the long name the folder's listing gives - platform::GetListedSpelling (FindFirstFileExW)
+// finds the long name an alias stands for - and so to the registry's mount path. Seen failing with the build service's own
+// listing (its stand-in before log decision 11, which compared names only): the alias matched no listed name, and the input
+// kept it, a mount path the registry does not hold. Skipped on a volume that makes no 8.3 names (the scratch tree is under
+// %TEMP%, whose volume on PC-ROG makes them).
+TEST_F(BuildServiceToolTest, AnInputReportedThroughAnEightDotThreeAliasMapsToItsLongName)
+{
+	WriteContent("Бібліотеки Довгі/Ліб.timg", "a library the registry holds");
+	WriteMeta("Бібліотеки Довгі/Ліб.timg", "5e7f9b1c3d5f47e1b3d5f7a9c1e3a5b7");
+	const std::filesystem::path folder = ContentPath("Бібліотеки Довгі");
+	const std::optional<std::filesystem::path> alias = GetShortName(folder);
+	ASSERT_TRUE(alias.has_value()) << "GetShortPathNameW failed";
+	if (*alias == folder.filename())
+	{
+		GTEST_SKIP() << "the scratch tree's volume makes no 8.3 names: " << FString::FromPath(folder).CStr();
+	}
+	StartRegistry();
+	test::SFakeToolExport canned;
+	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
+	canned.Inputs = { folder.parent_path() / *alias / FStringView("Ліб.timg").ToPath() };
+	Tool.SetExport(ContentPath(ModelRelative), canned);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
+	ASSERT_TRUE(entry.has_value());
+	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	ASSERT_NE(file, entry->Inputs.end());
+	EXPECT_EQ(file->Name, "/Project/Бібліотеки Довгі/Ліб.timg") << "reported as " << FString::FromPath(*alias).CStr();
+	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
 }
 
 
