@@ -17,6 +17,7 @@
 #include "ImporterTestUtils.h"
 #include "TestProcess.h"
 #include "TestGame/TestGame.h"
+#include "Assets/Registry/ToolRecordTestSupport.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/MetaFile.h"
@@ -185,6 +186,67 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	EXPECT_FALSE(SAnalyzeInput::FromMount(project, "/Project").has_value());
 	EXPECT_FALSE(SAnalyzeInput::FromMount(project, "/Project/../x.png").has_value());
 }
+
+#if FRT_WITH_DEV_TOOLS
+// M9c decisions 36 and 37: AnalyzeFile keeps an ImporterUnavailable the importer set - the machine meaning, its external tool
+// missing here - and returns true for it, with the importer's IMP010 completed (subject and file) and no error added, and
+// AppendRecordUpsert stamps such a record with the tool term saying so (2: unavailable); once the tool is there, the same
+// file is Analyzed and stamped with 1, so a scan analyzes it again exactly when the tool comes. The build meaning (a row
+// with no implementation, AnalyzeFileSetsTheImportStatus) keeps its Info line, false, and no stamp. Seen failing with
+// AnalyzeFile's status overwritten from Analyze's bool (Analyzed, the record built) and with the upsert stamping only
+// Analyzed and AnalyzeFailed records (stamp 0, analyzed again at every scan).
+TEST(AssetImporterTest, AnalyzeFileKeepsTheImportersImporterUnavailableAndTheUpsertStampsIt)
+{
+	test::tool_records::CScopedToolRecords records;
+	ASSERT_TRUE(records.IsRegistered());
+	const CImporterTree tree("ToolStatus");
+	tree.Write("Кораблі/Човен.rtool", "label hull\n");
+	const CMountTable mounts = tree.Resolve();
+	const SMount& project = *mounts.Find("Project");
+	const SImporterDesc* importer = FindImporter(test::tool_records::ImporterName);
+	ASSERT_NE(importer, nullptr);
+	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(project, "/Project/Кораблі/Човен.rtool");
+	ASSERT_TRUE(input.has_value());
+
+	records.Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&records.Tool);
+	SAnalyzeResult result;
+	EXPECT_TRUE(AnalyzeFile(*input, MakeSettings(importer), result));
+	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Diagnostics[0].Code, Imp010);
+	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(result.Diagnostics[0].Subject, "/Project/Кораблі/Човен.rtool");
+	EXPECT_EQ(result.Diagnostics[0].File, "Content/Кораблі/Човен.rtool");
+	EXPECT_EQ(result.Diagnostics[0].Message, DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
+	SRegistryDelta unavailable;
+	AppendRecordUpsert(result, MakeSettings(importer), "/Project/Кораблі/Човен.rtool", unavailable);
+	ASSERT_EQ(unavailable.RecordUpserts.size(), 1u);
+	EXPECT_EQ(unavailable.RecordUpserts[0].ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(unavailable.RecordUpserts[0].AnalyzeStamp, MakeAnalyzeStamp(importer->AnalyzeVersion, 0u, 2u));
+	EXPECT_EQ(MakeRecordAnalyzeStamp(*importer, 0u), MakeAnalyzeStamp(importer->AnalyzeVersion, 0u, 2u));
+
+	records.Tool.SetFound();
+	CExternalTools::Get().SetToolForTest(&records.Tool);
+	EXPECT_TRUE(AnalyzeFile(*input, MakeSettings(importer), result));
+	EXPECT_EQ(result.Status, EImportStatus::Analyzed);
+	EXPECT_TRUE(result.Diagnostics.empty());
+	EXPECT_TRUE(HasAnyFlags(result.Flags, ERecordFlags::LabelsPending)) << "no labels for it yet";
+	SRegistryDelta available;
+	AppendRecordUpsert(result, MakeSettings(importer), "/Project/Кораблі/Човен.rtool", available);
+	EXPECT_EQ(available.RecordUpserts[0].AnalyzeStamp, MakeAnalyzeStamp(importer->AnalyzeVersion, 0u, 1u));
+	EXPECT_NE(available.RecordUpserts[0].AnalyzeStamp, unavailable.RecordUpserts[0].AnalyzeStamp);
+
+	// The build meaning is unchanged: no implementation, the Info line, false, no stamp.
+	EXPECT_FALSE(AnalyzeFile(*input, MakeSettings(&UnimplementedImporter), result));
+	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(result.Diagnostics.size(), 1u);
+	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Info);
+	SRegistryDelta unimplemented;
+	AppendRecordUpsert(result, MakeSettings(&UnimplementedImporter), "/Project/Кораблі/Човен.rtool", unimplemented);
+	EXPECT_EQ(unimplemented.RecordUpserts[0].AnalyzeStamp, 0u);
+}
+#endif
 
 TEST(AssetImporterTest, FromMountNeverLeavesTheMountAndSpellsTheMountItsOwnWay)
 {

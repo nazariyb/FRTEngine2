@@ -334,6 +334,23 @@ std::optional<SRecordBuilds> GetRecordBuilds (const CRegistryView& View, SRecord
 	return out;
 }
 
+/**
+ * M9c decisions 37 and 41: why the record of a tool importer has no build on this machine (its plan's bNoBuild for an
+ * ImporterUnavailable record: the tool is missing, or available again and the record not analyzed again yet), as IMP010's
+ * text without its code; nullopt for any other record - one with a plan, or one whose importer has no implementation in this
+ * build (its build fails as BUILD001 with that reason, as before M9c).
+ */
+[[nodiscard]] std::optional<FString> DescribeImporterUnavailable (const CRegistryView& View, SRecordId Record, const SAssetData& Data)
+{
+	SRecordBuildPlan plan;
+	if (GetRecordBuildPlan(View, Record, Data, plan) || !plan.bNoBuild || plan.Importer == nullptr || GetExternalTool(*plan.Importer).IsEmpty())
+	{
+		return std::nullopt;
+	}
+	const FString prefix = FString::Format("{}: ", FormatDiagnosticCode(Imp010));
+	return plan.Failure.StartsWith(prefix.View()) ? FString(plan.Failure.View().RightChop(prefix.Len())) : std::move(plan.Failure);
+}
+
 // The build of SubId (0: the main asset) among Builds: the first request for it, as the build service's plan takes it.
 [[nodiscard]] const SBuildRequest* FindBuild (std::span<const SBuildRequest> Builds, uint64 SubId) noexcept
 {
@@ -588,6 +605,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 					exclude(std::move(why->Reason), why->bTarget);
 					continue;
 				}
+			}
+			else if (std::optional<FString> why = DescribeImporterUnavailable(view, record, file))
+			{
+				// M9c decision 41: a cook-set member whose tool is missing on this machine (an ImporterUnavailable record of a
+				// tool importer) has no build here, so the cook fails as for BUILD001 - with IMP010, an error for a cook-set member
+				// whatever severity the editor shows it at.
+				problems.Add(MakeProblem(Imp010, data.MountPath, *why));
+				continue;
 			}
 			SCookAsset& asset = assets.emplace_back();
 			asset.Record = data.Record;
