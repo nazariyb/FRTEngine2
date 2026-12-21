@@ -12,7 +12,9 @@
 //   while it waits is dropped by its re-analysis.
 // - an export that ended without telling the hook (a module barrier's Gate cancelled its request) is asked again, by Tick and
 //   by ResolveNow, and a file saved again while its export ran is asked again for its new bytes once that export's answer
-//   came (R-fix, the reviews' first finding).
+//   came (R-fix, the reviews' first finding);
+// - a record analyzed while its tool was there that commits after the tool went is analyzed again at its commit (R-fix,
+//   the reviews' second finding).
 // Pending on piece S's merge (R's result lists them): the round trip through S's own label index written at the commit, and
 // the blocking ensure of a pending record's main asset through the manager's PumpUntil (MakePlan's escalation is S's).
 // Seen failing against four mutations of PendingLabels.cpp: the Ready hook asking no re-analysis (the record stayed pending,
@@ -375,6 +377,37 @@ TEST_F(PendingLabelsTest, AFileSavedAgainDuringItsExportIsExportedAgainForItsNew
 	EXPECT_EQ(ToolRecordsState().Translates.load(), 2u);
 	EXPECT_EQ(Labels->GetCounters().Asked, 2u) << "once per stat";
 	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+}
+
+// A record analyzed while its tool was available (the Analyze saw it there) commits after the tool went - a Reconfigure or a
+// start failure between the worker's Analyze and the commit: the resolver compares its status with the tool's availability
+// at the commit and asks its re-analysis, which makes it ImporterUnavailable. The host's watch walked the registry before
+// that commit, so nothing else would. Seen failing without the commit's comparison (as before R-fix): the ship stayed
+// Analyzed with its tool missing, and no re-analysis was asked.
+TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCommit)
+{
+	Start();
+	ASSERT_EQ(FindStoredFile(Registry->Live(), ShipPath)->ImportStatus, EImportStatus::Analyzed);
+	// The export ran meanwhile (its labels are in the index), so the analysis held below finds them: a change that commits.
+	const FStringView text = "label hull\nlabel mast\n";
+	const std::span<const uint8> bytes = text.AsBytes();
+	ToolLabels().Set(ShipPath, std::vector<uint8>(bytes.begin(), bytes.end()), { FString("hull"), FString("mast") });
+	ToolRecordsState().bHoldAnalyze.store(true);
+	ASSERT_TRUE(Registry->RequestAnalyze(ShipPath));
+	ASSERT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return ToolRecordsState().AnalyzesHeld.load() >= 1u; },
+		std::chrono::seconds(10))) << "the Analyze did not start";
+	Records.Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	ToolRecordsState().bHoldAnalyze.store(false);
+	ASSERT_TRUE(Settle());
+	ASSERT_TRUE(Settle());
+	EXPECT_EQ(FindStoredFile(Registry->Live(), ShipPath)->ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(SubEntriesAt(ShipPath), 2u) << "the label index's, without the tool";
+	EXPECT_EQ(Labels->GetCounters().Reconciled, 1u);
+	EXPECT_EQ(Labels->GetWaitingCount(), 0u);
+	std::vector<std::pair<FString, bool>> changed;
+	Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable) { changed.emplace_back(FString(Tool), bAvailable); });
+	EXPECT_EQ(changed, (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } })) << "the host's watch is told too";
 }
 
 // ResolveNow asks again an export cancelled before it (a barrier while the host ran), and waits for that one: it returns with

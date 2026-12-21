@@ -3508,6 +3508,41 @@ TEST_F(AssetStageTest, AReconfigureThatFlipsAToolsAvailabilityAnalyzesItsImporte
 	World->Exit();
 }
 
+// Decision 38's baseline: the tool goes after the stage's records were analyzed with it but before the stage's first frame
+// (a start failure in a blocking load, a Reconfigure). The watch compares with what the records were analyzed with - the
+// resolver saw the tool available at their commit - not with the status when the tool's line is logged, so the first frame
+// analyzes the record again and it becomes ImporterUnavailable. A reader's stage, so no meta write rescans the folder (a
+// scan catches the record by its stamp's tool term, CToolTerms). Seen failing with the old baseline (the status at the tool
+// line, as before R-fix): the line said unavailable and the watch saw no change - no "is unavailable now" line, no walk. (The
+// record still became ImporterUnavailable there, through a later commit of it that the resolver's comparison at the commit
+// caught: the walk is what this case pins.)
+TEST_F(AssetStageTest, AToolThatWentBeforeTheFirstFrameIsSeenAgainstWhatTheRecordsWereAnalyzedWith)
+{
+	using namespace test::tool_records;
+	CScopedToolRecords records;
+	ASSERT_TRUE(records.IsRegistered());
+	const FStringView boatPath = "/Project/Флот/Човен.rtool";
+	const FStringView boatText = "label hull\n";
+	ASSERT_TRUE(WriteText(ProjectDirOf(Tree->Root) / "Content" / FStringView("Флот/Човен.rtool").ToPath(), boatText));
+	const std::span<const uint8> bytes = boatText.AsBytes();
+	ToolLabels().Set(boatPath, std::vector<uint8>(bytes.begin(), bytes.end()), { FString("hull") });
+	test::CLogCapture capture;
+	SStageWorld::SOptions options;
+	options.bWriter = false;
+	Start(options);
+	CAssetRegistry& registry = *World->Stage->GetAssetRegistry();
+	ASSERT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::Analyzed) << "committed in the scan's wait";
+
+	records.Tool.SetMissing();
+	CExternalTools::Get().Reconfigure(World->Stage->GetToolSettings());
+	ASSERT_TRUE(World->FramesUntil([&] { return FindStoredFile(registry.Live(), boatPath)->ImportStatus == EImportStatus::ImporterUnavailable; }))
+		<< DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool unavailable (IMP010)"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool is unavailable now: 1 file(s) of Test.ToolRecords analyzed again"), 1u)
+		<< DescribeLines(capture).CStr();
+	World->Exit();
+}
+
 // Decision 18's hard cancel at the barriers: an export in flight on a worker (the fake tool replying after 20 s) ends
 // Cancelled at once when the module barrier drains the pool, and again when ShutDown drains it - neither waits for the
 // export. Seen failing with AbortRunning removed from CGameModule's drain (the unload waited 20 s) and from ShutDown's.

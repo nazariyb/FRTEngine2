@@ -54,6 +54,10 @@ struct SToolRecordsState
 	std::atomic<uint32> SourcesRead { 0u };          // Translates that have read their source (before their delay)
 	std::atomic<bool> bTranslateFails { false };
 	std::atomic<uint32> TranslateDelayMs { 0u };     // after the source is read: an export in flight of the bytes it read
+	// While set, an Analyze that has asked its tool's status waits (at most 10 s) before it returns: a case changes the
+	// tool's availability under an analysis that saw the other one.
+	std::atomic<bool> bHoldAnalyze { false };
+	std::atomic<uint32> AnalyzesHeld { 0u };
 
 	void Reset () noexcept
 	{
@@ -62,6 +66,8 @@ struct SToolRecordsState
 		SourcesRead.store(0u);
 		bTranslateFails.store(false);
 		TranslateDelayMs.store(0u);
+		bHoldAnalyze.store(false);
+		AnalyzesHeld.store(0u);
 	}
 };
 
@@ -155,6 +161,15 @@ public:
 			return false;
 		}
 		const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(assets::GetExternalTool(Desc));
+		if (SToolRecordsState& state = ToolRecordsState(); state.bHoldAnalyze.load(std::memory_order_acquire))
+		{
+			state.AnalyzesHeld.fetch_add(1u, std::memory_order_acq_rel);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+			while (state.bHoldAnalyze.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
 		const std::optional<std::vector<FString>> labels = ToolLabels().Find(In.FileMountPath, *bytes);
 		if (!status.bAvailable)
 		{

@@ -72,6 +72,14 @@ struct CPendingLabels::SImpl
 	// per name, so a commit of thousands of records of importers without a tool costs a compare each.
 	std::vector<std::pair<FString, FString>> ImporterTools;
 	std::vector<FString> ToolsToTell;        // ... not drained yet
+	// Decision 38's baseline: each met tool's availability as this resolver last saw it (a commit's Update, ObserveTools),
+	// and the tools whose availability it saw change since DrainToolsChanged, each once.
+	std::map<FString, bool> ToolSeen;
+	std::vector<FString> ToolsChanged;
+	// The records asked for a re-analysis because their status was the other availability's, with the stat they were asked
+	// under: asked once per stat, so an importer whose Analyze does not follow its tool's availability is never asked in a
+	// loop.
+	std::map<uint64, SAskedStat> Reconciling;
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
 	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
@@ -126,8 +134,57 @@ struct CPendingLabels::SImpl
 		return record.has_value() && !ToolOf(View.GetImporterName(*record)).IsEmpty();
 	}
 
-	// The record at MountPath as the live view holds it now: held while it is LabelsPending and its tool is available,
-	// dropped otherwise.
+	// Tool's availability now (GetStatus: located already, never a locate again), compared with the one last seen: a change
+	// is kept for DrainToolsChanged.
+	bool Observe (FStringView Tool)
+	{
+		const bool bAvailable = CExternalTools::Get().GetStatus(Tool).bAvailable;
+		const auto [it, bNew] = ToolSeen.try_emplace(FString(Tool), bAvailable);
+		if (!bNew && it->second != bAvailable)
+		{
+			it->second = bAvailable;
+			if (std::find(ToolsChanged.begin(), ToolsChanged.end(), it->first) == ToolsChanged.end())
+			{
+				ToolsChanged.push_back(it->first);
+			}
+		}
+		return bAvailable;
+	}
+
+	/**
+	 * Decision 38 for one committed record of a tool importer: a status of the tool's other availability - ImporterUnavailable
+	 * while the tool is available, Analyzed while it is missing (analyzed on a worker before a Reconfigure or a start failure
+	 * it commits after, or adopted from a snapshot) - asks the record's re-analysis, once per stat. An AnalyzeFailed record
+	 * failed for its own bytes (Model.Blender reads the header first) and stays.
+	 */
+	void Reconcile (uint64 Id, const SStoredFile& Stored, bool bAvailable, FStringView MountPath)
+	{
+		const bool bOtherAvailability = (bAvailable && Stored.ImportStatus == EImportStatus::ImporterUnavailable)
+			|| (!bAvailable && Stored.ImportStatus == EImportStatus::Analyzed);
+		if (!bOtherAvailability)
+		{
+			Reconciling.erase(Id);
+			return;
+		}
+		const SAskedStat stat = StatOf(Stored);
+		const auto [it, bNew] = Reconciling.try_emplace(Id, stat);
+		if (!bNew && it->second == stat)
+		{
+			return;   // asked under this stat already, and its re-analysis kept the status: asked again when the stat moves
+		}
+		it->second = stat;
+		Counters.Reconciled += Registry.RequestAnalyze(MountPath) ? 1u : 0u;
+	}
+
+	// A record the registry no longer holds.
+	void Forget (uint64 Id)
+	{
+		Progress += Entries.erase(Id) != 0u ? 1u : 0u;
+		Reconciling.erase(Id);
+	}
+
+	// The record at MountPath as the live view holds it now: reconciled with its tool's availability, and held while it is
+	// LabelsPending and its tool is available, dropped otherwise.
 	void Update (FStringView MountPath)
 	{
 		const CRegistryView& view = Registry.Live();
@@ -143,11 +200,13 @@ struct CPendingLabels::SImpl
 		}
 		NoteTool(tool, stored->Importer);
 		const uint64 id = MakeAssetId64(SAssetId { stored->Guid, 0u }).Value;
-		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending) || !CExternalTools::Get().GetStatus(tool).bAvailable)
+		const bool bAvailable = Observe(tool);
+		Reconcile(id, *stored, bAvailable, MountPath);
+		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending) || !bAvailable)
 		{
 			if (Entries.erase(id) != 0u)
 			{
-				++Progress;   // it has its labels (or its tool went: the availability watch brings it back)
+				++Progress;   // it has its labels (or its tool went: Reconcile asked its re-analysis, ImporterUnavailable then)
 			}
 			return;
 		}
@@ -212,6 +271,7 @@ struct CPendingLabels::SImpl
 			const std::optional<SRecordId> record = view.Find(SAssetId64 { it->first });
 			it = record.has_value() ? std::next(it) : Entries.erase(it);
 		}
+		std::erase_if(Reconciling, [&view] (const auto& Reconciled) { return !view.Find(SAssetId64 { Reconciled.first }).has_value(); });
 		for (const FString& path : paths)
 		{
 			Update(path.View());
@@ -236,7 +296,7 @@ struct CPendingLabels::SImpl
 			{
 				if (change.Kind == ERecordChange::Removed)
 				{
-					Progress += Entries.erase(MakeAssetId64(change.Id).Value) != 0u ? 1u : 0u;
+					Forget(MakeAssetId64(change.Id).Value);
 				}
 				else if (IsOfToolImporter(view, change.Id))
 				{
@@ -247,10 +307,7 @@ struct CPendingLabels::SImpl
 		}
 		for (const SAssetChange& removed : Changes.Removed)
 		{
-			if (Entries.erase(MakeAssetId64(removed.Id).Value) != 0u)
-			{
-				++Progress;
-			}
+			Forget(MakeAssetId64(removed.Id).Value);
 		}
 		const CRegistryView& view = Registry.Live();
 		for (const std::vector<SAssetChange>* list : { &Changes.Added, &Changes.Moved, &Changes.Modified })
@@ -480,6 +537,30 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 			}
 		}
 		return impl.CountWaiting() == 0u;
+	}
+}
+
+void CPendingLabels::ObserveTools ()
+{
+	std::vector<FString> tools;
+	for (const auto& [tool, bAvailable] : Impl->ToolSeen)
+	{
+		tools.push_back(tool);
+	}
+	for (const FString& tool : tools)
+	{
+		(void)Impl->Observe(tool.View());
+	}
+}
+
+void CPendingLabels::DrainToolsChanged (TFunctionRef<void (FStringView Tool, bool bAvailable)> Visit)
+{
+	std::vector<FString> tools = std::move(Impl->ToolsChanged);
+	Impl->ToolsChanged.clear();
+	for (const FString& tool : tools)
+	{
+		const auto it = Impl->ToolSeen.find(tool);
+		Visit(tool.View(), it != Impl->ToolSeen.end() && it->second);
 	}
 }
 

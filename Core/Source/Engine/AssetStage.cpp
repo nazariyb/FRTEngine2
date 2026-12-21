@@ -90,12 +90,11 @@ struct CAssetStage::SImpl
 	assets::CDdcChunkSource* DdcSource = nullptr;
 	std::unique_ptr<assets::CBuildService> BuildService;
 	// M9c: what the process's external tools were configured with, the project service's pending-label resolver
-	// (decision 30), and the availability watch's last view (decision 38): the tools' generation, and each tool's
-	// availability as the watch or its `[assets] tools:` line last saw it.
+	// (decision 30), and the tools' generation the availability watch saw last (decision 38; each tool's availability as
+	// last seen is the resolver's, CPendingLabels::ObserveTools).
 	assets::SToolSettings ToolSettings;
 	std::unique_ptr<assets::CPendingLabels> PendingLabels;
 	uint64 ToolGeneration = 0u;
-	std::unordered_map<FString, bool> ToolAvailability;
 
 	// ---- Cooked ----
 	std::unique_ptr<assets::CCookedRegistry> Cooked;
@@ -263,12 +262,11 @@ assets::SToolSettings ReadToolSettings (const config::CConfig& Config, const ass
 /**
  * Decision 40's line, once per tool, when a commit first brings a record of an importer that runs it (the record's stamp
  * located the tool, so its status answers without a locate): the executable and the identity's version, or why it is
- * unavailable (IMP010's text). The availability it shows is the watch's starting point.
+ * unavailable (IMP010's text).
  */
-void LogToolLine (CAssetStage::SImpl& Stage, FStringView Tool)
+void LogToolLine (FStringView Tool)
 {
 	const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus(Tool);
-	Stage.ToolAvailability.try_emplace(FString(Tool), status.bAvailable);
 	if (status.bAvailable)
 	{
 		log::Info(log::Assets, "tools: {} {} {}", Tool, status.Exe,
@@ -282,37 +280,36 @@ void LogToolLine (CAssetStage::SImpl& Stage, FStringView Tool)
 
 /**
  * Decision 38's availability watch, in the asset tick: one integer compare (CExternalTools::GetGeneration) while nothing
- * changed. When the generation moved, each tool whose line was logged - its importer's records are in the registry, and its
- * availability then is the starting point - is asked for its status (located already: never a locate), and when its
- * availability differs from the one last seen, the records of every importer that runs it are analyzed again, now with the
- * tool's new answer: a .blend becomes ImporterUnavailable, or is analyzed again with its tool. A tool no record named yet is
- * left alone: its records, when they come, are analyzed with its answer then. A Reconfigure and a tool that could not start
- * (decision 18) are what move it while a host runs.
+ * changed. When the generation moved, the pending-label resolver asks each tool its commits met for its status (located
+ * already: never a locate); every tool whose availability differs from the one the resolver last saw - here, or at a
+ * record's commit, so the baseline is what the records were compared with, never the status when the tool's line was logged
+ * - has the records of every importer that runs it analyzed again, now with the tool's new answer: a .blend becomes
+ * ImporterUnavailable, or is analyzed again with its tool. A record that commits later with the other availability's status
+ * is analyzed again by the resolver itself. A tool no record named yet is left alone: its records, when they come, are
+ * analyzed with its answer then. A Reconfigure and a tool that could not start (decision 18) are what move it while a host
+ * runs.
  */
 void WatchToolAvailability (CAssetStage::SImpl& Stage)
 {
-	assets::CExternalTools& tools = assets::CExternalTools::Get();
-	const uint64 generation = tools.GetGeneration();
-	if (generation == Stage.ToolGeneration || Stage.PendingLabels == nullptr || Stage.Registry == nullptr)
+	if (Stage.PendingLabels == nullptr || Stage.Registry == nullptr)
 	{
 		return;
 	}
-	Stage.ToolGeneration = generation;
-	for (auto& [tool, bLastAvailable] : Stage.ToolAvailability)
+	const uint64 generation = assets::CExternalTools::Get().GetGeneration();   // before the statuses: a later move is seen next time
+	if (generation != Stage.ToolGeneration)
 	{
-		const bool bAvailable = tools.GetStatus(tool.View()).bAvailable;
-		if (bAvailable == bLastAvailable)
-		{
-			continue;
-		}
-		bLastAvailable = bAvailable;
-		for (const FString& importer : Stage.PendingLabels->GetImportersOf(tool.View()))
+		Stage.ToolGeneration = generation;
+		Stage.PendingLabels->ObserveTools();
+	}
+	Stage.PendingLabels->DrainToolsChanged([&Stage] (FStringView Tool, bool bAvailable)
+	{
+		for (const FString& importer : Stage.PendingLabels->GetImportersOf(Tool))
 		{
 			const uint32 files = Stage.Registry->RequestAnalyzeImporter(importer.View());
-			log::Info(log::Assets, "tools: {} is {} now: {} file(s) of {} analyzed again", tool, bAvailable ? "available" : "unavailable", files,
+			log::Info(log::Assets, "tools: {} is {} now: {} file(s) of {} analyzed again", Tool, bAvailable ? "available" : "unavailable", files,
 				importer);
 		}
-	}
+	});
 }
 
 // M8 decision 31's exit line of the installed GpuTextures pool (ITexturePool::GetStats, so the stage needs no pool header),
@@ -869,7 +866,7 @@ void CAssetStage::Pump (uint64 Frame)
 	// availability watch. Nothing of it runs where no mount holds a tool importer's file.
 	if (s.PendingLabels != nullptr)
 	{
-		s.PendingLabels->DrainToolsMet([&s] (FStringView Tool) { LogToolLine(s, Tool); });
+		s.PendingLabels->DrainToolsMet([] (FStringView Tool) { LogToolLine(Tool); });
 		s.PendingLabels->Tick();
 	}
 	WatchToolAvailability(s);

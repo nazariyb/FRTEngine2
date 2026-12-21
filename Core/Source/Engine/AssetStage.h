@@ -161,8 +161,10 @@ struct SAssetStageFigures
  * says (only AssetTool reads it); a host that meets no file of a tool importer never locates or starts the tool. Beside the
  * project's build service it runs one CPendingLabels (Assets/Pipeline/PendingLabels.h; none for the private /Engine
  * registry, which holds no DCC file): Pump ticks it after the catalog's commits. Pump also compares the tools' generation
- * (CExternalTools::GetGeneration, one integer) with the one it saw last; when it moved and a tool's availability changed, the
- * records of every importer that runs that tool are analyzed again (CAssetRegistry::RequestAnalyzeImporter). The first time
+ * (CExternalTools::GetGeneration, one integer) with the one it saw last; when it moved, the resolver asks each tool its
+ * records named again, and when a tool's availability differs from what the resolver last saw (there, or at a record's
+ * commit), the records of every importer that runs that tool are analyzed again (CAssetRegistry::RequestAnalyzeImporter); a
+ * record that commits with the other availability's status is analyzed again by the resolver itself. The first time
  * a commit brings a record of a tool importer it logs `[assets] tools: <tool> <exe> <version>` (or `[assets] tools: <tool>
  * unavailable (IMP010): <why>`) once. The module barriers (CGameModule's drains) and ShutDown's drain end the exports in
  * flight first (CExternalTools::AbortRunning), so none holds a reload or the exit; ShutDown stops the tools after the build
