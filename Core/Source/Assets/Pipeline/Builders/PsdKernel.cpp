@@ -142,6 +142,15 @@ bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out,
 		OutError = FString::Format("its header says {}x{} pixels: a PSD has 1 to {} a side", Out.Width, Out.Height, MaxSide);
 		return false;
 	}
+	// The modes the reader takes must hold their colour channels; with fewer the file is damaged, at Analyze as at the build.
+	// (Every other mode is CheckPsdSupported's IMP011, whatever its count.)
+	if ((Out.ColorMode == static_cast<uint16>(EPsdColorMode::Rgb) || Out.ColorMode == static_cast<uint16>(EPsdColorMode::Grayscale))
+		&& Out.Channels < Out.GetColorChannels())
+	{
+		OutError = FString::Format("its header says {} channels, and a {} composite has {}", Out.Channels, DescribeColorMode(Out.ColorMode),
+			Out.GetColorChannels());
+		return false;
+	}
 
 	// The colour mode data (a palette, a duotone's curves): skipped by its length.
 	uint64 at = PsdHeaderBytes;
@@ -351,12 +360,7 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		OutError = FString::Format("a {}x{} composite is more than {} bytes as RGBA8", info.Width, info.Height, INT_MAX);
 		return false;
 	}
-	const uint32 colors = info.GetColorChannels();
-	if (info.Channels < colors)
-	{
-		OutError = FString::Format("its header says {} channels, and a {} composite has {}", info.Channels, DescribeColorMode(info.ColorMode), colors);
-		return false;
-	}
+	const uint32 colors = info.GetColorChannels();   // at most info.Channels: ReadPsdInfo checked it
 	const bool bAlpha = info.HasMergedAlpha();
 	const uint32 planes = colors + (bAlpha ? 1u : 0u);
 	const uint64 sampleBytes = info.Depth / 8u;

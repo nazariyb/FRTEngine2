@@ -79,8 +79,9 @@ struct SPsdInfo
  * The header of a PSD file of FileSize bytes from Prefix, its first bytes (the whole file at most): the header, the colour
  * mode data's length, the image resources walked block by block to resource 0x0421, the layer and mask section's length and
  * its layer count's sign, and the composite's offset - and its compression when Prefix reaches it. A version 2 file stops
- * after the header (CheckPsdSupported refuses it). False with OutError for a file that is no PSD or is damaged (a section
- * or a resource block passing the file's end, with its offset), and with Out.PrefixBytesNeeded set when only a longer prefix
+ * after the header (CheckPsdSupported refuses it). False with OutError for a file that is no PSD or is damaged (an RGB or
+ * Grayscale header with fewer channels than its colour ones, a section or a resource block passing the file's end, with its
+ * offset), and with Out.PrefixBytesNeeded set when only a longer prefix
  * is needed (the next field to read lies past it; never past the composite's compression field).
  */
 [[nodiscard]] FRT_CORE_API bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out, FString& OutError);

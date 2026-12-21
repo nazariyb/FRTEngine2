@@ -8,6 +8,8 @@
 // - IMP011 (CheckPsdSupported, through ReadPsdInfo, DecodePsdComposite and DecodeTextureImage alike, with the unsupported flag
 //   set): CMYK, Lab, Indexed and Bitmap ("convert to RGB"), 32 bits ("convert to 8 or 16 bits per channel"), hasRealMergedData
 //   0 and a ZIP composite ("re-save with Maximize Compatibility"), version 2 ("save as PSD");
+// - an RGB header with fewer channels than its colour ones is damaged: ReadPsdInfo refuses it, so Analyze and the build say
+//   the same, not IMP011 (a CMYK one with too few stays IMP011);
 // - image resources past 64 KiB (an ICC profile) make ReadPsdInfo ask for the prefix it needs, which then reads;
 // - a file cut short in every section fails with the offset where it ends;
 // - stb_image's PSD path, compiled into this file alone (STB_IMAGE_STATIC; the engine's copy has STBI_NO_PSD): the 8-bit RGB
@@ -218,6 +220,34 @@ TEST(PsdKernelTest, ACompositeTheReaderRefusesIsImp011WithItsFix)
 		EXPECT_TRUE(bUnsupported);
 		EXPECT_TRUE(error.Contains(c.Fix)) << error.CStr();
 	}
+}
+
+// An RGB or Grayscale header with fewer channels than its colour ones is damaged - refused by ReadPsdInfo, so Analyze fails
+// it as the build does, with the same text - while another mode with too few stays IMP011.
+TEST(PsdKernelTest, AHeaderWithFewerChannelsThanItsColoursIsDamagedAtAnalyzeAsAtTheBuild)
+{
+	for (const uint16 channels : { uint16 { 1u }, uint16 { 2u } })
+	{
+		SCOPED_TRACE(channels);
+		const std::vector<uint8> psd = test::MakePsd(Spec(3u, 8u, channels, 0, 1u));
+		SPsdInfo info;
+		FString error;
+		EXPECT_FALSE(ReadPsdInfo(psd, psd.size(), info, error));
+		EXPECT_EQ(info.PrefixBytesNeeded, 0u);
+		EXPECT_TRUE(error.Contains(FString::Format("its header says {} channels, and a RGB composite has 3", channels))) << error.CStr();
+		STextureImage image;
+		FString buildError;
+		bool bUnsupported = true;
+		EXPECT_FALSE(DecodePsdComposite(psd, image, buildError, &bUnsupported));
+		EXPECT_FALSE(bUnsupported) << "damaged, not IMP011";
+		EXPECT_EQ(buildError, error) << "the build says what Analyze says";
+	}
+	const std::vector<uint8> cmyk = test::MakePsd(Spec(4u, 8u, 3u, 0, 1u));
+	SPsdInfo info;
+	FString message;
+	ASSERT_TRUE(ReadPsdInfo(cmyk, cmyk.size(), info, message)) << message.CStr();
+	EXPECT_FALSE(CheckPsdSupported(info, message));
+	EXPECT_TRUE(message.Contains("convert to RGB")) << message.CStr();
 }
 
 TEST(PsdKernelTest, ResourcesPast64KiBAskForThePrefixTheyNeed)

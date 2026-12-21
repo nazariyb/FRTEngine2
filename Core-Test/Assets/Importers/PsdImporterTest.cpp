@@ -8,7 +8,8 @@
 // - image resources past 64 KiB (an ICC profile) and a composite past the prefix are read through further bounded reads;
 // - IMP011 (an error, code IMP011, AnalyzeFailed, the record keeping its texture type) with the fix for every composite the
 //   reader refuses: CMYK, 32 bits, no real composite, a ZIP composite, version 2;
-// - a damaged file (cut short) is AnalyzeFailed with a code-0 error;
+// - a damaged file (cut short, or an RGB header with two channels, which the build refuses) is AnalyzeFailed with a code-0
+//   error;
 // - the presets apply as to a `.png`: Rock_n.psd under a `*_n.*` rule is Texture/Normal (ColorSpace Normal).
 #include <gtest/gtest.h>
 
@@ -162,14 +163,18 @@ TEST(PsdImporterTest, ADamagedPsdIsAnalyzeFailedWithACodeZeroError)
 	const CImporterTree tree("Psd damaged");
 	tree.WriteBinary("Cut.psd", std::span<const uint8>(psd).first(40u));
 	tree.Write("Text.psd", "this is not a PSD");
-	for (const FStringView file : { FStringView("Cut.psd"), FStringView("Text.psd") })
+	// An RGB header with two channels: the build would refuse it, so Analyze does.
+	tree.WriteBinary("Two channels.psd", test::MakePsd(Spec(3u, 8u, 2u, 0)));
+	for (const FStringView file : { FStringView("Cut.psd"), FStringView("Text.psd"), FStringView("Two channels.psd") })
 	{
 		SCOPED_TRACE(file.ToStdString());
 		const SAnalyzeResult result = tree.Analyze(file);
 		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+		EXPECT_TRUE(result.Tags.empty());
 		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_NE(FindDiagnostic(result, "the PSD cannot be read"), nullptr) << DescribeDiagnostics(result).CStr();
 	}
+	EXPECT_NE(FindDiagnostic(tree.Analyze("Two channels.psd"), "2 channels"), nullptr);
 }
 
 namespace
