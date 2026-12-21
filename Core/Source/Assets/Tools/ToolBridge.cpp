@@ -293,13 +293,24 @@ struct CToolBridge::SImpl
 		return AbortEpoch != Epoch;
 	}
 
-	// The idle thread runs once the bridge had an idle process, until a Shutdown (Mutex held).
-	void EnsureIdleThread ()
+	// The idle thread runs once the bridge had an idle process, until a Shutdown (Mutex held). False when it cannot be made
+	// (the system refused a thread): then no process may idle, since nothing would close it.
+	[[nodiscard]] bool EnsureIdleThread ()
 	{
 		if (!IdleThread.joinable())
 		{
-			IdleThread = std::thread([this, run = IdleRun] { IdleMain(run); });
+			try
+			{
+				IdleThread = std::thread([this, run = IdleRun] { IdleMain(run); });
+			}
+			catch (const std::system_error& error)
+			{
+				log::Warning(log::Assets, "{}: its idle thread cannot be made ({}); a process that replied is closed at once", ToolName(),
+					FString::FromUtf8Lossy(error.what()));
+				return false;
+			}
 		}
+		return true;
 	}
 
 	// Removes Process from the list (Mutex held); its taker finalizes it.
@@ -548,18 +559,27 @@ struct CToolBridge::SImpl
 			CountKill();
 			return EStart::Aborted;
 		}
-		// The exit watcher: an exit ends every wait on the pipe at once, the connect's included.
-		Process.Watcher = std::thread([this, owner = &Process, process = Process.Process, pipe = Process.Pipe]
+		// The exit watcher: an exit ends every wait on the pipe at once, the connect's included. A thread the system refuses
+		// is a start failure (the process is killed as one), never an exception through the worker.
+		try
 		{
-			platform::ConfigureThread(FString::Format("FRT Tool Watch {}", process->GetId()), platform::EThreadPriority::Normal);
-			(void)process->WaitExit(UINT32_MAX);
-			owner->bExited.store(true, std::memory_order_release);
-			pipe->Close();
+			Process.Watcher = std::thread([this, owner = &Process, process = Process.Process, pipe = Process.Pipe]
 			{
-				const std::lock_guard lock(Mutex);
-			}
-			IdleWake.notify_all();
-		});
+				platform::ConfigureThread(FString::Format("FRT Tool Watch {}", process->GetId()), platform::EThreadPriority::Normal);
+				(void)process->WaitExit(UINT32_MAX);
+				owner->bExited.store(true, std::memory_order_release);
+				pipe->Close();
+				{
+					const std::lock_guard lock(Mutex);
+				}
+				IdleWake.notify_all();
+			});
+		}
+		catch (const std::system_error& error)
+		{
+			OutWhy = FString::Format("its exit watcher thread cannot be made: {}", FString::FromUtf8Lossy(error.what()));
+			return EStart::Failed;
+		}
 #if FRT_WITH_DEV_TOOLS
 		if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnSpawned)
 		{
@@ -837,7 +857,8 @@ struct CToolBridge::SImpl
 			{
 				++Process->Served;
 			}
-			bEnd = !Process->bListed || Process->bAborted || Process->ConfigEpoch != ConfigEpoch || Process->bExited.load(std::memory_order_acquire);
+			bEnd = !Process->bListed || Process->bAborted || Process->ConfigEpoch != ConfigEpoch || Process->bExited.load(std::memory_order_acquire)
+				|| !EnsureIdleThread();
 			if (bEnd)
 			{
 				if (Process->bListed)
@@ -849,7 +870,6 @@ struct CToolBridge::SImpl
 			{
 				Process->State = EProcessState::Idle;
 				Process->IdleSince = FClock::now();
-				EnsureIdleThread();
 			}
 		}
 		IdleWake.notify_all();
