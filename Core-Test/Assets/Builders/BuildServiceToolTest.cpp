@@ -100,6 +100,12 @@ std::atomic<uint32> GBrigDelayMs { 0u };
 // result the caller passed as it was: a game module's SToolResult may be of another layout, so a refusal never writes it.
 std::atomic<uint32> GUntouchedRefusals { 0u };
 constexpr FStringLiteral UntouchedLog = "the caller's own result";
+// The Labels value carries each reported input's size as the tool reported it, so the export's bytes follow an input's
+// content, as an export that holds a library's meshes or a texture's pixels does.
+std::atomic<bool> GLabelsWithInputSizes { false };
+// Runs once, on the worker, right before the Translate's next RunTool call (then cleared): a case saves a file between a
+// hit's judgement and the tool's stat of it. Null: nothing.
+std::atomic<void (*) ()> GBeforeRunTool { nullptr };
 
 void ResetCounts ()
 {
@@ -112,6 +118,8 @@ void ResetCounts ()
 	GRequestBlender.store(false);
 	GLabelsPending.store(false);
 	GAfterRunTool.store(nullptr);
+	GLabelsWithInputSizes.store(false);
+	GBeforeRunTool.store(nullptr);
 }
 
 void NoteMost (std::atomic<uint32>& Now, std::atomic<uint32>& Most)
@@ -203,6 +211,10 @@ public:
 		}
 		SToolResult result;
 		result.Log = FString(UntouchedLog);
+		if (void (*before) () = GBeforeRunTool.exchange(nullptr))
+		{
+			before();
+		}
 		NoteMost(GInTool, GMostInTool);
 		const EInputResult run = Context.RunTool(request, result);
 		GInTool.fetch_sub(1u);
@@ -234,7 +246,13 @@ public:
 		}
 		for (const SToolInput& input : result.Inputs)
 		{
-			labels.AppendFormat("{}\n", json::CJsonObject().AddString("input", input.MountPath.View()).AddBool("exists", input.bExists).ToString());
+			json::CJsonObject line;
+			line.AddString("input", input.MountPath.View()).AddBool("exists", input.bExists);
+			if (GLabelsWithInputSizes.load())
+			{
+				line.AddUInt("size", input.Size);
+			}
+			labels.AppendFormat("{}\n", line.ToString());
 		}
 		Out.Add(ToolLabelsValueName) = ToBytes(labels.View());
 		return EBuildResult::Ok;
@@ -1463,6 +1481,48 @@ TEST_F(BuildServiceToolTest, DdcVerifyRebuildsAToolStepAndADifferenceIsAVerdict)
 	(void)verify.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0);
 	EXPECT_GE(verify.GetCounters().VerifyMismatches, 1u);
 	EXPECT_EQ(Ddc.ReadToolVerdicts(), std::vector<FString> { FString::Format("FakeTool {}", Tool.GetIdentity().Version) });
+}
+
+namespace
+{
+std::filesystem::path GSavedDuringVerify;   // the file AppendOneByte saves
+
+void AppendOneByte ()
+{
+	std::vector<uint8> bytes = platform::ReadFileBytesUncached(GSavedDuringVerify).value_or(std::vector<uint8> {});
+	bytes.push_back(static_cast<uint8>('+'));
+	(void)platform::WriteFileBytes(GSavedDuringVerify, bytes);
+}
+}
+
+// -Ddc:Verify follows the determinism check's rules for a tool step (decision 24): a library the export reads, saved between
+// the hit's judgement and the rebuild's export, makes the comparison "changed while verified" - no BUILD002 and no verdict,
+// though the rebuild's bytes differ from the stored ones (the export follows the library's content). Seen failing with the
+// rebuild's stamps not compared with the hit's (BUILD002 and the verdict line, which makes every later record of the
+// identity local-only).
+TEST_F(BuildServiceToolTest, DdcVerifyOfAToolStepWhoseInputWasSavedMeanwhileComparesNothing)
+{
+	WriteContent("Бібліотеки/Ліб.tlib", "library");
+	StartRegistry();
+	GLabelsWithInputSizes.store(true);
+	test::SFakeToolExport canned;
+	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
+	canned.Inputs = { ContentPath("Бібліотеки/Ліб.tlib") };
+	Tool.SetExport(ContentPath(ModelRelative), canned);
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	}
+	EndServices();
+	const uint32 runs = Tool.GetRuns();
+	GSavedDuringVerify = ContentPath("Бібліотеки/Ліб.tlib");
+	GBeforeRunTool.store(&AppendOneByte);
+	CBuildService& verify = MakeService(true, 100.0f);
+	(void)verify.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0);
+	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "the premise: -Ddc:Verify rebuilt the tool step";
+	EXPECT_TRUE(GBeforeRunTool.load() == nullptr) << "the premise: the library was saved before the rebuild's export";
+	EXPECT_EQ(verify.GetCounters().VerifyMismatches, 0u);
+	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty()) << "a verdict for a library saved meanwhile";
 }
 
 

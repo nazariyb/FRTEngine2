@@ -2727,6 +2727,15 @@ private:
 		{
 			return;   // NeedInputs or a failure: nothing to compare (verification judges determinism, not availability)
 		}
+		// A tool step's rebuild follows the determinism check's rules (M9c decision 24): its source and the identity that
+		// answered are the key's (RunTool's re-check), and its inputs' stamps must be the ones the hit was judged with - a file
+		// saved since (between the judgement and the tool's stat of it) makes the comparison "changed while verified": nothing
+		// is compared, so no BUILD002 and no verdict.
+		if (IsToolStep() && BuildFileStamps != Out.Entry.FileStamps)
+		{
+			log::Info(log::Assets, "build step {}: an input changed while -Ddc:Verify rebuilt it: not compared", Plan.StepText);
+			return;
+		}
 		Out.bVerified = true;
 		bool bSame = outputs.Values.size() == stored->Values.size();
 		for (size_t i = 0u; bSame && i < outputs.Values.size(); ++i)
@@ -2739,7 +2748,8 @@ private:
 			Out.Entry.Diagnostics.push_back(FString::Format("BUILD002 error: build step {}: the DDC's values (key {}) differ from a fresh build "
 				"(-Ddc:Verify): the {} builder is not deterministic", Plan.StepText, Key.ToString(), Plan.BuilderName));
 			// A tool step's (M9c decision 24): the rebuild's tool answered with the identity the key holds (RunTool discards any
-			// other) for the inputs the stored record was matched with, so the difference is the tool's: its verdict.
+			// other) for the inputs the stored record was matched with, at the stamps they were judged with (above), so the
+			// difference is the tool's: its verdict.
 			if (IsToolStep() && LastTool.Identity && Out.KeyedTool && IsSameToolIdentity(*LastTool.Identity, *Out.KeyedTool))
 			{
 				AppendToolVerdict(*LastTool.Identity);
