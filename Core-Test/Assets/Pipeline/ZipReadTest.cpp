@@ -15,6 +15,8 @@
 // - the bounded prefix (decision 7): a stored entry's first 64 KiB, a stored first block's bytes, and the bounded inflate of a
 //   200 KiB literal-only entry - from its whole data and from its data cut at 96 KiB alike - are the full extraction's first
 //   bytes, so GetImageInfo reads the same header from each; a stream corrupted early fails the prefix or the extraction;
+// - a block of the reserved type 3 after the first fails the prefix as damaged, whatever reason an earlier call left on the
+//   thread (stb names none for it);
 // - the sweep: every prefix length and every single-byte flip (XOR 0x01 and 0xFF) of one small `.kra` gives a defined result -
 //   a refused directory, or entries whose extraction either fails or gives exactly the merged image's bytes - never a crash or
 //   a read past the span (Debug's checked spans).
@@ -430,6 +432,36 @@ TEST(ZipReadTest, AStreamCorruptedBeforeTheBoundedInflateFillsFailsThePrefixOrTh
 		EXPECT_TRUE(out.empty());
 	}
 	EXPECT_GT(analyzeCaught, 0u) << "a corruption of the PNG's signature or IHDR fails Analyze already";
+}
+
+// stb names no failure for a block of the reserved type 3 after the first, and its failure reason is per thread: the
+// "output buffer limit" an earlier bounded inflate left on this thread must not make such a stream a complete prefix.
+TEST(ZipReadTest, AReservedBlockTypeAfterTheFirstBlockIsDamagedWhateverAnEarlierCallLeft)
+{
+	// An earlier entry's bounded inflate on this thread stops at the buffer's end ("output buffer limit").
+	const std::vector<uint8> big = Png(256u, 200u, 13u);
+	const std::vector<uint8> zip = test::MakeKra(big, test::EZipEncoding::FixedHuffman);
+	const SZipDirectory directory = Directory(zip);
+	uint32 count = 0u;
+	const SZipEntry* merged = FindKritaMergedImage(directory, count);
+	ASSERT_NE(merged, nullptr);
+	std::vector<uint8> prefix;
+	FString error;
+	ASSERT_EQ(DecodeZipEntryPrefix(DataOf(zip, *merged), *merged, prefix, error), EZipRead::Ok) << error.CStr();
+	ASSERT_EQ(prefix.size(), ZipPrefixOutputBytes);
+
+	// A fixed-Huffman block (not final) of one literal 'A', then a final block of the reserved type 3: bits 0, 10 (fixed),
+	// 0x71's eight, seven zeros (end of block), 1, 11.
+	const std::vector<uint8> stream = { 0x72u, 0x04u, 0x1Cu };
+	SZipEntry entry;
+	entry.Name = FString("mergedimage.png");
+	entry.NameBytes = 15u;
+	entry.Method = 8u;
+	entry.CompressedSize = stream.size();
+	entry.UncompressedSize = 1024u * 1024u;   // more than the bounded inflate's buffer: its limit would mean a complete prefix
+	EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::Damaged);
+	EXPECT_TRUE(prefix.empty());
+	EXPECT_FALSE(error.Contains("output buffer limit")) << error.CStr();
 }
 
 // Decision 54's sweep: every prefix length and every single-byte flip of one small `.kra` gives a defined result.

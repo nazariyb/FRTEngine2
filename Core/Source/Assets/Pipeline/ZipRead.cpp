@@ -92,6 +92,19 @@ EZipRead CheckReadable (const SZipEntry& Entry, FString& OutError)
 	return EZipRead::Ok;
 }
 
+/**
+ * stb_image's failure reason is per thread and set only by a failure that names one, and a deflate block of the reserved type
+ * 3 after the first block fails naming none (stbi__parse_zlib): a reason an earlier call left on this thread - another
+ * entry's "output buffer limit" - would be taken for this call's. So it is replaced before each inflate: an empty input fails
+ * at once with "zlib corrupt" (its first block read as a stored one whose LEN and NLEN are both zero), never "output buffer
+ * limit".
+ */
+void ResetStbFailureReason () noexcept
+{
+	char none = 0;
+	(void)stbi_zlib_decode_noheader_buffer(&none, 0, &none, 0);
+}
+
 // The ZIP64 extra field of a central record (APPNOTE 4.5.3): the 64-bit values of exactly the fields whose 32-bit form is
 // all ones, in the order uncompressed size, compressed size, local header offset. False when it is too short for them.
 bool ApplyZip64Extra (std::span<const uint8> Extra, bool bUsize, bool bCsize, bool bOffset, SZipEntry& Entry)
@@ -400,6 +413,7 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 		// A one-byte stand-in for an empty entry's buffer: stb is given room for 0 bytes either way.
 		char empty = 0;
 		char* const buffer = Out.empty() ? &empty : reinterpret_cast<char*>(Out.data());
+		ResetStbFailureReason();
 		const int decoded = stbi_zlib_decode_noheader_buffer(buffer, static_cast<int>(Out.size()), reinterpret_cast<const char*>(data.data()),
 			static_cast<int>(data.size()));
 		if (decoded < 0 || static_cast<uint64>(decoded) != Entry.UncompressedSize)
@@ -472,6 +486,7 @@ EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Ent
 	const size_t input = (std::min)({ Data.size(), static_cast<size_t>(ZipPrefixInputBytes), static_cast<size_t>((std::min)(Entry.CompressedSize,
 		uint64 { ZipPrefixInputBytes })) });
 	Out.resize(room);
+	ResetStbFailureReason();   // "output buffer limit" below must be this call's
 	const int decoded = stbi_zlib_decode_noheader_buffer(reinterpret_cast<char*>(Out.data()), static_cast<int>(room),
 		reinterpret_cast<const char*>(Data.data()), static_cast<int>(input));
 	if (decoded >= 0)
