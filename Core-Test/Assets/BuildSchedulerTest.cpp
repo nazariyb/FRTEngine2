@@ -1438,8 +1438,10 @@ TEST(BuildSchedulerTest, AResolverInTheModulesImageIsDroppedByItsBarrier)
 
 // The barrier hook (log decision 32) goes the way of the scheduler's other callables: one whose code is the module's (a fake
 // image around its invoker) hears that module's barrier's Gate and is dropped in its Callbacks phase, never called at its
-// AfterUnload, after the unload; one outside the image hears both phases, an empty image's barrier's too. Seen failing
-// without the drop (the module's hook heard the AfterUnload).
+// AfterUnload, after the unload; one whose code another module's barrier does not unload (an image around a byte of the
+// test's own) hears both phases of it, and of an empty image's barrier. Seen failing without the drop (the module's hook
+// heard the AfterUnload). The second image is no lambda's: a linker that folds identical code (Release's /OPT:ICF) gives
+// both hooks one invoker.
 TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
 {
 	jobs::CWorkerPool pool(Threads(1));
@@ -1457,9 +1459,16 @@ TEST(BuildSchedulerTest, ABarrierHookInTheModulesImageIsDroppedByItsBarrier)
 	EXPECT_EQ(*moduleHeard, std::vector<platform::EModuleReleasePhase> { platform::EModuleReleasePhase::Gate })
 		<< "heard " << moduleHeard->size() << " phase(s)";
 
+	static const uint8 OtherModule[1] = {};
+	const platform::SModuleImage other { OtherModule, OtherModule + 1 };
 	const auto coreHeard = std::make_shared<std::vector<platform::EModuleReleasePhase>>();
-	scheduler.SetModuleBarrierHook([coreHeard] (platform::EModuleReleasePhase Phase) { coreHeard->push_back(Phase); });
-	platform::RunModuleRelease(image, {});
+	TUniqueFunction<void (platform::EModuleReleasePhase Phase)> coreHook = [coreHeard] (platform::EModuleReleasePhase Phase)
+	{
+		coreHeard->push_back(Phase);
+	};
+	ASSERT_FALSE(coreHook.RefersToImage(other));
+	scheduler.SetModuleBarrierHook(std::move(coreHook));
+	platform::RunModuleRelease(other, {});
 	platform::RunModuleRelease(platform::SModuleImage {}, {});
 	const std::vector<platform::EModuleReleasePhase> both { platform::EModuleReleasePhase::Gate, platform::EModuleReleasePhase::AfterUnload };
 	std::vector<platform::EModuleReleasePhase> twice = both;
