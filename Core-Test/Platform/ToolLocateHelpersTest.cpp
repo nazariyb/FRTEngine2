@@ -72,9 +72,10 @@ TEST_F(ToolLocateHelpersTest, FindSteamRootAnswersOrGivesNulloptAndNeverThrows)
 		std::printf("[ steam ] no Steam on this machine (HKCU\\Software\\Valve\\Steam\\SteamPath is not set, or names no folder)\n");
 		return;
 	}
-	// An absolute folder that exists, normalized: Windows' separators, no trailing one.
+	// An absolute folder that exists, normalized: Windows' separators, no trailing one. Compared as text: paths compare
+	// equal whatever their separators, and the registry's value has '/' ("c:/program files (x86)/steam").
 	EXPECT_TRUE(root->is_absolute());
-	EXPECT_EQ(*root, platform::NormalizePath(*root));
+	EXPECT_EQ(FString::FromPath(*root), FString::FromPath(platform::NormalizePath(*root)));
 	const std::optional<platform::SFileStat> stat = platform::Stat(*root);
 	ASSERT_TRUE(stat.has_value());
 	EXPECT_TRUE(stat->bDirectory);
