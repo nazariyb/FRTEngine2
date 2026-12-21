@@ -34,8 +34,8 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   docstring lists every exporter argument and why it is passed.
 
 The script only runs under the bridge (it needs `--pipe`). Its tests are Core-Test's `BlenderBridgeTest` cases: the
-`Real*` ones run it in this machine's Blender, the others run the bridge against a fake Blender. (While M9c is built, the
-bridge, `BlenderTool` and those tests land after the platform's tool-process code; until then nothing starts this script.)
+`Real*` ones run it in this machine's Blender (and skip, saying "Blender not found (I29)", where there is none), the others
+run the bridge against a fake Blender, Core-Test's own `fake-blender` child mode.
 
 ### Before you edit it
 
@@ -44,8 +44,8 @@ bridge, `BlenderTool` and those tests land after the platform's tool-process cod
   project's `.blend` files export again on their next build. Change it only when you mean to.
 - **Bump `BridgeVersion`** (the GUID in `BlenderTool.cpp`, from `FRT.bat assets newguid`) in the same commit as any change
   of the command line, the environment rules, the `export` message's fields or how the settings fill them. Core-Test's
-  `ToolProtocolTest` pins the command line and the environment against a string that holds the GUID, so such a change
-  without a bump fails it.
+  `ToolProtocolTest.TheBlenderLaunchIsItsGoldenText` pins all of them, and the GUID, in one golden text: such a change
+  fails it, and the GUID beside it in that text is the reminder to give it a new one.
 - Keep it one file, Python 3, ASCII, standard library and `bpy` only, with `sys.dont_write_bytecode = True` before any
   other import (no `__pycache__` in the engine or in Blender's install).
 
