@@ -483,3 +483,36 @@ TEST(ToolProtocolTest, TheBlenderLaunchIsItsGoldenText)
 	EXPECT_EQ(DescribeBlenderLaunch(launch), Golden);
 	EXPECT_TRUE(DescribeBlenderLaunch(launch).Contains(GetBlenderBridgeVersion().ToString().View())) << "the text holds the GUID";
 }
+
+// Decisions 16 and 18: Blender's hello becomes the identity "<version> <build[:12]> io_scene_gltf2 <exporter>"; a hello whose
+// build is not printable ASCII (a hash, or "unknown") is no Blender's: refused as a start failure with its reason, never cut
+// inside a character. Seen failing: with the build checked only for emptiness, a build of eleven ASCII bytes and a
+// two-byte character stopped the run on the string-boundary assert (Debug, Development).
+TEST(ToolProtocolTest, BlendersHelloIsItsIdentityAndABuildThatIsNoHashIsRefused)
+{
+	const SToolBridgeDesc desc = MakeBlenderBridgeDesc();
+	ASSERT_NE(desc.ReadHello, nullptr);
+	SToolHello hello;
+	hello.VersionString = "5.3.1";
+	hello.BuildHash = "6dba84d904e6f00d";
+	hello.ExporterVersion = "5.3.43";
+	hello.Python = "3.13.13";
+	hello.HashRandomization = 0;
+	FString version;
+	FString why;
+	ASSERT_TRUE(desc.ReadHello(hello, version, why)) << why.CStr();
+	EXPECT_EQ(version, "5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43");
+	hello.BuildHash = "unknown";
+	ASSERT_TRUE(desc.ReadHello(hello, version, why)) << why.CStr();
+	EXPECT_EQ(version, "5.3.1 unknown io_scene_gltf2 5.3.43");
+
+	for (const FStringView build : { FStringView("6dba84d904e\xD0\x96"), FStringView("6dba 84d904e6"), FStringView("") })
+	{
+		hello.BuildHash = FString(build);
+		version.Clear();
+		why.Clear();
+		EXPECT_FALSE(desc.ReadHello(hello, version, why)) << build.ToStdString();
+		EXPECT_TRUE(why.Contains("names no Blender version, build or glTF exporter")) << why.CStr();
+		EXPECT_TRUE(version.IsEmpty());
+	}
+}

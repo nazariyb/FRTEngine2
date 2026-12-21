@@ -106,7 +106,20 @@ bool ReadBlenderHello (const SToolHello& Hello, FString& OutVersion, FString& Ou
 		return false;
 	}
 	const std::optional<platform::SFileVersion> version = ParseBlenderVersion(Hello.VersionString.View());
-	if (!version || Hello.BuildHash.IsEmpty() || Hello.ExporterVersion.IsEmpty())
+	// The build is a hash ("6dba84d904e6...", or "unknown" for a build without one): printable ASCII, so its first 12 bytes
+	// are 12 characters. Anything else is no Blender's hello (and would cut a character in two below).
+	const auto isBuild = [] (FStringView Text)
+	{
+		for (const char c : Text)
+		{
+			if (c <= ' ' || c > '~')
+			{
+				return false;
+			}
+		}
+		return !Text.IsEmpty();
+	};
+	if (!version || !isBuild(Hello.BuildHash.View()) || Hello.ExporterVersion.IsEmpty())
 	{
 		OutReason = FString::Format("its hello names no Blender version, build or glTF exporter (version '{}', build '{}', exporter '{}')",
 			Hello.VersionString, Hello.BuildHash, Hello.ExporterVersion);
