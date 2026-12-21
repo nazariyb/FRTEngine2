@@ -11,9 +11,10 @@
  *
  * Before it plans, the run's pending labels are resolved (M9c decision 30, CPendingLabels::ResolveNow): a tool-backed record
  * whose labels wait (LabelsPending) is exported first and analyzed again, so its sub-assets are built too; its registry reads
- * the run's DDC for the label index the export wrote there. A (sub)asset of a tool importer that has no build on this
- * machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41) fails with IMP010, as the cook does, instead
- * of being skipped.
+ * the run's DDC for the label index the export wrote there. --retry is applied to the matching records before that, so a
+ * pending record's failed export is retried by the resolution, whose re-analysis gives it its labels. A (sub)asset of a
+ * tool importer that has no build on this machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41)
+ * fails with IMP010, as the cook does, instead of being skipped.
  *
  * Prints each failure, then the counts: built (builder runs), hit (DDC and BuildState hits), failed, skipped. Exit codes:
  * 0 every step built or was current, 1 a step failed (BUILD002 included), 2 a usage error (an unknown target, a query that
@@ -109,26 +110,51 @@ int32 RunBuild (CCommandletContext& Context)
 	{
 		return Context.Fail(ExitInternalError, FString::Format("build: {}", serviceError));
 	}
+	// The matching (sub)assets of the view as it is now (every record without a query); false: the query does not parse.
+	std::vector<assets::SRecordId> records;
+	SDiagnostic queryError;
+	const auto listRecords = [&] ()
+	{
+		records.clear();
+		const assets::CRegistryView& view = run.View();
+		if (text.IsEmpty())
+		{
+			view.ForEachRecord([&records] (assets::SRecordId Record) { records.push_back(Record); });
+			return true;
+		}
+		return view.RunText(text, records, &queryError).has_value();
+	};
+	if (!listRecords())
+	{
+		return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message,
+			queryError.Column));
+	}
+	// --retry first (decision 54), so the resolution below retries a pending record's failed export (CBuildService::Retry
+	// reaches a LabelsPending record's Translate step, S0-11) and the resolver's hook asks its re-analysis; the other steps'
+	// retries stay armed for their plans below.
+	if (bRetry)
+	{
+		for (const assets::SRecordId record : records)
+		{
+			assets::SAssetData data;
+			if (run.View().GetRecord(record, data))
+			{
+				service->Retry(data.Id64);
+			}
+		}
+	}
 	// M9c decision 30: every record whose labels wait is exported and analyzed again first (the resolver goes before the
-	// service, whose hook it holds). The records are listed after it: its commits renumber the view's revision.
+	// service, whose hook it holds). The records are listed again after it: its commits renumber the view's revision and add
+	// the sub-assets the exports found.
 	{
 		assets::CPendingLabels labels(*run.Registry, *service);
 		(void)labels.ResolveNow();
 	}
 	const assets::CRegistryView& view = run.View();
-	std::vector<assets::SRecordId> records;
-	if (text.IsEmpty())
+	if (!listRecords())
 	{
-		view.ForEachRecord([&records] (assets::SRecordId Record) { records.push_back(Record); });
-	}
-	else
-	{
-		SDiagnostic error;
-		const std::optional<uint32> count = view.RunText(text, records, &error);
-		if (!count)
-		{
-			return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, error.Message, error.Column));
-		}
+		return Context.Fail(ExitUsage, FString::Format("build: the query \"{}\" does not parse: {} (column {})", text, queryError.Message,
+			queryError.Column));
 	}
 
 	// Every matching (sub)asset that builds, requested at once so the workers build them side by side.
@@ -160,10 +186,6 @@ int32 RunBuild (CCommandletContext& Context)
 				++skipped;
 			}
 			continue;
-		}
-		if (bRetry)
-		{
-			service->Retry(data.Id64);
 		}
 		SItem& item = items.emplace_back();
 		item.Id = data.Id64;
