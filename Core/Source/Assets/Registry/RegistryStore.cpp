@@ -622,8 +622,9 @@ private:
 	 * - **Which record.** The one at the file's path when it is this asset - its GUID (the upsert's, else the path's
 	 *   provisional one) and its importer - so another asset placed at the path (a file replaced by one with another meta)
 	 *   inherits nothing. Else, for a move inside one pass (the file and its meta moved, the file saved too: the new file's
-	 *   delta removes the old path, AssetRegistry's pairing), the record of the upsert's GUID where it is now; then the kept
-	 *   edges that name a sub-asset of the old path by path, and the kept problems' subjects, are spelled at the new path.
+	 *   delta removes the old path, AssetRegistry's pairing), the record of the upsert's GUID at the path this delta removes -
+	 *   never a copy that shares the GUID and stays; then the kept edges that name a sub-asset of the old path by path, and the
+	 *   kept problems' subjects, are spelled at the new path.
 	 * Run before anything of the delta applies, against the state the delta changes (a replayed journal gets the same answer:
 	 * its deltas apply in order over the same state).
 	 */
@@ -637,7 +638,8 @@ private:
 			}
 			const uint32 file = FindFileRowExact(T, upsert.FileMountPath);
 			uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
-			if (row == InvalidRow && upsert.Guid.IsValid())
+			const bool bByGuid = row == InvalidRow && upsert.Guid.IsValid();
+			if (bByGuid)
 			{
 				const std::optional<SRecordId> moved = Store.LiveView.Find(MakeAssetId64(SAssetId { upsert.Guid, 0u }));
 				row = moved.has_value() && !moved->IsSubEntry() ? moved->Value : InvalidRow;
@@ -651,6 +653,10 @@ private:
 			if (current.Guid != guid || current.Importer != upsert.Importer)
 			{
 				continue;   // another asset, or another importer's record: a first import
+			}
+			if (bByGuid && std::find(Delta.FileRemoves.begin(), Delta.FileRemoves.end(), current.FileMountPath) == Delta.FileRemoves.end())
+			{
+				continue;   // the GUID's record stays where it is (a copy with its meta): not a move
 			}
 			// "<from>#<label>" spelled at the new path (a move); FromPrefix's length when Path names a sub-asset of the old path.
 			const FStringView from = current.FileMountPath.View();

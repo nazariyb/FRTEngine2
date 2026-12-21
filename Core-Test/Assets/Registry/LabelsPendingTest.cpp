@@ -380,6 +380,34 @@ TEST_F(LabelsPendingTest, AMoveWithItsMetaAndASaveInOnePassKeepsThePartsAtTheNew
 	EXPECT_EQ(problems, std::vector<FString> { FString::Format("{}#part:mast: {}", movedPath, PartWarning) });
 }
 
+// A copy of the file and its meta (one GUID, two files) saved in the same pass is no move: the original stays where it is, and
+// the copy's pending result inherits none of its parts. Seen failing with the lookup by GUID taking any record of the GUID
+// (before this rule asked that the delta removes its path): the copy got the original's two parts.
+TEST_F(LabelsPendingTest, ACopyWithTheSameMetaInheritsNoParts)
+{
+	constexpr FStringView copyRelative = "Кораблі/Копія.rtool";
+	constexpr FStringView copyPath = "/Project/Кораблі/Копія.rtool";
+	Write(ShipV1);
+	WriteMeta(ShipRelative, "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
+	ToolLabels().Set(ShipPath, BytesOf(ShipV1), { FString("hull"), FString("mast") });
+	StartRegistry();
+	ASSERT_EQ(Labels().size(), 2u);
+
+	Tree->WriteProjectContent(copyRelative, ShipV2);
+	WriteMeta(copyRelative, "8b4d2f6a1e9c4a7b8d3e5f60718293a4");
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project") }, 60.0));
+	ASSERT_TRUE(Settle());
+	const CRegistryView& view = Registry->Live();
+	ASSERT_TRUE(view.FindByPath(ShipPath).has_value()) << "the original stays";
+	EXPECT_EQ(Labels(), (std::vector<FString> { FString("part:hull"), FString("part:mast") })) << "and keeps its parts";
+	const std::optional<SStoredFile> copy = FindStoredFile(view, copyPath);
+	ASSERT_TRUE(copy.has_value() && copy->Record.IsValid());
+	EXPECT_TRUE(HasAnyFlags(copy->Flags, ERecordFlags::LabelsPending));
+	uint32 copyParts = 0u;
+	view.ForEachSubEntry(copy->Record, [&copyParts] (SRecordId) { ++copyParts; });
+	EXPECT_EQ(copyParts, 0u) << "a first import";
+}
+
 // The flag is persisted: a writer's snapshot carries it to the next start, whose scan finds the stamp current and analyzes
 // nothing.
 TEST_F(LabelsPendingTest, TheFlagSurvivesASnapshot)
