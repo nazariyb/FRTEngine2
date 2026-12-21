@@ -3157,7 +3157,7 @@ FString LeaveDccStandIns (const std::filesystem::path& File, std::span<const uin
 {
 	for (const char* suffix : GetDccSaveNames(File))
 	{
-		if (std::strcmp(suffix, ".tmp") != 0 && std::strcmp(suffix, "@") != 0)
+		if (const FStringView name(suffix); !name.Equals(".tmp") && !name.Equals("@"))
 		{
 			continue;   // a backup the sequence leaves itself
 		}
