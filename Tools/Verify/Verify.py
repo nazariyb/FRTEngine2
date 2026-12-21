@@ -534,6 +534,8 @@ BLEND_HEADER_ONLY = b'BLENDER-v404REND\x00\x00\x00\x00ENDB\x00\x00\x00\x00'
 # M9c [15], [72] (decision 14): a template run never locates Blender. Every dev host's asset stage logs this line once, at its
 # teardown (CAssetStage, piece R), and every AssetTool JSON summary carries the same counters as "tools".
 TOOLS_LINE = re.compile(r'^\[assets\] tools: located (\d+) started (\d+) exports (\d+) retries (\d+) kills (\d+)\s*$', re.MULTILINE)
+# A diagnostic code in a message (AssetDiagnosticCodes.h's families: IMP010, BUILD002, LOAD001, ...).
+DIAGNOSTIC_CODE = re.compile(r'\b[A-Z]{3,5}\d{3}\b')
 # A project's build state (Core/Source/Assets/BuildState.h: <MountRoot>/Local/Assets/BuildState.log), which the owner restart
 # deletes on the scratch copy so that its first start has every step's entry to append (M8 decision 25).
 BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
@@ -3714,10 +3716,12 @@ class Gate:
         so each checked model's first build runs on a process that has exported (no warm-up) and its second in a fresh one: the
         tools' exports are those 3 and 2 a checked file, so the counts are each file's - Determinism.blend's exactly 2 - only
         when the total is 3 + 2 + 2 (a warm-up anywhere would make it 8), and started is 1 + 1 a checked file (at least 2, the
-        second builds in fresh processes). Then exactly one of two outcomes: differed 0, exit 0 and no line in the private DDC's
-        ToolVerdicts.txt; or differed >= 1, exit 1, a BUILD002 failure naming the Translate step, and exactly one `Blender
-        <identity>` line. Anything else fails, and the detail says which outcome happened. Without Blender: BLENDER_SKIP_NOTICE.
-        Returns a detail text, or raises StepFailed."""
+        second builds in fresh processes; `-Tools:BlenderProcesses=1` pins the one process these counts are for). Then exactly
+        one of two outcomes: differed 0, exit 0, no failure and no line in the private DDC's ToolVerdicts.txt; or differed >= 1,
+        exit 1, failures that are the check's alone (each of a checked file, none naming another code than BUILD002, as many as
+        the summary's "failed", one naming the Translate step) and exactly one verdict line, `Blender <version>` with the version
+        status reports for the identity used. Anything else fails, and the detail says which outcome happened. Without Blender:
+        BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
         if not getattr(self, 'dcc_copy', None):
             raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
         project_dir, project, stage, manifest, copy_env = self.dcc_copy
@@ -3736,8 +3740,10 @@ class Gate:
         env = dict(copy_env, FRT_DDC_DIR=str(ddc))
         model, determinism = (f'/Project/{DCC_CONTENT}/{name}' for name in (blender['model'], blender['determinism']))
         start = time.monotonic()
-        code, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'build', '--determinism-check', f'{model} OR {determinism}',
-                                                   '--json'], (0, 1), env=env)
+        # One Blender process (Engine.ini's default, pinned: a project's or the user data's [Tools] BlenderProcesses=2 would run
+        # the pending-label exports on two and make started 4): the counts below hold for one.
+        code, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', '-Tools:BlenderProcesses=1', 'build', '--determinism-check',
+                                                   f'{model} OR {determinism}', '--json'], (0, 1), env=env)
         self.timings.append(('assets build --determinism-check of Smoke.blend and Determinism.blend (private DDC)', f'{time.monotonic() - start:.1f} s'))
         summary = next((o for o in lines if o.get('kind') == 'summary'), None)
         if summary is None:
@@ -3752,16 +3758,28 @@ class Gate:
                              f'{1 + files} and at least {files} steps checked (log: {log})')
         verdicts_file = ddc / 'ToolVerdicts.txt'
         verdicts = [line for line in (verdicts_file.read_text(encoding='utf-8').splitlines() if verdicts_file.exists() else []) if line.strip()]
-        failures = [o for o in lines if o.get('kind') == 'build' and o.get('result') == 'failed']
+        failures = [o for o in lines if o.get('kind') == 'build' and o.get('result', '').startswith('failed')]
+        # The nondeterministic outcome's failures are the check's alone: each of a checked file (or its sub-assets), none naming
+        # another code than BUILD002 (an export's BUILD001, a missing tool's IMP010: an unrelated failure is never taken for a
+        # verdict), at least one naming BUILD002 and the Translate step, and as many as the summary counts.
+        checked_files = (model, determinism)
+        unrelated = [o for o in failures if not str(o.get('asset', '')).startswith(checked_files)
+                     or set(DIAGNOSTIC_CODE.findall(o.get('message', ''))) - {'BUILD002'}]
+        # The verdict names the identity the build used: "Blender <version>" (MakeToolVerdict), the version status learnt at the
+        # exports (the private DDC's identity cache); a version status does not know (never seen here) leaves the prefix alone.
+        version = (self.blender_status(log, project, env) or {}).get('version', '') if verdicts else ''
+        verdict = f'Blender {version}' if version else None
         if differed == 0 and code == 0 and not verdicts and not failures:
             outcome = 'deterministic (differed 0, exit 0, no verdict in the private ToolVerdicts.txt)'
-        elif (differed >= 1 and code == 1 and len(verdicts) == 1 and verdicts[0].startswith('Blender ')
+        elif (differed >= 1 and code == 1 and len(verdicts) == 1 and (verdicts[0] == verdict if verdict else verdicts[0].startswith('Blender '))
+              and failures and not unrelated and summary.get('failed', len(failures)) == len(failures)
               and any('BUILD002' in o.get('message', '') and 'Translate' in o.get('message', '') for o in failures)):
             outcome = f'not deterministic (differed {differed}, exit 1, BUILD002 on the Translate step, the verdict "{verdicts[0]}")'
         else:
-            raise StepFailed(f'{counts}, {len(verdicts)} verdict line(s) {verdicts[:2]}, failures {json.dumps(failures)[:200]}: neither outcome '
-                             f'(deterministic: differed 0, exit 0, no verdict; or differed >= 1, exit 1, BUILD002 naming the Translate step '
-                             f'and one "Blender <identity>" verdict) (log: {log})')
+            raise StepFailed(f'{counts}, {len(verdicts)} verdict line(s) {verdicts[:2]}' + (f' (the identity\'s: "{verdict}")' if verdict else '')
+                             + f', failures {json.dumps(failures)[:200]}' + (f', {len(unrelated)} of them not the check\'s' if unrelated else '')
+                             + ': neither outcome (deterministic: differed 0, exit 0, no verdict; or differed >= 1, exit 1, only BUILD002 '
+                             f'failures of the checked files, one naming the Translate step, and one "Blender <identity>" verdict) (log: {log})')
         remove_tree(folder)
         remove_tree(ddc)
         return (f'{counts}: {blender["determinism"]} 2 exports, its second build in a fresh process; the outcome: {outcome}'

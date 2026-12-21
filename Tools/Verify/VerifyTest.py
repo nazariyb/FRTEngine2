@@ -2261,14 +2261,16 @@ class DccDeterminism(unittest.TestCase):
         manifest = dcc.write_stage(stage, dcc.blender_manifest(stage, '5.3.1'))
         self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', stage, manifest, {'FRT_USER_DATA_DIR': 'copy'})
 
-    def run_step(self, code, summary, failures=(), verdicts=None):
+    def run_step(self, code, summary, failures=(), verdicts=None, version=''):
         def fake(gate, log, command, codes, env=None):
             self.assertEqual(env['FRT_USER_DATA_DIR'], 'copy', 'the copy\'s user data, where FRT.bat new registered its engine')
+            self.assertIn('-Tools:BlenderProcesses=1', command, 'the one process the counts are for')
             if verdicts is not None:
                 (Path(env['FRT_DDC_DIR']) / 'ToolVerdicts.txt').write_text(''.join(f'{line}\n' for line in verdicts), encoding='utf-8')
-            return code, [*failures, {'kind': 'summary', **summary}]
+            return code, [*failures, {'kind': 'summary', 'failed': len(failures), **summary}]
         with mock.patch.object(verify.Gate, 'assets_json_codes', fake), \
-                mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project, env: {'name': 'Blender', 'available': True, 'exe': ''}):
+                mock.patch.object(verify.Gate, 'blender_status', lambda gate, log, project, env: {'name': 'Blender', 'available': True, 'exe': '',
+                                                                                                  'version': version}):
             try:
                 return self.gate.dcc_determinism(Path(self.project_dir.parent) / 'log')
             except verify.StepFailed as failure:
@@ -2287,9 +2289,15 @@ class DccDeterminism(unittest.TestCase):
     def test_the_nondeterministic_outcome(self):
         failure = {'kind': 'build', 'asset': '/Project/DccSmoke/Determinism.blend', 'result': 'failed',
                    'message': 'BUILD002: Translate:Model.Blender built twice gave different bytes'}
-        result = self.run_step(1, self.counts(differed=1), [failure], ['Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43'])
-        self.assertIsInstance(result, str, str(result))
-        self.assertIn('not deterministic (differed 1, exit 1, BUILD002 on the Translate step', result)
+        identity = '5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43'
+        for version in ('', identity):
+            with self.subTest(version=version):
+                result = self.run_step(1, self.counts(differed=1), [failure], [f'Blender {identity}'], version)
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn('not deterministic (differed 1, exit 1, BUILD002 on the Translate step', result)
+        # A sub-asset of a checked file failing with it (its message naming the check, or no code at all) is the check's too.
+        sub = {'kind': 'build', 'asset': '/Project/DccSmoke/Determinism.blend#mesh:#flat', 'result': 'failed', 'message': 'its upstream failed'}
+        self.assertIsInstance(self.run_step(1, self.counts(differed=1), [failure, sub], [f'Blender {identity}'], identity), str)
 
     def test_a_malformed_outcome_and_wrong_counts_fail(self):
         failure = {'kind': 'build', 'asset': '/Project/DccSmoke/Determinism.blend', 'result': 'failed', 'message': 'BUILD002: Translate:Model.Blender'}
@@ -2301,10 +2309,19 @@ class DccDeterminism(unittest.TestCase):
             'a warm-up somewhere': (0, self.counts(exports=8), [], None),
             'no fresh second process': (0, self.counts(started=2), [], None),
             'nothing checked': (0, self.counts(checked=1), [], None),
+            'an unrelated failure beside it': (1, self.counts(differed=1), [failure, {'kind': 'build', 'asset': '/Project/DccSmoke/Smoke.blend',
+                                                                                     'result': 'failed', 'message': 'BUILD001: the export failed'}],
+                                               ['Blender 5.3.1']),
+            'a failure of another asset': (1, self.counts(differed=1), [failure, {'kind': 'build', 'asset': '/Project/Data/Other.frt',
+                                                                                  'result': 'failed', 'message': 'BUILD002'}], ['Blender 5.3.1']),
+            'a failure the summary does not count': (1, {**self.counts(differed=1), 'failed': 2}, [failure], ['Blender 5.3.1']),
+            'a failure in the deterministic outcome': (0, self.counts(), [failure], []),
         }
         for what, (code, summary, failures, verdicts) in cases.items():
             with self.subTest(what=what):
                 self.assertIsInstance(self.run_step(code, summary, failures, verdicts), verify.StepFailed)
+        # The verdict must name the identity status reports for the build.
+        self.assertIsInstance(self.run_step(1, self.counts(differed=1), [failure], ['Blender 5.3.0'], '5.3.1'), verify.StepFailed)
 
     def test_without_blender_the_notice(self):
         project_dir, project, stage, manifest, env = self.gate.dcc_copy
