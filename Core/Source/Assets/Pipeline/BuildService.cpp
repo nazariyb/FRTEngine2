@@ -2859,6 +2859,12 @@ private:
 		}
 		if (b != EBuildResult::Ok)
 		{
+			// Why, as the first build's failure says it: a tool step's second build runs in a fresh process (decision 24), whose
+			// timeout, crash or start failure is RunTool's diagnostic.
+			for (const SDiagnostic& diagnostic : diagnostics)
+			{
+				Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
+			}
 			return Fail(FString::Format("the {} builder failed its second build", Plan.BuilderName));
 		}
 		if (bTool)

@@ -220,8 +220,8 @@ static_assert(FStringView(BlenderSettings) == FStringView(reflect::TTypeTraits<i
 static_assert(std::is_base_of_v<importer_settings::SGltfSettings, importer_settings::SBlenderSettings>,
 	"Model.Blender's settings derive from Model.Gltf's (M9c decision 31); BuildSettingsStore checks the schema's prefix");
 
-// Available ones first (§7.11, M3; Document and DataTable.Csv M5), then the v1 importers that later milestones implement
-// (Texture.Psd / Texture.Krita / Model.Blender M9c). DataTable.Csv claims nothing: CSV is a table only where a rule or
+// Available ones first (§7.11, M3; Document and DataTable.Csv M5; Texture.Psd, Texture.Krita and Model.Blender M9c), then any
+// v1 importer a later milestone implements (none since M9c). DataTable.Csv claims nothing: CSV is a table only where a rule or
 // a meta's Importer: says so (§3.5.3, §3.6). Document's main type comes from the document's $type (its row says
 // frt.Unknown, which the importer replaces: DocumentImporter.h). MainType is an
 // asset type (EAssetTypeIndex, fixed for Core's types); the record's reflected type is that asset type's own
@@ -239,7 +239,7 @@ constexpr SImporterDesc Importers[] = {
 
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, true },
 
-	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, BlenderSettings, false },
+	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, BlenderSettings, true },
 };
 
 // The rows' columns beyond SImporterDesc (ImporterTable.h's SImporterTableRow), row for row in Importers' order: a Translate
@@ -257,7 +257,7 @@ constexpr SImporterTableRow ImporterRows[] = {
 
 	{ "Texture.Krita", "Translate:Texture.Krita", {} },
 
-	{ "Model.Blender", {}, {} },
+	{ "Model.Blender", "Translate:Model.Blender", "Blender" },
 };
 
 consteval bool AreImporterRowsAligned () noexcept

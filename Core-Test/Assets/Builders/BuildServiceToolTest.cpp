@@ -28,6 +28,7 @@
 //   verdict line however often it is found, and local-only records of that identity from then on; the leaky one gives BUILD002
 //   after another export and, through the check's warm-up export, on a fresh process; a source rewritten during the check gives
 //   neither BUILD002 nor a verdict; an identity change between the builds voids the check, which passes once checked again;
+//   a second build whose fresh process crashed fails the check with the tool's reason, without BUILD002 or a verdict;
 //   -Ddc:Verify rebuilds a tool step and compares, and a difference is a verdict too;
 // - the tool's log and warnings are the step's diagnostics; a successful commit writes the label index's record (the Labels value
 //   and the Build:File stamps, never a pass-through's), a failed one none;
@@ -1880,6 +1881,54 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheTwoBuildsVoidsTheCheck)
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	EXPECT_GE(GRunToolCalls.load(), 4u) << "checked again: two builds, twice";
+}
+
+namespace
+{
+// Atomic and read once: a worker may still run the hook when a timed-out EnsureNow returns and the case clears it. The fake it
+// names is the fixture's, alive until its services are ended.
+std::atomic<test::CFakeExternalTool*> GCrashTool { nullptr };
+
+// After the check's first build (one RunTool call after the record's own), the tool's next request crashes: the second build's,
+// in its fresh process, and its retry's (the fake's Crashed outcome).
+void CrashTheSecondBuild (uint32 Call)
+{
+	test::CFakeExternalTool* const tool = GCrashTool.load(std::memory_order_acquire);
+	if (Call == 1u && tool != nullptr)
+	{
+		tool->SetOutcome(test::EFakeToolOutcome::Crashed, 1u);
+	}
+}
+}
+
+// A second build that fails - its fresh process crashed, and so did the retry's - fails the check with the tool's reason, as a
+// first build's failure does: the check's failure carries RunTool's crash text beside "failed its second build", and there is
+// no BUILD002 and no verdict. (Seen failing with RunCheck not passing the second build's diagnostics on, as before M's request
+// (i): the failure named the second build and nothing of the crash.)
+TEST_F(BuildServiceToolTest, ASecondBuildThatCrashesFailsTheCheckWithTheToolsReason)
+{
+	StartRegistry();
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
+	}
+	EndServices();
+	GCrashTool.store(&Tool, std::memory_order_release);
+	GRunToolCalls.store(0u);
+	GAfterRunTool.store(&CrashTheSecondBuild);
+	CBuildService& service = MakeService();
+	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Failed);
+	GAfterRunTool.store(nullptr);
+	GCrashTool.store(nullptr, std::memory_order_release);
+	const FString why = Failure(service, Model);
+	EXPECT_TRUE(why.Contains("failed its second build")) << why.CStr();
+	EXPECT_TRUE(why.Contains("crashed while it exported")) << why.CStr();
+	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
+	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
+	EXPECT_EQ(GRunToolCalls.load(), 2u) << "the check's two builds, checked once";
+	const std::vector<SToolRequest> requests = Tool.GetRequests();
+	ASSERT_FALSE(requests.empty());
+	EXPECT_TRUE(requests.back().bFreshProcess) << "the request that crashed was the second build's";
 }
 
 // -Ddc:Verify=100 over a tool step rebuilds its stored output and compares (§7.7 rule 5): the deterministic fake matches; the

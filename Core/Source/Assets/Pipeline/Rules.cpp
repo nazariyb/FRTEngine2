@@ -1386,10 +1386,12 @@ private:
 			}
 		}
 		rule.SettingsTable = forImporter != nullptr ? forImporter->GetSettings() : (rule.Importer != nullptr ? rule.Importer->GetSettings() : nullptr);
-		if (forImporter != nullptr && rule.Importer != nullptr && rule.Importer->GetSettings() != forImporter->GetSettings())
+		// For: beside Importer: names the importer's own table or a base of it (M9c decision 31: Model.Blender with For:
+		// Model.Gltf), whose settings then reach every file of a table derived from it.
+		if (forImporter != nullptr && rule.Importer != nullptr && !IsSettingsSchemaOf(rule.Importer->GetSettings(), forImporter->GetSettings()))
 		{
-			ErrorAt(Node.FindChild("For"), FString::Format("For: {} does not share the settings of the rule's Importer: {}", forImporter->Name,
-				rule.Importer->Name));
+			ErrorAt(Node.FindChild("For"), FString::Format("For: {} does not share the settings of the rule's Importer: {}, and they are no base "
+				"of its settings", forImporter->Name, rule.Importer->Name));
 		}
 		if (const HNode settings = Node.FindChild("Settings"))
 		{
@@ -1509,6 +1511,9 @@ private:
 			key("Preset");
 			AppendQuoted(text, Rule.Preset);
 		}
+		// For: is left out only where Importer: implies it: the same table. Its base (For: Model.Gltf beside Importer:
+		// Model.Blender) is kept, so not IsSettingsSchemaOf: the rule's settings then reach other files (a .gltf another
+		// rule claims), and the two texts must hash apart.
 		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->GetSettings() != Rule.SettingsTable))
 		{
 			key("For");
@@ -2418,7 +2423,9 @@ namespace
  * classify or resolve differently with no change to ImporterTable: precedence, Final, the importer order (Raw,
  * Importer rules, extension claims), Quiet, the meaning of a Cook: value, or IsBuiltinExcludedName's list.
  */
-constexpr uint32 RulesEngineVersion = 2u;   // 2: Importers.Exclude no longer makes a file quiet
+// 2: Importers.Exclude no longer makes a file quiet. 3 (M9c decision 31): a rule's or a preset's settings apply to a table
+// derived from theirs (IsSettingsSchemaOf), and For: may name a base of the Importer:'s table.
+constexpr uint32 RulesEngineVersion = 3u;
 
 uint64 ComputeSemanticsHash (std::span<const SImporterDesc> Importers, FStringView Target)
 {
@@ -3036,6 +3043,31 @@ bool CRulesEngine::ShouldDescend (const SScanScope& Scope, FStringView FolderMou
 	return true;
 }
 
+bool IsSettingsSchemaOf (const SSettingsSchema* Record, const SSettingsSchema* Rule) noexcept
+{
+	if (Record == nullptr || Rule == nullptr)
+	{
+		return false;
+	}
+	if (Record == Rule)
+	{
+		return true;
+	}
+	// Record's type, then each base by the registry's resolved Base (Finalize, which every host runs before its asset stage):
+	// one level in Core today; MaxTypes bounds a malformed chain.
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const reflect::STypeInfo* info = registry.Get(Record->Type);
+	for (uint32 level = 0u; info != nullptr && level < reflect::CTypeRegistry::MaxTypes; ++level)
+	{
+		if (info->Id == Rule->Type)
+		{
+			return true;
+		}
+		info = info->Base != reflect::InvalidTypeId ? registry.Get(info->Base) : nullptr;
+	}
+	return false;
+}
+
 namespace
 {
 // The parts of a rule the fields pass can still use: false when everything the rule could set is decided already
@@ -3059,12 +3091,12 @@ bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsSc
 	{
 		return false;
 	}
-	const bool bOwnTable = Rule.SettingsTable == Table;
+	const bool bOwnTable = IsSettingsSchemaOf(Table, Rule.SettingsTable);
 	const SPresetDef* preset = nullptr;
 	if (!Rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 	{
 		const auto found = Scope.Presets->find(Rule.Preset);
-		if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == Table)
+		if (found != Scope.Presets->end() && IsSettingsSchemaOf(Table, found->second.Def->Importer->GetSettings()))
 		{
 			preset = found->second.Def;
 		}
@@ -3236,6 +3268,8 @@ void ClassifyFile (const SScope& Scope, FStringView FileMountPath, CFileMatcher&
 			}
 		}
 	}
+	// An importer with no implementation in this build (M9c decision 36's build meaning). A tool this machine lacks is no
+	// reason: the file is claimed, and its record says IMP010.
 	if (!importer->bAvailable)
 	{
 		Out.Class = EFileClass::Unclaimed;
@@ -3438,12 +3472,13 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 				if (!rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 				{
 					const auto found = Scope.Presets->find(rule.Preset);
-					if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == table)
+					if (found != Scope.Presets->end() && IsSettingsSchemaOf(table, found->second.Def->Importer->GetSettings()))
 					{
 						preset = &found->second;
 					}
 				}
-				const bool bOwnTable = rule.SettingsTable == table;
+				// A table derived from the rule's (or the preset's) holds its fields at their indices (IsSettingsSchemaOf).
+				const bool bOwnTable = IsSettingsSchemaOf(table, rule.SettingsTable);
 				bool bUsedPreset = false;
 				for (uint32 field = 0u; field < fieldCount; ++field)
 				{

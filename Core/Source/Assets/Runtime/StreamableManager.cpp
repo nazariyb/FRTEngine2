@@ -1777,6 +1777,23 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 				}
 			}
 		}
+		// M9c (piece M; R's R-6): and what those loads depend on now. A request's pins are the closure it walked when it was
+		// made; a load the wait needs that started again inside it with another closure (DeferWaitChanges: a .blend model whose
+		// mesh and materials arrived with the re-analysis its own build escalated) depends on slots no pin holds, and its
+		// Finalize waits for theirs.
+		std::vector<uint32> frontier(needed.begin(), needed.end());
+		while (!frontier.empty())
+		{
+			const uint32 index = frontier.back();
+			frontier.pop_back();
+			for (const HAsset dep : Loads[index].Deps)
+			{
+				if (Table.IsLive(dep) && needed.insert(dep.Index).second)
+				{
+					frontier.push_back(dep.Index);
+				}
+			}
+		}
 	}
 	std::vector<uint32> order;
 	for (const uint32 index : ActiveLoads)
@@ -2101,6 +2118,18 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	// after such a commit - the very slot that wait then loads - reads the new record, so the change is not its; and a load
 	// still Queued has not asked for its data yet. Only a slot further on keeps the change, for the next full Pump: a wait
 	// frees nothing (§8.11).
+	// M9c (piece M; R's R-6, decision 30): a load still Building - waiting for its own build, nothing read or decoded, no
+	// payload - whose record a commit of this wait changed starts again at once, as the next full Pump would start it
+	// (StartQueuedReloads), and so walks its closure again from the catalog: a .blend model imported for the first time is
+	// LabelsPending, with no sub-entry and so no hard dependency, until the export its own build escalated re-analyzes it
+	// inside this very wait - its mesh and materials join the closure only then, and its Finalize finds their slots.
+	// It frees nothing in that state (StopInFlight has no read, decode or payload to drop). The walk is RestartInPlace's, but
+	// keyed with the load's own issue order rather than a new request's sequence: a deterministic wait finalizes only the
+	// loads keyed up to the newest request it waits for (WaitMaxKey, §8.10), in issue order, so a walk under a new sequence
+	// put the restarted load and every dependency it now has past that bound for good, and the wait never ended. Keyed as
+	// the request that issued it, the walk orders those dependencies before the load (post-order) and all of them inside
+	// the wait's bound; an interactive wait finalizes them through FinalizePass's walk of the needed loads' Deps.
+	std::vector<HAsset> restart;
 	const auto defer = [this] (SAssetId64 Id)
 	{
 		const HAsset slot = Table.Find(Id);
@@ -2109,10 +2138,62 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 			WaitChanges.push_back(SDeferredChange { Id, slot, Table.GetLoadEpoch(slot) });
 		}
 	};
-	Catalog.DrainChanged(defer);
+	Catalog.DrainChanged([this, &restart, &defer] (SAssetId64 Id)
+	{
+		const HAsset slot = Table.Find(Id);
+		const SSlotLoad* const load = LoadOf(slot);
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building && load != nullptr && load->Type != nullptr && !load->bRevive
+			&& !load->bReserved && !load->bTransient)
+		{
+			if (std::find(restart.begin(), restart.end(), slot) == restart.end())
+			{
+				restart.push_back(slot);
+			}
+			return;
+		}
+		defer(Id);
+	});
 	if (Provider != nullptr)
 	{
 		Provider->DrainChanged(defer);
+	}
+	for (const HAsset slot : restart)
+	{
+		SSlotLoad* const load = LoadOf(slot);
+		const SAssetId64 id = Table.GetId64(slot);
+		if (load == nullptr || load->Type == nullptr || !Table.IsLive(slot) || Table.GetState(slot) != EAssetState::Building || Table.Find(id) != slot)
+		{
+			continue;
+		}
+		const SIssueOrder order = load->OrderKey;
+		if (order.Request == SIssueOrder {}.Request)
+		{
+			RestartInPlace(slot, load->Priority);   // no issue order of its own (a revive's): as the next full Pump restarts it
+			continue;
+		}
+		if (load->bActive)
+		{
+			StopInFlight(slot, *load);
+		}
+		load->bRestart = true;
+		SRequest walk;
+		walk.Priority = load->Priority;
+		walk.Sequence = order.Request;
+		walk.IssueFrame = load->IssueFrame;
+		const SSlotRequester requester = Table.GetFirstRequester(slot);
+		walk.RequesterFile = requester.File;
+		walk.RequesterLine = requester.Line;
+		std::vector<HAsset> started;
+		(void)WalkClosure(walk, static_cast<uint32>(order.Local >> 32u), id, started);
+		if (SSlotLoad* const after = LoadOf(slot))
+		{
+			after->bRestart = false;
+		}
+		if (!started.empty())
+		{
+			AdvanceLoads(started);
+		}
+		DropPins(walk);
 	}
 }
 

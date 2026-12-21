@@ -510,22 +510,23 @@ TEST(SharedTypesTest, ImporterClaimsMatchTheWholeLongestExtension)
 	EXPECT_EQ(FindImporter("Raw")->GetMainType("Roboto.ttf"), EAssetTypeIndex::Raw);
 }
 
-TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
+TEST(SharedTypesTest, TheDccImportersAreAvailableAndClaimTheirFiles)
 {
-	// One line per importer (M9c: the pieces that implement them flip them one at a time).
+	// One line per importer (M9c: the pieces that implemented them flipped them one at a time; since M9c's piece M no Core
+	// importer is unavailable, and a .blend is Model.Blender's whether or not Blender is found: decision 36).
 	ASSERT_NE(FindImporter("Texture.Psd"), nullptr);
 	ASSERT_NE(FindImporter("Texture.Krita"), nullptr);
 	ASSERT_NE(FindImporter("Model.Blender"), nullptr);
 	EXPECT_TRUE(FindImporter("Texture.Psd")->bAvailable);   // M9c piece X
 	EXPECT_TRUE(FindImporter("Texture.Krita")->bAvailable);   // M9c piece X
-	EXPECT_FALSE(FindImporter("Model.Blender")->bAvailable);
+	EXPECT_TRUE(FindImporter("Model.Blender")->bAvailable);   // M9c piece M
 	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->bAvailable);   // M5: CSV tables, claimed through a rule or a meta only
 	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
 	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "Texture.Psd");
 	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "Texture.Krita");
 	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "Texture.Krita");
-	EXPECT_EQ(ImporterNameForFile("Ship.blend"), "<none>");
+	EXPECT_EQ(ImporterNameForFile("Ship.blend"), "Model.Blender");
 	EXPECT_EQ(ImporterNameForFile("Ammo.csv"), "<none>");
 
 	// The later importers share the settings of the ones they extend (§3.5.2).
@@ -688,8 +689,8 @@ TEST(SharedTypesTest, AnAnalyzeStampWithoutAToolTermIsTheStampOfBeforeTheToolTer
 	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 1u), MakeAnalyzeStamp(*version, analyzeHash, 0u));
 	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 2u), MakeAnalyzeStamp(*version, analyzeHash, 1u));
 
-	// The record stamp of every Core importer without an external tool (every one until M9c's Model.Blender names Blender) is
-	// the stamp without a term.
+	// The record stamp of every Core importer without an external tool (every one but Model.Blender, whose row names Blender
+	// since M9c's piece M) is the stamp without a term.
 	for (const SImporterDesc& importer : GetImporters())
 	{
 		if (GetExternalTool(importer).IsEmpty())
@@ -983,8 +984,8 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 #endif
 }
 
-// M9c decision 51: an importer's external tool is its Core row's ExternalTool column - empty in every row until M9c's
-// Model.Blender - else the one the dev seam names for its test importer, for the seam's scope only; GetExternalTool is its
+// M9c decision 51: an importer's external tool is its Core row's ExternalTool column - empty in every row but Model.Blender's
+// ("Blender", M9c piece M) - else the one the dev seam names for its test importer, for the seam's scope only; GetExternalTool is its
 // one reader, and a view of the seam's stays valid after the seam changes. Seen failing with GetExternalTool ignoring the
 // seam (the test importer answered empty), and in Debug with a replaced seam freed (the held view read the freed fill).
 TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
@@ -996,7 +997,8 @@ TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
 		EXPECT_EQ(GetExternalTool(importer), FStringView(row->ExternalTool)) << importer.Name.GetData();
 	}
 	EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Gltf")).IsEmpty());
-	EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Blender")).IsEmpty()) << "its row names Blender with M9c's piece M";
+	EXPECT_EQ(GetExternalTool(*FindImporter("Model.Blender")), FStringView("Blender")) << "its row names Blender (M9c piece M)";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Blender")), "Translate:Model.Blender") << "its one Translate step (decision 25)";
 
 #if FRT_WITH_DEV_TOOLS
 	static constexpr SImporterDesc game { "Test.ToolTranslated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };

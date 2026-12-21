@@ -34,4 +34,15 @@ inline constexpr int32 DefaultZstdLevel = 3;
 // recorded size differs. ExpectedSize comes from the caller's own record, never from the frame, so a
 // damaged header cannot make it allocate more.
 [[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstd (std::span<const uint8> Frame, size_t ExpectedSize);
+
+// The first bytes of the content of the zstd frame Frame starts with (M9c decision 28: a zstd
+// .blend's header): at most MaxBytes, fewer when the frame's content is shorter or when Frame - the
+// start of a file - ends before more is decoded (a block is decoded whole, so a Frame cut inside its
+// first block gives none). A bounded buffer-less decode that stops at MaxBytes, so a frame that expands
+// to, records or claims a window of any size costs one result of at most MaxBytes and a working buffer
+// of that plus one block (128 KiB): no window is allocated, whatever the frame's header says. It stops
+// at the frame's end too: nothing after the frame is read. nullopt when Frame does not start with a
+// zstd frame's magic (a skippable frame's is not one), or when zstd refuses the frame before MaxBytes
+// are decoded.
+[[nodiscard]] FRT_CORE_API std::optional<std::vector<uint8>> DecompressZstdPrefix (std::span<const uint8> Frame, size_t MaxBytes);
 }
