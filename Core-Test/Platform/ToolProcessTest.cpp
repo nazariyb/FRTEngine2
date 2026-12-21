@@ -324,6 +324,71 @@ int RunSpawnNull (std::span<const FString> Arguments)
 }
 const bool bSpawnNullRegistered = test::RegisterChildMode("tool-spawn-null", &RunSpawnNull);
 
+// "tool-spawn-flood <seconds> [<pid file>]": says who it is in <pid file>, then floods stdout with short lines from two
+// threads of its own, a pipe's worth at a time - far faster than lines can be taken, and with a writer ready whenever the
+// other is not scheduled - for <seconds>; meanwhile its main thread says "marker" on stderr, once.
+int RunSpawnFlood (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	const int32 seconds = Arguments[0].View().ToInt32().value_or(0);
+	if (Arguments.size() > 1u)
+	{
+		WritePid(Arguments[1].ToPath());
+	}
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+	const auto floodMain = [end]
+	{
+		const FString block = FString::Repeat("x\n", 32768u);
+		DWORD written = 0u;
+		while (std::chrono::steady_clock::now() < end && WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), block.CStr(), block.Len(), &written, nullptr))
+		{
+		}
+	};
+	std::thread floods[2] = { std::thread(floodMain), std::thread(floodMain) };
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	WriteTo(STD_ERROR_HANDLE, "marker\n");
+	for (std::thread& flood : floods)
+	{
+		flood.join();
+	}
+	return 0;
+}
+const bool bSpawnFloodRegistered = test::RegisterChildMode("tool-spawn-flood", &RunSpawnFlood);
+
+// "tool-spawn-flood-parent <dir> <seconds>": starts a tool-spawn-flood of <seconds> with plain _wspawnl, so that it floods
+// this process's stdout (it inherited it) and says who it is in <dir>/child.pid; once it floods, exits with 5.
+int RunSpawnFloodParent (std::span<const FString> Arguments)
+{
+	if (Arguments.size() != 2u)
+	{
+		return 2;
+	}
+	const std::filesystem::path dir = Arguments[0].ToPath();
+	// _wspawnl joins its arguments with spaces and quotes nothing.
+	const std::wstring executable = platform::GetExecutablePath().native();
+	const std::wstring quotedExecutable = L"\"" + executable + L"\"";
+	const FWideString mode(ModeSwitch("tool-spawn-flood").View());
+	const FWideString seconds(Arguments[1].View());
+	const std::wstring pidFile = L"\"" + (dir / "child.pid").native() + L"\"";
+	const intptr_t child = _wspawnl(_P_NOWAIT, executable.c_str(), quotedExecutable.c_str(), mode.CStr(), seconds.CStr(), pidFile.c_str(),
+		nullptr);
+	if (child == -1)
+	{
+		return 3;
+	}
+	CloseHandle(reinterpret_cast<HANDLE>(child));
+	if (!test::WaitUntil([&dir] { return ReadPid(dir / "child.pid").has_value(); }, std::chrono::seconds(20)))
+	{
+		return 4;
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	return 5;
+}
+const bool bSpawnFloodParentRegistered = test::RegisterChildMode("tool-spawn-flood-parent", &RunSpawnFloodParent);
+
 std::atomic<uint32> gPipeCounter = 0u;
 
 // A pipe name of this test's own: "\\.\pipe\frt-test-<pid>-<n>-<tag>".
@@ -592,6 +657,38 @@ TEST_F(SpawnToolProcessTest, AChattyToolNeverBlocksAndItsLastLinesAreKept)
 		process->TakeLines(stream, lines);
 		EXPECT_TRUE(lines.empty()) << FString(prefix).CStr();
 	}
+}
+
+TEST_F(SpawnToolProcessTest, AStreamThatIsAlwaysReadyNeverStarvesTheOther)
+{
+	// The tool floods stdout from a thread of its own, far faster than its lines can be taken, and says one line on stderr
+	// meanwhile: the drain takes the streams in turn, a buffer at a time, so that line arrives while stdout still floods.
+	platform::SToolProcessDesc desc = MakeDesc("tool-spawn-flood", { "30" });
+	desc.OutputLines = 4u;
+	FString error;
+	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
+	ASSERT_NE(process, nullptr) << error.CStr();
+	std::vector<FString> lines;
+	EXPECT_TRUE(WaitForLine(*process, platform::EToolStream::Stderr, "marker", lines, std::chrono::seconds(10))) << JoinLines(lines).CStr();
+	EXPECT_TRUE(process->IsRunning());
+	process->Kill();
+	EXPECT_FALSE(process->IsRunning());
+}
+
+TEST_F(SpawnToolProcessTest, ItsExitIsSeenWhileWhatItStartedFloodsItsOutput)
+{
+	// The tool starts a process that floods the tool's stdout (it inherited it), then exits: the drain sees the exit however
+	// busy the stream is, and ends the job, so what the tool left behind goes with it.
+	platform::SToolProcessDesc desc = MakeDesc("tool-spawn-flood-parent", { FString::FromPath(Dir), "30" });
+	desc.OutputLines = 4u;
+	FString error;
+	const std::unique_ptr<platform::IToolProcess> process = platform::SpawnToolProcess(desc, &error);
+	ASSERT_NE(process, nullptr) << error.CStr();
+	ASSERT_EQ(process->WaitExit(30000u), std::optional<int32>(5));
+	const std::optional<uint32> child = ReadPid(Dir / "child.pid");
+	ASSERT_TRUE(child.has_value());
+	EXPECT_TRUE(test::WaitUntil([&] { return !platform::IsProcessAlive(*child); }, std::chrono::seconds(5)))
+		<< "the process " << *child << " that floods the tool's output outlived the tool";
 }
 
 TEST_F(SpawnToolProcessTest, KillEndsItAndWaitExitSaysSo)

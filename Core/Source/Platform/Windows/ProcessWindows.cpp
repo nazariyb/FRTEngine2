@@ -419,7 +419,10 @@ bool StartTool (const SToolProcessDesc& Desc, HANDLE Input, HANDLE Output, HANDL
 /**
  * The read end of one of the tool's output streams. Overlapped, so that one thread can wait on both streams, the process
  * and the timeout together: with blocking reads each stream needs a thread of its own, and a stream some other process
- * holds open would keep that thread from ever being joined. What it reads goes to its sink, on the thread that reads.
+ * holds open would keep that thread from ever being joined. While the stream is open one read is in flight, and its event
+ * says when it completed - at once or later: a read that completes at once sets it too. Service then takes that read's
+ * bytes and starts the next, a buffer at a time, so that a stream that always has more cannot keep its reader from the
+ * other stream, the process and the clock. What it reads goes to its sink, on the thread that reads.
  */
 class COutputPipe
 {
@@ -455,50 +458,39 @@ public:
 		return CreateFileW(Name.CStr(), GENERIC_WRITE, 0u, &security, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	}
 
+	// Open: a read is in flight, and GetEvent says when it completed.
 	[[nodiscard]] bool IsOpen () const noexcept { return bOpen; }
 	[[nodiscard]] HANDLE GetEvent () const noexcept { return Event.Get(); }
 
-	// Reads until a read has to wait for the tool (the event signals it) or the stream ends.
+	// Starts the next read (the first, once the child holds the write end); the stream has ended when it cannot.
 	void StartRead ()
 	{
-		while (bOpen && !bPending)
-		{
-			DWORD got = 0u;
-			if (ReadFile(Read.Get(), Buffer.data(), ToolPipeBufferBytes, &got, &Overlapped))
-			{
-				Append(got);
-			}
-			else if (GetLastError() == ERROR_IO_PENDING)
-			{
-				bPending = true;
-			}
-			else
-			{
-				bOpen = false;   // ERROR_BROKEN_PIPE: every write end is closed
-			}
-		}
+		bOpen = ReadFile(Read.Get(), Buffer.data(), ToolPipeBufferBytes, nullptr, &Overlapped) || GetLastError() == ERROR_IO_PENDING;
+		// Otherwise ERROR_BROKEN_PIPE: every write end is closed.
 	}
 
-	// The event signalled.
-	void FinishRead ()
+	// The reader's turn for this stream: once the read in flight has completed, its bytes go to the sink and the next read
+	// starts. One buffer at most, whatever the stream holds.
+	void Service ()
 	{
-		DWORD got = 0u;
-		bPending = false;
-		if (GetOverlappedResult(Read.Get(), &Overlapped, &got, FALSE))
+		if (!bOpen || WaitForSingleObject(Event.Get(), 0u) != WAIT_OBJECT_0)
 		{
-			Append(got);
-			StartRead();
+			return;
 		}
-		else
+		DWORD got = 0u;
+		if (!GetOverlappedResult(Read.Get(), &Overlapped, &got, FALSE))
 		{
 			bOpen = false;
+			return;
 		}
+		Append(got);
+		StartRead();
 	}
 
-	// Waiting ends: the read in progress writes into Buffer, so it has to be over before Buffer goes.
+	// Reading ends: the read in flight writes into Buffer, so it has to be over before Buffer goes. What it read counts.
 	void Abandon ()
 	{
-		if (bPending)
+		if (bOpen)
 		{
 			CancelIoEx(Read.Get(), &Overlapped);
 			DWORD got = 0u;
@@ -506,9 +498,8 @@ public:
 			{
 				Append(got);
 			}
-			bPending = false;
+			bOpen = false;
 		}
-		bOpen = false;
 	}
 
 private:
@@ -523,8 +514,7 @@ private:
 	CScopedHandle Read;
 	CScopedHandle Event;
 	OVERLAPPED Overlapped = {};
-	bool bPending = false;
-	bool bOpen = true;
+	bool bOpen = false;   // a read is in flight
 };
 
 // The null device, inheritable, for a tool's input: a tool that asks a question reads the end of its input rather than
@@ -619,8 +609,9 @@ private:
 /**
  * SpawnToolProcess's process (IToolProcess). One drain thread per process reads both streams, overlapped, into the rings:
  * it waits on the two reads, the process and a stop event (WaitForMultipleObjects; no poll, no timeout while the tool
- * runs). When the tool exits, its job is terminated, so that what it left behind goes with it and cannot hold its output
- * open, and the drain ends once both streams have ended, or after ToolDrainGraceMs.
+ * runs), and whatever woke it, the process and each stream have their turn. When the tool exits, its job is terminated, so
+ * that what it left behind goes with it and cannot hold its output open, and the drain ends once both streams have ended,
+ * or ToolDrainGraceMs after the exit.
  */
 class CToolProcess final : public IToolProcess
 {
@@ -746,46 +737,46 @@ private:
 		uint64 exitTick = 0u;
 		while (bRunning || Output.IsOpen() || Errors.IsOpen())
 		{
-			HANDLE waits[4] = { StopEvent.Get() };
-			COutputPipe* pipes[4] = {};
-			DWORD waitCount = 1u;
-			for (COutputPipe* pipe : { &Output, &Errors })
-			{
-				if (pipe->IsOpen())
-				{
-					pipes[waitCount] = pipe;
-					waits[waitCount++] = pipe->GetEvent();
-				}
-			}
-			if (bRunning)
-			{
-				waits[waitCount++] = Tool.Process;
-			}
-
-			// Running: no deadline. Ended: the grace for what it left behind.
+			// Running: no deadline. Ended: the grace for what it left behind, however busy the streams still are.
 			DWORD waitMs = INFINITE;
 			if (!bRunning)
 			{
 				const uint64 waited = GetTickCount64() - exitTick;
-				waitMs = waited < ToolDrainGraceMs ? static_cast<DWORD>(ToolDrainGraceMs - waited) : 0u;
+				if (waited >= ToolDrainGraceMs)
+				{
+					break;
+				}
+				waitMs = static_cast<DWORD>(ToolDrainGraceMs - waited);
+			}
+			HANDLE waits[4] = { StopEvent.Get() };
+			DWORD waitCount = 1u;
+			if (bRunning)
+			{
+				waits[waitCount++] = Tool.Process;
+			}
+			for (const COutputPipe* pipe : { &Output, &Errors })
+			{
+				if (pipe->IsOpen())
+				{
+					waits[waitCount++] = pipe->GetEvent();
+				}
 			}
 			const DWORD signalled = WaitForMultipleObjects(waitCount, waits, FALSE, waitMs);
-			if (signalled == WAIT_OBJECT_0 || signalled >= WAIT_OBJECT_0 + waitCount)
+			if (signalled == WAIT_OBJECT_0 || signalled == WAIT_FAILED)
 			{
-				break;   // stopped (the destructor), the grace is over, or WAIT_FAILED: not something waiting longer mends
+				break;   // stopped (the destructor), or WAIT_FAILED: not something waiting longer mends
 			}
-			const DWORD index = signalled - WAIT_OBJECT_0;
-			if (pipes[index] != nullptr)
-			{
-				pipes[index]->FinishRead();
-			}
-			else
+			// WaitForMultipleObjects names the first signalled object alone: whichever woke the drain, the process and each
+			// stream have their turn, so that a stream that always has more keeps neither the other one nor the exit waiting.
+			if (bRunning && WaitForSingleObject(Tool.Process, 0u) == WAIT_OBJECT_0)
 			{
 				// What it left behind goes with it: a process of its still holding the streams would hold up the drain.
 				bRunning = false;
 				exitTick = GetTickCount64();
 				TerminateJobObject(Tool.Job, 1u);
 			}
+			Output.Service();
+			Errors.Service();
 		}
 		Output.Abandon();
 		Errors.Abandon();
@@ -1161,29 +1152,12 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 	bool bRunning = true;
 	while (bRunning || output.IsOpen() || errors.IsOpen())
 	{
-		HANDLE waits[3];
-		COutputPipe* pipes[3] = {};
-		DWORD waitCount = 0u;
-		for (COutputPipe* pipe : { &output, &errors })
-		{
-			if (pipe->IsOpen())
-			{
-				pipes[waitCount] = pipe;
-				waits[waitCount++] = pipe->GetEvent();
-			}
-		}
-		if (bRunning)
-		{
-			waits[waitCount++] = tool.Process;
-		}
-
-		// Running: until the timeout. Ended or killed: the grace.
+		// Running: until the timeout. Ended or killed: the grace. Both are looked at on every turn, however busy the streams
+		// are.
 		const bool bDraining = !bRunning || result.bTimedOut;
 		const uint64 waited = GetTickCount64() - (bDraining ? drainStart : startTick);
 		const uint64 limit = bDraining ? ToolDrainGraceMs : Desc.TimeoutMs;
-		const DWORD waitMs = waited < limit ? static_cast<DWORD>(limit - waited) : 0u;
-		const DWORD signalled = WaitForMultipleObjects(waitCount, waits, FALSE, waitMs);
-		if (signalled == WAIT_TIMEOUT)
+		if (waited >= limit)
 		{
 			if (bDraining)
 			{
@@ -1192,28 +1166,40 @@ SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)
 			result.bTimedOut = true;
 			drainStart = GetTickCount64();
 			kill();
+			continue;
 		}
-		else if (signalled >= WAIT_OBJECT_0 && signalled < WAIT_OBJECT_0 + waitCount)
+
+		HANDLE waits[3];
+		DWORD waitCount = 0u;
+		if (bRunning)
 		{
-			const DWORD index = signalled - WAIT_OBJECT_0;
-			if (pipes[index] != nullptr)
+			waits[waitCount++] = tool.Process;
+		}
+		for (const COutputPipe* pipe : { &output, &errors })
+		{
+			if (pipe->IsOpen())
 			{
-				pipes[index]->FinishRead();
-			}
-			else
-			{
-				// What it left behind goes with it: a process of its still holding the streams would hold up this wait.
-				bRunning = false;
-				drainStart = GetTickCount64();
-				kill();
+				waits[waitCount++] = pipe->GetEvent();
 			}
 		}
-		else
+		if (WaitForMultipleObjects(waitCount, waits, FALSE, static_cast<DWORD>(limit - waited)) == WAIT_FAILED)
 		{
-			// WAIT_FAILED: not something waiting longer mends.
+			// Not something waiting longer mends.
 			kill();
 			break;
 		}
+		// WaitForMultipleObjects names the first signalled object alone: whichever woke the wait, the process and each stream
+		// have their turn, so that a stream that always has more keeps neither the other one, nor the exit, nor the clock
+		// waiting.
+		if (bRunning && WaitForSingleObject(tool.Process, 0u) == WAIT_OBJECT_0)
+		{
+			// What it left behind goes with it: a process of its still holding the streams would hold up this wait.
+			bRunning = false;
+			drainStart = GetTickCount64();
+			kill();
+		}
+		output.Service();
+		errors.Service();
 	}
 	output.Abandon();
 	errors.Abandon();
