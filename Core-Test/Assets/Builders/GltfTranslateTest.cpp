@@ -1255,7 +1255,7 @@ TEST(GltfTranslateDirectTest, TheEmbeddedImagesFollowAssimpsRetrievalOrderNotThe
 	// Decision 46: Assimp numbers its embedded textures in the order it retrieves their images - its material order, each
 	// material's textures in Material::Read's order, a used extension's (KHR_materials_clearcoat) after the core ones - so
 	// each value must hold its own image's bytes even when that order is not the document's. Images: 0 "Late" (a base colour
-	// of material L, drawn last), 1 an external file (never Assimp's), 2 "Coat" (a clearcoat texture of material F, drawn
+	// of material Last, drawn last), 1 an external file (never Assimp's), 2 "Coat" (a clearcoat texture of material F, drawn
 	// first), 3 "First" (F's base colour). Assimp's order is First, Coat, Late.
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the Translate step is a dev tool";
@@ -1266,7 +1266,7 @@ TEST(GltfTranslateDirectTest, TheEmbeddedImagesFollowAssimpsRetrievalOrderNotThe
 		{ "Coat", SImageSpec::EForm::DataUri, MakeColourPng(0u, 30u, 0u) },
 		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 30u) } };
 	spec.Materials.resize(2u);
-	spec.Materials[0].Name = "L";
+	spec.Materials[0].Name = "Last";
 	spec.Materials[0].Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 0;
 	spec.Materials[0].Slots[static_cast<uint32>(EModelMaterialSlot::MetallicRoughness)] = 1;
 	spec.Materials[1].Name = "F";
