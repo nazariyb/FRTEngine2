@@ -15,7 +15,8 @@
 //   VertexCount, TriangleCount) beside BlenderVersion; a miss of an available tool is LabelsPending;
 // - a Build:File input's edit (the library rewritten) or a missing input created is a miss; a pass-through image's repaint is
 //   still a hit (its content never changes the labels), and none of these analyses starts the tool; a missing input whose
-//   path is a folder is missing still (no miss);
+//   path is a folder is missing still (no miss); an input in another mount (/Engine) is checked through the registry's mount
+//   table with no process-wide table installed, so its edit is a miss too;
 // - the Translate over the canned export writes the intermediate a .gltf of the same files writes (its pass-through image's
 //   slot naming the same mount path), and its Labels value is the label table of DescribeGltfLabels over the canned JSON; a
 //   written image's slot names the model's own image:<label>, whose value Image:<label> the step writes; a pass-through image
@@ -25,6 +26,8 @@
 // - settings: the four of frt.BlenderSettings reach the request by name, resolved; a Model.Gltf/* preset and a For: Model.Gltf
 //   rule apply to a .blend (derived matching, decision 31), while a For: Model.Blender rule never reaches a .gltf;
 // - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33);
+// - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
+//   missing), and are checked against the labels once the export gave them;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
 //   (R's R-6), and a linked library's edit reloads the held model's mesh.
 // Seen failing: see each case. Dev builds only (the build service, the seams and the fake are dev tools); every wait bounded.
@@ -558,6 +561,40 @@ TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintI
 	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the library edited: " << ship.Describe().CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
 	EXPECT_EQ(Tool.GetStarts(), starts) << "Analyze never starts the tool";
+}
+
+// An input in another mount than the model's - a cache the /Project ship reads from /Engine - is checked through the registry's
+// own mount table (SAnalyzeContext::Mounts), with no process-wide table installed, as AssetTool and these registries run: its
+// edit after the export is a miss, LabelsPending, and the resolver asks for the export again. (Seen failing with ToDiskPath
+// mapping only the model's own mount and the process's table, as before M's request (b): the edit was a hit, not checked.)
+TEST_F(BlenderImporterTest, AnEditOfAnInputInAnotherMountIsAMissWithNoProcessMountTable)
+{
+	ASSERT_EQ(paths::GetMountTable(), nullptr) << "the case's premise: no process-wide mount table, as in AssetTool";
+	constexpr FStringView EngineCacheRelative = "Кеш/Спільний.abc";
+	constexpr FStringView EngineCachePath = "/Engine/Кеш/Спільний.abc";
+	Tree->WriteEngineContent(EngineCacheRelative, "an Alembic cache the engine ships");
+	WriteShip();
+	SetShipExport(true, { Tree->Tree.EngineContent() / EngineCacheRelative.ToPath() });
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	SRecordReading ship = Read(ShipPath);
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	ASSERT_NE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(EngineCachePath)), ship.Companions.end())
+		<< "the premise: the export reported the /Engine input";
+	EXPECT_EQ(ShipExports(), 1u);
+	EndAll();   // no resolver: Analyze alone
+
+	Tree->WriteEngineContent(EngineCacheRelative, "an Alembic cache the engine ships, baked again");
+	Reanalyze(ShipPath);
+	ship = Read(ShipPath);
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the /Engine input edited: " << ship.Describe().CStr();
+
+	StartService();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u) << "the export asked again";
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EndAll();
 }
 
 // The Translate over the canned export (decisions 25-27): with only a pass-through image, its intermediate is the one a .gltf

@@ -177,10 +177,10 @@ bool DecodeLine (reflect::HDataNode Line, FStringView Kind, FStringView ModelMou
 }
 
 /**
- * The file a mount path names, for Analyze's local checks of a label index entry (decision 28's "verify locally"; no mount
- * table reaches an Analyze): a path of the model's own mount below the root In.Path is in (In.FileMountPath's segments up from
- * In.Path), else the process's installed mount table (paths::FromMountPath: the editor's and the game dev hosts'). Nullopt for
- * a path of another mount where no table is installed (AssetTool, Core-Test): not checked.
+ * The file a mount path names, for Analyze's local checks of a label index entry (decision 28's "verify locally"): through the
+ * registry's mount table (SAnalyzeContext::Mounts, every registry's Analyze); without one, a path of the model's own mount
+ * below the root In.Path is in (In.FileMountPath's segments up from In.Path), else the process's installed mount table
+ * (paths::FromMountPath). Nullopt for a path no table maps: not checked.
  */
 std::optional<std::filesystem::path> ToDiskPath (const SAnalyzeInput& In, FStringView MountPath)
 {
@@ -188,6 +188,10 @@ std::optional<std::filesystem::path> ToDiskPath (const SAnalyzeInput& In, FStrin
 	{
 		return Path.Len() > 1u && Path[0] == '/' ? Path.Left(1u + Path.RightChop(1u).SplitFirst('/').Left.Len()) : FStringView();
 	};
+	if (In.Context != nullptr && In.Context->Mounts != nullptr)
+	{
+		return In.Context->Mounts->FromMountPath(MountPath);
+	}
 	const FStringView mount = mountOf(In.FileMountPath.View());
 	if (!mount.IsEmpty() && mountOf(MountPath) == mount && MountPath.Len() > mount.Len() + 1u && MountPath[mount.Len()] == '/'
 		&& !In.Path.empty())
@@ -392,7 +396,7 @@ private:
 			const std::optional<std::filesystem::path> path = ToDiskPath(In, stamp.Name.View());
 			if (!path)
 			{
-				continue;   // another mount's file where no mount table is installed: not checked (ToDiskPath)
+				continue;   // a path no mount table maps (ToDiskPath): not checked
 			}
 			const std::optional<platform::SFileStat> now = platform::Stat(*path);
 			if (!now || !IsSameStat(*now, stamp))
