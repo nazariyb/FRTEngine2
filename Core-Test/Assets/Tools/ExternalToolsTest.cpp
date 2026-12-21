@@ -283,7 +283,9 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 	worker.join();
 	EXPECT_TRUE(bAtOnce) << "the destructor waited for the parked worker";
 	EXPECT_EQ(answer, EBuildResult::Ok) << "the busy process was left alone, and its reply came: " << result.Log.CStr();
-	// The test's own clean-up: the process the leaked bridge keeps idle (its job would end it at this process's exit).
+	// The test's own clean-up: the process the leaked bridge keeps idle (its job would end it at this process's exit). Its
+	// exit wakes the leaked bridge's idle thread, which deletes the process's directory; the case waits for that, so the
+	// TearDown finds the folder free.
 	const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[0]);
 	if (process != nullptr)
 	{
@@ -291,6 +293,8 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 		WaitForSingleObject(process, 10000u);
 		CloseHandle(process);
 	}
+	EXPECT_TRUE(test::WaitUntil([&] () { return !std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc)); }, 10s))
+		<< "the leaked bridge's idle thread deleted the ended process's directory";
 }
 
 // Decision 14: with no DdcRoot (no scratch directory) a Run fails, saying so, and starts nothing.
