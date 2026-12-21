@@ -850,6 +850,45 @@ TEST_F(BlenderImporterTest, AMissingInputWhosePathIsAFolderIsNoCreatedInput)
 }
 
 
+// R's observation (decision 30): the meta's SubAssets name labels the record has once exported; while its labels wait - a first
+// import LabelsPending, or the tool missing (ImporterUnavailable) - there is no sub-entry for them, which says nothing of the
+// file, so no "the file has no sub-asset" is reported; once the export gave the labels, an entry naming none of them still is.
+// (Seen failing without bLabelsUnknown in ApplySubAssetOverrides: the pending and the unavailable record each reported four
+// "the file has no sub-asset" warnings, one per entry.)
+TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreOnceTheExportGaveThem)
+{
+	WriteShip();
+	SetShipExport(true);
+	WriteMeta(ShipRelative, ShipGuid, "SubAssets:\n  Remap:\n    \"material:Hull\": { $asset: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70 }\n"
+		"  Renamed:\n    \"material:Sail\": \"material:OldSail\"\n  Overrides:\n    \"image:Hull\": { MaxSize: 64 }\n    \"image:Gone\": { MaxSize: 64 }\n");
+	const auto noSubAsset = [this] ()
+	{
+		uint32 count = 0u;
+		for (const SDiagnostic& problem : Read(ShipPath).Problems)
+		{
+			count += problem.Message.Contains("the file has no sub-asset") ? 1u : 0u;
+		}
+		return count;
+	};
+	StartRegistryWithDdc();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "a first import";
+	EXPECT_EQ(noSubAsset(), 0u) << "pending: " << Read(ShipPath).Describe().CStr();
+
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(noSubAsset(), 1u) << "the labels known, image:Gone names none of them: " << Read(ShipPath).Describe().CStr();
+	EndAll();
+
+	Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Tool);
+	WriteBytes(ShipRelative, MakeBlend(503u, "saved again while Blender is missing"));
+	Reanalyze(ShipPath);
+	ASSERT_EQ(Read(ShipPath).Status, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(noSubAsset(), 0u) << "unavailable: " << Read(ShipPath).Describe().CStr();
+}
+
+
 // ---------------- A blocking load of a first import (R's R-6) ----------------
 
 namespace
