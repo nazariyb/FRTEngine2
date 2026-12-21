@@ -11,7 +11,9 @@
  *
  * Before it plans, the run's pending labels are resolved (M9c decision 30, CPendingLabels::ResolveNow): a tool-backed record
  * whose labels wait (LabelsPending) is exported first and analyzed again, so its sub-assets are built too; its registry reads
- * the run's DDC for the label index the export wrote there.
+ * the run's DDC for the label index the export wrote there. A (sub)asset of a tool importer that has no build on this
+ * machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41) fails with IMP010, as the cook does, instead
+ * of being skipped.
  *
  * Prints each failure, then the counts: built (builder runs), hit (DDC and BuildState hits), failed, skipped. Exit codes:
  * 0 every step built or was current, 1 a step failed (BUILD002 included), 2 a usage error (an unknown target, a query that
@@ -19,11 +21,15 @@
  */
 #include "Commandlet.h"
 
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/PendingLabels.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
@@ -42,6 +48,23 @@ struct SReleaseBuildService
 	CCommandletContext& Context;
 	~SReleaseBuildService () { Context.ReleaseBuildService(); }
 };
+
+/**
+ * Why the (sub)asset Record of a tool importer has no build on this machine (M9c decisions 37 and 41): its plan's bNoBuild
+ * for an ImporterUnavailable record, "IMP010: <why>" (the tool missing, or back and the record not analyzed again yet);
+ * nullopt for any other record - one with a plan, one waiting for its labels, or one whose importer has no implementation
+ * in this build or names no build, which the build skips as before.
+ */
+std::optional<FString> DescribeToolUnavailableBuild (const assets::CRegistryView& View, assets::SRecordId Record, const assets::SAssetData& Data)
+{
+	assets::SRecordBuildPlan plan;
+	if (assets::GetRecordBuildPlan(View, Record, Data, plan) || !plan.bNoBuild || plan.Importer == nullptr
+		|| assets::GetExternalTool(*plan.Importer).IsEmpty())
+	{
+		return std::nullopt;
+	}
+	return std::move(plan.Failure);
+}
 
 FString JoinTargetNames ()
 {
@@ -116,6 +139,7 @@ int32 RunBuild (CCommandletContext& Context)
 		assets::EEnsureResult Result = assets::EEnsureResult::Building;
 	};
 	std::vector<SItem> items;
+	std::vector<std::pair<FString, FString>> unavailable;   // (path, "IMP010: ...") of the tool importers' records with no build here
 	uint32 skipped = 0u;
 	const assets::EBuildCheck check = bCheck ? assets::EBuildCheck::Determinism : assets::EBuildCheck::None;
 	for (const assets::SRecordId record : records)
@@ -127,7 +151,14 @@ int32 RunBuild (CCommandletContext& Context)
 		}
 		if (!service->HasBuild(data.Id64))
 		{
-			++skipped;
+			if (std::optional<FString> why = DescribeToolUnavailableBuild(view, record, data))
+			{
+				unavailable.emplace_back(std::move(data.MountPath), std::move(*why));
+			}
+			else
+			{
+				++skipped;
+			}
 			continue;
 		}
 		if (bRetry)
@@ -154,6 +185,13 @@ int32 RunBuild (CCommandletContext& Context)
 	});
 
 	uint32 failed = 0u;
+	// M9c decision 41: a requested (sub)asset whose tool is missing here fails with IMP010, as in a cook; nothing is built for it.
+	for (const auto& [path, why] : unavailable)
+	{
+		++failed;
+		Context.Print(FString::Format("  FAILED {}: {}", path, why));
+		Context.PrintJson(CJsonObject().AddString("kind", "build").AddString("asset", path).AddString("result", "failed").AddString("message", why));
+	}
 	for (const SItem& item : items)
 	{
 		FString why;
@@ -183,11 +221,11 @@ int32 RunBuild (CCommandletContext& Context)
 	if (bCheck)
 	{
 		Context.Print(FString::Format("{} asset(s) checked for {}: {} built twice, {} differed (BUILD002), {} failed, {} skipped (no build)",
-			items.size(), targetName, counters.DeterminismChecks, counters.DeterminismMismatches, failed, skipped));
+			items.size() + unavailable.size(), targetName, counters.DeterminismChecks, counters.DeterminismMismatches, failed, skipped));
 	}
 	else
 	{
-		Context.Print(FString::Format("{} asset(s) for {}: built {}, hit {} (DDC {}, BuildState {}), failed {}, skipped {} (no build){}", items.size(),
+		Context.Print(FString::Format("{} asset(s) for {}: built {}, hit {} (DDC {}, BuildState {}), failed {}, skipped {} (no build){}", items.size() + unavailable.size(),
 			targetName, counters.Builds, hit, counters.DdcHits, counters.StateHits + counters.WorkerStateHits, failed, skipped,
 			service->IsWriter() ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
@@ -196,7 +234,7 @@ int32 RunBuild (CCommandletContext& Context)
 		Context.Print(FString::Format("  BUILD002: {} DDC hit(s) differ from a fresh build (-Ddc:Verify)", counters.VerifyMismatches));
 	}
 	CJsonObject summary;
-	summary.AddString("kind", "summary").AddString("target", targetName).AddUInt("assets", items.size())
+	summary.AddString("kind", "summary").AddString("target", targetName).AddUInt("assets", items.size() + unavailable.size())
 		.AddUInt("built", counters.Builds).AddUInt("hit", hit).AddUInt("ddcHits", counters.DdcHits)
 		.AddUInt("stateHits", counters.StateHits + counters.WorkerStateHits).AddUInt("failed", failed).AddUInt("skipped", skipped)
 		.AddUInt("checked", counters.DeterminismChecks).AddUInt("differed", counters.DeterminismMismatches)
