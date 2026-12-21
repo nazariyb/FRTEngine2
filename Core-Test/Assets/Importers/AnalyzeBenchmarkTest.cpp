@@ -8,7 +8,10 @@
 // files, so their figures stay comparable with main's across the content migrations (M7, piece L7); kinds are only
 // appended, so no index moves: K7 a v3 legacy material, K8 the same material's `.frt` document (§5.11's "Analyze of a
 // typical file" target reads K4, K7 and K8); M9c's piece X appends K9, a 64x64 PSD, and K10, a 64x64 `.kra`, both written by
-// DccFixtures (their figures are new in M9c, judged relative from M10 on; the §7.1 target of about 5 ms is reported).
+// DccFixtures (their figures are new in M9c, judged relative from M10 on; the §7.1 target of about 5 ms is reported); M9c's
+// piece M appends K11, a `.blend` of Blender 5.3's 17-byte header and 4 KiB of blocks, analyzed with Blender unavailable
+// ([Tools] BlenderExe naming a missing file, as verify's forced-missing step does): the header read, the tool's status and
+// IMP010, what every `.blend` of a machine without Blender costs.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -23,6 +26,7 @@
 #include "../DccFixtures.h"
 #include "ImporterTestUtils.h"
 
+#include "Assets/Tools/ExternalTools.h"
 #include "BuildConfig.h"
 
 using namespace frt;
@@ -115,6 +119,17 @@ std::vector<uint8> MakeBenchmarkKra ()
 	return test::MakeKra(test::MakePng(64u, 64u, test::MakeNoiseRgba(64u, 64u, 1u)), test::EZipEncoding::FixedHuffman);
 }
 
+// M9c (piece M): a .blend's 17-byte header (Blender 5.3) and 4 KiB of blocks after it, which Analyze never reads past the header.
+std::vector<uint8> MakeBenchmarkBlend ()
+{
+	std::vector<uint8> bytes { 'B', 'L', 'E', 'N', 'D', 'E', 'R', '1', '7', '-', '0', '1', 'v', '0', '5', '0', '3' };
+	for (uint32 i = 0u; i < 4096u; ++i)
+	{
+		bytes.push_back(static_cast<uint8>(i * 31u));
+	}
+	return bytes;
+}
+
 constexpr SKind Kinds[] = {
 	{ "Texture .png (512x512 RGBA)", "Models/Cube/Cube_BaseColor.png", ".png", 200u },
 	{ "Texture .jpg (1024x1024)", "Models/Sponza/8773302468495022225.jpg", ".jpg", 200u },
@@ -127,6 +142,7 @@ constexpr SKind Kinds[] = {
 	{ "Document frt.Material", {}, ".frt", 200u, DuckMat0Document },
 	{ "Texture.Psd (64x64 RGBA RLE)", {}, ".psd", 200u, {}, &MakeBenchmarkPsd },
 	{ "Texture.Krita (.kra, 64x64)", {}, ".kra", 200u, {}, &MakeBenchmarkKra },
+	{ "Model.Blender (.blend header, Blender unavailable)", {}, ".blend", 200u, {}, &MakeBenchmarkBlend },
 };
 
 // §5.11's cold scan per file of one thread (see above); the guard is twice it in either optimized build.
@@ -168,6 +184,23 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 		return tree.Resolve();
 	}();
 	const SMount& project = *mounts.Find("Project");
+	// K11's Blender unavailable for the run: [Tools] BlenderExe names a file that does not exist (decision 15's explicit-wins
+	// rule), and the defaults come back after.
+	SToolSettings missingBlender;
+	missingBlender.BlenderExe = FString::FromPath(tree.File("NoBlender/blender.exe"));
+	CExternalTools::Get().Reconfigure(missingBlender);
+	struct SRestoreTools
+	{
+		~SRestoreTools ()
+		{
+#if FRT_WITH_DEV_TOOLS
+			CExternalTools::Get().ResetForTest();
+#else
+			CExternalTools::Get().Reconfigure(SToolSettings {});
+#endif
+		}
+	} const restoreTools;
+	ASSERT_FALSE(CExternalTools::Get().GetStatus("Blender").bAvailable);
 
 	for (uint32 k = 0u; k < std::size(Kinds); ++k)
 	{

@@ -405,10 +405,10 @@ TEST_F(BlenderImporterTest, WithoutBlenderAHeaderIsImporterUnavailableWithImp010
 
 // A first import is LabelsPending; its export (the resolver's EnsureTranslate) commits the label index under the key Analyze
 // computes from the same terms (S's request 3: the importer's AnalyzeVersion, the Translate row's version, the script hash,
-// the AnalyzeHash the registry hands Analyze, the file's stat), and the re-analysis is a hit: the export's labels, edges,
-// companions and facts. (Seen failing with Analyze keying with the settings' AnalyzeHash without the folder's filter hash in a
-// folder whose rules filter a type: every re-analysis missed and the record stayed pending; and with the record's own edges
-// left out of the label table: no Hard edge to mesh:#flat.)
+// the AnalyzeHash the registry hands Analyze - its folder's filter hash folded in, which the case makes non-zero - and the
+// file's stat), and the re-analysis is a hit: the export's labels, edges, companions and facts. (Seen failing with the
+// record's own edges left out of the label table: no Hard edge to mesh:#flat or a material; and with a pass-through image
+// embedded whatever answers its source: image:Hull flagged Embedded, with no edge to its texture.)
 TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndFacts)
 {
 	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.DataTable ]\n");   // a folder filter hash that is not 0
@@ -485,8 +485,8 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 
 // After a hit, a pass-through image's repaint leaves the labels as they are (still a hit), while the library's edit (a
 // Build:File input's stamp) or a missing input created is a miss: LabelsPending, the labels the record had kept. None of these
-// analyses starts the tool. (Seen failing with the stamps not checked: the library's edit was a hit; and with the pass-through
-// inputs checked too: the repaint was a miss.)
+// analyses starts the tool. (Seen failing with the stamps not checked: the library's edit was a hit; and with S's RunTool
+// reading a pass-through image's source as a Build:File input too, so its stamp entered the index: the repaint was a miss.)
 TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintIsStillAHit)
 {
 	WriteShip();
@@ -532,9 +532,8 @@ TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintI
 // The Translate over the canned export (decisions 25-27): with only a pass-through image, its intermediate is the one a .gltf
 // of the same files beside the same texture writes (byte for byte: the slot names that texture's mount path); its Labels
 // value is the label table of DescribeGltfLabels over the canned JSON; with a written image too, that image's slot names the
-// model's own image:Sail and the step writes Image:Sail. (Seen failing with the resolver answering the pass-through image
-// Embedded: the slot named the model, and the intermediates differed; and with the label table written before the classify:
-// image:Sail was not flagged Embedded.)
+// model's own image:Sail and the step writes Image:Sail. (Seen failing with a pass-through image embedded whatever answers its
+// source: the step wrote Image:Hull, the two intermediates differed, and the label table's image:Hull had no edge.)
 TEST_F(BlenderImporterTest, TheTranslateWritesAGltfsIntermediateItsLabelTableAndTheWrittenImagesValue)
 {
 	// The .gltf of the canned files, beside the same texture the ship's export passes through.
@@ -636,8 +635,8 @@ TEST_F(BlenderImporterTest, TheTranslateWritesAGltfsIntermediateItsLabelTableAnd
 }
 
 // Inputs (decisions 22, 32): one outside every mount fails the export with IMP012, the model's load with it; the library's edit
-// and a missing input's creation each translate the model again. (Seen failing with RunTool's outside path a recorded absent
-// input instead of IMP012: the ship translated.)
+// and a missing input's creation each translate the model again. (Seen failing with RunTool's IMP012 dropped: the step failed
+// with "the source kept changing while the tool ran" instead, naming no IMP012 and no outside.png.)
 TEST_F(BlenderImporterTest, AnOutsideInputIsImp012AndALibrarysEditOrACreatedInputTranslatesAgain)
 {
 	WriteShip();
@@ -693,9 +692,9 @@ TEST_F(BlenderImporterTest, AnOutsideInputIsImp012AndALibrarysEditOrACreatedInpu
 
 // Settings (decision 31): frt.BlenderSettings' own four reach the request by name, resolved; a Model.Gltf/* preset and a
 // `For: Model.Gltf` rule set the inherited fields of a .blend (the translation's echo in its intermediate), and a `For:
-// Model.Blender` rule never reaches a .gltf. (Seen failing with IsSettingsSchemaOf reduced to pointer equality: the preset's
-// ScaleFactor and the rule's Tangents did not reach the .blend; and with MakeBlenderToolSettings sending only non-default
-// values: IncludeHidden was not in the request.)
+// Model.Blender` rule never reaches a .gltf. (Seen failing with MakeBlenderToolSettings sending only the values that differ
+// from their defaults: Collection and IncludeHidden were not in the request. RulesTest's derived-matching cases are seen
+// failing with IsSettingsSchemaOf reduced to pointer equality.)
 TEST_F(BlenderImporterTest, TheSettingsReachTheRequestByNameAndModelGltfRulesApplyToABlend)
 {
 	Tree->WriteProjectRules("FormatVersion: 1\nPresets:\n  Model.Gltf/Big: { ScaleFactor: 2 }\nRules:\n"
@@ -747,7 +746,8 @@ TEST_F(BlenderImporterTest, TheSettingsReachTheRequestByNameAndModelGltfRulesApp
 	EXPECT_TRUE(FindSettingValue(plain.Settings, "Scene").IsEmpty()) << "no such field in a .gltf's table";
 }
 
-// Decision 33: a file saved by a newer Blender than the located one is a warning of Analyze, never an error.
+// Decision 33: a file saved by a newer Blender than the located one is a warning of Analyze, never an error. (Seen failing with
+// the warning dropped.)
 TEST_F(BlenderImporterTest, AFileANewerBlenderSavedIsAWarning)
 {
 	WriteBytes(ShipRelative, MakeBlend(504u));
