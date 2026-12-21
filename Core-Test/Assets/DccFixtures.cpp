@@ -61,12 +61,19 @@ void AppendPsdUnicode (std::vector<uint8>& Out, const char* Text)
 	}
 }
 
-// One image resource block: "8BIM", the id, an empty Pascal name (two bytes), the size, the data padded to even.
-void AppendResource (std::vector<uint8>& Out, uint16 Id, std::span<const uint8> Data)
+// One image resource block: "8BIM", the id, a Pascal name padded to an even length (empty: two bytes), the size, the data
+// padded to even.
+void AppendResource (std::vector<uint8>& Out, uint16 Id, std::span<const uint8> Data, const char* Name = "")
 {
 	Out.insert(Out.end(), { '8', 'B', 'I', 'M' });
 	AppendBe16(Out, Id);
-	Out.insert(Out.end(), { 0u, 0u });
+	const size_t nameLength = std::strlen(Name);
+	Out.push_back(static_cast<uint8>(nameLength));
+	Out.insert(Out.end(), Name, Name + nameLength);
+	if ((nameLength & 1u) == 0u)
+	{
+		Out.push_back(0u);   // 1 + length is odd: padded to even
+	}
 	AppendBe32(Out, static_cast<uint32>(Data.size()));
 	Out.insert(Out.end(), Data.begin(), Data.end());
 	if ((Data.size() & 1u) != 0u)
@@ -247,7 +254,7 @@ std::vector<uint8> MakePsd (const SPsdSpec& Spec)
 
 	std::vector<uint8> resources;
 	const uint8 resolution[16] = { 0, 72, 0, 0, 0, 1, 0, 1, 0, 72, 0, 0, 0, 1, 0, 1 };
-	AppendResource(resources, 0x03EDu, resolution);
+	AppendResource(resources, 0x03EDu, resolution, Spec.ResolutionName);
 	if (Spec.IccBytes > 0u)
 	{
 		std::vector<uint8> icc(Spec.IccBytes);

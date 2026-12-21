@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 
@@ -76,53 +77,74 @@ uint8 Unmatte (uint8 Color, float Ra, float InvA) noexcept
 {
 	return static_cast<uint8>(static_cast<int32>(static_cast<float>(Color) * Ra + InvA));
 }
-}
 
-
-bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out, FString& OutError)
+/**
+ * ReadPsdInfo's body over Bytes, a file of FileSize bytes. Every field is asked for by its own offset and length, so the image
+ * resources are walked block header by block header: a source that reads ranges (Texture.Psd's Analyze) passes over a large
+ * block's data - a thumbnail, an ICC profile, Photoshop's XMP with its document ancestors - unread. PrefixEnd: Bytes is a
+ * prefix of that many bytes, and a composite whose compression field lies past it leaves Compression unread.
+ */
+bool ReadInfo (FPsdBytes Bytes, uint64 FileSize, std::optional<uint64> PrefixEnd, SPsdInfo& Out, FString& OutError)
 {
-	Out = SPsdInfo {};
-	if (Prefix.size() > FileSize)
+	// Length bytes at Offset, What's: a file that ends before them is cut short; else what Bytes gives, valid until the next
+	// call (so every value is copied out at once).
+	const auto get = [&] (uint64 Offset, uint64 Length, FStringView What) -> std::optional<std::span<const uint8>>
 	{
-		OutError = FString::Format("{} bytes were given as the start of a {}-byte file", Prefix.size(), FileSize);
+		uint64 end = 0u;
+		if (!AddChecked(Offset, Length, end) || end > FileSize)
+		{
+			OutError = FString::Format("the file ends at {}, inside its {} (which needs {} bytes)", FileSize, What, end);
+			return std::nullopt;
+		}
+		FString error;
+		std::optional<std::span<const uint8>> bytes = Bytes(Offset, Length, error);
+		if (!bytes.has_value() || bytes->size() != Length)
+		{
+			OutError = FString::Format("its {} ({} bytes at {}) cannot be read: {}", What, Length, Offset, error);
+			return std::nullopt;
+		}
+		return bytes;
+	};
+	const auto be16At = [&] (uint64 Offset, FStringView What) -> std::optional<uint16>
+	{
+		const std::optional<std::span<const uint8>> bytes = get(Offset, 2u, What);
+		return bytes.has_value() ? std::optional<uint16>(Be16(*bytes, 0u)) : std::nullopt;
+	};
+	const auto be32At = [&] (uint64 Offset, FStringView What) -> std::optional<uint32>
+	{
+		const std::optional<std::span<const uint8>> bytes = get(Offset, 4u, What);
+		return bytes.has_value() ? std::optional<uint32>(Be32(*bytes, 0u)) : std::nullopt;
+	};
+
+	if (FileSize < 4u)
+	{
+		OutError = FString("not a Photoshop file: it does not start with 8BPS");
 		return false;
 	}
-	// The prefix must reach End to read What: a file that ends before is cut short; a prefix that does asks for more.
-	const auto need = [&] (uint64 End, FStringView What)
+	const uint64 headerBytes = (std::min)(FileSize, uint64 { PsdHeaderBytes });
 	{
-		if (End <= Prefix.size())
+		const std::optional<std::span<const uint8>> header = get(0u, headerBytes, "header");
+		if (!header.has_value())
 		{
-			return true;
-		}
-		if (End > FileSize)
-		{
-			OutError = FString::Format("the file ends at {}, inside its {} (which needs {} bytes)", FileSize, What, End);
 			return false;
 		}
-		Out.PrefixBytesNeeded = End;
-		OutError = FString::Format("its {} lies past the first {} bytes read", What, Prefix.size());
-		return false;
-	};
-	if (FileSize < 4u || (Prefix.size() >= 4u && !HasTag(Prefix, 0u, "8BPS")))
-	{
-		OutError = FString("not a Photoshop file: it does not start with 8BPS");
-		return false;
+		if (!HasTag(*header, 0u, "8BPS"))
+		{
+			OutError = FString("not a Photoshop file: it does not start with 8BPS");
+			return false;
+		}
+		if (headerBytes < PsdHeaderBytes)
+		{
+			OutError = FString::Format("the file ends at {}, inside its header (which needs {} bytes)", FileSize, PsdHeaderBytes);
+			return false;
+		}
+		Out.Version = Be16(*header, 4u);
+		Out.Channels = Be16(*header, 12u);
+		Out.Height = Be32(*header, 14u);
+		Out.Width = Be32(*header, 18u);
+		Out.Depth = Be16(*header, 22u);
+		Out.ColorMode = Be16(*header, 24u);
 	}
-	if (!need(PsdHeaderBytes, "header"))
-	{
-		return false;
-	}
-	if (!HasTag(Prefix, 0u, "8BPS"))
-	{
-		OutError = FString("not a Photoshop file: it does not start with 8BPS");
-		return false;
-	}
-	Out.Version = Be16(Prefix, 4u);
-	Out.Channels = Be16(Prefix, 12u);
-	Out.Height = Be32(Prefix, 14u);
-	Out.Width = Be32(Prefix, 18u);
-	Out.Depth = Be16(Prefix, 22u);
-	Out.ColorMode = Be16(Prefix, 24u);
 	if (Out.Version != 1u && Out.Version != 2u)
 	{
 		OutError = FString::Format("its header says version {}: Photoshop writes 1 (PSD) and 2 (PSB)", Out.Version);
@@ -154,46 +176,72 @@ bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out,
 
 	// The colour mode data (a palette, a duotone's curves): skipped by its length.
 	uint64 at = PsdHeaderBytes;
-	if (!need(at + 4u, "colour mode data's length"))
+	const std::optional<uint32> colorModeData = be32At(at, "colour mode data's length");
+	if (!colorModeData.has_value())
 	{
 		return false;
 	}
-	(void)AddChecked(at + 4u, Be32(Prefix, at), at);   // 30 + a 32-bit length: no wrap
+	(void)AddChecked(at + 4u, *colorModeData, at);   // 30 + a 32-bit length: no wrap
 
-	// The image resources, walked block by block to the version info (0x0421).
-	if (!need(at + 4u, "image resources' length"))
+	// The image resources, walked block header by block header to the version info (0x0421).
+	const std::optional<uint32> resourcesLength = be32At(at, "image resources' length");
+	if (!resourcesLength.has_value())
 	{
 		return false;
 	}
 	const uint64 resources = at + 4u;
-	const uint64 resourcesEnd = resources + Be32(Prefix, at);   // two 32-bit lengths past the header: no wrap
-	if (!need(resourcesEnd + 4u, "image resources and the layer section's length"))
+	const uint64 resourcesEnd = resources + *resourcesLength;   // two 32-bit lengths past the header: no wrap
+	if (resourcesEnd + 4u > FileSize)
 	{
+		OutError = FString::Format("the file ends at {}, inside its image resources and the layer section's length (which needs {} bytes)", FileSize,
+			resourcesEnd + 4u);
 		return false;
 	}
 	for (uint64 block = resources; block < resourcesEnd;)
 	{
-		// Signature, id, a Pascal name padded to an even length (two bytes at least), the data's size.
+		// Signature, id, a Pascal name padded to an even length (two bytes at least), the data's size: 12 bytes at least.
 		if (resourcesEnd - block < 12u)
 		{
 			OutError = FString::Format("the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
 			return false;
 		}
-		if (!HasTag(Prefix, block, "8BIM") && !HasTag(Prefix, block, "MeSa") && !HasTag(Prefix, block, "AgHg") && !HasTag(Prefix, block, "PHUT")
-			&& !HasTag(Prefix, block, "DCSR"))
+		uint16 id = 0u;
+		uint64 nameBytes = 0u;
+		uint64 size = 0u;
 		{
-			OutError = FString::Format("no image resource signature at {}: the resources are damaged", block);
-			return false;
+			const std::optional<std::span<const uint8>> head = get(block, 12u, "image resource block");
+			if (!head.has_value())
+			{
+				return false;
+			}
+			if (!HasTag(*head, 0u, "8BIM") && !HasTag(*head, 0u, "MeSa") && !HasTag(*head, 0u, "AgHg") && !HasTag(*head, 0u, "PHUT")
+				&& !HasTag(*head, 0u, "DCSR"))
+			{
+				OutError = FString::Format("no image resource signature at {}: the resources are damaged", block);
+				return false;
+			}
+			id = Be16(*head, 4u);
+			nameBytes = (1u + static_cast<uint64>((*head)[6]) + 1u) & ~uint64 { 1u };
+			if (nameBytes == 2u)
+			{
+				size = Be32(*head, 8u);   // an empty name: the size is in the 12 bytes read
+			}
 		}
-		const uint16 id = Be16(Prefix, block + 4u);
-		const uint64 nameBytes = (1u + static_cast<uint64>(Prefix[static_cast<size_t>(block + 6u)]) + 1u) & ~uint64 { 1u };
 		const uint64 sizeAt = block + 6u + nameBytes;
 		if (sizeAt + 4u > resourcesEnd)
 		{
 			OutError = FString::Format("the image resource block at {} is cut short by the section's end at {}", block, resourcesEnd);
 			return false;
 		}
-		const uint64 size = Be32(Prefix, sizeAt);
+		if (nameBytes != 2u)
+		{
+			const std::optional<uint32> named = be32At(sizeAt, "image resource block's size");
+			if (!named.has_value())
+			{
+				return false;
+			}
+			size = *named;
+		}
 		const uint64 data = sizeAt + 4u;
 		if (size > resourcesEnd - data)
 		{
@@ -208,15 +256,25 @@ bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out,
 				OutError = FString::Format("the version info resource at {} is {} bytes: it needs 5 at least", block, size);
 				return false;
 			}
+			const std::optional<std::span<const uint8>> merged = get(data + 4u, 1u, "version info's hasRealMergedData");
+			if (!merged.has_value())
+			{
+				return false;
+			}
 			Out.bVersionInfo = true;
-			Out.bRealMergedData = Prefix[static_cast<size_t>(data + 4u)] != 0u;
+			Out.bRealMergedData = (*merged)[0] != 0u;
 		}
 		block = data + size + (size & 1u);
 	}
 
 	// The layer and mask section: its length, and the layer count's sign.
 	Out.LayerSectionOffset = resourcesEnd + 4u;
-	Out.LayerSectionLength = Be32(Prefix, resourcesEnd);
+	const std::optional<uint32> sectionLength = be32At(resourcesEnd, "layer section's length");
+	if (!sectionLength.has_value())
+	{
+		return false;
+	}
+	Out.LayerSectionLength = *sectionLength;
 	if (!AddChecked(Out.LayerSectionOffset, Out.LayerSectionLength, Out.CompositeOffset) || Out.CompositeOffset > FileSize
 		|| FileSize - Out.CompositeOffset < 2u)
 	{
@@ -227,61 +285,70 @@ bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out,
 	const uint64 sectionEnd = Out.CompositeOffset;
 	if (Out.LayerSectionLength >= 4u)
 	{
-		if (!need(Out.LayerSectionOffset + 4u, "layer info's length"))
+		const std::optional<uint32> layerInfo = be32At(Out.LayerSectionOffset, "layer info's length");
+		if (!layerInfo.has_value())
 		{
 			return false;
 		}
-		const uint64 layerInfo = Be32(Prefix, Out.LayerSectionOffset);
-		if (layerInfo > Out.LayerSectionLength - 4u)
+		if (*layerInfo > Out.LayerSectionLength - 4u)
 		{
-			OutError = FString::Format("the layer info ({} bytes at {}) passes its section's end at {}", layerInfo, Out.LayerSectionOffset + 4u, sectionEnd);
+			OutError = FString::Format("the layer info ({} bytes at {}) passes its section's end at {}", *layerInfo, Out.LayerSectionOffset + 4u, sectionEnd);
 			return false;
 		}
-		if (layerInfo >= 2u)
+		if (*layerInfo >= 2u)
 		{
-			if (!need(Out.LayerSectionOffset + 6u, "layer count"))
+			const std::optional<uint16> count = be16At(Out.LayerSectionOffset + 4u, "layer count");
+			if (!count.has_value())
 			{
 				return false;
 			}
-			Out.LayerCount = static_cast<int16>(Be16(Prefix, Out.LayerSectionOffset + 4u));
+			Out.LayerCount = static_cast<int16>(*count);
 		}
 		else if (Out.Depth == 16u || Out.Depth == 32u)
 		{
 			// A 16- or 32-bit file keeps its layers in an Lr16 / Lr32 block after the global layer mask info, whose data starts
 			// with the layer count.
-			uint64 block = Out.LayerSectionOffset + 4u + layerInfo;
+			uint64 block = Out.LayerSectionOffset + 4u + *layerInfo;
 			if (block + 4u <= sectionEnd)
 			{
-				if (!need(block + 4u, "global layer mask info's length"))
+				const std::optional<uint32> maskLength = be32At(block, "global layer mask info's length");
+				if (!maskLength.has_value())
 				{
 					return false;
 				}
-				if (!AddChecked(block + 4u, Be32(Prefix, block), block))
+				if (!AddChecked(block + 4u, *maskLength, block))
 				{
 					block = sectionEnd;
 				}
 			}
 			while (block <= sectionEnd && sectionEnd - block >= 12u)
 			{
-				if (!need(block + 12u, "additional layer information"))
+				bool bLayers = false;
+				uint64 size = 0u;
 				{
-					return false;
+					const std::optional<std::span<const uint8>> tagged = get(block, 12u, "additional layer information");
+					if (!tagged.has_value())
+					{
+						return false;
+					}
+					if (!HasTag(*tagged, 0u, "8BIM") && !HasTag(*tagged, 0u, "8B64"))
+					{
+						break;   // not a tagged block: no layer count to find
+					}
+					bLayers = HasTag(*tagged, 4u, "Lr16") || HasTag(*tagged, 4u, "Lr32");
+					size = Be32(*tagged, 8u);
 				}
-				if (!HasTag(Prefix, block, "8BIM") && !HasTag(Prefix, block, "8B64"))
-				{
-					break;   // not a tagged block: no layer count to find
-				}
-				const uint64 size = Be32(Prefix, block + 8u);
 				const uint64 data = block + 12u;
-				if (HasTag(Prefix, block + 4u, "Lr16") || HasTag(Prefix, block + 4u, "Lr32"))
+				if (bLayers)
 				{
 					if (size >= 2u && data + 2u <= sectionEnd)
 					{
-						if (!need(data + 2u, "Lr16 block's layer count"))
+						const std::optional<uint16> count = be16At(data, "Lr16 block's layer count");
+						if (!count.has_value())
 						{
 							return false;
 						}
-						Out.LayerCount = static_cast<int16>(Be16(Prefix, data));
+						Out.LayerCount = static_cast<int16>(*count);
 					}
 					break;
 				}
@@ -293,11 +360,52 @@ bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out,
 			}
 		}
 	}
-	if (Out.CompositeOffset + 2u <= Prefix.size())
+	if (!PrefixEnd.has_value() || Out.CompositeOffset + 2u <= *PrefixEnd)
 	{
-		Out.Compression = Be16(Prefix, Out.CompositeOffset);
+		const std::optional<uint16> compression = be16At(Out.CompositeOffset, "composite's compression");
+		if (!compression.has_value())
+		{
+			return false;
+		}
+		Out.Compression = *compression;
 	}
 	return true;
+}
+}
+
+
+bool ReadPsdInfo (FPsdBytes Bytes, uint64 FileSize, SPsdInfo& Out, FString& OutError)
+{
+	Out = SPsdInfo {};
+	return ReadInfo(Bytes, FileSize, std::nullopt, Out, OutError);
+}
+
+bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out, FString& OutError)
+{
+	Out = SPsdInfo {};
+	if (Prefix.size() > FileSize)
+	{
+		OutError = FString::Format("{} bytes were given as the start of a {}-byte file", Prefix.size(), FileSize);
+		return false;
+	}
+	// A field past the prefix (but in the file: ReadInfo checks that first) fails the call, asking for a prefix that reaches it.
+	uint64 needed = 0u;
+	const auto bytes = [&] (uint64 Offset, uint64 Length, FString& Error) -> std::optional<std::span<const uint8>>
+	{
+		if (Offset > Prefix.size() || Prefix.size() - Offset < Length)
+		{
+			needed = Offset + Length;
+			Error = FString::Format("it lies past the first {} bytes given", Prefix.size());
+			return std::nullopt;
+		}
+		return Prefix.subspan(static_cast<size_t>(Offset), static_cast<size_t>(Length));
+	};
+	if (ReadInfo(bytes, FileSize, uint64 { Prefix.size() }, Out, OutError))
+	{
+		return true;
+	}
+	Out.PrefixBytesNeeded = needed;   // set by the fetch that failed the call, if it failed so; 0 for every other failure
+	return false;
 }
 
 bool CheckPsdSupported (const SPsdInfo& Info, FString& OutMessage)

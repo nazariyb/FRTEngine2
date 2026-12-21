@@ -10,7 +10,9 @@
 //   0 and a ZIP composite ("re-save with Maximize Compatibility"), version 2 ("save as PSD");
 // - an RGB header with fewer channels than its colour ones is damaged: ReadPsdInfo refuses it, so Analyze and the build say
 //   the same, not IMP011 (a CMYK one with too few stays IMP011);
-// - image resources past 64 KiB (an ICC profile) make ReadPsdInfo ask for the prefix it needs, which then reads;
+// - image resources past 64 KiB (an ICC profile) make ReadPsdInfo ask for the prefix it needs, which then reads; its ranged
+//   overload walks them block header by block header, so a 20 MiB block's data is never asked for (a few hundred bytes in all,
+//   none past a header), a named block's size is read after its name, and a source's failure fails the call;
 // - a file cut short in every section fails with the offset where it ends;
 // - stb_image's PSD path, compiled into this file alone (STB_IMAGE_STATIC; the engine's copy has STBI_NO_PSD): the 8-bit RGB
 //   composites (raw, RLE) and the 8-bit RGBA ones with merged transparency (raw, RLE) decode byte-equal to stb's - texels of
@@ -260,18 +262,71 @@ TEST(PsdKernelTest, ResourcesPast64KiBAskForThePrefixTheyNeed)
 	FString error;
 	EXPECT_FALSE(ReadPsdInfo(file.first(64u * 1024u), psd.size(), info, error));
 	ASSERT_GT(info.PrefixBytesNeeded, 100u * 1024u) << error.CStr();
-	// Each call asks for the next field past its prefix (the resources, then the layer count), never past the composite.
+	// Each call asks for the next field past its prefix (the next resource block's header, the version info's flag, the layer
+	// section's length and count), never past the composite.
 	uint32 calls = 1u;
 	while (!ReadPsdInfo(file.first(static_cast<size_t>(info.PrefixBytesNeeded)), psd.size(), info, error))
 	{
 		ASSERT_GT(info.PrefixBytesNeeded, 0u) << error.CStr();
 		ASSERT_LT(info.PrefixBytesNeeded, psd.size());
-		ASSERT_LT(++calls, 5u);
+		ASSERT_LT(++calls, 10u);
 	}
 	EXPECT_TRUE(info.bVersionInfo) << "0x0421 after the profile";
 	EXPECT_TRUE(info.HasMergedAlpha());
 	EXPECT_FALSE(info.Compression.has_value()) << "past the prefix: the caller reads it";
 	EXPECT_TRUE(Decode(psd).Texels == Expected(spec, true));
+}
+
+// The ranged overload, Texture.Psd's Analyze's: the image resources are walked block header by block header, so a block of
+// any size - Photoshop's XMP with its document ancestors reaches tens of MB - is passed over, never asked for; a named block's
+// size is read after its name; a source that fails fails the call, naming the field.
+TEST(PsdKernelTest, TheResourcesAreWalkedBlockHeaderByBlockHeaderWhateverTheirSize)
+{
+	test::SPsdSpec spec = Spec(3u, 8u, 4u, -1, 1u);
+	spec.Width = 8u;
+	spec.Height = 8u;
+	spec.IccBytes = 20u * 1024u * 1024u;
+	spec.ResolutionName = "Resolution";
+	const std::vector<uint8> psd = test::MakePsd(spec);
+	const std::span<const uint8> file(psd);
+	uint64 asked = 0u;
+	uint64 largest = 0u;
+	const auto bytes = [&] (uint64 Offset, uint64 Length, FString& /*Error*/) -> std::optional<std::span<const uint8>>
+	{
+		asked += Length;
+		largest = (std::max)(largest, Length);
+		return file.subspan(static_cast<size_t>(Offset), static_cast<size_t>(Length));
+	};
+	SPsdInfo info;
+	FString error;
+	ASSERT_TRUE(ReadPsdInfo(bytes, psd.size(), info, error)) << error.CStr();
+	EXPECT_TRUE(info.bVersionInfo) << "0x0421 after the 20 MiB block";
+	EXPECT_TRUE(info.HasMergedAlpha());
+	ASSERT_TRUE(info.Compression.has_value()) << "the ranged overload reads the compression field too";
+	EXPECT_EQ(*info.Compression, 1u);
+	EXPECT_LE(largest, uint64 { PsdHeaderBytes });
+	EXPECT_LT(asked, 256u) << "the fields alone, never a block's data";
+
+	SPsdInfo whole;
+	ASSERT_TRUE(ReadPsdInfo(file, psd.size(), whole, error)) << error.CStr();
+	EXPECT_EQ(whole.CompositeOffset, info.CompositeOffset);
+	EXPECT_EQ(whole.LayerCount, info.LayerCount);
+	EXPECT_EQ(whole.Compression, info.Compression);
+	EXPECT_TRUE(Decode(psd).Texels == Expected(spec, true));
+
+	const auto failing = [&] (uint64 Offset, uint64 Length, FString& Error) -> std::optional<std::span<const uint8>>
+	{
+		if (Offset > 1024u * 1024u)
+		{
+			Error = FString("the test's source refuses it");
+			return std::nullopt;
+		}
+		return file.subspan(static_cast<size_t>(Offset), static_cast<size_t>(Length));
+	};
+	EXPECT_FALSE(ReadPsdInfo(failing, psd.size(), info, error));
+	EXPECT_TRUE(error.Contains("the test's source refuses it")) << error.CStr();
+	EXPECT_TRUE(error.Contains("image resource block")) << error.CStr();
+	EXPECT_EQ(info.PrefixBytesNeeded, 0u);
 }
 
 TEST(PsdKernelTest, AFileCutShortInEverySectionFailsWithItsOffset)

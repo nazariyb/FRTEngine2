@@ -5,7 +5,8 @@
 //   then) - RGB, RGBA with a negative layer count, RGB with a saved alpha channel, Grayscale with and without transparency,
 //   16 bits, a count in an Lr16 block - from its header sections alone (ContentHash nullopt), one `variant:<Space>` sub-asset
 //   per Settings.Variants name, and the Texture builder for the image and each variant;
-// - image resources past 64 KiB (an ICC profile) and a composite past the prefix are read through further bounded reads;
+// - image resources past 64 KiB (an ICC profile) and a composite past the prefix are read through further bounded reads, and a
+//   resource block of 17 MiB is passed over (the header sections are read block header by block header);
 // - IMP011 (an error, code IMP011, AnalyzeFailed, the record keeping its texture type) with the fix for every composite the
 //   reader refuses: CMYK, 32 bits, no real composite, a ZIP composite, version 2;
 // - a damaged file (cut short, or an RGB header with two channels, which the build refuses) is AnalyzeFailed with a code-0
@@ -85,11 +86,14 @@ TEST(PsdImporterTest, AnalyzeGivesTheHeaderFactsOfEveryCompositeItReads)
 	test::SPsdSpec lr16 = Spec(3u, 16u, 4u, -3);
 	lr16.bCountInLr16 = true;
 	test::SPsdSpec late = Spec(3u, 8u, 4u, -1, 0u);
-	late.IccBytes = 200u * 1024u;   // the resources past 64 KiB: the prefix grows
+	late.IccBytes = 200u * 1024u;   // the resources past 64 KiB: a range read past the first
 	test::SPsdSpec distant = Spec(3u, 8u, 4u, -1);
-	distant.GlobalMaskBytes = 300u * 1024u;   // the composite past the prefix: its compression read on its own
+	distant.GlobalMaskBytes = 300u * 1024u;   // the composite past the first read: its compression read in a range of its own
 	test::SPsdSpec lr16Far = lr16;
-	lr16Far.GlobalMaskBytes = 150u * 1024u;   // the Lr16 block past the first read: the prefix grows to it
+	lr16Far.GlobalMaskBytes = 150u * 1024u;   // the Lr16 block past the first read: a range read at it
+	test::SPsdSpec ancestors = Spec(3u, 8u, 4u, -1);
+	ancestors.IccBytes = 17u * 1024u * 1024u;   // a resource block past 16 MiB (Photoshop's XMP can be): passed over, never read
+	ancestors.ResolutionName = "Resolution";
 	const struct
 	{
 		const char* Name;
@@ -108,6 +112,7 @@ TEST(PsdImporterTest, AnalyzeGivesTheHeaderFactsOfEveryCompositeItReads)
 		{ "Far.psd", distant, 4, true },
 		{ "Lr16 far.psd", lr16Far, 4, true },
 		{ "Spot.psd", Spec(3u, 8u, 5u, -1), 4, true },
+		{ "Ancestors.psd", ancestors, 4, true },
 	};
 	const CImporterTree tree("Psd tags");
 	for (const auto& c : cases)

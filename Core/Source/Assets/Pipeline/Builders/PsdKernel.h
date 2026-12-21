@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Containers/String.h"
+#include "Functional/FunctionRef.h"
 
 
 /**
@@ -28,7 +29,7 @@
  *
  * Every read is bounds-checked: a truncated file is a failure naming its offset, never a read past the bytes given. Pure -
  * spans in, std::vector out - and a source of the Texture row (Assets/BuilderVersions.inl): the Texture.Psd importer's
- * Analyze reads the header through ReadPsdInfo and CheckPsdSupported, and the Texture builder decodes through
+ * Analyze reads the header through ReadPsdInfo (its ranged reads) and CheckPsdSupported, and the Texture builder decodes through
  * DecodeTextureImage, which sends a file starting with `8BPS` here. Any thread.
  */
 namespace frt::assets
@@ -65,8 +66,8 @@ struct SPsdInfo
 	int32 LayerCount = 0;           // negative: the first alpha channel is the merged result's transparency
 	uint64 CompositeOffset = 0u;    // the composite: its 2-byte compression, then the data
 	std::optional<uint16> Compression;   // read when the bytes given reach it (else the caller reads CompositeOffset's two)
-	// Set (non-zero) by a ReadPsdInfo that failed only because its prefix ends before what it must read next: call again with
-	// at least the file's first PrefixBytesNeeded bytes (a later field may ask again). 0 for every other failure.
+	// Set (non-zero) by a ReadPsdInfo over a prefix that failed only because the prefix ends before what it must read next:
+	// call again with at least the file's first PrefixBytesNeeded bytes (a later field may ask again). 0 for every other failure.
 	uint64 PrefixBytesNeeded = 0u;
 
 	// The colour channels: 1 for Grayscale, 3 otherwise.
@@ -75,14 +76,26 @@ struct SPsdInfo
 	[[nodiscard]] bool HasMergedAlpha () const noexcept { return LayerCount < 0 && Channels > GetColorChannels(); }
 };
 
+// Where ReadPsdInfo gets a PSD's bytes: Length bytes at Offset (ReadPsdInfo checked they lie inside the file), valid until
+// the next call, or an empty optional with OutError saying why they cannot be had. Asked for field by field, at most 12 bytes
+// at a time.
+using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Offset, uint64 Length, FString& OutError)>;
+
 /**
- * The header of a PSD file of FileSize bytes from Prefix, its first bytes (the whole file at most): the header, the colour
- * mode data's length, the image resources walked block by block to resource 0x0421, the layer and mask section's length and
- * its layer count's sign, and the composite's offset - and its compression when Prefix reaches it. A version 2 file stops
- * after the header (CheckPsdSupported refuses it). False with OutError for a file that is no PSD or is damaged (an RGB or
- * Grayscale header with fewer channels than its colour ones, a section or a resource block passing the file's end, with its
- * offset), and with Out.PrefixBytesNeeded set when only a longer prefix
- * is needed (the next field to read lies past it; never past the composite's compression field).
+ * The header of a PSD file of FileSize bytes through Bytes: the header, the colour mode data's length, the image resources
+ * walked block header by block header to resource 0x0421 (a block's data is passed over by its size, never asked for: a
+ * thumbnail, an ICC profile or Photoshop's XMP of any size costs nothing), the layer and mask section's length and its layer
+ * count's sign, the composite's offset and its compression. A version 2 file stops after the header (CheckPsdSupported
+ * refuses it). False with OutError for a file that is no PSD or is damaged (an RGB or Grayscale header with fewer channels
+ * than its colour ones, a section or a resource block passing the file's end, with its offset), or when Bytes fails (its
+ * error, with the field and offset asked for).
+ */
+[[nodiscard]] FRT_CORE_API bool ReadPsdInfo (FPsdBytes Bytes, uint64 FileSize, SPsdInfo& Out, FString& OutError);
+
+/**
+ * ReadPsdInfo over Prefix, the file's first bytes (the whole file at most): the composite's compression only when Prefix
+ * reaches it. A field past Prefix fails the call with Out.PrefixBytesNeeded set: call again with at least the file's first
+ * PrefixBytesNeeded bytes (a later field may ask again; never past the composite's compression field).
  */
 [[nodiscard]] FRT_CORE_API bool ReadPsdInfo (std::span<const uint8> Prefix, uint64 FileSize, SPsdInfo& Out, FString& OutError);
 

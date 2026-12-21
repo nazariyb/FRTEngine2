@@ -109,6 +109,7 @@ struct SPsdSpec
 	uint16 Compression = 1u;        // 0 raw, 1 PackBits RLE; 2 or 3 (ZIP) are written as raw data with that label
 	std::optional<uint8> RealMergedData = uint8 { 1u };   // the version info resource 0x0421's hasRealMergedData; nullopt: none
 	uint32 IccBytes = 0u;           // an ICC profile resource (0x040F) of this many bytes before 0x0421 (past 64 KiB: a long prefix)
+	const char* ResolutionName = "";   // the first resource's (0x03ED) Pascal name: a named block keeps its size after the name
 	uint32 ColorModeDataBytes = 0u; // colour mode data (an Indexed file's 768-byte palette)
 	uint32 GlobalMaskBytes = 0u;    // global layer mask info of this many bytes (pushes the composite past a first read)
 };
