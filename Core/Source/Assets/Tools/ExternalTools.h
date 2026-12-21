@@ -85,7 +85,9 @@ struct SExternalToolCounters
 	uint64 Locates = 0u;         // locate passes (a GetStatus that found no located state, a Reconfigure)
 	uint64 Starts = 0u;          // processes started
 	uint64 StartFailures = 0u;   // processes that ended before a valid hello, or whose hello lacked exporter arguments
-	uint64 Exports = 0u;         // requests answered (exported or failed by the tool)
+	uint64 Exports = 0u;         // the tool's replies: requests answered (exported or failed by the tool), and a determinism
+	                             // check's warm-up export (SToolRequest::bWarmUpIfFresh, decision 24), which a request makes first
+	                             // on a process that has served nothing
 	uint64 Retries = 0u;         // requests sent again to a fresh process after a crash
 	uint64 Kills = 0u;           // processes killed (timeout, hard cancel, idle close past its wait, shutdown)
 	uint64 Timeouts = 0u;        // requests killed by ToolTimeoutSec
