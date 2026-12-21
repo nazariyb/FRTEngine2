@@ -638,6 +638,41 @@ TEST_F(BlenderBridgeTest, AProcessThatIgnoresEofIsKilledAfterTheExitWait)
 	EXPECT_TRUE(test::WaitUntil([] { return CExternalTools::Get().GetCounters().Kills == 1u; }, 5s)) << "killed past its wait";
 }
 
+// Decision 18 [53]: the exit wait after an idle close is each process's own, from its close: two idle processes that
+// ignore EOF are both killed one exit wait after they were closed, not one after the other (the idle thread never blocks
+// on a process's exit). Seen failing: before, the idle thread waited for each in turn, and the second died a whole exit
+// wait after the first (both gone 4 s after the first close).
+TEST_F(BlenderBridgeTest, IdleProcessesThatIgnoreEofAreEachKilledOneExitWaitAfterTheirClose)
+{
+	Configure(2u, 1u);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 2000u;
+	SetToolBridgeTestHooks(std::move(hooks));
+	Fake->Set("ignore-eof", "1");
+	SToolResult a;
+	SToolResult b;
+	EBuildResult answerA = EBuildResult::Failed;
+	EBuildResult answerB = EBuildResult::Failed;
+	{
+		std::jthread first([&] () { answerA = Run(a, 300u); });
+		std::jthread second([&] () { answerB = Run(b, 300u); });
+	}
+	ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
+	ASSERT_EQ(answerB, EBuildResult::Ok) << b.Log.CStr();
+	const std::vector<test::SFakeBlenderSpan> spans = Fake->GetSpans();
+	ASSERT_EQ(spans.size(), 2u);
+	ASSERT_NE(spans[0].ProcessId, spans[1].ProcessId) << "the premise: two processes";
+	ASSERT_TRUE(test::WaitUntil([&] () { return Fake->WaitEof(spans[0].ProcessId, 0ms) || Fake->WaitEof(spans[1].ProcessId, 0ms); }, 30s));
+	const auto firstClose = std::chrono::steady_clock::now();
+	ASSERT_TRUE(WaitGone(spans[0].ProcessId, 30s));
+	ASSERT_TRUE(WaitGone(spans[1].ProcessId, 30s));
+	const auto bothGone = std::chrono::steady_clock::now();
+	EXPECT_LT(bothGone - firstClose, 2900ms) << "each was killed one exit wait (2 s) after its own close";
+	EXPECT_GE(bothGone - firstClose, 1500ms) << "not before its exit wait";
+	EXPECT_TRUE(test::WaitUntil([] { return CExternalTools::Get().GetCounters().Kills == 2u; }, 5s));
+	Fake->Set("ignore-eof", "");
+}
+
 // Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,
 // nothing is retried.
 TEST_F(BlenderBridgeTest, AbortRunningCancelsAnExportInFlightWithinASecond)

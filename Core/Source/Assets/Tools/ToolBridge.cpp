@@ -253,6 +253,13 @@ struct CToolBridge::SImpl
 	uint64 ConfigEpoch = 0u;
 	std::vector<FProcessPtr> Processes;          // listed: starting, idle, busy
 	std::vector<SProcess*> Exiting;              // in Finalize's wait for their exit: an Abort kills them (it ends the wait)
+	// Closed by the idle thread, awaiting their exit until Deadline (then killed): the idle thread's own.
+	struct SRetiring
+	{
+		FProcessPtr Process;
+		FClock::time_point Deadline;
+	};
+	std::vector<SRetiring> Retiring;
 	uint64 AbortEpoch = 0u;
 	uint64 RequestSerial = 0u;
 	uint32 ConsecutiveStartFailures = 0u;
@@ -915,55 +922,69 @@ struct CToolBridge::SImpl
 		{
 			const FClock::time_point now = FClock::now();
 			const auto idleFor = std::chrono::milliseconds(Config.IdleExitMs);
-			std::vector<FProcessPtr> reaped;    // exited or stale while idle
-			std::vector<FProcessPtr> expired;   // idle past IdleExitMs
+			std::vector<FProcessPtr> ended;     // exited, or past their exit wait: finalized now
+			std::vector<FProcessPtr> closing;   // idle and stale, or idle past IdleExitMs: closed now
+			bool bExpired = false;
 			for (const FProcessPtr& process : Processes)
 			{
 				if (process->State != EProcessState::Idle)
 				{
 					continue;
 				}
-				if (process->bExited.load(std::memory_order_acquire) || process->ConfigEpoch != ConfigEpoch)
+				if (process->bExited.load(std::memory_order_acquire))
 				{
-					reaped.push_back(process);
+					ended.push_back(process);
+				}
+				else if (process->ConfigEpoch != ConfigEpoch)
+				{
+					closing.push_back(process);
 				}
 				else if (now - process->IdleSince >= idleFor)
 				{
-					expired.push_back(process);
+					closing.push_back(process);
+					bExpired = true;
 				}
 			}
-			if (!expired.empty())
-			{
 #if FRT_WITH_DEV_TOOLS
+			if (bExpired)
+			{
 				if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnIdleClose)
 				{
 					hooks->OnIdleClose();   // under the dispatch lock: a request made here waits, then starts a new process
 				}
-#endif
-				for (const FProcessPtr& process : expired)
-				{
-					process->Pipe->Close();   // under the dispatch lock (decision 18): the tool reads EOF and exits
-				}
 			}
-			if (!reaped.empty() || !expired.empty())
+#else
+			(void)bExpired;
+#endif
+			// Each closed process's exit wait runs from its own close, and the thread never blocks on one: it is woken by the
+			// process's exit (its watcher) or its deadline, so one that ignores EOF holds no other process's close or kill.
+			const FClock::time_point exitDeadline = now + std::chrono::milliseconds(GetExitWaitMs());
+			for (const FProcessPtr& process : closing)
 			{
-				for (const FProcessPtr& process : reaped)
+				process->Pipe->Close();   // under the dispatch lock (decision 18): the tool reads EOF and exits
+				Unlist(process);
+				Retiring.push_back(SRetiring { process, exitDeadline });
+			}
+			for (const FProcessPtr& process : ended)
+			{
+				Unlist(process);
+			}
+			for (size_t i = 0u; i < Retiring.size(); )
+			{
+				if (Retiring[i].Process->bExited.load(std::memory_order_acquire) || now >= Retiring[i].Deadline)
 				{
-					Unlist(process);
+					ended.push_back(std::move(Retiring[i].Process));
+					Retiring.erase(Retiring.begin() + static_cast<std::ptrdiff_t>(i));
+					continue;
 				}
-				for (const FProcessPtr& process : expired)
-				{
-					Unlist(process);
-				}
+				++i;
+			}
+			if (!ended.empty())
+			{
 				lock.unlock();
-				const uint32 exitWaitMs = GetExitWaitMs();
-				for (const FProcessPtr& process : reaped)
+				for (const FProcessPtr& process : ended)
 				{
-					Finalize(*process, exitWaitMs, true);
-				}
-				for (const FProcessPtr& process : expired)
-				{
-					Finalize(*process, exitWaitMs, true);
+					Finalize(*process, 0u, true);   // exited: its code and lines; past its exit wait: killed (a kill counted)
 				}
 				lock.lock();
 				continue;
@@ -976,6 +997,10 @@ struct CToolBridge::SImpl
 					const FClock::time_point due = process->IdleSince + idleFor;
 					next = next ? (std::min)(*next, due) : due;
 				}
+			}
+			for (const SRetiring& retiring : Retiring)
+			{
+				next = next ? (std::min)(*next, retiring.Deadline) : retiring.Deadline;
 			}
 			if (next)
 			{
@@ -1482,6 +1507,11 @@ void CToolBridge::Shutdown ()
 		{
 			process->bListed = false;
 		}
+		for (SImpl::SRetiring& retiring : s.Retiring)
+		{
+			processes.push_back(std::move(retiring.Process));   // closed already: its wait goes on below
+		}
+		s.Retiring.clear();
 		idle = std::move(s.IdleThread);
 	}
 	s.IdleWake.notify_all();
@@ -1502,10 +1532,11 @@ void CToolBridge::Shutdown ()
 			pipe->Close();
 		}
 	}
-	const uint32 exitWaitMs = GetExitWaitMs();
+	// One exit wait for all of them, from their closes together (not one wait after another).
+	const FClock::time_point deadline = FClock::now() + std::chrono::milliseconds(GetExitWaitMs());
 	for (const FProcessPtr& process : processes)
 	{
-		s.Finalize(*process, exitWaitMs, true);
+		s.Finalize(*process, MillisecondsUntil(deadline), true);
 	}
 	const std::lock_guard lock(s.Mutex);
 	s.RemoveHostDirectoryIfEmpty();
