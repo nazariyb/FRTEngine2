@@ -1105,7 +1105,9 @@ CToolBridge::~CToolBridge ()
 	{
 		return;   // nothing runs: a bridge that was shut down, or never ran
 	}
+#if FRT_WITH_DEV_TOOLS
 	const size_t processes = s.Processes.size() + s.Retiring.size();
+#endif
 	for (const FProcessPtr& process : s.Processes)
 	{
 		if (process->State == EProcessState::Idle && process->Pipe && !process->bExited.load(std::memory_order_acquire))
