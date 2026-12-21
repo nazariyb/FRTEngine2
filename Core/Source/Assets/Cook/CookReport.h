@@ -47,6 +47,11 @@ struct SCookReportAsset
 	uint64 FileBytes = 0u;   // its chunk file
 	FString Instigator;      // the first instigator chain ("AllIncluded", "Always (Config/Assets.yml:4)", ...)
 	FString RuleSource;      // where its cook rule came from ("default", "Config/Assets.yml:4 (rule 2)", a meta)
+	// M9c decision 41: the external tool's version its Translate step was keyed with (the KeyBlob's Tool record,
+	// CBuildService::GetTranslateToolVersion), for a main asset of a tool importer; empty otherwise, and then not written, so a
+	// report without a tool-built asset stays byte-identical (no CookReportFormat bump: a reader that does not know the key
+	// ignores it).
+	FString ToolVersion;
 };
 
 struct SCookReportRaw

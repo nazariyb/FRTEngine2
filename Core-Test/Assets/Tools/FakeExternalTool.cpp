@@ -247,6 +247,7 @@ void CFakeExternalTool::Abort ()
 void CFakeExternalTool::Shutdown ()
 {
 	const std::lock_guard lock(Mutex);
+	++Shutdowns;
 	bProcessRunning = false;
 	ProcessExports = 0u;
 }
@@ -342,6 +343,12 @@ uint32 CFakeExternalTool::GetExports () const
 {
 	const std::lock_guard lock(Mutex);
 	return ExportsMade;
+}
+
+uint32 CFakeExternalTool::GetShutdowns () const
+{
+	const std::lock_guard lock(Mutex);
+	return Shutdowns;
 }
 
 bool CFakeExternalTool::IsProcessRunning () const

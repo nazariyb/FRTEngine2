@@ -292,6 +292,15 @@ public:
 	 * the scheduler resolves a step runs it at the next commit point outside that. Null removes it. Main thread.
 	 */
 	void SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook);
+	/**
+	 * The version of the external tool whose export Record's Translate result was built from, as BuildState last recorded it
+	 * (M9c decision 41, [32]): the "Version" field of the "Tool" record (MakeKeyBlob, decision 23) in the KeyBlob of the
+	 * record's Translate step { record GUID, TranslateBuilder } - this run's commit, or the log's entry the service read at
+	 * its start. nullopt for a record the registry does not hold or a sub-entry, one whose importer names no external tool
+	 * or has no Translate step, a step never recorded, or a recorded KeyBlob without a Tool record. The cook's
+	 * CookReport.json reads it for each cooked main asset of a tool importer (Cooker.cpp). Main thread.
+	 */
+	[[nodiscard]] std::optional<FString> GetTranslateToolVersion (SAssetId64 Record) const;
 
 	// ---- Exit (decision 6) ----
 	void Quiesce ();

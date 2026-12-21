@@ -38,7 +38,7 @@
  *   export dropped (it moves the nondeterministic and leaky bytes on), the second its answer - and its Log says so;
  * - counters: Starts (processes started: the first request's, a bFreshProcess request's, EnsureIdentity's when none runs, a
  *   crash's retry, a failed start's two attempts), Runs (requests), Exports (exports made: a warm-up's too, a failed one's
- *   too), Locates.
+ *   too), Locates, Shutdowns (Shutdown calls).
  * A process is a flag: it starts on demand and ends with a crash, a start failure, Abort or Shutdown.
  */
 namespace frt::test
@@ -104,6 +104,9 @@ public:
 	[[nodiscard]] uint32 GetLocates () const;
 	// Exports made: one per request that reached an export, two for one whose warm-up ran (bWarmUpIfFresh).
 	[[nodiscard]] uint32 GetExports () const;
+	// Shutdown calls (CExternalTools::Shutdown forwards to the seam's tool): how a host's teardown is told from the
+	// AbortRunning its drain makes first, which ends the fake's process too.
+	[[nodiscard]] uint32 GetShutdowns () const;
 	[[nodiscard]] bool IsProcessRunning () const;
 	// The requests it ran, in order (copies of Source, Settings and the flags).
 	[[nodiscard]] std::vector<assets::SToolRequest> GetRequests () const;
@@ -136,6 +139,7 @@ private:
 	uint32 Runs = 0u;
 	uint32 Locates = 0u;
 	uint32 ExportsMade = 0u;               // GetExports
+	uint32 Shutdowns = 0u;                 // GetShutdowns
 	uint32 ExportCounter = 0u;             // every export, for the nondeterministic byte
 	std::vector<assets::SToolRequest> Requests;
 };

@@ -1065,6 +1065,36 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheKeyAndTheResultDiscardsIt
 	EXPECT_TRUE(HasBytes(entry->KeyBlob, updated.Version.View())) << "keyed with the identity that answered";
 }
 
+// GetTranslateToolVersion (M9c decision 41, [32]: the cook report's toolVersion) reads the Tool record of the record's Translate
+// KeyBlob: nothing before the step ran, the fake's version once it committed, and from a new service the version BuildState
+// recorded - not the tool's now, after an update that rebuilt nothing yet; nothing for a record whose importer names no tool.
+// Seen failing with the record's "Name" field read in place of its "Version" ("FakeTool").
+TEST_F(BuildServiceToolTest, GetTranslateToolVersionReadsTheVersionItsTranslateStepWasKeyedWith)
+{
+	WriteContent("Текстури/Інша.timg", "another record");
+	AddModel("Бриг", "5e7a9c1d3f5b47e1d3f5b7c9e1a3c5d7");
+	StartRegistry();
+	const SAssetId64 brig = IdOf("/Project/Моделі/Бриг.toolmodel");
+	const SAssetId64 image = IdOf("/Project/Текстури/Інша.timg");
+	const FString built = Tool.GetIdentity().Version;
+	{
+		CBuildService& service = MakeService();
+		EXPECT_FALSE(service.GetTranslateToolVersion(Model).has_value()) << "not built yet";
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+		EXPECT_EQ(service.GetTranslateToolVersion(Model).value_or(FString()), built);
+		EXPECT_FALSE(service.GetTranslateToolVersion(brig).has_value()) << "its Translate step never ran";
+		ASSERT_EQ(service.EnsureNow(image, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
+		EXPECT_FALSE(service.GetTranslateToolVersion(image).has_value()) << "its importer names no tool";
+	}
+	EndServices();
+	assets::SToolIdentity updated = Tool.GetIdentity();
+	updated.Version = "1.0.4 444444444444 fake_exporter 1.0.4";
+	Tool.SetIdentity(updated);
+	Relocate();
+	const CBuildService& next = MakeService();
+	EXPECT_EQ(next.GetTranslateToolVersion(Model).value_or(FString()), built) << "the version BuildState recorded, from the log";
+}
+
 // Two consecutive discards fail the step with "the source kept changing while the tool ran", which BuildState does not keep
 // (the next plan asks the tool again). Seen failing with every discard planned again (a third export, Ready).
 TEST_F(BuildServiceToolTest, TwoConsecutiveDiscardsFailTheStepWithTheSourceKeptChanging)

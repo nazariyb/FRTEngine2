@@ -3406,9 +3406,9 @@ std::vector<FString> ToolCounterLines (const test::CLogCapture& Capture)
 // StartUp configures the process's tools from the config - -Tools:BlenderExe= (a command line's override, here the config's),
 // ToolIdleExitSec, ToolTimeoutSec - and the stage's DDC root, with one Blender process whatever was configured before (3
 // here, as AssetTool may); ShutDown stops a tool's running process and logs the counters line once, its values the tools'
-// counters then. Seen failing with the stage's Configure removed (BlenderProcesses 3, the exe empty). ShutDown's
-// CExternalTools::Shutdown is not told apart from the AbortRunning its drain makes first, which ends the fake's process too
-// (the fake counts no Shutdown call: R's result asks S0's file for one).
+// counters then. Seen failing with the stage's Configure removed (BlenderProcesses 3, the exe empty), and with ShutDown's
+// CExternalTools::Shutdown removed (the fake's Shutdown count 0: the AbortRunning its drain makes first ends the fake's
+// process too, so only the count tells them apart).
 TEST_F(AssetStageTest, TheStageConfiguresTheToolsFromTheConfigAndItsDdcAndShutsThemDownAtExit)
 {
 	SToolSettings before;
@@ -3436,8 +3436,10 @@ TEST_F(AssetStageTest, TheStageConfiguresTheToolsFromTheConfigAndItsDdcAndShutsT
 	ASSERT_TRUE(CExternalTools::Get().EnsureIdentity("FakeTool").has_value());
 	ASSERT_TRUE(fake.IsProcessRunning()) << "the premise: a process of the tool runs";
 	test::CLogCapture capture;
+	ASSERT_EQ(fake.GetShutdowns(), 0u);
 	World->Exit();
 	EXPECT_FALSE(fake.IsProcessRunning()) << "stopped at the stage's shutdown";
+	EXPECT_EQ(fake.GetShutdowns(), 1u) << "the stage's ShutDown stopped the tools (CExternalTools::Shutdown)";
 	const SExternalToolCounters counters = CExternalTools::Get().GetCounters();
 	const std::vector<FString> lines = ToolCounterLines(capture);
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();

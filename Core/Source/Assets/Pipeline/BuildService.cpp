@@ -367,8 +367,9 @@ bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
 /**
  * The bytes of the KeyBlob's root field Name when it is a record (a nested Record's encoding: its field count, then its
  * fields), as a view into Blob; nullopt when Blob has no such record or does not parse. The one reader of a KeyBlob's
- * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47): the fast path takes a recorded
- * entry's "Settings" record with it (decision 25), and MakeKeyBlob finds where that record goes.
+ * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47), with FindKeyRecordString below for a
+ * field of the record it finds: the fast path takes a recorded entry's "Settings" record with it (decision 25), MakeKeyBlob
+ * finds where that record goes, and the cook report reads the "Tool" record's version (M9c decision 41).
  */
 std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
 {
@@ -395,6 +396,42 @@ std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> 
 			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
 		{
 			return Blob.subspan(start, reader.GetPosition() - start);
+		}
+	}
+	return std::nullopt;
+}
+
+// The text of the Str field Name in a record FindKeyBlobRecord gave (its field count, then its fields); nullopt when the
+// record has no such field or does not parse (CBuildService::GetTranslateToolVersion's "Version", M9c decision 41).
+std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStringView Name)
+{
+	CByteReader reader(Record);
+	uint64 count = 0u;
+	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	{
+		return std::nullopt;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!reader.ReadU8(type) || !reader.ReadSized(name))
+		{
+			return std::nullopt;
+		}
+		if (type == static_cast<uint8>(EKeyFieldType::Str)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			std::span<const uint8> text;
+			if (!reader.ReadSized(text))
+			{
+				return std::nullopt;
+			}
+			return FString(FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size())));
+		}
+		if (!SkipKeyValue(reader, type, 1u))
+		{
+			return std::nullopt;
 		}
 	}
 	return std::nullopt;
@@ -5768,6 +5805,31 @@ void CBuildService::SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Reco
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
 	Impl->TranslateReadyHook = std::move(Hook);
+}
+
+std::optional<FString> CBuildService::GetTranslateToolVersion (SAssetId64 Record) const
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	const CRegistryView& view = Impl->Desc.Registry->Live();
+	const std::optional<SRecordId> record = view.Find(Record);
+	SAssetData data;
+	if (!record || !view.GetRecord(*record, data) || data.Id.SubId != 0u)
+	{
+		return std::nullopt;
+	}
+	const SImporterDesc* const importer = FindImporter(view.GetImporterName(*record));
+	const FString translateBuilder = importer != nullptr ? GetTranslateBuilder(*importer) : FString();
+	if (importer == nullptr || GetExternalTool(*importer).IsEmpty() || translateBuilder.IsEmpty())
+	{
+		return std::nullopt;
+	}
+	const auto entry = Impl->Entries.find(SBuildStepId { data.Id.Guid.ToString(), translateBuilder, FString(), FString() }.ToString());
+	if (entry == Impl->Entries.end())
+	{
+		return std::nullopt;
+	}
+	const std::optional<std::span<const uint8>> tool = FindKeyBlobRecord(entry->second.KeyBlob, "Tool");
+	return tool ? FindKeyRecordString(*tool, "Version") : std::nullopt;
 }
 
 EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)

@@ -13,7 +13,8 @@
 // ToolLabelIndex's stat key, which piece S writes at the Translate's commit). The importer's Translate reads the source and
 // records its "label <name>" lines there - or fails, while ToolRecordsState().bTranslateFails is set or for a "fail" line -
 // so an EnsureTranslate followed by a re-analysis gives the record its labels. It names no builds (GetBuilds empty): the
-// cases plan, translate and analyze, and build nothing. Its counters (Analyzes, Translates) say what ran. Dev builds only.
+// cases plan, translate and analyze, and build nothing - unless bMainBuild names Core's Raw builder for the main asset (a
+// cook's member: the cook report's toolVersion case). Its counters (Analyzes, Translates) say what ran. Dev builds only.
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +30,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -61,6 +63,9 @@ struct SToolRecordsState
 	// While set, a hit also declares the record's own hard edge to each part (an importer's AddOwnSubAssetEdge: "<file>#part:
 	// <name>", field "Parts"), as a model declares its meshes and materials.
 	std::atomic<bool> bOwnEdges { false };
+	// While set, GetBuilds names Core's Raw builder for the main asset, so a cook builds and cooks it (M9c decision 41's
+	// toolVersion in CookReport.json).
+	std::atomic<bool> bMainBuild { false };
 
 	void Reset () noexcept
 	{
@@ -72,6 +77,7 @@ struct SToolRecordsState
 		bHoldAnalyze.store(false);
 		AnalyzesHeld.store(0u);
 		bOwnEdges.store(false);
+		bMainBuild.store(false);
 	}
 };
 
@@ -228,8 +234,12 @@ public:
 		return true;
 	}
 
-	void GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& /*Out*/) const override
+	void GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& Out) const override
 	{
+		if (ToolRecordsState().bMainBuild.load(std::memory_order_acquire))
+		{
+			Out.push_back(assets::SBuildRequest { assets::RawBuilderName, 0u });
+		}
 	}
 
 	assets::EBuildResult Translate (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/, assets::SBuildOutputs& Out) const override
