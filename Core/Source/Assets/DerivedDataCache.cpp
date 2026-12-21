@@ -13,6 +13,7 @@
 #include "Hash/Compression.h"
 #include "Log/Log.h"
 #include "Platform/BlockingFileReader.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Random.h"
 #include "Profiler/CpuProfiler.h"
@@ -74,6 +75,8 @@ constexpr FStringLiteral ManifestsDir = "Manifests";
 constexpr FStringLiteral RecordsDir = "Records";
 constexpr FStringLiteral ValuesDir = "Values";
 constexpr FStringLiteral TmpDir = "Tmp";
+// The external-tool bridge's directories below Tmp/ (M9c decision 19): Tmp/Tools/<host pid>-<host start time, hex>/p<n>/.
+constexpr FStringLiteral ToolsTmpDir = "Tools";
 constexpr FStringLiteral AccessDir = "Access";
 constexpr FStringLiteral FormatFile = "FORMAT";
 constexpr FStringLiteral ToolVerdictsFile = "ToolVerdicts.txt";
@@ -1749,10 +1752,24 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 	// is over an hour old too (M9c decision 19: the external-tool bridge's process and export directories under Tmp/Tools/,
 	// which a crashed host leaves; a live bridge deletes its own). A directory's time is read before anything in it goes, so
 	// an empty one a bridge just made, or one a file younger than an hour keeps, stays; a link is never followed or deleted.
+	// A live host's directory, Tmp/Tools/<host pid>-<start time>/, is never entered: its processes' temp/, user/ and export/
+	// are theirs however long they sat unchanged (Blender's TEMP and user resources), so only a host that is gone leaves
+	// anything to collect - a pid another process took since keeps a crashed host's leftovers until that one ends too.
 	const auto removeDirectory = [&result] (const std::filesystem::path& Path)
 	{
 		std::error_code ec;
 		return result.bDryRun || (std::filesystem::remove(Path, ec) && !ec);   // fails, and keeps it, unless it is empty
+	};
+	const std::filesystem::path toolsDir = GetTmpDir() / ToolsTmpDir.ToPath();
+	const auto isLiveHost = [&toolsDir] (const std::filesystem::path& Directory, FStringView Name)
+	{
+		if (Directory != toolsDir)
+		{
+			return false;
+		}
+		FStringView rest = Name;
+		const std::optional<uint32> pid = rest.ConsumeToken('-').TryParse<uint32>();
+		return pid.has_value() && platform::IsProcessAlive(*pid);
 	};
 	const auto collectTmp = [&] (const auto& Self, const std::filesystem::path& Directory) -> bool
 	{
@@ -1761,7 +1778,7 @@ SDdcGcResult CDerivedDataCache::CollectGarbage (uint64 MaxBytes, std::span<const
 		const bool bListed = ListDirectory(Directory, [&] (const platform::SDirectoryEntry& Entry)
 		{
 			std::filesystem::path path = Directory / Entry.Name.ToPath();
-			if (Entry.bReparsePoint)
+			if (Entry.bReparsePoint || (Entry.Stat.bDirectory && isLiveHost(Directory, Entry.Name)))
 			{
 				bEmpty = false;
 			}

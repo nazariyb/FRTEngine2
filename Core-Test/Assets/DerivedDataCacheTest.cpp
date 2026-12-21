@@ -15,7 +15,8 @@
 // DeleteRecordIfDamaged deletes only what is damaged (M8 XF5), and only while it is still the file it
 // judged; a put keeps a file only while it is still there once touched.
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
-// a writer just reused, and removes the Tmp/ directories its leftover rule leaves empty (M9c: the tool bridge's);
+// a writer just reused, and removes the Tmp/ directories its leftover rule leaves empty (M9c: the tool bridge's), never a
+// live host's;
 // ToolVerdicts.txt takes a verdict as one whole line, once, and two hosts appending one at once leave it read once
 // (M9c decision 24); Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
@@ -44,6 +45,7 @@
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 #include "Project/UserRegistry.h"
 
 #include <Windows.h>
@@ -1380,11 +1382,12 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionDeletesOnlyOldLeftovers)
 TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLeftoverRuleLeaves)
 {
 	const std::filesystem::path tools = Ddc.GetTmpDir() / "Tools";
-	const std::filesystem::path host = tools / "1234-1d9c2b3a4f5e6070";
+	// Hosts that are gone: no process ever has these ids (Windows' are multiples of 4 far below them).
+	const std::filesystem::path host = tools / "4294967292-1d9c2b3a4f5e6070";
 	const std::filesystem::path old = host / "p1" / "export" / "7" / "export.gltf";
 	const std::filesystem::path young = host / "p1" / "temp" / "blender_1234" / "young.tmp";
 	const std::filesystem::path emptyOld = host / "p2";
-	const std::filesystem::path emptyYoung = tools / "5678-2e0d3c4b5a6f7081" / "p1" / "export";
+	const std::filesystem::path emptyYoung = tools / "4294967288-2e0d3c4b5a6f7081" / "p1" / "export";
 	ASSERT_TRUE(platform::WriteFileBytes(old, RandomBytes(10u, 1u)));
 	ASSERT_TRUE(platform::WriteFileBytes(young, RandomBytes(10u, 2u)));
 	std::error_code ec;
@@ -1413,6 +1416,44 @@ TEST_F(DerivedDataCacheTest, GarbageCollectionRemovesTheEmptyTmpDirectoriesItsLe
 	EXPECT_TRUE(std::filesystem::exists(host / "p1")) << "a directory above a young file";
 	EXPECT_TRUE(std::filesystem::exists(emptyYoung)) << "an empty directory made less than an hour ago";
 	EXPECT_TRUE(std::filesystem::exists(Ddc.GetTmpDir()));
+}
+
+// A live host's tool directory (Tmp/Tools/<host pid>-<start time>/, here this process's) is never entered: its process's
+// temp/, user/ and export/ stay however long they sat empty and unchanged (Blender's TEMP and user resources while it runs),
+// and so does the host directory, while a gone host's are collected beside it. Seen failing with the live host's directories
+// collected as any others (p1/temp, p1/user, p1/export and p1 deleted).
+TEST_F(DerivedDataCacheTest, GarbageCollectionNeverEntersALiveHostsToolDirectory)
+{
+	const std::filesystem::path tools = Ddc.GetTmpDir() / "Tools";
+	const std::filesystem::path live = tools / FString::Format("{}-{:x}", platform::GetCurrentProcessId(),
+		static_cast<uint64>(platform::GetProcessStartTime())).ToPath();
+	const std::filesystem::path gone = tools / "4294967284-3f1e4d5c6b7a8092";
+	std::error_code ec;
+	for (const std::filesystem::path& host : { live, gone })
+	{
+		for (const char* directory : { "temp", "user", "export" })
+		{
+			ASSERT_TRUE(std::filesystem::create_directories(host / "p1" / directory, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
+		}
+	}
+	for (const std::filesystem::path& host : { live, gone })
+	{
+		for (const char* directory : { "temp", "user", "export" })
+		{
+			AgeFile(host / "p1" / directory, 2h);
+		}
+		AgeFile(host / "p1", 2h);
+		AgeFile(host, 2h);
+	}
+
+	const SDdcGcResult result = Ddc.CollectGarbage(1ull << 40u);
+	EXPECT_EQ(result.TmpDirectoriesDeleted, 5u) << "the gone host's three, its p1 and itself";
+	for (const char* directory : { "temp", "user", "export" })
+	{
+		EXPECT_TRUE(std::filesystem::exists(live / "p1" / directory)) << directory;
+	}
+	EXPECT_FALSE(std::filesystem::exists(gone));
+	EXPECT_TRUE(std::filesystem::exists(tools)) << "a directory above a live host's";
 }
 
 // ---------------- Tool verdicts (§7.7 rule 5; M9c decision 24) ----------------

@@ -504,7 +504,9 @@ public:
 	 * never pulled from under it. A directory below Tmp/ (M9c decision 19: the external-tool bridge's
 	 * process and export directories, Tmp/Tools/<host>/p<n>/...: a crashed host's leftovers) goes once
 	 * that rule has left it empty and its own last change is over an hour old too, so a directory with a
-	 * file younger than an hour, or one a live bridge just made, stays; Tmp/ itself stays. A writer that
+	 * file younger than an hour, or one a live bridge just made, stays; a live host's directory
+	 * (Tmp/Tools/<host pid>-<start time>/, the pid alive) is never entered, since its processes' temp/,
+	 * user/ and export/ are in use however long they sat unchanged; Tmp/ itself stays. A writer that
 	 * reuses a value already in the store refreshes its write time before writing the record that names
 	 * it, and a value whose time changed since the walk is
 	 * kept, so a record written while a collection runs keeps its values (a lost race in the last
