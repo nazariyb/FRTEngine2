@@ -4426,7 +4426,10 @@ bool CAssetRegistry::RequestAnalyze (FStringView MountPath)
 uint32 CAssetRegistry::RequestAnalyzeImporter (FStringView Importer)
 {
 	SImpl& impl = *Impl;
-	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced || Importer.IsEmpty())
+	// While the snapshots load, a worker owns the store (SubmitLoad): its live view is not the owner thread's to walk. Nothing
+	// is asked then; the scan that follows the load puts every file through the conversion, whose tool term (CToolTerms)
+	// analyzes again each record of the other availability.
+	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced || impl.bLoading || Importer.IsEmpty())
 	{
 		return 0u;
 	}
