@@ -53,9 +53,13 @@ struct SToolRecordsState
 {
 	std::atomic<uint32> Analyzes { 0u };
 	std::atomic<uint32> Translates { 0u };
-	std::atomic<uint32> SourcesRead { 0u };          // Translates that have read their source (before their delay)
+	std::atomic<uint32> SourcesRead { 0u };          // Translates that have read their source (before their hold)
 	std::atomic<bool> bTranslateFails { false };
-	std::atomic<uint32> TranslateDelayMs { 0u };     // after the source is read: an export in flight of the bytes it read
+	// While set, a Translate that has read its source waits until the case clears it (at most 60 s, so a regression fails
+	// instead of hanging): an export in flight of the bytes it read, which the case lets go of - an event, never a delay
+	// (log decision 22). TranslatesHeld: those waiting now.
+	std::atomic<bool> bHoldTranslate { false };
+	std::atomic<uint32> TranslatesHeld { 0u };
 	// While set, an Analyze that has asked its tool's status waits (at most 10 s) before it returns: a case changes the
 	// tool's availability under an analysis that saw the other one.
 	std::atomic<bool> bHoldAnalyze { false };
@@ -73,7 +77,8 @@ struct SToolRecordsState
 		Translates.store(0u);
 		SourcesRead.store(0u);
 		bTranslateFails.store(false);
-		TranslateDelayMs.store(0u);
+		bHoldTranslate.store(false);
+		TranslatesHeld.store(0u);
 		bHoldAnalyze.store(false);
 		AnalyzesHeld.store(0u);
 		bOwnEdges.store(false);
@@ -248,9 +253,15 @@ public:
 		state.Translates.fetch_add(1u, std::memory_order_acq_rel);
 		const std::span<const uint8> source = Context.ReadSource();
 		state.SourcesRead.fetch_add(1u, std::memory_order_acq_rel);
-		if (const uint32 delay = state.TranslateDelayMs.load(std::memory_order_acquire); delay != 0u)
+		if (state.bHoldTranslate.load(std::memory_order_acquire))
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+			state.TranslatesHeld.fetch_add(1u, std::memory_order_acq_rel);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+			while (state.bHoldTranslate.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			state.TranslatesHeld.fetch_sub(1u, std::memory_order_acq_rel);
 		}
 		const FStringView text(reinterpret_cast<const char*>(source.data()), static_cast<uint32>(source.size()));
 		if (state.bTranslateFails.load(std::memory_order_acquire) || text.StartsWith("fail\n") || text.Contains("\nfail\n"))

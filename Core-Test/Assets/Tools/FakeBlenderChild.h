@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "BuildConfig.h"
@@ -27,6 +28,8 @@
  *   hash-randomization=<n> (default: 0 when PYTHONHASHSEED is 0, else 1);
  * - crash-exports=<exports> (an access violation), hang-exports=<exports> (sleeps until killed), fail-exports=<exports>
  *   (a failed reply), wrong-id-exports=<exports> (a reply naming another request: a protocol error);
+ * - hold-exports=<exports> (after it arrived - exporting-<id>, its span's start - it writes held-<export> with its pid and
+ *   waits until the test lets it through: release-<export> or release-all; log decision 22's events instead of delays),
  * - late-log-exports=<exports> (writes the reply first, then 300 ms later a last line on each stream and the markers),
  *   ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
  *   exits), temp-write=1 (writes into its TEMP during each export), nondeterministic=1 (the export's index in its bytes);
@@ -72,6 +75,13 @@ public:
 
 	[[nodiscard]] uint32 GetStarts () const;
 	[[nodiscard]] uint32 GetExports () const;
+	// hold-exports: lets the held export Export through, or every held one (and every later one) for good.
+	void Release (uint32 Export) const;
+	void ReleaseAll () const;
+	// The exports that reached their hold (the held-<export> records, which stay after a release), (export, pid) by export;
+	// and the wait until Count of them did.
+	[[nodiscard]] std::vector<std::pair<uint32, uint32>> GetHeld () const;
+	[[nodiscard]] bool WaitHeld (uint32 Count, std::chrono::milliseconds Timeout = std::chrono::seconds(60)) const;
 	// The arguments and environment start Start (1-based) recorded.
 	[[nodiscard]] std::optional<FString> ReadLaunch (uint32 Start) const;
 	// Waits until request Id has arrived at a fake (exporting-<id>); its pid, or nullopt after Timeout.

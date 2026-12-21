@@ -182,8 +182,11 @@ TEST_F(ExternalToolsTest, ShutdownEndsEveryProcess)
 	SToolResult b;
 	EBuildResult answerA = EBuildResult::Failed;
 	EBuildResult answerB = EBuildResult::Failed;
-	std::jthread first([&] () { SToolRequest request = MakeRequest(Source); request.DebugDelayMs = 800u; answerA = tools.Run(request, a); });
-	std::jthread second([&] () { SToolRequest request = MakeRequest(Source); request.DebugDelayMs = 800u; answerB = tools.Run(request, b); });
+	fake.Set("hold-exports", "1,2");   // both in flight at once, so two processes (log decision 22: not a delay)
+	std::jthread first([&] () { answerA = tools.Run(MakeRequest(Source), a); });
+	std::jthread second([&] () { answerB = tools.Run(MakeRequest(Source), b); });
+	ASSERT_TRUE(fake.WaitHeld(2u)) << "two exports at once";
+	fake.ReleaseAll();
 	first.join();
 	second.join();
 	ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
@@ -261,8 +264,8 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 	bridge->Configure(config);
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Failed;
-	SToolRequest request = MakeRequest(Source);
-	request.DebugDelayMs = 1500u;
+	const SToolRequest request = MakeRequest(Source);
+	fake.Set("hold-exports", "1");   // its reply comes only once the case lets it (log decision 22: not a delay)
 	CToolBridge* const raw = bridge.get();
 	std::thread worker([&] () { answer = raw->Run(request, result); });
 	ASSERT_TRUE(fake.WaitAnyExporting().has_value());
@@ -279,6 +282,7 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 	});
 	const bool bAtOnce = test::WaitUntil([&] () { return bDestroyed.load(); }, 5s);
 	ResumeThread(thread);   // the worker goes on, on the leaked state
+	fake.ReleaseAll();
 	destroyer.join();
 	worker.join();
 	EXPECT_TRUE(bAtOnce) << "the destructor waited for the parked worker";
@@ -293,7 +297,8 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
 		WaitForSingleObject(process, 10000u);
 		CloseHandle(process);
 	}
-	EXPECT_TRUE(test::WaitUntil([&] () { return !std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc)); }, 10s))
+	// exists' error_code form: a folder whose delete is pending answers "access denied" (the wait goes on), never an exception.
+	EXPECT_TRUE(test::WaitUntil([&] () { std::error_code ec; return !std::filesystem::exists(CToolBridge::GetHostDirectory(Ddc), ec) && !ec; }, 10s))
 		<< "the leaked bridge's idle thread deleted the ended process's directory";
 }
 

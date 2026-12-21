@@ -337,18 +337,21 @@ TEST_F(BlenderBridgeTest, ARequestsLogHoldsItsLinesThatCameAfterItsReply)
 }
 
 // The row's "a Blender restart mid-session loses no request" (decision 18): a kill during an export retries it once in a
-// fresh process, and the three requests made after it are served.
+// fresh process, and the three requests made after it are served. The first export is held (hold-exports) until the kill:
+// no delay decides that the kill comes during it (log decision 22).
 TEST_F(BlenderBridgeTest, AKillDuringAnExportRetriesOnceAndTheRequestsAfterItComplete)
 {
+	Fake->Set("hold-exports", "1");
 	std::vector<SToolResult> results(4u);
 	std::vector<EBuildResult> answers(4u, EBuildResult::Failed);
 	std::jthread caller([&] ()
 	{
 		for (size_t i = 0u; i < results.size(); ++i)
 		{
-			answers[i] = Run(results[i], i == 0u ? 1500u : 0u);
+			answers[i] = Run(results[i]);
 		}
 	});
+	ASSERT_TRUE(Fake->WaitHeld(1u)) << "the first export is in flight";
 	const std::optional<uint64> first = Fake->WaitAnyExporting();
 	ASSERT_TRUE(first.has_value());
 	EXPECT_EQ(CExternalTools::Get().KillProcessesForTest(), 1u);
@@ -368,12 +371,14 @@ TEST_F(BlenderBridgeTest, AKillDuringAnExportRetriesOnceAndTheRequestsAfterItCom
 	EXPECT_EQ(Fake->GetStarts(), 2u);
 }
 
-// Decision 18: a second crash of one request fails it, with bCrashed and both processes' last lines.
+// Decision 18: a second crash of one request fails it, with bCrashed and both processes' last lines. Each export is held
+// until its kill (log decision 22).
 TEST_F(BlenderBridgeTest, TwoKillsInOneRequestFailItWithBothProcessesLastLines)
 {
+	Fake->Set("hold-exports", "1,2");
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
-	std::jthread caller([&] () { answer = Run(result, 2000u); });
+	std::jthread caller([&] () { answer = Run(result); });
 	std::vector<uint32> killed;
 	for (int kill = 0; kill < 2; ++kill)
 	{
@@ -590,8 +595,9 @@ TEST_F(BlenderBridgeTest, ARequestOfAnExecutableReconfiguredAwayLeavesTheNewStat
 	ASSERT_TRUE(before.bAvailable) << before.Reason.CStr();
 	SToolResult old;
 	EBuildResult answer = EBuildResult::Failed;
-	std::jthread caller([&] () { answer = Run(old, 1500u); });
-	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	Fake->Set("hold-exports", "1");   // the old request runs until the Reconfigure is done (log decision 22)
+	std::jthread caller([&] () { answer = Run(old); });
+	ASSERT_TRUE(Fake->WaitHeld(1u));
 	SToolLocatorRoots roots = Fake->MakeRoots();
 	roots.ExeOverride = link / exe.filename();
 	roots.Versions = { { roots.ExeOverride, platform::SFileVersion { 4u, 5u, 0u, 0u } } };
@@ -599,6 +605,7 @@ TEST_F(BlenderBridgeTest, ARequestOfAnExecutableReconfiguredAwayLeavesTheNewStat
 	const SToolStatus reconfigured = tools.GetStatus("Blender");
 	ASSERT_TRUE(reconfigured.bAvailable) << reconfigured.Reason.CStr();
 	ASSERT_NE(reconfigured.Exe, before.Exe) << "the premise: another executable";
+	Fake->ReleaseAll();
 	caller.join();
 	ASSERT_EQ(answer, EBuildResult::Ok) << old.Log.CStr();
 	EXPECT_EQ(old.Identity.Exe, before.Exe) << "the old request's identity names its own executable";
@@ -693,7 +700,8 @@ TEST_F(BlenderBridgeTest, AnIdleProcessExitsAtItsDeadline)
 	ASSERT_TRUE(WaitGone(*pid));
 	EXPECT_GE(std::chrono::steady_clock::now() - replied, 500ms) << "not before its idle time";
 	EXPECT_EQ(Counters().Kills, 0u) << "it exited on EOF";
-	EXPECT_TRUE(test::WaitUntil([&] { return !std::filesystem::exists(HostDir(Ddc)); }, 10s)) << "its directories went";
+	// exists' error_code form: a folder whose delete is pending answers "access denied" (the wait goes on), never an exception.
+	EXPECT_TRUE(test::WaitUntil([&] { std::error_code ec; return !std::filesystem::exists(HostDir(Ddc), ec) && !ec; }, 10s)) << "its directories went";
 	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
 	EXPECT_EQ(Fake->GetStarts(), 2u);
 }
@@ -781,13 +789,16 @@ TEST_F(BlenderBridgeTest, IdleProcessesThatIgnoreEofAreEachKilledOneExitWaitAfte
 	hooks.ExitWaitMs = 2000u;
 	SetToolBridgeTestHooks(std::move(hooks));
 	Fake->Set("ignore-eof", "1");
+	Fake->Set("hold-exports", "1,2");   // both in flight at once, so two processes (log decision 22: not a delay)
 	SToolResult a;
 	SToolResult b;
 	EBuildResult answerA = EBuildResult::Failed;
 	EBuildResult answerB = EBuildResult::Failed;
 	{
-		std::jthread first([&] () { answerA = Run(a, 300u); });
-		std::jthread second([&] () { answerB = Run(b, 300u); });
+		std::jthread first([&] () { answerA = Run(a); });
+		std::jthread second([&] () { answerB = Run(b); });
+		ASSERT_TRUE(Fake->WaitHeld(2u)) << "two exports at once";
+		Fake->ReleaseAll();
 	}
 	ASSERT_EQ(answerA, EBuildResult::Ok) << a.Log.CStr();
 	ASSERT_EQ(answerB, EBuildResult::Ok) << b.Log.CStr();
@@ -809,15 +820,16 @@ TEST_F(BlenderBridgeTest, IdleProcessesThatIgnoreEofAreEachKilledOneExitWaitAfte
 // nothing is retried.
 TEST_F(BlenderBridgeTest, AbortRunningCancelsAnExportInFlightWithinASecond)
 {
+	Fake->Set("hold-exports", "1");   // in flight until the abort (log decision 22: not a delay)
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
 	std::chrono::steady_clock::time_point returned;
 	std::jthread caller([&] ()
 	{
-		answer = Run(result, 20000u);
+		answer = Run(result);
 		returned = std::chrono::steady_clock::now();
 	});
-	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	ASSERT_TRUE(Fake->WaitHeld(1u));
 	const auto aborted = std::chrono::steady_clock::now();
 	CExternalTools::Get().AbortRunning();
 	caller.join();
@@ -955,15 +967,16 @@ TEST_F(BlenderBridgeTest, AWarmUpRequestOnAServedProcessExportsOnce)
 // warm-up (the abort after its reply was lost: the request restarted on a new process and answered Ok).
 TEST_F(BlenderBridgeTest, AnAbortDuringOrAfterTheWarmUpCancelsTheRequest)
 {
+	Fake->Set("hold-exports", "1");   // the warm-up export, in flight until the abort
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Ok;
 	std::chrono::steady_clock::time_point returned;
 	std::jthread caller([&] ()
 	{
-		answer = CExternalTools::Get().Run(MakeWarmUpRequest(Source, 20000u), result);
+		answer = CExternalTools::Get().Run(MakeWarmUpRequest(Source), result);
 		returned = std::chrono::steady_clock::now();
 	});
-	ASSERT_TRUE(Fake->WaitAnyExporting().has_value()) << "the warm-up export is in flight";
+	ASSERT_TRUE(Fake->WaitHeld(1u)) << "the warm-up export is in flight";
 	const auto aborted = std::chrono::steady_clock::now();
 	CExternalTools::Get().AbortRunning();
 	caller.join();
@@ -1033,14 +1046,16 @@ TEST_F(BlenderBridgeTest, ASoftCancelAfterTheRequestWasSentLetsTheReplyArrive)
 	std::atomic<bool> bSawCancel = false;
 	SToolResult result;
 	EBuildResult answer = EBuildResult::Failed;
+	Fake->Set("hold-exports", "1");   // the request is in flight until the cancel came (log decision 22)
 	pool.Submit(jobs::EWorkPriority::Normal, group, [&] ()
 	{
-		answer = Run(result, 1500u);
+		answer = Run(result);
 		bSawCancel = jobs::CWorkerPool::IsCancelled();
 		bDone = true;
 	});
-	ASSERT_TRUE(Fake->WaitAnyExporting().has_value());
+	ASSERT_TRUE(Fake->WaitHeld(1u));
 	pool.Cancel(group);
+	Fake->ReleaseAll();
 	ASSERT_TRUE(pool.PumpUntil([&] { return bDone.load(); }, 30.0));
 	EXPECT_TRUE(bSawCancel) << "the premise: the task was cancelled while its request ran";
 	EXPECT_EQ(answer, EBuildResult::Ok) << result.Log.CStr();
@@ -1123,9 +1138,18 @@ TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyI
 	SToolResult b;
 	EBuildResult answerA = EBuildResult::Failed;
 	EBuildResult answerB = EBuildResult::Failed;
+	// Both exports are held until both are in flight (two at once: log decision 22, not delays); export 1 is let through
+	// first and export 2 1.5 s after its reply, so export 1's process idles first and its deadline (2 s) comes first.
+	Fake->Set("hold-exports", "1,2");
+	std::atomic<uint32> answered = 0u;
 	{
-		std::jthread first([&] () { answerA = Run(a, 200u); });
-		std::jthread second([&] () { answerB = Run(b, 1700u); });
+		std::jthread first([&] () { answerA = Run(a); ++answered; });
+		std::jthread second([&] () { answerB = Run(b); ++answered; });
+		ASSERT_TRUE(Fake->WaitHeld(2u)) << "two exports at once";
+		Fake->Release(1u);
+		ASSERT_TRUE(test::WaitUntil([&] { return answered.load() == 1u; }, 60s)) << "export 1's request answered";
+		std::this_thread::sleep_for(1500ms);   // export 1's process idles meanwhile: a margin by construction, one-sided
+		Fake->Release(2u);
 		first.join();
 		second.join();
 	}
@@ -1145,8 +1169,9 @@ TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyI
 
 	// A kill of one process: its request is retried, the other's is untouched.
 	{
-		std::jthread first([&] () { answerA = Run(a, 3000u); });
-		std::jthread second([&] () { answerB = Run(b, 3000u); });
+		Fake->Set("hold-exports", "3,4");   // both in flight until the kill (log decision 22); the retry's export 5 is not held
+		std::jthread first([&] () { answerA = Run(a); });
+		std::jthread second([&] () { answerB = Run(b); });
 		std::optional<uint32> victim;
 		const bool bBoth = test::WaitUntil([&] ()
 		{
@@ -1171,6 +1196,7 @@ TEST_F(BlenderBridgeTest, TwoProcessesServeTwoRequestsAtOnceAndAKillRetriesOnlyI
 			return victim.has_value();
 		}, 60s);
 		const bool bKilled = bBoth && TerminateById(*victim);
+		Fake->ReleaseAll();
 		first.join();
 		second.join();
 		ASSERT_TRUE(bBoth) << "two requests in two processes; starts " << Fake->GetStarts() << ", A: " << a.Log.CStr() << "\nB: " << b.Log.CStr();
@@ -1273,7 +1299,7 @@ TEST(BlenderBridgeDeathTest, ABusyBridgeAssertsInDevAndFailsOtherwise)
 	EXPECT_TRUE(second.Log.Contains("is busy: more than one build service uses it")) << second.Log.CStr();
 #endif
 	// The child's fake ended with it (its job): its files may still be closing.
-	(void)test::WaitUntil([&dir] { std::error_code ec; std::filesystem::remove_all(dir, ec); return !std::filesystem::exists(dir); }, 10s);
+	(void)test::WaitUntil([&dir] { std::error_code ec; std::filesystem::remove_all(dir, ec); return !std::filesystem::exists(dir, ec) && !ec; }, 10s);
 }
 
 

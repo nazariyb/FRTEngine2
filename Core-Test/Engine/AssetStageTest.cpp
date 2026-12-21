@@ -3545,14 +3545,15 @@ TEST_F(AssetStageTest, AToolThatWentBeforeTheFirstFrameIsSeenAgainstWhatTheRecor
 	World->Exit();
 }
 
-// Decision 18's hard cancel at the barriers: an export in flight on a worker (the fake tool replying after 20 s) ends
-// Cancelled at once when the module barrier drains the pool, and again when ShutDown drains it - neither waits for the
-// export. Seen failing with AbortRunning removed from CGameModule's drain (the unload waited 20 s) and from ShutDown's.
+// Decision 18's hard cancel at the barriers: an export in flight on a worker (held at the fake tool's latch, which only an
+// abort ends: log decision 22, no delay) ends Cancelled at once when the module barrier drains the pool, and again when
+// ShutDown drains it - neither waits for the export. Seen failing with AbortRunning removed from CGameModule's drain and from
+// ShutDown's (each waited for the held export, until the latch's 60 s bound let it through).
 TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTheyDrain)
 {
 	SToolSeam seam("FakeTool");
 	test::CFakeExternalTool& fake = seam.Tool;
-	fake.SetDelayMs(20000u);
+	fake.HoldExports();
 	Start();
 	std::atomic<int> result { -1 };
 	const auto runOne = [&]
@@ -3570,11 +3571,11 @@ TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTh
 	const auto waitForRuns = [&] (uint32 Runs)
 	{
 		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-		while (fake.GetRuns() < Runs && std::chrono::steady_clock::now() < deadline)
+		while ((fake.GetRuns() < Runs || fake.GetHeld() != 1u) && std::chrono::steady_clock::now() < deadline)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
-		return fake.GetRuns() >= Runs;
+		return fake.GetRuns() >= Runs && fake.GetHeld() == 1u;   // the export waits at the latch
 	};
 
 	runOne();

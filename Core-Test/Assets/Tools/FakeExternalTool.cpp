@@ -133,8 +133,20 @@ assets::EBuildResult CFakeExternalTool::Run (const assets::SToolRequest& Request
 	StartProcess(Request.bFreshProcess);
 	Out.Identity = Identity;
 
-	// The export's time: DelayMs, and the request's own on top; Abort ends it.
+	// The latch (HoldExports), then the export's time: DelayMs, and the request's own on top; Abort ends either.
 	const uint64 abortGeneration = AbortGeneration;
+	if (bHolding)
+	{
+		const uint64 arrival = Arrivals++;
+		++Held;
+		(void)Wake.wait_for(lock, std::chrono::milliseconds(HoldBoundMs), [&] { return !bHolding || arrival < Admitted || AbortGeneration != abortGeneration; });
+		--Held;
+		if (AbortGeneration != abortGeneration)
+		{
+			Out.Log = FString::Format("{}: the request was cancelled (Abort)", Info.Name);
+			return assets::EBuildResult::Cancelled;
+		}
+	}
 	const uint32 delayMs = DelayMs + Request.DebugDelayMs;
 	if (delayMs > 0u && Wake.wait_for(lock, std::chrono::milliseconds(delayMs), [&] { return AbortGeneration != abortGeneration; }))
 	{
@@ -293,6 +305,37 @@ void CFakeExternalTool::SetDelayMs (uint32 InDelayMs)
 {
 	const std::lock_guard lock(Mutex);
 	DelayMs = InDelayMs;
+}
+
+void CFakeExternalTool::HoldExports ()
+{
+	const std::lock_guard lock(Mutex);
+	bHolding = true;
+	Admitted = Arrivals;   // no permit left from an earlier hold
+}
+
+void CFakeExternalTool::ReleaseExports (uint32 Count)
+{
+	{
+		const std::lock_guard lock(Mutex);
+		Admitted += Count;
+	}
+	Wake.notify_all();
+}
+
+void CFakeExternalTool::OpenExports ()
+{
+	{
+		const std::lock_guard lock(Mutex);
+		bHolding = false;
+	}
+	Wake.notify_all();
+}
+
+uint32 CFakeExternalTool::GetHeld () const
+{
+	const std::lock_guard lock(Mutex);
+	return Held;
 }
 
 void CFakeExternalTool::SetMutate (const std::filesystem::path& Path, uint32 InRuns)
