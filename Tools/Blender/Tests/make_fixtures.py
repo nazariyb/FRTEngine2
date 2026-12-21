@@ -7,7 +7,7 @@ the Blender they run against, through this script:
             [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
-A non-library case family's file is named after the family (main, outside, missing, cache, determinism; main-b and main-c
+A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin; main-b and main-c
 are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
@@ -32,6 +32,10 @@ The cases:
     determinism  <name>.blend: main's content, the cache's, and a material that reads two corner attributes (not UV
                  maps) through Attribute nodes, so the exporter's set of attribute names is iterated (decision 13: pinned
                  by PYTHONHASHSEED=0 in the bridge).
+    twin         <name>.blend: a material whose base colour is <out>/textures/<name>_twin.png, and two byte-equal copies
+                 of that file that nothing uses (kept by a fake user): <out>/backup/<name>_twin.png (the same name in
+                 another folder, first by path) and <out>/textures/<name>_copy.png (another name). The export's
+                 pass-through must name the file the material uses (decision 21).
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -48,6 +52,7 @@ sys.dont_write_bytecode = True
 
 import argparse
 import os
+import shutil
 import time
 import traceback
 
@@ -57,9 +62,9 @@ import bpy
 PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
-CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism")
+CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -380,6 +385,25 @@ def make_determinism(out, stem, lib_stem):
     save(path)
 
 
+def make_twin(out, stem):
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    used = os.path.join(out, "textures", f"{stem}_twin.png")
+    write_png(used, 8)
+    for copy in (os.path.join(out, "backup", f"{stem}_twin.png"), os.path.join(out, "textures", f"{stem}_copy.png")):
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        shutil.copyfile(used, copy)
+        load_image(copy).use_fake_user = True   # in the file, used by nothing
+        log(f"wrote {copy}")
+    material, tree, bsdf = new_material("TwinMaterial")
+    image_node(tree, load_image(used), bsdf.inputs['Base Color'], (-600, 300))
+    quad = quad_mesh("TwinMesh")
+    quad.materials.append(material)
+    add_object("TwinObject", quad, bpy.context.scene.collection)
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -467,6 +491,8 @@ def main():
             make_cache(args.out, stem("cache"))
         if "determinism" in cases:
             make_determinism(args.out, stem("determinism"), lib)
+        if "twin" in cases:
+            make_twin(args.out, stem("twin"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

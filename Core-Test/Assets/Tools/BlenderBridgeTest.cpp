@@ -1180,7 +1180,7 @@ const SRealFixtures& GetRealFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fixtures"), "lib,main,determinism" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fixtures"), "lib,main,determinism,twin" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -1361,6 +1361,11 @@ TEST_F(BlenderBridgeTest, RealExportWritesGltfAndReportsItsInputsAndWritesNothin
 	EXPECT_EQ(library->LastWriteTimeNs, stat.LastWriteTimeNs);
 	EXPECT_EQ(library->FileIndex, stat.FileIndex);
 	EXPECT_GE(result.Inputs.size(), 2u) << "the library and the external image";
+	// Decision 21: the external colour PNG passes through as its own file; the packed one and the composed metallic and
+	// roughness images are written files.
+	ASSERT_EQ(result.PassThrough.size(), 1u) << result.Log.CStr();
+	EXPECT_TRUE(SStringEqualIgnoreCase()(FString::FromPath(platform::NormalizePath(result.PassThrough[0].Source.ToPath())).View(),
+		FString::FromPath(platform::NormalizePath(fixtures / "textures" / "main_color.png")).View())) << result.PassThrough[0].Source.CStr();
 
 	EXPECT_EQ(ListNames(fixtures), sourceFolderBefore) << "nothing written beside the source";
 	EXPECT_FALSE(std::filesystem::exists(GetBlenderExportScript().parent_path() / "__pycache__")) << "no bytecode in the engine";
@@ -1374,6 +1379,24 @@ TEST_F(BlenderBridgeTest, RealExportWritesGltfAndReportsItsInputsAndWritesNothin
 	{
 		std::printf("[ real ] the user's Blender profile: not checked: another Blender runs\n");
 	}
+}
+
+// Decision 21 with the real Blender: a written image passes through as the file image it was written from - the file of
+// its name that the material uses - never as another byte-equal file of the .blend (make_fixtures.py's twin: an unused
+// copy of the same name in backup/, first by path, and an unused copy of another name). Seen failing: before, the image
+// was reported as backup/'s copy (the first byte-equal file by path).
+TEST_F(BlenderBridgeTest, RealPassThroughNamesTheImageTheMaterialUses)
+{
+	FRT_PREPARE_REAL_BLENDER();
+	CExternalTools& tools = CExternalTools::Get();
+	SToolResult result;
+	ASSERT_EQ(tools.Run(MakeRequest(fixtures / "twin.blend"), result), EBuildResult::Ok) << result.Log.CStr();
+	ASSERT_EQ(result.PassThrough.size(), 1u) << result.Log.CStr();
+	EXPECT_TRUE(std::find_if(result.Files.begin(), result.Files.end(), [&] (const SToolFile& File) { return File.Name == result.PassThrough[0].File; })
+		!= result.Files.end()) << "a written file: " << result.PassThrough[0].File.CStr();
+	EXPECT_TRUE(SStringEqualIgnoreCase()(FString::FromPath(platform::NormalizePath(result.PassThrough[0].Source.ToPath())).View(),
+		FString::FromPath(platform::NormalizePath(fixtures / "textures" / "twin_twin.png")).View())) << result.PassThrough[0].Source.CStr();
+	tools.Shutdown();
 }
 
 // Decision 18 with the real Blender: a kill during an export (DebugDelayMs holds it there) is retried once and served; a

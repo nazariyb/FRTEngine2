@@ -52,8 +52,12 @@ Per request (decision 21):
     files, geometry-nodes bakes on disk, disk point caches and fluid caches (statted right before the export). Each with
     os.stat's size, st_mtime_ns and the low 64 bits of st_ino; a missing one with exists false. A kind it cannot follow
     is a warning.
-  - Pass-through images: a written image that is a byte-equal copy of an existing, unpacked file image is reported with
-    that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
+  - Pass-through images: a written image that is a byte-equal copy of the existing, unpacked file image it was written
+    from is reported with that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
+    The exporter names a written image after the image datablock it copies (or, composing one from a single file, after
+    that file's stem), so the source is that datablock's file (or a file of that stem) with the written bytes; among
+    several, the one an exported material's image node uses; a match that stays ambiguous reports nothing, and the image
+    stays a written file (its pixels are the same either way).
   - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, a file saved
     by a newer Blender, input kinds not followed.
   - hello's missing_arguments lists the arguments above that this Blender's exporter lacks: the engine then reports the
@@ -68,6 +72,7 @@ sys.dont_write_bytecode = True
 import ctypes
 import json
 import os
+import re
 import stat
 import struct
 import time
@@ -385,14 +390,14 @@ def written_files(out_dir):
 
 
 def file_images():
-    """The unpacked file images whose file exists, by absolute path, in path order."""
-    paths = set()
+    """The unpacked file images whose file exists: (datablock name, absolute path), in path order."""
+    images = set()
     for image in bpy.data.images:
         if image.source == 'FILE' and not is_packed(image) and image.filepath:
             path = resolve(image.filepath, image.library)
             if os.path.isfile(path):
-                paths.add(path)
-    return sorted(paths, key=os.path.normcase)
+                images.add((image.name, path))
+    return sorted(images, key=lambda entry: (os.path.normcase(entry[1]), entry[0]))
 
 
 def same_bytes(a, b):
@@ -402,22 +407,57 @@ def same_bytes(a, b):
         return first.read() == second.read()
 
 
+def material_image_paths(document):
+    """The files (normcase) of the image nodes of the materials the .gltf names: the images the export used."""
+    paths = set()
+    for entry in document.get("materials", ()):
+        material = bpy.data.materials.get(entry.get("name", ""))
+        if material is None or material.node_tree is None:
+            continue
+        for node in material.node_tree.nodes:
+            image = getattr(node, "image", None) if node.type == 'TEX_IMAGE' else None
+            if image is not None and image.source == 'FILE' and not is_packed(image) and image.filepath:
+                paths.add(os.path.normcase(resolve(image.filepath, image.library)))
+    return paths
+
+
+def written_stems(name):
+    """A written image's stem, and the stem without the "-<n>" the exporter adds when two images would share a name
+    (io_scene_gltf2's set_adjusted_name), casefolded."""
+    stem = os.path.splitext(name.rsplit("/", 1)[-1])[0]
+    return {stem.casefold(), re.sub(r"-\d+$", "", stem).casefold()}
+
+
 def find_pass_through(out_dir, gltf_path, files):
+    """Each written image that is a byte-equal copy of the file image it was written from. io_scene_gltf2 names an image
+    it copies after the image datablock (image.py's __gather_name: original.name, the .gltf image's "name"), and one it
+    composes from a single PNG or JPEG file after that file's stem; so a source is the file of the datablock of that name
+    (else a file of that stem) with the written bytes; among several, the one an image node of an exported material uses.
+    A match that stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record
+    would then stand in for the image the .blend uses."""
     with open(gltf_path, "rb") as gltf:
         document = json.loads(gltf.read().decode("utf-8"))
     sources = file_images()
+    used = material_image_paths(document)
     result = []
     for image in document.get("images", ()):
         uri = image.get("uri", "")
         if not uri or uri.startswith("data:"):
             continue
         name = urllib.parse.unquote(uri)
-        if name not in files:
+        if name not in files or any(entry["file"] == name for entry in result):
             continue
         written = os.path.join(out_dir, *name.split("/"))
-        source = next((path for path in sources if same_bytes(written, path)), None)
-        if source is not None and all(entry["file"] != name for entry in result):
-            result.append({"file": name, "source": source})
+        image_name = image.get("name", "")
+        named = [path for datablock, path in sources if image_name and datablock == image_name]
+        if not named:
+            stems = written_stems(name) | ({image_name.casefold()} if image_name else set())
+            named = [path for _, path in sources if os.path.splitext(os.path.basename(path))[0].casefold() in stems]
+        candidates = sorted({path for path in named if same_bytes(written, path)}, key=os.path.normcase)
+        if len(candidates) > 1:
+            candidates = [path for path in candidates if os.path.normcase(path) in used]
+        if len(candidates) == 1:
+            result.append({"file": name, "source": candidates[0]})
     return result
 
 
