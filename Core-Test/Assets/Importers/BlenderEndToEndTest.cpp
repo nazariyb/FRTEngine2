@@ -20,7 +20,13 @@
 // - composed and packed images are Image: values whose textures build, and a pass-through image is its file's own texture
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
 // - a hard cancel: Quiesce during an export (its window shortened) kills it, and the Translate commits nothing.
-// Seen failing: each case against a deliberately wrong expectation once (piece M's result lists them). Dev builds only.
+// Seen failing (Development, real Blender), each under a mutation: the Translate writing no label table (the first import
+// stayed LabelsPending, 0 sub-entries); every check mismatching with no verdict line appended (BUILD002, the verdict not
+// listed); RunTool recording no linked .blend and no missing input (the library's edit and the created image exported nothing
+// again: Translated 0); main.blend's C, a vertex of its own mesh moved, in place of the viewport-only B (Builds 4); the
+// bridge failing a request at its first crash (the killed export's model Failed, Retries 0, Exports 2); a pass-through image
+// embedded whatever answers its source (the base colour's slot named no texture record); Quiesce with its own window (it
+// waited 19.5 s, killed nothing, and the Translate committed). Dev builds only.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
@@ -533,7 +539,7 @@ TEST_F(BlenderEndToEndTest, TheDeterminismCheckOfABlendEitherPassesOrIsBuild002W
 		EXPECT_TRUE(failure.Contains("BUILD002")) << failure.CStr();
 		EXPECT_GE(service.GetCounters().DeterminismMismatches, 1u);
 		EXPECT_TRUE(bListed) << "BUILD002 appends the identity's verdict line: " << verdict.CStr();
-		std::printf("[ real ] determinism: BUILD002, verdict '%s' listed\n", verdict.CStr());
+		std::printf("[ real ] determinism: BUILD002, verdict '%s' %s\n", verdict.CStr(), bListed ? "listed" : "NOT listed");
 	}
 }
 
