@@ -31,9 +31,11 @@ namespace
 }
 
 // Record flags that change while what the asset loads from does not: its problems, deferred or stale tags, the editor's
-// overlay.
+// overlay, and LabelsPending (M9c decision 30: whether the label index held the file's labels says nothing about its
+// bytes, which the file's stat covers, nor about its labels, which its sub-entries' rows do - so the re-analysis after an
+// export that found the labels unchanged reloads nothing).
 constexpr ERecordFlags VolatileFlags = ERecordFlags::HasProblems | ERecordFlags::StaleTags | ERecordFlags::TagsPending
-	| ERecordFlags::LoadedThroughRedirect | ERecordFlags::Unsaved;
+	| ERecordFlags::LoadedThroughRedirect | ERecordFlags::Unsaved | ERecordFlags::LabelsPending;
 
 // InputsOf's value for an id the view has no record of.
 constexpr uint64 NoRecord = 0u;

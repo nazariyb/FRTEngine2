@@ -83,6 +83,8 @@
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeIoBackend.h"
+#include "Assets/Registry/ToolRecordTestSupport.h"
+#include "Assets/Tools/FakeExternalTool.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "Log/LogCapture.h"
 #include "TestGame/TestGame.h"
@@ -108,6 +110,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetPtr.h"
@@ -117,6 +120,7 @@
 #include "Assets/Types/DataTable.h"
 #include "Assets/Types/RawType.h"
 #include "Assets/Types/TextureType.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "BuildConfig.h"
 #include "Config/Config.h"
 #include "Engine/AssetStage.h"
@@ -697,6 +701,8 @@ protected:
 	void TearDown () override
 	{
 		World.reset();
+		// M9c: every stage configures the process's external tools; the next case starts from the defaults.
+		CExternalTools::Get().ResetForTest();
 		// After the stage: its manager frees the payloads it still holds (materials' names included) into this pool
 		// (UseMemoryPool).
 		MemoryPool.reset();
@@ -3363,6 +3369,225 @@ TEST_F(AssetStageTest, AGameAssetTypeLoadsThroughItsModuleAndAgainInItsSlotThrou
 	World->Exit();
 	EXPECT_EQ(CountLines(capture, "exit: released"), 1u) << DescribeLines(capture).CStr();
 	EXPECT_EQ(CountLines(capture, " 0 leaked"), 1u) << DescribeLines(capture).CStr();
+}
+
+
+// ---------------- M9c (piece R): the stage's external tools (decisions 14, 17, 18, 30, 38, 40) ----------------
+
+namespace
+{
+// The fake tool as the seam's tool for a case's body: withdrawn (the tools reset) before the fake goes, however the body ends,
+// so the world's teardown - a module barrier, a shutdown, which reach the tools - never meets a dangling seam.
+struct SToolSeam
+{
+	explicit SToolSeam (FStringLiteral Name) : Tool(Name) { CExternalTools::Get().SetToolForTest(&Tool); }
+	~SToolSeam () { CExternalTools::Get().ResetForTest(); }
+	SToolSeam (const SToolSeam&) = delete;
+	SToolSeam& operator= (const SToolSeam&) = delete;
+
+	test::CFakeExternalTool Tool;
+};
+
+// The `[assets] tools: located ...` teardown lines a capture holds.
+std::vector<FString> ToolCounterLines (const test::CLogCapture& Capture)
+{
+	std::vector<FString> lines;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		if (entry.Text.StartsWith("tools: located "))
+		{
+			lines.push_back(entry.Text);
+		}
+	}
+	return lines;
+}
+}
+
+// StartUp configures the process's tools from the config - -Tools:BlenderExe= (a command line's override, here the config's),
+// ToolIdleExitSec, ToolTimeoutSec - and the stage's DDC root, with one Blender process whatever was configured before (3
+// here, as AssetTool may); ShutDown stops a tool's running process and logs the counters line once, its values the tools'
+// counters then. Seen failing with the stage's Configure removed (BlenderProcesses 3, the exe empty). ShutDown's
+// CExternalTools::Shutdown is not told apart from the AbortRunning its drain makes first, which ends the fake's process too
+// (the fake counts no Shutdown call: R's result asks S0's file for one).
+TEST_F(AssetStageTest, TheStageConfiguresTheToolsFromTheConfigAndItsDdcAndShutsThemDownAtExit)
+{
+	SToolSettings before;
+	before.BlenderProcesses = 3u;
+	CExternalTools::Get().Configure(before);
+	const FString missing = FString::FromPath(Tree->Root / FStringView("Немає Blender 无/blender.exe").ToPath());
+	World->Config.SetOverride("Tools", "BlenderExe", missing.View());
+	World->Config.SetOverride("Tools", "ToolIdleExitSec", "7");
+	World->Config.SetOverride("Tools", "ToolTimeoutSec", "9");
+	Start();
+	const SToolSettings& tools = World->Stage->GetToolSettings();
+	EXPECT_EQ(tools.BlenderExe, missing);
+	EXPECT_EQ(tools.BlenderProcesses, 1u);
+	EXPECT_EQ(tools.IdleExitSec, 7u);
+	EXPECT_EQ(tools.TimeoutSec, 9u);
+	EXPECT_EQ(tools.DdcRoot, World->Ddc.GetRoot());
+	const SToolStatus blender = CExternalTools::Get().GetStatus("Blender");
+	EXPECT_EQ(blender.ProcessLimit, 1u) << "the stage's settings, not the ones configured before";
+	EXPECT_FALSE(blender.bAvailable);
+
+	SToolSeam seam("FakeTool");
+	test::CFakeExternalTool& fake = seam.Tool;
+	fake.SetColdCache(true);
+	CExternalTools::Get().SetToolForTest(&fake);
+	ASSERT_TRUE(CExternalTools::Get().EnsureIdentity("FakeTool").has_value());
+	ASSERT_TRUE(fake.IsProcessRunning()) << "the premise: a process of the tool runs";
+	test::CLogCapture capture;
+	World->Exit();
+	EXPECT_FALSE(fake.IsProcessRunning()) << "stopped at the stage's shutdown";
+	const SExternalToolCounters counters = CExternalTools::Get().GetCounters();
+	const std::vector<FString> lines = ToolCounterLines(capture);
+	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(lines[0], FString::Format("tools: located {} started {} exports {} retries {} kills {}", counters.Locates, counters.Starts,
+		counters.Exports, counters.Retries, counters.Kills));
+}
+
+// A host whose mounts hold no file of a tool importer never asks a tool's status: its stage logs no tool line and its counters
+// line says located 0, started 0.
+TEST_F(AssetStageTest, AStageWithNoToolImportersFileLocatesNoTool)
+{
+	SToolSeam seam("Blender");
+	test::CFakeExternalTool& fake = seam.Tool;
+	test::CLogCapture capture;
+	Start();
+	ASSERT_TRUE(World->WaitIdle());
+	World->Exit();
+	EXPECT_EQ(fake.GetLocates(), 0u) << "no file asked for it";
+	EXPECT_EQ(CountLines(capture, "tools: Blender"), 0u);
+	const std::vector<FString> lines = ToolCounterLines(capture);
+	ASSERT_EQ(lines.size(), 1u);
+	EXPECT_TRUE(lines[0].StartsWith("tools: located 0 started 0 ")) << lines[0].CStr();
+}
+
+// Decision 38's watch: a Reconfigure that flips a tool's availability makes the next asset tick analyze again every record of
+// the importers that run it - once, exactly that file - and decision 40's line names the tool once, when its importer's first
+// record committed. Seen failing with the watch removed from Pump (nothing analyzed again).
+TEST_F(AssetStageTest, AReconfigureThatFlipsAToolsAvailabilityAnalyzesItsImportersRecordsOnce)
+{
+	using namespace test::tool_records;
+	CScopedToolRecords records;
+	ASSERT_TRUE(records.IsRegistered());
+	const FStringView boatPath = "/Project/Флот/Човен.rtool";
+	const FStringView boatText = "label hull\n";
+	ASSERT_TRUE(WriteText(ProjectDirOf(Tree->Root) / "Content" / FStringView("Флот/Човен.rtool").ToPath(), boatText));
+	const std::span<const uint8> bytes = boatText.AsBytes();
+	ToolLabels().Set(boatPath, std::vector<uint8>(bytes.begin(), bytes.end()), { FString("hull") });
+	test::CLogCapture capture;
+	Start();
+	CAssetRegistry& registry = *World->Stage->GetAssetRegistry();
+	ASSERT_TRUE(World->FramesUntil([&] { return registry.IsIdle(); }));
+	ASSERT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::Analyzed);
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool "), 1u) << DescribeLines(capture).CStr();
+
+	const uint32 analyzes = ToolRecordsState().Analyzes.load();
+	records.Tool.SetMissing();
+	CExternalTools::Get().Reconfigure(World->Stage->GetToolSettings());
+	ASSERT_TRUE(World->FramesUntil([&] { return ToolRecordsState().Analyzes.load() > analyzes && registry.IsIdle(); }));
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(ToolRecordsState().Analyzes.load(), analyzes + 1u) << "once, the boat alone";
+	EXPECT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool is unavailable now: 1 file(s) of Test.ToolRecords analyzed again"), 1u)
+		<< DescribeLines(capture).CStr();
+
+	records.Tool.SetFound();
+	CExternalTools::Get().Reconfigure(World->Stage->GetToolSettings());
+	ASSERT_TRUE(World->FramesUntil([&] { return ToolRecordsState().Analyzes.load() > analyzes + 1u && registry.IsIdle(); }));
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(ToolRecordsState().Analyzes.load(), analyzes + 2u);
+	EXPECT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::Analyzed);
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool "), 1u + 2u) << "the first line, then one per flip";
+	World->Exit();
+}
+
+// Decision 38's baseline: the tool goes after the stage's records were analyzed with it but before the stage's first frame
+// (a start failure in a blocking load, a Reconfigure). The watch compares with what the records were analyzed with - the
+// resolver saw the tool available at their commit - not with the status when the tool's line is logged, so the first frame
+// analyzes the record again and it becomes ImporterUnavailable. A reader's stage, so no meta write rescans the folder (a
+// scan catches the record by its stamp's tool term, CToolTerms). Seen failing with the old baseline (the status at the tool
+// line, as before R-fix): the line said unavailable and the watch saw no change - no "is unavailable now" line, no walk. (The
+// record still became ImporterUnavailable there, through a later commit of it that the resolver's comparison at the commit
+// caught: the walk is what this case pins.)
+TEST_F(AssetStageTest, AToolThatWentBeforeTheFirstFrameIsSeenAgainstWhatTheRecordsWereAnalyzedWith)
+{
+	using namespace test::tool_records;
+	CScopedToolRecords records;
+	ASSERT_TRUE(records.IsRegistered());
+	const FStringView boatPath = "/Project/Флот/Човен.rtool";
+	const FStringView boatText = "label hull\n";
+	ASSERT_TRUE(WriteText(ProjectDirOf(Tree->Root) / "Content" / FStringView("Флот/Човен.rtool").ToPath(), boatText));
+	const std::span<const uint8> bytes = boatText.AsBytes();
+	ToolLabels().Set(boatPath, std::vector<uint8>(bytes.begin(), bytes.end()), { FString("hull") });
+	test::CLogCapture capture;
+	SStageWorld::SOptions options;
+	options.bWriter = false;
+	Start(options);
+	CAssetRegistry& registry = *World->Stage->GetAssetRegistry();
+	ASSERT_EQ(FindStoredFile(registry.Live(), boatPath)->ImportStatus, EImportStatus::Analyzed) << "committed in the scan's wait";
+
+	records.Tool.SetMissing();
+	CExternalTools::Get().Reconfigure(World->Stage->GetToolSettings());
+	ASSERT_TRUE(World->FramesUntil([&] { return FindStoredFile(registry.Live(), boatPath)->ImportStatus == EImportStatus::ImporterUnavailable; }))
+		<< DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool unavailable (IMP010)"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "tools: FakeTool is unavailable now: 1 file(s) of Test.ToolRecords analyzed again"), 1u)
+		<< DescribeLines(capture).CStr();
+	World->Exit();
+}
+
+// Decision 18's hard cancel at the barriers: an export in flight on a worker (the fake tool replying after 20 s) ends
+// Cancelled at once when the module barrier drains the pool, and again when ShutDown drains it - neither waits for the
+// export. Seen failing with AbortRunning removed from CGameModule's drain (the unload waited 20 s) and from ShutDown's.
+TEST_F(AssetStageTest, TheModuleBarrierAndTheShutDownEndAnExportInFlightBeforeTheyDrain)
+{
+	SToolSeam seam("FakeTool");
+	test::CFakeExternalTool& fake = seam.Tool;
+	fake.SetDelayMs(20000u);
+	Start();
+	std::atomic<int> result { -1 };
+	const auto runOne = [&]
+	{
+		result.store(-1);
+		(void)World->Pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&result]
+		{
+			SToolRequest request;
+			request.Tool = "FakeTool";
+			request.Source = "/an export in flight";
+			SToolResult out;
+			result.store(static_cast<int>(CExternalTools::Get().Run(request, out)));
+		});
+	};
+	const auto waitForRuns = [&] (uint32 Runs)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (fake.GetRuns() < Runs && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return fake.GetRuns() >= Runs;
+	};
+
+	runOne();
+	ASSERT_TRUE(waitForRuns(1u));
+	auto start = std::chrono::steady_clock::now();
+	World->Module.Unload();
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 10.0) << "the barrier waited for the export";
+	EXPECT_EQ(result.load(), static_cast<int>(EBuildResult::Cancelled));
+
+	runOne();
+	ASSERT_TRUE(waitForRuns(2u));
+	start = std::chrono::steady_clock::now();
+	World->Exit(false);
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 10.0) << "the shutdown waited for the export";
+	EXPECT_EQ(result.load(), static_cast<int>(EBuildResult::Cancelled));
 }
 
 #endif

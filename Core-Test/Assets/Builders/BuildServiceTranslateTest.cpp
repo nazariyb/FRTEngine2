@@ -2543,6 +2543,9 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordWaitsAndEscalatesItsTransl
 	StartRegistry();
 	const SAssetId64 boat = IdOf("/Project/Моделі/Човен.tlate");
 	const SAssetId64 raft = IdOf("/Project/Моделі/Пліт.tlate");
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
 	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
 	{
 		const std::lock_guard lock(GTranslateOrderMutex);
@@ -2587,6 +2590,9 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordWhoseTranslateFailedFailsW
 	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
 	const SFakeToolSeam tool;
 	StartRegistry();
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
 	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
 	CBuildService& service = MakeService();
 	GTranslateFails.store(true, std::memory_order_release);
@@ -2609,6 +2615,9 @@ TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordWhoseEnsureFailedA
 	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
 	const SFakeToolSeam tool;
 	StartRegistry();
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
 	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
 	CBuildService& service = MakeService();
 	GTranslateFails.store(true, std::memory_order_release);
@@ -2641,6 +2650,9 @@ TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordPlannedAsANeedDefersItsEns
 	WriteMeta("Читачі/Читач.tupl", "3d4e5f6a7b8c49d0a1b2c3d4e5f6a7b8");
 	StartRegistry();
 	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
 	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
 	CBuildService& service = MakeService();
 	SReadyEvents told;
