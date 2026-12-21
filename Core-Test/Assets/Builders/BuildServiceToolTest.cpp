@@ -96,11 +96,15 @@ std::atomic<void (*) (uint32 Call)> GAfterRunTool { nullptr };
 std::atomic<uint32> GRunToolCalls { 0u };
 // The brig's export takes this much longer (its request's DebugDelayMs), so two exports that start together end apart.
 std::atomic<uint32> GBrigDelayMs { 0u };
+// RunTool's refusals of a game module's request (a builder's, or a Translate whose importer names no tool) that left the
+// result the caller passed as it was: a game module's SToolResult may be of another layout, so a refusal never writes it.
+std::atomic<uint32> GUntouchedRefusals { 0u };
+constexpr FStringLiteral UntouchedLog = "the caller's own result";
 
 void ResetCounts ()
 {
 	for (std::atomic<uint32>* count : { &GToolTranslates, &GInTool, &GMostInTool, &GMainBuilds, &GImageBuilds, &GSerialNow, &GSerialMost,
-		&GRunToolCalls, &GBrigDelayMs })
+		&GRunToolCalls, &GBrigDelayMs, &GUntouchedRefusals })
 	{
 		count->store(0u, std::memory_order_release);
 	}
@@ -198,9 +202,14 @@ public:
 			request.DebugDelayMs = GBrigDelayMs.load();
 		}
 		SToolResult result;
+		result.Log = FString(UntouchedLog);
 		NoteMost(GInTool, GMostInTool);
 		const EInputResult run = Context.RunTool(request, result);
 		GInTool.fetch_sub(1u);
+		if (run == EInputResult::Missing && result.Log == UntouchedLog)
+		{
+			GUntouchedRefusals.fetch_add(1u);
+		}
 		const uint32 call = GRunToolCalls.fetch_add(1u) + 1u;
 		if (void (*hook) (uint32) = GAfterRunTool.load(std::memory_order_acquire))
 		{
@@ -250,7 +259,11 @@ public:
 			SToolRequest request;
 			request.Tool = "FakeTool";
 			SToolResult result;
-			(void)Context.RunTool(request, result);
+			result.Log = FString(UntouchedLog);
+			if (Context.RunTool(request, result) == EInputResult::Missing && result.Log == UntouchedLog)
+			{
+				GUntouchedRefusals.fetch_add(1u);
+			}
 			return EBuildResult::Failed;
 		}
 		SBlobView blob;
@@ -1429,8 +1442,10 @@ TEST_F(BuildServiceToolTest, TheLogAndWarningsAreTheStepsDiagnosticsAndACommitWr
 }
 
 // RunTool outside a Translate step (a builder's), and in a Translate step whose importer names no external tool (a game
-// importer: tools come from Core's code list), answers Missing with BUILD001, and the step fails. Seen failing with the refusals
-// removed (each request failed with nothing reported: no BUILD001).
+// importer: tools come from Core's code list), answers Missing with BUILD001, and the step fails - and neither refusal writes
+// the caller's result (a game module's SToolResult may be of another layout: decision 50 pins no tool type). Seen failing with
+// the refusals removed (each request failed with nothing reported: no BUILD001), and with the result reset before the refusals
+// (the caller's result cleared: GUntouchedRefusals 0).
 TEST_F(BuildServiceToolTest, RunToolOutsideATranslateStepOrForAnImporterWithoutAToolIsMissingWithBuild001)
 {
 	StartRegistry();
@@ -1441,6 +1456,7 @@ TEST_F(BuildServiceToolTest, RunToolOutsideATranslateStepOrForAnImporterWithoutA
 		const FString why = Failure(service, Model);
 		EXPECT_TRUE(why.Contains("BUILD001")) << why.CStr();
 		EXPECT_TRUE(why.Contains("only an importer's Translate step runs one")) << why.CStr();
+		EXPECT_EQ(GUntouchedRefusals.load(), 1u) << "the refusal wrote the builder's result";
 		GMainRunsTool.store(false);
 	}
 	EndServices();
@@ -1453,4 +1469,5 @@ TEST_F(BuildServiceToolTest, RunToolOutsideATranslateStepOrForAnImporterWithoutA
 	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
 	EXPECT_TRUE(Failure(service, Model).Contains("names no external tool")) << Failure(service, Model).CStr();
 	EXPECT_EQ(Tool.GetRuns(), runs) << "a request reached the tool";
+	EXPECT_EQ(GUntouchedRefusals.load(), 2u) << "the refusal wrote the Translate's result";
 }

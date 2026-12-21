@@ -1487,6 +1487,9 @@ public:
 	 * M9c decision 22 (§7.3 "External tools run only in Translate", §7.12): runs the step's external tool for its source.
 	 * - Refused - Missing, BUILD001 - outside a Translate step, and for a step whose importer names no external tool or
 	 *   another one than Request's (GetExternalTool; a game module's importer names none: tools come from Core's code list).
+	 *   The first two read neither argument: a game module's builder may hold SToolRequest and SToolResult of another layout
+	 *   (the tool types are Core's, and not pinned: M9c decision 50), so its request is refused from the plan alone; only an
+	 *   importer that names a tool - one of Core's - has its arguments read.
 	 * - Before sending: the source's stat is the one the runner took when it read the source (SourceStat), and every input
 	 *   the step's last BuildState entry recorded (its FileStamps) is statted now. A step cancelled before its request is
 	 *   sent sends none (decision 18: a queued tool step never reaches the tool).
@@ -1510,20 +1513,26 @@ public:
 	 */
 	EInputResult RunTool (const SToolRequest& Request, SToolResult& Out) override
 	{
-		Out = SToolResult {};
-		if (Plan.Translator == nullptr || Plan.ToolName.IsEmpty() || !SStringEqualIgnoreCase()(FStringView(Request.Tool), Plan.ToolName.View()))
+		if (Plan.Translator == nullptr || Plan.ToolName.IsEmpty())
 		{
 			SDiagnostic diagnostic;
 			diagnostic.Code = Build001;
 			diagnostic.Severity = ESeverity::Error;
 			diagnostic.Message = Plan.Translator == nullptr
-				? FString::Format("the {} step asked to run the external tool '{}': only an importer's Translate step runs one", Plan.BuilderName,
-					Request.Tool)
-				: Plan.ToolName.IsEmpty()
-				? FString::Format("the {} step asked to run the external tool '{}': its importer {} names no external tool (tools come from "
-					"Core's code list)", Plan.BuilderName, Request.Tool, Plan.ImporterName)
-				: FString::Format("the {} step asked to run the external tool '{}': its importer {} runs '{}'", Plan.BuilderName, Request.Tool,
-					Plan.ImporterName, Plan.ToolName);
+				? FString::Format("the {} step asked to run an external tool: only an importer's Translate step runs one", Plan.BuilderName)
+				: FString::Format("the {} step asked to run an external tool: its importer {} names no external tool (tools come from Core's "
+					"code list)", Plan.BuilderName, Plan.ImporterName);
+			Report(diagnostic);
+			return EInputResult::Missing;
+		}
+		Out = SToolResult {};
+		if (!SStringEqualIgnoreCase()(FStringView(Request.Tool), Plan.ToolName.View()))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("the {} step asked to run the external tool '{}': its importer {} runs '{}'", Plan.BuilderName,
+				Request.Tool, Plan.ImporterName, Plan.ToolName);
 			Report(diagnostic);
 			return EInputResult::Missing;
 		}
