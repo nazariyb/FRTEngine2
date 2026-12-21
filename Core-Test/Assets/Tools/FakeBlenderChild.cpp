@@ -218,7 +218,8 @@ FString DescribeLaunch (std::span<const FString> Arguments)
 		}
 	}
 	// The variables a test sets in its own environment before it runs the tool (BlenderBridgeTest): the bridge removes them.
-	for (const FStringView name : { FStringView("PYTHONPATH"), FStringView("BLENDER_SYSTEM_SCRIPTS"), FStringView("BLENDER_USER_CONFIG") })
+	for (const FStringView name : { FStringView("PYTHONPATH"), FStringView("BLENDER_SYSTEM_SCRIPTS"), FStringView("BLENDER_USER_CONFIG"),
+		FStringView("BLENDER_OCIO"), FStringView("OCIO"), FStringView("OCIO_ACTIVE_DISPLAYS"), FStringView("TMPDIR") })
 	{
 		if (platform::GetEnvironmentValue(name).has_value())
 		{

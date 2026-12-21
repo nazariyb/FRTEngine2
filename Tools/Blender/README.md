@@ -19,9 +19,11 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   `BLENDER_USER_RESOURCES` points into the process's own folder in the DDC (`<DDC>/Tmp/Tools/<host pid>-<start>/p<n>/user`),
   so Blender never reads or writes `%APPDATA%\Blender Foundation`. Its temporary folder (`TEMP`, `TMP`) is the process
   folder's `temp/`, where a crash leaves `<file>.crash.txt`.
-- **A pinned Python.** The environment is the host's minus `BLENDER_USER_*`, `BLENDER_SYSTEM_*` and `PYTHON*`, plus
+- **A pinned Python and colour configuration.** The environment is the host's minus `BLENDER_*` (the user and system
+  folders, and `BLENDER_OCIO`), `OCIO*` (OpenColorIO's configuration and its display and colour-space filters: a
+  re-encoded image's pixels depend on them), `PYTHON*` and `TMPDIR` (Python's `tempfile` reads it before `TEMP`), plus
   `PYTHONHASHSEED=0` (the glTF exporter iterates a set of attribute names; with a random seed, two processes can export a
-  file differently) and `PYTHONNOUSERSITE=1`.
+  file differently), `PYTHONNOUSERSITE=1` and `BLENDER_USER_RESOURCES`.
 - **The pipe protocol** (`Core/Source/Assets/Tools/ToolProtocol.h`): frames of a little-endian `uint32` length and that
   many bytes of JSON, at most 64 MiB. The script says `hello` (Blender's version and build, the glTF exporter's version,
   Python's, `hash_randomization`, and the exporter arguments this Blender lacks), then answers each `export` request with

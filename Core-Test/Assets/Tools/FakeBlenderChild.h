@@ -33,7 +33,8 @@
  * - inputs=<absolute path>|... (reported inputs, statted as os.stat), passthrough=tex.png|<absolute source>.
  * A request's delay_ms and crash (dev builds) are honoured: the delay before the files are written, the crash at once.
  * What it did: start-<n> (claimed in start order, holding its pid), launch-<n>.txt (its arguments, one per line, then
- * "env <NAME>=<value>" for the variables the bridge sets and "inherited <NAME>" for PYTHONPATH, BLENDER_SYSTEM_SCRIPTS or
+ * "env <NAME>=<value>" for the variables the bridge sets and "inherited <NAME>" for PYTHONPATH, BLENDER_SYSTEM_SCRIPTS,
+ * BLENDER_OCIO, OCIO, OCIO_ACTIVE_DISPLAYS, TMPDIR or
  * BLENDER_USER_CONFIG when it has them, which a test sets in its own environment and the bridge must remove), connected-<pid>, export-<n> (claimed per request across processes), exporting-<id> (a request
  * arrived; its pid), eof-<pid> (it read the end of its pipe), span-<id>.txt ("<pid> <start> <end>", QueryPerformanceCounter ticks around the export) and
  * temp-<id>.txt (its TEMP, and whether that folder existed when the request came).

@@ -3,7 +3,8 @@
 // Core-Test's "fake-blender" child mode, which the locator's seam makes Blender's executable), so the bridge under test is
 // the real one. Invariants:
 // - one process serves sequential requests; it starts with decision 19's command line and environment (BLENDER_* and
-//   PYTHON* removed, PYTHONHASHSEED=0, PYTHONNOUSERSITE=1, BLENDER_USER_RESOURCES and TEMP in its own directory), and a
+//   OCIO*, PYTHON* and TMPDIR removed, PYTHONHASHSEED=0, PYTHONNOUSERSITE=1, BLENDER_USER_RESOURCES and TEMP in its own
+//   directory), and a
 //   request's log is its lines between the markers;
 // - a kill during an export retries the request once in a fresh process, which serves it, and the requests after it are
 //   served too (starts 2, retries 1, kills 1, nothing crashed): a restart loses no request; two kills in one request fail
@@ -243,6 +244,10 @@ TEST_F(BlenderBridgeTest, OneProcessServesSequentialRequests)
 	ASSERT_TRUE(platform::SetEnvironmentValue("PYTHONPATH", "C:/Somewhere/Python"));
 	ASSERT_TRUE(platform::SetEnvironmentValue("Blender_System_Scripts", "C:/Somewhere/Scripts"));   // any case
 	ASSERT_TRUE(platform::SetEnvironmentValue("BLENDER_USER_CONFIG", "C:/Somewhere/Config"));
+	ASSERT_TRUE(platform::SetEnvironmentValue("BLENDER_OCIO", "C:/Somewhere/config.ocio"));   // a colour configuration
+	ASSERT_TRUE(platform::SetEnvironmentValue("OCIO", "C:/Somewhere/aces.ocio"));
+	ASSERT_TRUE(platform::SetEnvironmentValue("OCIO_ACTIVE_DISPLAYS", "sRGB"));
+	ASSERT_TRUE(platform::SetEnvironmentValue("TMPDIR", "C:/Somewhere/Temp"));                // Python's tempfile reads it first
 	const SToolStatus status = CExternalTools::Get().GetStatus("Blender");
 	ASSERT_TRUE(status.bAvailable) << status.Reason.CStr();
 	EXPECT_EQ(status.Exe, FString::FromPath(platform::NormalizePath(platform::GetExecutablePath()), EPathStyle::Generic));
@@ -254,6 +259,10 @@ TEST_F(BlenderBridgeTest, OneProcessServesSequentialRequests)
 	(void)platform::SetEnvironmentValue("PYTHONPATH", "");
 	(void)platform::SetEnvironmentValue("Blender_System_Scripts", "");
 	(void)platform::SetEnvironmentValue("BLENDER_USER_CONFIG", "");
+	for (const FStringView name : { FStringView("BLENDER_OCIO"), FStringView("OCIO"), FStringView("OCIO_ACTIVE_DISPLAYS"), FStringView("TMPDIR") })
+	{
+		(void)platform::SetEnvironmentValue(name, "");
+	}
 
 	EXPECT_EQ(Fake->GetStarts(), 1u) << "one process";
 	EXPECT_EQ(Counters().Starts, 1u);
@@ -292,7 +301,7 @@ TEST_F(BlenderBridgeTest, OneProcessServesSequentialRequests)
 	EXPECT_TRUE(launch->Contains(FString::Format("\nenv BLENDER_USER_RESOURCES={}\n", FString::FromPath(process / "user")).View())) << launch->CStr();
 	EXPECT_TRUE(launch->Contains(FString::Format("\nenv TEMP={}\n", FString::FromPath(process / "temp")).View())) << launch->CStr();
 	EXPECT_EQ(process, platform::NormalizePath(process)) << "the process directory is a normal path";
-	EXPECT_FALSE(launch->Contains("inherited ")) << "BLENDER_* and PYTHON* are removed: " << launch->CStr();
+	EXPECT_FALSE(launch->Contains("inherited ")) << "BLENDER_*, OCIO*, PYTHON* and TMPDIR are removed: " << launch->CStr();
 	EXPECT_TRUE(FString::FromPath(process.filename()).StartsWith("p"));
 	EXPECT_TRUE(ListNames(process / "export").empty()) << "each request's directory went after its reply";
 }
@@ -1172,7 +1181,7 @@ const SRealFixtures& GetRealFixtures (const std::filesystem::path& Exe)
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
 			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fixtures"), "lib,main,determinism" };
-		desc.UnsetEnvironment = { "BLENDER_USER_*", "BLENDER_SYSTEM_*", "PYTHON*" };
+		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
 		desc.WorkingDir = fixtures.Dir;
@@ -1417,7 +1426,7 @@ TEST_F(BlenderBridgeTest, RealOpenMainfileOfTheLargestFixtureIsPrinted)
 		"bpy.ops.wm.open_mainfile(filepath=r'{}', load_ui=False, use_scripts=False)\n    print('open_mainfile_ms', (time.perf_counter() - t) * 1000.0)\n",
 		FString::FromPath(largest));
 	desc.Arguments = { "--background", "--factory-startup", "--disable-autoexec", "--python-expr", script };
-	desc.UnsetEnvironment = { "BLENDER_USER_*", "BLENDER_SYSTEM_*", "PYTHON*" };
+	desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;
 	desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(Dir / "user") } };
 	desc.TempDir = Dir / "temp";
 	std::error_code ec;

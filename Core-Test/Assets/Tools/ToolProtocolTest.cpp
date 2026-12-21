@@ -20,7 +20,8 @@
 // - Blender's launch (BlenderTool.h, decision 23): its command line, environment rules, temporary directory and export
 //   message are one golden text that holds the BridgeVersion, so a change of any of them is seen here, beside the GUID
 //   that must move with it.
-// Seen failing (the golden): the command line without --offline-mode, and PYTHON* no longer removed, each changed the text.
+// Seen failing (the golden): the command line without --offline-mode, and PYTHON* no longer removed, each changed the text;
+// so did the environment rules' BLENDER_*, OCIO* and TMPDIR (decision 19's gap), with the GUID that moved with them.
 // Every configuration: no process, no seam.
 #include <gtest/gtest.h>
 
@@ -471,10 +472,10 @@ TEST(ToolProtocolTest, TheBlenderLaunchIsItsGoldenText)
 	launch.PipeName = "\\\\.\\pipe\\frt-4242-blender-7";
 	launch.ProcessDir = FStringView("P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7").ToPath();
 	constexpr FStringView Golden =
-		"bridge version 29cd375281df45ee96d45c66f11de24a\n"
+		"bridge version 74b1ba5671874d4caec4c416bbd0e4fb\n"
 		"command line: G:\\SteamLibrary\\steamapps\\common\\Blender\\blender.exe --background --factory-startup --disable-autoexec --offline-mode "
 		"--python-use-system-env --python-exit-code 1 --python P:\\Engine\\Tools\\Blender\\frt_export.py -- --pipe \\\\.\\pipe\\frt-4242-blender-7\n"
-		"unset: BLENDER_USER_* BLENDER_SYSTEM_* PYTHON*\n"
+		"unset: BLENDER_* OCIO* PYTHON* TMPDIR\n"
 		"set: PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 BLENDER_USER_RESOURCES=P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7\\user\n"
 		"temporary directory: P:\\DDC\\Tmp\\Tools\\4242-1dc3e1f2a3b4c5d\\p7\\temp\n"
 		"export: {\"type\":\"export\",\"id\":7,\"source\":\"P:\\\\DDC\\\\Tmp\\\\Tools\\\\4242-1dc3e1f2a3b4c5d\\\\Ship.blend\",\"out_dir\":"

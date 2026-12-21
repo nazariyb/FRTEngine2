@@ -25,7 +25,7 @@
  *   cache's second stat, GetBlenderExporterFile);
  * - its command line and environment (decision 19): blender --background --factory-startup --disable-autoexec
  *   --offline-mode --python-use-system-env --python-exit-code 1 --python <engine>/Tools/Blender/frt_export.py -- --pipe
- *   <pipe>; this process's environment without BLENDER_USER_*, BLENDER_SYSTEM_* and PYTHON*, then PYTHONHASHSEED=0,
+ *   <pipe>; this process's environment without BLENDER_*, OCIO*, PYTHON* and TMPDIR, then PYTHONHASHSEED=0,
  *   PYTHONNOUSERSITE=1 and BLENDER_USER_RESOURCES=<process directory>/user, TEMP and TMP at <process directory>/temp;
  * - how a hello becomes its identity: "<version_string> <build_hash[:12]> io_scene_gltf2 <exporter_version>", and which
  *   hello is refused (exporter arguments missing, Blender older than 4.2, hash randomization on);

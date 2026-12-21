@@ -28,9 +28,9 @@ namespace
  * changes the text without a new GUID is seen there. The export script's own bytes are not covered here: their hash is
  * the identity's ScriptHash.
  */
-// 29cd375281df45ee96d45c66f11de24a
-constexpr SGuid BlenderBridgeVersion = SGuid { { 0x29, 0xcd, 0x37, 0x52, 0x81, 0xdf, 0x45, 0xee, 0x96, 0xd4, 0x5c, 0x66, 0xf1, 0x1d, 0xe2,
-	0x4a } };
+// 74b1ba5671874d4caec4c416bbd0e4fb (it was 29cd375281df45ee96d45c66f11de24a before BLENDER_*, OCIO* and TMPDIR were removed)
+constexpr SGuid BlenderBridgeVersion = SGuid { { 0x74, 0xb1, 0xba, 0x56, 0x71, 0x87, 0x4d, 0x4c, 0xae, 0xc4, 0xc4, 0x16, 0xbb, 0xd0, 0xe4,
+	0xfb } };
 
 // The oldest Blender whose glTF exporter takes every argument frt_export.py passes (decision 15).
 constexpr platform::SFileVersion MinimumVersion { 4u, 2u, 0u, 0u };
@@ -64,10 +64,18 @@ std::vector<FString> MakeBlenderArguments (const SToolLaunch& Launch)
 	};
 }
 
-// What the environment loses before MakeBlenderEnvironment's are set: an entry ending in '*' is a prefix.
+// What the environment loses before MakeBlenderEnvironment's are set: an entry ending in '*' is a prefix. Every variable
+// that changes what Blender writes or where, so one key never holds different bytes on two hosts:
+// - BLENDER_*: the user and system folders (BLENDER_USER_*, BLENDER_SYSTEM_*) and BLENDER_OCIO, the colour configuration
+//   Blender takes in place of its own (BLENDER_USER_RESOURCES is set again below);
+// - OCIO*: OpenColorIO's own (OCIO, the configuration; OCIO_ACTIVE_DISPLAYS, OCIO_ACTIVE_VIEWS, OCIO_INACTIVE_COLORSPACES
+//   and the rest): a re-encoded image's pixels go through the colour configuration;
+// - PYTHON*: the embedded Python's (only PYTHONHASHSEED and PYTHONNOUSERSITE are set again);
+// - TMPDIR: Python's tempfile reads it before TEMP and TMP, so the exporter's re-encodes would leave the process's own
+//   temporary folder.
 const std::vector<FString>& BlenderUnsetEnvironment ()
 {
-	static const std::vector<FString> names { "BLENDER_USER_*", "BLENDER_SYSTEM_*", "PYTHON*" };
+	static const std::vector<FString> names { "BLENDER_*", "OCIO*", "PYTHON*", "TMPDIR" };
 	return names;
 }
 
