@@ -115,6 +115,17 @@ struct CPendingLabels::SImpl
 		return ImporterTools.back().second.View();
 	}
 
+	/**
+	 * Whether the record Id a change set names was made by an importer that runs a tool: its importer by id (one lookup and
+	 * the interned name, ToolOf's cache), never its stored file - FindStoredFile walks the record's sub-entries for its
+	 * pending tags and stubs, which a commit of thousands of records of importers without a tool must not pay for each.
+	 */
+	[[nodiscard]] bool IsOfToolImporter (const CRegistryView& View, const SAssetId& Id)
+	{
+		const std::optional<SRecordId> record = View.Find(MakeAssetId64(Id));
+		return record.has_value() && !ToolOf(View.GetImporterName(*record)).IsEmpty();
+	}
+
 	// The record at MountPath as the live view holds it now: held while it is LabelsPending and its tool is available,
 	// dropped otherwise.
 	void Update (FStringView MountPath)
@@ -220,13 +231,14 @@ struct CPendingLabels::SImpl
 				UpdateAll();
 				return;
 			}
+			const CRegistryView& view = Registry.Live();
 			for (const SRecordChange& change : window)
 			{
 				if (change.Kind == ERecordChange::Removed)
 				{
 					Progress += Entries.erase(MakeAssetId64(change.Id).Value) != 0u ? 1u : 0u;
 				}
-				else
+				else if (IsOfToolImporter(view, change.Id))
 				{
 					Update(change.MountPath.View());
 				}
@@ -240,11 +252,15 @@ struct CPendingLabels::SImpl
 				++Progress;
 			}
 		}
+		const CRegistryView& view = Registry.Live();
 		for (const std::vector<SAssetChange>* list : { &Changes.Added, &Changes.Moved, &Changes.Modified })
 		{
 			for (const SAssetChange& change : *list)
 			{
-				Update(change.MountPath.View());
+				if (IsOfToolImporter(view, change.Id))
+				{
+					Update(change.MountPath.View());
+				}
 			}
 		}
 	}
