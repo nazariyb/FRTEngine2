@@ -64,7 +64,8 @@
  *   directory is deleted after the reply, the process directory after the process exits, and the bridge's own once no
  *   process remains. A delete that fails is logged and left (assets ddc gc collects it), never retried, never a failure.
  * - **Log**: both streams are drained by the platform into rings; a request's Log is each stream's lines between the
- *   previous marker and its own (TakeToolRequestLog), stdout's then stderr's.
+ *   previous marker and its own (TakeToolRequestLog), stdout's then stderr's. The drain runs on its own thread, so after
+ *   the reply the rings are looked at again every 2 ms, for up to 2 s, until both markers are in.
  * - **Threads**: Run and EnsureIdentity on workers (one request each); Configure, Abort, Shutdown on the owner thread;
  *   the idle thread and one exit watcher per process are the bridge's own. The watcher waits on the process's exit and
  *   closes its pipe, so an exit is seen at once in every wait, the connect's included.

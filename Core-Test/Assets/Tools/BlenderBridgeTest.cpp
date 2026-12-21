@@ -2,21 +2,26 @@
 // CExternalTools' Blender (Assets/Tools/BlenderTool.h), run against the out-of-process fake Blender (FakeBlenderChild.h:
 // Core-Test's "fake-blender" child mode, which the locator's seam makes Blender's executable), so the bridge under test is
 // the real one. Invariants:
-// - one process serves sequential requests; it starts with decision 19's command line and environment (BLENDER_* and
+// - one process serves sequential requests; it starts with decision 19's command line and environment (BLENDER_*,
 //   OCIO*, PYTHON* and TMPDIR removed, PYTHONHASHSEED=0, PYTHONNOUSERSITE=1, BLENDER_USER_RESOURCES and TEMP in its own
-//   directory), and a
-//   request's log is its lines between the markers;
+//   directory), and a request's log is its lines between the markers, those that come through the drain after the reply
+//   included; an edited export script makes the idle processes stale;
 // - a kill during an export retries the request once in a fresh process, which serves it, and the requests after it are
 //   served too (starts 2, retries 1, kills 1, nothing crashed): a restart loses no request; two kills in one request fail
-//   it with bCrashed and both processes' last lines; a process killed while idle is replaced with no crash counted;
+//   it with bCrashed and both processes' last lines; a process killed while idle is replaced with no crash counted, and
+//   two found ended before the write fail the request without bCrashed; a request over 64 MiB is not sent and its
+//   process serves the next one;
 // - a tool that fails to start twice (it ends before its hello, or its hello lacks exporter arguments) is unavailable
 //   after exactly two starts, with the reason, the generation rises, and the requests after it fail at once with the
-//   IMP010 text, starting nothing; a Reconfigure tries it again;
+//   IMP010 text, starting nothing; a Reconfigure tries it again; a request starts two processes at most whatever other
+//   requests' starts did; a start failure or an answer of a configuration a Reconfigure replaced never decides the new
+//   configuration's status;
 // - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
-//   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait, and a request made while the idle
-//   close holds the dispatch lock starts a new process and is served (no retry);
-// - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; a soft cancel
-//   (the worker's task cancelled) is never read once a request was sent: the reply arrives;
+//   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
+//   request made while the idle close holds the dispatch lock starts a new process and is served (no retry);
+// - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; it also ends
+//   a request waiting for an old process's exit (starting nothing after it) and one whose reply came but whose result was
+//   not taken yet; a soft cancel (the worker's task cancelled) is never read once a request was sent: the reply arrives;
 // - the process's temporary directory stays between two requests that write into it; each request directory is deleted
 //   after its reply, one whose delete is refused is logged and left, the serials are never reused, and the process
 //   directory and the bridge's own go once the process exited;
@@ -38,7 +43,8 @@
 // temp case lost the first request's file); one idle deadline for every process (the two-process case's later process
 // ended with the first); Shutdown leaving the processes (the directories case); another client taken as a start failure
 // (the impostor case); the busy assert removed (the death case); for the Real* cases also the hello never stored (the
-// identity cache missed it) and the export written beside the source (the export case).
+// identity cache missed it) and the export written beside the source (the export case). The cases the review fix added
+// (T2-fix) say each how it was seen failing, against the code before its fix.
 // Dev builds (the locator's seam; the busy case runs in every configuration on a bridge of its own). Every case's TearDown
 // resets the tools. Scratch goes below FRT_USER_DATA_DIR when it is set, else the temporary folder.
 #include <gtest/gtest.h>
