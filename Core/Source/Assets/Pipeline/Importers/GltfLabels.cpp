@@ -1,7 +1,6 @@
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 
 #include <algorithm>
-#include <cstring>
 #include <unordered_set>
 #include <utility>
 
@@ -261,12 +260,15 @@ std::vector<SGltfMaterialLabel> ReplayDeclarations (const cgltf_data& Data, std:
 	return materials;
 }
 
-// Whether the file lists Name in its extensionsUsed (Assimp reads an extension's members only then).
-bool UsesExtension (const cgltf_data& Data, const char* Name) noexcept
+// Whether the file lists Name in its extensionsUsed (Assimp reads an extension's members only then). Assimp compares the
+// names as JSON decoded them, while cgltf keeps each as written, escapes and all, so each is decoded first: a name spelled
+// with a `\u` escape is still the extension's.
+bool UsesExtension (const cgltf_data& Data, FStringView Name)
 {
 	for (cgltf_size i = 0u; i < Data.extensions_used_count; ++i)
 	{
-		if (Data.extensions_used[i] != nullptr && std::strcmp(Data.extensions_used[i], Name) == 0)
+		bool bReplaced = false;
+		if (Data.extensions_used[i] != nullptr && DecodeGltfJsonString(Data.extensions_used[i], bReplaced).View() == Name)
 		{
 			return true;
 		}

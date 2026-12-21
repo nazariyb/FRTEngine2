@@ -1308,6 +1308,49 @@ TEST(GltfTranslateDirectTest, TheEmbeddedImagesFollowAssimpsRetrievalOrderNotThe
 #endif
 }
 
+TEST(GltfTranslateDirectTest, AnExtensionNameSpelledWithAnEscapeIsStillTheExtensionsInTheEmbeddedImageOrder)
+{
+	// Decision 46 (the G fix pass's review finding): Assimp reads an extension's textures only when extensionsUsed lists it,
+	// and compares the names as JSON decoded them; cgltf keeps each name as written. So "KHR_materials_\u0063learcoat" is
+	// KHR_materials_clearcoat to Assimp, which then retrieves the clearcoat texture's embedded image before the next
+	// material's, and the replay must too, or its order no longer matches Assimp's textures and the Translate fails its count
+	// check (seen failing against ad5cb2f1's strcmp: BUILD001, Assimp holding 2 embedded images where the replay gave 1).
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Translate step is a dev tool";
+#else
+	SEmbeddedGltfSpec spec;
+	spec.Images = { { "Coat", SImageSpec::EForm::DataUri, MakeColourPng(0u, 40u, 0u) },
+		{ "First", SImageSpec::EForm::BufferView, MakeColourPng(0u, 0u, 40u) } };
+	SMaterialSpec& material = spec.Materials.emplace_back();
+	material.Name = "F";
+	material.Slots[static_cast<uint32>(EModelMaterialSlot::BaseColor)] = 1;
+	material.Clearcoat = 0;
+	spec.Drawn = { 0 };
+	std::vector<uint8> buffer;
+	const std::vector<uint8> plain = WriteEmbeddedGltf(spec, false, buffer);
+	FString json(FStringView(reinterpret_cast<const char*>(plain.data()), static_cast<uint32>(plain.size())));
+	constexpr FStringLiteral Written = "\"extensionsUsed\":[\"KHR_materials_clearcoat\"]";
+	ASSERT_TRUE(json.Contains(Written)) << "the premise: the writer lists the extension";
+	json = json.Replace(Written, "\"extensionsUsed\":[\"KHR_materials_\\u0063learcoat\"]");
+	const std::vector<uint8> gltf = ToBytes(json.View());
+
+	const TGltfDataPtr document = ParseGltfJson(gltf);
+	ASSERT_NE(document, nullptr);
+	const std::vector<uint32> order = GltfAssimpMaterialOrder(*document);
+	EXPECT_EQ(GltfAssimpEmbeddedImageOrder(*document, order), (std::vector<uint32> { 1u, 0u })) << "First, then the clearcoat's Coat";
+
+	CDirectContext context(gltf, "/Project/Екранування/Model.gltf", SAssetId { *SGuid::Parse("0123456789abcdef0123456789abcdef"), 0u });
+	context.Files["/Project/Екранування/buffer.bin"] = buffer;
+	SBuildOutputs outputs;
+	ASSERT_EQ(TranslateDirect(context, outputs), EBuildResult::Ok) << context.DescribeDiagnostics().CStr();
+	EXPECT_TRUE(context.Diagnostics.empty()) << context.DescribeDiagnostics().CStr();
+	EXPECT_EQ(ValueNames(outputs), (std::vector<FString> { FString(ModelIntermediateValue), FString("Image:First") }));
+	const std::optional<STranslatedImage> translated = ReadTranslatedImage(FindValue(outputs, "Image:First")->Bytes);
+	ASSERT_TRUE(translated.has_value());
+	EXPECT_EQ(std::vector<uint8>(translated->Image.begin(), translated->Image.end()), spec.Images[1].Bytes) << "its own image's bytes";
+#endif
+}
+
 TEST(GltfTranslateDirectTest, ASlotResolverCanAnswerAnExternalImageWithAMountPathOrItsBytes)
 {
 	// Decision 26: TranslateGltf runs over a file source and a slot resolver its caller gives - Model.Blender's answers each
