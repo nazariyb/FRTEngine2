@@ -958,9 +958,23 @@ TEST_F(BlenderEndToEndTest, DISABLED_ACorpusFolderAnalyzesAndTranslates)
 		}
 		if (HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending))
 		{
+			// Why: the failure an Ensure settled on, else the first code of its failed Translate step's entry (the resolver's
+			// request, which no Ensure of the record made).
 			FString why;
 			(void)service.GetFailure(IdOf(path.View()), why);
-			++failures[why.IsEmpty() ? FString("(still pending, no failure)") : CodeOf(why.View())];
+			FString code = why.IsEmpty() ? FString() : CodeOf(why.View());
+			if (const std::optional<SBuildStateEntry> entry = TranslateEntryOf(path.View()); entry && (code.IsEmpty() || code == "(no code)"))
+			{
+				for (const FString& diagnostic : entry->Diagnostics)
+				{
+					if (const FString found = CodeOf(diagnostic.View()); found != "(no code)")
+					{
+						code = found;
+						break;
+					}
+				}
+			}
+			++failures[code.IsEmpty() ? FString("(still pending, no failure)") : code];
 			continue;
 		}
 		++labelled;
