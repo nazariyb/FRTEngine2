@@ -814,7 +814,9 @@ private:
  * CreateToolPipe's pipe (IToolPipe): the server end of a byte-mode duplex named pipe, overlapped, so that every wait has a
  * deadline and Close can end it. Each operation runs under a shared lock and waits on its own event and on ClosedEvent;
  * Close signals ClosedEvent, which ends every wait (the operation cancels its I/O and completes it), then closes the handle
- * under the exclusive lock, once no operation can still use it. So Close is safe from any thread.
+ * under the exclusive lock, once no operation can still use it. So Close is safe from any thread. Every other Close - the
+ * destructor's too - returns only once that one has finished (CloseEndedEvent): a reader whose wait the Close ended may
+ * destroy the pipe at once, while the Close still has its lock and its handle to see to.
  */
 class CToolPipe final : public IToolPipe
 {
@@ -823,12 +825,14 @@ public:
 		: Name(std::move(InName))
 		, Pipe(InPipe)
 		, ClosedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+		, CloseEndedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, ConnectEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, ReadEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 		, WriteEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 	{
 	}
 
+	// Closes it, or waits for the Close another thread is running to finish.
 	~CToolPipe () override
 	{
 		Close();
@@ -836,7 +840,8 @@ public:
 
 	[[nodiscard]] bool IsReady () const noexcept
 	{
-		return Pipe.IsValid() && ClosedEvent.IsValid() && ConnectEvent.IsValid() && ReadEvent.IsValid() && WriteEvent.IsValid();
+		return Pipe.IsValid() && ClosedEvent.IsValid() && CloseEndedEvent.IsValid() && ConnectEvent.IsValid() && ReadEvent.IsValid()
+			&& WriteEvent.IsValid();
 	}
 
 	[[nodiscard]] FStringView GetName () const override { return Name.View(); }
@@ -966,16 +971,22 @@ public:
 	}
 
 	// The child reads the rest of what was written, then EOF: CloseHandle, never DisconnectNamedPipe, which would drop what it
-	// has not read yet and give it an error instead of the end of its input.
+	// has not read yet and give it an error instead of the end of its input. A Close while another runs waits for that one:
+	// returning at once would let the caller destroy the pipe under it (its lock, its handle).
 	void Close () override
 	{
 		if (bClosed.exchange(true))
 		{
+			WaitForSingleObject(CloseEndedEvent.Get(), INFINITE);
 			return;
 		}
 		SetEvent(ClosedEvent.Get());
-		const std::unique_lock lock(Lock);
-		Pipe.Reset();
+		{
+			const std::unique_lock lock(Lock);
+			Pipe.Reset();
+		}
+		// This call's last use of the pipe: a waiting Close, the destructor's, may let it go once this is set.
+		SetEvent(CloseEndedEvent.Get());
 	}
 
 private:
@@ -1023,6 +1034,7 @@ private:
 	FString Name;
 	CScopedHandle Pipe;
 	CScopedHandle ClosedEvent;
+	CScopedHandle CloseEndedEvent;   // set by the first Close once it has finished
 	CScopedHandle ConnectEvent;
 	CScopedHandle ReadEvent;
 	CScopedHandle WriteEvent;

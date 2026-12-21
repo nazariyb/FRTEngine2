@@ -365,6 +365,8 @@ FString JoinLines (const std::vector<FString>& Lines)
 	return text;
 }
 
+}
+
 // The process's error mode for as long as it exists, then the one before: what a child started meanwhile inherits.
 class CScopedErrorMode
 {
@@ -783,6 +785,62 @@ TEST(ToolProcessPipeTest, ACloseFromAnotherThreadEndsAWaitingReadAndAWaitingConn
 	EXPECT_FALSE(ReadFile(client, &byte, 1u, &got, nullptr));
 	EXPECT_EQ(GetLastError(), static_cast<DWORD>(ERROR_BROKEN_PIPE));
 	CloseHandle(client);
+}
+
+TEST(ToolProcessPipeTest, AReaderWhoseReadACloseEndedMayDestroyThePipeAtOnce)
+{
+	// The bridge's hard cancel: one thread closes the pipe while another waits in ReadExact, and the reader destroys the pipe
+	// as soon as its read ends Closed - while the Close that ended it may still be running. Both threads run on one processor,
+	// the reader at a higher priority, so the reader runs from the moment the Close signals it and the Close goes on only once
+	// the reader waits: a destructor that did not wait for that Close would free the pipe before the Close took its lock and
+	// closed its handle (in a Debug build the freed lock is a crash).
+	DWORD_PTR processMask = 0u;
+	DWORD_PTR systemMask = 0u;
+	ASSERT_TRUE(GetProcessAffinityMask(GetCurrentProcess(), &processMask, &systemMask));
+	const DWORD_PTR processor = processMask & (~processMask + 1u);   // the lowest one this process may run on
+	for (int32 round = 0; round < 20; ++round)
+	{
+		const FString name = MakePipeName("close-destroy");
+		FString error;
+		std::unique_ptr<platform::IToolPipe> pipe = platform::CreateToolPipe(name, &error);
+		ASSERT_NE(pipe, nullptr) << error.CStr();
+		const HANDLE client = OpenPipeClient(name);
+		ASSERT_NE(client, INVALID_HANDLE_VALUE);
+		ASSERT_TRUE(pipe->WaitForClient(platform::GetCurrentProcessId(), 5000u));
+		platform::IToolPipe* const closing = pipe.get();
+		std::atomic<platform::EPipeRead> read = platform::EPipeRead::Ok;
+		std::atomic<int32> ended = 0;
+		std::thread reader([&]
+		{
+			SetThreadAffinityMask(GetCurrentThread(), processor);
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+			uint8 byte = 0u;
+			read = pipe->ReadExact(std::span<uint8>(&byte, 1u), UINT32_MAX);
+			pipe.reset();
+			++ended;
+		});
+		std::thread closer([&]
+		{
+			SetThreadAffinityMask(GetCurrentThread(), processor);
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));   // the read waits by then
+			closing->Close();
+			++ended;
+		});
+		if (!test::WaitUntil([&] { return ended.load() == 2; }, std::chrono::seconds(20)))
+		{
+			// A Close left blocked on the freed pipe's lock never returns: end the run rather than hang it.
+			std::printf("[  FAILED  ] round %d: a Close or the reader's destroy never returned (the pipe was destroyed under a running "
+				"Close)\n", static_cast<int>(round));
+			std::fflush(stdout);
+			TerminateProcess(GetCurrentProcess(), 3u);
+		}
+		closer.join();
+		reader.join();
+		EXPECT_EQ(read.load(), platform::EPipeRead::Closed) << "round " << round;
+		EXPECT_EQ(pipe, nullptr);
+		CloseHandle(client);
+	}
 }
 
 TEST(ToolProcessPipeTest, AClientThatOpenedThePipeBeforeTheWaitIsConnected)
