@@ -13,7 +13,8 @@
 // - image resources past 64 KiB (an ICC profile) make ReadPsdInfo ask for the prefix it needs, which then reads; its ranged
 //   overload walks them block header by block header, so a 20 MiB block's data is never asked for (a few hundred bytes in all,
 //   none past a header), a named block's size is read after its name, and a source's failure fails the call;
-// - a file cut short in every section fails with the offset where it ends;
+// - a file cut short in every section fails with the offset where it ends, also in a channel the reader does not use (a
+//   saved alpha channel, a spot channel);
 // - stb_image's PSD path, compiled into this file alone (STB_IMAGE_STATIC; the engine's copy has STBI_NO_PSD): the 8-bit RGB
 //   composites (raw, RLE) and the 8-bit RGBA ones with merged transparency (raw, RLE) decode byte-equal to stb's - texels of
 //   low colour and middling alpha included, where the un-matting formula goes below zero - while stb decodes 16-bit RLE wrongly,
@@ -365,6 +366,39 @@ TEST(PsdKernelTest, AFileCutShortInEverySectionFailsWithItsOffset)
 	const std::vector<uint8> notPsd = { 'P', 'K', 3, 4, 0, 0 };
 	EXPECT_FALSE(DecodePsdComposite(notPsd, image, error));
 	EXPECT_TRUE(error.Contains("8BPS")) << error.CStr();
+}
+
+// Decision 9: a truncated file is a failure, also when what the cut takes is a channel the reader does not use - a saved
+// alpha channel, a spot channel past the merged transparency - which a file cut short loses first. The whole files decode.
+TEST(PsdKernelTest, AFileCutShortInAChannelTheReaderIgnoresFailsToo)
+{
+	for (const uint16 compression : { uint16 { 0u }, uint16 { 1u } })
+	{
+		for (const test::SPsdSpec& spec : { Spec(3u, 8u, 4u, 0, compression), Spec(3u, 8u, 5u, -1, compression) })
+		{
+			SCOPED_TRACE(::testing::Message() << "compression " << compression << ", " << spec.Channels << " channels");
+			const std::vector<uint8> psd = test::MakePsd(spec);
+			EXPECT_TRUE(Decode(psd).Texels == Expected(spec, spec.LayerCount < 0)) << "the whole file";
+			// The last byte; ten bytes; and (raw) the whole last channel, so every plane the reader uses is still there.
+			std::vector<size_t> cuts = { psd.size() - 1u, psd.size() - 10u };
+			if (compression == 0u)
+			{
+				cuts.push_back(psd.size() - static_cast<size_t>(spec.Width) * spec.Height);
+			}
+			for (const size_t cut : cuts)
+			{
+				SCOPED_TRACE(cut);
+				STextureImage image;
+				FString error;
+				bool bUnsupported = true;
+				EXPECT_FALSE(DecodePsdComposite(std::span<const uint8>(psd).first(cut), image, error, &bUnsupported));
+				EXPECT_FALSE(bUnsupported);
+				EXPECT_TRUE(error.Contains("the composite is cut short")) << error.CStr();
+				EXPECT_TRUE(error.Contains(FString::Format("the file ends at {}", cut))) << error.CStr();
+				EXPECT_TRUE(image.Texels.empty());
+			}
+		}
+	}
 }
 
 // The reason for decision 9, and the proof that no template-visible decode changes: where stb 2.30 reads a PSD right (8-bit

@@ -475,15 +475,17 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 	const uint64 rowBytes = info.Width * sampleBytes;
 	const uint64 data = info.CompositeOffset + 2u;
 
-	// The planes read must be in the file before the image is allocated, so a header that claims a large image over a few
-	// bytes is refused at once: raw planes are their size; a PackBits row of n bytes takes two bytes per 128 at least.
+	// Every channel the header counts must be in the file before the image is allocated - the planes read, and the ones past
+	// them, which a file cut short loses first (decision 9: a truncated file is a failure) - so a header that claims a large
+	// image over a few bytes is refused at once: raw planes are their size; a PackBits row of n bytes takes two bytes per 128
+	// at least.
 	if (*info.Compression == 0u)
 	{
-		const uint64 needed = rowBytes * info.Height * planes;
+		const uint64 needed = rowBytes * info.Height * info.Channels;
 		if (data > File.size() || File.size() - data < needed)
 		{
-			OutError = FString::Format("the composite is cut short: its {} channels need {} bytes at {}, and the file ends at {}", planes, needed, data,
-				File.size());
+			OutError = FString::Format("the composite is cut short: its {} channels need {} bytes at {}, and the file ends at {}", info.Channels, needed,
+				data, File.size());
 			return false;
 		}
 	}
@@ -498,7 +500,7 @@ bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FStrin
 		}
 		const uint64 leastRow = (rowBytes + 127u) / 128u * 2u;
 		uint64 needed = 0u;
-		for (uint64 row = 0u; row < static_cast<uint64>(planes) * info.Height; ++row)
+		for (uint64 row = 0u; row < static_cast<uint64>(info.Channels) * info.Height; ++row)
 		{
 			const uint64 count = Be16(File, data + row * 2u);
 			if (count < leastRow)

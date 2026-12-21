@@ -111,7 +111,8 @@ using FPsdBytes = TFunctionRef<std::optional<std::span<const uint8>> (uint64 Off
 /**
  * The composite of the PSD File (the whole file) as RGBA8, rows top to bottom (STextureImage). False with OutError for a
  * file ReadPsdInfo refuses, one CheckPsdSupported refuses (then *bOutUnsupported is set: IMP011), and composite data that is
- * damaged or cut short (with its offset), or an image of more than INT_MAX bytes as RGBA8 (stb's limit).
+ * damaged or cut short (with its offset; every channel the header counts must be in the file, the ones past the planes read
+ * too), or an image of more than INT_MAX bytes as RGBA8 (stb's limit).
  */
 [[nodiscard]] FRT_CORE_API bool DecodePsdComposite (std::span<const uint8> File, STextureImage& Out, FString& OutError, bool* bOutUnsupported = nullptr);
 }
