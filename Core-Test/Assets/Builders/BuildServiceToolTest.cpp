@@ -1273,6 +1273,31 @@ TEST_F(BuildServiceToolTest, ACrashedToolStepIsRefusedForTheSessionUntilARetryOr
 	EXPECT_FALSE(Failure(next, Model).Contains("crashed")) << Failure(next, Model).CStr();
 }
 
+// A tool that cannot start (both starts failed: IMP010) fails the step, and BuildState does not keep that failure under the
+// step's key: it is the tool's, not the file's (decision 18), so once the tool starts again - the next service, after the tool
+// was mended and located again - the step exports. Seen failing with the failure recorded (the next service answered the
+// recorded IMP010 from BuildState without asking the tool).
+TEST_F(BuildServiceToolTest, AToolThatCannotStartFailsTheStepWithImp010AndTheNextStartTriesAgain)
+{
+	StartRegistry();
+	Tool.SetOutcome(test::EFakeToolOutcome::StartFailure, 1u);
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+		EXPECT_TRUE(Failure(service, Model).Contains("IMP010")) << Failure(service, Model).CStr();
+	}
+	EndServices();
+	const std::optional<SBuildStateEntry> recorded = EntryOf(ToolTranslateBuilderName);
+	EXPECT_FALSE(recorded.has_value() && recorded->Status == EBuildStatus::Failed) << "BuildState kept the tool's start failure";
+
+	Tool.SetFound();
+	Relocate();
+	const uint32 runs = Tool.GetRuns();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(next, Model).CStr();
+	EXPECT_EQ(Tool.GetRuns(), runs + 1u) << "the next start did not ask the tool";
+}
+
 
 // ---------------- Determinism (decision 24) ----------------
 

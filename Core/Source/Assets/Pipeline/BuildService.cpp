@@ -1012,6 +1012,7 @@ struct SToolRun
 	bool bCrashed = false;                   // the request ended two processes (decision 18)
 	FString CrashWhy;
 	bool bAborted = false;                   // a hard cancel ended it, or the gate refused it (Quiesce, decision 18)
+	bool bUnavailable = false;               // the tool could not start (IMP010, decision 18): the tool's failure, not the file's
 	std::optional<SToolIdentity> Identity;   // the identity of the process that answered
 };
 
@@ -1554,7 +1555,8 @@ public:
 	 *   stamp differs from the stat the tool reported (taken before it read the file) or from its pre-send stat, or when
 	 *   the result's identity differs from the one the step's key holds (decision 16).
 	 * - A crash (both processes, decision 18) fails with the tool's last lines, and the commit enters the step in the
-	 *   session's Crashed map; a tool that cannot start fails with IMP010 (DescribeToolUnavailable); a hard cancel
+	 *   session's Crashed map; a tool that cannot start fails with IMP010 (DescribeToolUnavailable), which BuildState does
+	 *   not keep (the tool's failure, not the file's: Reconfigure or the next start tries again); a hard cancel
 	 *   (CExternalTools::AbortRunning) fails with nothing reported, and the run commits nothing.
 	 * Ok with Out filled, the mount paths set.
 	 */
@@ -1680,6 +1682,7 @@ public:
 			}
 			else if (!status.bAvailable)
 			{
+				Tool.bUnavailable = true;
 				diagnostic.Code = Imp010;
 				diagnostic.Message = DescribeToolUnavailable(status);
 			}
@@ -2333,6 +2336,12 @@ public:
 		{
 			Out.bToolCrashed = true;
 			Out.ToolCrash = LastTool.CrashWhy;
+			Out.bRecordFailure = false;
+		}
+		if (LastTool.bUnavailable)
+		{
+			// IMP010, a tool that could not start: the tool's failure, never the file's (decision 18), so BuildState does not keep
+			// it under the step's key - once the tool starts again (Reconfigure, the next host start) the step exports again.
 			Out.bRecordFailure = false;
 		}
 		switch (result)
