@@ -63,7 +63,8 @@ BLEND_LIBRARY = f'{STEM}Lib.blend'
 BLEND_DETERMINISM = 'Determinism.blend'
 BLEND_CASES = 'lib,lib-b,main,main-c,determinism'
 BLEND_ARGUMENTS = ('--name', 'main=Smoke', '--name', 'determinism=Determinism', '--lib-name', 'SmokeLib')
-BLEND_MODEL_MOVE = 0.1       # make_fixtures.py's main-c: PanelMesh's vertex 0, z + 0.1 (a corner the Subdivision keeps)
+BLEND_MODEL_MOVE = 0.1       # make_fixtures.py's main-c: PanelMesh's vertex 0, z + 0.1 (the export's Subdivision spreads it: no
+                             # position of the exported mesh moves further; 0.067 the most with Blender 5.3.1)
 BLEND_LIBRARY_MOVE = 0.25    # make_fixtures.py's lib-b: LibMesh's vertex 0, z + 0.25
 
 
@@ -244,9 +245,9 @@ def make_texture_file(name, version):
 def blender_manifest(stage, version):
     """dcc.json's .blend part, once make_fixtures.py wrote BLEND_CASES with BLEND_ARGUMENTS below Stage/BLEND_DIR: the files the
     smoke copies into the project as A (the model, its library and the model's own PNGs - Blender keeps paths below the
-    .blend's folder relative, so they keep theirs), each one's B below BLEND_DIR, and the largest distance a vertex position of
-    the model's mesh moves by in each save (by make_fixtures.py's numbers: a corner moved, which the Subdivision keeps on its
-    boundary); Version is Blender's (`assets status --json`'s)."""
+    .blend's folder relative, so they keep theirs), each one's B below BLEND_DIR, and how far each save moves a vertex (by
+    make_fixtures.py's numbers: the library's cube corner exactly, the model's panel vertex at most, as the export's
+    Subdivision spreads it); Version is Blender's (`assets status --json`'s, empty while its identity is not known)."""
     folder = Path(stage) / BLEND_DIR
     textures = sorted(f'textures/{path.name}' for path in (folder / 'textures').glob(f'{STEM}_*.png'))
     return {

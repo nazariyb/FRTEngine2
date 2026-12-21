@@ -2579,7 +2579,8 @@ using FPositions = std::vector<std::array<float, 3>>;
  *	   not measured), .kra and .ora Krita's (a copy to <name>~, the file deleted, the new bytes in two halves 50 ms apart),
  *	   .blend Blender's (<name>@ written, the file renamed to <name>1, <name>@ renamed over it);
  *	5. Updated: each file's slot's ContentVersion rose and its read-back is B's - a texture's mean colour dcc.json's B, the
- *	   model's mesh moved where make_fixtures.py moved it (its largest moved position dcc.json's modelMove from A's) - its GUID
+ *	   model's mesh moved (a position moved from A's, by at most dcc.json's modelMove: the export's Subdivision spreads the
+ *	   panel vertex's move) - its GUID
  *	   unchanged, and no record and no RULE002 for <name>.tmp, <name>~, <name>1 or <name>@ ("dcc reloaded: ...", "dcc excludes:");
  *	7. Library (V4): SmokeLib.blend saved as its B through Blender's sequence: the model's mesh updates, one position moved by
  *	   dcc.json's libraryMove ("dcc library: ...");
@@ -3270,16 +3271,23 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			{
 				state.PositionsA = positions;
 				state.Vertices[0] = static_cast<uint32>(mesh->Vertices.size());
-				Check(!positions.empty(), FString::Format("dcc loaded: {} (Blender {}), its mesh {}, {} distinct position(s)", file.MountPath, state.Version,
-					DescribeMesh(*mesh), positions.size()));
+				// Blender's version as its process said it (dcc.json's is the status's, which a cold identity cache leaves empty).
+				const assets::SToolStatus blender = assets::CExternalTools::Get().GetStatus("Blender");
+				Check(!positions.empty(), FString::Format("dcc loaded: {} (Blender {}), its mesh {}, {} distinct position(s)", file.MountPath,
+					blender.Identity.has_value() && !blender.Identity->Version.IsEmpty() ? blender.Identity->Version : state.Version, DescribeMesh(*mesh),
+					positions.size()));
 			}
 			else if (state.Step == EStep::AwaitUpdated)
 			{
 				const SDccMove move = ComparePositions(state.PositionsA, positions);
 				state.PositionsB = positions;
 				state.Vertices[1] = static_cast<uint32>(mesh->Vertices.size());
-				Check(move.Moved > 0u && std::abs(move.Largest - state.ModelMove) <= DccMoveTolerance && bGuid, FString::Format("dcc reloaded: {} version {} -> {}, "
-					"after {} frames; its mesh {} (A's {} vertices), {} position(s) moved, the largest by {:.4f} (dcc.json's modelMove {}); its GUID {}",
+				// The B save moved one vertex of the panel by modelMove; the Subdivision modifier the export applies spreads it over the
+				// subdivided surface (its boundary smoothed too: with Blender 5.3.1 the largest position moves by 0.067), so a position
+				// moved, by more than nothing and never by more than the vertex.
+				Check(move.Moved > 0u && move.Largest > DccMoveTolerance && move.Largest <= state.ModelMove + DccMoveTolerance && bGuid, FString::Format(
+					"dcc reloaded: {} version {} -> {}, after {} frames; its mesh {} (A's {} vertices), {} position(s) moved, the largest by {:.4f} (dcc.json's "
+					"modelMove {}: the subdivided panel's vertex); its GUID {}",
 					file.MountPath, file.Version, version, frames, DescribeMesh(*mesh), state.Vertices[0], move.Moved, move.Largest, state.ModelMove,
 					bGuid ? "unchanged" : "CHANGED"));
 			}
