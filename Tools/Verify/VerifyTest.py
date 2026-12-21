@@ -2314,6 +2314,73 @@ class DccDeterminism(unittest.TestCase):
         self.assertIn(verify.BLENDER_SKIP_NOTICE, printed.getvalue())
 
 
+class DccWithoutBlender(unittest.TestCase):
+    """Gate.dcc_without_blender (V2) over AssetTool's JSON this test gives, with a stage it makes: the third scan, without the
+    override, must analyze exactly the .blend files more than the second, whatever the second analyzes on its own (a
+    document whose game type AssetTool cannot load is analyzed again by every scan); one more or one fewer fails; without
+    Blender, no more at all."""
+
+    def setUp(self):
+        self.gate = verify.Gate(verify.parse_options(['--quick']))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project_dir = Path(folder.name) / 'Scratch'
+        stage = self.project_dir / verify.DCC_STAGE
+        dcc = verify.dcc_fixtures()
+        blend = stage / dcc.BLEND_DIR
+        (blend / 'textures').mkdir(parents=True)
+        for name in ('Smoke.blend', 'SmokeLib.blend', 'Determinism.blend', 'textures/Smoke_color.png'):
+            (blend / name).write_bytes(b'x')
+        self.manifest = dcc.write_stage(stage, dcc.blender_manifest(stage, '5.3.1'))
+        self.stage = stage
+
+    def run_step(self, analyzed, blender=True):
+        """Analyzed: the three scans' counts, first, second, third (the fourth, after the folder's removal, is not looked at)."""
+        manifest = self.manifest if blender else dict(self.manifest, blender=None)
+        self.gate.dcc_copy = (self.project_dir, self.project_dir / 'Scratch.frtproject', self.stage, manifest, {'FRT_USER_DATA_DIR': 'copy'})
+        model = '/Project/DccSmoke/Smoke.blend'
+        missing = str(self.project_dir / verify.NO_BLENDER)
+        scans = iter([*analyzed, 0])
+
+        def fake(gate, log, command, codes, env=None):
+            self.assertEqual(env['FRT_USER_DATA_DIR'], 'copy')
+            verb = next(word for word in command if word in ('new-meta', 'scan', 'status', 'validate', 'build'))
+            if verb == 'new-meta':
+                for path in command[command.index('new-meta') + 1:-1]:
+                    Path(path + '.meta').write_text('FormatVersion: 1\n', encoding='utf-8')
+                return 0, []
+            if verb == 'scan':
+                return 1, [{'verb': 'scan', 'analyzed': next(scans), 'tools': {'located': 1, 'started': 0}}]
+            if verb == 'status':
+                return 1, [{'kind': 'tools', 'tools': [{'name': 'Blender', 'available': False, 'exe': '', 'reason': f'IMP010: not found at {missing}'}]},
+                           {'kind': 'importerUnavailable', 'asset': model, 'importer': 'Model.Blender', 'reason': 'IMP010'}]
+            if verb == 'validate':
+                return 1, [{'kind': 'problem', 'code': 'IMP010', 'subject': model}]
+            return 1, [{'kind': 'build', 'asset': model, 'result': 'failed', 'message': 'IMP010: Blender not found'},
+                       {'kind': 'summary', 'built': 0, 'translated': 0, 'tools': {'located': 1, 'started': 0}}]
+        with mock.patch.object(verify.Gate, 'assets_json_codes', fake):
+            try:
+                return self.gate.dcc_without_blender(Path(self.project_dir.parent) / 'log')
+            except verify.StepFailed as failure:
+                return failure
+
+    def test_the_blend_files_more_than_the_second_scan(self):
+        for baseline in (0, 1, 2):
+            with self.subTest(baseline=baseline):
+                result = self.run_step((5 + baseline, baseline, baseline + 2))
+                self.assertIsInstance(result, str, str(result))
+                self.assertIn(f'analyzed {baseline + 2} file(s), the second {baseline}', result)
+
+    def test_one_more_or_one_fewer_fails(self):
+        for third in (2, 4):
+            with self.subTest(third=third):
+                self.assertIsInstance(self.run_step((6, 1, third)), verify.StepFailed)
+
+    def test_without_blender_no_more_at_all(self):
+        self.assertIsInstance(self.run_step((4, 1, 1), blender=False), str)
+        self.assertIsInstance(self.run_step((4, 1, 2), blender=False), verify.StepFailed)
+
+
 # Tools/Verify/DccFixturesTest.py's cases run here too (the 'verify self-test' step): the Python DCC writers.
 from DccFixturesTest import Archives as DccArchives, Pixels as DccPixels, Png as DccPng, Psd as DccPsd, Stage as DccStageFiles  # noqa: E402,F401
 

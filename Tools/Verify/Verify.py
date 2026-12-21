@@ -3618,8 +3618,10 @@ class Gate:
         IMP010 and its meta, and starts nothing (tools.started 0); status --json lists the record and Blender's reason, which
         names the missing path; validate lists IMP010 for it; build of it fails with IMP010 and builds nothing (built 0,
         translated 0); a second scan keeps the record and its meta; and a third scan without the override analyzes exactly the
-        .blend files again (its "analyzed" their count; where Blender is not found it is still missing, nothing changed and the
-        scan analyzes none). Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
+        .blend files more than the second (where Blender is not found it is still missing, nothing changed and it analyzes no
+        more). The second scan is the baseline: nothing changed since the first, and what it analyzes all the same - a document
+        whose game type AssetTool cannot load (TYPE001: its module not built for this host) is analyzed again by every scan - the
+        third analyzes too. Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
         if not getattr(self, 'dcc_copy', None):
             raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
         project_dir, project, stage, manifest, env = self.dcc_copy
@@ -3661,21 +3663,23 @@ class Gate:
                 or summary.get('built') != 0 or summary.get('translated') != 0 or (summary.get('tools') or {}).get('started') != 0):
             raise StepFailed(f'build {model} with Blender forced missing: exit code {code}, {json.dumps(failure)}, summary {json.dumps(summary)[:200]}: '
                              f'not a failure with IMP010 that built nothing (built 0, translated 0, started 0)')
-        self.dcc_scan(log, env, assets, override)
+        second = self.dcc_scan(log, env, assets, override)
         _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
         if not any(o.get('kind') == 'importerUnavailable' and o.get('asset') == model for o in status) or not meta.is_file():
             raise StepFailed(f'a second scan with Blender forced missing dropped {model} or its meta: never dropped (decision 37)')
         third = self.dcc_scan(log, env, assets)
         expected = len(blends) if blender else 0
-        if third.get('analyzed') != expected:
+        baseline = second.get('analyzed')
+        if not isinstance(baseline, int) or third.get('analyzed') != baseline + expected:
             raise StepFailed(f'a scan without the override analyzed {third.get("analyzed")} file(s), not the {expected} .blend file(s) '
                              + ('whose tool came back' if blender else '(Blender is not found here either: nothing changed)')
-                             + ' (decision 38: exactly the files of that tool\'s importer)')
+                             + f' more than the second scan\'s {baseline} (decision 38: exactly the files of that tool\'s importer)')
         remove_tree(folder)
         self.dcc_scan(log, env, assets)
         return (f'{model} registered ImporterUnavailable with IMP010 and its meta (started 0), listed by status with the reason naming '
                 f'{NO_BLENDER.as_posix()}, IMP010 in validate, its build failed with IMP010 (built 0, translated 0), kept by a second scan; a '
-                f'scan without the override analyzed {third.get("analyzed")} file(s)' + ('' if blender else f' ({BLENDER_SKIP_NOTICE})'))
+                f'scan without the override analyzed {third.get("analyzed")} file(s), the second {baseline}'
+                + ('' if blender else f' ({BLENDER_SKIP_NOTICE})'))
 
     def dcc_determinism(self, log):
         """M9c V3 (decision 24; [57], [58]; XW's note to V): on the scratch copy the smoke step left, with a private DDC
@@ -3748,9 +3752,12 @@ class Gate:
         """M9c decision 42 ([49], [73]): a scratch copy of DATA_SMOKE_TEMPLATE with Smoke.psd, Smoke.kra and, where Blender is
         found, Smoke.blend and SmokeLib.blend (with the model's own PNGs) copied in, and a rule of the copy's Config/Assets.yml
         marking SmokeLib.blend `Cook: EditorOnly`; a cook (assets cook --json) and FRT.bat package: the package holds none of the
-        DCC source files; the cook report lists Smoke.psd, Smoke.kra and Smoke.blend cooked, nothing of SmokeLib.blend, and
-        Smoke.blend's "toolVersion" (XW's CookReport.json field). Its seconds are reported apart. Without Blender: the .psd and
-        the .kra alone, and BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
+        cooked DCC sources (Smoke.psd, Smoke.kra, Smoke.blend: CookedSources.txt names them, so the packager drops them); the
+        cook report lists those three cooked, nothing of SmokeLib.blend, and Smoke.blend's "toolVersion" (XW's CookReport.json
+        field). SmokeLib.blend, not cooked, is copied raw by today's packager like any uncooked file of a mount: decision 42's
+        known limit until M12 stops raw copies, which the detail names (the step's summary in the brief says "none of the four
+        source files"; its decision says the raw copy stays). Its seconds are reported apart. Without Blender: the .psd and the
+        .kra alone, and BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
         root = self.scratch_root.parent / (self.scratch_root.name + 'p')
         remove_tree(root)
         root.mkdir(parents=True, exist_ok=True)
@@ -3782,10 +3789,12 @@ class Gate:
         code, _ = run([FRT, 'package', f'--project={project}', f'--output={output}'], log, cwd=ROOT, env=env, timeout=PACKAGE_TIMEOUT)
         if code != 0:
             raise StepFailed('FRT.bat package of the copy: ' + ('; '.join(tail(log, lines=3, pattern=r'\berror\b|failed|cannot')) or f'exit code {code}'))
-        sources = [entry['file'] for entry in manifest['textures']] + ([blender['model'], blender['library']] if blender else [])
-        shipped = sorted(str(path.relative_to(output)) for path in output.rglob('*') if path.is_file() and path.name in sources)
+        sources = [entry['file'] for entry in manifest['textures']] + ([blender['model']] if blender else [])
+        files = [path for path in output.rglob('*') if path.is_file()]
+        shipped = sorted(str(path.relative_to(output)) for path in files if path.name in sources)
         if shipped:
-            raise StepFailed(f'{len(shipped)} DCC source file(s) in the package, e.g. {shipped[0]}: they ship cooked, or not at all')
+            raise StepFailed(f'{len(shipped)} cooked DCC source file(s) in the package, e.g. {shipped[0]}: a cooked source never ships raw')
+        library_raw = sorted(str(path.relative_to(output)) for path in files if blender and path.name == blender['library'])
         report_file = project_dir / 'Local' / 'Cooked' / cook.get('target', 'Win64-D3D12') / 'Metadata' / 'CookReport.json'
         try:
             report = json.loads(report_file.read_text(encoding='utf-8'))
@@ -3805,8 +3814,10 @@ class Gate:
         self.timings.append(('package of a scratch copy of Blank with DCC sources (new, build, stage, cook, package)', f'{seconds:.1f} s'))
         remove_tree(root)
         remove_tree(output)
-        return (f'{", ".join(Path(path).name for path in expected)} cooked, none of the {len(sources)} source files in the package'
-                + (f', {blender["library"]} not cooked (Cook: EditorOnly), Smoke.blend\'s toolVersion "{tool_version}"' if blender else f'; {BLENDER_SKIP_NOTICE}')
+        return (f'{", ".join(Path(path).name for path in expected)} cooked, none of those {len(sources)} source files in the package'
+                + (f', {blender["library"]} not cooked (Cook: EditorOnly) and '
+                   + (f'copied raw ({library_raw[0]}: decision 42\'s known limit, until M12 stops raw copies)' if library_raw else 'not in the package')
+                   + f', Smoke.blend\'s toolVersion "{tool_version}"' if blender else f'; {BLENDER_SKIP_NOTICE}')
                 + f'; {stage_detail}; {seconds:.1f} s')
 
     def texture_contents(self, log, config, name):
