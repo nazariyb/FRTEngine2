@@ -25,6 +25,19 @@
 //   process id) is refused, and a tool that connects before the host waits is served.
 // BlenderBridgeTest.Real* run the real Blender the engine finds (decision 15), headless, and skip without one ("Blender
 // not found (I29): <reason>"), a skip that fails the gate on PC-ROG; see their own comment below.
+// Seen failing, each case under a mutation of the bridge (T2's harness mutate2.py, Development): PYTHON* left in the
+// environment and request directories kept (the sequential case); no retry of a crash (the kill, the two-kill and the
+// two-process cases; RealKill too); a write to a dead idle process taken as a crash, with dead idle processes neither
+// dropped nor reaped (the killed-while-idle case: Retries 1); a start failure not retried, through the watcher not closing
+// the pipe on an exit (the ends-before-hello case took the 60 s connect wait); missing exporter arguments accepted; a hang
+// retried (served on the retry); the idle close killing instead of closing (the idle-exit case: Kills 1); the idle close
+// done outside the dispatch lock (the request was served by the closing process: starts 1); no kill after the exit wait
+// (the EOF-ignoring process lived on); Abort killing nothing (the abort case waited out the 20 s delay); the reply read in
+// slices that look at the worker's cancel (the soft-cancel case answered Cancelled); temp/ made again per request (the
+// temp case lost the first request's file); one idle deadline for every process (the two-process case's later process
+// ended with the first); Shutdown leaving the processes (the directories case); another client taken as a start failure
+// (the impostor case); the busy assert removed (the death case); for the Real* cases also the hello never stored (the
+// identity cache missed it) and the export written beside the source (the export case).
 // Dev builds (the locator's seam; the busy case runs in every configuration on a bridge of its own). Every case's TearDown
 // resets the tools. Scratch goes below FRT_USER_DATA_DIR when it is set, else the temporary folder.
 #include <gtest/gtest.h>
@@ -595,6 +608,9 @@ TEST_F(BlenderBridgeTest, TwoRequestsWritingIntoTempBothSucceedAndTheTempDirecto
 	const std::optional<FString> record = Fake->ReadTempRecord(*firstId + 1u);
 	ASSERT_TRUE(record.has_value());
 	EXPECT_EQ(*record, FString::Format("{}\nexists\n", FString::FromPath(process / "temp")));
+	EXPECT_TRUE(std::filesystem::exists(process / "temp" / FString::Format("fake-export-{}.tmp", *firstId).ToPath()))
+		<< "what the first wrote is still there after the second";
+	EXPECT_TRUE(std::filesystem::exists(process / "temp" / FString::Format("fake-export-{}.tmp", *firstId + 1u).ToPath()));
 	EXPECT_EQ(Fake->GetStarts(), 1u);
 }
 

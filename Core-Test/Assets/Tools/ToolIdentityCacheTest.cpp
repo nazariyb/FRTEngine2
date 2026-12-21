@@ -14,7 +14,9 @@
 // - a process's hello that differs from the cache (a handshake mismatch) updates the cache, the status's identity and its
 //   generation; a restart whose process says another version than the first (wrong identity on restart) does it again.
 // Seen failing: the exporter's stats left out of the match (the exporter cases hit), the replace not dropping the old
-// entry (the update case found the old version first), and the oldest entries kept past the cap (the cap case found 40).
+// entry (the update case found the old version first), and the oldest entries kept past the cap (the cap case found 40);
+// the bridge cases with the locate ignoring the cache (no identity before a start) and a hello never stored (the cache
+// kept the old version).
 // Every configuration but the bridge cases: no process.
 #include <gtest/gtest.h>
 

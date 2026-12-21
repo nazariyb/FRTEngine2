@@ -10,6 +10,9 @@
 // - a bridge's destructor without Shutdown returns at once, without joining or waiting: its process is left to its job
 //   (still running when it ignores EOF), and an error is logged;
 // - with no DdcRoot a Run fails with "no scratch directory", starting nothing.
+// Seen failing under mutations (T2's mutate2.py, Development): Configure locating every tool (and empty seam roots taken as
+// the platform's: found Steam's Blender), the explicit setting ignored (found Steam's), Shutdown leaving the processes
+// (still alive), the destructor calling Shutdown (it waited 10 s and killed the process), the no-scratch text changed.
 // Dev builds (the seams). Every case's TearDown resets the tools.
 #include <gtest/gtest.h>
 

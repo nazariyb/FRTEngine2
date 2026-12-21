@@ -408,7 +408,10 @@ struct CToolBridge::SImpl
 			OutWhy = FString::Format("its pipe {} cannot be made: {}", Process.PipeName, error);
 			return EStart::Failed;
 		}
-		Process.Pipe = std::move(pipe);
+		{
+			const std::lock_guard lock(Mutex);   // an Abort reads it under the lock
+			Process.Pipe = std::move(pipe);
+		}
 
 		// The script's hash right before the spawn: what this process reads (decision 16).
 		if (!Desc.Script.empty())
@@ -1044,7 +1047,12 @@ bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
 		return false;
 	}
 	Out = process->Identity;
-	s.Release(process, false);
+	s.Release(process, false);   // an Abort that came meanwhile ended it: Release finalizes it
+	if (s.IsAborted(epoch))
+	{
+		OutReason.Clear();
+		return false;   // the hard cancel ended the start: no start failure, the tool stays available
+	}
 	return true;
 }
 

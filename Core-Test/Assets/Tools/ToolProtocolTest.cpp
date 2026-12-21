@@ -20,7 +20,7 @@
 // - Blender's launch (BlenderTool.h, decision 23): its command line, environment rules, temporary directory and export
 //   message are one golden text that holds the BridgeVersion, so a change of any of them is seen here, beside the GUID
 //   that must move with it.
-// Seen failing (the golden): the command line without --offline-mode, and PYTHONNOUSERSITE left out, each changed the text.
+// Seen failing (the golden): the command line without --offline-mode, and PYTHON* no longer removed, each changed the text.
 // Every configuration: no process, no seam.
 #include <gtest/gtest.h>
 
