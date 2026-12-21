@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -2538,9 +2539,18 @@ constexpr FStringLiteral DccManifestName = "dcc.json";
 constexpr float DccMoveTolerance = 1e-3f;
 constexpr float DccPositionGrid = 1e-4f;
 // The debug delay the restart step gives its request (the export waits that long in Blender before it starts), and how long
-// after the request was written the step kills its process: inside the delay, so the kill meets an export in flight.
+// after the request's send began (the bridge's OnBeforeSend, a few file operations before the write) the step's kill thread kills
+// its process: inside the delay, so the kill meets an export in flight. The kill runs on a thread of its own, started by the hook,
+// as BlenderBridgeTest's and BlenderEndToEndTest's real kills do (1 s into a 3-4 s delay): a stalled editor frame cannot move it.
 constexpr uint32 DccRestartDelayMs = 3000u;
 constexpr double DccRestartKillAfterSeconds = 1.0;
+// The names each application's save sequence leaves beside a file, or makes on the way (§3.5.2's excludes): Photoshop's
+// temporary, Krita's backup, Blender's save in progress and its numbered backup. The smoke leaves a stand-in at each name the
+// sequence renames away (<name>.tmp, <name>@: an application that ended mid-save leaves one), so the excludes check meets every
+// name on disk, not only the backups that stay.
+constexpr const char* DccPsdNames[] = { ".tmp" };
+constexpr const char* DccKritaNames[] = { "~" };
+constexpr const char* DccBlendNames[] = { "@", "1" };
 
 // One DCC file of the stage: a texture (Smoke.psd, Smoke.kra, Smoke.ora) or the .blend model, and its library.
 struct SDccFile
@@ -2565,6 +2575,61 @@ struct SDccFile
 // vertex without knowing how the exporter split or ordered them.
 using FPositions = std::vector<std::array<float, 3>>;
 
+#if FRT_WITH_DEV_TOOLS
+// Blender for the restart step (V5): a bridge of the step's own, whose first request waits DccRestartDelayMs in Blender before
+// it exports (SToolRequest::DebugDelayMs, a dev-only field the bridge honours), installed through CExternalTools' dev seam. It
+// counts the calls in it (Run, EnsureIdentity), which the seam's withdrawal reads: SetToolForTest wants no Run in flight.
+class CDccDelayingBlender final : public assets::IExternalTool
+{
+public:
+	explicit CDccDelayingBlender (const assets::SToolSettings& Settings)
+	{
+		assets::SBlenderLocateConfig config;
+		config.ExplicitExe = Settings.BlenderExe;
+		config.Processes = 1u;
+		config.IdleExitSec = Settings.IdleExitSec;
+		config.TimeoutSec = Settings.TimeoutSec;
+		config.DdcRoot = Settings.DdcRoot;
+		Inner.SetLocateConfig(std::move(config), false);
+	}
+
+	[[nodiscard]] const assets::SExternalToolInfo& GetInfo () const override { return Inner.GetInfo(); }
+	bool Locate (assets::SToolIdentity& Out, FString& OutReason) override { return Inner.Locate(Out, OutReason); }
+	bool EnsureIdentity (assets::SToolIdentity& Out, FString& OutReason) override
+	{
+		const SInFlight scope(InFlight);
+		return Inner.EnsureIdentity(Out, OutReason);
+	}
+	assets::EBuildResult Run (const assets::SToolRequest& Request, assets::SToolResult& Out) override
+	{
+		const SInFlight scope(InFlight);
+		assets::SToolRequest request = Request;
+		if (bool bFirst = true; bDelayed.compare_exchange_strong(bFirst, false))
+		{
+			request.DebugDelayMs = DccRestartDelayMs;
+		}
+		return Inner.Run(request, Out);
+	}
+	void Abort () override { Inner.Abort(); }
+	void Shutdown () override { Inner.Shutdown(); }
+	// Calls inside this tool now (Run, EnsureIdentity).
+	[[nodiscard]] uint32 GetInFlight () const { return InFlight.load(); }
+
+	assets::CBlenderTool Inner;
+
+private:
+	struct SInFlight
+	{
+		explicit SInFlight (std::atomic<uint32>& InCount) : Count(InCount) { ++Count; }
+		~SInFlight () { --Count; }
+		std::atomic<uint32>& Count;
+	};
+
+	std::atomic<bool> bDelayed { true };
+	std::atomic<uint32> InFlight { 0u };
+};
+#endif
+
 /**
  * What the DCC step keeps between frames ([Editor] SmokeTestDcc names the stage verify wrote: dcc.json, A/ and B/ with the
  * texture files, and Blend/ with make_fixtures.py's .blend files when Blender was found). File-scope, as the other steps'
@@ -2574,34 +2639,42 @@ using FPositions = std::vector<std::array<float, 3>>;
  *	2. Registered: each file a record of its importer with a meta (after META001's delay), the .blend Analyzed with its labels
  *	   (it went through LabelsPending: the host's resolver exported it);
  *	3. Loaded: each file's main asset requested by id through the manager (no world draws them), Ready, and read back - a
- *	   texture's mean colour against dcc.json's A, the model's mesh's vertex count, bounds and positions kept;
+ *	   texture's mean colour against dcc.json's A, the model's mesh against dcc.json's blender.a (its distinct positions'
+ *	   count, and its bounds within boundsTolerance: what make_fixtures.py's scene exports, DccFixtures.py says how), its
+ *	   positions kept (every later read-back of the model has that count and those bounds too);
  *	4. Saved: each file's B through its application's sequence - .psd written to <name>.tmp and renamed over it (Photoshop's,
  *	   not measured), .kra and .ora Krita's (a copy to <name>~, the file deleted, the new bytes in two halves 50 ms apart),
  *	   .blend Blender's (<name>@ written, the file renamed to <name>1, <name>@ renamed over it);
  *	5. Updated: each file's slot's ContentVersion rose and its read-back is B's - a texture's mean colour dcc.json's B, the
  *	   model's mesh moved (a position moved from A's, by at most dcc.json's modelMove: the export's Subdivision spreads the
- *	   panel vertex's move) - its GUID
- *	   unchanged, and no record and no RULE002 for <name>.tmp, <name>~, <name>1 or <name>@ ("dcc reloaded: ...", "dcc excludes:");
+ *	   panel vertex's move) - its GUID unchanged ("dcc reloaded: ..."); then, the registry idle, no record and no RULE002 for
+ *	   any name its save sequence makes (DccPsdNames, DccKritaNames, DccBlendNames), every one of them on disk ("dcc
+ *	   excludes: ...": the backups stay, and a stand-in is left at each name the sequence renamed away);
  *	7. Library (V4): SmokeLib.blend saved as its B through Blender's sequence: the model's mesh updates, one position moved by
  *	   dcc.json's libraryMove ("dcc library: ...");
  *	6. Restart (V5, after 7 - see below): Blender installed through the dev seam (CExternalTools::SetToolForTest) as a bridge of
- *	   the step's own whose first request waits DccRestartDelayMs in Blender, Smoke.blend saved back as A; once that request is
- *	   written to its process (the bridge's OnBeforeSend hook) and DccRestartKillAfterSeconds passed, the step kills the
- *	   bridge's processes - exactly 1 - and the request is retried once in a fresh process: the model's mesh updates to A's
- *	   read-back but for the library's moved vertex ("dcc restart: killed 1, started <a> -> <b>, retries <c>"). The seam is
- *	   withdrawn after it. It runs after the library step because a save back to A alone is a DDC hit of step 1's export (the
- *	   same source and the same library), which exports nothing to kill; with the library's B it is a new export;
+ *	   the step's own whose first request waits DccRestartDelayMs in Blender, Smoke.blend saved back as A; when that request's
+ *	   send begins (the bridge's OnBeforeSend hook) a kill thread starts, which DccRestartKillAfterSeconds later kills the
+ *	   bridge's processes - exactly 1 - and the request is retried once in a fresh process (retries exactly 1): the model's
+ *	   mesh updates to A's read-back but for the library's moved vertex ("dcc restart: killed 1, started <a> -> <b>, retries
+ *	   <c>"). The seam is withdrawn after it (WithdrawDccSeam). It runs after the library step because a save back to A alone
+ *	   is a DDC hit of step 1's export (the same source and the same library), which exports nothing to kill; with the
+ *	   library's B it is a new export;
  *	8. Unavailable (V2): CExternalTools::Reconfigure with BlenderExe=<copy>/Local/NoBlender/blender.exe (never created): the
  *	   stage's availability watch re-analyzes the .blend records (the registry's Analyzed counter rises by their count):
  *	   Smoke.blend ImporterUnavailable with IMP010, its GUID and meta kept; its model, held through the change (its reload
  *	   fails and keeps the old payload, so the slot is marked changed), let go until its slot is freed and requested again:
- *	   the Failed placeholder with that IMP010; the settings restored with Reconfigure, the records analyzed again and the
- *	   model Ready ("dcc unavailable: ...");
+ *	   the Failed placeholder with that IMP010; the settings restored with Reconfigure, the .blend records analyzed again
+ *	   (exactly their count) and the model Ready with exactly the read-back it had before the step ("dcc unavailable: ...");
+ *	   then the .blend saves' names checked as in 5 ("dcc excludes of the .blend saves: ...": SmokeLib.blend's and the
+ *	   restart's included);
  *	9. Clean-up: the folder deleted, its records and metas gone, the watcher off ("dcc clean-up: ...").
  * Without a .blend part in dcc.json (Blender not found) the .blend files and steps 6-8 are left out: "skip  dcc: the .blend
- * steps: Blender not found (I29)". A texture step waits at most TextureStepTimeoutSeconds, one that waits on Blender
- * DccBlenderStepTimeoutSeconds; a timeout names the files still waited for and the bridge's state then (located, started,
- * exports). A refused rename is retried three times, 100 ms apart, and the line says so.
+ * steps: Blender not found (I29)". A texture waits at most TextureStepTimeoutSeconds, also in a step that waits on Blender too
+ * (which waits DccBlenderStepTimeoutSeconds for the model); a timeout names the files still waited for and the state of the
+ * bridge that serves Blender then (DescribeDccBridge: the code list's, or the restart step's own). A refused rename is retried
+ * three times, 100 ms apart, and the line says so. Every way out of the step - a failure, a close mid-step - withdraws the
+ * seam (WithdrawDccSeam) and gives Blender's settings back when the Unavailable step changed them.
  */
 struct SDccSmoke
 {
@@ -2628,17 +2701,29 @@ struct SDccSmoke
 	FPositions PositionsA;                  // the model's mesh's positions at its A load, after its B save, after the library's
 	FPositions PositionsB;
 	FPositions PositionsLibrary;
+	FPositions PositionsLast;               // before the Unavailable step: the restart's (the library's without the dev seams)
 	uint32 Vertices[2] = { 0u, 0u };        // its vertex count at A and at B (printed, not asserted: the exporter's split)
+	// The model's A export as dcc.json's blender.a says it (DccFixtures.py, from make_fixtures.py's scene and frt_export.py's
+	// defaults): its distinct positions, and its bounds within BoundsTolerance. Every read-back of the model keeps them.
+	uint32 ExpectedPositions = 0u;
+	float BoundsMin[3] = {};
+	float BoundsMax[3] = {};
+	float BoundsTolerance = 0.0f;
+	uint64 StepStart = 0u;                  // platform::ReadTimestamp ticks at the step's start (a texture's own deadline)
 	assets::CStreamableHandle Request;
 	bool bWatching = false;
 	uint32 RenameRetries = 0u;              // refused renames retried (the %TEMP% refusal's sequence)
 	// The restart (V5).
 #if FRT_WITH_DEV_TOOLS
-	std::unique_ptr<assets::IExternalTool> Delaying;
+	std::unique_ptr<CDccDelayingBlender> Delaying;
 	assets::CBlenderTool* DelayingInner = nullptr;
 #endif
-	std::atomic<bool> bSent { false };
-	std::atomic<uint64> SentAt { 0u };      // platform::ReadTimestamp ticks of the request's write
+	std::atomic<uint64> SentAt { 0u };      // platform::ReadTimestamp ticks when the request's send began (OnBeforeSend); 0: not yet
+	std::mutex KillerMutex;                 // Killer's: the hook starts it on the bridge's thread, the step joins it
+	std::thread Killer;                     // kills the seam bridge's processes DccRestartKillAfterSeconds after SentAt
+	std::atomic<bool> bKillDone { false };
+	std::atomic<uint32> KilledByThread { 0u };
+	std::atomic<uint64> StartsBeforeKill { 0u };
 	uint32 Killed = 0u;
 	uint64 StartsAtKill = 0u;
 	// The GpuTextures pool before the step: its distinct claims and publications, which the step's textures raise (FRT.bat verify
@@ -2646,6 +2731,7 @@ struct SDccSmoke
 	assets::STexturePoolStats PoolBefore;
 	// The Unavailable step (V2).
 	assets::SToolSettings Saved;
+	bool bReconfigured = false;             // Blender's setting names the missing file: Saved is given back on every way out
 	uint64 AnalyzedBefore = 0u;
 	uint32 BlendRecords = 0u;
 };
@@ -2663,43 +2749,66 @@ bool AreDccStepsPending ()
 }
 
 #if FRT_WITH_DEV_TOOLS
-// Blender for the restart step (V5): a bridge of the step's own, whose first request waits DccRestartDelayMs in Blender before
-// it exports (SToolRequest::DebugDelayMs, a dev-only field the bridge honours), installed through CExternalTools' dev seam.
-class CDccDelayingBlender final : public assets::IExternalTool
+/**
+ * The restart step's Blender out of the seam: its kill thread joined, the bridge hooks reset, the seam withdrawn (no request
+ * picks it from then on). CExternalTools::SetToolForTest wants the tool to outlive the seam and no Run in flight: with bSettled
+ * (the step passed: nothing loads and nothing builds) and nothing in it, it is shut down and deleted; otherwise - a failure or
+ * a close mid-step, when a worker may be inside its Run, or between picking it and entering it, for up to the bridge's 600 s
+ * timeout - it is aborted (every Run in it returns Cancelled at once, its serving process killed) and left alive, never
+ * deleted, so no worker meets freed memory: a small leak, on a failing run only. Returns a note for the log when it was left.
+ */
+FString WithdrawDccSeam (SDccSmoke& State, bool bSettled)
 {
-public:
-	explicit CDccDelayingBlender (const assets::SToolSettings& Settings)
+	std::thread killer;
 	{
-		assets::SBlenderLocateConfig config;
-		config.ExplicitExe = Settings.BlenderExe;
-		config.Processes = 1u;
-		config.IdleExitSec = Settings.IdleExitSec;
-		config.TimeoutSec = Settings.TimeoutSec;
-		config.DdcRoot = Settings.DdcRoot;
-		Inner.SetLocateConfig(std::move(config), false);
+		const std::lock_guard lock(State.KillerMutex);
+		killer = std::move(State.Killer);
 	}
-
-	[[nodiscard]] const assets::SExternalToolInfo& GetInfo () const override { return Inner.GetInfo(); }
-	bool Locate (assets::SToolIdentity& Out, FString& OutReason) override { return Inner.Locate(Out, OutReason); }
-	bool EnsureIdentity (assets::SToolIdentity& Out, FString& OutReason) override { return Inner.EnsureIdentity(Out, OutReason); }
-	assets::EBuildResult Run (const assets::SToolRequest& Request, assets::SToolResult& Out) override
+	if (killer.joinable())
 	{
-		assets::SToolRequest request = Request;
-		if (bool bFirst = true; bDelayed.compare_exchange_strong(bFirst, false))
-		{
-			request.DebugDelayMs = DccRestartDelayMs;
-		}
-		return Inner.Run(request, Out);
+		killer.join();
 	}
-	void Abort () override { Inner.Abort(); }
-	void Shutdown () override { Inner.Shutdown(); }
-
-	assets::CBlenderTool Inner;
-
-private:
-	std::atomic<bool> bDelayed { true };
-};
+	if (!State.Delaying)
+	{
+		return FString();
+	}
+	assets::ResetToolBridgeTestHooks();
+	assets::CExternalTools::Get().SetToolForTest(nullptr);
+	State.DelayingInner = nullptr;
+	if (bSettled && State.Delaying->GetInFlight() == 0u)
+	{
+		State.Delaying->Shutdown();
+		State.Delaying.reset();
+		return FString();
+	}
+	const uint32 inFlight = State.Delaying->GetInFlight();
+	State.Delaying->Abort();
+	(void)State.Delaying.release();   // left alive on purpose (see above)
+	return FString::Format("  dcc: the restart step's Blender withdrawn from the seam, aborted and left alive ({} call(s) in it then): a worker "
+		"may still be in its Run", inFlight);
+}
 #endif
+
+// Every way out of the DCC step: the seam withdrawn (WithdrawDccSeam, as on a failure) and Blender's setting given back when the
+// Unavailable step changed it. Returns the log's lines (none when there was nothing to undo).
+std::vector<FString> UndoDccChanges (SDccSmoke& State)
+{
+	std::vector<FString> notes;
+#if FRT_WITH_DEV_TOOLS
+	if (FString note = WithdrawDccSeam(State, false); !note.IsEmpty())
+	{
+		notes.push_back(std::move(note));
+	}
+#endif
+	if (State.bReconfigured)
+	{
+		State.bReconfigured = false;
+		assets::CExternalTools::Get().Reconfigure(State.Saved);
+		notes.push_back(FString::Format("  dcc: Blender's settings given back (the Unavailable step had named {})",
+			FString::FromPath(paths::GetProjectDir() / "Local" / "NoBlender" / "blender.exe")));
+	}
+	return notes;
+}
 
 // The positions of Mesh's vertices, each once (rounded to DccPositionGrid), sorted.
 FPositions CollectPositions (const graphics::SMesh& Mesh)
@@ -2908,6 +3017,19 @@ FString ReadDccManifest (SDccSmoke& State)
 	const reflect::HDataNode b = blender.FindChild("b");
 	State.ModelMove = static_cast<float>(b.FindChild("modelMove").AsDouble().value_or(0.0));
 	State.LibraryMove = static_cast<float>(b.FindChild("libraryMove").AsDouble().value_or(0.0));
+	// The A export's shape (DccFixtures.blender_manifest's "a").
+	const reflect::HDataNode a = blender.FindChild("a");
+	State.ExpectedPositions = static_cast<uint32>(a.FindChild("positions").AsDouble().value_or(0.0));
+	State.BoundsTolerance = static_cast<float>(a.FindChild("boundsTolerance").AsDouble().value_or(0.0));
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		State.BoundsMin[i] = static_cast<float>(a.FindChild("boundsMin").GetValue(i).AsDouble().value_or(0.0));
+		State.BoundsMax[i] = static_cast<float>(a.FindChild("boundsMax").GetValue(i).AsDouble().value_or(0.0));
+	}
+	if (State.ExpectedPositions == 0u || State.BoundsTolerance <= 0.0f)
+	{
+		return FString::Format("{}'s blender.a names no positions count and bounds tolerance for the model's A export", DccManifestName);
+	}
 	const auto read = [&] (SDccFile& Out, FStringView Name, FStringView BPath) -> bool
 	{
 		Out.Name = FString(Name);
@@ -2949,14 +3071,33 @@ std::optional<assets::SStoredFile> FindDccRecord (CEngine& Engine, FStringView M
 	return registry != nullptr ? assets::FindStoredFile(registry->Live(), MountPath) : std::nullopt;
 }
 
-// The bridge's state, as a timeout's line names it ([101]): Blender located (its status), started, its exports.
+// The state of the bridge that serves Blender now, as a timeout's line names it ([101]): Blender located (its status), then
+// that bridge's starts, exports, retries and kills - the code list's, or while the restart step's seam is in, the step's own
+// (CExternalTools' counters are the code list's alone), with its running processes and whether its request's send began.
 FString DescribeDccBridge ()
 {
 	const assets::SToolStatus status = assets::CExternalTools::Get().GetStatus("Blender");
-	const assets::SExternalToolCounters counters = assets::CExternalTools::Get().GetCounters();
-	return FString::Format("Blender {}{}; located {}, started {}, start failures {}, exports {}, retries {}, kills {}",
+	assets::SExternalToolCounters counters = assets::CExternalTools::Get().GetCounters();
+	FString which = "the code list's bridge";
+#if FRT_WITH_DEV_TOOLS
+	const SDccSmoke& state = GetDccSmoke();
+	if (state.DelayingInner != nullptr)
+	{
+		const uint64 locates = counters.Locates;
+		counters = state.DelayingInner->GetBridge().GetCounters();
+		counters.Locates = locates;
+		FString ids;
+		for (const uint32 id : state.DelayingInner->GetBridge().GetProcessIds())
+		{
+			ids += FString::Format("{}{}", ids.IsEmpty() ? "" : " ", id);
+		}
+		which = FString::Format("the restart step's own bridge (processes [{}], its request's send {})", ids,
+			state.SentAt.load() != 0u ? "begun" : "not begun");
+	}
+#endif
+	return FString::Format("Blender {}{}; located {}; {}: started {}, start failures {}, exports {}, retries {}, kills {}, timeouts {}",
 		status.bAvailable ? "available at " : "unavailable: ", status.bAvailable ? status.Exe : assets::DescribeToolUnavailable(status), counters.Locates,
-		counters.Starts, counters.StartFailures, counters.Exports, counters.Retries, counters.Kills);
+		which, counters.Starts, counters.StartFailures, counters.Exports, counters.Retries, counters.Kills, counters.Timeouts);
 }
 
 // The mesh payload of Model's slot (a frt.Model): its mesh handle's payload, when both are Ready.
@@ -2976,6 +3117,68 @@ FString DescribeMesh (const graphics::SMesh& Mesh)
 	return FString::Format("{} vertices, bounds ({:.3f}, {:.3f}, {:.3f}) .. ({:.3f}, {:.3f}, {:.3f})", Mesh.Vertices.size(), Mesh.BoundsMin.x, Mesh.BoundsMin.y,
 		Mesh.BoundsMin.z, Mesh.BoundsMax.x, Mesh.BoundsMax.y, Mesh.BoundsMax.z);
 }
+
+// Whether Mesh (its distinct Positions) has the model's A shape (dcc.json's blender.a): that many distinct positions, its
+// bounds within the tolerance. Out: the words for the line.
+bool HasDccShape (const SDccSmoke& State, const graphics::SMesh& Mesh, const FPositions& Positions, FString& Out)
+{
+	const float min[3] = { Mesh.BoundsMin.x, Mesh.BoundsMin.y, Mesh.BoundsMin.z };
+	const float max[3] = { Mesh.BoundsMax.x, Mesh.BoundsMax.y, Mesh.BoundsMax.z };
+	bool bBounds = true;
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		bBounds = bBounds && std::abs(min[i] - State.BoundsMin[i]) <= State.BoundsTolerance && std::abs(max[i] - State.BoundsMax[i]) <= State.BoundsTolerance;
+	}
+	const bool bCount = Positions.size() == State.ExpectedPositions;
+	Out = FString::Format("{} distinct position(s) (dcc.json's {}), bounds {} dcc.json's ({:.3f}, {:.3f}, {:.3f}) .. ({:.3f}, {:.3f}, {:.3f}) within {}",
+		Positions.size(), State.ExpectedPositions, bBounds ? "at" : "NOT at", State.BoundsMin[0], State.BoundsMin[1], State.BoundsMin[2], State.BoundsMax[0],
+		State.BoundsMax[1], State.BoundsMax[2], State.BoundsTolerance);
+	return bCount && bBounds;
+}
+
+// The names File's save sequence makes beside it (DccPsdNames, DccKritaNames, DccBlendNames).
+std::span<const char* const> GetDccSaveNames (const std::filesystem::path& File)
+{
+	const FString extension = FString::FromPath(File.extension()).ToLower();
+	if (extension == ".psd")
+	{
+		return DccPsdNames;
+	}
+	if (extension == ".kra" || extension == ".ora")
+	{
+		return DccKritaNames;
+	}
+	return DccBlendNames;
+}
+
+// A stand-in left at each name File's save sequence renamed away (Photoshop's <name>.tmp, Blender's <name>@), as an application
+// that ended mid-save leaves one: Bytes written plainly. Empty when written, else why not.
+FString LeaveDccStandIns (const std::filesystem::path& File, std::span<const uint8> Bytes)
+{
+	for (const char* suffix : GetDccSaveNames(File))
+	{
+		if (std::strcmp(suffix, ".tmp") != 0 && std::strcmp(suffix, "@") != 0)
+		{
+			continue;   // a backup the sequence leaves itself
+		}
+		std::filesystem::path standIn = File;
+		standIn += suffix;
+		if (FString why = WriteDccBytes(standIn, Bytes); !why.IsEmpty())
+		{
+			return why;
+		}
+	}
+	return FString();
+}
+
+// The excludes (§3.5.2) over Files' save names: those with a record or an unclaimed file's RULE002 (Found), how many names were
+// looked at and how many of them are on disk.
+struct SDccExcludes
+{
+	FString Found;
+	uint32 Names = 0u;
+	uint32 OnDisk = 0u;
+};
 
 bool NearMean (const float (&Mean)[4], const float (&Expected)[4], float Tolerance)
 {
@@ -3016,6 +3219,7 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		state.Step = Step;
 		state.Deadline = platform::MakeDeadline(Seconds);
 		state.StepFrame = Engine.GetFrameIndex();
+		state.StepStart = platform::ReadTimestamp();
 		// The library's, the restart's and the second load's waits are the model's alone.
 		const bool bModelOnly = Step == EStep::AwaitLibrary || Step == EStep::AwaitRestart || Step == EStep::AwaitAvailable;
 		for (SDccFile& file : state.Files)
@@ -3026,16 +3230,11 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 	const auto done = [&] ()
 	{
 		state.Request.Release();
-#if FRT_WITH_DEV_TOOLS
-		if (state.Delaying)
+		// A failure's way out: the restart step's seam withdrawn, Blender's setting given back (UndoDccChanges).
+		for (const FString& note : UndoDccChanges(state))
 		{
-			assets::ResetToolBridgeTestHooks();
-			assets::CExternalTools::Get().SetToolForTest(nullptr);
-			state.Delaying->Shutdown();
-			state.Delaying.reset();
-			state.DelayingInner = nullptr;
+			Log(note);
 		}
-#endif
 		if (state.bWatching)
 		{
 			state.bWatching = false;
@@ -3051,7 +3250,7 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		std::filesystem::remove_all(state.Folder, ec);
 		done();
 	};
-	const auto pending = [&] (FStringView What)
+	const auto pending = [&] (FStringView What, double Seconds)
 	{
 		FString names;
 		for (const SDccFile& file : state.Files)
@@ -3072,8 +3271,50 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 					slot.IsValid() ? assets::detail::GetContentVersion(slot) : 0u, file.Version);
 			}
 		}
-		return FString::Format("{} within {} s, still waiting for {}; the manager {}{}", What, timeout(), names.IsEmpty() ? FString("nothing") : names,
+		return FString::Format("{} within {} s, still waiting for {}; the manager {}{}", What, Seconds, names.IsEmpty() ? FString("nothing") : names,
 			manager.IsIdle() ? "idle" : "busy", state.bBlender ? "; " + DescribeDccBridge() : FString());
+	};
+	// A texture's own deadline in a step that waits on Blender too (the brief: every .psd/.kra/.ora step has
+	// TextureStepTimeoutSeconds; the step's DccBlenderStepTimeoutSeconds is the model's): true after failing the step.
+	const auto textureLate = [&] (FStringView What, double Seconds)
+	{
+		if (!state.bBlender || platform::TimestampToSeconds(platform::ReadTimestamp() - state.StepStart) < Seconds)
+		{
+			return false;
+		}
+		const bool bTextureLeft = std::any_of(state.Files.begin(), state.Files.end(), [] (const SDccFile& File) { return !File.bModel && !File.bDone; });
+		if (bTextureLeft)
+		{
+			fail(pending(What, Seconds));
+		}
+		return bTextureLeft;
+	};
+	// The excludes (§3.5.2) over Files' save names (GetDccSaveNames): a record or a RULE002 at any of them, and how many are on
+	// disk - all of them, as the backups stay and the smoke leaves a stand-in at each name a sequence renamed away.
+	const auto checkExcludes = [&] (std::span<const SDccFile* const> Files)
+	{
+		SDccExcludes out;
+		for (const SDccFile* file : Files)
+		{
+			for (const char* suffix : GetDccSaveNames(file->File))
+			{
+				const FString path = file->MountPath + suffix;
+				++out.Names;
+				if (FindDccRecord(Engine, path).has_value())
+				{
+					out.Found += FString::Format(" {} (a record)", path);
+				}
+				registry->Live().ForEachDiagnosticAt(path.View(), [&] (assets::EProblemSource, const SDiagnostic& Problem)
+				{
+					out.Found += Problem.Code == assets::Rule002 ? FString::Format(" {} (RULE002)", path) : FString();
+				});
+				std::filesystem::path onDisk = file->File;
+				onDisk += suffix;
+				std::error_code ec;
+				out.OnDisk += std::filesystem::exists(onDisk, ec) ? 1u : 0u;
+			}
+		}
+		return out;
 	};
 	// A save of every file in Files as Bytes (each its application's sequence), Flushed; false after a failure.
 	const auto saveAll = [&] (bool bB) -> bool
@@ -3081,13 +3322,15 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		for (SDccFile& file : state.Files)
 		{
 			const std::vector<uint8>& bytes = bB ? file.B : file.A;
-			if (FString why = SaveDccFile(file.File, bytes, state.RenameRetries); !why.IsEmpty())
+			FString why = SaveDccFile(file.File, bytes, state.RenameRetries);
+			why = why.IsEmpty() ? LeaveDccStandIns(file.File, bytes) : why;
+			if (!why.IsEmpty())
 			{
 				fail(FString::Format("dcc: {} saved as {}: {}", file.MountPath, bB ? "B" : "A", why));
 				return false;
 			}
 		}
-		Flush(state.Folder, "the DCC saves");
+		Flush(state.Folder, "the DCC saves and their stand-ins");
 		return true;
 	};
 
@@ -3190,8 +3433,11 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		{
 			if (bLate)
 			{
-				fail(pending("dcc: every DCC file registered with its importer, its meta and its analysis"));
+				fail(pending("dcc: every DCC file registered with its importer, its meta and its analysis", (std::max)(timeout(), MetaCreationTimeoutSeconds)));
+				return;
 			}
+			(void)textureLate("dcc: every texture file registered with its importer, its meta and its analysis", (std::max)(TextureStepTimeoutSeconds,
+				MetaCreationTimeoutSeconds));
 			return;
 		}
 		std::vector<assets::SAssetId64> ids;
@@ -3259,7 +3505,10 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			const uint32 version = meshSlot.IsValid() ? assets::detail::GetContentVersion(meshSlot) : 0u;
 			// A first load (A, and the model requested again once Blender is back) needs the mesh; a save needs its slot's new version.
 			const bool bFresh = bLoad || state.Step == EStep::AwaitAvailable;
-			if (mesh == nullptr || (!bFresh && (version <= file.Version || meshSlot != file.Slot)))
+			// Once Blender is back, the availability watch analyzes the .blend records again before the model is judged.
+			const uint64 analyzedBack = registry->GetCounters().Analyzed - state.AnalyzedBefore;
+			if (mesh == nullptr || (!bFresh && (version <= file.Version || meshSlot != file.Slot))
+				|| (state.Step == EStep::AwaitAvailable && analyzedBack < state.BlendRecords))
 			{
 				bAll = false;
 				continue;
@@ -3267,15 +3516,19 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			const FPositions positions = CollectPositions(*mesh);
 			const std::optional<assets::SStoredFile> stored = FindDccRecord(Engine, file.MountPath);
 			const bool bGuid = stored.has_value() && stored->Guid == file.Guid;
+			// Every read-back of the model keeps the A export's shape (dcc.json's blender.a): no save here adds, drops or moves an
+			// object out of its bounds.
+			FString shape;
+			const bool bShape = HasDccShape(state, *mesh, positions, shape);
 			if (bLoad)
 			{
 				state.PositionsA = positions;
 				state.Vertices[0] = static_cast<uint32>(mesh->Vertices.size());
 				// Blender's version as its process said it (dcc.json's is the status's, which a cold identity cache leaves empty).
 				const assets::SToolStatus blender = assets::CExternalTools::Get().GetStatus("Blender");
-				Check(!positions.empty(), FString::Format("dcc loaded: {} (Blender {}), its mesh {}, {} distinct position(s)", file.MountPath,
-					blender.Identity.has_value() && !blender.Identity->Version.IsEmpty() ? blender.Identity->Version : state.Version, DescribeMesh(*mesh),
-					positions.size()));
+				Check(bShape, FString::Format("dcc loaded: {} (Blender {}), its mesh {}; {} (the scene's linked cube, subdivided panel and Props "
+					"collection's quad; no hidden object, no second scene's)", file.MountPath, blender.Identity.has_value() && !blender.Identity->Version.IsEmpty()
+					? blender.Identity->Version : state.Version, DescribeMesh(*mesh), shape));
 			}
 			else if (state.Step == EStep::AwaitUpdated)
 			{
@@ -3285,19 +3538,20 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 				// The B save moved one vertex of the panel by modelMove; the Subdivision modifier the export applies spreads it over the
 				// subdivided surface (its boundary smoothed too: with Blender 5.3.1 the largest position moves by 0.067), so a position
 				// moved, by more than nothing and never by more than the vertex.
-				Check(move.Moved > 0u && move.Largest > DccMoveTolerance && move.Largest <= state.ModelMove + DccMoveTolerance && bGuid, FString::Format(
-					"dcc reloaded: {} version {} -> {}, after {} frames; its mesh {} (A's {} vertices), {} position(s) moved, the largest by {:.4f} (dcc.json's "
-					"modelMove {}: the subdivided panel's vertex); its GUID {}",
-					file.MountPath, file.Version, version, frames, DescribeMesh(*mesh), state.Vertices[0], move.Moved, move.Largest, state.ModelMove,
-					bGuid ? "unchanged" : "CHANGED"));
+				Check(move.Moved > 0u && move.Largest > DccMoveTolerance && move.Largest <= state.ModelMove + DccMoveTolerance && bGuid && bShape,
+					FString::Format("dcc reloaded: {} version {} -> {}, after {} frames; its mesh {} (A's {} vertices), {} position(s) moved, the largest by "
+					"{:.4f} (dcc.json's modelMove {}: the subdivided panel's vertex); {}; its GUID {}", file.MountPath, file.Version, version, frames,
+					DescribeMesh(*mesh), state.Vertices[0], move.Moved, move.Largest, state.ModelMove, shape, bGuid ? "unchanged" : "CHANGED"));
 			}
 			else if (state.Step == EStep::AwaitLibrary)
 			{
 				const SDccMove move = ComparePositions(state.PositionsB, positions);
 				state.PositionsLibrary = positions;
-				Check(move.Moved == 1u && std::abs(move.Largest - state.LibraryMove) <= DccMoveTolerance && bGuid, FString::Format("dcc library: {} saved as its B "
-					"through Blender's sequence; {}'s mesh version {} -> {} after {} frames, {} position(s) moved, by {:.4f} (dcc.json's libraryMove {}): {}",
-					state.Library.MountPath, file.MountPath, file.Version, version, frames, move.Moved, move.Largest, state.LibraryMove, DescribeMesh(*mesh)));
+				state.PositionsLast = positions;
+				Check(move.Moved == 1u && std::abs(move.Largest - state.LibraryMove) <= DccMoveTolerance && bGuid && bShape, FString::Format("dcc library: {} "
+					"saved as its B through Blender's sequence; {}'s mesh version {} -> {} after {} frames, {} position(s) moved, by {:.4f} (dcc.json's "
+					"libraryMove {}): {}; {}", state.Library.MountPath, file.MountPath, file.Version, version, frames, move.Moved, move.Largest,
+					state.LibraryMove, DescribeMesh(*mesh), shape));
 			}
 			else if (state.Step == EStep::AwaitRestart)
 			{
@@ -3308,16 +3562,26 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 #else
 				const assets::SExternalToolCounters counters;
 #endif
-				Check(state.Killed == 1u && counters.Starts == state.StartsAtKill + 1u && counters.Retries >= 1u && move.Moved == 1u
-					&& std::abs(move.Largest - state.LibraryMove) <= DccMoveTolerance, FString::Format("dcc restart: killed {}, started {} -> {}, retries {}; "
-					"{} saved back as A with its export in flight, its mesh version {} -> {} after {} frames: A's read-back but for the library's moved "
-					"position ({} moved, by {:.4f}){}", state.Killed, state.StartsAtKill, counters.Starts, counters.Retries, file.MountPath, file.Version, version,
-					frames, move.Moved, move.Largest, state.RenameRetries != 0u ? FString::Format("; {} refused rename(s) retried", state.RenameRetries) : FString()));
+				state.PositionsLast = positions;
+				// The bridge's dead-before-write rule (decision 18): a kill that met the process before the request was written
+				// replaces it with no retry - the step's timing missed the export, which is no lost request; the line says so.
+				const bool bBeforeWrite = state.Killed == 1u && counters.Retries == 0u && counters.Starts == state.StartsAtKill + 1u;
+				Check(state.Killed == 1u && counters.Starts == state.StartsAtKill + 1u && counters.Retries == 1u && move.Moved == 1u
+					&& std::abs(move.Largest - state.LibraryMove) <= DccMoveTolerance && bShape, FString::Format("dcc restart: killed {}, started {} -> {}, "
+					"retries {}; {} saved back as A with its export in flight, its mesh version {} -> {} after {} frames: A's read-back but for the "
+					"library's moved position ({} moved, by {:.4f}); {}{}{}", state.Killed, state.StartsAtKill, counters.Starts, counters.Retries,
+					file.MountPath, file.Version, version, frames, move.Moved, move.Largest, shape, state.RenameRetries != 0u ? FString::Format("; {} "
+					"refused rename(s) retried", state.RenameRetries) : FString(), bBeforeWrite ? "; the kill met the process before the request was "
+					"written (the bridge replaced it with no retry, decision 18): the step's timing, not a lost request - run it again" : ""));
 			}
 			else
 			{
-				Check(ComparePositions(state.PositionsA, positions).Moved <= 1u, FString::Format("dcc unavailable: the model Ready again after the "
-					"Reconfigure back ({} frames): {}", frames, DescribeMesh(*mesh)));
+				// Back as it was before the step: exactly the read-back the restart (or the library) left, its records analyzed again.
+				const bool bSame = positions == state.PositionsLast;
+				Check(bSame && analyzedBack == state.BlendRecords && bShape && bGuid, FString::Format("dcc unavailable: the model Ready again after the "
+					"Reconfigure back ({} frames): the availability watch analyzed {} record(s) (its .blend records: {}); its mesh {}, {} the read-back before "
+					"the step ({} position(s) differ); {}; its GUID {}", frames, analyzedBack, state.BlendRecords, DescribeMesh(*mesh), bSame ? "exactly"
+					: "NOT", ComparePositions(state.PositionsLast, positions).Moved, shape, bGuid ? "unchanged" : "CHANGED"));
 			}
 			file.Slot = meshSlot;
 			file.Version = version;
@@ -3327,8 +3591,11 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		{
 			if (bLate)
 			{
-				fail(pending(bLoad ? "dcc: every DCC file's asset loaded and read back" : "dcc: every saved DCC file's asset updated"));
+				fail(pending(bLoad ? "dcc: every DCC file's asset loaded and read back" : "dcc: every saved DCC file's asset updated", timeout()));
+				return;
 			}
+			(void)textureLate(bLoad ? "dcc: every texture file's asset loaded and read back" : "dcc: every saved texture file's asset updated",
+				TextureStepTimeoutSeconds);
 			return;
 		}
 		if (state.Step == EStep::AwaitLoaded)
@@ -3342,39 +3609,25 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		}
 		if (state.Step == EStep::AwaitUpdated)
 		{
-			// 5's excludes: none of the sequences' temporary or backup names is a record or an unclaimed file's RULE002.
-			FString found;
+			// 5's excludes, once the registry took in the watcher's last events (the stand-ins' among them): none of the save
+			// sequences' names is a record or an unclaimed file's RULE002, and every one of them is on disk.
+			if (!registry->IsIdle())
+			{
+				if (bLate)
+				{
+					fail(pending("dcc excludes: the registry idle after the saves", timeout()));
+				}
+				return;
+			}
+			std::vector<const SDccFile*> files;
 			for (const SDccFile& file : state.Files)
 			{
-				for (const FStringView suffix : { ".tmp", "~", "1", "@" })
-				{
-					const FString path = file.MountPath + suffix;
-					if (FindDccRecord(Engine, path).has_value())
-					{
-						found += FString::Format(" {} (a record)", path);
-					}
-					registry->Live().ForEachDiagnosticAt(path.View(), [&] (assets::EProblemSource, const SDiagnostic& Problem)
-					{
-						found += Problem.Code == assets::Rule002 ? FString::Format(" {} (RULE002)", path) : FString();
-					});
-				}
+				files.push_back(&file);
 			}
-			Check(found.IsEmpty(), FString::Format("dcc excludes: no record and no RULE002 for <file>.tmp, <file>~, <file>1 or <file>@ of any file in {} (the "
-				"saves' temporary and backup names, §3.5.2; {} of them still on disk){}", DccFolderName, [&state]
-				{
-					uint32 left = 0u;
-					for (const SDccFile& file : state.Files)
-					{
-						for (const char* suffix : { ".tmp", "~", "1", "@" })
-						{
-							std::filesystem::path path = file.File;
-							path += suffix;
-							std::error_code ec;
-							left += std::filesystem::exists(path, ec) ? 1u : 0u;
-						}
-					}
-					return left;
-				}(), found.IsEmpty() ? FString() : ": found" + found));
+			const SDccExcludes excludes = checkExcludes(files);
+			Check(excludes.Found.IsEmpty() && excludes.OnDisk == excludes.Names, FString::Format("dcc excludes: no record and no RULE002 for any of the "
+				"{} name(s) the saves make beside the files of {} (<file>.tmp, <file>~, <file>@, <file>1: §3.5.2), {} of them on disk{}", excludes.Names,
+				DccFolderName, excludes.OnDisk, excludes.Found.IsEmpty() ? FString() : ": found" + excludes.Found));
 			if (!state.bBlender)
 			{
 				next(EStep::AwaitCleanUp, timeout());
@@ -3385,7 +3638,9 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 				return;
 			}
 			// 7. Library (V4): SmokeLib.blend saved as its B.
-			if (FString why = SaveDccFile(state.Library.File, state.Library.B, state.RenameRetries); !why.IsEmpty())
+			FString why = SaveDccFile(state.Library.File, state.Library.B, state.RenameRetries);
+			why = why.IsEmpty() ? LeaveDccStandIns(state.Library.File, state.Library.B) : why;
+			if (!why.IsEmpty())
 			{
 				fail(FString::Format("dcc library: {} saved as its B: {}", state.Library.MountPath, why));
 				return;
@@ -3402,20 +3657,36 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			auto delaying = std::make_unique<CDccDelayingBlender>(stage != nullptr ? stage->GetToolSettings() : assets::SToolSettings {});
 			state.DelayingInner = &delaying->Inner;
 			state.Delaying = std::move(delaying);
-			state.bSent.store(false);
+			state.SentAt.store(0u);
+			state.bKillDone.store(false);
+			state.KilledByThread.store(0u);
 			assets::SToolBridgeTestHooks hooks;
+			// The first send's begin (one timestamp, set once: a reader never sees it half set) starts the kill thread; the retry's
+			// send finds it set.
 			hooks.OnBeforeSend = [] (uint32 /*ProcessId*/)
 			{
 				SDccSmoke& dcc = GetDccSmoke();
-				if (!dcc.bSent.exchange(true))
+				uint64 expected = 0u;
+				if (!dcc.SentAt.compare_exchange_strong(expected, (std::max)(platform::ReadTimestamp(), uint64(1u))))
 				{
-					dcc.SentAt.store(platform::ReadTimestamp());
+					return;
 				}
+				const std::lock_guard lock(dcc.KillerMutex);
+				dcc.Killer = std::thread([]
+				{
+					std::this_thread::sleep_for(std::chrono::duration<double>(DccRestartKillAfterSeconds));
+					SDccSmoke& killer = GetDccSmoke();
+					killer.StartsBeforeKill.store(killer.DelayingInner->GetBridge().GetCounters().Starts);
+					killer.KilledByThread.store(killer.DelayingInner->GetBridge().KillProcesses());
+					killer.bKillDone.store(true);
+				});
 			};
 			assets::SetToolBridgeTestHooks(std::move(hooks));
 			assets::CExternalTools::Get().SetToolForTest(state.Delaying.get());
 			SDccFile& model = state.Files.back();
-			if (FString why = SaveDccFile(model.File, model.A, state.RenameRetries); !why.IsEmpty())
+			FString why = SaveDccFile(model.File, model.A, state.RenameRetries);
+			why = why.IsEmpty() ? LeaveDccStandIns(model.File, model.A) : why;
+			if (!why.IsEmpty())
 			{
 				fail(FString::Format("dcc restart: {} saved back as A: {}", model.MountPath, why));
 				return;
@@ -3431,12 +3702,11 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		if (state.Step == EStep::AwaitRestart)
 		{
 #if FRT_WITH_DEV_TOOLS
-			// The seam withdrawn: the code list's Blender serves again.
-			assets::ResetToolBridgeTestHooks();
-			assets::CExternalTools::Get().SetToolForTest(nullptr);
-			state.Delaying->Shutdown();
-			state.Delaying.reset();
-			state.DelayingInner = nullptr;
+			// The seam withdrawn (nothing loads, nothing builds: settled): the code list's Blender serves again.
+			if (FString note = WithdrawDccSeam(state, true); !note.IsEmpty())
+			{
+				Log(note);
+			}
 #endif
 			// 8. Unavailable (V2): Blender's setting names a file that does not exist; the stage's availability watch does the rest.
 			const CAssetStage* stage = Engine.GetAssetStage();
@@ -3448,10 +3718,26 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 			// The model stays held through the change: its reload then fails and keeps the old payload, marking the slot changed
 			// (StreamableManager's FailShadow), so once let go it is freed rather than Cached and a new request loads it anew.
 			assets::CExternalTools::Get().Reconfigure(missing);
+			state.bReconfigured = true;
 			next(EStep::AwaitUnavailable, DccBlenderStepTimeoutSeconds);
 			return;
 		}
-		// AwaitAvailable: done; 9. Clean-up.
+		// AwaitAvailable: the .blend saves' names (the library's and the restart's saves came after 5's check), then 9. Clean-up.
+		{
+			if (!registry->IsIdle())
+			{
+				if (bLate)
+				{
+					fail(pending("dcc excludes of the .blend saves: the registry idle", timeout()));
+				}
+				return;
+			}
+			const SDccFile* const blends[] = { &state.Files.back(), &state.Library };
+			const SDccExcludes excludes = checkExcludes(blends);
+			Check(excludes.Found.IsEmpty() && excludes.OnDisk == excludes.Names, FString::Format("dcc excludes of the .blend saves: no record and no RULE002 "
+				"for any of the {} name(s) the library's and the restart's saves made beside {} and {} (<file>@, <file>1), {} of them on disk{}", excludes.Names,
+				state.Files.back().MountPath, state.Library.MountPath, excludes.OnDisk, excludes.Found.IsEmpty() ? FString() : ": found" + excludes.Found));
+		}
 		state.Request.Release();
 		std::error_code ec;
 		std::filesystem::remove_all(state.Folder, ec);
@@ -3462,18 +3748,29 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 	case EStep::AwaitRestartSent:
 	{
 #if FRT_WITH_DEV_TOOLS
-		const uint64 sentAt = state.SentAt.load();
-		if (!state.bSent.load() || platform::TimestampToSeconds(platform::ReadTimestamp() - sentAt) < DccRestartKillAfterSeconds)
+		// The kill thread the request's send started has killed (DccRestartKillAfterSeconds after the send began).
+		if (!state.bKillDone.load())
 		{
 			if (bLate)
 			{
-				fail(FString::Format("dcc restart: the model's export request written to its process within {} s ({})", DccBlenderStepTimeoutSeconds,
-					DescribeDccBridge()));
+				fail(FString::Format("dcc restart: the model's export request sent to its process and its process killed within {} s ({})",
+					DccBlenderStepTimeoutSeconds, DescribeDccBridge()));
 			}
 			return;
 		}
-		state.StartsAtKill = state.DelayingInner->GetBridge().GetCounters().Starts;
-		state.Killed = state.DelayingInner->GetBridge().KillProcesses();
+		{
+			std::thread killer;
+			{
+				const std::lock_guard lock(state.KillerMutex);
+				killer = std::move(state.Killer);
+			}
+			if (killer.joinable())
+			{
+				killer.join();
+			}
+		}
+		state.StartsAtKill = state.StartsBeforeKill.load();
+		state.Killed = state.KilledByThread.load();
 		next(EStep::AwaitRestart, DccBlenderStepTimeoutSeconds);
 #endif
 		return;
@@ -3522,8 +3819,8 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		{
 			if (bLate)
 			{
-				fail(FString::Format("dcc unavailable: {}'s model, let go with Blender missing, freed within {} s (it stays {})", model.MountPath,
-					DccBlenderStepTimeoutSeconds, static_cast<uint32>(DescribeAsset(Engine, model.Id).State)));
+				fail(FString::Format("dcc unavailable: {}'s model, let go with Blender missing, freed within {} s (it stays {}; the manager {}; {})", model.MountPath,
+					DccBlenderStepTimeoutSeconds, static_cast<uint32>(DescribeAsset(Engine, model.Id).State), manager.IsIdle() ? "idle" : "busy", DescribeDccBridge()));
 			}
 			return;
 		}
@@ -3540,15 +3837,18 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 		{
 			if (bLate)
 			{
-				fail(FString::Format("dcc unavailable: {}'s model, requested with Blender missing, the Failed placeholder within {} s (state {}: {})",
-					model.MountPath, DccBlenderStepTimeoutSeconds, static_cast<uint32>(row.State), row.Error));
+				fail(FString::Format("dcc unavailable: {}'s model, requested with Blender missing, the Failed placeholder within {} s (state {}: {}; {})",
+					model.MountPath, DccBlenderStepTimeoutSeconds, static_cast<uint32>(row.State), row.Error, DescribeDccBridge()));
 			}
 			return;
 		}
 		Check(row.Error.Contains("IMP010"), FString::Format("dcc unavailable: {}'s model requested with Blender missing is the Failed placeholder: {}",
 			model.MountPath, row.Error));
 		state.Request.Release();
+		// The analyze counter before the Reconfigure back: the availability watch analyzes the .blend records again (AwaitAvailable).
+		state.AnalyzedBefore = registry->GetCounters().Analyzed;
 		assets::CExternalTools::Get().Reconfigure(state.Saved);
+		state.bReconfigured = false;
 		const assets::SAssetId64 ids[] = { model.Id };
 		state.Request = manager.Request(ids, assets::ELoadPriority::High);
 		model.Version = 0u;
@@ -3610,19 +3910,14 @@ CEditorSmokeTest::~CEditorSmokeTest ()
 	texture.BudgetRequest.Release();
 	texture.BudgetKept.Reset();
 	texture.BudgetEvicted.clear();
-	// The DCC step's request (the manager's) and, closed in its restart step, the seam's Blender (asset-manager M9c).
+	// The DCC step's request (the manager's) and, closed in the middle of it, its changes undone (asset-manager M9c): the restart
+	// step's seam withdrawn (its Blender aborted and left alive: a worker may be in it) and Blender's settings given back.
 	SDccSmoke& dcc = GetDccSmoke();
 	dcc.Request.Release();
-#if FRT_WITH_DEV_TOOLS
-	if (dcc.Delaying)
+	for (const FString& note : UndoDccChanges(dcc))
 	{
-		assets::ResetToolBridgeTestHooks();
-		assets::CExternalTools::Get().SetToolForTest(nullptr);
-		dcc.Delaying->Shutdown();
-		dcc.Delaying.reset();
-		dcc.DelayingInner = nullptr;
+		Log(note);
 	}
-#endif
 }
 
 CEditorSmokeTest::CEditorSmokeTest (const config::CConfig& Config)

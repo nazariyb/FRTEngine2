@@ -139,11 +139,14 @@ class CEditor;
  * Smoke.ora in A and B, its dcc.json, and make_fixtures.py's Smoke.blend and SmokeLib.blend when Blender was found), after the
  * model reload and before the texture edits, one state a frame with the copy's watcher on: the A files written into
  * Content/DccSmoke/, each registered with its importer and a meta ("[smoke] ok dcc registered: <path> as <importer>, meta ..."),
- * loaded by id and read back against dcc.json ("dcc loaded: ..."), saved as B through its application's sequence and updated
- * once the watcher settled ("dcc reloaded: <path> version <a> -> <b>, after <n> frames; ..."), the sequences' temporary and
- * backup names never registered ("dcc excludes: ..."); with the .blend files the library saved as its B ("dcc library: ..."),
- * the model saved back as A with its export killed in flight and retried ("dcc restart: killed 1, started <a> -> <b>, retries
- * <c>; ..."), Blender reconfigured missing and back ("dcc unavailable: ..."); then the folder deleted ("dcc clean-up: ...").
+ * loaded by id and read back against dcc.json ("dcc loaded: ...": a texture's mean colour, the model's distinct positions and
+ * bounds), saved as B through its application's sequence and updated once the watcher settled ("dcc reloaded: <path> version
+ * <a> -> <b>, after <n> frames; ..."), the sequences' temporary and backup names - each on disk - never registered ("dcc
+ * excludes: ..."); with the .blend files the library saved as its B ("dcc library: ..."), the model saved back as A with its
+ * export killed in flight and retried once ("dcc restart: killed 1, started <a> -> <b>, retries 1; ..."), Blender reconfigured
+ * missing and back (three "dcc unavailable: ..." lines), the .blend saves' names checked again ("dcc excludes of the .blend
+ * saves: ..."); then the folder deleted ("dcc clean-up: ..."). A failure or a close mid-step undoes the step's changes to the
+ * process (the restart's seam, Blender's settings).
  * Without the .blend files: "skip  dcc: the .blend steps: Blender not found (I29)". EditorSmokeTest.cpp's SDccSmoke has the
  * details.
  */

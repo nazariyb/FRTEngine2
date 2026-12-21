@@ -15,8 +15,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
 
+import ast  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
+import re  # noqa: E402
 import struct  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
@@ -238,6 +240,33 @@ class Stage(unittest.TestCase):
             # The model's own PNGs travel with it, sorted; the determinism case's do not (the smoke copies no Determinism.blend).
             self.assertEqual(blender['files'], ['Smoke.blend', 'SmokeLib.blend', 'textures/Smoke_color.png', 'textures/Smoke_rough.png'])
             self.assertEqual(blender['b'], {'model': 'C/Smoke.blend', 'modelMove': 0.1, 'library': 'B/SmokeLib.blend', 'libraryMove': 0.25})
+            self.assertEqual(blender['a'], {'positions': 21, 'boundsMin': [-1.0, -1.0, -1.0], 'boundsMax': [4.0, 1.0, 4.0], 'boundsTolerance': 0.1})
+
+    def test_the_a_shape_is_make_fixtures_scene(self):
+        # BLEND_MODEL_POSITIONS and BLEND_MODEL_BOUNDS worked out again from make_fixtures.py's own text (build_main's objects,
+        # cube_mesh's corners, quad_mesh's half size 1), so a change of the scene there fails here before a smoke run does.
+        text = (Path(__file__).resolve().parents[1] / 'Blender' / 'Tests' / 'make_fixtures.py').read_text(encoding='utf-8')
+        corners = re.search(r'def cube_mesh\(name\):\s+vertices = (\[[^\]]*\])', text)
+        self.assertIsNotNone(corners)
+        cube = ast.literal_eval(corners.group(1))
+        main = text[text.index('def build_main('):]
+        main = main[:main.index('\ndef ')]   # build_main's body: the smoke's Smoke.blend (the determinism case adds its own)
+        quads = {name: ast.literal_eval(offset) for name, offset in re.findall(r'quad_mesh\("(\w+)", (\([^)]*\))\)', main)}
+        self.assertEqual(sorted(quads), ['HiddenMesh', 'PanelMesh', 'PropMesh'])
+        self.assertIn('hidden.hide_set(True', main)                     # the hidden quad: not exported
+        self.assertIn('add_object("Prop", quad_mesh("PropMesh"', main)  # in the Props collection: exported
+        self.assertIn('subdivision.levels = 1', main)                    # the panel's quad: a 3 x 3 grid
+        self.assertIn('second = bpy.data.scenes.new("Second")', main)    # its triangle: not the active scene
+        exported = [tuple(corner) for corner in cube]
+        for name in ('PanelMesh', 'PropMesh'):
+            ox, oy, oz = quads[name]
+            exported += [(ox + dx, oy + dy, oz) for dx in (-1, 1) for dy in (-1, 1)]
+        positions = len(cube) + 9 + 4
+        engine = [(x, z, -y) for x, y, z in exported]   # Blender's z up, the glTF import's y up
+        low = tuple(min(p[i] for p in engine) for i in range(3))
+        high = tuple(max(p[i] for p in engine) for i in range(3))
+        self.assertEqual(positions, dcc.BLEND_MODEL_POSITIONS)
+        self.assertEqual((low, high), dcc.BLEND_MODEL_BOUNDS)
 
     def test_the_make_fixtures_arguments_name_every_blend_file_the_stage_needs(self):
         # The brief's one run (amendment C3): the library and its B, main and its geometry-moved C, and the determinism case.

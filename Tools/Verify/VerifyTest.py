@@ -2193,11 +2193,14 @@ def dcc_smoke_text(blender=True, restart='killed 1, started 1 -> 2, retries 1', 
         lines += [f'[smoke] ok    dcc registered: /Project/DccSmoke/{name} as {importer}, meta 0123456789abcdef0123456789abcdef',
                   f'[smoke] ok    dcc loaded: /Project/DccSmoke/{name} mean [0.5, 0.04, 0.02, 1] (dcc.json A)',
                   f'[smoke] ok    dcc reloaded: /Project/DccSmoke/{name} version 2 -> 3, after 14 frames; its read-back is B\'s']
-    lines.append('[smoke] ok    dcc excludes: no record and no RULE002 for Smoke.psd.tmp, Smoke.kra~, Smoke.ora~, Smoke.blend1, Smoke.blend@')
+    lines.append('[smoke] ok    dcc excludes: no record and no RULE002 for any of the 5 name(s) the saves make beside the files of DccSmoke, 5 of them on disk')
     if blender:
         lines += ['[smoke] ok    dcc library: SmokeLib.blend saved as its B, Smoke.blend\'s model version 3 -> 4 after 20 frames',
-                  f'[smoke] ok    dcc restart: {restart}, the model back to A\'s read-back',
-                  '[smoke] ok    dcc unavailable: Smoke.blend ImporterUnavailable with IMP010, back after the Reconfigure']
+                  f'[smoke] ok    dcc restart: {restart}; /Project/DccSmoke/Smoke.blend saved back as A with its export in flight',
+                  '[smoke] ok    dcc unavailable: after the Reconfigure to a missing Blender /Project/DccSmoke/Smoke.blend is ImporterUnavailable with IMP010',
+                  '[smoke] ok    dcc unavailable: /Project/DccSmoke/Smoke.blend\'s model requested with Blender missing is the Failed placeholder: IMP010',
+                  '[smoke] ok    dcc unavailable: the model Ready again after the Reconfigure back (8 frames): the availability watch analyzed 2 record(s)',
+                  '[smoke] ok    dcc excludes of the .blend saves: no record and no RULE002 for any of the 4 name(s), 4 of them on disk']
     else:
         lines.append('[smoke] skip  dcc: the .blend steps: Blender not found (I29)')
     lines.append('[smoke] ok    dcc clean-up: Content/DccSmoke deleted, its records, metas and slots gone after 3 frames, the watcher off; the '
@@ -2217,20 +2220,39 @@ class SmokeDccLines(unittest.TestCase):
         self.with_blender = {'textures': textures, 'blender': {'model': 'Smoke.blend', 'library': 'SmokeLib.blend'}}
         self.without = {'textures': textures, 'blender': None}
 
-    def test_only_the_unavailable_steps_imp010_loads_are_expected(self):
-        text = ('[assets] LOAD001 /Project/DccSmoke/Smoke.blend: its reload failed and the old payload stays: its build failed: /Project/DccSmoke/'
-                'Smoke.blend: IMP010: Blender not found at C:/x/NoBlender/blender.exe ([Tools] BlenderExe)\n'
-                '[assets] LOAD001 /Project/DccSmoke/Smoke.blend → /Project/DccSmoke/Smoke.blend#mesh:#flat: its build failed: IMP010: Blender not found\n'
-                '[assets] LOAD001 /Project/DccSmoke/Smoke.psd: its build failed: BUILD001: the PSD cannot be read\n'
-                '[assets] LOAD001 /Project/Models/Duck/Duck.gltf: its build failed: IMP010: Blender not found\n')
-        self.assertEqual(len(verify.Gate.DCC_EXPECTED_LOAD.findall(text)), 2)
-        left = verify.Gate.DCC_EXPECTED_LOAD.sub('', text)
-        self.assertEqual([line.split(':')[0] for line in left.splitlines()], ['[assets] LOAD001 /Project/DccSmoke/Smoke.psd',
-                                                                               '[assets] LOAD001 /Project/Models/Duck/Duck.gltf'])
+    def test_only_the_unavailable_steps_imp010_loads_of_the_model_are_expected(self):
+        reload = ('[assets] LOAD001 /Project/DccSmoke/Smoke.blend: its reload failed and the old payload stays: its build failed: /Project/DccSmoke/'
+                  'Smoke.blend: IMP010: Blender not found at C:/x/NoBlender/blender.exe ([Tools] BlenderExe)\n')
+        placeholder = '[assets] LOAD001 /Project/DccSmoke/Smoke.blend → /Project/DccSmoke/Smoke.blend#mesh:#flat: its build failed: IMP010: Blender not found\n'
+        others = ('[assets] LOAD001 /Project/DccSmoke/Smoke.psd: its build failed: BUILD001: the PSD cannot be read\n'
+                  '[assets] LOAD001 /Project/DccSmoke/SmokeLib.blend: its build failed: IMP010: Blender not found\n'
+                  '[assets] LOAD001 /Project/Models/Duck/Duck.gltf: its build failed: IMP010: Blender not found\n')
+        lines = dcc_smoke_text().splitlines(keepends=True)
+        restart = next(i for i, line in enumerate(lines) if 'dcc restart:' in line)
+        ready = next(i for i, line in enumerate(lines) if 'Ready again' in line)
+        # The model's IMP010 loads between the restart's line and the Ready again line are the step's; the same line before the
+        # restart, after Ready again, or of another asset or another code stays for the run's own load checks.
+        text = ''.join(lines[:restart] + [reload] + lines[restart:restart + 1] + [reload, others] + lines[restart + 1:ready]
+                       + [placeholder] + lines[ready:] + [placeholder])
+        left, taken = verify.Gate.split_dcc_expected_loads(text, self.with_blender)
+        self.assertEqual(taken, [reload, placeholder])
+        self.assertEqual(left.count('LOAD001'), 5)   # the reload before the restart, the three others, the placeholder after
+        self.assertEqual(left.count(reload), 1)
+        self.assertEqual(left.count(placeholder), 1)
+        # Without the .blend part, or without the interval's lines, nothing is taken.
+        self.assertEqual(verify.Gate.split_dcc_expected_loads(text, self.without)[1], [])
+        self.assertEqual(verify.Gate.split_dcc_expected_loads(text.replace('Ready again', 'ready'), self.with_blender)[1], [])
 
     def test_the_pool_counts_of_the_clean_up_line(self):
         pool = verify.Gate.DCC_POOL_LINE.search(dcc_smoke_text())
         self.assertEqual(pool.groups(), ('74', '77', '74', '77'))
+        # Exactly the stage's three texture files claimed and published: one more claimed (the model's PNG, a placeholder) fails.
+        self.assertEqual(verify.Gate.check_dcc_pool(dcc_smoke_text(), self.with_blender, 'run'), 3)
+        for old, new in (('claimed 74 -> 77, published 74 -> 77', 'claimed 74 -> 78, published 74 -> 78'),
+                         ('claimed 74 -> 77, published 74 -> 77', 'claimed 74 -> 78, published 74 -> 77'),
+                         ('claimed 74 -> 77, published 74 -> 77', 'claimed 74 -> 76, published 74 -> 76')):
+            with self.subTest(new=new), self.assertRaises(verify.StepFailed):
+                verify.Gate.check_dcc_pool(dcc_smoke_text().replace(old, new), self.with_blender, 'run')
 
     def test_every_line_passes_with_blender_and_without(self):
         detail = self.gate.check_smoke_dcc(dcc_smoke_text(), self.with_blender, 'log')
@@ -2240,8 +2262,8 @@ class SmokeDccLines(unittest.TestCase):
         self.assertIn(verify.BLENDER_SKIP_NOTICE, detail)
 
     def test_each_missing_line_fails(self):
-        for word in ('Smoke.kra as', 'loaded: /Project/DccSmoke/Smoke.ora', 'reloaded: /Project/DccSmoke/Smoke.blend', 'excludes', 'library',
-                     'restart', 'unavailable', 'clean-up'):
+        for word in ('Smoke.kra as', 'loaded: /Project/DccSmoke/Smoke.ora', 'reloaded: /Project/DccSmoke/Smoke.blend', 'excludes:', 'library',
+                     'restart', 'to a missing Blender', 'the Failed placeholder', 'Ready again', 'excludes of the .blend saves', 'clean-up'):
             with self.subTest(word=word), self.assertRaises(verify.StepFailed):
                 self.gate.check_smoke_dcc(dcc_smoke_text(drop=(word,)), self.with_blender, 'log')
         with self.assertRaises(verify.StepFailed):
@@ -2249,7 +2271,7 @@ class SmokeDccLines(unittest.TestCase):
 
     def test_a_restart_that_killed_no_export_in_flight_or_retried_nothing_fails(self):
         for restart in ('killed 0, started 1 -> 1, retries 0', 'killed 1, started 1 -> 1, retries 1', 'killed 2, started 1 -> 2, retries 1',
-                        'killed 1, started 1 -> 2, retries 0'):
+                        'killed 1, started 1 -> 2, retries 0', 'killed 1, started 1 -> 2, retries 2'):
             with self.subTest(restart=restart), self.assertRaises(verify.StepFailed):
                 self.gate.check_smoke_dcc(dcc_smoke_text(restart=restart), self.with_blender, 'log')
 

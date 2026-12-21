@@ -3068,16 +3068,12 @@ class Gate:
         # placeholder of its new request), which leave the run's other checks.
         dcc_textures = 0
         if dcc:
-            expected_failures = self.DCC_EXPECTED_LOAD.findall(text)
-            text = self.DCC_EXPECTED_LOAD.sub('', text)
+            manifest = json.loads((Path(dcc) / 'dcc.json').read_text(encoding='utf-8'))
+            text, expected_failures = self.split_dcc_expected_loads(text, manifest)
             if self.DCC_UNAVAILABLE_FAILED.search(text) and not expected_failures:
                 raise StepFailed(f'the DCC step\'s Unavailable step saw its model Failed, but no "[assets] LOAD001 /Project/DccSmoke/... IMP010" line was '
-                                 f'logged ({provider}; the copy is kept: {root})')
-            pool = self.DCC_POOL_LINE.search(text)
-            if not pool or int(pool.group(2)) - int(pool.group(1)) != int(pool.group(4)) - int(pool.group(3)):
-                raise StepFailed(f'no "[smoke] ok dcc clean-up: ... claimed <a> -> <b>, published <c> -> <d> distinct textures" line with as many claimed as '
-                                 f'published ({provider}; the copy is kept: {root})')
-            dcc_textures = int(pool.group(2)) - int(pool.group(1))
+                                 f'logged between its Reconfigure and the model Ready again ({provider}; the copy is kept: {root})')
+            dcc_textures = self.check_dcc_pool(text, manifest, f'{provider}; the copy is kept: {root}')
         missing = [what for what, pattern in self.SCRATCH_EDIT_CHECKS if not pattern.search(text)]
         if template == SCRATCH_TEMPLATE:
             missing += [what for what, pattern in self.SCRATCH_TEXTURE_CHECKS + self.SCRATCH_MODEL_CHECKS if not pattern.search(text)]
@@ -3542,11 +3538,54 @@ class Gate:
     DCC_RELOADED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc reloaded: (\S+) version (\d+) -> (\d+), after (\d+) frames', re.MULTILINE)
     DCC_RESTART_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc restart: killed (\d+), started (\d+) -> (\d+), retries (\d+)', re.MULTILINE)
     DCC_SKIP_LINE = re.compile(r'^\[smoke\]\s+skip\s+dcc: the \.blend steps: Blender not found', re.MULTILINE)
-    # The loads the Unavailable step fails on purpose (Blender reconfigured missing): the held model's reload and the Failed
-    # placeholder of its new request, each naming a DccSmoke asset and IMP010; and the smoke's line that saw it Failed.
-    DCC_EXPECTED_LOAD = re.compile(r'^\[assets\] LOAD001 /Project/DccSmoke/[^\r\n]*\bIMP010\b[^\r\n]*\r?\n?', re.MULTILINE)
+    # The Unavailable step's three milestones: the records ImporterUnavailable after the Reconfigure to a missing Blender, the
+    # model's new request the Failed placeholder with IMP010, and the model Ready again after the Reconfigure back.
+    DCC_UNAVAILABLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: after the Reconfigure to a missing Blender ', re.MULTILINE)
     DCC_UNAVAILABLE_FAILED = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: \S+ model requested with Blender missing is the Failed placeholder',
                                         re.MULTILINE)
+    DCC_AVAILABLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: the model Ready again after the Reconfigure back ', re.MULTILINE)
+    # The steps before the Reconfigure: the restart's line, or the library's where the restart is not run.
+    DCC_LIBRARY_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc library: ', re.MULTILINE)
+
+    @classmethod
+    def check_dcc_pool(cls, text, manifest, where):
+        """The distinct textures the DCC step made the GpuTextures pool claim and publish (its clean-up line, DCC_POOL_LINE),
+        which the scratch run's exit line counts beside the template's: exactly the stage's texture files (Manifest's), each
+        claimed and published once - the model's own PNGs are not claimed (nothing draws it) - so a texture the step's loads
+        claim beyond them fails here rather than being folded into the exit line's count. Returns that count, or StepFailed
+        (Where: the run, for the message)."""
+        expected = len(manifest['textures'])
+        pool = cls.DCC_POOL_LINE.search(text)
+        if not pool or not int(pool.group(2)) - int(pool.group(1)) == int(pool.group(4)) - int(pool.group(3)) == expected:
+            raise StepFailed(f'no "[smoke] ok dcc clean-up: ... claimed <a> -> <b>, published <c> -> <d> distinct textures" line with the stage\'s '
+                             f'{expected} texture file(s) claimed and published ({pool.group(0).strip() if pool else "no such line"}; {where})')
+        return expected
+
+    @classmethod
+    def split_dcc_expected_loads(cls, text, manifest):
+        """The loads the Unavailable step fails on purpose (Blender reconfigured missing), taken out of Text, a scratch run's
+        output: LOAD001 lines naming the model of Manifest's .blend part (`<model>: ...` or `<model> → <model>#<sub>: ...`) with
+        IMP010 - the held model's reload and the Failed placeholder of its new request - logged after the step before the
+        Reconfigure (the restart's line, or the library's) and before the model's "Ready again" line. Any other LOAD001 - of
+        another asset, without IMP010, or outside that interval - stays in the text for the run's own load checks. Returns
+        (the text without them, the lines taken)."""
+        blender = manifest.get('blender')
+        if not blender:
+            return text, []
+        before = list(cls.DCC_RESTART_LINE.finditer(text)) or list(cls.DCC_LIBRARY_LINE.finditer(text))
+        after = cls.DCC_AVAILABLE_LINE.search(text)
+        if not before or not after:
+            return text, []
+        start, end = before[-1].end(), after.start()
+        model = re.escape(f'/Project/{DCC_CONTENT}/{blender["model"]}')
+        pattern = re.compile(rf'^\[assets\] LOAD001 {model}(?::| →)[^\r\n]*\bIMP010\b[^\r\n]*\r?\n?', re.MULTILINE)
+        taken = [match for match in pattern.finditer(text) if start <= match.start() < end]
+        kept, last = [], 0
+        for match in taken:
+            kept.append(text[last:match.start()])
+            last = match.end()
+        kept.append(text[last:])
+        return ''.join(kept), [match.group(0) for match in taken]
     DCC_POOL_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: .*?the GpuTextures pool claimed (\d+) -> (\d+), published (\d+) -> (\d+) distinct textures',
                                re.MULTILINE)
     SCRATCH_DCC_CHECKS = (
@@ -3556,15 +3595,19 @@ class Gate:
     SCRATCH_DCC_BLEND_CHECKS = (
         ('the library save (V4)', re.compile(r'^\[smoke\]\s+ok\s+dcc library: ', re.MULTILINE)),
         ('the restart mid-export (V5)', DCC_RESTART_LINE),
-        ('the tool made unavailable and back (V2)', re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: ', re.MULTILINE)),
+        ('the .blend records ImporterUnavailable after the Reconfigure to a missing Blender (V2)', DCC_UNAVAILABLE_LINE),
+        ('the model requested with Blender missing the Failed placeholder with IMP010 (V2)', DCC_UNAVAILABLE_FAILED),
+        ('the model Ready again after the Reconfigure back (V2)', DCC_AVAILABLE_LINE),
+        ('the excludes of the .blend saves', re.compile(r'^\[smoke\]\s+ok\s+dcc excludes of the \.blend saves: ', re.MULTILINE)),
     )
 
     def check_smoke_dcc(self, text, manifest, log):
         """The scratch copy's DCC step in its smoke run's output Text (SCRATCH_DCC_CHECKS), against Manifest (dcc.json): every
         texture file of it - and with its .blend part Smoke.blend - registered with its importer, loaded and read back, and
         reloaded after its B save ("dcc reloaded: <file> version <a> -> <b>, after <n> frames", b > a); the excludes and the
-        clean-up; with the .blend part also the library save, the restart (killed exactly 1, started +1, at least one retry)
-        and the Unavailable step, and without it the smoke's skip line. Returns a detail text, or raises StepFailed."""
+        clean-up; with the .blend part also the library save, the excludes of the .blend saves, the restart (killed exactly 1,
+        started +1, its request retried once) and each of the Unavailable step's three milestones (SCRATCH_DCC_BLEND_CHECKS), and
+        without it the smoke's skip line. Returns a detail text, or raises StepFailed."""
         blender = manifest.get('blender')
         files = [(entry['file'], entry['importer']) for entry in manifest['textures']] + ([(blender['model'], 'Model.Blender')] if blender else [])
         registered = {match.group(1).rsplit('/', 1)[-1]: match.group(2) for match in self.DCC_REGISTERED_LINE.finditer(text)}
@@ -3578,8 +3621,8 @@ class Gate:
         if not blender and not self.DCC_SKIP_LINE.search(text):
             missing.append('the skip line of its .blend steps ("[smoke] skip dcc: the .blend steps: Blender not found ...")')
         restart = self.DCC_RESTART_LINE.search(text) if blender else None
-        if restart and (int(restart.group(1)) != 1 or int(restart.group(3)) != int(restart.group(2)) + 1 or int(restart.group(4)) < 1):
-            missing.append(f'a restart that killed exactly 1 process mid-export, started 1 more and retried ({restart.group(0).strip()})')
+        if restart and (int(restart.group(1)) != 1 or int(restart.group(3)) != int(restart.group(2)) + 1 or int(restart.group(4)) != 1):
+            missing.append(f'a restart that killed exactly 1 process mid-export, started 1 more and retried its request once ({restart.group(0).strip()})')
         if missing:
             raise StepFailed(f'the DCC step on the scratch copy: no check of {"; ".join(missing)} passed (log: {log}; the copy is kept: '
                              f'{self.scratch_root})')

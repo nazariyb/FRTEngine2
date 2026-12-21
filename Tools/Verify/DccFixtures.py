@@ -66,6 +66,18 @@ BLEND_ARGUMENTS = ('--name', 'main=Smoke', '--name', 'determinism=Determinism', 
 BLEND_MODEL_MOVE = 0.1       # make_fixtures.py's main-c: PanelMesh's vertex 0, z + 0.1 (the export's Subdivision spreads it: no
                              # position of the exported mesh moves further; 0.067 the most with Blender 5.3.1)
 BLEND_LIBRARY_MOVE = 0.25    # make_fixtures.py's lib-b: LibMesh's vertex 0, z + 0.25
+# What Smoke.blend's A export holds, worked out from make_fixtures.py's scene (build_main: cube_mesh, quad_mesh and their
+# offsets) and frt_export.py's defaults (the active scene only, hidden objects left out, modifiers applied), so the smoke's
+# loads are judged against the scene rather than against an earlier run:
+# - its distinct positions: the linked cube's 8, the panel's 9 (one quad, Subdivision level 1: a 3 x 3 grid) and the Props
+#   collection's quad's 4; the hidden quad (4 more) and the second scene's triangle (3 more) are not exported;
+# - its bounds, in the engine's axes as the glTF import gives them (Blender's x, z, -y): the cube's -1 .. 1 on every axis; the
+#   panel (Blender x 2 .. 4) reaches x 4, less what the Subdivision's limit surface rounds off its outer edge (3.917 with Blender
+#   5.3.1: within the tolerance); the Props quad (Blender y -4 .. -2) reaches z 4. The hidden quad would reach z -4.
+# No save of the smoke changes them: the panel's vertex and the cube's corner move inside those bounds.
+BLEND_MODEL_POSITIONS = 8 + 9 + 4
+BLEND_MODEL_BOUNDS = ((-1.0, -1.0, -1.0), (4.0, 1.0, 4.0))
+BLEND_BOUNDS_TOLERANCE = 0.1
 
 
 # ---------------- Pixels ----------------
@@ -245,9 +257,10 @@ def make_texture_file(name, version):
 def blender_manifest(stage, version):
     """dcc.json's .blend part, once make_fixtures.py wrote BLEND_CASES with BLEND_ARGUMENTS below Stage/BLEND_DIR: the files the
     smoke copies into the project as A (the model, its library and the model's own PNGs - Blender keeps paths below the
-    .blend's folder relative, so they keep theirs), each one's B below BLEND_DIR, and how far each save moves a vertex (by
-    make_fixtures.py's numbers: the library's cube corner exactly, the model's panel vertex at most, as the export's
-    Subdivision spreads it); Version is Blender's (`assets status --json`'s, empty while its identity is not known)."""
+    .blend's folder relative, so they keep theirs), the A export's shape (its distinct positions and bounds: BLEND_MODEL_POSITIONS,
+    BLEND_MODEL_BOUNDS), each one's B below BLEND_DIR, and how far each save moves a vertex (by make_fixtures.py's numbers: the
+    library's cube corner exactly, the model's panel vertex at most, as the export's Subdivision spreads it); Version is
+    Blender's (`assets status --json`'s, empty while its identity is not known)."""
     folder = Path(stage) / BLEND_DIR
     textures = sorted(f'textures/{path.name}' for path in (folder / 'textures').glob(f'{STEM}_*.png'))
     return {
@@ -257,6 +270,8 @@ def blender_manifest(stage, version):
         'library': BLEND_LIBRARY,
         'determinism': BLEND_DETERMINISM,
         'files': [BLEND_MODEL, BLEND_LIBRARY, *textures],
+        'a': {'positions': BLEND_MODEL_POSITIONS, 'boundsMin': list(BLEND_MODEL_BOUNDS[0]), 'boundsMax': list(BLEND_MODEL_BOUNDS[1]),
+              'boundsTolerance': BLEND_BOUNDS_TOLERANCE},
         'b': {'model': f'C/{BLEND_MODEL}', 'modelMove': BLEND_MODEL_MOVE, 'library': f'B/{BLEND_LIBRARY}', 'libraryMove': BLEND_LIBRARY_MOVE},
     }
 
