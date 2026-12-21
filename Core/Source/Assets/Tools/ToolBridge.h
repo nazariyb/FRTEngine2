@@ -39,7 +39,8 @@
  *   picked or started - has served nothing, the request is sent once first and that reply dropped (its log and files
  *   too; it counts as an export and as a request the process served), then sent again on the same process, whose reply
  *   is the answer; the answer's Log begins with a line that says so. Each send keeps every rule of a send below (the abort
- *   checks, the log's markers, a process found dead before the write); a crash during the warm-up is the request's crash.
+ *   checks, the log's markers); a crash during the warm-up is the request's crash, and so is a process found gone at the
+ *   second send (it ended after it exported the request's source, which the dead-before-write rule does not cover).
  * - **Start failures** (decision 18): a process that ends before a valid hello, does not connect or say hello in time,
  *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start. One is
  *   retried at once; a second consecutive one makes the tool unavailable for the session (GetStartFailure: "<Tool> at

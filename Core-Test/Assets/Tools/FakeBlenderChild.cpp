@@ -422,6 +422,12 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			Ticks()).View());
 		const FString marker = FString::Format("{}\n", assets::MakeToolLogMarker(request.Id));
 		const bool bLateLog = InList(Find(behaviour, "late-log-exports"), exportIndex);
+		const bool bExitAfter = InList(Find(behaviour, "exit-after-exports"), exportIndex);
+		if (bExitAfter)
+		{
+			// Before the reply: a test that has the reply knows this process is ending.
+			WriteRecord(control, FString::Format("exit-after-{}", GetCurrentProcessId()).View(), FString::Format("{}\n", exportIndex).View());
+		}
 		if (!bLateLog)
 		{
 			WriteStream(STD_OUTPUT_HANDLE, marker.View());
@@ -440,6 +446,11 @@ int RunFakeBlender (std::span<const FString> Arguments)
 			WriteStream(STD_ERROR_HANDLE, FString::Format("fake-blender: a late traceback of request {}\n", request.Id).View());
 			WriteStream(STD_OUTPUT_HANDLE, marker.View());
 			WriteStream(STD_ERROR_HANDLE, marker.View());
+		}
+		if (bExitAfter)
+		{
+			CloseHandle(pipe);
+			return 0;   // ended right after it served the request, before the next one is written
 		}
 	}
 }

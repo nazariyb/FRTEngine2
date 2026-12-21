@@ -33,6 +33,8 @@
  *   waits until the test lets it through: release-<export> or release-all; log decision 22's events instead of delays;
  *   a hold never outlasts CFakeBlender::HoldBoundMs, then it writes hold-timeout-<export> and goes on, so a case whose
  *   code never lets it go fails on its assertions instead of holding its request for the bridge's ToolTimeoutSec),
+ * - exit-after-exports=<exports> (writes exit-after-<pid> before its reply, then exits 0 right after the reply and its
+ *   markers: a process that ends once it served a request, before the next one is written to it),
  * - late-log-exports=<exports> (writes the reply first, then 300 ms later a last line on each stream and the markers),
  *   ignore-eof=1 (sleeps after EOF until killed), keep-open=1 (holds out_dir/held.bin open without delete sharing until it
  *   exits), temp-write=1 (writes into its TEMP during each export), nondeterministic=1 (the export's index in its bytes);

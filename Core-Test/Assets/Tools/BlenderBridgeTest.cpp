@@ -1053,6 +1053,45 @@ TEST_F(BlenderBridgeTest, ACrashDuringTheWarmUpIsTheRequestsCrashAndIsRetriedOnc
 	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "a crash is the file's, not the tool's";
 }
 
+// Decision 18 with decision 24 (XW's review): a process that ends right after its warm-up's reply - before the request is
+// sent to it again - ended while it served this request (it exported the request's source), so it is the request's crash,
+// whichever the bridge sees first, the end or its second write: retried once in a fresh process, which warms up again and
+// answers; a second such end fails the request with bCrashed. The fake ends the process after the warm-up's reply
+// (exit-after-exports), and the OnReplied hook waits for that end, so the second send always finds the process gone before
+// it writes. Seen failing with that process taken for one found dead before the write (no retry counted, nothing in the
+// answer's log; then Failed without bCrashed: "each process it took had ended before the request was written").
+TEST_F(BlenderBridgeTest, AProcessThatEndsAfterItsWarmUpsReplyIsTheRequestsCrash)
+{
+	const std::filesystem::path control = Fake->GetControl();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnReplied = [control] (uint32 ProcessId)
+	{
+		std::error_code ec;
+		if (std::filesystem::exists(control / FString::Format("exit-after-{}", ProcessId).ToPath(), ec))
+		{
+			(void)WaitGone(ProcessId, 30s);   // ended before the bridge sends the request again
+		}
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	Fake->Set("exit-after-exports", "1");   // the first process's warm-up
+	SToolResult result;
+	ASSERT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_TRUE(result.Log.Contains("(the determinism check's warm-up), before the request was sent to it again")) << result.Log.CStr();
+	EXPECT_EQ(Counters().Retries, 1u) << "a crash's one retry";
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Fake->GetExports(), 3u) << "the ended process's warm-up, the retry's warm-up and its answer";
+
+	CExternalTools::Get().Shutdown();
+	Fake->Set("exit-after-exports", "4,5");   // both warm-ups of the next request
+	EXPECT_EQ(CExternalTools::Get().Run(MakeWarmUpRequest(Source), result), EBuildResult::Failed);
+	EXPECT_TRUE(result.bCrashed) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 4u);
+	EXPECT_EQ(Fake->GetExports(), 5u);
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "a crash is the file's, not the tool's";
+}
+
 // Decision 18 with decision 16 (log decision 31, S-Result request 4): an AbortRunning that comes while a process starts for
 // EnsureIdentity's hello (the fake's hello held back by a long hello-delay-ms, which only the abort ends) ends that start at
 // once: the bridge's EnsureIdentity answers false with an empty reason - so CExternalTools logs no "identity could not be

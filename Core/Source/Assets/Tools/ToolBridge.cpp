@@ -1325,10 +1325,14 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 		// Decision 24's warm-up (SToolRequest::bWarmUpIfFresh): on a process that has served nothing - just started, or idle
 		// since its start for an identity's hello - the request is sent once first and that reply is dropped, then sent again
 		// on the same process, so the answer is that process's second export. Each send keeps every rule a send has: the
-		// abort checks, the wait for its log's markers and the dead-before-write rule. A crash during the warm-up is a crash
-		// of the request: retried once in a fresh process, which warms up again (it has served nothing either); a second
-		// crash, in either of its exports, fails the request with bCrashed.
+		// abort checks and the wait for its log's markers. A crash during the warm-up is a crash of the request: retried once
+		// in a fresh process, which warms up again (it has served nothing either); a second crash, in either of its exports,
+		// fails the request with bCrashed. So is a process found gone at the second send, after its warm-up's reply: it ended
+		// while it served this request (it exported its source), not while idle - the dead-before-write rule is for a process
+		// no request was written to - and whether its end shows before the second write (Dead) or after it (Crashed) is
+		// timing alone, so both are the request's crash.
 		bool bWarmUp = false;
+		bool bEndedAfterWarmUp = false;
 		{
 			const std::lock_guard lock(s.Mutex);
 			bWarmUp = Request.bWarmUpIfFresh && process->Served == 0u;
@@ -1374,6 +1378,11 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 			outDir.clear();
 			why.Clear();
 			sent = s.Send(*process, Request, epoch, bFirstSend, reply, outDir, why);
+			if (sent == ESend::Dead)
+			{
+				sent = ESend::Crashed;
+				bEndedAfterWarmUp = true;
+			}
 		}
 		switch (sent)
 		{
@@ -1456,7 +1465,9 @@ EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 			{
 				return EBuildResult::Cancelled;
 			}
-			crashes.push_back(s.DescribeEnd(*process, FString::Format("ended while it exported {}", Request.Source).View()));
+			crashes.push_back(s.DescribeEnd(*process, (bEndedAfterWarmUp ? FString::Format("ended after it exported {} once first (the determinism "
+				"check's warm-up), before the request was sent to it again", Request.Source) : FString::Format("ended while it exported {}",
+				Request.Source)).View()));
 			if (crashes.size() >= 2u)
 			{
 				// A second crash fails the request (decision 18).
