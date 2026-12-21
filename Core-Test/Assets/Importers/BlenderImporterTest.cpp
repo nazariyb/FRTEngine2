@@ -9,10 +9,10 @@
 // - a hit of the label index - S's commit's record, under the key Analyze computes from the same terms (S's request 3) - gives
 //   the record the last export's sub-entries (mesh:#flat, material:#default, the glTF's meshes, materials and images: the
 //   written image flagged Embedded), its own Hard edges to its mesh and materials (AddOwnSubAssetEdge, as Model.Gltf's: R's
-//   R-5), the pass-through image's Build|Path edge to its texture's record, a Build|Path|Declared edge from the record to a
-//   reported input an importer claims (the linked library), a companion for one nobody claims (a missing cache file), and the
-//   facts from the label table (MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount) beside BlenderVersion; a
-//   miss of an available tool is LabelsPending;
+//   R-5), the pass-through image's Build|Path edge to its texture's record, an upstream Build|Declared edge to a reported
+//   input an importer claims (the linked library) from the record and from each sub-entry with a build, a companion for one
+//   nobody claims (a missing cache file), and the facts from the label table (MeshCount, MaterialCount, ImageCount,
+//   VertexCount, TriangleCount) beside BlenderVersion; a miss of an available tool is LabelsPending;
 // - a Build:File input's edit (the library rewritten) or a missing input created is a miss; a pass-through image's repaint is
 //   still a hit (its content never changes the labels), and none of these analyses starts the tool; a missing input whose
 //   path is a folder is missing still (no miss);
@@ -24,16 +24,21 @@
 //   creation each translate the model again;
 // - settings: the four of frt.BlenderSettings reach the request by name, resolved; a Model.Gltf/* preset and a For: Model.Gltf
 //   rule apply to a .blend (derived matching, decision 31), while a For: Model.Blender rule never reaches a .gltf;
-// - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33).
+// - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33);
+// - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready (R's R-6), and a linked
+//   library's edit reloads the held model's mesh.
 // Seen failing: see each case. Dev builds only (the build service, the seams and the fake are dev tools); every wait bounded.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -123,7 +128,7 @@ std::vector<uint8> MakeColourPng (uint8 R, uint8 G, uint8 B)
  * with Sail (with bSail, its base colour the image Sail, "Sail.png"), as Blender's GLTF_SEPARATE writes one: "export.gltf"
  * and "export.bin". Images named, so their labels are image:Hull and image:Sail.
  */
-FString MakeExportJson (bool bSail, std::vector<uint8>& OutBuffer)
+FString MakeExportJson (bool bSail, std::vector<uint8>& OutBuffer, float HullX = 0.0f)
 {
 	SGltfDesc desc;
 	desc.BufferUri = "export.bin";
@@ -136,7 +141,7 @@ FString MakeExportJson (bool bSail, std::vector<uint8>& OutBuffer)
 	{
 		desc.Materials[1].BaseColorUri = "Sail.png";
 	}
-	desc.Meshes.push_back({ MakeQuad(0.0f, 1.0f, 0) });
+	desc.Meshes.push_back({ MakeQuad(HullX, 1.0f, 0) });
 	desc.Meshes.push_back({ MakeQuad(2.0f, 1.0f, 1) });
 	return WriteGltfJson(desc, OutBuffer).Replace("{\"uri\":\"Hull.png\"}", "{\"name\":\"Hull\",\"uri\":\"Hull.png\"}")
 		.Replace("{\"uri\":\"Sail.png\"}", "{\"name\":\"Sail\",\"uri\":\"Sail.png\"}");
@@ -316,10 +321,11 @@ protected:
 
 	// The canned export of the ship (SetExport): "export.gltf" and "export.bin", "Hull.png" a pass-through copy of the
 	// mount's texture, "Sail.png" (with bSail) an image the export wrote; inputs the library, the texture and a missing cache.
-	void SetShipExport (bool bSail = true, std::vector<std::filesystem::path> Extra = {})
+	// HullX moves the hull's quad (an export of an edited library).
+	void SetShipExport (bool bSail = true, std::vector<std::filesystem::path> Extra = {}, float HullX = 0.0f)
 	{
 		std::vector<uint8> buffer;
-		const FString json = MakeExportJson(bSail, buffer);
+		const FString json = MakeExportJson(bSail, buffer, HullX);
 		test::SFakeToolExport exported;
 		exported.Files.push_back(SToolFile { FString(BlenderExportFileName), BytesOf(json.View()) });
 		exported.Files.push_back(SToolFile { FString("export.bin"), buffer });
@@ -370,6 +376,7 @@ protected:
 
 constexpr EDepFlags OwnEdge = EDepFlags::Hard | EDepFlags::Declared;
 constexpr EDepFlags PathEdge = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
+constexpr EDepFlags UpstreamEdge = EDepFlags::Build | EDepFlags::Declared;
 }
 
 
@@ -423,8 +430,9 @@ TEST_F(BlenderImporterTest, WithoutBlenderAHeaderIsImporterUnavailableWithImp010
 // computes from the same terms (S's request 3: the importer's AnalyzeVersion, the Translate row's version, the script hash,
 // the AnalyzeHash the registry hands Analyze - its folder's filter hash folded in, which the case makes non-zero - and the
 // file's stat), and the re-analysis is a hit: the export's labels, edges, companions and facts. (Seen failing with the
-// record's own edges left out of the label table: no Hard edge to mesh:#flat or a material; and with a pass-through image
-// embedded whatever answers its source: image:Hull flagged Embedded, with no edge to its texture.)
+// record's own edges left out of the label table: no Hard edge to mesh:#flat or a material; with a pass-through image
+// embedded whatever answers its source: image:Hull flagged Embedded, with no edge to its texture; and with the library's
+// edge Build|Path|Declared from the record alone, as decision 28 wrote it: no upstream edge.)
 TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndFacts)
 {
 	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.DataTable ]\n");   // a folder filter hash that is not 0
@@ -463,9 +471,16 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	EXPECT_TRUE(ship.HasEdge("", FString::Format("{}#material:#default", ShipPath).View(), OwnEdge, "materials")) << ship.Describe().CStr();
 	// The pass-through image names its texture's record; the written one is the model's own.
 	EXPECT_TRUE(ship.HasEdge("image:Hull", HullPath, PathEdge, "images.0.uri")) << ship.Describe().CStr();
-	// The reported inputs: the library (claimed) an edge from the record, the missing cache (claimed by nobody) a companion,
-	// the pass-through texture neither (its image entry's edge).
-	EXPECT_TRUE(ship.HasEdge("", LibPath, PathEdge, "Blender.Inputs.0")) << ship.Describe().CStr();
+	// The reported inputs: the library (claimed) an upstream edge from the record and from each sub-entry with a build (not the
+	// external image:Hull), the missing cache (claimed by nobody) a companion, the pass-through texture neither (its image
+	// entry's edge).
+	for (const FStringView from : { "", "mesh:#flat", "material:#default", "mesh:#0", "mesh:#1", "material:Hull", "material:Sail", "image:Sail" })
+	{
+		EXPECT_TRUE(ship.HasEdge(from, LibPath, UpstreamEdge, "Blender.Inputs.0")) << FString(from).CStr() << ": " << ship.Describe().CStr();
+	}
+	EXPECT_FALSE(ship.HasEdge("image:Hull", LibPath, UpstreamEdge, "Blender.Inputs.0")) << "an external image has no build";
+	EXPECT_EQ(std::count_if(ship.Edges.begin(), ship.Edges.end(), [] (const auto& Edge) { return std::get<1>(Edge) == FString(LibPath); }), 8)
+		<< ship.Describe().CStr();
 	EXPECT_EQ(ship.Companions, std::vector<FString> { FString(CachePath) });
 	const std::map<FString, STagValue> tags {
 		{ FString("MeshCount"), STagValue::FromInt64(2) }, { FString("MaterialCount"), STagValue::FromInt64(2) },
@@ -966,6 +981,23 @@ protected:
 	std::unique_ptr<CBuildService> Service;
 	std::unique_ptr<CRegistryCatalog> Catalog;
 	std::unique_ptr<CStreamableManager> Manager;
+	uint64 FrameNumber = 0u;
+
+	// Frames of the manager's full Pump (the catalog's and the build service's ticks inside) until Done, at most Seconds.
+	bool FramesUntil (const std::function<bool ()>& Done, double Seconds)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(Seconds);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			test::CStreamableTestAccess::Engine(*Manager).Pump(SPumpParams { ++FrameNumber, 1000.0 });
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return true;
+	}
 };
 }
 
@@ -1003,5 +1035,38 @@ TEST_F(BlenderImporterLoadTest, ABlockingLoadOfAFirstImportBlendModelEndsReady)
 		EXPECT_EQ(payload.Materials.size(), 3u) << "Hull, Sail and the default";
 	}
 	EXPECT_EQ(ShipExports(), 1u);
+}
+
+// A linked library's edit reloads what is held of the model (decision 28's inputs, through the catalog): the library's record
+// changes, its upstream edges note the model and the sub-entries that declare them, whose InputsOf hold the library's stat,
+// and the manager reloads them - the Translate exports again, and the mesh, whose bytes moved, swaps in its slot. (Seen
+// failing with the library's edge Build|Path|Declared from the record alone, as decision 28 wrote it: nothing was noted, the
+// mesh kept its payload past the 30 s bound, and the ship was exported once.)
+TEST_F(BlenderImporterLoadTest, ALinkedLibrarysEditReloadsTheHeldModelsMesh)
+{
+	WriteShip();
+	SetShipExport(false);
+	StartRegistryWithDdc();
+	ASSERT_TRUE(StartRuntime());
+	ASSERT_TRUE(Resolve());
+	const SAssetId64 model = IdOf(ShipPath);
+	CStreamableHandle held = Manager->Request(std::span<const SAssetId64>(&model, 1u), ELoadPriority::High);   // holds its closure
+	ASSERT_TRUE(held.WaitUntilComplete(60.0));
+	const HAsset slot = held.GetSlot(0u);
+	ASSERT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+	const HAsset mesh = Table.Find(IdOf(FString::Format("{}#mesh:#flat", ShipPath).View()));
+	ASSERT_TRUE(mesh.IsValid());
+	ASSERT_EQ(assets::detail::GetState(mesh), EAssetState::Ready);
+	const uint32 meshVersion = assets::detail::GetContentVersion(mesh);
+	ASSERT_EQ(ShipExports(), 1u);
+
+	// The library saved with the hull moved: the ship's next export carries it.
+	SetShipExport(false, {}, 0.5f);
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, the hull moved"));
+	Rescan({ LibPath });
+	EXPECT_TRUE(FramesUntil([&] { return assets::detail::GetContentVersion(mesh) > meshVersion; }, 30.0)) << "the mesh reloaded";
+	EXPECT_EQ(ShipExports(), 2u) << "the library's edit exported the ship again";
+	EXPECT_EQ(assets::detail::GetState(slot), EAssetState::Ready);
+	EXPECT_EQ(assets::detail::GetState(mesh), EAssetState::Ready);
 }
 #endif

@@ -263,9 +263,10 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
  *   the file's stat as read. A hit is one only while every Build:File input the entry records has the stat it was exported
  *   with, and every input that was missing is missing still (stats: "verify locally"); a pass-through image's source is not
  *   checked, since its content never changes the labels. A hit gives the record the label table's tags (the model facts),
- *   sub-entries, edges and companions, its diagnostics, and per reported input that is no pass-through image's source a
- *   Build | Path | Declared edge from the record ("Blender.Inputs.<n>") when an importer claims its file (a linked .blend, a
- *   texture whose pixels entered the export), else a companion (a cache, a missing file);
+ *   sub-entries, edges and companions, its diagnostics, and per reported input that is no pass-through image's source an
+ *   upstream Build | Declared edge ("Blender.Inputs.<n>") from the record and from each sub-entry with a build when an
+ *   importer claims its file (a linked .blend, a texture whose pixels entered the export), else a companion (a cache, a
+ *   missing file): either way its edit reloads what is held of the model (FindLabels);
  * - a miss of an available tool is LabelsPending (decision 30): no sub-entries, the facts BlenderVersion alone, and the
  *   registry keeps the labels the record had; an unavailable tool's miss is no sub-entries (decision 37);
  * - a file saved by a newer Blender than the located one is a warning (decision 33): the export may lose data.
@@ -447,8 +448,23 @@ private:
 		{
 			Out.Diagnostics.push_back(std::move(diagnostic));
 		}
-		// The reported inputs the catalog follows (decision 28): an asset of its own a Build | Path | Declared edge from the record,
-		// any other file a companion. A pass-through image's source is its image entry's edge already (the label table's).
+		// The reported inputs the catalog follows (decision 28): an asset of its own (a linked .blend, a texture whose pixels entered
+		// the export) an upstream edge - Build | Declared, no Path (RegistryCatalog.cpp's IsUpstreamEdge) - from the record and from
+		// each sub-entry the Translate's values build, any other file a companion. The model's Translate reads the input's bytes,
+		// so the catalog must see its edits as it sees a companion's (the file's stat in FileInputsOf): a Path edge is a read by
+		// path, whose target the catalog follows for its resolution alone (InputsOf) and never for its edits
+		// (NoteUpstreamDependents), and a sub-entry's InputsOf holds the edges it declares, not the record's - so with Build | Path
+		// | Declared from the record alone, a library edit reloaded neither the held model nor its mesh. An upstream edge folds the
+		// input's record and file into the InputsOf of each loaded record that declares it, and its record's change notes them.
+		// A pass-through image's source is its image entry's edge already (the label table's): its content enters no value.
+		std::vector<uint64> builtFrom { 0u };   // the record, then each sub-entry with a build: not NoBuild, an image only Embedded
+		for (const SSubEntryDecl& sub : Out.SubEntries)
+		{
+			if (!HasAnyFlags(sub.Flags, ERecordFlags::NoBuild) && (!sub.Label.View().StartsWith("image:") || HasAnyFlags(sub.Flags, ERecordFlags::Embedded)))
+			{
+				builtFrom.push_back(sub.SubId);
+			}
+		}
 		for (size_t n = 0u; n < inputs.size(); ++n)
 		{
 			const SBlenderLabelInput& input = inputs[n];
@@ -456,16 +472,18 @@ private:
 			{
 				continue;
 			}
-			if (FindImporterForFile(GetMountPathLeaf(input.MountPath.View())) != nullptr)
-			{
-				SEdgeDecl& edge = Out.Edges.emplace_back();
-				edge.TargetPath = input.MountPath;
-				edge.Flags = EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared;
-				edge.FieldPath = FString::Format("Blender.Inputs.{}", n);
-			}
-			else
+			if (FindImporterForFile(GetMountPathLeaf(input.MountPath.View())) == nullptr)
 			{
 				addCompanion(input.MountPath);
+				continue;
+			}
+			for (const uint64 from : builtFrom)
+			{
+				SEdgeDecl& edge = Out.Edges.emplace_back();
+				edge.FromSub = from;
+				edge.TargetPath = input.MountPath;
+				edge.Flags = EDepFlags::Build | EDepFlags::Declared;
+				edge.FieldPath = FString::Format("Blender.Inputs.{}", n);
 			}
 		}
 		return true;
