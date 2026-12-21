@@ -69,8 +69,10 @@
  *   the idle thread and one exit watcher per process are the bridge's own. The watcher waits on the process's exit and
  *   closes its pipe, so an exit is seen at once in every wait, the connect's included.
  * - **Shutdown** stops every process (Abort, then the idle ones are closed as an idle close does) and joins the bridge's
- *   threads; the next request starts again. **The destructor never joins or waits**: without Shutdown it closes the pipes
- *   (the tools exit on EOF), leaves the processes to their kill-on-close jobs and the threads detached, and logs an error.
+ *   threads; the next request starts again. **The destructor never joins or waits**, even at a DLL's detach after
+ *   ExitProcess ended the other threads mid-wait: without Shutdown it closes the idle processes' pipes (the tools exit on
+ *   EOF) when the dispatch lock is free, leaves starting and busy ones to their kill-on-close jobs, leaks the bridge's
+ *   state (its threads, never detached, go on with it) and logs an error.
  */
 namespace frt::assets
 {

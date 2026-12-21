@@ -268,6 +268,17 @@ struct CToolBridge::SImpl
 	SExternalToolCounters Counters;
 	std::thread IdleThread;
 	uint64 IdleRun = 0u;                         // the running idle thread's number: another one makes it end
+	std::atomic<uint32> ActiveCalls { 0u };      // Runs and EnsureIdentity calls inside the bridge now (the destructor's)
+
+	// A Run or EnsureIdentity inside the bridge (ActiveCalls), for the destructor.
+	struct SActiveCall
+	{
+		explicit SActiveCall (SImpl& InBridge) : Bridge(InBridge) { Bridge.ActiveCalls.fetch_add(1u); }
+		~SActiveCall () { Bridge.ActiveCalls.fetch_sub(1u); }
+		SActiveCall (const SActiveCall&) = delete;
+		SActiveCall& operator= (const SActiveCall&) = delete;
+		SImpl& Bridge;
+	};
 
 	// ---- Small helpers (Mutex held where said) ----
 
@@ -1024,40 +1035,39 @@ CToolBridge::CToolBridge (SToolBridgeDesc Desc)
 
 CToolBridge::~CToolBridge ()
 {
+	/*
+	 * No Shutdown (decision 14): never join or wait. Core is a DLL in dev builds, and this may run at its detach, under the
+	 * loader lock, after ExitProcess ended every other thread wherever it was: a worker inside its wait for a reply (holding
+	 * that pipe's lock, so a Close of the pipe would wait for it for ever), a watcher inside its Close, any thread holding
+	 * the dispatch lock. So the dispatch lock is taken only if it is free; only idle processes' pipes are closed - no thread
+	 * uses them, and one that exited is skipped, since its watcher may be closing it - and the tools exit on that EOF;
+	 * starting and busy processes are left to their kill-on-close jobs, which end with this process. Nothing is detached
+	 * and nothing destroyed: the state is leaked, so each thread keeps its one owner (the idle thread, a process's
+	 * watcher, a Run that finalizes what it took) and goes on, if it still runs, on valid state.
+	 */
 	SImpl& s = *Impl;
-	std::vector<FProcessPtr> processes;
-	bool bIdle = false;
+	std::unique_lock lock(s.Mutex, std::try_to_lock);
+	if (!lock.owns_lock())
 	{
-		const std::lock_guard lock(s.Mutex);
-		processes = s.Processes;
-		bIdle = s.IdleThread.joinable();
-	}
-	if (processes.empty() && !bIdle)
-	{
+		new std::shared_ptr<SImpl>(Impl);   // a thread holds the dispatch lock (or held it when it was ended): touch nothing
 		return;
 	}
-	// No Shutdown (decision 14): never join or wait - Core is a DLL in dev builds, and this may run at its detach, under
-	// the loader lock. The pipes close (the tools exit on EOF), the kill-on-close jobs end what does not, and the bridge's
-	// state and threads are left to the end of the process.
-	for (const FProcessPtr& process : processes)
+	if (s.Processes.empty() && s.Retiring.empty() && s.Exiting.empty() && !s.IdleThread.joinable() && s.ActiveCalls.load() == 0u)
 	{
-		if (process->Pipe)
+		return;   // nothing runs: a bridge that was shut down, or never ran
+	}
+	const size_t processes = s.Processes.size() + s.Retiring.size();
+	for (const FProcessPtr& process : s.Processes)
+	{
+		if (process->State == EProcessState::Idle && process->Pipe && !process->bExited.load(std::memory_order_acquire))
 		{
 			process->Pipe->Close();
 		}
-		if (process->Watcher.joinable())
-		{
-			process->Watcher.detach();
-		}
 	}
-	if (s.IdleThread.joinable())
-	{
-		s.IdleThread.detach();
-	}
-	new std::shared_ptr<SImpl>(Impl);   // leaked on purpose: the detached threads still use it
+	lock.unlock();
+	new std::shared_ptr<SImpl>(Impl);   // leaked on purpose: the bridge's threads may still run on it
 #if FRT_WITH_DEV_TOOLS
-	log::Error(log::Assets, "{}: the tool bridge was destroyed without Shutdown; its {} processes are left to their jobs", s.ToolName(),
-		processes.size());
+	log::Error(log::Assets, "{}: the tool bridge was destroyed without Shutdown; its {} processes are left to their jobs", s.ToolName(), processes);
 #endif
 }
 
@@ -1117,6 +1127,7 @@ void CToolBridge::ClearStartFailure ()
 bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
 {
 	SImpl& s = *Impl;
+	const SImpl::SActiveCall active(s);
 #if FRT_WITH_DEV_TOOLS
 	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnRunEntered)
 	{
@@ -1181,6 +1192,7 @@ bool CToolBridge::EnsureIdentity (SToolIdentity& Out, FString& OutReason)
 EBuildResult CToolBridge::Run (const SToolRequest& Request, SToolResult& Out)
 {
 	SImpl& s = *Impl;
+	const SImpl::SActiveCall active(s);
 	Out = SToolResult {};
 #if FRT_WITH_DEV_TOOLS
 	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->OnRunEntered)

@@ -8,7 +8,8 @@
 //   again bumps nothing;
 // - Shutdown ends every process of the tool and the bridge's directories;
 // - a bridge's destructor without Shutdown returns at once, without joining or waiting: its process is left to its job
-//   (still running when it ignores EOF), and an error is logged;
+//   (still running when it ignores EOF), and an error is logged; it returns at once with a request in flight too, its
+//   worker parked inside the wait for the reply (a busy process's pipe is never closed there);
 // - with no DdcRoot a Run fails with "no scratch directory", starting nothing.
 // Seen failing under mutations (T2's mutate2.py, Development): Configure locating every tool (and empty seam roots taken as
 // the platform's: found Steam's Blender), the explicit setting ignored (found Steam's), Shutdown leaving the processes
@@ -21,6 +22,7 @@
 #include "Assets/Tools/FakeBlenderChild.h"
 #include "Log/LogCapture.h"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -241,6 +243,54 @@ TEST_F(ExternalToolsTest, ABridgeDestroyedWithoutShutdownReturnsAtOnce)
 	TerminateProcess(process, 1u);
 	WaitForSingleObject(process, 10000u);
 	CloseHandle(process);
+}
+
+// Decision 14 [48]: the destructor never waits, even with a request in flight whose worker cannot move - as at a host's
+// exit, where ExitProcess ended the worker inside its wait for the reply, holding the pipe: a busy process is left to its
+// job and only idle pipes are closed, so it returns at once; the leaked state lets the worker go on, and its reply comes.
+// The case parks the worker with SuspendThread inside that wait. Seen failing: before, the destructor closed the busy
+// process's pipe too, and that Close waited for the parked reader: it had not returned after 5 s.
+TEST_F(ExternalToolsTest, ABridgeDestroyedWithARequestInFlightReturnsAtOnce)
+{
+	test::CFakeBlender fake(Dir / "control");
+	auto bridge = std::make_unique<CToolBridge>(MakeBlenderBridgeDesc());
+	SToolBridgeConfig config;
+	config.Exe = platform::GetExecutablePath();
+	config.PrependArguments = fake.GetPrependArguments();
+	config.DdcRoot = Ddc;
+	bridge->Configure(config);
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Failed;
+	SToolRequest request = MakeRequest(Source);
+	request.DebugDelayMs = 1500u;
+	CToolBridge* const raw = bridge.get();
+	std::thread worker([&] () { answer = raw->Run(request, result); });
+	ASSERT_TRUE(fake.WaitAnyExporting().has_value());
+	const std::vector<uint32> pids = bridge->GetProcessIds();
+	ASSERT_EQ(pids.size(), 1u);
+	std::this_thread::sleep_for(200ms);   // the worker is in its wait for the reply: the request arrived long since
+	const HANDLE thread = static_cast<HANDLE>(worker.native_handle());
+	ASSERT_NE(SuspendThread(thread), static_cast<DWORD>(-1));
+	std::atomic<bool> bDestroyed = false;
+	std::thread destroyer([&] ()
+	{
+		bridge.reset();
+		bDestroyed = true;
+	});
+	const bool bAtOnce = test::WaitUntil([&] () { return bDestroyed.load(); }, 5s);
+	ResumeThread(thread);   // the worker goes on, on the leaked state
+	destroyer.join();
+	worker.join();
+	EXPECT_TRUE(bAtOnce) << "the destructor waited for the parked worker";
+	EXPECT_EQ(answer, EBuildResult::Ok) << "the busy process was left alone, and its reply came: " << result.Log.CStr();
+	// The test's own clean-up: the process the leaked bridge keeps idle (its job would end it at this process's exit).
+	const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pids[0]);
+	if (process != nullptr)
+	{
+		TerminateProcess(process, 1u);
+		WaitForSingleObject(process, 10000u);
+		CloseHandle(process);
+	}
 }
 
 // Decision 14: with no DdcRoot (no scratch directory) a Run fails, saying so, and starts nothing.
