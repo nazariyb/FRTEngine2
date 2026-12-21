@@ -165,14 +165,17 @@ std::optional<std::vector<FString>> ListFiles (const std::filesystem::path& Root
 	return files;
 }
 
+// ResolvedTranslates: the Translate runs of the run's pending-label resolution before the cook (M9c decision 30), counted
+// once, in the first target's summary: the cook's own counters start after it (RunCook's baseline).
 void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Result, FStringView Target, const std::filesystem::path& Output,
-	double Seconds, bool bWriter)
+	double Seconds, bool bWriter, uint64 ResolvedTranslates = 0u)
 {
 	for (const SDiagnostic& problem : Result.Problems)
 	{
 		PrintProblem(Context, problem);
 	}
-	const assets::SBuildServiceCounters& builds = Result.Builds;
+	assets::SBuildServiceCounters builds = Result.Builds;
+	builds.Translated += ResolvedTranslates;
 	const uint64 hits = builds.DdcHits + builds.StateHits + builds.WorkerStateHits;
 	if (Result.bSucceeded)
 	{
@@ -361,6 +364,7 @@ int32 RunCook (CCommandletContext& Context)
 	// M9c decision 30: every record whose labels wait is exported and analyzed again before any plan, through the run's
 	// service for the first target (labels are no target's); a run whose registry holds none makes no service for it.
 	bool bLabelsPending = false;
+	uint64 resolvedTranslates = 0u;   // the resolution's Translate runs: the first summary's "translated" counts them
 	run.View().ForEachRecord([&] (assets::SRecordId Record)
 	{
 		assets::SAssetData data;
@@ -374,10 +378,12 @@ int32 RunCook (CCommandletContext& Context)
 		{
 			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
 		}
+		const uint64 translatedBefore = service->GetCounters().Translated;
 		{
 			assets::CPendingLabels labels(*run.Registry, *service);
 			(void)labels.ResolveNow();
 		}
+		resolvedTranslates = service->GetCounters().Translated - translatedBefore;
 		if (bVerify)
 		{
 			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
@@ -404,7 +410,7 @@ int32 RunCook (CCommandletContext& Context)
 			desc.OutputDir = output;
 			desc.Options = options;
 			const assets::SCookResult result = assets::RunCook(desc);
-			PrintCookResult(Context, result, targetName, output, seconds(), service->IsWriter());
+			PrintCookResult(Context, result, targetName, output, seconds(), service->IsWriter(), std::exchange(resolvedTranslates, 0u));
 			bFailed = bFailed || !result.bSucceeded;
 			continue;
 		}
@@ -430,7 +436,7 @@ int32 RunCook (CCommandletContext& Context)
 		}
 		if (!first.bSucceeded || !second.bSucceeded)
 		{
-			PrintCookResult(Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false);
+			PrintCookResult(Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false, std::exchange(resolvedTranslates, 0u));
 			bFailed = true;
 			continue;
 		}
@@ -499,7 +505,8 @@ int32 RunCook (CCommandletContext& Context)
 		summary.AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
 			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
 			.AddUInt("chunksChecked", check.Chunks).AddObjectArray("cooks", cooks)
-			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)).AddUInt("translated", first.Builds.Translated + second.Builds.Translated);
+			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0))
+			.AddUInt("translated", first.Builds.Translated + second.Builds.Translated + std::exchange(resolvedTranslates, 0u));
 		Context.PrintJson(AddToolCounters(summary));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
