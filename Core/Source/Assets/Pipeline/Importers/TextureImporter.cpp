@@ -1,6 +1,7 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 
 #include <algorithm>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -37,7 +38,8 @@ constexpr uint64 MaxHeaderReadBytes = 16u * 1024u * 1024u;
  * declares one sub-asset `variant:<Space>` per name of Settings.Variants (decision 26), after checking them first, before
  * any read, and names the Texture builder (Pipeline/Builders/TextureBuilder.h) for the image and each variant (decision
  * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
- * first reader, M11 (M8 decision 14).
+ * first reader, M11 (M8 decision 14). Since M9c, bytes starting with `8BPS` (a `.psd` pinned to this importer) are analyzed
+ * as Texture.Psd analyzes them, since stb's PSD path is compiled out and the build reads them with the PSD reader.
  */
 class CTextureImporter final : public IAssetImporter
 {
@@ -84,6 +86,15 @@ public:
 		if (!readUpTo(HeaderPrefixBytes))
 		{
 			return false;
+		}
+		// A Photoshop file - a `.psd` a rule or a meta pins to this importer, or one under another extension - is read as
+		// Texture.Psd reads it: stb's PSD path is compiled out (M9c decision 9), and the build decodes it with the PSD reader
+		// (DecodeTextureImage's `8BPS` dispatch), so its tags and IMP011 come from the same reader.
+		static constexpr uint8 PsdSignature[] = { '8', 'B', 'P', 'S' };
+		if (bytes.size() >= std::size(PsdSignature) && std::equal(std::begin(PsdSignature), std::end(PsdSignature), bytes.begin()))
+		{
+			reader.Close();
+			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
 		std::optional<SImageInfo> info = GetImageInfo(bytes);
 		if (!info && MayNeedMoreThanThePrefix(bytes))

@@ -11,7 +11,9 @@
 //   reader refuses: CMYK, 32 bits, no real composite, a ZIP composite, version 2;
 // - a damaged file (cut short, or an RGB header with two channels, which the build refuses) is AnalyzeFailed with a code-0
 //   error;
-// - the presets apply as to a `.png`: Rock_n.psd under a `*_n.*` rule is Texture/Normal (ColorSpace Normal).
+// - the presets apply as to a `.png`: Rock_n.psd under a `*_n.*` rule is Texture/Normal (ColorSpace Normal);
+// - PSD bytes the Texture importer gets (a `.psd` a rule pins to it, or a misnamed `.png`) are analyzed as Texture.Psd
+//   analyzes them: its tags and its IMP011.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -266,4 +268,26 @@ TEST(PsdImporterTest, ThePresetsAndVariantsApplyAsToAPng)
 	EXPECT_EQ(bad.Result.Status, EImportStatus::AnalyzeFailed);
 	ASSERT_EQ(bad.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(bad.Result).CStr();
 	EXPECT_EQ(bad.Result.Diagnostics[0].FieldPath, "Settings.Variants");
+}
+
+// Stb's PSD path is compiled out, and the build decodes `8BPS` bytes with the PSD reader whatever the importer: a `.psd` a
+// rule pins to the Texture importer, and PSD bytes under a `.png` name, are analyzed as Texture.Psd analyzes them - the
+// same tags (a saved alpha channel is no transparency, where stb's header reader said 4 channels) and the same IMP011.
+TEST(PsdImporterTest, PsdBytesTheTextureImporterGetsAreReadAsTexturePsdReadsThem)
+{
+	const SResolved pinned = ResolveAndAnalyze("Psd pinned", "Rock.psd", test::MakePsd(Spec(3u, 8u, 4u, 1)),
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture }\n", "");
+	EXPECT_EQ(pinned.Settings.Importer, FindImporter("Texture"));
+	ExpectTags(pinned.Result, 40, 24, 3, false);
+
+	const SResolved misnamed = ResolveAndAnalyze("Psd misnamed", "Rock.png", test::MakePsd(Spec(3u, 8u, 4u, -1)), "FormatVersion: 1\n", "");
+	EXPECT_EQ(misnamed.Settings.Importer, FindImporter("Texture"));
+	ExpectTags(misnamed.Result, 40, 24, 4, true);
+
+	const SResolved cmyk = ResolveAndAnalyze("Psd pinned CMYK", "Rock.psd", test::MakePsd(Spec(4u, 8u, 4u, 0)),
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture }\n", "");
+	EXPECT_EQ(cmyk.Result.Status, EImportStatus::AnalyzeFailed);
+	ASSERT_EQ(cmyk.Result.Diagnostics.size(), 1u) << DescribeDiagnostics(cmyk.Result).CStr();
+	EXPECT_EQ(cmyk.Result.Diagnostics[0].Code, Imp011);
+	EXPECT_TRUE(cmyk.Result.Diagnostics[0].Message.Contains("convert to RGB")) << cmyk.Result.Diagnostics[0].Message.CStr();
 }
