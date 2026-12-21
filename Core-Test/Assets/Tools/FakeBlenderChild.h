@@ -23,7 +23,8 @@
  * Its control folder is where the test says how it behaves and reads what it did. behaviour.txt holds "key=value" lines,
  * read at each start and each request (Set writes them; a list is comma-separated numbers or "all"):
  * - exit-before-connect=<starts>: exits (3) before it opens the pipe; exit-before-hello=<starts>: opens it, then exits (4);
- *   connect-delay-ms=<n>: waits that long before it opens the pipe;
+ *   connect-delay-ms=<n>: waits that long before it opens the pipe; hello-delay-ms=<n>: that long after it connected (its
+ *   connected-<pid> record), before its hello;
  * - version=<version_string> (default 4.5.3), version-<start>=<one start's>; missing=<exporter arguments>;
  *   hash-randomization=<n> (default: 0 when PYTHONHASHSEED is 0, else 1);
  * - crash-exports=<exports> (an access violation), hang-exports=<exports> (sleeps until killed), fail-exports=<exports>

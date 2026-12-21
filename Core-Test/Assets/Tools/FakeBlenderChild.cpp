@@ -276,6 +276,10 @@ int RunFakeBlender (std::span<const FString> Arguments)
 		CloseHandle(pipe);
 		return 4;
 	}
+	if (const std::optional<uint32> delay = Find(behaviour, "hello-delay-ms").TryParse<uint32>())
+	{
+		Sleep(*delay);   // a slow hello: the bridge waits in its hello read meanwhile
+	}
 
 	assets::SToolHello hello;
 	const FStringView ownVersion = Find(behaviour, FString::Format("version-{}", start).View());

@@ -26,6 +26,8 @@
 //   request, or for a hello) a request exports twice there and answers the second, its log saying so; on one that has
 //   served, once; an abort during the warm-up or after its reply cancels the request; a crash during it is the request's,
 //   retried once in a fresh process that warms up again;
+// - an AbortRunning during a start for EnsureIdentity's hello ends it with no reason and no start failure: the tool stays
+//   available, and the next request starts a process;
 // - the process's temporary directory stays between two requests that write into it; each request directory is deleted
 //   after its reply, one whose delete is refused is logged and left, the serials are never reused, and the process
 //   directory and the bridge's own go once the process exited;
@@ -1033,6 +1035,80 @@ TEST_F(BlenderBridgeTest, ACrashDuringTheWarmUpIsTheRequestsCrashAndIsRetriedOnc
 	EXPECT_EQ(Fake->GetStarts(), 4u);
 	EXPECT_EQ(Fake->GetExports(), 5u);
 	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "a crash is the file's, not the tool's";
+}
+
+// Decision 18 with decision 16 (log decision 31, S-Result request 4): an AbortRunning that comes while a process starts for
+// EnsureIdentity's hello (the fake's hello held back by a long hello-delay-ms, which only the abort ends) ends that start at
+// once: the bridge's EnsureIdentity answers false with an empty reason - so CExternalTools logs no "identity could not be
+// had" - no start failure is counted, the tool stays available, and the next request starts a process and is served. Seen
+// failing with an aborted start counted as a start failure (StartWithRetry's early return for an abort removed:
+// StartFailures 1).
+TEST_F(BlenderBridgeTest, AnAbortDuringAHelloStartEndsItWithoutAStartFailure)
+{
+	Fake->Set("hello-delay-ms", "600000");
+	const auto spawned = std::make_shared<std::atomic<uint32>>(0u);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnSpawned = [spawned] (uint32 ProcessId, FStringView) { spawned->store(ProcessId); };
+	SetToolBridgeTestHooks(std::move(hooks));
+	const auto waitHelloStart = [&] ()
+	{
+		return test::WaitUntil([&] { return spawned->load() != 0u; }, 60s) && Fake->WaitConnected(spawned->load());
+	};
+
+	// The bridge's own answer (a bridge of its own, as CExternalTools' Blender is): false, with an empty reason.
+	{
+		CToolBridge bridge(MakeBlenderBridgeDesc());
+		SToolBridgeConfig config;
+		config.Exe = platform::GetExecutablePath();
+		config.PrependArguments = Fake->GetPrependArguments();
+		config.DdcRoot = Ddc;
+		bridge.Configure(config);
+		SToolIdentity identity;
+		FString why = "not answered";
+		bool bStarted = true;
+		std::chrono::steady_clock::time_point returned;
+		std::jthread starter([&] ()
+		{
+			bStarted = bridge.EnsureIdentity(identity, why);
+			returned = std::chrono::steady_clock::now();
+		});
+		ASSERT_TRUE(waitHelloStart()) << "the start waits for its hello";
+		const auto aborted = std::chrono::steady_clock::now();
+		bridge.Abort();
+		starter.join();
+		EXPECT_FALSE(bStarted);
+		EXPECT_TRUE(why.IsEmpty()) << why.CStr();
+		EXPECT_LT(returned - aborted, 1s);
+		EXPECT_EQ(bridge.GetCounters().StartFailures, 0u);
+		EXPECT_FALSE(bridge.GetStartFailure().has_value());
+		bridge.Shutdown();
+	}
+
+	// Through CExternalTools, as a host's barrier or exit makes it: the tool stays available, and the next request is served.
+	spawned->store(0u);
+	CExternalTools& tools = CExternalTools::Get();
+	ASSERT_TRUE(tools.GetStatus("Blender").bAvailable);
+	test::CLogCapture capture;
+	std::optional<SToolIdentity> identity = SToolIdentity {};
+	std::jthread starter([&] () { identity = tools.EnsureIdentity("Blender"); });
+	ASSERT_TRUE(waitHelloStart()) << "the start waits for its hello";
+	tools.AbortRunning();
+	starter.join();
+	EXPECT_FALSE(identity.has_value());
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Text.Contains("identity could not be had")) << "a reason for an aborted start: " << entry.Text.CStr();
+	}
+	EXPECT_EQ(Counters().StartFailures, 0u);
+	const SToolStatus status = tools.GetStatus("Blender");
+	EXPECT_TRUE(status.bAvailable) << status.Reason.CStr();
+	Fake->Set("hello-delay-ms", "");
+	const uint32 starts = Fake->GetStarts();
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), starts + 1u) << "the next request started a process";
+	ResetToolBridgeTestHooks();
 }
 
 // Decision 18: a soft cancel - the worker's task cancelled after the request was sent - is never read by the bridge: the
