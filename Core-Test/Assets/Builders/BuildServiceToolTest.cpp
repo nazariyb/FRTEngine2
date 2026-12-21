@@ -515,10 +515,23 @@ protected:
 		WriteContent(FString::Format("{}.meta", Relative).View(), FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View());
 	}
 
-	void StartRegistry ()
+	// ProjectDirSpelled: the project's directory as the mount table is to spell it (another spelling of ProjectDir()).
+	void StartRegistry (const std::optional<std::filesystem::path>& ProjectDirSpelled = std::nullopt)
 	{
 		SAssetRegistryDesc desc;
-		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		if (ProjectDirSpelled)
+		{
+			SMountRoots roots;
+			roots.EngineDir = Tree->Tree.EngineDir();
+			roots.EngineContentDir = Tree->Tree.EngineContent();
+			roots.EngineConfigDir = Tree->Tree.EngineConfig();
+			roots.ProjectDir = *ProjectDirSpelled;
+			desc.Mounts = std::make_shared<const CMountTable>(CMountTable::Resolve(roots, nullptr));
+		}
+		else
+		{
+			desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		}
 		desc.Pool = Pool.get();
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
@@ -974,6 +987,18 @@ std::optional<std::filesystem::path> GetShortName (const std::filesystem::path& 
 	}
 	return std::filesystem::path(buffer).filename();
 }
+
+// Path with every segment that has an 8.3 alias spelled by it (GetShortPathNameW), or nullopt.
+std::optional<std::filesystem::path> GetShortPath (const std::filesystem::path& Path)
+{
+	std::filesystem::path::value_type buffer[1024] = {};
+	const DWORD length = GetShortPathNameW(Path.c_str(), buffer, static_cast<DWORD>(std::size(buffer)));
+	if (length == 0u || length >= std::size(buffer))
+	{
+		return std::nullopt;
+	}
+	return platform::NormalizePath(std::filesystem::path(buffer));
+}
 }
 
 // A path the tool reports through an 8.3 alias of a folder (Blender keeps a path as the artist typed or relinked it,
@@ -1005,6 +1030,44 @@ TEST_F(BuildServiceToolTest, AnInputReportedThroughAnEightDotThreeAliasMapsToIts
 	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
 	ASSERT_NE(file, entry->Inputs.end());
 	EXPECT_EQ(file->Name, "/Project/Бібліотеки Довгі/Ліб.timg") << "reported as " << FString::FromPath(*alias).CStr();
+	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
+}
+
+// Decision 22 with log decision 11 (XW's review): a mount root spelled through an 8.3 alias - a project opened through a short
+// path, or a %TEMP% that is one (a CI runner's C:\Users\RUNNER~1) - still maps what the tool reports below it. Blender reports
+// a library relative to the file it opened, so in the root's alias spelling; that path's listed spelling (the long names) is
+// matched against the root's own listed spelling, and maps to the registry's mount path. Seen failing with the listed
+// spelling given to ToMountPath alone (an alias-spelled root holds no long-named path: IMP012, and the step failed). Skipped
+// on a volume that makes no 8.3 names.
+TEST_F(BuildServiceToolTest, AnInputBelowAMountRootSpelledThroughAnEightDotThreeAliasMapsToItsMountPath)
+{
+	WriteContent("Бібліотеки/Ліб.timg", "a library the registry holds");
+	WriteMeta("Бібліотеки/Ліб.timg", "6a8c0e2f4b6d48f2a4c6e8b0d2f4a6c8");
+	const std::optional<std::filesystem::path> shortProject = GetShortPath(ProjectDir());
+	ASSERT_TRUE(shortProject.has_value()) << "GetShortPathNameW failed";
+	if (*shortProject == platform::NormalizePath(ProjectDir()))
+	{
+		GTEST_SKIP() << "the scratch tree's volume makes no 8.3 names: " << FString::FromPath(ProjectDir()).CStr();
+	}
+	StartRegistry(*shortProject);
+	const std::filesystem::path content = *shortProject / "Content";
+	const SMount* const project = Registry->GetMounts().Find("Project");
+	ASSERT_NE(project, nullptr);
+	ASSERT_EQ(platform::NormalizePath(project->ContentDir), content) << "the premise: the mount root as the alias spells it";
+	test::SFakeToolExport canned;
+	canned.Files.push_back(SToolFile { FString("export.gltf"), ToBytes("exported") });
+	canned.Inputs = { content / FStringView("Бібліотеки/Ліб.timg").ToPath() };   // as Blender reports it: by the opened file's path
+	Tool.SetExport(content / FStringView(ModelRelative).ToPath(), canned);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
+	ASSERT_FALSE(Tool.GetRequests().empty());
+	EXPECT_EQ(platform::NormalizePath(Tool.GetRequests().back().Source.ToPath()), platform::NormalizePath(content / FStringView(ModelRelative).ToPath()))
+		<< "the premise: the tool opened the file through the alias";
+	const std::optional<SBuildStateEntry> entry = EntryOf(ToolTranslateBuilderName);
+	ASSERT_TRUE(entry.has_value());
+	const auto file = std::find_if(entry->Inputs.begin(), entry->Inputs.end(), [] (const SDdcInput& Input) { return Input.Kind == "File"; });
+	ASSERT_NE(file, entry->Inputs.end());
+	EXPECT_EQ(file->Name, "/Project/Бібліотеки/Ліб.timg");
 	EXPECT_TRUE(Registry->Live().FindByPath(file->Name.View()).has_value()) << "the registry's mount path";
 }
 

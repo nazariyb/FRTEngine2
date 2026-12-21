@@ -220,6 +220,51 @@ bool IsSameStat (const platform::SFileStat& A, const platform::SFileStat& B) noe
 	return A.Size == B.Size && A.LastWriteTime == B.LastWriteTime && std::memcmp(A.Identity.Bytes, B.Identity.Bytes, sizeof(A.Identity.Bytes)) == 0;
 }
 
+/**
+ * The mount path of a path an external tool reported (decision 22's steps 1-3): its listed spelling (platform::
+ * GetListedSpelling: normalized, each segment as its parent's listing spells it - an 8.3 alias becomes its long name), then
+ * CMountTable::ToMountPath, the one mapper. A mount root spelled otherwise than its directories list it - an 8.3 alias in it,
+ * as a project opened through a short path has, or a %TEMP% that is one - holds no listed path, while the tool reports what
+ * it found relative to the file it opened in the root's own spelling. So a path no root holds is matched against each root's
+ * listed spelling (ListedRoots, listed once, on the first such path) and handed to ToMountPath below the root as the mount
+ * table spells it, its segments below the root as listed. nullopt: in no mount (IMP012).
+ */
+std::optional<FString> MapToolReportedPath (const CMountTable& Mounts, const std::filesystem::path& Reported, std::vector<std::filesystem::path>& ListedRoots)
+{
+	const std::filesystem::path listed = platform::GetListedSpelling(Reported);
+	if (std::optional<FString> mountPath = Mounts.ToMountPath(listed))
+	{
+		return mountPath;
+	}
+	const std::span<const SMount> mounts = Mounts.GetMounts();
+	if (ListedRoots.size() != mounts.size())
+	{
+		ListedRoots.clear();
+		for (const SMount& mount : mounts)
+		{
+			ListedRoots.push_back(platform::GetListedSpelling(mount.ContentDir));
+		}
+	}
+	const SMount* best = nullptr;
+	FString bestRelative;
+	size_t bestLength = 0u;
+	for (size_t i = 0u; i < mounts.size(); ++i)
+	{
+		std::optional<FString> relative = platform::GetRelativePath(listed, ListedRoots[i]);
+		if (relative && (best == nullptr || ListedRoots[i].native().size() > bestLength))   // the longest root, as FindContaining
+		{
+			best = &mounts[i];
+			bestRelative = std::move(*relative);
+			bestLength = ListedRoots[i].native().size();
+		}
+	}
+	if (best == nullptr)
+	{
+		return std::nullopt;
+	}
+	return Mounts.ToMountPath(bestRelative.IsEmpty() ? best->ContentDir : best->ContentDir / bestRelative.ToPath());
+}
+
 // The DDC bucket of every Translate step's values (§7.1).
 constexpr FStringLiteral IntermediateBucket = "Intermediate";
 // A discovered input "Remap" <label> (M9a decision 16): what GetSubAssetRemap answered for the label - the target's id (the zero
@@ -1544,7 +1589,8 @@ public:
 	 *   The tool's log for the request (a warm-up says so there) is an info diagnostic of the step, each of its warnings a
 	 *   warning diagnostic.
 	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (platform::GetListedSpelling), then
-	 *   CMountTable::ToMountPath. One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
+	 *   CMountTable::ToMountPath - below a mount root spelled with an 8.3 alias, through that root's own listed spelling
+	 *   (MapToolReportedPath). One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
 	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
 	 *   input, ResolvePath, as Model.Gltf's slot textures), and neither is a reported input at the same path; every other
 	 *   reported input is read through ReadInputFile - a Build:File discovered input with its stamp, a missing one an absent
@@ -1669,9 +1715,10 @@ public:
 
 		// Every reported path mapped once (decision 22); one outside every mount is IMP012 (decision 32).
 		bool bOutside = false;
-		const auto toMountPath = [this, &bOutside] (FStringView Reported) -> FString
+		std::vector<std::filesystem::path> listedRoots;   // MapToolReportedPath's, listed on its first miss
+		const auto toMountPath = [this, &bOutside, &listedRoots] (FStringView Reported) -> FString
 		{
-			std::optional<FString> mountPath = Plan.Mounts != nullptr ? Plan.Mounts->ToMountPath(platform::GetListedSpelling(Reported.ToPath())) : std::nullopt;
+			std::optional<FString> mountPath = Plan.Mounts != nullptr ? MapToolReportedPath(*Plan.Mounts, Reported.ToPath(), listedRoots) : std::nullopt;
 			if (!mountPath)
 			{
 				SDiagnostic diagnostic;
