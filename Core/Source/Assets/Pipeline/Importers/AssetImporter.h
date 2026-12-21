@@ -76,7 +76,9 @@ struct SDocumentTimings;
  * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
  * over the view the Analyze was issued under), and (M9c) the registry's mount table. Every member may be null: every type
  * included, no cache, no lookups, no table.
- * The registry fills one per file (RunAnalyze); it outlives the call.
+ * The registry fills one per file (RunAnalyze); it outlives the call. Game code reads the one it is handed and passes it on by
+ * pointer (In.Context), never a copy or one of its own: the struct grows by appending within an ABI version (M9c's Mounts,
+ * §14.7), so a copy made by code built before an append would hand Core fewer bytes than Core reads.
  */
 struct SAnalyzeContext
 {
