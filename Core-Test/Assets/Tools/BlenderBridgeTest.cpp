@@ -510,6 +510,49 @@ TEST_F(BlenderBridgeTest, AToolThatEndsBeforeItsHelloTwiceIsUnavailableAfterExac
 	EXPECT_EQ(Fake->GetStarts(), 3u);
 }
 
+// Decision 18 with two processes: a request retries a failed start once, whatever the bridge's other requests did in
+// between - here another request's start succeeds between this one's two failed starts, which resets the consecutive
+// count: the request fails after its own two starts, and the tool stays available (one failure in a row). Seen failing:
+// before, the request started a third process, and its failure made two in a row: the tool unavailable (starts 4).
+TEST_F(BlenderBridgeTest, ARequestStartsTwoProcessesAtMostWhateverOtherRequestsStartsDid)
+{
+	Configure(2u);
+	Fake->Set("exit-before-hello", "1,2,4");
+	struct SState
+	{
+		std::atomic<uint32> Spawns = 0u;
+		test::CFakeBlender* Fake = nullptr;
+		std::filesystem::path Source;
+		SToolResult B;
+		EBuildResult AnswerB = EBuildResult::Failed;
+	};
+	const auto state = std::make_shared<SState>();
+	state->Fake = &*Fake;
+	state->Source = Source;
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.OnSpawned = [state] (uint32 ProcessId, FStringView)
+	{
+		if (state->Spawns.fetch_add(1u) + 1u != 2u)
+		{
+			return;
+		}
+		// This request's retry is spawned (start 2, which connects and then exits before its hello): another request runs
+		// now, from start to reply, on the bridge's second process (start 3, which serves it).
+		(void)state->Fake->WaitConnected(ProcessId);
+		std::jthread other([state] () { state->AnswerB = CExternalTools::Get().Run(MakeRequest(state->Source), state->B); });
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult a;
+	EXPECT_EQ(Run(a), EBuildResult::Failed);
+	EXPECT_FALSE(a.bCrashed);
+	EXPECT_TRUE(a.Log.Contains("could not start")) << a.Log.CStr();
+	EXPECT_EQ(state->AnswerB, EBuildResult::Ok) << "the premise: the other request was served between: " << state->B.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 3u) << "two for this request, one for the other";
+	EXPECT_TRUE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "one failure in a row: still available";
+	ResetToolBridgeTestHooks();
+}
+
 // Decision 18: a hello that lacks exporter arguments is a start failure; twice, and the tool is unavailable, the list in
 // its reason.
 TEST_F(BlenderBridgeTest, MissingExporterArgumentsMakeTheToolUnavailableWithTheList)

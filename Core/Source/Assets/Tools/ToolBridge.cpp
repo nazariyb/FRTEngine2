@@ -651,12 +651,27 @@ struct CToolBridge::SImpl
 	/**
 	 * A start, and decision 18's one retry of a failed one (Process becomes the retry's). Ok: Process (the caller's,
 	 * Starting) runs and said hello. Failed: the second consecutive start failure - the tool is unavailable for the session,
-	 * and OutWhy says why. Aborted: an Abort came (no start failure counted).
+	 * and OutWhy says why - or this request's own second one (the bridge's other requests' starts may have succeeded in
+	 * between: one request never starts more than two processes), or another request made the tool unavailable meanwhile
+	 * (nothing more is started). Aborted: an Abort came (no start failure counted).
 	 */
 	EStart StartWithRetry (FProcessPtr& Process, uint64 Epoch, FString& OutWhy)
 	{
-		for (;;)
+		for (uint32 attempt = 1u; ; ++attempt)
 		{
+			{
+				const std::lock_guard lock(Mutex);
+				if (StartFailure)
+				{
+					// Another request's two failures made the tool unavailable since this one looked: start nothing more.
+					if (Process->bListed)
+					{
+						Unlist(Process);
+					}
+					OutWhy = *StartFailure;
+					return EStart::Failed;
+				}
+			}
 			FString why;
 			const EStart start = Start(*Process, Epoch, why);
 			if (start == EStart::Ok)
@@ -696,6 +711,11 @@ struct CToolBridge::SImpl
 				// The tool is unavailable for the session (decision 18) until a Configure tries again.
 				StartFailure = reason;
 				OutWhy = std::move(reason);
+				return EStart::Failed;
+			}
+			if (attempt >= 2u)
+			{
+				OutWhy = std::move(reason);   // this request's one retry failed too (another request's start succeeded between)
 				return EStart::Failed;
 			}
 			// The one retry: a fresh process in the same place in the list.
