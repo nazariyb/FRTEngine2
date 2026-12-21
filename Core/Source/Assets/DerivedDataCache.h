@@ -45,7 +45,8 @@ class CConfig;
  *   Records/<Bucket>/<k0k1>/<key40hex>.rec        a step's output: builder, version, values (small ones
  *                                                 inline), log hash, build time, determinism
  *   Values/<h0h1>/<h2h3>/<hash40hex>.val          one large value, named by the BLAKE3-160 of its raw bytes
- *   Tmp/                                          every write, before it is moved into place
+ *   Tmp/                                          every write, before it is moved into place; Tmp/Tools/ the
+ *                                                 external-tool bridge's process and export directories (M9c)
  *   Access/<yyyymmdd>.log                         records used that day (UTC), for LRU garbage collection
  *   ToolVerdicts.txt                              external tool versions that failed a determinism check
  *
@@ -289,6 +290,7 @@ struct SDdcGcResult
 	uint32 ValuesEvicted = 0u;        // values no remaining record references
 	uint32 ManifestsEvicted = 0u;     // manifests none of whose keys has a record any more
 	uint32 TmpFilesDeleted = 0u;
+	uint32 TmpDirectoriesDeleted = 0u;   // directories below Tmp/ the leftover rule left empty (M9c decision 19)
 	uint32 AccessLogsDeleted = 0u;
 	uint32 RecordsUnreadable = 0u;    // records that exist but could not be read now (in use, no access)
 	// False when the content still exceeds MaxBytes: pinned content alone does, or !bComplete.
@@ -499,8 +501,14 @@ public:
 	 * when no remaining record references it; a manifest when none of its keys has a record left.
 	 * Leftovers that a crashed writer may have left - Tmp/ files, and values no record references -
 	 * are deleted only once they are older than an hour, so a write in progress in another process is
-	 * never pulled from under it. A writer that reuses a value already in the store refreshes its write
-	 * time before writing the record that names it, and a value whose time changed since the walk is
+	 * never pulled from under it. A directory below Tmp/ (M9c decision 19: the external-tool bridge's
+	 * process and export directories, Tmp/Tools/<host>/p<n>/...: a crashed host's leftovers) goes once
+	 * that rule has left it empty and its own last change is over an hour old too, so a directory with a
+	 * file younger than an hour, or one a live bridge just made, stays; a live host's directory
+	 * (Tmp/Tools/<host pid>-<start time>/, the pid alive) is never entered, since its processes' temp/,
+	 * user/ and export/ are in use however long they sat unchanged; Tmp/ itself stays. A writer that
+	 * reuses a value already in the store refreshes its write time before writing the record that names
+	 * it, and a value whose time changed since the walk is
 	 * kept, so a record written while a collection runs keeps its values (a lost race in the last
 	 * microseconds is a miss and a rebuild, never a bad hit). Which values are referenced is known only
 	 * when every record was read: if one could not be (a scanner holding it) or the records could not
@@ -532,9 +540,23 @@ public:
 	[[nodiscard]] std::filesystem::path GetAccessLogPath (FStringView Day) const;
 	[[nodiscard]] std::filesystem::path GetTmpDir () const;
 
-	// ToolVerdicts.txt: one external tool version per line ("Blender 4.2.3"), for tools that failed a
-	// determinism check (§7.7). Read only here: empty when the file is missing.
+	/**
+	 * ToolVerdicts.txt (§7.7 rule 5; M9c decision 24): the external tools that failed a determinism check, one per line as
+	 * "<Name> <Version>" with the tool's whole identity string ("Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43"; an
+	 * older hand-written "Blender 4.2.3" is a prefix of that form and matches nothing). Lines are matched whole, trimmed;
+	 * blank lines and '#' comments are skipped, and a line written twice (two hosts appending at once) is read once, in the
+	 * order first written. Empty when the file is missing.
+	 */
 	[[nodiscard]] std::vector<FString> ReadToolVerdicts () const;
+	/**
+	 * Adds Line (one verdict, "<Name> <Version>", without a line break) to ToolVerdicts.txt unless ReadToolVerdicts holds
+	 * it already: one write of the whole line through an append-only open (platform::CAppendFile, which the system
+	 * positions at the end in one piece), so two hosts appending the same verdict at once leave whole lines, the second a
+	 * duplicate the reader ignores. A file a hand edit left without its last line break gets one first. True when the
+	 * verdict is in the file afterwards; false, with the reason, for an empty line, one with a line break, a closed store
+	 * or a failed write. Thread-safe like the other calls.
+	 */
+	bool AppendToolVerdict (FStringView Line, FString* OutError = nullptr);
 
 	// Core-Test: Hook(Window, Path, Context) runs on the calling thread at each EDdcRaceWindow, with the path of the file
 	// judged; null removes it. While no call runs.
