@@ -9,7 +9,8 @@
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
 //   two merged images, counted or hidden from the end record's count, a merged image claiming 1 GiB from 1 KB of deflate
-//   data) is AnalyzeFailed with a code-0 error naming
+//   data, an empty merged image - named so, never by a failure reason an earlier stb call left) is AnalyzeFailed with a
+//   code-0 error naming
 //   the damage; a mimetype that is neither Krita's nor
 //   OpenRaster's is a warning - one FRT cannot read (encrypted, method 12) too - and a missing one nothing;
 // - the ranged-read helper: a file rewritten between the tail read and the entry read (its test callback) gives
@@ -304,6 +305,22 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		EXPECT_NE(FindDiagnostic(result, "the archive is damaged"), nullptr) << DescribeDiagnostics(result).CStr();
 		EXPECT_NE(FindDiagnostic(result, c.Damage), nullptr) << DescribeDiagnostics(result).CStr();
 		EXPECT_FALSE(result.bSourceChanged) << "a stable stat: damaged, not changing";
+	}
+
+	// An empty merged image, stored and deflated, after a deflated mimetype: the text names the empty entry, never the
+	// failure reason the mimetype's inflate left on the thread ("zlib corrupt", the reset before each inflate).
+	for (const test::EZipEncoding encoding : { test::EZipEncoding::Stored, test::EZipEncoding::FixedHuffman })
+	{
+		SCOPED_TRACE(static_cast<int>(encoding));
+		test::SZipSpec empty;
+		empty.Entries = test::MakeKraEntries(std::span<const uint8>(), encoding);
+		empty.Entries[0].Encoding = test::EZipEncoding::FixedHuffman;
+		tree.WriteBinary("Empty merged.kra", test::MakeZip(empty));
+		const SAnalyzeResult result = tree.Analyze("Empty merged.kra");
+		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "the archive is damaged: its mergedimage.png holds no bytes"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(FindDiagnostic(result, "zlib corrupt"), nullptr) << DescribeDiagnostics(result).CStr();
 	}
 }
 

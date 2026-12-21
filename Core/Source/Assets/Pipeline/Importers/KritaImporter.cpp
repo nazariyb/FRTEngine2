@@ -260,6 +260,7 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		return EArchive::Fault;
 	}
 	std::optional<SImageInfo> info = prefixRead == EZipRead::Ok ? GetImageInfo(prefix) : std::nullopt;
+	bool bEmpty = prefixRead == EZipRead::Ok && prefix.empty();
 	// The whole entry when the bounded data does not decide (a stream that needs more of it than any encoder writes), or the
 	// prefix holds no header that a longer one may (a paletted PNG's PLTE or tRNS after large chunks).
 	if (prefixRead == EZipRead::Undecided
@@ -271,6 +272,13 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 			return EArchive::Fault;
 		}
 		info = GetImageInfo(whole);
+		bEmpty = whole.empty();
+	}
+	if (bEmpty)
+	{
+		// GetImageInfo asks stb nothing about no bytes: its failure reason would be whatever this thread's last stb call left.
+		Error = FString::Format("its {} holds no bytes", FStringView(KritaMergedImageName));
+		return EArchive::Fault;
 	}
 	if (!info.has_value())
 	{
