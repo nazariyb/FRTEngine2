@@ -101,6 +101,43 @@ TEST_F(ListedSpellingTest, AWildcardIsNeverMatchedAgainstAnotherName)
 	EXPECT_EQ(platform::GetListedSpelling(Dir / P("ваша тека/<")), Dir / P("Ваша Тека/<"));
 }
 
+TEST_F(ListedSpellingTest, AnExtendedPathKeepsItsPrefixAndVolumeAndIsListedBelowThem)
+{
+	// "\\?\C:\...": no listing has the prefix or the volume (std::filesystem reads "\\?" as the root and "C:" as a segment);
+	// they are kept as given, and what is below them is listed as in the plain path.
+	const FString upper = FString::FromPath(Dir).ToUpper();
+	const FString volume = FString::Format("\\\\?\\{}", upper.View().Left(3));   // "\\?\C:\" as given
+	EXPECT_EQ(platform::GetListedSpelling(P(volume + upper.View().RightChop(3)) / P("ваша тека/ПІДТЕКА")),
+		P(volume + FString::FromPath(Dir).View().RightChop(3)) / P("Ваша Тека/Підтека"));
+	// The volume alone is its own spelling, as NormalizePath gives it.
+	EXPECT_EQ(platform::GetListedSpelling(P(volume)), platform::NormalizePath(P(volume)));
+}
+
+TEST_F(ListedSpellingTest, AUncPathKeepsItsServerAndShareAndIsListedBelowThem)
+{
+	// "\\server\share\...": no listing has the share (std::filesystem reads "\\server" as the root and the share as a segment);
+	// the server and the share are kept as given, and what is below them is listed. Reached here through this machine's
+	// administrative share of Dir's drive, plain and with the extended prefix.
+	const FString dir = FString::FromPath(Dir);
+	ASSERT_EQ(dir.View()[1u], ':') << dir.CStr();
+	const FString below(dir.View().RightChop(3));   // what follows "C:\"
+	const FString drive = FString(dir.View().Left(1)).ToLower();
+	const FString share = FString::Format("\\\\LocalHost\\{}$", drive);
+	std::error_code ec;
+	if (!std::filesystem::is_directory(P(share) / P(below), ec))
+	{
+		GTEST_SKIP() << "this machine's administrative share " << share.CStr() << " does not reach the test's folder (no Server "
+			"service, or no access to it)";
+	}
+	EXPECT_EQ(platform::GetListedSpelling(P(share) / P(below.ToUpper()) / P("ваша тека/ПІДТЕКА/файл.txt")),
+		P(share) / P(below) / P("Ваша Тека/Підтека/Файл.TXT"));
+	const FString extendedShare = FString::Format("\\\\?\\UNC\\LocalHost\\{}$", drive);
+	EXPECT_EQ(platform::GetListedSpelling(P(extendedShare) / P(below.ToUpper()) / P("ВАША ТЕКА")),
+		P(extendedShare) / P(below) / P("Ваша Тека"));
+	// The share alone is its own spelling.
+	EXPECT_EQ(platform::GetListedSpelling(P(share)), P(share));
+}
+
 TEST_F(ListedSpellingTest, AJunctionIsListedButNotFollowed)
 {
 	const std::filesystem::path link = Dir / P("Посилання");

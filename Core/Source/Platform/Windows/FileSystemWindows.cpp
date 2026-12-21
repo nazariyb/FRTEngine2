@@ -480,17 +480,63 @@ bool IsAtOrBelowResolved (const std::filesystem::path& Path, const std::filesyst
 	return IsAtOrBelow(NormalizePath(path), NormalizePath(directory));
 }
 
+namespace
+{
+// How much of Text names its volume rather than a folder on it - what no listing of a parent spells - with the separator after
+// it when there is one: "C:\", "\\server\share\" (std::filesystem reads "\\server" as the root name and the share as the
+// first segment), "\\?\C:\" and "\\.\<device>\" (it reads "\\?" as the root name), "\\?\UNC\server\share\". 0 for a path
+// without one.
+[[nodiscard]] size_t GetVolumeLength (const std::filesystem::path::string_type& Text)
+{
+	const auto isSeparator = [] (wchar_t C) { return C == L'\\' || C == L'/'; };
+	// The end of the segment that starts at At.
+	const auto segmentEnd = [&Text, &isSeparator] (size_t At)
+	{
+		while (At < Text.size() && !isSeparator(Text[At]))
+		{
+			++At;
+		}
+		return At;
+	};
+	if (Text.size() >= 2u && Text[1] == L':')
+	{
+		return Text.size() >= 3u && isSeparator(Text[2]) ? 3u : 2u;
+	}
+	if (Text.size() < 2u || !isSeparator(Text[0]) || !isSeparator(Text[1]))
+	{
+		return 0u;
+	}
+	size_t at = 2u;
+	uint32 segments = 2u;   // the server and the share
+	if (Text.size() >= 4u && (Text[2] == L'?' || Text[2] == L'.') && isSeparator(Text[3]))
+	{
+		at = 4u;
+		const size_t first = segmentEnd(at);
+		segments = CompareStringOrdinal(Text.data() + at, static_cast<int>(first - at), L"UNC", 3, TRUE) == CSTR_EQUAL ? 3u : 1u;
+	}
+	for (; segments > 0u; --segments)
+	{
+		at = segmentEnd(at);
+		at += at < Text.size() ? 1u : 0u;
+	}
+	return at;
+}
+}
+
 std::filesystem::path GetListedSpelling (const std::filesystem::path& Absolute)
 {
 	// Each segment as FindFirstFileExW finds it in its parent: the listing's name, matched as NTFS matches a name (in any
 	// case; an 8.3 alias finds the long name it stands for). No link is followed: the path stays the one given, never its
 	// target's - a junction or symbolic link is listed as itself in its parent, and the segments below it as the listing
 	// through it spells them. A name with a wildcard in it cannot be on disk and would match another one: it is kept as
-	// given, as are the segments from the first one that is not found.
+	// given, as are the segments from the first one that is not found. The volume - a drive, a UNC path's server and share,
+	// an extended or device path's prefix and volume - is in no listing, and is kept as given too.
 	const std::filesystem::path normal = NormalizePath(Absolute);
-	std::filesystem::path listed = normal.root_path();
-	bool bListing = !listed.empty();
-	for (const std::filesystem::path& segment : normal.relative_path())
+	const std::filesystem::path::string_type& text = normal.native();
+	const size_t volume = GetVolumeLength(text);
+	std::filesystem::path listed(text.substr(0u, volume));
+	bool bListing = volume > 0u;
+	for (const std::filesystem::path& segment : std::filesystem::path(text.substr(volume)))
 	{
 		bListing = bListing && segment.native().find_first_of(L"*?<>\"") == std::filesystem::path::string_type::npos;
 		WIN32_FIND_DATAW found = {};
