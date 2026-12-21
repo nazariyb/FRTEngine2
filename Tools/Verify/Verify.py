@@ -3807,6 +3807,9 @@ class Gate:
         known limit until M12 stops raw copies, which the detail names (the step's summary in the brief says "none of the four
         source files"; its decision says the raw copy stays). Its seconds are reported apart. Without Blender: the .psd and the
         .kra alone, and BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
+        # The copy's cook builds into the shared DDC under Blank's own build keys (no key depends on where the template lies),
+        # as a package's cook does: a DDC still "empty" for it becomes unknown for the next tracked Blank run (under --steps).
+        self.note_untracked_ddc_run(DATA_SMOKE_TEMPLATE)
         root = self.scratch_root.parent / (self.scratch_root.name + 'p')
         remove_tree(root)
         root.mkdir(parents=True, exist_ok=True)
