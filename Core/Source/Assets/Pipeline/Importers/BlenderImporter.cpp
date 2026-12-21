@@ -180,7 +180,8 @@ bool DecodeLine (reflect::HDataNode Line, FStringView Kind, FStringView ModelMou
  * The file a mount path names, for Analyze's local checks of a label index entry (decision 28's "verify locally"): through the
  * registry's mount table (SAnalyzeContext::Mounts, every registry's Analyze); without one, a path of the model's own mount
  * below the root In.Path is in (In.FileMountPath's segments up from In.Path), else the process's installed mount table
- * (paths::FromMountPath). Nullopt for a path no table maps: not checked.
+ * (paths::FromMountPath). Nullopt for a path no table maps: with the registry's table, a mount it no longer has (FindLabels:
+ * a miss); without one, not checked.
  */
 std::optional<std::filesystem::path> ToDiskPath (const SAnalyzeInput& In, FStringView MountPath)
 {
@@ -265,8 +266,9 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
  *   the build service writes at the Translate's commit: the importer's AnalyzeVersion, the Translate row's version, the export
  *   script's hash (the status's), the settings' AnalyzeHash as the registry hands it (the folder's filter hash folded in) and
  *   the file's stat as read. A hit is one only while every Build:File input the entry records has the stat it was exported
- *   with, and every input that was missing is missing still (stats: "verify locally"); a pass-through image's source is not
- *   checked, since its content never changes the labels. A hit gives the record the label table's tags (the model facts),
+ *   with, and every input that was missing is missing still (stats: "verify locally"; through the registry's mount table, in
+ *   which an input of a mount the table no longer has is a miss); a pass-through image's source is not checked, since its
+ *   content never changes the labels. A hit gives the record the label table's tags (the model facts),
  *   sub-entries, edges and companions, its diagnostics, and per reported input that is no pass-through image's source an
  *   upstream Build | Declared edge ("Blender.Inputs.<n>") from the record and from each sub-entry with a build when an
  *   importer claims its file (a linked .blend, a texture whose pixels entered the export), else a companion (a cache, a
@@ -391,11 +393,20 @@ private:
 		{
 			return false;
 		}
+		// The registry's table maps every input its exports recorded (the build service maps each reported path through it, and an
+		// input in no mount is IMP012, which records nothing), so an input it cannot map is in a mount it no longer has - a plugin
+		// removed since the export, or another registry's export of the same file - and only an export can say what the file reads
+		// now: a miss. Without a table (an Analyze no registry runs) such an input is not checked.
+		const bool bRegistryTable = In.Context != nullptr && In.Context->Mounts != nullptr;
 		for (const SBuildFileStamp& stamp : record.Inputs)
 		{
 			const std::optional<std::filesystem::path> path = ToDiskPath(In, stamp.Name.View());
 			if (!path)
 			{
+				if (bRegistryTable)
+				{
+					return false;   // in a mount the registry no longer has: export again
+				}
 				continue;   // a path no mount table maps (ToDiskPath): not checked
 			}
 			const std::optional<platform::SFileStat> now = platform::Stat(*path);
@@ -417,6 +428,10 @@ private:
 				// Missing as the export script judges it (frt_export.py's Inputs: a regular file or nothing), so a folder at the path
 				// - an image whose path names a folder - is no created input, and the next re-analysis is not a miss again.
 				const std::optional<std::filesystem::path> path = ToDiskPath(In, input.MountPath.View());
+				if (!path && bRegistryTable)
+				{
+					return false;   // in a mount the registry no longer has: export again
+				}
 				const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
 				if (now && !now->bDirectory)
 				{

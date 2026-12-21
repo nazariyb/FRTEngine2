@@ -16,7 +16,8 @@
 // - a Build:File input's edit (the library rewritten) or a missing input created is a miss; a pass-through image's repaint is
 //   still a hit (its content never changes the labels), and none of these analyses starts the tool; a missing input whose
 //   path is a folder is missing still (no miss); an input in another mount (/Engine) is checked through the registry's mount
-//   table with no process-wide table installed, so its edit is a miss too;
+//   table with no process-wide table installed, so its edit is a miss too, and an input in a mount the registry no longer has
+//   (a plugin removed) is a miss;
 // - the Translate over the canned export writes the intermediate a .gltf of the same files writes (its pass-through image's
 //   slot naming the same mount path), and its Labels value is the label table of DescribeGltfLabels over the canned JSON; a
 //   written image's slot names the model's own image:<label>, whose value Image:<label> the step writes; a pass-through image
@@ -594,6 +595,53 @@ TEST_F(BlenderImporterTest, AnEditOfAnInputInAnotherMountIsAMissWithNoProcessMou
 	ASSERT_TRUE(Resolve());
 	EXPECT_EQ(ShipExports(), 2u) << "the export asked again";
 	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EndAll();
+}
+
+// An input in a mount the registry no longer has - a plugin removed since the export, the .blend and the DDC unchanged - is a
+// miss: the registry's table is the one its exports mapped every input through (an input in no mount is IMP012 and records
+// nothing), so an input it cannot map is no longer the file the export read, and only an export can say what the model reads
+// now. The export without it gives the labels again. (Seen failing with such an input skipped as unverifiable, as before the
+// review of M's request (b): the re-analysis was a hit with the removed plugin's companion, and nothing asked for an export.)
+TEST_F(BlenderImporterTest, AnInputInAMountTheRegistryNoLongerHasIsAMiss)
+{
+	constexpr FStringView Plugin = "Кеші";
+	constexpr FStringView PluginCacheRelative = "Спільний.abc";
+	constexpr FStringView PluginCachePath = "/Plugin.Кеші/Спільний.abc";
+	Tree->WritePluginRules(Plugin, "FormatVersion: 1\n");
+	Tree->WritePluginContent(Plugin, PluginCacheRelative, "an Alembic cache the plugin ships");
+	WriteShip();
+	SetShipExport(true, { Tree->PluginDir(Plugin) / "Content" / PluginCacheRelative.ToPath() });
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	SRecordReading ship = Read(ShipPath);
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	ASSERT_NE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)), ship.Companions.end())
+		<< "the premise: the export reported the plugin's input: " << ship.Describe().CStr();
+	EXPECT_EQ(ShipExports(), 1u);
+	EndAll();
+	Registry->ShutDown();
+	Registry.reset();
+
+	// The plugin removed: the project's registry has no /Plugin.Кеші, and the ship's entry in the label index names its file.
+	std::error_code ec;
+	std::filesystem::remove_all(Tree->PluginDir(Plugin), ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	StartRegistryWithDdc();
+	ASSERT_EQ(Registry->GetMounts().Find(FStringView("Plugin.Кеші")), nullptr) << "the premise: the plugin is no mount";
+	Reanalyze(ShipPath);
+	ship = Read(ShipPath);
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "an input of a removed mount: " << ship.Describe().CStr();
+
+	// Exported again, now without the plugin's file: labels, and no input of a mount the registry lacks.
+	SetShipExport();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u) << "the export asked again";
+	ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_TRUE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(PluginCachePath)) == ship.Companions.end()) << ship.Describe().CStr();
 	EndAll();
 }
 
