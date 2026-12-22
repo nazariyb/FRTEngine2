@@ -2385,9 +2385,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   bytes, `compression::DecompressZstdPrefix`), or a gzip member (no version, no `BlenderVersion` tag). Anything else is
   `AnalyzeFailed`, "not a .blend file: ..." with the reason, whatever the tool's state. It publishes the
   `BlenderVersion` tag (`5.1`, `2.79`), asks `CExternalTools` for Blender's status (which locates and never starts it),
-  and looks up the label index under the key the build service writes at the Translate's commit: the importer's
-  `AnalyzeVersion`, the Translate row's version, the export script's hash, the settings' `AnalyzeHash` with the folder's
-  analyze-filter hash folded in (`CRulesEngine::GetAnalyzeFilterHash`: a `Types` or `Validation:` edit that changes what
+  and looks up the label index under the key the build service writes at the Translate's commit: the label format, the
+  importer's `AnalyzeVersion`, the Translate row's version (with its local discriminator when the row is local-only),
+  the export script's hash, the settings' `AnalyzeHash` with the folder's analyze-filter hash folded in
+  (`CRulesEngine::GetAnalyzeFilterHash`: a `Types` or `Validation:` edit that changes what
   is filtered over the file misses the index, and the file is exported again) and the file's
   stat (identity, size, write time). It never hashes the `.blend`. A hit gives the last export's sub-entries (`mesh:`,
   `material:`, `image:`), edges, companions, model facts (`MeshCount`, `MaterialCount`, `ImageCount`, `VertexCount`,
@@ -2413,18 +2414,20 @@ configuration, as every importer does (M12's link check is to keep them out of R
   saved in one go; a file replaced by another asset (another GUID) keeps nothing. So a re-save never removes the labels
   of a model in use, and only a first import has none. The hosts own a pending-label resolver (`CPendingLabels`,
   `Assets/Pipeline/PendingLabels.h`; the stage for the editor and the game dev hosts, AssetTool's build and cook): it
-  asks for the export of each pending file whose tool is available, in the background, once per file state; a Ready
+  asks for the export of each pending file whose tool is available, in the background, once per file state (its stat and
+  its `AnalyzeStamp`, which holds the settings and the tool's availability); a Ready
   export re-analyzes the record (the translate-ready hook, inside any pump, so a blocking wait sees it commit within the
-  same wait); a failed export is not asked again until the file changes; a file saved again during its export is
-  exported again for its new state; an export a reload or the exit ended is asked again. A load of a `LabelsPending`
-  record without labels answers `Building` and asks for its Translate step at the request's priority (escalation: a
-  blocking `LoadNow`, or a first `BuildWorld` that references the model, raises the export from Background); once that
-  step has failed, the load fails with its message, so an `IMP012` or a crash is the model's message. A blocking load of
-  a `.blend` imported for the first time restarts, under the load's own issue order, once the record has its labels, and
-  finalizes the new mesh and materials within the same wait, in deterministic streaming too. A Retry of such a record
-  asks for its Translate step again, and drops the failure a load settled on. `assets build` and `assets cook` resolve
-  pending labels before they plan (`build --retry` retries first, so a failed export is retried by that resolution);
-  `assets scan` does not, and the flag persists.
+  same wait); a failed export is not asked again until that state changes, nor is an export whose re-analysis still
+  finds no labels for the file's stat (an index record written under another stat, or evicted); a file saved again
+  during its export is exported again for its new state; an export a reload or the exit ended is asked again. A load of
+  a `LabelsPending` record without labels answers `Building` and asks for its Translate step at the request's priority
+  (escalation: a blocking `LoadNow`, or a first `BuildWorld` that references the model, raises the export from
+  Background); once that step has failed, the load fails with its message, so an `IMP012` or a crash is the model's
+  message. A blocking load of a `.blend` imported for the first time restarts, under the load's own issue order, once
+  the record has its labels, and finalizes the new mesh and materials within the same wait, in deterministic streaming
+  too. A Retry of such a record asks for its Translate step again, and drops the failure a load settled on. `assets
+  build` and `assets cook` resolve pending labels before they plan (`build --retry` retries first, so a failed export is
+  retried by that resolution); `assets scan` does not, and the flag persists.
 - **Meta `SubAssets` entries** (Renamed, Remap, Overrides) that name no sub-asset are warnings ("the file has no
   sub-asset ...") only while the record's labels are known. While a `.blend` waits for its labels (`LabelsPending`), or
   Blender is missing and no export's labels are known (`ImporterUnavailable`), the entries stay and are not reported;
