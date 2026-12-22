@@ -2321,9 +2321,13 @@ configuration, as every importer does (M12's link check is to keep them out of R
   file's own texture record (below). Not so when that file also feeds an image the export wrote anew (one the exporter
   composed from it, alone or with other images such as a separate alpha image, a UDIM image's tile, or the PNG it writes
   for a WebP), as the exporter's own record says (a user extension's `gather_image_hook`, registered for the export's
-  duration): then it is an input of the export, and its copy is an embedded image of the model. A pass-through's source
-  is a file the record names for that image, never a file that merely holds its bytes; and files are compared by
-  identity (volume and file index), so an 8.3 alias or a link of a file counts as the file.
+  duration): then it is an input of the export, and its copy is an embedded image of the model. When the exporter
+  records the image, a pass-through's source is a file that record names for it, never a file that merely holds its
+  bytes. An image the exporter does not record (one that never calls the hook) is judged by names: its source is a file
+  of its datablock's name or of its file name's stem that holds its bytes (among several, the one a material's image
+  node uses; still ambiguous, none), and a file whose stem or datablock name is in a written image's name counts as
+  composed into it (a false match costs a pass-through, never an input). Files are compared by identity (volume and
+  file index), so an 8.3 alias or a link of a file counts as the file.
 - **When it stops** (decision 18). A process idle for `[Tools] ToolIdleExitSec` (300 s) is closed (its pipe; Blender
   exits on EOF) and has 10 s to exit before it is killed; Blender never decides to exit by itself. A request unanswered
   for `[Tools] ToolTimeoutSec` (600 s) is killed and fails without a retry (a hang is likely the file's); the next
