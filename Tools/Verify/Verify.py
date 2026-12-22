@@ -104,8 +104,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
      Redo and Save), play, stop and play again, and exit with its payloads released. M9c (piece V): before the Demo copy's
      runs verify writes its DCC stage (dcc_stage: Tools/Verify/DccFixtures.py's Smoke.psd, Smoke.kra and Smoke.ora, A and
-     B, and dcc.json; where `assets status --json` finds Blender and Steam is not updating it, make_fixtures.py's
-     Smoke.blend, SmokeLib.blend and Determinism.blend in one headless run; else BLENDER_SKIP_NOTICE), which the Git run's
+     B, and dcc.json; where `assets status --json` finds Blender, make_fixtures.py's Smoke.blend, SmokeLib.blend and
+     Determinism.blend in one headless run - a Blender that Steam is updating fails the step instead (check_steam_blender) -
+     and where it finds none, BLENDER_SKIP_NOTICE), which the Git run's
      smoke saves into Content/DccSmoke through each application's sequence ([Editor] SmokeTestDcc; SCRATCH_DCC_CHECKS:
      registered, loaded, reloaded after the watcher settled, no record for the saves' temporary names, the library save,
      the restart mid-export, Blender reconfigured missing and back, the clean-up); then AssetTool on that copy with Blender
@@ -3537,10 +3538,11 @@ class Gate:
 
     def dcc_stage(self, log, project_dir, project, env):
         """M9c piece V: the DCC stage of a scratch copy at Project_Dir (DCC_STAGE, emptied first): DccFixtures.py's A and B of
-        Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available and Steam is
-        not updating it, make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures); else
-        BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when they were
-        made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
+        Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available,
+        make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures) - a Blender that Steam is
+        updating fails the step instead (check_steam_blender raises StepFailed: no Blender is started meanwhile) - and when it
+        finds none, BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when
+        they were made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
         dcc = dcc_fixtures()
         stage = project_dir / DCC_STAGE
         remove_tree(stage)
