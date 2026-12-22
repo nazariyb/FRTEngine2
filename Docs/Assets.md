@@ -2301,7 +2301,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   and the rest; in every geometry node group, used or not, a node whose `Path` is a text that is not linked and not
   empty, resolved against the group's own file); a library's path is taken as Blender rewrote it when it loaded the file (relative to the opened
   file, an indirect library's too), any other path is resolved against the file its datablock comes from, a missing file
-  a datablock names is included (`exists: false`; a sequence or a folder adds only the files it holds), and the
+  a datablock names is included (`exists: false`; a sequence's named frame too, while its other frames and a folder's
+  files are only the ones it holds), and the
   libraries are statted right after `open_mainfile` has read them (a known limit below), every other input right before
   the exporter runs. Blender evaluates the modifiers when it opens the file, before the script stats their files, so in
   a file with an Import node the script empties Blender's memory cache after the stats and has the export evaluate the
@@ -2775,7 +2776,8 @@ skip.
 - A bake, cache or sequence folder adds only the files it holds at the export: a file that appears there later (a bake
   or disk point cache written after the export, a sequence frame rendered later) changes no recorded input, so the
   model does not export again until the `.blend` is saved or a recorded input changes (the cross-piece review's
-  recheck-4, log decision 47).
+  recheck-4, log decision 47). A sequence's named frame is the exception: it is recorded missing, so its creation is a
+  recorded input's change.
 - Blender's exporter sorts objects by a case-insensitive natural key, and ties among the objects of an instanced
   collection's child collections keep a set's order of Blender structs, which hash by pointer and which no environment
   variable pins (`PYTHONHASHSEED=0` pins only the exporter's set of attribute names). Two processes can export such a
