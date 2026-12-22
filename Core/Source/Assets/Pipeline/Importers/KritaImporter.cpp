@@ -120,6 +120,7 @@ enum class EArchive : uint8
 	Ok,
 	Fault,            // a read failed, or the archive is damaged (Error says what): torn or damaged by the stat
 	NoMergedImage,    // a whole archive without a root mergedimage.png: IMP011
+	TooLarge,         // its mergedimage.png is past decision 5's cap, as its directory says (Error says what): no damage
 };
 
 // Entry's local header, read through Reads and checked against the central directory: OutDataOffset, where its data starts.
@@ -255,6 +256,10 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 	}
 	std::vector<uint8> prefix;
 	const EZipRead prefixRead = DecodeZipEntryPrefix(data, *merged, prefix, Error);
+	if (prefixRead == EZipRead::TooLarge)
+	{
+		return EArchive::TooLarge;   // the Translate's extraction would refuse it from the same directory facts
+	}
 	if (prefixRead != EZipRead::Ok && prefixRead != EZipRead::Undecided)
 	{
 		return EArchive::Fault;
@@ -267,9 +272,9 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
 		|| (!info.has_value() && MayNeedMoreThanThePrefix(prefix) && prefix.size() < merged->UncompressedSize))
 	{
 		std::vector<uint8> whole;
-		if (ReadWholeEntry(Reads, *merged, whole, Error) != EZipRead::Ok)
+		if (const EZipRead read = ReadWholeEntry(Reads, *merged, whole, Error); read != EZipRead::Ok)
 		{
-			return EArchive::Fault;
+			return read == EZipRead::TooLarge ? EArchive::TooLarge : EArchive::Fault;
 		}
 		info = GetImageInfo(whole);
 		bEmpty = whole.empty();
@@ -299,8 +304,9 @@ EArchive ReadArchive (CRangedReads& Reads, SImageInfo& OutInfo, FString& OutMime
  * encoder writes): the header facts come from the Texture importer's own reader (GetImageInfo), so a `.kra`'s merged PNG and a
  * `.png` get them from one function; ContentHash stays nullopt (the file was not read whole). A whole archive without the
  * entry is IMP011; a fault found while the file changed is bSourceChanged, one found with a stable stat a damaged archive
- * (AnalyzeFailed, recovered by the watcher's next Modified once the rest of the file lands). A mimetype that is neither
- * Krita's nor OpenRaster's is a warning. The Translate step extracts the PNG as the record's translated image
+ * (AnalyzeFailed, recovered by the watcher's next Modified once the rest of the file lands); an entry past decision 5's cap
+ * is AnalyzeFailed naming the cap, as the extraction would refuse it. A mimetype that is neither Krita's nor OpenRaster's is
+ * a warning. The Translate step extracts the PNG as the record's translated image
  * (KritaTranslate.h), which the Texture builder decodes for the image and each variant (GetBuilds: TextureImport's shape).
  * This file is in no builder row: Translate is KritaTranslate.cpp's.
  */
@@ -342,6 +348,13 @@ public:
 		{
 			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive has no {} at its root, the flattened "
 				"image a texture is built from: save it again from Krita, whose saves store one", FStringView(KritaMergedImageName)), Imp011));
+			return false;
+		}
+		if (archive == EArchive::TooLarge)
+		{
+			// No damage: the Translate's extraction would refuse it (decision 5's cap), so Analyze does, naming the cap.
+			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("the archive's {} is too large to extract: {}",
+				FStringView(KritaMergedImageName), error)));
 			return false;
 		}
 		if (archive != EArchive::Ok)

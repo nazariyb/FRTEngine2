@@ -9,10 +9,11 @@
 // - a paletted merged PNG whose PLTE and tRNS follow a large ancillary chunk takes the whole-entry path and gets its Channels;
 // - a whole archive without a root mergedimage.png is IMP011 (AnalyzeFailed); a damaged one (cut short, a bad local header,
 //   two merged images, counted or hidden from the end record's count, a merged image claiming 1 GiB from 1 KB of deflate
-//   data, an empty merged image - named so, never by a failure reason an earlier stb call left) is AnalyzeFailed with a
-//   code-0 error naming
-//   the damage; a mimetype that is neither Krita's nor
-//   OpenRaster's is a warning - one FRT cannot read (encrypted, method 12) too - and a missing one nothing;
+//   data, a stored one whose two sizes differ, an empty merged image - named so, never by a failure reason an earlier stb
+//   call left) is AnalyzeFailed with a code-0 error naming the damage; a merged image past the 1 GiB cap (stored, or deflated
+//   from enough data) is AnalyzeFailed naming the cap, not damage, as its extraction would be refused (the cross-piece fix
+//   formats-1); a mimetype that is neither Krita's nor OpenRaster's is a warning - one FRT cannot read (encrypted, method
+//   12) too - and a missing one nothing;
 // - the ranged-read helper: a file rewritten between the tail read and the entry read (its test callback) gives
 //   bSourceChanged, not a failure;
 // - through a registry with the watcher: half a `.kra` written and held 600 ms (past the 200 ms settle window) is AnalyzeFailed
@@ -278,6 +279,11 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		claims.Entries[4].RawData = test::DeflateFixedBlock(tokens, true);
 		claims.Entries[4].CentralUncompressedSize = ZipEntryMaxBytes;
 	}
+	// A stored merged image whose directory says 100000 bytes more than its data holds: refused from the sizes, as the
+	// extraction refuses it (the cross-piece fix formats-1; at 290572ee its prefix was the data's bytes, and it was Analyzed).
+	test::SZipSpec storedSizes;
+	storedSizes.Entries = test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::Stored);
+	storedSizes.Entries[4].CentralUncompressedSize = png.size() + 100000u;
 	// The second merged image hidden from the count: the end record counts one record less than the directory holds.
 	std::vector<uint8> undercounted = test::MakeZip(twice);
 	undercounted[undercounted.size() - 22u + 8u] = static_cast<uint8>(twice.Entries.size() - 1u);
@@ -293,6 +299,7 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		{ "Twice counted once.kra", undercounted, "past the 6 records its end record counts" },
 		{ "Mismatched.kra", test::MakeZip(mismatched), "does not match the central directory" },
 		{ "Claims 1 GiB.kra", test::MakeZip(claims), "the central directory's sizes are damaged" },
+		{ "Stored sizes differ.kra", test::MakeZip(storedSizes), "stored entry 'mergedimage.png' is" },
 		{ "Text.kra", std::vector<uint8>(64u, uint8('t')), "no zip end record" },
 	};
 	for (const auto& c : damaged)
@@ -321,6 +328,46 @@ TEST(KritaImporterTest, AWholeArchiveWithoutAMergedImageIsImp011AndADamagedOneFa
 		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_NE(FindDiagnostic(result, "the archive is damaged: its mergedimage.png holds no bytes"), nullptr) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(FindDiagnostic(result, "zlib corrupt"), nullptr) << DescribeDiagnostics(result).CStr();
+	}
+}
+
+// A merged image past decision 5's cap, as the directory says - 1 GiB + 1 claimed by a stored entry, and by a deflated one with
+// more data than the ratio check needs (about 1 MB: a stream of a PNG, then padding) - is refused at Analyze as the extraction
+// would refuse it (the cross-piece fix formats-1): AnalyzeFailed with one code-0 error naming the cap, not "the archive is
+// damaged", and no change of the file. (Seen failing at 290572ee: both were Analyzed with the PNG's header, for a Translate
+// whose extraction refuses them; with the zip reader fixed and the importer not, both read "the archive is damaged: ...".)
+TEST(KritaImporterTest, AMergedImagePastTheCapIsRefusedAtAnalyzeNamingTheCapNotAsDamage)
+{
+	const CImporterTree tree("Krita too large");
+	const std::vector<uint8> png = Png(256u, 200u, 5u);   // past the bounded inflate's buffer: its limit ends the prefix
+	test::SZipSpec stored;
+	stored.Entries = test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::Stored);
+	stored.Entries[4].CentralUncompressedSize = ZipEntryMaxBytes + 1u;
+	test::SZipSpec deflated;
+	deflated.Entries = test::MakeKraEntries(std::span<const uint8>(png), test::EZipEncoding::StoredBlocks);
+	std::vector<uint8> data = test::Deflate(png, test::EZipEncoding::StoredBlocks);
+	data.resize(1100000u, uint8 { 0u });   // (1 GiB + 1) / ZipDeflateMaxRatio is 1040403 bytes: the ratio admits the claim
+	deflated.Entries[4].RawData = std::move(data);
+	deflated.Entries[4].CentralUncompressedSize = ZipEntryMaxBytes + 1u;
+	const struct
+	{
+		const char* Name;
+		std::vector<uint8> Bytes;
+	} cases[] = {
+		{ "Stored 1 GiB.kra", test::MakeZip(stored) },
+		{ "Deflated 1 GiB.kra", test::MakeZip(deflated) },
+	};
+	for (const auto& c : cases)
+	{
+		SCOPED_TRACE(c.Name);
+		tree.WriteBinary(c.Name, c.Bytes);
+		const SAnalyzeResult result = tree.Analyze(c.Name);
+		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+		EXPECT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "the archive's mergedimage.png is too large to extract"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_NE(FindDiagnostic(result, "FRT extracts at most 1024 MiB"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(FindDiagnostic(result, "the archive is damaged"), nullptr) << DescribeDiagnostics(result).CStr();
+		EXPECT_FALSE(result.bSourceChanged);
 	}
 }
 

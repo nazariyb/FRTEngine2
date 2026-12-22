@@ -15,7 +15,9 @@
 //   2 GiB is TooLarge with Out's capacity still 0 (Out is the reader's only allocation); a deflated entry claiming more than
 //   ZipDeflateMaxRatio bytes a byte of its data (1 GiB from 984 bytes) is Damaged with Out's capacity still 0, and its prefix
 //   Damaged too, while a run of 258-byte copies extracts; encryption and method 12 are Unsupported, naming the method; two
-//   root entries of one name are counted;
+//   root entries of one name are counted; the prefix refuses whatever the extraction refuses from the directory alone (the
+//   cross-piece fix formats-1): a stored entry whose two sizes differ is Damaged, and 1 GiB + 1 claimed from enough deflated
+//   data, or stored, or a compressed size past INT_MAX TooLarge, before Out grows;
 // - the bounded prefix (decision 7): the first 64 KiB of a stored entry and of the bounded inflate of stored blocks, a 320 KiB
 //   literal-only Huffman block, a Huffman block then stored blocks, and any of them after empty stored blocks (a sync flush) -
 //   from the whole data and from the data cut at ZipPrefixInputBytes alike - are the full extraction's first bytes, so
@@ -31,6 +33,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -515,6 +518,79 @@ TEST(ZipReadTest, ADeflatedEntryClaimingMoreThanItsDataCanInflateToIsDamagedBefo
 		{
 			EXPECT_EQ(read, EZipRead::Ok) << error.CStr();   // the buffer's limit: the bound admits it
 		}
+	}
+}
+
+// The bounded prefix refuses everything the extraction refuses from the central directory alone, through one check (M9c's
+// cross-piece fix formats-1), so Analyze refuses what every Translate would: a stored entry whose two sizes differ is Damaged
+// (its prefix was the data's 1000 bytes, not the 64 KiB promised), and an entry past the cap - 1 GiB + 1 claimed from more
+// deflated data than the ratio check needs, or stored, or a compressed size past INT_MAX - is TooLarge, each before Out
+// grows. The oversized entries are directories made here over small data: nothing near 1 GiB is allocated. (Seen failing at
+// 290572ee: the prefix of the first three was Ok - the stored one's 1000 bytes - and of the last Undecided, which sends
+// Analyze to read the entry whole.)
+TEST(ZipReadTest, ThePrefixRefusesWhatTheExtractionRefusesFromTheDirectoryAlone)
+{
+	const std::vector<uint8> png = Png(256u, 200u, 10u);   // past the bounded inflate's buffer: its limit ends a prefix
+	ASSERT_GT(png.size(), size_t { ZipPrefixOutputBytes + ZipStoredBlockMaxBytes });
+	FString error;
+
+	// A stored entry whose directory says 100000 bytes from its 1000 bytes of data.
+	{
+		test::SZipSpec spec;
+		spec.Entries.push_back(Entry("mergedimage.png", std::vector<uint8>(png.begin(), png.begin() + 1000), test::EZipEncoding::Stored));
+		spec.Entries[0].CentralUncompressedSize = 100000u;
+		const std::vector<uint8> zip = test::MakeZip(spec);
+		const SZipDirectory directory = Directory(zip);
+		ASSERT_EQ(directory.Entries.size(), 1u);
+		std::vector<uint8> out;
+		EXPECT_EQ(ExtractZipEntry(zip, directory.Entries[0], out, error), EZipRead::Damaged);
+		EXPECT_EQ(out.capacity(), 0u);
+		std::vector<uint8> prefix;
+		EXPECT_EQ(DecodeZipEntryPrefix(DataOf(zip, directory.Entries[0]), directory.Entries[0], prefix, error), EZipRead::Damaged)
+			<< "the extraction's refusal: " << error.CStr();
+		EXPECT_TRUE(prefix.empty());
+		EXPECT_TRUE(error.Contains("stored entry 'mergedimage.png' is 1000 bytes compressed and 100000 uncompressed")) << error.CStr();
+	}
+
+	// Past the cap, from the directory alone: Data is a whole deflate stream of the PNG, which the prefix of an entry within the
+	// cap reads to its buffer's limit.
+	const std::vector<uint8> stream = test::Deflate(png, test::EZipEncoding::StoredBlocks);
+	SZipEntry within;
+	within.Name = FString("mergedimage.png");
+	within.NameBytes = within.Name.Len();
+	within.Method = 8u;
+	within.CompressedSize = 1100000u;   // (1 GiB + 1) / ZipDeflateMaxRatio is 1040403: the ratio admits 1 GiB + 1
+	within.UncompressedSize = ZipEntryMaxBytes;
+	{
+		std::vector<uint8> prefix;
+		ASSERT_EQ(DecodeZipEntryPrefix(stream, within, prefix, error), EZipRead::Ok) << "at the cap: " << error.CStr();
+		ASSERT_EQ(prefix.size(), size_t { ZipPrefixOutputBytes });
+	}
+	const struct
+	{
+		const char* What;
+		uint16 Method;
+		uint64 Compressed;
+		uint64 Uncompressed;
+	} past[] = {
+		{ "deflated, 1 GiB + 1", 8u, within.CompressedSize, ZipEntryMaxBytes + 1u },
+		{ "stored, 1 GiB + 1 (the cap before the sizes)", 0u, 1000u, ZipEntryMaxBytes + 1u },
+		{ "compressed past INT_MAX", 8u, uint64 { INT_MAX } + 1u, 100u },
+	};
+	for (const auto& c : past)
+	{
+		SCOPED_TRACE(c.What);
+		SZipEntry entry = within;
+		entry.Method = c.Method;
+		entry.CompressedSize = c.Compressed;
+		entry.UncompressedSize = c.Uncompressed;
+		std::vector<uint8> out;
+		EXPECT_EQ(ExtractZipEntry({}, entry, out, error), EZipRead::TooLarge) << error.CStr();
+		EXPECT_EQ(out.capacity(), 0u);
+		std::vector<uint8> prefix;
+		EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::TooLarge) << "the extraction's refusal: " << error.CStr();
+		EXPECT_EQ(prefix.capacity(), 0u) << "refused before Out grew";
+		EXPECT_TRUE(error.Contains("FRT extracts at most 1024 MiB")) << error.CStr();
 	}
 }
 
