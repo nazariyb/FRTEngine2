@@ -849,6 +849,187 @@ TEST_F(BlenderImporterTest, ALabelMissThatPersistsAfterAReadyExportFailsThePlanA
 }
 
 
+namespace
+{
+// The XF3 review's label lens 1: inside the first Analyze of the ship that finds its export's label record (the re-analysis the
+// translate-ready hook asked), the library is saved first - a save landing between the export's read of it and the
+// re-analysis's stat. Once.
+struct SSaveLibraryOnce
+{
+	std::atomic<bool> bOn { false };
+	CDerivedDataCache* Ddc = nullptr;
+	hash::SContentHash Key;
+	std::filesystem::path Library;
+	std::atomic<uint32> Saved { 0u };
+};
+SSaveLibraryOnce GSaveLibrary;
+
+void SaveTheLibraryBeforeTheShipsReanalysis (FStringView MountPath)
+{
+	SToolLabelRecord record;
+	if (MountPath == ShipPath && GSaveLibrary.bOn.load(std::memory_order_acquire) && ReadToolLabels(*GSaveLibrary.Ddc, GSaveLibrary.Key, record)
+		&& GSaveLibrary.bOn.exchange(false, std::memory_order_acq_rel)
+		&& platform::WriteFileBytes(GSaveLibrary.Library, MakeBlend(503u, "the library's blocks, saved while the ship's labels were read")))
+	{
+		GSaveLibrary.Saved.fetch_add(1u, std::memory_order_acq_rel);
+	}
+}
+
+// A case's analyze hook, off and removed however the case ends.
+struct SAnalyzeHookScope
+{
+	CAssetRegistry* Registry = nullptr;
+
+	~SAnalyzeHookScope ()
+	{
+		GSaveLibrary.bOn.store(false, std::memory_order_release);
+		GEvictShipLabels.bOn.store(false, std::memory_order_release);
+		if (Registry != nullptr)
+		{
+			Registry->SetAnalyzeHookForTest(nullptr);
+		}
+	}
+};
+
+constexpr FStringView LabelsNotFoundText = "its export succeeded but its labels were not found by its re-analysis";
+}
+
+// The XF3 review's label lens 1 (its scenario A): the library is saved after the ship's export read it and before the
+// re-analysis the hook asked statted it, so that re-analysis misses - the label record's stamp of the library is the old one.
+// That is no persistent miss: the export is not the one of its inputs as they are now (CBuildService::IsLabelExportStale), so
+// the resolver asks for it again instead of warning, the second export reads the saved library, and the ship gets its labels;
+// a blocking ensure of it is Ready. Seen failing at 9e40e7e6 (a persistent miss judged by the .blend's stat and stamp alone):
+// the resolver warned once (LabelsNotFound 1) and exported once, the ship stayed pending, and the ensure failed with N1's words.
+TEST_F(BlenderImporterTest, ALibrarySavedBeforeTheExportsReanalysisIsExportedAgainNotAPersistentMiss)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending));
+	GSaveLibrary.Ddc = &Ddc;
+	GSaveLibrary.Key = LabelKeyOf(ShipPath, ShipRelative);
+	GSaveLibrary.Library = ContentPath(LibRelative);
+	GSaveLibrary.Saved.store(0u);
+	GSaveLibrary.bOn.store(true, std::memory_order_release);
+	const SAnalyzeHookScope hook { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&SaveTheLibraryBeforeTheShipsReanalysis);
+
+	CBuildService& service = StartService();
+	EXPECT_TRUE(Resolver->ResolveNow(60.0));
+	ASSERT_TRUE(Settle());
+	ASSERT_EQ(GSaveLibrary.Saved.load(), 1u) << "the premise: the library saved before the export's re-analysis";
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 0u) << "no persistent miss: an input the export read changed";
+	EXPECT_EQ(ShipExports(), 2u) << "exported again, reading the saved library";
+	const SRecordReading ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.count(FString("mesh:#0")), 1u) << ship.Describe().CStr();
+	FString failure;
+	EXPECT_EQ(Build(service, IdOf(ShipPath), &failure), EEnsureResult::Ready) << failure.CStr();
+	EndAll();
+}
+
+// The XF3 review's label lens 1 (its scenario B): a ship whose labels are known but leave it no sub-entry (the folder's Types
+// filter keeps frt.Model alone) is made pending by its library's commit in a live host, with "none" kept, so its plan waits.
+// The export of before is not what that wait is judged by - the resolver forgot it once the labels were found
+// (CBuildService::ForgetLabelExport), and the library it read changed since: an escalated ensure asks for the export again,
+// and the resolution gives the ship its labels. Seen failing at 9e40e7e6: the ensure failed at once with N1's words (the first
+// export's record, the .blend's stat and stamp unchanged), and nothing exported the ship again.
+TEST_F(BlenderImporterTest, ALabelledShipWithNoSubEntryThatItsLibrarysCommitMadePendingIsExportedAgain)
+{
+	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Include: [ frt.Model ]\n");
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	CBuildService& service = StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Read(ShipPath).Subs.empty()) << "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
+	ASSERT_EQ(ShipExports(), 1u);
+
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
+	SetShipExport(false);
+	Reanalyze(LibPath);
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise, its library's commit: "
+		<< Read(ShipPath).Describe().CStr();
+	const SAssetId64 id = IdOf(ShipPath);
+	EXPECT_NE(service.Ensure(id, EBuildPriority::Escalated), EEnsureResult::Failed) << Failure(service, id).CStr();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u) << "exported again for its library's edit";
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 0u);
+	FString why;
+	(void)service.GetFailure(id, why);
+	EXPECT_FALSE(why.Contains(LabelsNotFoundText)) << why.CStr();
+	EndAll();
+}
+
+// The XF3 review's Codex 5: N1's failure is no dead end - a Retry of the record drops the export it was judged by, so the next
+// ensure asks for the export once more, and with the miss gone (no more eviction) the labels come and the model builds. Seen
+// failing at 9e40e7e6 (a Retry kept the record of that export): the ensure after the Retry failed at once with N1's words.
+TEST_F(BlenderImporterTest, ARetryOfAPersistentLabelMissExportsItOnceMore)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending));
+	GEvictShipLabels.Ddc = &Ddc;
+	GEvictShipLabels.Key = LabelKeyOf(ShipPath, ShipRelative);
+	GEvictShipLabels.Evicted.store(0u);
+	GEvictShipLabels.bOn.store(true, std::memory_order_release);
+	const SAnalyzeHookScope hook { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&EvictShipLabels);
+	CBuildService& service = StartService();
+	EXPECT_TRUE(Resolver->ResolveNow(60.0));
+	ASSERT_TRUE(Settle());
+	const SAssetId64 id = IdOf(ShipPath);
+	ASSERT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed) << "the premise: N1";
+
+	GEvictShipLabels.bOn.store(false, std::memory_order_release);
+	service.Retry(id);
+	EXPECT_NE(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << Failure(service, id).CStr();
+	ASSERT_TRUE(Settle());   // the re-analysis its export's commit asked
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	FString failure;
+	EXPECT_EQ(Build(service, id, &failure), EEnsureResult::Ready) << failure.CStr();
+	EndAll();
+}
+
+// The XF3 review's Codex 4: a labelled ship made pending (its library edited) keeps its labels meanwhile and plans from them;
+// once its new export's re-analysis misses for good (the record evicted before each Analyze), its plans fail with N1's words
+// too - kept labels may name what the file no longer holds, and AssetTool would build them as if current. Seen failing at
+// 9e40e7e6 (N1 only for a record without sub-entries): the ensure of the ship's mesh ended Ready from the kept labels.
+TEST_F(BlenderImporterTest, APersistentLabelMissOfAShipThatKeptItsLabelsFailsItsPlansToo)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	CBuildService& service = StartService();
+	ASSERT_TRUE(Resolve());
+	const SAssetId64 mesh = IdOf(FString::Format("{}#mesh:#flat", ShipPath).View());
+	FString failure;
+	ASSERT_EQ(Build(service, mesh, &failure), EEnsureResult::Ready) << failure.CStr();
+
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
+	SetShipExport(false);
+	Reanalyze(LibPath);
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_EQ(Read(ShipPath).Subs.count(FString("mesh:#flat")), 1u) << "the premise, its labels kept: " << Read(ShipPath).Describe().CStr();
+	GEvictShipLabels.Ddc = &Ddc;
+	GEvictShipLabels.Key = LabelKeyOf(ShipPath, ShipRelative);
+	GEvictShipLabels.Evicted.store(0u);
+	GEvictShipLabels.bOn.store(true, std::memory_order_release);
+	const SAnalyzeHookScope hook { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&EvictShipLabels);
+	EXPECT_TRUE(Resolver->ResolveNow(60.0));
+	ASSERT_TRUE(Settle());
+	EXPECT_EQ(ShipExports(), 2u);
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 1u) << "warned once";
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(Build(service, mesh, &failure), EEnsureResult::Failed);
+	EXPECT_TRUE(failure.Contains(LabelsNotFoundText)) << failure.CStr();
+	EndAll();
+}
+
 // The XF3 review's label lens 4 and Codex 3 (older than M9c for every importer with settings): a meta broken by hand, its GUID
 // kept, gives the record its last good copy's values (§4.6), and the build service now resolves a step's settings so too
 // (ReadLastGoodMetaOf), not from the rules alone. So the ship's export after the meta broke runs with the meta's

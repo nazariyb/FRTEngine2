@@ -51,8 +51,10 @@
  *   pumped until none is still waiting - each one's export failed, or its re-analysis committed - so a cook never sees a
  *   .blend without sub-entries for want of an export, nor one whose labels its inputs' edits made stale. An export whose
  *   re-analysis still finds no labels (a label miss that persists: N1) is warned of once, naming the file, and counted
- *   (LabelsNotFound); the build service's plans of the record then fail with the same words. `assets scan` resolves nothing:
- *   the flag persists.
+ *   (LabelsNotFound); the build service's plans of the record then fail with the same words. A re-analysis that missed
+ *   because an input the export read changed since (CBuildService::IsLabelExportStale) is no such miss: the record is asked
+ *   again. A record that commits with its labels has its export forgotten (CBuildService::ForgetLabelExport). `assets
+ *   scan` resolves nothing: the flag persists.
  *
  * Main thread (the registry's and the service's owner thread). The registry and the service outlive it; its destructor
  * withdraws the hook and the subscription.

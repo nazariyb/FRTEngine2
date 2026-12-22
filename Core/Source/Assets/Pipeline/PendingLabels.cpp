@@ -195,6 +195,24 @@ struct CPendingLabels::SImpl
 		Progress += Entries.erase(Id) != 0u ? 1u : 0u;
 		Reconciling.erase(Id);
 		InputStats.erase(Id);
+		Service.ForgetLabelExport(SAssetId64 { Id });
+	}
+
+	/**
+	 * A tool record whose input changed is asked to analyze again (NoteInputChange): asked under its
+	 * current stat, and its entry, when it waits no more under that stat (Done: its export failed, or its re-analysis found
+	 * no labels), asked again - the input's edit is what a new export can answer (the XF3 review's label lens 1: a library
+	 * saved right after the export, a missing input created), and the file's own stat did not move to say so.
+	 */
+	void AskReader (FStringView ReaderPath, uint64 ReaderId)
+	{
+		Counters.InputsChanged += Registry.RequestAnalyze(ReaderPath) ? 1u : 0u;
+		if (const auto entry = Entries.find(ReaderId); entry != Entries.end() && entry->second.State == EPendingState::Done)
+		{
+			entry->second.State = EPendingState::NotAsked;
+			entry->second.bStale = false;
+			++Progress;
+		}
 	}
 
 	/**
@@ -222,14 +240,14 @@ struct CPendingLabels::SImpl
 		{
 			return;
 		}
-		std::vector<FString> readers;
+		std::vector<std::pair<FString, uint64>> readers;   // mount path, asset id64
 		View.ForEachReferencer(*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
 		{
 			SAssetData from;
 			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty() && View.GetRecord(Edge.From, from)
-				&& std::find(readers.begin(), readers.end(), from.MountPath) == readers.end())
+				&& std::find_if(readers.begin(), readers.end(), [&from] (const auto& Reader) { return Reader.first == from.MountPath; }) == readers.end())
 			{
-				readers.push_back(std::move(from.MountPath));
+				readers.emplace_back(std::move(from.MountPath), from.Id64.Value);
 			}
 		});
 		SFileData file;
@@ -248,9 +266,9 @@ struct CPendingLabels::SImpl
 			return;   // its readers were asked under this stat already
 		}
 		it->second = stat;
-		for (const FString& reader : readers)
+		for (const auto& [reader, readerId] : readers)
 		{
-			Counters.InputsChanged += Registry.RequestAnalyze(reader.View()) ? 1u : 0u;
+			AskReader(reader.View(), readerId);
 		}
 	}
 
@@ -273,6 +291,12 @@ struct CPendingLabels::SImpl
 		const uint64 id = MakeAssetId64(SAssetId { stored->Guid, 0u }).Value;
 		const bool bAvailable = Observe(tool);
 		Reconcile(id, *stored, bAvailable, MountPath);
+		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending))
+		{
+			// Its labels were found: the export they came from no longer judges its plans (N1), so a later pending state at the
+			// same stat - an input's edit, a library removed - waits for the export that state asks for.
+			Service.ForgetLabelExport(SAssetId64 { id });
+		}
 		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending) || !bAvailable)
 		{
 			if (Entries.erase(id) != 0u)
@@ -301,6 +325,16 @@ struct CPendingLabels::SImpl
 				entry.State = EPendingState::NotAsked;
 				entry.bStale = false;
 			}
+			++Progress;
+		}
+		else if (entry.State == EPendingState::Exported && Service.IsLabelExportStale(SAssetId64 { id }))
+		{
+			// The re-analysis after its export committed without its labels, and an input that export read changed since (saved
+			// between the export's read and the re-analysis's stat, or a missing one created): the labels it wrote are the old
+			// input's, so it is asked again, not warned of (the XF3 review's label lens 1) - the new export reads the input as it
+			// is now.
+			entry.State = EPendingState::NotAsked;
+			entry.bStale = false;
 			++Progress;
 		}
 		else if (entry.State == EPendingState::Exported)
