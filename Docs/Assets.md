@@ -2314,12 +2314,14 @@ configuration, as every importer does (M12's link check is to keep them out of R
   engine does not read: convert it to PNG or JPEG`; a WebP's adds `(its texture is the PNG the exporter wrote of it,
   <png>)`, a KTX2's no such note (the engine follows its `KHR_texture_basisu` image).
 - **The written images' names.** The export names each image file inside the request's own folder. The exporter names a
-  file after its source file's stem or its image datablocks' names; the script keeps those names but for two things
-  Windows cannot take: a character no Windows file name holds (`/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|`, control
-  characters) becomes `_`, so a datablock named `../x` writes `.._x.png` in the folder, and a reserved device name
-  (`CON`, `COM1`, ...) gets a `_` first; and a name taken but for case counts as taken, so the PNG the exporter writes
-  of `wood.webp` is `wood-1.png` beside `Wood.png`, never the same file. A `.gltf` whose image lies outside the folder,
-  or two of whose images share a file, fails the request (an exporter that names its files otherwise).
+  file after its source file's stem or its image datablocks' names; the script, through the exporter's
+  `ImageData.set_adjusted_name` while the export runs, keeps those names but for two things Windows cannot take: a
+  character no Windows file name holds (`/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, `|`, control characters) becomes `_`,
+  so a datablock named `../x` writes `.._x.png` in the folder, and a reserved device name (`CON`, `COM1`, ...) gets a
+  `_` first; and a name taken but for case counts as taken, so the PNG the exporter writes of `wood.webp` is
+  `wood-1.png` beside `Wood.png`, never the same file. An exporter without that method keeps its own names, and a check
+  after the export fails the request when the `.gltf` names an image with a `/`, `\` or `:` in it (a file outside the
+  folder, for all the script knows) or names two images by spellings that differ only in case (one file on Windows).
 - **Pass-through images.** A written image that is a byte-equal copy of the existing, unpacked `FILE` image it was
   written from (by the exporter's naming; an ambiguous match is none) is reported as passed through: the model uses that
   file's own texture record (below). Not so when that file also feeds an image the export wrote anew (one the exporter
