@@ -2481,7 +2481,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   model (cooked since M9a), each listed in `CookedSources.txt`, so the packager drops the source. Linked libraries and
   work files are cooked too, so a library's data ships twice (inside the referencing model and as its own model), and on
   a machine without Blender any `.blend` in a mount fails the cook with `IMP010`. A project keeps libraries and work
-  files out with a rule, for example `Rules: - { Match: "**/Lib/**.blend", Cook: EditorOnly }`. Each cooked main asset
+  files out with a rule, for example the item `- { Match: "**/Lib/**/*.blend", Cook: EditorOnly }` in
+  `Config/Assets.yml`'s `Rules:` list (a `**` is a whole path segment: `**.blend` is refused). Each cooked main asset
   of an importer that runs a tool (a `.blend`'s model) carries `"toolVersion"` in `CookReport.json`: the version string
   its Translate step was keyed with, read from the `Tool` record `BuildState` keeps; no other entry has the key, so a
   report without such an asset is byte-identical to one written before M9c.
