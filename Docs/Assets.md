@@ -2371,7 +2371,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `AnalyzeFailed`, "not a .blend file: ..." with the reason, whatever the tool's state. It publishes the
   `BlenderVersion` tag (`5.1`, `2.79`), asks `CExternalTools` for Blender's status (which locates and never starts it),
   and looks up the label index under the key the build service writes at the Translate's commit: the importer's
-  `AnalyzeVersion`, the Translate row's version, the export script's hash, the settings' `AnalyzeHash` and the file's
+  `AnalyzeVersion`, the Translate row's version, the export script's hash, the settings' `AnalyzeHash` with the folder's
+  analyze-filter hash folded in (`CRulesEngine::GetAnalyzeFilterHash`: a `Types` or `Validation:` edit that changes what
+  is filtered over the file misses the index, and the file is exported again) and the file's
   stat (identity, size, write time). It never hashes the `.blend`. A hit gives the last export's sub-entries (`mesh:`,
   `material:`, `image:`), edges, companions, model facts (`MeshCount`, `MaterialCount`, `ImageCount`, `VertexCount`,
   `TriangleCount`) and diagnostics, and holds only while each recorded input keeps the stat it was exported with and
