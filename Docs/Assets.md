@@ -3089,8 +3089,9 @@ record is analyzed once again; and the rules' semantics hash (`Model.Blender`'s 
 availability, the rules engine's version 3), so every mount is re-evaluated once in memory. The outputs are identical:
 the textures, meshes and materials read back equal to their frozen goldens, and Demo's intermediates differ from M9b's
 only by FRMI v2's version word and empty labels. A `.psd`, `.kra`, `.ora` or `.blend` of a user project, `Unclaimed`
-until M9c, is claimed, gets a meta (after `META001`'s creation delay) and builds; no template holds one. From the second
-start on nothing more is analyzed, re-evaluated or built.
+until M9c, is claimed, gets a meta from the project's owner (after `META001`'s creation delay) and builds when something
+needs it (a `.blend` where Blender is found, its labels exported first); no template holds one. From the second
+start on a template analyzes, re-evaluates and builds nothing more.
 
 Measured at M9c's stage-2 gate (Development, alone, pinned to CCD0) by the orchestrator's first-start run on each
 template, against the gate base (M9b's tip): one fresh DDC per template, filled by the base's launcher from empty, then
