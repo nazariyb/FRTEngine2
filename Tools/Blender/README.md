@@ -23,7 +23,11 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   folders, and `BLENDER_OCIO`), `OCIO*` (OpenColorIO's configuration and its display and colour-space filters: a
   re-encoded image's pixels depend on them), `PYTHON*` and `TMPDIR` (Python's `tempfile` reads it before `TEMP`), plus
   `PYTHONHASHSEED=0` (the glTF exporter iterates a set of attribute names; with a random seed, two processes can export a
-  file differently), `PYTHONNOUSERSITE=1` and `BLENDER_USER_RESOURCES`.
+  file differently), `PYTHONNOUSERSITE=1` and `BLENDER_USER_RESOURCES`. The seed pins string hashing only. The exporter
+  sorts objects by a case-insensitive natural key (`Cube` and `cube`, `Bolt1` and `Bolt01` tie), and ties among the
+  objects of an instanced collection's child collections keep the order of a set of Blender structs, which hash by
+  pointer: no environment variable pins that, so two processes can export such a file differently.
+  `assets build --determinism-check` catches it per file (`BUILD002` and its verdict line).
 - **The pipe protocol** (`Core/Source/Assets/Tools/ToolProtocol.h`): frames of a little-endian `uint32` length and that
   many bytes of JSON, at most 64 MiB. The script says `hello` (Blender's version and build, the glTF exporter's version,
   Python's, `hash_randomization`, and the exporter arguments this Blender lacks), then answers each `export` request with
