@@ -14,6 +14,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Functional/MulticastDelegate.h"
@@ -95,6 +96,10 @@ struct CPendingLabels::SImpl
 	// those readers, as their last commits here said (Update): an input's removal asks them again (NoteInputRemoved), since
 	// the removed record has no referencers left to ask. A reader that no longer reads it is asked once more, nothing worse.
 	std::map<uint64, std::set<FString>> ReadersOf;
+	// Each companion file (a cache, a file no importer claims: by HashPortable of its mount path) the committed tool records'
+	// last commits here named, with those readers' mount paths: a companion's edit commits its file row alone, which changes
+	// no record, so the registry's companion ring names it (NoteCompanionChanges).
+	std::map<uint64, std::set<FString>> CompanionReaders;
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
 	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
@@ -241,9 +246,69 @@ struct CPendingLabels::SImpl
 		}
 	}
 
-	// The inputs the tool record Record reads through an upstream edge (NoteInputChange's edges), noted in ReadersOf.
+	/**
+	 * The XF3 review's Codex 6, a companion: a tool record's export read a file no importer claims (a cache, a sequence frame)
+	 * - its record's companion - and that file's edit commits its file row alone, which changes no record, so neither the
+	 * change set nor the record ring names an owner to ask. The registry's companion ring does (ForEachCompanionChangeSince,
+	 * the window since the last change set, as the catalog reads it): each tool record whose last commit here named the file
+	 * (CompanionReaders) is asked again. Read before the change set's own records, so a record's first commit with its
+	 * companions asks nothing for them. A window that ring cannot list analyzes every tool record again.
+	 */
+	void NoteCompanionChanges (uint64 Seen)
+	{
+		if (CompanionReaders.empty())
+		{
+			return;
+		}
+		std::vector<FString> readers;
+		const bool bListed = Registry.ForEachCompanionChangeSince(Seen, [&] (FStringView Path)
+		{
+			if (const auto it = CompanionReaders.find(HashPortable(Path)); it != CompanionReaders.end())
+			{
+				for (const FString& reader : it->second)
+				{
+					if (std::find(readers.begin(), readers.end(), reader) == readers.end())
+					{
+						readers.push_back(reader);
+					}
+				}
+			}
+		});
+		if (!bListed)
+		{
+			RecheckAll();
+			return;
+		}
+		const CRegistryView& view = Registry.Live();
+		for (const FString& reader : readers)
+		{
+			const std::optional<SStoredFile> stored = FindStoredFile(view, reader.View());
+			AskReader(reader.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+		}
+	}
+
+	/**
+	 * Every record of each tool importer met analyzed again, as ResolveNow does before a build - a header read and its inputs'
+	 * stats each, never the tool - when the registry cannot say which inputs changed or went (a window its rings cannot list:
+	 * an overflow, a compaction, an adopted image); and the next commit of any input asks its readers again.
+	 */
+	void RecheckAll ()
+	{
+		for (const auto& [tool, importers] : ToolImporters)
+		{
+			for (const FString& importer : importers)
+			{
+				Counters.InputsChanged += Registry.RequestAnalyzeImporter(importer.View());
+			}
+		}
+		InputStats.clear();
+	}
+
+	// The inputs the tool record Record reads through an upstream edge (NoteInputChange's edges), noted in ReadersOf, and its
+	// companions, in CompanionReaders.
 	void NoteReads (const CRegistryView& View, SRecordId Record, FStringView MountPath)
 	{
+		View.ForEachCompanion(Record, [&] (FStringView Path) { CompanionReaders[HashPortable(Path)].emplace(MountPath); });
 		View.ForEachDependency(Record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
 		{
 			if (Edge.FromSub == 0u && Edge.To.IsValid())
@@ -264,8 +329,7 @@ struct CPendingLabels::SImpl
 	 * whose content never changes the labels, and asks nothing; a re-analysis that leaves the input's file as it was asks
 	 * nothing again, so records that read each other never ask in a loop. One referencer lookup per changed record, and
 	 * nothing while the commits brought no record of a tool importer. A companion (a cache no importer claims) changes no
-	 * record, so its edit is not seen here: a held model reloads for it through the catalog, and ResolveNow re-checks every
-	 * tool record before a build or a cook.
+	 * record, so its edit is not seen here but through the companion ring (NoteCompanionChanges).
 	 */
 	void NoteInputChange (const CRegistryView& View, const SAssetId& Id, FStringView MountPath)
 	{
@@ -282,8 +346,9 @@ struct CPendingLabels::SImpl
 		View.ForEachReferencer(*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
 		{
 			SAssetData from;
+			const auto isReader = [&from] (const std::pair<FString, uint64>& Reader) { return Reader.first == from.MountPath; };
 			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty() && View.GetRecord(Edge.From, from)
-				&& std::find_if(readers.begin(), readers.end(), [&from] (const auto& Reader) { return Reader.first == from.MountPath; }) == readers.end())
+				&& std::find_if(readers.begin(), readers.end(), isReader) == readers.end())
 			{
 				readers.emplace_back(std::move(from.MountPath), from.Id64.Value);
 			}
@@ -440,19 +505,11 @@ struct CPendingLabels::SImpl
 			{
 				UpdateAll();
 				// The XF3 review's label lens 3: nor can it say which inputs changed or went (NoteInputChange,
-				// NoteInputRemoved), so every record of each tool importer met is analyzed again, as ResolveNow does before a
-				// build - a header read and its inputs' stats each, never the tool - and the next commit of any input asks its
-				// readers again.
-				for (const auto& [tool, importers] : ToolImporters)
-				{
-					for (const FString& importer : importers)
-					{
-						Counters.InputsChanged += Registry.RequestAnalyzeImporter(importer.View());
-					}
-				}
-				InputStats.clear();
+				// NoteInputRemoved, NoteCompanionChanges): every tool record is analyzed again.
+				RecheckAll();
 				return;
 			}
+			NoteCompanionChanges(seen);
 			const CRegistryView& view = Registry.Live();
 			for (const SRecordChange& change : window)
 			{
@@ -470,6 +527,7 @@ struct CPendingLabels::SImpl
 			}
 			return;
 		}
+		NoteCompanionChanges(seen);
 		for (const SAssetChange& removed : Changes.Removed)
 		{
 			Forget(MakeAssetId64(removed.Id).Value);

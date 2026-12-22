@@ -42,8 +42,8 @@
 //   with the labels it kept from an earlier export its plans fail so too, and a Retry exports it once more; a miss because an
 //   input the export read changed since (saved before the re-analysis, or a labelled record with no sub-entry made pending by
 //   its library's commit) is no such miss: exported again, never warned of (the XF3 review);
-// - in a live host a removed library asks the ship that read it, and a change set the registry's ring cannot list analyzes
-//   every Blender record again; ResolveNow is false when its re-check outlasts its deadline;
+// - in a live host a removed library and an edited companion (a cache) ask the ship that read them, and a change set the
+//   registry's ring cannot list analyzes every Blender record again; ResolveNow is false when its re-check outlasts its deadline;
 // - a meta broken by hand, its GUID kept, gives the export its last good copy's settings, as it gives the record (§4.6);
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
 //   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
@@ -1066,6 +1066,36 @@ TEST_F(BlenderImporterTest, ALibrarysRemovalInALiveHostMakesTheShipThatReadItPen
 	ASSERT_TRUE(std::filesystem::remove(ContentPath(LibRelative), ec)) << ec.message();
 	Reanalyze(LibPath);
 	ASSERT_FALSE(Read(LibPath).bFound) << "the premise: the library's record removed";
+	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u) << "the ship that read it asked";
+	EXPECT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u);
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EndAll();
+}
+
+// The XF3 review's Codex 6, a companion in a live host: a cache the ship's export read that no importer claims is a companion of
+// its record, and its edit commits the cache's file row alone - no record changes, so no referencer is there to ask. The
+// registry's companion ring names it, and the resolver asks the ship, whose last commit named it: its re-analysis misses (the
+// cache's stamp), it is pending at once, and the resolution exports it again. Seen failing at the commit before this one
+// (nothing read the companion ring): the ship stayed labelled, nothing asked.
+TEST_F(BlenderImporterTest, ACompanionsEditInALiveHostMakesTheShipThatReadItPending)
+{
+	WriteShip();
+	WriteContent(CacheRelative, "an Alembic cache");   // the canned export's cache input, there now: a companion of the ship
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	const SRecordReading ship = Read(ShipPath);
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	ASSERT_NE(std::find(ship.Companions.begin(), ship.Companions.end(), FString(CachePath)), ship.Companions.end())
+		<< "the premise: the cache a companion of the ship: " << ship.Describe().CStr();
+	const uint64 asked = Resolver->GetCounters().InputsChanged;
+
+	WriteContent(CacheRelative, "an Alembic cache, baked again");
+	ASSERT_TRUE(Registry->ScanPathsSynchronous(std::vector<FString> { FString(CachePath) }, 60.0));
+	ASSERT_TRUE(Settle());
 	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u) << "the ship that read it asked";
 	EXPECT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
 	ASSERT_TRUE(Resolve());

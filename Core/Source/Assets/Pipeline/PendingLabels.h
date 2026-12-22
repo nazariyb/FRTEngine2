@@ -45,8 +45,9 @@
  *   pixels entered the export) asks the reader's re-analysis, once per stat of the input's file, so the label index's stamp
  *   check runs and a changed input makes the reader LabelsPending, which is exported as any pending record is - asked again
  *   even when its last export under the file's stat was done with (failed, or its labels not found). A removed input asks
- *   the records that read it at their last commit here; a change set the registry's ring cannot list has every record of
- *   each tool importer met analyzed again. A companion (a file no importer claims) changes no record and asks nothing here.
+ *   the records that read it at their last commit here, and so does a companion's edit (a file no importer claims: its file
+ *   row's commit changes no record; the registry's companion ring names it); a window the registry's rings cannot list has
+ *   every record of each tool importer met analyzed again.
  * - **ResolveNow** (AssetTool's build and cook, before they plan): every record of each tool importer met is analyzed again
  *   first (labels-2: a header read and its inputs' stats, never the tool), so a record adopted from a snapshot whose input
  *   changed since its export is pending too; then every held record is asked, and the build service and the registry are
@@ -75,8 +76,8 @@ struct SPendingLabelsCounters
 	uint64 Failed = 0u;       // ... with Failed, and asks EnsureTranslate failed at once
 	uint64 Reanalyzed = 0u;   // RequestAnalyze calls the Ready ones made
 	uint64 Reconciled = 0u;   // RequestAnalyze calls for records committed with the other availability's status
-	uint64 InputsChanged = 0u;    // RequestAnalyze calls for tool records whose input's file changed or went (labels-2), and
-	                              // for every tool record after a change set the registry's ring could not list
+	uint64 InputsChanged = 0u;    // RequestAnalyze calls for tool records whose input's or companion's file changed or went
+	                              // (labels-2), and for every tool record after a window the registry's rings could not list
 	uint64 Rechecked = 0u;        // records ResolveNow asked to analyze again before it resolved (labels-2)
 	uint64 LabelsNotFound = 0u;   // exports whose re-analysis still found no labels for the stat (N1), each warned of once
 };
