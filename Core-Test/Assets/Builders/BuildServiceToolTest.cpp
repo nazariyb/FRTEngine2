@@ -1845,17 +1845,20 @@ TEST_F(BuildServiceToolTest, ASourceRewrittenDuringTheCheckGivesNeitherBuild002N
 
 namespace
 {
-test::CFakeExternalTool* GSwitchTool = nullptr;
+// Atomic and read once, as GCrashTool below: a worker may still run the hook when a timed-out EnsureNow returns and the case
+// clears it. The fake it names is the fixture's, alive until its services are ended.
+std::atomic<test::CFakeExternalTool*> GSwitchTool { nullptr };
 
 // After the check's first build (its warm-up and first export, one RunTool call after the record's own), the tool reports
 // another identity (an update between the two builds).
 void SwitchIdentityAfterTheFirstBuild (uint32 Call)
 {
-	if (Call == 1u && GSwitchTool != nullptr)
+	test::CFakeExternalTool* const tool = GSwitchTool.load(std::memory_order_acquire);
+	if (Call == 1u && tool != nullptr)
 	{
-		assets::SToolIdentity identity = GSwitchTool->GetIdentity();
+		assets::SToolIdentity identity = tool->GetIdentity();
 		identity.Version = "1.0.3 333333333333 fake_exporter 1.0.3";
-		GSwitchTool->SetIdentity(identity);
+		tool->SetIdentity(identity);
 	}
 }
 }
@@ -1871,13 +1874,13 @@ TEST_F(BuildServiceToolTest, AnIdentityChangeBetweenTheTwoBuildsVoidsTheCheck)
 		ASSERT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready);
 	}
 	EndServices();
-	GSwitchTool = &Tool;
+	GSwitchTool.store(&Tool, std::memory_order_release);
 	GRunToolCalls.store(0u);
 	GAfterRunTool.store(&SwitchIdentityAfterTheFirstBuild);
 	CBuildService& service = MakeService();
 	EXPECT_EQ(service.EnsureNow(Model, EBuildPriority::Escalated, EBuildCheck::Determinism, 30.0), EEnsureResult::Ready) << Failure(service, Model).CStr();
 	GAfterRunTool.store(nullptr);
-	GSwitchTool = nullptr;
+	GSwitchTool.store(nullptr, std::memory_order_release);
 	EXPECT_EQ(service.GetCounters().DeterminismMismatches, 0u);
 	EXPECT_TRUE(Ddc.ReadToolVerdicts().empty());
 	EXPECT_GE(GRunToolCalls.load(), 4u) << "checked again: two builds, twice";
