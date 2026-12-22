@@ -13,6 +13,8 @@
 // project's, the engine's, the recent projects') without writing any of them, and with --ci trim nothing. The type
 // verbs (M5) read the type registry the host filled, the game module's types included when it loads: types lists them,
 // schema-lock --update writes the module's lock and schema-lock checks it (TYPE002), schemas writes the JSON Schema.
+// With the Blender this PC has (M9c, labels-2), a cook analyzes every .blend again before it plans, so one whose labels the
+// snapshot holds, an input of whose export went since, is exported again and cooked with its new labels.
 // Runs the AssetTool executable beside Core-Test on a scratch project in a directory with a non-ASCII name,
 // and a copy of it in a scratch engine checkout for /Engine. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
@@ -43,6 +45,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildState.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
@@ -54,6 +57,7 @@
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Tools/BlenderTool.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Targets.h"
 #include "Containers/String.h"
@@ -2553,3 +2557,176 @@ TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateK
 	EXPECT_EQ(WriteCookReport(back), json) << "it reads back";
 }
 #endif
+
+// ---------------- labels-2's cook part, with the Blender this PC has (request (b) of XF3's result) ----------------
+
+namespace
+{
+/**
+ * A scratch project holding make_fixtures.py's main.blend and lib.blend (Tools/Blender/Tests) with main.blend's textures, run
+ * through AssetTool with the Blender AssetTool finds (Program Files, then the Steam libraries; decision 15), headless through
+ * its bridge. The fixtures are made by that Blender, headless, with a private BLENDER_USER_RESOURCES and TEMP below the
+ * scratch directory and the bridge's environment rules (decision 19), as the Blender suites make theirs. No seam: AssetTool's
+ * cook verb is not in Core-Test, and no fake tool reaches its process (the fakes are this process's, and the bridge takes
+ * only the process it started as the pipe's client).
+ */
+class AssetToolRealBlenderTest : public AssetToolTest
+{
+protected:
+	// A verb on the scratch project, run in its directory.
+	test::SProcessResult RunOnProject (std::vector<FString> Arguments) const
+	{
+		Arguments.insert(Arguments.begin(), ProjectArgument());
+		return Run(Arguments, ProjectDir);
+	}
+
+	// Blender's executable as AssetTool's status finds it; empty, with why it is unavailable in OutReason, when it does not.
+	[[nodiscard]] std::filesystem::path FindBlender (FString& OutReason) const
+	{
+		const test::SProcessResult status = RunOnProject({ "status", "--json" });
+		for (const reflect::CDataTree& line : ParseJsonLines(status.Output))
+		{
+			if (JsonText(line, "kind") == "tools" && JsonText(line, "tools.0.name") == "Blender")
+			{
+				if (line.Find("tools.0.available").AsBool().value_or(false))
+				{
+					return JsonText(line, "tools.0.exe").ToPath();
+				}
+				OutReason = JsonText(line, "tools.0.reason");
+				return {};
+			}
+		}
+		OutReason = FString::Format("status listed no Blender: {}{}", status.Output, status.Errors);
+		return {};
+	}
+
+	// make_fixtures.py's Cases written into Out by the Blender at BlenderExe; empty, or why it failed.
+	[[nodiscard]] FString MakeFixtures (const std::filesystem::path& BlenderExe, const std::filesystem::path& Out, FStringView Cases) const
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(Out, ec);
+		std::filesystem::create_directories(Dir / "temp", ec);
+		platform::SToolProcessDesc desc;
+		desc.Executable = BlenderExe;
+		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
+			/ "make_fixtures.py"), "--", FString::FromPath(Out), FString(Cases) };
+		desc.UnsetEnvironment = assets::MakeBlenderBridgeDesc().UnsetEnvironment;
+		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(Dir / "user") }, { "PYTHONHASHSEED", "0" } };
+		desc.TempDir = Dir / "temp";
+		desc.WorkingDir = Dir;
+		desc.TimeoutMs = 180000u;
+		const platform::SToolProcessResult made = platform::RunToolProcess(desc);
+		return !made.bStarted ? FString("make_fixtures.py: Blender did not start")
+			: made.ExitCode != 0 ? FString::Format("make_fixtures.py exited with {}: {}", made.ExitCode, made.Stderr) : FString();
+	}
+
+	// The asset paths the last cook for this build's target lists in its CookReport.json.
+	[[nodiscard]] std::vector<FString> ReadCookedPaths () const
+	{
+		const std::filesystem::path file = assets::GetCookedDir(ProjectDir, assets::GetCurrentTarget()) / "Metadata"
+			/ assets::CookReportFileName.ToPath();
+		const std::optional<FString> text = platform::ReadFileText(file);
+		assets::SCookReport report;
+		FString error;
+		EXPECT_TRUE(text.has_value() && assets::ReadCookReport(text->View(), report, &error)) << FString::FromPath(file).CStr() << ": "
+			<< error.CStr();
+		std::vector<FString> paths;
+		for (const assets::SCookReportAsset& asset : report.Assets)
+		{
+			paths.push_back(asset.Path);
+		}
+		return paths;
+	}
+};
+
+// The cook's JSON summary of Result: its "succeeded" and its "tools.started" (nullopt without a summary).
+std::optional<std::pair<bool, int64>> CookSummary (const test::SProcessResult& Result)
+{
+	for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
+	{
+		if (JsonText(line, "kind") == "cook")
+		{
+			return std::pair<bool, int64>(line.Find("succeeded").AsBool().value_or(false), JsonInt(line, "tools.started"));
+		}
+	}
+	return std::nullopt;
+}
+}
+
+// The cross-piece review's labels-2 in the cook (XF3's review: Codex 1): a cook first analyzes every .blend again, so a .blend
+// whose labels the registry adopted from its snapshot, and one of whose export's inputs changed on disk since, is exported again
+// and cooked with its new labels - though no record waits for its labels when the cook starts. Here main.blend composes
+// main_metal.png and main_rough.png into one image of its export; after a build, a scan writes the snapshot with main.blend's
+// labels, a first cook lists that image's sub-asset; then main_rough.png goes (no record of a tool importer changes: the
+// texture's own record goes), and the cook succeeds with main.blend exported again, cooking no sub-asset of the image the
+// export no longer composes. Seen failing with CookCommandlets.cpp as at 4cd1cf32 (a resolver only when a record was
+// LabelsPending): the second cook planned the snapshot's labels and failed with BUILD001 on the composed image's sub-asset
+// ("its record's translated image 'Image:main_metal-main_rough' cannot be read"), exit 1, its output left as the first cook's.
+// Six AssetTool runs and three Blender starts (make_fixtures.py, the build's two exports, the second cook's one): 3.7 s in
+// Development, 5.2 s in Debug, over the ~2 s rule for those runs alone. A headless target cooks no texture, so the case skips
+// there.
+TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfItsLabelsWentAndCooksItsNewLabels)
+{
+	if (FStringView(assets::GetTargetDesc(assets::GetCurrentTarget()).Rhi) == "None")
+	{
+		GTEST_SKIP() << "a headless target cooks no texture: the stale sub-asset would not be built";
+	}
+	FString reason;
+	const std::filesystem::path blender = FindBlender(reason);
+	if (blender.empty())
+	{
+		GTEST_SKIP() << "Blender not found (I29): " << reason.CStr();
+	}
+	const std::filesystem::path fixtures = Dir / "fix";
+	const FString made = MakeFixtures(blender, fixtures, "lib,main");
+	ASSERT_TRUE(made.IsEmpty()) << made.CStr();
+	const std::filesystem::path models = ProjectDir / "Content" / FStringView("Моделі").ToPath();
+	for (const FStringView file : { FStringView("main.blend"), FStringView("lib.blend"), FStringView("textures/main_color.png"),
+		FStringView("textures/main_metal.png"), FStringView("textures/main_rough.png") })
+	{
+		std::error_code ec;
+		std::filesystem::create_directories((models / file.ToPath()).parent_path(), ec);
+		std::filesystem::copy_file(fixtures / file.ToPath(), models / file.ToPath(), ec);
+		ASSERT_FALSE(ec) << FString(file).CStr() << ": " << FString::FromUtf8Lossy(ec.message()).CStr();
+	}
+	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\n"));
+	const FString model = "/Project/Моделі/main.blend";
+
+	// Their metas, the export (the label index in the run's DDC), and a snapshot that holds main.blend's labels: a scan without
+	// the snapshot fix wrote, in which main.blend still waited for them (a scan resolves nothing).
+	const test::SProcessResult fix = RunOnProject({ "fix", "--json" });
+	ASSERT_EQ(fix.ExitCode, 0) << fix.Output.CStr() << fix.Errors.CStr();
+	const test::SProcessResult build = RunOnProject({ "build", "--json" });
+	ASSERT_EQ(build.ExitCode, 0) << build.Output.CStr() << build.Errors.CStr();
+	std::error_code ec;
+	std::filesystem::remove(assets::GetRegistrySnapshotPath(ProjectDir), ec);
+	const test::SProcessResult scan = RunOnProject({ "scan", "--json" });
+	ASSERT_EQ(scan.ExitCode, 0) << scan.Output.CStr() << scan.Errors.CStr();
+
+	const test::SProcessResult first = RunOnProject({ "cook", "--json" });
+	ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
+	const std::vector<FString> before = ReadCookedPaths();
+	const auto isModel = [&model] (const FString& Path) { return Path == model; };
+	const auto isComposed = [&model] (const FString& Path) { return Path.StartsWith(model + "#") && Path.Contains("main_rough"); };
+	ASSERT_TRUE(std::any_of(before.begin(), before.end(), isModel));
+	ASSERT_TRUE(std::any_of(before.begin(), before.end(), isComposed))
+		<< "the premise: the first cook has a sub-asset of the image main.blend composes from main_rough.png";
+
+	// main_rough.png goes, with its meta: an input of main.blend's export, whose own file is as it was.
+	for (const FStringView file : { FStringView("textures/main_rough.png"), FStringView("textures/main_rough.png.meta") })
+	{
+		ASSERT_TRUE(std::filesystem::remove(models / file.ToPath(), ec)) << FString(file).CStr();
+	}
+	const test::SProcessResult second = RunOnProject({ "cook", "--json" });
+	EXPECT_EQ(second.ExitCode, 0) << second.Output.CStr() << second.Errors.CStr();
+	const std::optional<std::pair<bool, int64>> summary = CookSummary(second);
+	ASSERT_TRUE(summary.has_value()) << second.Output.CStr();
+	EXPECT_TRUE(summary->first) << second.Output.CStr();
+	EXPECT_EQ(summary->second, 1) << "main.blend exported again, with one Blender process: " << second.Output.CStr();
+	const std::vector<FString> after = ReadCookedPaths();
+	EXPECT_TRUE(std::any_of(after.begin(), after.end(), isModel)) << second.Output.CStr();
+	for (const FString& path : after)
+	{
+		EXPECT_FALSE(isComposed(path)) << "a sub-asset of the snapshot's labels the new export lacks was cooked: " << path.CStr();
+	}
+}

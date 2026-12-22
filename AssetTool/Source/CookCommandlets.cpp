@@ -20,10 +20,14 @@
  * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook writes a raw
  * record for each imported file of a kind still copied raw (InputActionMap and InputAction until M10). It prints each
  * failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001), the build service's translated
- * count, the Assimp imports, the raw reference and record counts, and the time. Before it plans, the run's pending labels
- * are resolved (M9c decision 30, CPendingLabels::ResolveNow, through the run's service for the first target): a tool-backed
- * record whose labels wait is exported and analyzed again, so a cook never sees a .blend without sub-entries for want of an
- * export; its registry reads the run's DDC for the label index.
+ * count, the Assimp imports, the raw reference and record counts, and the time. Before it plans, a run whose registry holds
+ * a record of a tool importer resolves its labels (M9c decision 30, CPendingLabels::ResolveNow, through the run's service
+ * for the first target): every such record is analyzed again first - a header read and its inputs' stats, never the tool -
+ * so one adopted from the snapshot whose linked library, texture or cache changed since its export waits for its labels too
+ * (the cross-piece review's labels-2), and a record whose labels wait is exported and analyzed again, so a cook never sees a
+ * .blend without sub-entries for want of an export, nor one whose sub-entries its inputs' edits made stale; its registry
+ * reads the run's DDC for the label index. A --verify run whose service cannot be made goes on without that re-check, as it
+ * did before it, with a warning, when no label waits.
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -370,31 +374,56 @@ int32 RunCook (CCommandletContext& Context)
 	}
 	const SReleaseBuildService release { Context };
 	// M9c decision 30: every record whose labels wait is exported and analyzed again before any plan, through the run's
-	// service for the first target (labels are no target's); a run whose registry holds none makes no service for it.
+	// service for the first target (labels are no target's); and first every record of a tool importer is analyzed again
+	// (CPendingLabels::ResolveNow; the cross-piece review's labels-2: one adopted from the snapshot whose input changed since
+	// its export waits for its labels too, though no record was pending when the run started). A run whose registry holds no
+	// record of a tool importer makes no service for it.
+	bool bToolRecords = false;
 	bool bLabelsPending = false;
 	uint64 resolvedTranslates = 0u;   // the resolution's Translate runs: the first summary's "translated" counts them
 	run.View().ForEachRecord([&] (assets::SRecordId Record)
 	{
+		const assets::SImporterDesc* const importer = assets::FindImporter(run.View().GetImporterName(Record));
+		if (importer == nullptr || assets::GetExternalTool(*importer).IsEmpty())
+		{
+			return;
+		}
+		bToolRecords = true;
 		assets::SAssetData data;
 		bLabelsPending = bLabelsPending || (run.View().GetRecord(Record, data) && HasAnyFlags(data.Flags, assets::ERecordFlags::LabelsPending));
 	});
-	if (bLabelsPending)
+	if (bToolRecords)
 	{
 		FString error;
 		assets::CBuildService* const service = Context.GetBuildService(*run.Registry, targets->front(), &error);
-		if (service == nullptr)
+		if (service == nullptr && (bLabelsPending || !bVerify))
 		{
+			// As before the re-check: a label that waits needs the service, and a cook without --verify makes this very service
+			// for its first target next.
 			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
 		}
-		const uint64 translatedBefore = service->GetCounters().Translated;
+		if (service == nullptr)
 		{
-			assets::CPendingLabels labels(*run.Registry, *service);
-			(void)labels.ResolveNow();
+			// --verify, whose cooks run services of their own, and no label waits: the cook goes on without the re-check, with the
+			// labels the registry was opened with, as it did before the re-check, and says why.
+			SDiagnostic skipped;
+			skipped.Severity = ESeverity::Warning;
+			skipped.Subject = FString(Context.GetMountName());
+			skipped.Message = FString::Format("the records of tool importers are not analyzed again before the cook: {}", error);
+			PrintProblem(Context, skipped);
 		}
-		resolvedTranslates = service->GetCounters().Translated - translatedBefore;
-		if (bVerify)
+		else
 		{
-			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
+			const uint64 translatedBefore = service->GetCounters().Translated;
+			{
+				assets::CPendingLabels labels(*run.Registry, *service);
+				(void)labels.ResolveNow();
+			}
+			resolvedTranslates = service->GetCounters().Translated - translatedBefore;
+			if (bVerify)
+			{
+				Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
+			}
 		}
 	}
 	bool bFailed = false;
