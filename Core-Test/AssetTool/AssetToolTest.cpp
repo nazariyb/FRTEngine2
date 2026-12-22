@@ -2775,7 +2775,7 @@ protected:
 // planned the snapshot's labels and failed with BUILD001 on the composed image's sub-asset ("its record's translated image
 // 'Image:main_metal-main_rough' cannot be read"), exit 1, its output left as the first cook's; and as at b0a0aaa7 (before Codex
 // 3) its summary said imports 0 in 43 ms. Six AssetTool runs and three Blender starts (make_fixtures.py, the build's two
-// exports, the second cook's one): 3.7 s in Development, 5.2 s in Debug, over the ~2 s rule for those runs alone.
+// exports, the second cook's one): 3.5 s in Development, 4.5 s in Debug, over the ~2 s rule for those runs alone.
 TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfItsLabelsWentAndCooksItsNewLabels)
 {
 	MakeProjectWithStaleLabels();
@@ -2807,7 +2807,8 @@ TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfIt
 // --verify's two cooks keep no BuildState, so its resolution runs on a service of its own over the run's DDC: main.blend is
 // exported again first, and both cooks plan its new labels and match. Seen failing with CookCommandlets.cpp as at 6007c054
 // (that --verify went on without the re-check, with a warning): both cooks planned the snapshot's labels and failed with
-// BUILD001 on the composed image's sub-asset, exit 1.
+// BUILD001 on the composed image's sub-asset, exit 1. Seven AssetTool runs, Blender started by make_fixtures.py, the build and
+// the --verify run: 3.8 s in Development, 6.0 s in Debug, over the ~2 s rule for those runs alone.
 TEST_F(AssetToolRealBlenderTest, ACookVerifyWhoseBuildStateCannotBeOpenedStillExportsASnapshotsBlendWhoseInputWent)
 {
 	MakeProjectWithStaleLabels();
