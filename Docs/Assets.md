@@ -2528,8 +2528,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   within the same wait, in deterministic streaming too ("Loading at run time (M6)", deterministic mode). A Retry of such
   a record asks for its Translate step again, and drops the failure a load settled on. `assets build` and `assets cook`
   first analyze every `.blend` again (a header read and its inputs' stats, never Blender: `CPendingLabels::ResolveNow`),
-  so a `.blend` whose linked library, composed texture or cache changed since the snapshot is exported again with its
-  new labels, then resolve the pending labels before they plan (`build --retry` retries first, so a failed export is
+  so a `.blend` whose linked library, composed texture or cache changed since the snapshot is pending again and gets its
+  new labels from its Translate step (an export, unless the step's recorded inputs still hold the same bytes, as after
+  a save that changed nothing), then resolve the pending labels before they plan (`build --retry` retries first, so a failed export is
   retried by that resolution); `assets scan` does not, and the flag persists.
 - **A label miss that persists** (the cross-piece review's N1). When a `.blend`'s export succeeds and its re-analysis
   still finds no labels while the file, its settings and every input that export read are as they were, the host logs
@@ -2541,7 +2542,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   which the cook's first target uses): the services of a cook's later targets and of `--verify`'s two cooks, made after
   it, do not carry it, so there such a `.blend` without labels fails as one still waiting for them, and one that kept
   an earlier export's labels is built from those. A Retry of the `.blend` (`assets build --retry`, the Loaded assets
-  window's Retry) exports it once more.
+  window's Retry) drops the judgement and asks for its Translate step once more: a build of it that is still current
+  (its `BuildState` entry, or a DDC hit) answers without Blender and writes the labels again; otherwise it exports.
 - **A broken meta** (§4.6: a broken meta blocks the import until it is fixed). A `.blend` whose labels are pending, with
   no sub-assets kept, whose meta is broken and has no last good copy (a `METAS` copy that does not read or parse Ok
   counts as none) fails its loads, `assets build` and the cook with `its labels are pending, but its meta <path>.meta is
