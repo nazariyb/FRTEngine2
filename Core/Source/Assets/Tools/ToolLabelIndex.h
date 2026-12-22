@@ -71,12 +71,6 @@ struct SToolLabelRecord
 [[nodiscard]] FRT_CORE_API hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion,
 	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, FStringView FileMountPath, const platform::SFileIdentity& Identity, uint64 Size,
 	int64 LastWriteTime);
-// The key of an empty FileMountPath: the form before the path term, which no writer or reader of the index uses.
-[[nodiscard]] inline hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion,
-	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime)
-{
-	return MakeToolLabelKey(AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, FStringView(), Identity, Size, LastWriteTime);
-}
 
 // The record of Key, into Out (replaced); false on a miss - no store (Ddc not open), no record, or one that does not parse.
 // A corrupt record file is deleted on the way, as every DDC read deletes one: the cache's own repair.
