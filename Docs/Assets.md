@@ -2257,14 +2257,17 @@ configuration, as every importer does (M12's link check is to keep them out of R
   idle process. A `hello` whose `missing_arguments` is not empty (an exporter that lacks one of those arguments) is a
   start failure.
 - **What the export reports.** Its inputs come from typed data, not `bpy.utils.blend_paths` (which reports copy-buffer
-  weak references): linked libraries (`parent` for indirect ones; packed libraries are no inputs), unpacked `FILE`,
+  weak references): linked libraries (indirect ones too; packed libraries are no inputs), unpacked `FILE`,
   `SEQUENCE` and `TILED` images (UDIM tiles and a sequence's frames expanded), fonts, sounds and volumes with a file,
-  cache files, each Geometry Nodes bake folder on disk and each disk point cache, every path resolved against its
-  library, missing files included (`exists: false`), each statted before Blender reads it. A kind it cannot enumerate is
-  a warning ("not tracked as an input: ..."), as are each scripted driver left off (`--disable-autoexec`), each image a
-  material uses that the export lacks, and a file saved by a newer Blender than this one. A written image that is a
-  byte-equal copy of the existing, unpacked `FILE` image it was written from (by the exporter's naming; an ambiguous
-  match is none) is reported as passed through: the model uses that file's own texture record (below).
+  cache files, each Geometry Nodes bake folder on disk and each disk point cache; a library's path is taken as Blender
+  rewrote it when it loaded the file (relative to the opened file, an indirect library's too), any other path is
+  resolved against the file its datablock comes from, missing files are included (`exists: false`), and the libraries
+  are statted right after `open_mainfile` has read them (a known limit below), every other input right before the
+  exporter runs. A kind it cannot enumerate is a warning ("not tracked as an input: ..."), as are each scripted driver
+  left off (`--disable-autoexec`), each image a material uses that the export lacks, and a file saved by a newer Blender
+  than this one. A written image that is a byte-equal copy of the existing, unpacked `FILE` image it was written from
+  (by the exporter's naming; an ambiguous match is none) is reported as passed through: the model uses that file's own
+  texture record (below).
 - **When it stops** (decision 18). A process idle for `[Tools] ToolIdleExitSec` (300) is closed (its pipe; Blender exits
   on EOF) and has 10 s to exit before it is killed; Blender never decides to exit by itself. A request unanswered for
   `[Tools] ToolTimeoutSec` (600) is killed and fails without a retry (a hang is likely the file's); the next request
@@ -2325,10 +2328,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   library, an image whose pixels entered the export, a font, sound, volume, cache or bake file) is a `Build:File` input
   with its stamp, absent when missing, so creating the file rebuilds. The tool's log is an info diagnostic of the step,
   and its warnings are warnings.
-- **The re-check** (decision 22). After the tool answers, the source, every input (against the stat the script took
-  before Blender read it, and the stat taken before sending where one exists) and the tool's identity are checked again;
-  a result that changed meanwhile is discarded and the step runs again, and a second discard in a row fails it with "the
-  source kept changing while the tool ran".
+- **The re-check** (decision 22). After the tool answers, the source, every input (against the stat the script took, a
+  library's after `open_mainfile` and any other input's before the export, and the stat taken before sending where one
+  exists) and the tool's identity are checked again; a result that changed meanwhile is discarded and the step runs
+  again, and a second discard in a row fails it with "the source kept changing while the tool ran".
 - **A request that ended two processes** fails the step with both processes' last lines; the step is then refused for
   the session, with no process started, until a Retry (`assets build --retry`, the Loaded assets window) or a key change
   (a source edit). It is not recorded in `BuildState`, so the next host start tries once more. A refusal counts in
