@@ -49,10 +49,12 @@ Per request (decision 21):
       export_keep_originals=False     every image written into out_dir: with it on, Blender 5.3 drops missing, packed-only
                                       and other-drive images and turns channel packing off;
       export_compressed_images_fallback=True
-                                      a WebP (or KTX2) image is also written as a PNG, the texture's source, which the
-                                      engine builds: without it the exporter moves the image into EXT_texture_webp (or
-                                      KHR_texture_basisu) and writes the texture with no source, so the material's slot
-                                      gets no texture and nothing says so. Older exporters call it
+                                      a WebP image is also written as a PNG, the texture's source, which the engine
+                                      builds: without it the exporter moves the image into EXT_texture_webp and writes
+                                      the texture with no source, so the material's slot gets no texture and nothing says
+                                      so. (A KTX2 gets a PNG too, but the engine follows KHR_texture_basisu over the
+                                      source, as Assimp does, and reads no KTX2: that slot has no texture, with a warning
+                                      here and one from the engine.) Older exporters call it
                                       export_image_webp_fallback (5.1's API reference; ARGUMENT_SPELLINGS): either is
                                       passed, and an exporter with neither lacks it.
   - Inputs, from typed data (never bpy.utils.blend_paths, which reports copy-buffer leftovers): libraries (statted right
@@ -623,7 +625,9 @@ def image_format(path):
 def add_format_warnings(warnings, out_dir, gltf_path, files, record):
     """Each written image that is neither PNG nor JPEG, which no texture is built from (the engine decodes those two),
     named by the image datablocks it is made of (the record's, else the .gltf image's name); with the PNG the exporter
-    wrote in its place as its texture's source, when there is one."""
+    wrote in its place as its texture's source, when there is one and the engine reads it: a WebP's (EXT_texture_webp,
+    which the engine does not follow), never a KTX2's (the engine follows KHR_texture_basisu over the source, as
+    Assimp does, so that slot has no texture: the engine warns too)."""
     with open(gltf_path, "rb") as gltf:
         document = json.loads(gltf.read().decode("utf-8"))
     parts = made_of(document, files, record)
@@ -632,8 +636,8 @@ def add_format_warnings(warnings, out_dir, gltf_path, files, record):
     stand_ins = {}
     for texture in document.get("textures", ()):
         source = texture.get("source")
-        for entry in (texture.get("extensions") or {}).values():
-            other = entry.get("source") if isinstance(entry, dict) else None
+        for extension, entry in (texture.get("extensions") or {}).items():
+            other = entry.get("source") if isinstance(entry, dict) and extension == "EXT_texture_webp" else None
             if isinstance(source, int) and isinstance(other, int) and 0 <= source < len(names) and 0 <= other < len(names):
                 stand_ins.setdefault(names[other], names[source])
     for name in sorted(parts):
