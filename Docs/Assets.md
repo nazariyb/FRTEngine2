@@ -2507,7 +2507,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   plugin removed since the export) is a miss: the model is exported again. The key holds the `.blend`'s mount path
   because the export resolves the file's relative references (Blender's `//` paths) against its folder and the table
   holds its inputs as resolved: a moved or renamed `.blend` is `LabelsPending` and exported again, keeping its GUID and
-  its sub-assets while it waits (below); without Blender, a moved `.blend` has no sub-assets until Blender is back.
+  its sub-assets while it waits (below; a rename in letter case alone keeps the key, which holds the path case-folded,
+  so its labels are found); without Blender, a moved `.blend` has no sub-assets until Blender is back.
 - **The inputs' edges** (piece M's review; decision 28's `Build|Path|Declared` edge from the record alone reloaded no held
   model, since the catalog notes dependents through upstream edges only). For each input Blender reported whose file
   name an available importer claims by its extension (`FindImporterForFile`: a linked `.blend`, a texture whose pixels

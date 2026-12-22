@@ -39,8 +39,9 @@
  *   input). A mount path of the model itself is written relative to it (an edge's target "#<label>", a diagnostic's subject
  *   "" or "#<label>"); every other path - an input, an external image's source - is as the export resolved it, against the
  *   model's folder for Blender's "//" paths, so the label index keys the table by the model's mount path too (the cross-piece
- *   review's labels-1) and a moved or renamed `.blend` exports again. No builder reads it: the build service copies it into
- *   the label index at the commit (decision 29), and Model.Blender's Analyze reads it from there (ReadBlenderLabels).
+ *   review's labels-1, case-folded) and a moved or renamed `.blend` exports again, but for a rename in letter case alone.
+ *   No builder reads it: the build service copies it into the label index at the commit (decision 29), and Model.Blender's
+ *   Analyze reads it from there (ReadBlenderLabels).
  *
  * The step's key is the build service's Translate key (its row Translate:Model.Blender, Assets/BuilderVersions.inl, which
  * lists this file, the glTF translation's sources and Text/JsonWriter.*; the source, its mount path, the resolved settings)
