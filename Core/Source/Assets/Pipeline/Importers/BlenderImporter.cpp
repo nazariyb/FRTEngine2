@@ -271,8 +271,9 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
  *   content never changes the labels. A hit gives the record the label table's tags (the model facts),
  *   sub-entries, edges and companions, its diagnostics, and per reported input that is no pass-through image's source an
  *   upstream Build | Declared edge ("Blender.Inputs.<n>") from the record and from each sub-entry with a build when an
- *   importer claims its file (a linked .blend, a texture whose pixels entered the export), else a companion (a cache, a
- *   missing file): either way its edit reloads what is held of the model (FindLabels);
+ *   importer claims its file's extension (a linked .blend, a texture whose pixels entered the export; a missing one too, its
+ *   edge unresolved until the file appears), else a companion (a cache, any file no importer claims, there or missing):
+ *   either way its edit reloads what is held of the model (FindLabels);
  * - a miss of an available tool is LabelsPending (decision 30): no sub-entries, the facts BlenderVersion alone, and the
  *   registry keeps the labels the record had; an unavailable tool's miss is no sub-entries (decision 37);
  * - a file saved by a newer Blender than the located one is a warning (decision 33): the export may lose data.
