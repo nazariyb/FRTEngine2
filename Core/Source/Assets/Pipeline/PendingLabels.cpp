@@ -91,6 +91,10 @@ struct CPendingLabels::SImpl
 	// Each input record's file stat (no AnalyzeStamp) when the tool records that read it were last asked for a re-analysis
 	// (NoteInputChange): an input's edit asks them once per stat.
 	std::map<uint64, SAskedStat> InputStats;
+	// Each input record (its asset id64) the committed tool records read through an upstream edge, with the mount paths of
+	// those readers, as their last commits here said (Update): an input's removal asks them again (NoteInputRemoved), since
+	// the removed record has no referencers left to ask. A reader that no longer reads it is asked once more, nothing worse.
+	std::map<uint64, std::set<FString>> ReadersOf;
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
 	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
@@ -199,7 +203,7 @@ struct CPendingLabels::SImpl
 	}
 
 	/**
-	 * A tool record whose input changed is asked to analyze again (NoteInputChange): asked under its
+	 * A tool record whose input changed is asked to analyze again (NoteInputChange, NoteInputRemoved): asked under its
 	 * current stat, and its entry, when it waits no more under that stat (Done: its export failed, or its re-analysis found
 	 * no labels), asked again - the input's edit is what a new export can answer (the XF3 review's label lens 1: a library
 	 * saved right after the export, a missing input created), and the file's own stat did not move to say so.
@@ -213,6 +217,40 @@ struct CPendingLabels::SImpl
 			entry->second.bStale = false;
 			++Progress;
 		}
+	}
+
+	/**
+	 * The XF3 review's Codex 6, a removed input: the removed record has no referencers left to find its readers by, so each
+	 * tool record whose last commit here read it (ReadersOf) is asked again - its label index entry's stamp check then misses,
+	 * and the export without the input gives its labels.
+	 */
+	void NoteInputRemoved (uint64 Id)
+	{
+		const auto readers = ReadersOf.find(Id);
+		if (readers == ReadersOf.end())
+		{
+			return;
+		}
+		const std::set<FString> paths = std::move(readers->second);
+		ReadersOf.erase(readers);
+		const CRegistryView& view = Registry.Live();
+		for (const FString& path : paths)
+		{
+			const std::optional<SStoredFile> stored = FindStoredFile(view, path.View());
+			AskReader(path.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+		}
+	}
+
+	// The inputs the tool record Record reads through an upstream edge (NoteInputChange's edges), noted in ReadersOf.
+	void NoteReads (const CRegistryView& View, SRecordId Record, FStringView MountPath)
+	{
+		View.ForEachDependency(Record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		{
+			if (Edge.FromSub == 0u && Edge.To.IsValid())
+			{
+				ReadersOf[MakeAssetId64(SAssetId { Edge.TargetId.Guid, 0u }).Value].emplace(MountPath);
+			}
+		});
 	}
 
 	/**
@@ -289,6 +327,7 @@ struct CPendingLabels::SImpl
 		}
 		NoteTool(tool, stored->Importer);
 		const uint64 id = MakeAssetId64(SAssetId { stored->Guid, 0u }).Value;
+		NoteReads(view, stored->Record, MountPath);
 		const bool bAvailable = Observe(tool);
 		Reconcile(id, *stored, bAvailable, MountPath);
 		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending))
@@ -400,6 +439,18 @@ struct CPendingLabels::SImpl
 			if (!Registry.ForEachChangeSince(seen, [&window] (const SRecordChange& Change) { window.push_back(Change); }))
 			{
 				UpdateAll();
+				// The XF3 review's label lens 3: nor can it say which inputs changed or went (NoteInputChange,
+				// NoteInputRemoved), so every record of each tool importer met is analyzed again, as ResolveNow does before a
+				// build - a header read and its inputs' stats each, never the tool - and the next commit of any input asks its
+				// readers again.
+				for (const auto& [tool, importers] : ToolImporters)
+				{
+					for (const FString& importer : importers)
+					{
+						Counters.InputsChanged += Registry.RequestAnalyzeImporter(importer.View());
+					}
+				}
+				InputStats.clear();
 				return;
 			}
 			const CRegistryView& view = Registry.Live();
@@ -408,6 +459,7 @@ struct CPendingLabels::SImpl
 				if (change.Kind == ERecordChange::Removed)
 				{
 					Forget(MakeAssetId64(change.Id).Value);
+					NoteInputRemoved(MakeAssetId64(change.Id).Value);
 					continue;
 				}
 				if (IsOfToolImporter(view, change.Id))
@@ -421,6 +473,7 @@ struct CPendingLabels::SImpl
 		for (const SAssetChange& removed : Changes.Removed)
 		{
 			Forget(MakeAssetId64(removed.Id).Value);
+			NoteInputRemoved(MakeAssetId64(removed.Id).Value);
 		}
 		const CRegistryView& view = Registry.Live();
 		for (const std::vector<SAssetChange>* list : { &Changes.Added, &Changes.Moved, &Changes.Modified })

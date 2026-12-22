@@ -1030,6 +1030,71 @@ TEST_F(BlenderImporterTest, APersistentLabelMissOfAShipThatKeptItsLabelsFailsIts
 	EndAll();
 }
 
+// The XF3 review's Codex 6, a removed input in a live host: the library's removal leaves no record whose referencers could be
+// asked, so the resolver asks the records that read it at their last commit (ReadersOf): the ship's re-analysis misses (the
+// library's stamp has no file now), it is pending at once, and the resolution exports it without the library. Seen failing at
+// 9e40e7e6 (a removal only forgot the record): the ship stayed labelled, nothing asked.
+TEST_F(BlenderImporterTest, ALibrarysRemovalInALiveHostMakesTheShipThatReadItPending)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	const uint64 asked = Resolver->GetCounters().InputsChanged;
+
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(ContentPath(LibRelative), ec)) << ec.message();
+	Reanalyze(LibPath);
+	ASSERT_FALSE(Read(LibPath).bFound) << "the premise: the library's record removed";
+	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u) << "the ship that read it asked";
+	EXPECT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u);
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	EndAll();
+}
+
+// The XF3 review's label lens 3: a change set the registry's ring cannot list (an overflow, a compaction, an adopted image) says
+// nothing of which inputs changed, so the resolver analyzes every record of each tool importer met again, as ResolveNow does: a
+// ship adopted from a snapshot whose library was edited since is pending after it. The window is forced through OnCommit (the
+// hosts' entry point when they drain the registry themselves): the resolver brought back to revision 0, then a refresh-all,
+// which the adopted image's dropped history makes unlistable. Seen failing at 9e40e7e6 (that branch walked the records'
+// flags alone): the ship stayed labelled with the old library's labels, nothing asked.
+TEST_F(BlenderImporterTest, AChangeSetTheRingCannotListAnalyzesEveryBlenderRecordAgain)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc(true);
+	StartService();
+	ASSERT_TRUE(Resolve());
+	EndAll();
+	Registry->ShutDown();   // a writer: its snapshot
+	Registry.reset();
+
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
+	SetShipExport(false);
+	StartRegistryWithDdc(true);
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise: the snapshot's labels, kept by the fast path";
+	StartService();
+	const uint64 asked = Resolver->GetCounters().InputsChanged;
+	SAssetChangeSet back;
+	back.Revision = 0u;
+	Resolver->OnCommit(back);
+	SAssetChangeSet all;
+	all.bRefreshAll = true;
+	all.Revision = Registry->GetRevision();
+	Resolver->OnCommit(all);
+	EXPECT_GE(Resolver->GetCounters().InputsChanged, asked + 2u) << "the ship and its library analyzed again";
+	ASSERT_TRUE(Settle());
+	EXPECT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u);
+	EXPECT_EQ(Read(ShipPath).Subs.count(FString("image:Sail")), 0u) << "the new label set: " << Read(ShipPath).Describe().CStr();
+	EndAll();
+}
+
 // The XF3 review's label lens 4 and Codex 3 (older than M9c for every importer with settings): a meta broken by hand, its GUID
 // kept, gives the record its last good copy's values (§4.6), and the build service now resolves a step's settings so too
 // (ReadLastGoodMetaOf), not from the rules alone. So the ship's export after the meta broke runs with the meta's
