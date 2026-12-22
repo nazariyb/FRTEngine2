@@ -2199,7 +2199,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **Krita, the build.** The record has a Translate step, `Translate:Texture.Krita`, which extracts the PNG, checks its
   CRC-32 and writes it as the record's translated image `Image`. Entries over 1 GiB, or with 2 GiB or more of compressed
   data, are refused before any allocation, and so is a deflated entry claiming more than 1032 bytes per byte of its data
-  (deflate's limit); encrypted entries and methods other than stored and deflated are refused. These refusals come from
+  and one byte's worth more (deflate's limit, `(compressed + 1) x 1032`); encrypted entries and methods other than stored and deflated are refused. These refusals come from
   the directory alone, so Analyze makes them too, through the same check (`CheckZipEntryExtractable`), whether it reads
   the bounded prefix or the whole entry: an entry past the cap is `AnalyzeFailed` with `the archive's mergedimage.png is
   too large to extract: ... FRT extracts at most 1024 MiB`, and one claiming more than deflate allows, or a stored one
