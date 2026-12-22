@@ -2554,11 +2554,12 @@ configuration, as every importer does (M12's link check is to keep them out of R
 
 - **The scratch copy's smoke.** Before Demo's scratch copy runs, verify writes a stage under `<copy>/Local/Smoke/Dcc/`.
   It holds the A and B versions of `Smoke.psd`, `Smoke.kra` and `Smoke.ora`, written by `Tools/Verify/DccFixtures.py`
-  with Python's standard library only, and `dcc.json`. Where `assets status --json` finds Blender and Steam is not
-  updating it, one headless `make_fixtures.py` run adds `Smoke.blend`, `SmokeLib.blend` and `Determinism.blend`, and
+  with Python's standard library only, and `dcc.json`. Where `assets status --json` finds Blender, one headless
+  `make_fixtures.py` run adds `Smoke.blend`, `SmokeLib.blend` and `Determinism.blend`, and
   `dcc.json` then carries the model's expected shape: its distinct positions and bounds, worked out from the fixture
-  scene. Otherwise verify prints "Blender not found: the .blend steps are skipped (I29)". A status answer that lists no
-  Blender at all fails the step; it is never read as "no Blender".
+  scene; a Blender that Steam is updating fails the step instead, before any Blender starts ("run the step again once
+  the update is done"). Where status finds none, verify prints "Blender not found: the .blend steps are skipped (I29)".
+  A status answer that lists no Blender at all fails the step; it is never read as "no Blender".
 - **The smoke's DCC step** (`-Editor:SmokeTestDcc=<stage>`) saves the files into `Content/DccSmoke` the way each
   application does: Photoshop writes a temporary file and renames it over the original; Krita makes a `~` backup,
   deletes the file and writes it in two halves; Blender writes `<name>@`, then renames the old file to `<name>1`. It
@@ -2574,14 +2575,15 @@ configuration, as every importer does (M12's link check is to keep them out of R
   other record. `assets build --determinism-check` of a `.blend` runs with a private DDC and one Blender process; the
   outcome is either deterministic, or not with only `BUILD002` failures of the checked files and one `Blender <version>`
   verdict.
-- **A packaged copy of Blank**: `Smoke.psd`, `Smoke.kra` and `Smoke.blend` ship cooked, never raw, and `CookReport.json`
-  carries `Smoke.blend`'s `toolVersion`; `SmokeLib.blend`, marked `Cook: EditorOnly`, is not cooked (and is copied raw:
-  a known limit below).
+- **A packaged copy of Blank**: `Smoke.psd`, `Smoke.kra` and `Smoke.blend` ship cooked, never raw (without Blender the
+  copy holds the two textures alone), and `CookReport.json` carries `Smoke.blend`'s `toolVersion`; `SmokeLib.blend`,
+  marked `Cook: EditorOnly`, is not cooked (its raw copy in the package, a known limit below, is reported, not failed).
 
-Every template's in-place smoke, every launcher module reload and every template AssetTool summary must show `tools:
-located 0 started 0`, because a template has no `.blend`. Core-Test's `KritaSampleTest` reads the 32 templates Krita
-ships, in place, from the Steam libraries, each judged alone: it skips with "Krita not found" without Krita, which fails
-the stage gates on a machine that has Krita, and with "Steam is updating Krita (...)" while an update runs.
+Every template's in-place smoke, every launcher module reload and the template AssetTool summaries verify reads (`scan`,
+`validate`, `build --determinism-check` and `cook --verify`; `status` locates the tools it lists by design) must show
+`tools: located 0 started 0`, because a template has no `.blend`. Core-Test's `KritaSampleTest` reads the 32 templates
+Krita ships, in place, from the Steam libraries, each judged alone: it skips with "Krita not found" without Krita, which
+fails the stage gates on a machine that has Krita, and with "Steam is updating Krita (...)" while an update runs.
 `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` run the Blender the engine's search finds (Program Files, then the
 Steam libraries: they read no `[Tools] BlenderExe`, so where that setting names another Blender they run the one the
 search finds, or skip), headless, over the files `Tools/Blender/Tests/make_fixtures.py` writes at test time (no `.blend`
@@ -3981,18 +3983,18 @@ folders only. Invalid patterns are reported, never guessed at.
   unchanged (no new benchmark, decision 37). M9c adds (pieces V and ND) the DCC steps of "DCC sources (M9c)": the
   scratch copy's smoke runs its DCC step (`-Editor:SmokeTestDcc`, its lines checked by `SCRATCH_DCC_CHECKS`), then
   `assets without Blender on the scratch copy`, `assets build --determinism-check of a .blend` and `package a scratch
-  copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher module reload and AssetTool
-  summary must show `tools: located 0 started 0`; and the gate's own tests gain M9c's (`REGISTRY_GATE_TESTS`: the zip,
-  CRC and PSD readers, the two texture importers and `KritaSampleTest`, the translated image, embedded images, the build
-  plan, the statuses and labels, the tool steps (`BuildServiceToolTest`), the bridge (`BlenderBridgeTest`,
-  `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`, `FakeExternalToolTest`) and
-  `BlenderHeaderTest`, `BlenderImporterTest`, `BlenderSaveSequenceTest` and `BlenderEndToEndTest`; M9c's other new
-  suites run in Core-Test but are not in the list: the platform's `SpawnToolProcessTest`, `ToolProcessPipeTest`,
-  `ListedSpellingTest` and `ToolLocateHelpersTest`, and `ToolLocateVersionTest`, `ToolIdentityCacheBridgeTest`,
-  `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and `AssetToolToolRecordsTest`; `BlenderBridgeTest.Real*` and
-  `BlenderEndToEndTest` start the Blender the engine's search finds (never `[Tools]
-  BlenderExe`'s) and `KritaSampleTest` reads Krita's install, each skipping without it, and the stage gates fail on
-  such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
+  copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher module reload and the AssetTool
+  summaries it reads (not `status`'s, which locates) must show `tools: located 0 started 0`; and the gate's own tests
+  gain M9c's (`REGISTRY_GATE_TESTS`: the zip, CRC and PSD readers, the two texture importers and `KritaSampleTest`, the
+  translated image, embedded images, the build plan, the statuses and labels, the tool steps (`BuildServiceToolTest`),
+  the bridge (`BlenderBridgeTest`, `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`,
+  `FakeExternalToolTest`) and `BlenderHeaderTest`, `BlenderImporterTest`, `BlenderSaveSequenceTest` and
+  `BlenderEndToEndTest`; M9c's other new suites run in Core-Test but are not in the list: the platform's
+  `SpawnToolProcessTest`, `ToolProcessPipeTest`, `ListedSpellingTest` and `ToolLocateHelpersTest`, and
+  `ToolLocateVersionTest`, `ToolIdentityCacheBridgeTest`, `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and
+  `AssetToolToolRecordsTest`; `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` start the Blender the engine's search
+  finds (never `[Tools] BlenderExe`'s) and `KritaSampleTest` reads Krita's install, each skipping without it, and the
+  stage gates fail on such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
   (`AnalyzeBenchmarkTest.*` holds the new K9-K11). Since M9a's
   S0a (decision 56) `FRT.bat verify --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option
   again or commas for several; a comma in a step's name is matched by `*`; a pattern that names no step of the mode
