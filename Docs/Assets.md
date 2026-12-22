@@ -2373,11 +2373,13 @@ configuration, as every importer does (M12's link check is to keep them out of R
   since the export) is a miss: the model is exported again. A renamed `.blend` whose stat did not change keeps its
   labels (the table holds the model's own paths relative to it).
 - **The inputs' edges** (piece M's review; decision 28's `Build|Path|Declared` edge from the record alone reloaded no held
-  model, since the catalog notes dependents through upstream edges only). For each input Blender reported that an
-  importer claims (a linked `.blend`, a texture whose pixels entered the export) a hit declares an upstream
-  `Build|Declared` edge (`Blender.Inputs.<n>`) from the record and from each sub-entry with a build (not `NoBuild`; an
-  `image:` only when `Embedded`), so the input's edit reloads what is held of the model; any other input (a cache, a
-  missing file) is a companion. A linked library is a record of its own.
+  model, since the catalog notes dependents through upstream edges only). For each input Blender reported whose file
+  name an available importer claims by its extension (`FindImporterForFile`: a linked `.blend`, a texture whose pixels
+  entered the export) a hit declares an upstream `Build|Declared` edge (`Blender.Inputs.<n>`) from the record and from
+  each sub-entry with a build (not `NoBuild`; an `image:` only when `Embedded`), so the input's edit reloads what is
+  held of the model; a missing input of a claimed kind gets the edge too, unresolved until the file exists. Any other
+  input (one whose extension no importer claims: a cache or a bake file, for example) is a companion. A pass-through
+  image's source is neither: its image entry names it by a path edge. A linked library is a record of its own.
 - **`LabelsPending`** (decision 30; `ERecordFlags::LabelsPending`, persisted like `NoBuild`, so a snapshot `assets scan`
   writes carries it to the editor). A miss commits the record `LabelsPending`, and the registry keeps the sub-entries
   the record had, their edges, the model's own edges to them (its meshes and materials stay its hard dependencies) and
