@@ -2457,8 +2457,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   missing. A team whose members do not all have Blender lowers it in `Config/Assets.yml`: `Validation: { IMP010: Info
   }`.
 - **Build and cook.** `IMP010` is an error for a cook-set member: the cook fails and nothing of that record is built.
-  `assets build` of such a `.blend` (or a sub-asset of it) fails the same way, `FAILED <path>: IMP010: <why>`, exit 1,
-  nothing built.
+  `assets build` of such a `.blend` fails the same way, `FAILED <path>: IMP010: <why>`, exit 1, nothing built. A query
+  that matches only sub-assets of it (those the label index gave it) does not: the verb asks the build plan of each
+  sub-asset's own entry, not of its file's record (`DescribeToolUnavailableBuild`,
+  `AssetTool/Source/BuildCommandlets.cpp`), so it counts them as skipped (no build) and exits 0.
 - **The availability watch** (decision 38). A record's `AnalyzeStamp` holds a tool term for an importer with a tool (its
   availability, never its version), so a scan analyzes a `.blend` again when Blender appears or goes, and no other file;
   the rules' semantics hash keeps the rows' compile-time availability only, so installing Blender re-evaluates nothing
