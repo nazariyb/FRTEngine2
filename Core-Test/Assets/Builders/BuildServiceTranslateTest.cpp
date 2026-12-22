@@ -21,6 +21,10 @@
 //   the intermediate's bytes do not change (a comment line) no step builds again and every output stays where it was
 //   (early cutoff), while an edit of what it reads rebuilds them; an edit of the companion (a ReadInputFile input) and a
 //   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
+// - a step keys only the Translate values its builder reads (the cross-piece review's texture-2): with two embedded images
+//   (values Image:<name>, built by the image builder from that value alone) and a label table (Labels, read by none), one
+//   image repainted rebuilds that image's step alone, an edit of the intermediate rebuilds the record and its parts and no
+//   image, an edit of the label table rebuilds nothing, and a warm start over it is a main-thread state hit for every step;
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
 // - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
@@ -128,6 +132,9 @@ std::atomic<uint32> GMainRuns { 0u };         // the record's builder's Build ca
 std::atomic<uint32> GMainBuilds { 0u };       // ... that built (GetIntermediate answered)
 std::atomic<uint32> GPartRuns { 0u };
 std::atomic<uint32> GPartBuilds { 0u };
+// The image builder's builds of each embedded image, by the image's name (the cross-piece review's texture-2 case).
+std::mutex GImageBuildsMutex;
+std::map<FString, uint32> GImageBuilds;
 std::atomic<uint32> GSourceReads { 0u };      // ReadSource calls of any step (the service's read hook)
 // The barrier the builders meet before they ask GetIntermediate: off at 0; else each of the first Expected runs waits (10 s
 // at most) until all have arrived, and every later run passes.
@@ -155,6 +162,16 @@ void ResetCounts ()
 	}
 	GTranslateFails.store(false, std::memory_order_release);
 	GMainFails.store(false, std::memory_order_release);
+	const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+	GImageBuilds.clear();
+}
+
+// How many times the image builder built the embedded image Name since the counts were reset.
+uint32 ImageBuildsOf (FStringView Name)
+{
+	const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+	const auto it = GImageBuilds.find(FString(Name));
+	return it != GImageBuilds.end() ? it->second : 0u;
 }
 
 void CountSourceRead (const SBuildStepId& /*Step*/)
@@ -233,6 +250,7 @@ constexpr FStringLiteral TranslateBuilderName = "Translate:Test.TranslatingImpor
 constexpr FStringLiteral TranslateVersionGuid = "7b2e9c4d1a3f4e5b8c6d0e1f2a3b4c5d";
 constexpr FStringLiteral MainBuilderName = "Test.TranslatedMain";
 constexpr FStringLiteral PartBuilderName = "Test.TranslatedPart";
+constexpr FStringLiteral ImageBuilderName = "Test.TranslatedImage";
 constexpr FStringLiteral PartLabels[] = { "part:alpha", "part:beta" };
 constexpr FStringLiteral TranslatingExtensions[] = { ".tlate" };
 constexpr FStringLiteral PlainExtensions[] = { ".notl" };
@@ -245,8 +263,10 @@ constexpr FStringLiteral UpstreamReaderExtensions[] = { ".tupl" };
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
  * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
  * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
- * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; any other line it
- * copies. Then the resolved ScaleFactor.
+ * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; "image <name> <text>"
+ * writes the value Image:<name> with <text> (an embedded image: Analyze declares its sub-asset image:<name>, which the image
+ * builder builds from that value alone) and "labels <text>" the value Labels (a tool's label table, which no builder reads),
+ * neither of them in the intermediate; any other line it copies. Then the resolved ScaleFactor.
  */
 class CTranslatingImporter final : public IAssetImporter
 {
@@ -272,11 +292,16 @@ public:
 		}
 		Out.ContentHash = hash::HashContent(*bytes);
 		const FStringView folder = GetMountPathParent(In.FileMountPath);
+		std::vector<FString> images;
 		for (FStringView line : SplitLines(AsText(*bytes)))
 		{
 			if (line.RemoveFromStart("bin "))
 			{
 				Out.Companions.push_back(FString::Format("{}/{}", folder, line));
+			}
+			else if (line.RemoveFromStart("image "))
+			{
+				images.push_back(FString::Format("image:{}", line.ConsumeToken(' ')));
 			}
 		}
 		for (const FStringLiteral label : PartLabels)
@@ -284,6 +309,13 @@ public:
 			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 			sub.Label = label;
 			sub.SubId = MakeSubId(label);
+			sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
+		}
+		for (FString& label : images)
+		{
+			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+			sub.SubId = MakeSubId(label.View());
+			sub.Label = std::move(label);
 			sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
 		}
 		return true;
@@ -297,6 +329,10 @@ public:
 			if (sub.Label.View().StartsWith("part:"))
 			{
 				Out.push_back(SBuildRequest { PartBuilderName, sub.SubId });
+			}
+			else if (sub.Label.View().StartsWith("image:"))
+			{
+				Out.push_back(SBuildRequest { ImageBuilderName, sub.SubId });
 			}
 		}
 	}
@@ -321,6 +357,9 @@ public:
 		}
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
+		// The other values (an embedded image's, the label table), added after the intermediate is written: Out.Add moves the
+		// values it holds, so the intermediate's bytes are filled first.
+		std::vector<std::pair<FString, FString>> others;
 		for (FStringView line : SplitLines(AsText(source)))
 		{
 			if (line.StartsWith('#'))
@@ -379,9 +418,24 @@ public:
 			{
 				return EBuildResult::NeedInputs;
 			}
+			if (line.RemoveFromStart("image "))
+			{
+				const FStringView name = line.ConsumeToken(' ');
+				others.emplace_back(FString::Format("Image:{}", name), FString(line));
+				continue;
+			}
+			if (line.RemoveFromStart("labels "))
+			{
+				others.emplace_back(FString("Labels"), FString(line));
+				continue;
+			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
 		}
 		test::detail::AppendText(value, FString::Format("scale {}\n", FindSettingValue(Settings, "ScaleFactor")).View());
+		for (const auto& [name, text] : others)
+		{
+			test::detail::AppendText(Out.Add(name.View()), text.View());
+		}
 		return EBuildResult::Ok;
 	}
 
@@ -535,8 +589,48 @@ public:
 	}
 };
 
+// An embedded image's step (`image:<name>`): Header = "image <mount path>\n", then its record's Translate value Image:<name>
+// alone (the Texture builder's way, M9c decision 46) - never the intermediate.
+class CTranslatedImageBuilder final : public test::CTestBuilderBase
+{
+public:
+	CTranslatedImageBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(ImageBuilderName, "2e7b9d1f4a6c4e8b9d0f1a3c5e7b9d2f"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		const FStringView path = Context.GetAsset().MountPath;
+		const FStringView name = path.RightChop(path.FindLast('#') + 1u).RightChop(FStringView("image:").Len());
+		SBlobView blob;
+		switch (Context.GetIntermediate(FString::Format("Image:{}", name).View(), blob))
+		{
+			case EInputResult::Ok:
+				break;
+			case EInputResult::NotReady:
+				return EBuildResult::NeedInputs;
+			case EInputResult::Missing:
+			case EInputResult::Failed:
+			{
+				SDiagnostic diagnostic;
+				diagnostic.Severity = ESeverity::Error;
+				diagnostic.Message = "the test image builder has no image to read";
+				Context.Report(diagnostic);
+				return EBuildResult::Failed;
+			}
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, FString::Format("image {}\n", path).View());
+		test::detail::AppendBytes(header, blob.Bytes);
+		const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+		++GImageBuilds[FString(name)];
+		return EBuildResult::Ok;
+	}
+};
+
 CTranslatedMainBuilder GMainBuilder;
 CTranslatedPartBuilder GPartBuilder;
+CTranslatedImageBuilder GImageBuilder;
 
 reflect::SRegisterContext MakeRegisterContext ()
 {
@@ -665,6 +759,7 @@ protected:
 		ASSERT_TRUE(RegisterGameImporter(GUpstreamReaderImporter, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GMainBuilder, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
+		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GImageBuilder, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(test::GUpstreamTestBuilder, context));
 		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
 		ResetCounts();
@@ -708,6 +803,7 @@ protected:
 			(void)UnregisterGameImporter(GUpstreamReaderImporter);
 			(void)CBuilderRegistry::Get().Unregister(GMainBuilder);
 			(void)CBuilderRegistry::Get().Unregister(GPartBuilder);
+			(void)CBuilderRegistry::Get().Unregister(GImageBuilder);
 			(void)CBuilderRegistry::Get().Unregister(test::GUpstreamTestBuilder);
 		}
 #if FRT_WITH_DEV_TOOLS
@@ -1238,6 +1334,148 @@ TEST_F(BuildServiceTranslateTest, ASourceEditTranslatesAgainAndAStepWhoseInterme
 	EXPECT_EQ(GTranslateRuns.load(), 1u);
 	EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
 	EXPECT_TRUE(HeaderTextOf(Parts[1]).Contains("\npart alpha, edited\n")) << HeaderTextOf(Parts[1]).CStr();
+}
+
+// The cross-piece review's texture-2: a step keys only the Translate values its builder reads (IsDeclaredValue). The ship gains
+// two embedded images (image:Sail and image:Flag, whose values Image:Sail and Image:Flag the image builder reads alone) and a
+// label table (Labels, which no builder reads). Repainting one image - the intermediate's bytes unchanged - translates again
+// and rebuilds that image alone: the record, its parts and the other image are state hits. An edit of the intermediate with
+// equal images rebuilds the record and its parts and no image; an edit of the label table alone rebuilds nothing. A warm start
+// over it is a main-thread state hit for every step (DeclaredFromEntry keys as the worker did). Seen failing at 290572ee
+// (every step keyed every value): the repaint rebuilt the record, both parts and the other image; the intermediate's edit
+// both images; the label table's edit every step.
+TEST_F(BuildServiceTranslateTest, AStepKeysOnlyTheTranslateValuesItsBuilderReads)
+{
+	const auto write = [this] (FStringView Sail, FStringView Part, FStringView Labels)
+	{
+		WriteContent("Моделі/Корабель.tlate", FString::Format("part {}\nbin Корабель дані.tdat\ntexture Зонд.png\nimage Sail {}\n"
+			"image Flag прапор 1\nlabels {}\n", Part, Sail, Labels).View());
+	};
+	write("вітрило 1", "alpha", "мітки 1");
+	StartRegistry();
+	const SAssetId64 sail = IdOf(FString::Format("{}#image:Sail", ShipPath).View());
+	const SAssetId64 flag = IdOf(FString::Format("{}#image:Flag", ShipPath).View());
+	ASSERT_TRUE(sail.IsValid() && flag.IsValid()) << "the premise: the two embedded images' sub-assets";
+	const std::vector<SAssetId64> steps { Ship, Parts[0], Parts[1], sail, flag };
+	const auto buildAll = [&] (CBuildService& Service)
+	{
+		for (const SAssetId64 id : steps)
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	};
+	{
+		CBuildService& cold = MakeService();
+		buildAll(cold);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 2u);
+		EXPECT_TRUE(HeaderTextOf(sail).EndsWith("вітрило 1")) << HeaderTextOf(sail).CStr();
+		EXPECT_FALSE(HeaderTextOf(Ship).Contains("вітрило")) << "no image in the intermediate";
+		EndServices();
+	}
+
+	// One image repainted: its step alone builds again.
+	write("вітрило 2", "alpha", "мітки 1");
+	Rescan({ ShipPath });
+	{
+		CBuildService& repainted = MakeService();
+		buildAll(repainted);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u) << "the intermediate did not change";
+		EXPECT_EQ(ImageBuildsOf("Sail"), 1u);
+		EXPECT_EQ(ImageBuildsOf("Flag"), 0u) << "its own value did not change";
+		EXPECT_TRUE(HeaderTextOf(sail).EndsWith("вітрило 2")) << HeaderTextOf(sail).CStr();
+		EndServices();
+	}
+
+	// The intermediate edited, the images as they were: the record and its parts build again, no image.
+	write("вітрило 2", "alpha, edited", "мітки 1");
+	Rescan({ ShipPath });
+	{
+		CBuildService& edited = MakeService();
+		buildAll(edited);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 0u);
+		EXPECT_TRUE(HeaderTextOf(Parts[0]).Contains("\npart alpha, edited\n")) << HeaderTextOf(Parts[0]).CStr();
+		EndServices();
+	}
+
+	// The label table alone: nothing builds again.
+	write("вітрило 2", "alpha, edited", "мітки 2");
+	Rescan({ ShipPath });
+	{
+		CBuildService& labelled = MakeService();
+		buildAll(labelled);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 0u);
+		EndServices();
+	}
+
+	// A warm start: each of the five steps and the Translate step a main-thread state hit, no step on a worker.
+	CBuildService& warm = MakeService();
+	for (const SAssetId64 id : steps)
+	{
+		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(warm, id).CStr();
+	}
+	EXPECT_EQ(warm.GetCounters().StateHits, 6u);
+	EXPECT_EQ(warm.GetCounters().Steps, 0u) << "no step on a worker";
+	EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 0u);
+}
+
+// The XF3 review's plan lens 1: an image step keys its own Image value alone (texture-2), so the same image in several records -
+// a kit's shared atlas, a library's material each .blend composes - gave their image steps one StaticKey, whose DDC manifest
+// keeps 4 input sets, each naming its own record's Translate step as the Upstream input it was judged by: a fresh BuildState
+// over the same DDC (another worktree, a branch switched back) missed for a fifth record and rebuilt its image, evicting
+// another's set. A step that keys no intermediate keys its record now (MakeKeyBlob's Declared "Record"): five records, five
+// StaticKeys, and the fresh start builds no image. Seen failing at 9e40e7e6: one StaticKey for the five, and the fresh start
+// built the atlas again.
+TEST_F(BuildServiceTranslateTest, TheSameEmbeddedImageInFiveRecordsKeysEachRecordsImageStepApart)
+{
+	std::vector<SAssetId64> atlases;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		WriteContent(FString::Format("Набір/Ящик {}.tlate", i).View(), FString::Format("part ящик {}\nimage Atlas атлас 1\n", i).View());
+	}
+	StartRegistry();
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		atlases.push_back(IdOf(FString::Format("/Project/Набір/Ящик {}.tlate#image:Atlas", i).View()));
+		ASSERT_TRUE(atlases.back().IsValid()) << i;
+	}
+	const auto buildAll = [&] (CBuildService& Service)
+	{
+		for (const SAssetId64 id : atlases)
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	};
+	{
+		CBuildService& cold = MakeService();
+		buildAll(cold);
+		EXPECT_EQ(ImageBuildsOf("Atlas"), 5u);
+		EndServices();
+	}
+	std::vector<hash::SContentHash> keys;
+	for (const SBuildStateEntry& entry : ReadEntries())
+	{
+		if (entry.Step.Builder == FStringView(ImageBuilderName)
+			&& std::find(keys.begin(), keys.end(), entry.StaticKey) == keys.end())
+		{
+			keys.push_back(entry.StaticKey);
+		}
+	}
+	EXPECT_EQ(keys.size(), 5u) << "a StaticKey per record";
+
+	// A fresh BuildState over the same DDC: each record's image a DDC hit.
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec)) << ec.message();
+	ResetCounts();
+	CBuildService& fresh = MakeService();
+	buildAll(fresh);
+	EXPECT_EQ(ImageBuildsOf("Atlas"), 0u) << "built again: a manifest shared by the five lost a record's input set";
 }
 
 TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtAPathItProbedEachTranslateAgain)

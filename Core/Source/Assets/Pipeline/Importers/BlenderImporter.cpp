@@ -264,15 +264,18 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
  *   ImporterUnavailable with IMP010, a warning, DescribeToolUnavailable's text;
  * - the label index (decision 29; ToolLabelIndex.h), through the registry's tree cache's DDC (none: a miss), under the key
  *   the build service writes at the Translate's commit: the importer's AnalyzeVersion, the Translate row's version, the export
- *   script's hash (the status's), the settings' AnalyzeHash as the registry hands it (the folder's filter hash folded in) and
+ *   script's hash (the status's), the settings' own AnalyzeHash (the registry hands a tool importer's Analyze the hash without
+ *   the folder's filter hash its stamp folds in: the Types filter and Validation act on the result, never on the labels), the
+ *   file's mount path (a moved or renamed .blend resolves its relative paths elsewhere: it misses, and is exported again) and
  *   the file's stat as read. A hit is one only while every Build:File input the entry records has the stat it was exported
  *   with, and every input that was missing is missing still (stats: "verify locally"; through the registry's mount table, in
  *   which an input of a mount the table no longer has is a miss); a pass-through image's source is not checked, since its
  *   content never changes the labels. A hit gives the record the label table's tags (the model facts),
  *   sub-entries, edges and companions, its diagnostics, and per reported input that is no pass-through image's source an
  *   upstream Build | Declared edge ("Blender.Inputs.<n>") from the record and from each sub-entry with a build when an
- *   importer claims its file (a linked .blend, a texture whose pixels entered the export), else a companion (a cache, a
- *   missing file): either way its edit reloads what is held of the model (FindLabels);
+ *   importer claims its file's extension (a linked .blend, a texture whose pixels entered the export; a missing one too, its
+ *   edge unresolved until the file appears), else a companion (a cache, any file no importer claims, there or missing):
+ *   either way its edit reloads what is held of the model (FindLabels);
  * - a miss of an available tool is LabelsPending (decision 30): no sub-entries, the facts BlenderVersion alone, and the
  *   registry keeps the labels the record had; an unavailable tool's miss is no sub-entries (decision 37);
  * - a file saved by a newer Blender than the located one is a warning (decision 33): the export may lose data.
@@ -386,8 +389,8 @@ private:
 		{
 			return false;
 		}
-		const hash::SContentHash key = MakeToolLabelKey(GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash, Stat.Identity,
-			Stat.Size, Stat.LastWriteTime);
+		const hash::SContentHash key = MakeToolLabelKey(GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash,
+			In.FileMountPath.View(), Stat.Identity, Stat.Size, Stat.LastWriteTime);
 		SToolLabelRecord record;
 		if (!ReadToolLabels(*store, key, record))
 		{

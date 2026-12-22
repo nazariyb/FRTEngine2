@@ -283,10 +283,11 @@ void LogToolLine (FStringView Tool)
 /**
  * Decision 38's availability watch, in the asset tick: one integer compare (CExternalTools::GetGeneration) while nothing
  * changed. When the generation moved, the pending-label resolver asks each tool its commits met for its status (located
- * already: never a locate); every tool whose availability differs from the one the resolver last saw - here, or at a
- * record's commit, so the baseline is what the records were compared with, never the status when the tool's line was logged
- * - has the records of every importer that runs it analyzed again, now with the tool's new answer: a .blend becomes
- * ImporterUnavailable, or is analyzed again with its tool. A record that commits later with the other availability's status
+ * already: never a locate); every tool whose availability, or reason for being unavailable (the cross-piece review's
+ * unavailable-2: IMP010's text), differs from the one the resolver last saw - here, or at a record's commit, so the baseline
+ * is what the records were compared with, never the status when the tool's line was logged - has the records of every
+ * importer that runs it analyzed again, now with the tool's new answer: a .blend becomes ImporterUnavailable, is analyzed
+ * again with its tool, or gets the new reason's IMP010. A record that commits later with the other availability's status
  * is analyzed again by the resolver itself. A tool no record named yet is left alone: its records, when they come, are
  * analyzed with its answer then. A Reconfigure and a tool that could not start (decision 18) are what move it while a host
  * runs.

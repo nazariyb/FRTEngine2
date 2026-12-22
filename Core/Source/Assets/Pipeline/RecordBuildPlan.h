@@ -19,9 +19,14 @@
  * before it, each for an importer that runs an external tool (GetExternalTool), which only such importers' records meet:
  * - an ImporterUnavailable record (decision 37: its tool is missing on this machine) has no build for its main asset or any
  *   sub-asset: bNoBuild, with IMP010's text (DescribeToolUnavailable) - registered, explained, never built, never dropped;
- *   once the tool is available again and until the record's re-analysis (decision 38) commits, the text says that instead;
+ *   once the tool is available again and until the record's re-analysis (decision 38) commits, the text says that instead,
+ *   or that the file's broken meta, which has no last good copy, blocks that re-analysis until it is fixed (§4.6; the
+ *   cross-piece review's unavailable-4; the registry's own test, IsImportBlockedByMeta). `assets status` prints this text
+ *   for each such record;
  * - a LabelsPending record that has no sub-entries (decision 30: a first import whose labels wait for the tool's export)
- *   is not planned yet: bNotYet, the plan answers Building, and the build service escalates the record's Translate step.
+ *   is not planned yet: bNotYet, the plan answers Building, and the build service escalates the record's Translate step -
+ *   unless its broken meta blocks the re-analysis its labels wait for (IsImportBlockedByMeta; the XF3 review's Codex 2):
+ *   then it fails with a text naming the meta, neither bNoBuild nor bNotYet.
  * A row with no implementation in this build (the build meaning of ImporterUnavailable, decision 36) is bNoBuild with
  * the text it always had. Main thread or any thread that holds View.
  */
@@ -39,6 +44,7 @@ struct SRecordBuildPlan
 	FString Failure;
 	bool bNoBuild = false;   // never built here: no implementation in this build, or an ImporterUnavailable record (IMP010)
 	bool bNotYet = false;    // not planned yet: a LabelsPending record without sub-entries waits for its labels (Building)
+	                         // (not one whose broken meta blocks its re-analysis: that one fails, see the file comment)
 };
 
 /**
@@ -48,4 +54,13 @@ struct SRecordBuildPlan
  * for it.
  */
 [[nodiscard]] FRT_CORE_API bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAssetData& Data, SRecordBuildPlan& Out);
+
+/**
+ * The plan of the (sub)asset Asset as the build service plans it (MakePlan): GetRecordBuildPlan over the asset record it
+ * belongs to (CRegistryView::GetOwner; Asset itself for a file's record). A sub-entry's own record holds neither its file's
+ * import status nor the record's sub-entries, so a plan of it would miss an ImporterUnavailable record's IMP010 (log decision
+ * 46.2: `assets build` of a query naming only sub-assets of such a .blend). False, with Out's Failure, when Asset belongs to
+ * no asset record.
+ */
+[[nodiscard]] FRT_CORE_API bool GetAssetBuildPlan (const CRegistryView& View, SRecordId Asset, SRecordBuildPlan& Out);
 }

@@ -665,7 +665,8 @@ protected:
 	/**
 	 * The label index's key of the source at MountPath as the tool importer's Analyze computes it (decision 29): its
 	 * AnalyzeVersion, the Translate row's version, the tool script's hash, the AnalyzeHash its Analyze sees (the rules' settings
-	 * hash with the folder's analyze filter hash folded in, as the registry hands it) and the file's stat now.
+	 * hash alone: the registry hands a tool importer's Analyze the hash without the folder's analyze filter hash, XF3's
+	 * unavailable-1), the file's mount path (XF3's labels-1) and its stat now.
 	 */
 	[[nodiscard]] hash::SContentHash ExpectedLabelKey (FStringView MountPath) const
 	{
@@ -676,13 +677,13 @@ protected:
 		SFileFacts facts;
 		facts.Type = reflect::core_types::Get().Raw;
 		const SEffectiveFileSettings settings = rules.ResolveFile(*scope, MountPath, facts, false);
-		const uint64 analyzeHash = settings.Settings.AnalyzeHash ^ rules.GetAnalyzeFilterHash(*scope);
+		const uint64 analyzeHash = settings.Settings.AnalyzeHash;
 		SBuilderKeyVersion version;
 		EXPECT_TRUE(FindTranslateKeyVersion(ToolTranslateBuilderName, version));
 		const std::optional<std::filesystem::path> path = Registry->GetMounts().FromMountPath(MountPath);
 		const std::optional<platform::SFileStat> stat = path ? platform::Stat(*path) : std::nullopt;
 		EXPECT_TRUE(stat.has_value());
-		return MakeToolLabelKey(GToolImporter.GetInfo().AnalyzeVersion, version, Tool.GetIdentity().ScriptHash, analyzeHash,
+		return MakeToolLabelKey(GToolImporter.GetInfo().AnalyzeVersion, version, Tool.GetIdentity().ScriptHash, analyzeHash, MountPath,
 			stat ? stat->Identity : platform::SFileIdentity {}, stat ? stat->Size : 0u, stat ? stat->LastWriteTime : 0);
 	}
 

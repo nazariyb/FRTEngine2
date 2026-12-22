@@ -102,10 +102,15 @@ class CWorkerPool;
  *   "<Name> <Version>" to ToolVerdicts.txt (CDerivedDataCache::AppendToolVerdict), as a -Ddc:Verify difference does; a tool
  *   that is not deterministic, or whose identity is listed there, writes local-only records (bDeterministic false).
  * - The label index (decision 29): each successful commit of a tool step writes the record Model.Blender's Analyze looks up
- *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's stat), before the
- *   translate-ready hook hears of it.
+ *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's mount path and stat), before
+ *   the translate-ready hook hears of it.
  * - A LabelsPending record without labels (decision 30) plans nothing yet: Ensure answers Building and asks for its Translate
- *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed.
+ *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed - or, once
+ *   that step succeeded for the file's stat and settings as the registry holds them and for its inputs as they are on disk,
+ *   and nothing will analyze the record again (the hook was told, the registry is idle, and the record changed since or no
+ *   hook is installed), with "its export succeeded but its labels were not found by its re-analysis" (the cross-piece
+ *   review's N1: a label miss that persists). A LabelsPending record that kept the labels of an earlier export plans from
+ *   them meanwhile, and fails so too once such a miss persists. A Retry of the record exports it once more.
  *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
@@ -296,6 +301,19 @@ public:
 	 * the scheduler resolves a step runs it at the next commit point outside that. Null removes it. Main thread.
 	 */
 	void SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook);
+	/**
+	 * What the pending-label resolver (CPendingLabels) tells and asks of the record a persistent label miss is judged by (the
+	 * cross-piece review's N1; the XF3 review's label lens 1). IsLabelExportStale: whether the last Translate commit of the
+	 * asset record Record that wrote the label index is no longer the export of the file and its inputs as they are - the
+	 * file's stat or the record's AnalyzeStamp moved, an input it read was saved or removed since, or one it found missing
+	 * was created - so a re-analysis that missed its labels asks for its export again instead of being a miss that
+	 * persists; false when none is recorded (a Retry or ForgetLabelExport dropped it, or no commit wrote the index) or it is
+	 * still current. Stats the export's inputs. ForgetLabelExport: the record committed with its labels (no LabelsPending),
+	 * so that export is no longer what its plans are judged by: a later pending state at the same stat waits for a later
+	 * export. Main thread.
+	 */
+	[[nodiscard]] bool IsLabelExportStale (SAssetId64 Record) const;
+	void ForgetLabelExport (SAssetId64 Record);
 	/**
 	 * The version of the external tool whose export Record's Translate result was built from, as BuildState last recorded it
 	 * (M9c decision 41, [32]): the "Version" field of the "Tool" record (MakeKeyBlob, decision 23) in the KeyBlob of the

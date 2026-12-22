@@ -2,7 +2,7 @@
 // implementation and no unavailable one does; a game importer's row (M6 decision 2) is implemented by its module's
 // importer, so FindAssetImporter finds it and its files are analyzed, never recorded ImporterUnavailable; AnalyzeFile
 // sets the import status (Analyzed, AnalyzeFailed with the record kept, ImporterUnavailable, NotAnalyzed without an
-// importer); AppendRecordUpsert writes the whole record - provisional id, importer, AnalyzeStamp, the rules' cook rule,
+// importer; an importer's own ImporterUnavailable is kept only when it runs an external tool); AppendRecordUpsert writes the whole record - provisional id, importer, AnalyzeStamp, the rules' cook rule,
 // chunk and labels - and replaces the file's Analyze problems per subject; and what the importers produce commits into
 // the registry store, each record under its committed meta's GUID, with every edge and companion resolved.
 #include <gtest/gtest.h>
@@ -247,6 +247,73 @@ TEST(AssetImporterTest, AnalyzeFileKeepsTheImportersImporterUnavailableAndTheUps
 	EXPECT_EQ(unimplemented.RecordUpserts[0].AnalyzeStamp, 0u);
 }
 #endif
+
+namespace
+{
+// A game importer that runs no external tool and sets ImporterUnavailable itself, then fails (a module's way of saying "cannot
+// import here", or a delegation to Model.Blender's Analyze on a machine without Blender): not its status to set.
+constexpr FStringLiteral ClaimsUnavailableExtensions[] = { ".claimsunavailable" };
+
+class CClaimsUnavailableImporter final : public IAssetImporter
+{
+public:
+	CClaimsUnavailableImporter ()
+	{
+		Desc.Name = "Test.ClaimsUnavailable";
+		Desc.Extensions = ClaimsUnavailableExtensions;
+		Desc.AnalyzeVersion = SGuid { { 0x7c, 0x13, 0x5e, 0xa2, 0x48, 0x0f, 0x4d, 0x91, 0xb6, 0x2a, 0x83, 0xd4, 0x1e, 0x67, 0xc0, 0x59 } };
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	[[nodiscard]] const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& Out) const override
+	{
+		Out.Status = EImportStatus::ImporterUnavailable;
+		return false;
+	}
+
+private:
+	SImporterDesc Desc {};
+};
+}
+
+// The cross-piece review's layering-2: AnalyzeFile keeps an ImporterUnavailable only from an importer that runs an external tool
+// (decision 37's machine meaning); a game importer with no tool that sets it and fails is AnalyzeFailed with the usual error, as
+// before M9c, never a record that the registry shows unavailable while GetRecordBuildPlan plans its builds. Seen failing at
+// 290572ee (AnalyzeFile kept any importer's ImporterUnavailable): the status stayed ImporterUnavailable, AnalyzeFile returned
+// true and no error was added.
+TEST(AssetImporterTest, AnImporterWithoutAToolThatSetsImporterUnavailableIsAnalyzeFailed)
+{
+	CClaimsUnavailableImporter importer;
+	reflect::SRegisterContext context;
+	context.ModuleName = "Core-Test.ClaimsUnavailable";
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = 0x3Cu;
+	}
+	ASSERT_TRUE(RegisterGameImporter(importer, context));
+	struct SUnregister
+	{
+		const IAssetImporter& Importer;
+		~SUnregister () { (void)UnregisterGameImporter(Importer); }
+	} unregister { importer };
+	const CImporterTree tree("ClaimsUnavailable");
+	tree.Write("Модулі/Файл.claimsunavailable", "bytes");
+	const CMountTable mounts = tree.Resolve();
+	const std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), "/Project/Модулі/Файл.claimsunavailable");
+	ASSERT_TRUE(input.has_value());
+	ASSERT_EQ(FindAssetImporter(importer.GetInfo()), &importer);
+	ASSERT_TRUE(GetExternalTool(importer.GetInfo()).IsEmpty()) << "the case's premise: no tool";
+
+	SAnalyzeResult result;
+	EXPECT_FALSE(AnalyzeFile(*input, MakeSettings(&importer.GetInfo()), result));
+	EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Error);
+	EXPECT_TRUE(result.Diagnostics[0].Message.Contains("could not analyze the file")) << result.Diagnostics[0].Message.CStr();
+}
 
 TEST(AssetImporterTest, FromMountNeverLeavesTheMountAndSpellsTheMountItsOwnWay)
 {

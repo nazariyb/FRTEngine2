@@ -1,8 +1,10 @@
 #include "Assets/Pipeline/RecordBuildPlan.h"
 
+#include <optional>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -33,11 +35,25 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 			&& GetTables(View).Assets.ImportStatus[Record.Value] == EImportStatus::ImporterUnavailable)
 		{
 			// The record says what Analyze found. A tool available again (a Reconfigure, a later start) has its re-analysis on
-			// its way (decision 38); until it commits, the record still has no build, and its text says why - never empty.
+			// its way (decision 38); until it commits, the record still has no build, and its text says why - never empty. A
+			// broken meta with no last good copy blocks that re-analysis until the meta is fixed (the cross-piece review's
+			// unavailable-4; IsImportBlockedByMeta, the registry's own test: a METAS copy that does not read or parse Ok is
+			// none), so the text names the meta instead of promising a re-analysis that never comes.
 			const SToolStatus status = CExternalTools::Get().GetStatus(tool);
-			const FString why = status.bAvailable
-				? FString::Format("analyzed while {} was unavailable; {} is available now, and the record waits for its re-analysis", tool, tool)
-				: DescribeToolUnavailable(status);
+			FString why;
+			if (!status.bAvailable)
+			{
+				why = DescribeToolUnavailable(status);
+			}
+			else if (IsImportBlockedByMeta(View, Data.MountPath))
+			{
+				why = FString::Format("analyzed while {} was unavailable; {} is available now, but its meta {}.meta is broken and has no last "
+					"good copy, which blocks its re-analysis until the meta is fixed", tool, tool, Data.MountPath);
+			}
+			else
+			{
+				why = FString::Format("analyzed while {} was unavailable; {} is available now, and the record waits for its re-analysis", tool, tool);
+			}
 			Out.Failure = FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why);
 			Out.bNoBuild = true;
 			return false;
@@ -46,6 +62,15 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 		View.ForEachSubEntry(Record, [&bHasSubEntries] (SRecordId /*Sub*/) { bHasSubEntries = true; });
 		if (HasAnyFlags(Data.Flags, ERecordFlags::LabelsPending) && !bHasSubEntries)
 		{
+			if (IsImportBlockedByMeta(View, Data.MountPath))
+			{
+				// Its labels wait for a re-analysis after its export, which its broken meta blocks until it is fixed (§4.6; the XF3
+				// review's Codex 2: a file first seen with a broken meta that salvaged its GUID): waiting would wait for good, so the
+				// plan fails, naming the meta.
+				Out.Failure = FString::Format("its labels are pending, but its meta {}.meta is broken and has no last good copy, which "
+					"blocks its re-analysis until the meta is fixed", Data.MountPath);
+				return false;
+			}
 			Out.Failure = FString::Format("its labels are pending: {} waits for its {} export", Data.MountPath, tool);
 			Out.bNotYet = true;
 			return false;
@@ -72,5 +97,20 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 	});
 	GetImporterBuilds(*importer, Out.Analysis, Out.Builds);
 	return true;
+}
+
+bool GetAssetBuildPlan (const CRegistryView& View, SRecordId Asset, SRecordBuildPlan& Out)
+{
+	// The asset record the (sub)asset belongs to, as MakePlan resolves it (BuildService.cpp): its file's status and its
+	// sub-entries are that record's.
+	const SRecordId owner = View.GetOwner(Asset);
+	SAssetData data;
+	if (!View.GetRecord(owner, data))
+	{
+		Out = SRecordBuildPlan {};
+		Out.Failure = FString("it belongs to no asset record");
+		return false;
+	}
+	return GetRecordBuildPlan(View, owner, data, Out);
 }
 }

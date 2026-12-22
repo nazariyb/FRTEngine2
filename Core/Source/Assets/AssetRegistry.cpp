@@ -106,9 +106,13 @@ namespace
 /**
  * M9c decision 38, for one conversion chunk: whether a stored record was analyzed with another availability of the external
  * tool its importer runs than the tool has now - ImporterUnavailable while the tool is available, or Analyzed while it is
- * missing (an AnalyzeFailed record failed for its own bytes, and stays) - so the scan's fast path does not skip it. The
- * answer per importer is cached by the view's interned importer name (one FindImporter and one status per importer and
- * chunk); an importer without a tool never asks a tool's status, so a scan that meets no such record locates no tool.
+ * missing (an AnalyzeFailed record failed for its own bytes, and stays) - so the scan's fast path does not skip it. While the
+ * tool is missing, an ImporterUnavailable record takes the slow path too (the cross-piece review's unavailable-2): its stamp's
+ * tool term holds the Reason it was analyzed with (MakeRecordAnalyzeStamp), and the slow path's stamp compare analyzes it
+ * again only when the tool is missing for another reason now, so its IMP010 text follows; one missing for the same reason
+ * pays the rules' resolution and nothing else. The answer per importer is cached by the view's interned importer name (one
+ * FindImporter and one status per importer and chunk); an importer without a tool never asks a tool's status, so a scan that
+ * meets no such record locates no tool.
  */
 class CToolTerms
 {
@@ -129,7 +133,7 @@ public:
 			it = Terms.insert(Terms.end(), std::pair<const char*, int8>(key, term));
 		}
 		return (it->second == 1 && Stored.ImportStatus == EImportStatus::ImporterUnavailable)
-			|| (it->second == 0 && Stored.ImportStatus == EImportStatus::Analyzed);
+			|| (it->second == 0 && (Stored.ImportStatus == EImportStatus::Analyzed || Stored.ImportStatus == EImportStatus::ImporterUnavailable));
 	}
 
 private:
@@ -623,7 +627,18 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 			AnalyzeHook(request.Path);   // Core-Test: code of a test module running inside Analyze (SetAnalyzeHookForTest)
 		}
 		SAnalyzeResult result;
+		// The label index's key (a tool importer's Analyze, M9c decision 29) takes the settings' own AnalyzeHash (the cross-piece
+		// review's unavailable-1): ConvertBatch folded the folder's analyze filter hash into the request's for the stamp, but the
+		// Types filter and Validation act on Analyze's result below (RemoveSubEntries, ApplyValidation) and never on the labels,
+		// and with the fold an edit of either - the documented `Validation: { IMP010: Info }` included - missed every labelled
+		// record's entry, which emptied it on a machine without the tool. So a tool importer is handed the hash without the fold;
+		// every other importer the stamp's, as before (the CSV importer's tree key is the record's stamp, by which the Data
+		// Browser reads it).
+		const uint64 filterUnfold = request.Settings.Importer != nullptr && !GetExternalTool(*request.Settings.Importer).IsEmpty()
+			? Rules.GetAnalyzeFilterHash(*request.Scope) : 0u;
+		request.Settings.Settings.AnalyzeHash ^= filterUnfold;
 		(void)AnalyzeFile(*input, request.Settings, result);
+		request.Settings.Settings.AnalyzeHash ^= filterUnfold;   // the stamp's again
 		result.bSourceChanged = result.bSourceChanged || (!KeepsChanging.IsEmpty() && request.Path == KeepsChanging);
 		++outcome.Analyzed;
 		outcome.EngineAnalyzed += mount.Kind == EMountKind::Engine ? 1u : 0u;
@@ -658,6 +673,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		}
 		settings.Settings.AnalyzeHash = request.Settings.Settings.AnalyzeHash;   // with the filter hash ConvertBatch folded in
 		const bool bTypeIncluded = Rules.IsTypeIncluded(scope, result.Type);
+		const bool bLabelsUnknown = AreLabelsUnknown(result);   // before the filter, which may remove labels Analyze knew
 		RemoveSubEntries(result, request.Path, [&] (reflect::TypeId Type) { return Rules.IsTypeIncluded(scope, Type); });
 		std::optional<SDeferredGather> deferred;
 		if (result.bComputedTagsDeferred && result.DeferredTree != nullptr && bTypeIncluded)
@@ -666,7 +682,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		}
 		if (meta != nullptr)
 		{
-			ApplySubAssetOverrides(result, *input, *meta, Rules.GetMetaProvenance(scope, request.Path));
+			ApplySubAssetOverrides(result, *input, *meta, Rules.GetMetaProvenance(scope, request.Path), bLabelsUnknown);
 		}
 		for (SDiagnostic& diagnostic : result.Diagnostics)
 		{
@@ -1019,8 +1035,9 @@ SConversion ConvertBatch (SConvertInput& In)
 			}
 			const bool bMetaBytesChanged = meta != nullptr && (metaState == EScanFileState::New || metaState == EScanFileState::Changed);
 			// M9c decision 38: last, so only a file that would take the fast path pays for it - a record of an importer that runs
-			// an external tool, analyzed with the tool's other availability, takes the slow path, where its stamp's tool term
-			// analyzes it again: a scan re-analyzes such a file when its tool appears or goes, and no other file.
+			// an external tool, analyzed with the tool's other availability (or ImporterUnavailable while the tool is still
+			// missing: unavailable-2), takes the slow path, where its stamp's tool term analyzes it again: a scan re-analyzes
+			// such a file when its tool appears or goes, or is missing for another reason, and no other file.
 			if (!bStatChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord && !bMetaBytesChanged
 				&& !toolTerms.Differs(*stored))
 			{
@@ -1522,6 +1539,32 @@ SConversion ConvertBatch (SConvertInput& In)
 
 
 // ---------------- The service ----------------
+
+bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath)
+{
+	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
+	return stored && stored->Record.IsValid() && stored->MetaState == EMetaState::Broken && HasMetaGivenGuid(*stored, MountPath)
+		&& ReadLastGoodMeta(View, *stored, MountPath) == nullptr;
+}
+
+bool ReadLastGoodMetaOf (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out)
+{
+	// The file's row first (a hash lookup): only a meta committed Broken or lost has a last good one to read.
+	const std::optional<uint32> row = View.FindFileExact(MountPath);
+	SFileData file;
+	if (!row || !View.GetFile(*row, file) || (file.MetaState != EMetaState::Broken && file.MetaState != EMetaState::MissingMeta))
+	{
+		return false;
+	}
+	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
+	const std::shared_ptr<const SReadMeta> lastGood = stored ? ReadLastGoodMeta(View, *stored, MountPath) : nullptr;
+	if (lastGood == nullptr)
+	{
+		return false;
+	}
+	Out = lastGood->Parse;
+	return true;
+}
 
 void AddRecordChanges (std::span<const SRecordChange> Changes, SAssetChangeSet& Out)
 {
@@ -4429,7 +4472,7 @@ uint32 CAssetRegistry::RequestAnalyzeImporter (FStringView Importer)
 	SImpl& impl = *Impl;
 	// While the snapshots load, a worker owns the store (SubmitLoad): its live view is not the owner thread's to walk. Nothing
 	// is asked then; the scan that follows the load puts every file through the conversion, whose tool term (CToolTerms)
-	// analyzes again each record of the other availability.
+	// analyzes again each record of the other availability, or of another unavailable reason.
 	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced || impl.bLoading || Importer.IsEmpty())
 	{
 		return 0u;
