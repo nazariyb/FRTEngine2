@@ -2610,9 +2610,9 @@ private:
 	 * A tool step that succeeded (a build, a DDC or BuildState hit) keeps the label index's record for its commit (decision
 	 * 29): keyed by the importer's AnalyzeVersion, the Translate row's version, the script hash of the identity its key holds
 	 * (the result's: RunTool checked they are one), the AnalyzeHash its record's Analyze sees, the source's mount path (where
-	 * the export resolved its relative references: labels-1) and its stat when it was read; holding the step's "Labels" value (the build's, else its stored record's) and its Build:File inputs' stamps
-	 * (a pass-through image's source is no Build:File input). None for a step whose Translate writes no Labels value. A hit's
-	 * value is the one TakeHitLabels read.
+	 * the export resolved its relative references: labels-1) and its stat when it was read; holding the step's "Labels" value
+	 * (the build's, else its stored record's) and its Build:File inputs' stamps (a pass-through image's source is no
+	 * Build:File input). None for a step whose Translate writes no Labels value. A hit's value is the one TakeHitLabels read.
 	 */
 	void NoteLabels ()
 	{
