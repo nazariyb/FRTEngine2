@@ -47,8 +47,10 @@
  *   first (labels-2: a header read and its inputs' stats, never the tool), so a record adopted from a snapshot whose input
  *   changed since its export is pending too; then every held record is asked, and the build service and the registry are
  *   pumped until none is still waiting - each one's export failed, or its re-analysis committed - so a cook never sees a
- *   .blend without sub-entries for want of an export, nor one whose labels its inputs' edits made stale. `assets scan`
- *   resolves nothing: the flag persists.
+ *   .blend without sub-entries for want of an export, nor one whose labels its inputs' edits made stale. An export whose
+ *   re-analysis still finds no labels (a label miss that persists: N1) is warned of once, naming the file, and counted
+ *   (LabelsNotFound); the build service's plans of the record then fail with the same words. `assets scan` resolves nothing:
+ *   the flag persists.
  *
  * Main thread (the registry's and the service's owner thread). The registry and the service outlive it; its destructor
  * withdraws the hook and the subscription.
@@ -69,6 +71,7 @@ struct SPendingLabelsCounters
 	uint64 Reconciled = 0u;   // RequestAnalyze calls for records committed with the other availability's status
 	uint64 InputsChanged = 0u;    // RequestAnalyze calls for tool records whose input's file changed (labels-2)
 	uint64 Rechecked = 0u;        // records ResolveNow asked to analyze again before it resolved (labels-2)
+	uint64 LabelsNotFound = 0u;   // exports whose re-analysis still found no labels for the stat (N1), each warned of once
 };
 
 class FRT_CORE_API CPendingLabels
@@ -88,7 +91,7 @@ public:
 	 * input changed since its export is a miss, pending now). Then every LabelsPending record the registry holds is asked
 	 * (Tick), and the build service and the registry are pumped until none is still waiting - its export failed, or its
 	 * re-analysis after the export committed (with its labels, or still without, the stat it was asked for unchanged: one
-	 * export per stat) - or TimeoutSeconds (negative: none) ran out.
+	 * export per stat, the miss warned of) - or TimeoutSeconds (negative: none) ran out.
 	 * An export that ended without a commit (cancelled) is asked again; when two rounds in a row move nothing and no request
 	 * is open, what still waits is given up. True when nothing waits.
 	 */

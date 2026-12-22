@@ -36,6 +36,9 @@
 //   a build or a cook, analyzes every Blender record again first, so a ship adopted from a snapshot whose library was edited
 //   since is exported again and gets the new labels; and in a live host the library's commit asks the ship's re-analysis
 //   (its upstream edge), which makes it pending at once;
+// - a label miss that persists after a Ready export (N1: the record evicted before each re-analysis): the resolver warns once
+//   and counts it, ResolveNow returns, and a blocking ensure of the record ends Failed with "its export succeeded but its
+//   labels were not found by its re-analysis" - with the resolver's hook and without one (AssetTool after its resolution);
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
 //   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
@@ -44,6 +47,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -78,6 +82,7 @@
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/PendingLabels.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/SlotApi.h"
@@ -356,6 +361,23 @@ protected:
 			exported.Inputs.push_back(std::move(path));
 		}
 		Tool.SetExport(ContentPath(ShipRelative), std::move(exported));
+	}
+
+	// The label index's key of the .blend at MountPath (Relative in the project's content) as Model.Blender's Analyze computes it
+	// now (decision 29): the settings' own AnalyzeHash (unavailable-1), the mount path (labels-1) and the file's stat.
+	[[nodiscard]] hash::SContentHash LabelKeyOf (FStringView MountPath, FStringView Relative) const
+	{
+		SBuilderKeyVersion version;
+		EXPECT_TRUE(FindTranslateKeyVersion(BlenderTranslateBuilderName, version));
+		const std::optional<platform::SFileStat> stat = platform::Stat(ContentPath(Relative));
+		EXPECT_TRUE(stat.has_value());
+		std::vector<SDiagnostic> ignored;
+		const std::shared_ptr<const SScanScope> scope = Registry->GetRules().OpenFolderScope(GetMountPathParent(MountPath), ignored);
+		EXPECT_NE(scope, nullptr);
+		const SEffectiveFileSettings settings = scope ? Registry->GetRules().ResolveFile(*scope, MountPath, {}, false) : SEffectiveFileSettings {};
+		return MakeToolLabelKey(FindImporter("Model.Blender")->AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash,
+			settings.Settings.AnalyzeHash, MountPath, stat ? stat->Identity : platform::SFileIdentity {}, stat ? stat->Size : 0u,
+			stat ? stat->LastWriteTime : 0);
 	}
 
 	// The latest BuildState entry of the Translate step of the model at ModelPath (services ended: their logs closed).
@@ -740,6 +762,92 @@ TEST_F(BlenderImporterTest, ALibrarysCommitInALiveHostMakesTheShipThatReadsItPen
 	EXPECT_EQ(ship.Subs.count(FString("image:Sail")), 0u) << ship.Describe().CStr();
 	EndAll();
 }
+
+namespace
+{
+// The cross-piece review's N1 stand-in for a label miss that persists: inside every Analyze of the ship (the registry's
+// SetAnalyzeHookForTest, on a worker), its label index record is deleted first, as a GC could between the export's commit
+// and the re-analysis - so the re-analysis never finds what the export wrote.
+struct SEvictShipLabels
+{
+	std::atomic<bool> bOn { false };
+	CDerivedDataCache* Ddc = nullptr;
+	hash::SContentHash Key;
+	std::atomic<uint32> Evicted { 0u };   // records there to delete
+};
+SEvictShipLabels GEvictShipLabels;
+
+void EvictShipLabels (FStringView MountPath)
+{
+	SToolLabelRecord record;
+	if (GEvictShipLabels.bOn.load(std::memory_order_acquire) && MountPath == ShipPath && ReadToolLabels(*GEvictShipLabels.Ddc, GEvictShipLabels.Key, record)
+		&& GEvictShipLabels.Ddc->DeleteRecord(CTreeCache::Bucket, GEvictShipLabels.Key))
+	{
+		GEvictShipLabels.Evicted.fetch_add(1u, std::memory_order_acq_rel);
+	}
+}
+}
+
+// The cross-piece review's N1: a first import whose export succeeds but whose re-analysis never finds the labels (the record
+// evicted before each Analyze of the ship) used to leave ResolveNow returning with no word, and every ensure of the record
+// Building for good (a re-plan of its Translate at every registry commit, a LoadNow spinning). Now the resolver warns once and
+// counts it (LabelsNotFound), and the build service's plan fails with the reason: EnsureNow ends Failed at once, with the
+// resolver's hook installed, and with no hook (AssetTool's cook and build after their resolution: a service of its own exports
+// again from its BuildState and asks no re-analysis). Seen failing with MakePlan's check removed (AreLabelsNotFound false, as
+// at 290572ee): both EnsureNow calls answered Building - the Translate settled Ready, nothing open to wait for - with no
+// failure to give.
+TEST_F(BlenderImporterTest, ALabelMissThatPersistsAfterAReadyExportFailsThePlanAndIsWarnedOnce)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending));
+	GEvictShipLabels.Ddc = &Ddc;
+	GEvictShipLabels.Key = LabelKeyOf(ShipPath, ShipRelative);
+	GEvictShipLabels.Evicted.store(0u);
+	GEvictShipLabels.bOn.store(true, std::memory_order_release);
+	struct SEvictOff
+	{
+		CAssetRegistry* Registry;
+		~SEvictOff ()
+		{
+			GEvictShipLabels.bOn.store(false, std::memory_order_release);
+			if (Registry != nullptr)
+			{
+				Registry->SetAnalyzeHookForTest(nullptr);
+			}
+		}
+	} evictOff { Registry.get() };
+	Registry->SetAnalyzeHookForTest(&EvictShipLabels);
+
+	CBuildService& service = StartService();
+	EXPECT_TRUE(Resolver->ResolveNow(60.0)) << "nothing waits once the export's re-analysis committed";
+	ASSERT_TRUE(Settle());
+	SRecordReading ship = Read(ShipPath);
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_TRUE(ship.Subs.empty()) << ship.Describe().CStr();
+	EXPECT_EQ(ShipExports(), 1u);
+	EXPECT_GE(GEvictShipLabels.Evicted.load(), 1u) << "the premise: the export's record evicted before its re-analysis";
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 1u) << "warned once";
+
+	const SAssetId64 id = IdOf(ShipPath);
+	EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	FString why;
+	EXPECT_TRUE(service.GetFailure(id, why));
+	EXPECT_TRUE(why.Contains("its export succeeded but its labels were not found by its re-analysis")) << why.CStr();
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 1u) << "warned once";
+	EXPECT_EQ(ShipExports(), 1u);
+	EndAll();
+
+	// No resolver, no hook: a service of its own exports again (a BuildState hit), and its next plan fails the same way.
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	why.Clear();
+	EXPECT_TRUE(next.GetFailure(id, why));
+	EXPECT_TRUE(why.Contains("its export succeeded but its labels were not found by its re-analysis")) << why.CStr();
+	EndAll();
+}
+
 
 // An input in another mount than the model's - a cache the /Project ship reads from /Engine - is checked through the registry's
 // own mount table (SAnalyzeContext::Mounts), with no process-wide table installed, as AssetTool and these registries run: its

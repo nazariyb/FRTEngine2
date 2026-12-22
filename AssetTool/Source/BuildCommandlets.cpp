@@ -13,7 +13,7 @@
  * record is analyzed again first (so one adopted from the snapshot whose linked library or texture changed since its export
  * waits for its labels too: the cross-piece review's labels-2), and a record whose labels wait (LabelsPending) is exported
  * and analyzed again, so its sub-assets are built too; its registry reads the run's DDC for the label index the export wrote
- * there. --retry is applied to the matching records before that, so a
+ * there. A record whose export succeeded but whose re-analysis still found no labels (N1) fails with that reason. --retry is applied to the matching records before that, so a
  * pending record's failed export is retried by the resolution, whose re-analysis gives it its labels. A (sub)asset of a
  * tool importer that has no build on this machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41)
  * fails with IMP010, as the cook does, instead of being skipped.

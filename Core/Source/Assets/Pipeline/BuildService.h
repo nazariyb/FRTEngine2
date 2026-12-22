@@ -102,10 +102,13 @@ class CWorkerPool;
  *   "<Name> <Version>" to ToolVerdicts.txt (CDerivedDataCache::AppendToolVerdict), as a -Ddc:Verify difference does; a tool
  *   that is not deterministic, or whose identity is listed there, writes local-only records (bDeterministic false).
  * - The label index (decision 29): each successful commit of a tool step writes the record Model.Blender's Analyze looks up
- *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's stat), before the
- *   translate-ready hook hears of it.
+ *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's mount path and stat), before
+ *   the translate-ready hook hears of it.
  * - A LabelsPending record without labels (decision 30) plans nothing yet: Ensure answers Building and asks for its Translate
- *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed.
+ *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed - or, once
+ *   that step succeeded for the file's stat and settings as the registry holds them and nothing will analyze the record
+ *   again (the hook was told, the registry is idle, and the record changed since or no hook is installed), with "its export
+ *   succeeded but its labels were not found by its re-analysis" (the cross-piece review's N1: a label miss that persists).
  *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the

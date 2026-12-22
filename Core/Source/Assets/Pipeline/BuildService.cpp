@@ -971,6 +971,7 @@ struct SStepOutcome
 	FString ToolCrash;
 	bool bToolAborted = false;
 	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;   // with Labels: the source's stat their key holds
 };
 
 struct SStepRun
@@ -1008,6 +1009,7 @@ struct SUpstreamCommit
 	FString ToolCrash;
 	bool bToolAborted = false;
 	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;
 };
 
 /**
@@ -2638,6 +2640,7 @@ private:
 		const hash::SContentHash key = MakeToolLabelKey(importer->AnalyzeVersion, version, Out.KeyedTool->ScriptHash, *LabelAnalyzeHash,
 			Plan.FileMountPath.View(), SourceStat->Identity, SourceStat->Size, SourceStat->LastWriteTime);
 		Out.Labels.emplace(key, SToolLabelRecord { std::move(*labels), Out.Entry.FileStamps });
+		Out.LabelSource = SourceStat;
 	}
 
 	// The outcome the run starts with: its step, and the last good output, which stays unless this run replaces it.
@@ -3209,6 +3212,23 @@ struct CBuildService::SImpl
 	// The tool records whose last Translate commit could not write the label index (CommitUpstreamRuns): EnsureTranslate settles
 	// on Failed for them, as the hook is told (decision 29).
 	std::set<SAssetId64> LabelIndexFailed;
+	/**
+	 * The cross-piece review's N1: per tool record, what its last Translate commit that wrote the label index was made from -
+	 * the source's stat its key holds and the AnalyzeStamp the step was built for - with the registry revision then, and
+	 * whether the translate-ready hook has been told of it (whose re-analysis a resolver asked at once). MakePlan's
+	 * AreLabelsNotFound reads it: such a record still LabelsPending when nothing more will analyze it has a label miss that
+	 * persists.
+	 */
+	struct SLabelExport
+	{
+		uint64 Size = 0u;
+		int64 LastWriteTime = 0;
+		platform::SFileIdentity Identity;
+		uint64 AnalyzeStamp = 0u;
+		uint64 Revision = 0u;
+		bool bTold = false;
+	};
+	std::map<SAssetId64, SLabelExport> LabelExports;
 	// SetTranslateReadyHook's hook, and the commits of tool Translate steps it has not been told of yet: told at the end of
 	// CommitUpstreamRuns, never inside the scheduler's resolve (ResolveDepth), where a hook that requests a step would
 	// re-enter the scheduler.
@@ -3331,6 +3351,30 @@ struct CBuildService::SImpl
 	};
 
 	/**
+	 * The cross-piece review's N1: whether the LabelsPending record Owner (no sub-entry: its plan waits) has a label miss that
+	 * persists - its last Translate commit wrote the label index for the file's stat and settings as the registry holds them
+	 * now (LabelExports: the same stat and AnalyzeStamp), and nothing will analyze it again: the hook was told of that commit
+	 * (a resolver asked its re-analysis then), the registry is idle (every analysis asked is committed) and the record changed
+	 * since the commit (that re-analysis landed) - or no hook is installed to ask one (AssetTool's cook and build after their
+	 * resolution, which analyzed it again already). An export of another stat or settings, or one whose re-analysis has not
+	 * committed yet, is no such miss.
+	 */
+	[[nodiscard]] bool AreLabelsNotFound (const CRegistryView& View, SRecordId Owner, const SAssetData& OwnerData) const
+	{
+		const auto exported = LabelExports.find(OwnerData.Id64);
+		if (exported == LabelExports.end() || !exported->second.bTold || !Desc.Registry->IsIdle()
+			|| (OwnerData.Revision <= exported->second.Revision && TranslateReadyHook))
+		{
+			return false;
+		}
+		const std::optional<uint32> fileRow = View.FindFileExact(OwnerData.MountPath.View());
+		SFileData file;
+		return fileRow && View.GetFile(*fileRow, file) && file.Size == exported->second.Size && file.MTime == exported->second.LastWriteTime
+			&& HasAllIdentity(file.Identity, exported->second.Identity)
+			&& GetTables(View).Assets.AnalyzeStamp[Owner.Value] == exported->second.AnalyzeStamp;
+	}
+
+	/**
 	 * The plan of the (sub)asset Id's step. Escalation (M9c decision 30): the priority of the request the plan is made for -
 	 * Ensure's, a determinism check's, the need's the scheduler resolves - with which a LabelsPending record that has no
 	 * labels yet (GetRecordBuildPlan's bNotYet: its plan waits, Building) asks for its Translate step (EnsureTranslate: the
@@ -3372,6 +3416,15 @@ struct CBuildService::SImpl
 			result.Failure = FString::Format("{}: {}", data.MountPath, recordPlan.Failure);
 			result.bNoBuild = recordPlan.bNoBuild;
 			result.bNotYet = recordPlan.bNotYet;
+			if (recordPlan.bNotYet && Escalation && AreLabelsNotFound(view, owner, ownerData))
+			{
+				// The cross-piece review's N1: its export succeeded for the file as it is, and its re-analysis did not find the
+				// labels (a label index key the reader computes otherwise, a record evicted in between): waiting would wait for
+				// good (and plan the Translate again at every registry commit), so the plan fails, saying so.
+				result.bNotYet = false;
+				result.Failure = FString::Format("{}: its export succeeded but its labels were not found by its re-analysis", data.MountPath);
+				return result;
+			}
 			if (recordPlan.bNotYet && Escalation)
 			{
 				// Decision 30: the labels wait for the record's Translate step - asked for at the request's priority (inside the
@@ -4183,6 +4236,7 @@ struct CBuildService::SImpl
 				commit.ToolCrash = out.ToolCrash;
 				commit.bToolAborted = out.bToolAborted;
 				commit.Labels = out.Labels;
+				commit.LabelSource = out.LabelSource;
 				plan.UpstreamCommits->Add(std::move(commit));
 			}
 			return result;
@@ -4272,6 +4326,15 @@ struct CBuildService::SImpl
 				else
 				{
 					LabelIndexFailed.insert(plan.RecordId);
+				}
+				if (commit.bSucceeded && commit.Labels && commit.LabelSource && labelFailure.IsEmpty())
+				{
+					LabelExports[plan.RecordId] = SLabelExport { commit.LabelSource->Size, commit.LabelSource->LastWriteTime,
+						commit.LabelSource->Identity, commit.Entry.AnalyzeStamp, Desc.Registry->GetRevision(), false };
+				}
+				else
+				{
+					LabelExports.erase(plan.RecordId);
 				}
 				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded && labelFailure.IsEmpty() ? EEnsureResult::Ready : EEnsureResult::Failed);
 			}
@@ -4406,6 +4469,10 @@ struct CBuildService::SImpl
 				if (TranslateReadyHook)
 				{
 					TranslateReadyHook(record, result);
+				}
+				if (const auto exported = LabelExports.find(record); exported != LabelExports.end() && result == EEnsureResult::Ready)
+				{
+					exported->second.bTold = true;   // the re-analysis a resolver asks is queued now (AreLabelsNotFound)
 				}
 			}
 		}

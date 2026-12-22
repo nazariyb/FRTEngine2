@@ -17,6 +17,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Functional/MulticastDelegate.h"
+#include "Log/Log.h"
 #include "Platform/Timestamp.h"
 
 
@@ -297,9 +298,14 @@ struct CPendingLabels::SImpl
 		else if (entry.State == EPendingState::Exported)
 		{
 			// The re-analysis after its export committed, and the label index still had no entry for this stat (a key the
-			// export wrote under another stat, an evicted record): one export per stat, so it waits no more.
+			// export wrote under another stat, an evicted record): one export per stat, so it waits no more. Said once, naming
+			// the file (the cross-piece review's N1): its plans fail with the same words (the build service's MakePlan), and
+			// AssetTool's build counts it a failure.
 			entry.State = EPendingState::Done;
 			++Progress;
+			++Counters.LabelsNotFound;
+			log::Warning(log::Assets, "{}: its export succeeded but its labels were not found by its re-analysis; it is exported again when "
+				"the file or its settings change", MountPath);
 		}
 	}
 
