@@ -2563,6 +2563,19 @@ TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateK
 
 namespace
 {
+// The cook's JSON summary of Result: its "succeeded" and its "tools.started" (nullopt without a summary).
+std::optional<std::pair<bool, int64>> CookSummary (const test::SProcessResult& Result)
+{
+	for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
+	{
+		if (JsonText(line, "kind") == "cook")
+		{
+			return std::pair<bool, int64>(line.Find("succeeded").AsBool().value_or(false), JsonInt(line, "tools.started"));
+		}
+	}
+	return std::nullopt;
+}
+
 /**
  * A scratch project holding make_fixtures.py's main.blend and lib.blend (Tools/Blender/Tests) with main.blend's textures, run
  * through AssetTool with the Blender AssetTool finds (Program Files, then the Steam libraries; decision 15), headless through
@@ -2670,10 +2683,11 @@ protected:
 	 * The cases' project, whose snapshot holds labels of main.blend an input of its export made stale: make_fixtures.py's
 	 * lib.blend and main.blend with main.blend's textures in Content/Моделі; their metas, the export (the label index in the
 	 * run's DDC), and a snapshot that holds main.blend's labels - a scan without the snapshot fix wrote, in which main.blend
-	 * still waited for them (a scan resolves nothing); a first cook that lists the sub-asset of the image main.blend composes
-	 * from main_metal.png and main_rough.png; then main_rough.png goes, with its meta: an input of main.blend's export, whose
-	 * own file is as it was (no record of a tool importer changes: the texture's own record goes). Skips without Blender, and
-	 * on a headless target, which cooks no texture (the stale sub-asset would not be built).
+	 * still waited for them (a scan resolves nothing); a first cook that exports nothing (no label waits) and lists the
+	 * sub-asset of the image main.blend composes from main_metal.png and main_rough.png; then main_rough.png goes, with its
+	 * meta: an input of main.blend's export, whose own file is as it was (no record of a tool importer changes: the
+	 * texture's own record goes). Skips without Blender, and on a headless target, which cooks no texture (the stale
+	 * sub-asset would not be built).
 	 */
 	void MakeProjectWithStaleLabels ()
 	{
@@ -2706,13 +2720,22 @@ protected:
 		ASSERT_EQ(fix.ExitCode, 0) << fix.Output.CStr() << fix.Errors.CStr();
 		const test::SProcessResult build = RunOnProject({ "build", "--json" });
 		ASSERT_EQ(build.ExitCode, 0) << build.Output.CStr() << build.Errors.CStr();
+		// The snapshot fix wrote goes for sure (the XF3-rq review's Codex 5): one left in place would keep main.blend
+		// LabelsPending through the scan, and a cook that resolves only pending labels would pass the cases.
+		const std::filesystem::path snapshot = assets::GetRegistrySnapshotPath(ProjectDir);
 		std::error_code ec;
-		std::filesystem::remove(assets::GetRegistrySnapshotPath(ProjectDir), ec);
+		std::filesystem::remove(snapshot, ec);
+		ASSERT_FALSE(ec) << FString::FromPath(snapshot).CStr() << ": " << FString::FromUtf8Lossy(ec.message()).CStr();
+		ASSERT_FALSE(std::filesystem::exists(snapshot, ec)) << FString::FromPath(snapshot).CStr();
 		const test::SProcessResult scan = RunOnProject({ "scan", "--json" });
 		ASSERT_EQ(scan.ExitCode, 0) << scan.Output.CStr() << scan.Errors.CStr();
 
 		const test::SProcessResult first = RunOnProject({ "cook", "--json" });
 		ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
+		const std::optional<std::pair<bool, int64>> firstSummary = CookSummary(first);
+		ASSERT_TRUE(firstSummary.has_value()) << first.Output.CStr();
+		ASSERT_EQ(firstSummary->second, 0) << "the premise: the scan's snapshot holds main.blend's labels, so no label waits and the "
+			"first cook exports nothing: " << first.Output.CStr();
 		const std::vector<FString> before = ReadCookedPaths();
 		ASSERT_TRUE(std::any_of(before.begin(), before.end(), [] (const FString& Path) { return Path == ModelPath(); }));
 		ASSERT_TRUE(std::any_of(before.begin(), before.end(), IsComposed))
@@ -2724,19 +2747,6 @@ protected:
 		}
 	}
 };
-
-// The cook's JSON summary of Result: its "succeeded" and its "tools.started" (nullopt without a summary).
-std::optional<std::pair<bool, int64>> CookSummary (const test::SProcessResult& Result)
-{
-	for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
-	{
-		if (JsonText(line, "kind") == "cook")
-		{
-			return std::pair<bool, int64>(line.Find("succeeded").AsBool().value_or(false), JsonInt(line, "tools.started"));
-		}
-	}
-	return std::nullopt;
-}
 }
 
 // The cross-piece review's labels-2 in the cook (XF3's review: Codex 1): a cook first analyzes every .blend again, so a .blend
