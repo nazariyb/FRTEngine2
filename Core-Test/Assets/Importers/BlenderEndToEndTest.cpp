@@ -26,7 +26,8 @@
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning; a file replaced
 //   after Blender opened the .blend (whose modifiers it then evaluated) and before the script statted it exports the new
-//   file's geometry, as a fresh export does;
+//   file's geometry, as a fresh export does; a Blender before 4.5, which has no Import nodes, writes no gnimport.blend, and
+//   those cases skip while the others run;
 // - image file names: one the exporter would make of a datablock name that climbs ("../x") is a file of the export's own
 //   folder, and the PNG it writes of a WebP never shares a file with an image whose name differs in case only: each
 //   material's base colour holds its own image's pixels;
@@ -1311,6 +1312,10 @@ TEST_F(BlenderEndToEndTest, AFileAComposedImageNamesByAnotherSpellingIsNoPassThr
 // String node): the Translate warns that it is not tracked (decision 21's form), naming the group and the node.
 TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathIsAWarning)
 {
+	if (!std::filesystem::exists(Fixtures / "gnimport.blend"))
+	{
+		GTEST_SKIP() << "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
+	}
 	constexpr FStringView model = "/Project/gnimport.blend";
 	Copy("gnimport.blend");
 	Copy("meshes/gnimport_rock.obj");
@@ -1369,6 +1374,10 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 // a copy of the .blend holds - under B's stat, and a rebuild exports nothing more.
 TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNewFile)
 {
+	if (!std::filesystem::exists(Fixtures / "gnimport.blend"))
+	{
+		GTEST_SKIP() << "make_fixtures.py wrote no gnimport.blend: this Blender has no Import OBJ node (it came in 4.5)";
+	}
 	constexpr FStringView model = "/Project/gnimport.blend";
 	Copy("gnimport.blend");
 	Copy("meshes/gnimport_rock.obj");

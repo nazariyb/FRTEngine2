@@ -44,7 +44,8 @@ The cases:
                  the two image datablocks): the albedo is no pass-through either.
     gnimport     <name>.blend: an object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node whose
                  Path is that file, written relative), and an unused Import OBJ node whose Path is linked (computed); and
-                 B/meshes/<name>_rock.obj, the OBJ with one vertex moved.
+                 B/meshes/<name>_rock.obj, the OBJ with one vertex moved. Nothing before Blender 4.5, which has no Import
+                 nodes (the run's other cases are written all the same).
     webp         <name>.blend: two materials whose base colours are WebP images, "PackedWebp" (packed; its file removed) and
                  "FileWebp" (<out>/textures/<name>_file.webp); B/textures/<name>_file.webp holds other pixels. The export
                  writes a PNG of each as its texture's source (export_compressed_images_fallback) and warns.
@@ -487,7 +488,12 @@ def write_obj(path, moved):
 
 def make_gnimport(out, stem):
     """An object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node, its Path written relative,
-    then Realize Instances), and a second Import OBJ node whose Path is linked from a String node (used by nothing)."""
+    then Realize Instances), and a second Import OBJ node whose Path is linked from a String node (used by nothing). A
+    Blender without that node (geometry nodes' Import nodes came in 4.5; the bridge takes 4.2) writes nothing for the case,
+    so the run's other cases still are written, and its tests skip."""
+    if not hasattr(bpy.types, "GeometryNodeImportOBJ"):
+        log(f"wrote no {stem}.blend: Blender {bpy.app.version_string} has no Import OBJ node (it came in 4.5)")
+        return
     fresh_file()
     path = os.path.join(out, f"{stem}.blend")
     save(path)
