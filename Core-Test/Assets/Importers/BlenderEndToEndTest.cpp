@@ -1421,9 +1421,10 @@ TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNe
 		ASSERT_TRUE(entry.has_value());
 		raced = PositionsOf(ValueOf(*entry, ModelIntermediateValue));
 	}
-	CExternalTools::Get().SetToolForTest(nullptr);
 
-	// The reference: a copy of the .blend, exported now (its OBJ is B), with no delay.
+	// The reference: a copy of the .blend, exported now (its OBJ is B), with no delay - the one delayed request is spent - by
+	// the same Blender process, which emptied its memory cache after the last request (the seam stays, so TearDown's
+	// ResetForTest ends that process before it removes the case's folder).
 	constexpr FStringView copy = "/Project/gnimport копія.blend";
 	std::error_code ec;
 	std::filesystem::copy_file(ContentPath("gnimport.blend"), ContentPath("gnimport копія.blend"), ec);
