@@ -2430,8 +2430,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   retried by that resolution); `assets scan` does not, and the flag persists.
 - **Meta `SubAssets` entries** (Renamed, Remap, Overrides) that name no sub-asset are warnings ("the file has no
   sub-asset ...") only while the record's labels are known. While a `.blend` waits for its labels (`LabelsPending`), or
-  Blender is missing and no export's labels are known (`ImporterUnavailable`), the entries stay and are not reported;
-  once the export gives the labels, they are checked against them, with Blender found or missing.
+  Blender is missing and no export's labels are known (`ImporterUnavailable`), the entries stay and none is reported as
+  naming no sub-asset (a malformed entry still warns, and `Remap`'s references are still checked); once the export gives
+  the labels, they are checked against them, with Blender found or missing.
 - **Settings** (decision 31). `frt.BlenderSettings` derives from `frt.GltfSettings` (`BaseName`), so every `Model.Gltf`
   setting applies (a `Model.Gltf/*` preset, a `For: Model.Gltf` rule: "Rules"), and adds `Scene` (empty: the file's
   active scene), `Collection` (empty: the whole scene), `ApplyModifiers` (true) and `IncludeHidden` (false); all seven
