@@ -1123,7 +1123,8 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   registry's defaults tree (decision 15).
 - **Builders and importers register at run time** (`CBuilderRegistry`, `Assets/Pipeline/BuilderRegistry.h`): Core's
   (`Raw`, `DataAsset`, `DataTable`, since M7 `Material`, since M8 `Texture` and since M9a `Mesh` and `Model`; each with
-  a `BuilderVersions.inl` row whose GUID equals its version, as has M9a's Translate step, `Translate:Model.Gltf`) and a
+  a `BuilderVersions.inl` row whose GUID equals its version, as have the Translate steps, `Translate:Model.Gltf` (M9a),
+  `Translate:Texture.Krita` and `Translate:Model.Blender` (M9c)) and a
   game's through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null
   in Release), released with their module. A game importer's files are analyzed by its module's importer
   (`FindAssetImporter` falls back to the game rows), never
@@ -1166,7 +1167,8 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   current only while the id is still absent), and `assets status` lists them in a "builds" section. Scheduler-level,
   DDC-I/O and in-memory failures are not recorded, so `status` lists builder failures only.
 - **The Translate step and Upstream inputs** (M9a decision 12; amendments O28-O32). For a Core importer whose row names a
-  Translate builder (`SImporterTableRow::TranslateBuilder`, not ABI; `Model.Gltf` alone in M9a) the build service runs
+  Translate builder (`SImporterTableRow::TranslateBuilder`, not ABI; `Model.Gltf` alone in M9a, since M9c also
+  `Texture.Krita` and `Model.Blender`) the build service runs
   the importer's `Translate` as a step of its own, DDC bucket `Intermediate`, keyed by that row's version, the source's
   content, its mount path (since M9c; its folder's until then: the intermediate stores mount paths, its own among them
   for an embedded image's slot, so two byte-identical glTFs translate apart wherever they are, and a model renamed or
