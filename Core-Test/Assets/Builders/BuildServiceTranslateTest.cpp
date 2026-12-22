@@ -357,6 +357,9 @@ public:
 		}
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
+		// The other values (an embedded image's, the label table), added after the intermediate is written: Out.Add moves the
+		// values it holds, so the intermediate's bytes are filled first.
+		std::vector<std::pair<FString, FString>> others;
 		for (FStringView line : SplitLines(AsText(source)))
 		{
 			if (line.StartsWith('#'))
@@ -418,17 +421,21 @@ public:
 			if (line.RemoveFromStart("image "))
 			{
 				const FStringView name = line.ConsumeToken(' ');
-				test::detail::AppendText(Out.Add(FString::Format("Image:{}", name).View()), line);
+				others.emplace_back(FString::Format("Image:{}", name), FString(line));
 				continue;
 			}
 			if (line.RemoveFromStart("labels "))
 			{
-				test::detail::AppendText(Out.Add("Labels"), line);
+				others.emplace_back(FString("Labels"), FString(line));
 				continue;
 			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
 		}
 		test::detail::AppendText(value, FString::Format("scale {}\n", FindSettingValue(Settings, "ScaleFactor")).View());
+		for (const auto& [name, text] : others)
+		{
+			test::detail::AppendText(Out.Add(name.View()), text.View());
+		}
 		return EBuildResult::Ok;
 	}
 
