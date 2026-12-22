@@ -69,7 +69,11 @@
  * second admission queue exists anywhere. A class's place is held from a step's start until its run has let go of the
  * step's callable, not until the scheduler stops counting it: a running step cancelled because nothing needs it any more
  * (it may go on to its end, as a tool's export does) keeps its class's place until it returns, so two runs of one class
- * never exceed the limit. A cancelled queued step is dropped, never started.
+ * never exceed the limit. A cancelled queued step is dropped, never started. A step of a class goes to the pool at High,
+ * whatever its own priority: its place is taken when it is handed to the pool, not when a worker starts it, so a Background
+ * step holding its class's only place must not wait behind the pool's Normal and Low work while an Escalated step of its
+ * class waits for it (M9c cross-piece review, admission-1). At most the classes' limits together run so (one per serial
+ * class, a tool's process limit), and a tool step's worker mostly waits on its process.
  *
  * Epochs. The pool discards, unrun, the completion of a task submitted before its epoch moved on
  * (CWorkerPool::BumpEpoch, CancelAllAndDrain: a game-module reload, §6.7), so a step running across a new
