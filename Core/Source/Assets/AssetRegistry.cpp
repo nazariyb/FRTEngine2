@@ -1547,6 +1547,25 @@ bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath)
 		&& ReadLastGoodMeta(View, *stored, MountPath) == nullptr;
 }
 
+bool ReadLastGoodMetaOf (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out)
+{
+	// The file's row first (a hash lookup): only a meta committed Broken or lost has a last good one to read.
+	const std::optional<uint32> row = View.FindFileExact(MountPath);
+	SFileData file;
+	if (!row || !View.GetFile(*row, file) || (file.MetaState != EMetaState::Broken && file.MetaState != EMetaState::MissingMeta))
+	{
+		return false;
+	}
+	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
+	const std::shared_ptr<const SReadMeta> lastGood = stored ? ReadLastGoodMeta(View, *stored, MountPath) : nullptr;
+	if (lastGood == nullptr)
+	{
+		return false;
+	}
+	Out = lastGood->Parse;
+	return true;
+}
+
 void AddRecordChanges (std::span<const SRecordChange> Changes, SAssetChangeSet& Out)
 {
 	// Per id and path, the window's first and last change there: the id held the path before the window when its first

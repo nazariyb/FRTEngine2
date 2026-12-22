@@ -849,6 +849,44 @@ TEST_F(BlenderImporterTest, ALabelMissThatPersistsAfterAReadyExportFailsThePlanA
 }
 
 
+// The XF3 review's label lens 4 and Codex 3 (older than M9c for every importer with settings): a meta broken by hand, its GUID
+// kept, gives the record its last good copy's values (§4.6), and the build service now resolves a step's settings so too
+// (ReadLastGoodMetaOf), not from the rules alone. So the ship's export after the meta broke runs with the meta's
+// ApplyModifiers: false, and keys the label index as the re-analysis reads it: the labels are found. Seen failing at 9e40e7e6:
+// the export asked ApplyModifiers true (the rules' default), its label record went under a key no Analyze reads, and the
+// re-analysis's miss was warned of as N1's (LabelsNotFound 1, the ship pending).
+TEST_F(BlenderImporterTest, AShipWhoseMetaBrokeIsExportedWithItsLastGoodMetasSettings)
+{
+	WriteShip();
+	WriteMeta(ShipRelative, ShipGuid, "Settings:\n  ApplyModifiers: false\n");
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+
+	WriteContent(FString::Format("{}.meta", ShipRelative).View(), FString::Format("FormatVersion: 1\nGuid: {}\nSettings: [ ApplyModifiers\n",
+		ShipGuid).View());
+	Reanalyze(ShipPath);
+	ASSERT_EQ(FindStoredFile(Registry->Live(), ShipPath)->MetaState, EMetaState::Broken) << "the premise: the meta broken";
+	WriteBytes(ShipRelative, MakeBlend(503u, "REND fake blocks, saved again"));
+	Reanalyze(ShipPath);
+	ASSERT_TRUE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << "the premise, saved: " << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u);
+	EXPECT_EQ(Resolver->GetCounters().LabelsNotFound, 0u);
+	EXPECT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	const std::vector<SToolRequest> requests = Tool.GetRequests();
+	const std::filesystem::path ship = platform::NormalizePath(ContentPath(ShipRelative));
+	const auto last = std::find_if(requests.rbegin(), requests.rend(),
+		[&ship] (const SToolRequest& Request) { return platform::NormalizePath(Request.Source.ToPath()) == ship; });
+	ASSERT_NE(last, requests.rend());
+	EXPECT_NE(std::find(last->Settings.begin(), last->Settings.end(), std::pair<FString, FString>(FString("ApplyModifiers"), FString("false"))),
+		last->Settings.end()) << "the last good meta's settings";
+	EndAll();
+}
+
+
 // An input in another mount than the model's - a cache the /Project ship reads from /Engine - is checked through the registry's
 // own mount table (SAnalyzeContext::Mounts), with no process-wide table installed, as AssetTool and these registries run: its
 // edit after the export is a miss, LabelsPending, and the resolver asks for the export again. (Seen failing with ToDiskPath

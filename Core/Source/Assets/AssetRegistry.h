@@ -124,6 +124,7 @@ class CDerivedDataCache;
 class CFileWatcherService;
 class CRegistryJournal;
 struct SLifecycleDesc;
+struct SMetaParseResult;
 
 // Which owner root's files a writer writes, and which mounts it holds.
 enum class EAssetRegistryOwner : uint8
@@ -267,6 +268,17 @@ FRT_CORE_API void AddRecordChanges (std::span<const SRecordChange> Changes, SAss
  * copy's bytes only for a Broken meta. Any thread that may read View.
  */
 [[nodiscard]] FRT_CORE_API bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath);
+
+/**
+ * The last good meta of the file at MountPath, into Out (an Ok parse): the values the conversion analyzes and re-evaluates
+ * its record with while its meta on disk is Broken or gone (design §4.6, ReadLastGoodMeta: the METAS copy of the record's
+ * meta-given GUID, written from this file's meta, whose bytes read and parse Ok with that GUID). False, Out untouched, when
+ * it has none: no record, a meta not committed Broken or lost (MissingMeta), an id no meta gave, no such copy. The build
+ * service reads it when the file's own meta does not parse (the XF3 review's label lens 4, Codex 3), so a step resolves
+ * the settings its record's Analyze did - and a tool step keys the label index as that Analyze reads it. Reads the copy's
+ * bytes. Any thread that may read View.
+ */
+[[nodiscard]] FRT_CORE_API bool ReadLastGoodMetaOf (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out);
 
 // The start-up as the hosts log it (`[assets] initial scan: ...`).
 struct SInitialScanReport

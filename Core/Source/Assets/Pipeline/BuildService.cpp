@@ -2553,7 +2553,10 @@ private:
 		{
 			return {};
 		}
-		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does.
+		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does - a Broken or lost one's are its last good
+		// meta's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's
+		// METAS copy, ReadLastGoodMetaOf), never the rules' alone, so the step builds with the settings its record was analyzed
+		// with, and a tool step keys the label index as that Analyze reads it (the XF3 review's label lens 4, Codex 3).
 		SMetaParseResult meta;
 		SFileFacts facts;
 		facts.Type = Plan.RecordType;
@@ -2570,6 +2573,10 @@ private:
 					}
 				}
 			}
+		}
+		if (facts.Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), meta))
+		{
+			facts.Meta = &meta.Meta;
 		}
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
