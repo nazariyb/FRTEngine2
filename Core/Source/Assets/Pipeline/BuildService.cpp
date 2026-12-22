@@ -357,6 +357,31 @@ struct SDeclaredValue
 	uint64 Size = 0u;
 };
 
+/**
+ * Whether the step labelled StepLabel keys its record's Translate value ValueName (a Declared value): the values its builder
+ * reads, so early cutoff holds per value (§7.4 "keys the Translate values it reads"; M9c decision 25; the cross-piece review's
+ * texture-2). Before M9c a Translate step wrote one value; a model's now writes `Intermediate`, one `Image:<x>` per embedded
+ * image (decision 46) and, for a tool, `Labels` (decision 27), and keying every step on all of them rebuilt every mesh,
+ * material and texture of a model for one repainted image, and every embedded texture for one moved vertex.
+ * - An embedded image's Texture step (`image:<x>`) reads `Image:<x>` alone: the translated image names the space it builds
+ *   in (TranslatedImage.h), so the intermediate is none of its input.
+ * - Every other step - a model's main asset, its meshes and materials, a Krita texture and its variants (`Image`) - reads
+ *   every value but the embedded images (`Image:<...>`) and the label table (`Labels`, which no builder reads).
+ * The key is made before the builder runs, so this decides by the step. A value a builder reads past it is still checked:
+ * GetIntermediate records it as the step's Upstream input, which judges a recorded entry. Both key paths filter alike - the
+ * worker's (CStepRunner::ReadDeclared) and the main thread's (DeclaredFromEntry) - in the record's value order.
+ */
+[[nodiscard]] bool IsDeclaredValue (FStringView StepLabel, FStringView ValueName) noexcept
+{
+	constexpr FStringView EmbeddedImageLabel = "image:";
+	constexpr FStringView ImageValuePrefix = "Image:";   // MakeImageValueName's (TranslatedImage.h): "Image" and the label
+	if (StepLabel.StartsWith(EmbeddedImageLabel))
+	{
+		return ValueName.StartsWith(ImageValuePrefix) && ValueName.RightChop(ImageValuePrefix.Len()) == StepLabel.RightChop(EmbeddedImageLabel.Len());
+	}
+	return !ValueName.StartsWith(ImageValuePrefix) && ValueName != FStringView(ToolLabelsValueName);
+}
+
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
 
 // Nesting a KeyBlob of a real builder never comes near; deeper is taken for damage.
@@ -2445,9 +2470,10 @@ public:
 
 private:
 	/**
-	 * The values of the record's Translate step, by output hash, into OutDeclared, from the summary the scheduler handed this
-	 * step: its DDC record's metadata, the values in their order (as the main thread takes them from its BuildState entry,
-	 * DeclaredFromEntry). None for a Translate step built in memory only: this step keys without them, and its builder's
+	 * The values of the record's Translate step this step reads (IsDeclaredValue: texture-2), by output hash, into OutDeclared,
+	 * from the summary the scheduler handed this step: its DDC record's metadata, the values in their order (as the main thread
+	 * takes them from its BuildState entry, DeclaredFromEntry). None for a Translate step built in memory only: this step keys
+	 * without them, and its builder's
 	 * GetIntermediate says why it cannot read the value. A record gone or damaged behind the Translate step's current entry
 	 * (M8 decision 2) is reported as GetIntermediate reports it - the Translate step is rebuilt with the repair and this
 	 * step's request runs again - and fails this run: the result returned.
@@ -2478,7 +2504,10 @@ private:
 		}
 		for (const SDdcValue& value : record->Values)
 		{
-			OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			if (IsDeclaredValue(Plan.KeyParts.Label.View(), value.Name.View()))
+			{
+				OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			}
 		}
 		return std::nullopt;
 	}
@@ -3887,9 +3916,10 @@ struct CBuildService::SImpl
 		return std::nullopt;
 	}
 
-	// A Translate step's values by output hash from its BuildState entry, in the order its worker reads them from its DDC
-	// record (CStepRunner::ReadDeclared: Locations follow the record's values); false when the entry names none.
-	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, std::vector<SDeclaredValue>& Out)
+	// The values of a Translate step that the step labelled StepLabel reads (IsDeclaredValue: texture-2), by output hash from
+	// the Translate step's BuildState entry, in the order its worker reads them from its DDC record (CStepRunner::ReadDeclared:
+	// Locations follow the record's values); false when the entry names none (a step that reads none of them keys none).
+	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, FStringView StepLabel, std::vector<SDeclaredValue>& Out)
 	{
 		if (Entry.ValueNames.empty() || Entry.ValueNames.size() != Entry.Locations.size())
 		{
@@ -3897,7 +3927,10 @@ struct CBuildService::SImpl
 		}
 		for (size_t i = 0u; i < Entry.ValueNames.size(); ++i)
 		{
-			Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			if (IsDeclaredValue(StepLabel, Entry.ValueNames[i].View()))
+			{
+				Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			}
 		}
 		return true;
 	}
@@ -3954,7 +3987,7 @@ struct CBuildService::SImpl
 		if (IsFedByTranslate(Plan))
 		{
 			const SBuildStateEntry* const translate = JudgeUpstream(SUpstreamInputName { Plan.RecordId, true, FStringView() }, Depth + 1u);
-			if (translate == nullptr || !DeclaredFromEntry(*translate, declared))
+			if (translate == nullptr || !DeclaredFromEntry(*translate, Plan.KeyParts.Label.View(), declared))
 			{
 				return false;
 			}
