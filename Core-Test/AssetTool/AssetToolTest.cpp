@@ -48,6 +48,8 @@
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryDelta.h"
@@ -2452,6 +2454,49 @@ TEST_F(AssetToolToolRecordsTest, ValidateListsIMP010AWarningThatAMountRuleLowers
 	EXPECT_EQ(lowered->Severity, ESeverity::Info);
 	EXPECT_TRUE(IsValidationClean(CountValidation(problems), true)) << test::rules::DescribeDiagnostics(problems).CStr();
 }
+// Log decision 46.2 (ND's Codex 1): `assets build` of a query naming only sub-assets of an ImporterUnavailable record fails
+// each with IMP010, as its main asset does. The verb plans a (sub)asset that has no build (HasBuild false) through
+// GetAssetBuildPlan, the plan of the record it belongs to, as the build service's MakePlan does: a sub-entry's own record holds
+// neither its file's import status nor the sub-entries. Here the boat, its tool missing, with the label index's part:hull: for
+// the main asset and the part alike the service has no build, an ensure fails with IMP010, and the plan the verb reads is
+// bNoBuild over a tool importer with "IMP010: <the tool's reason>" - the verb's FAILED line, counted, exit 1. Seen failing with
+// GetAssetBuildPlan planning the (sub)asset's own record, as the verb did at 290572ee: the part's plan answered true with no
+// build, so the verb skipped it and exited 0.
+TEST_F(AssetToolToolRecordsTest, ABuildOfOnlyTheSubAssetsOfAnImporterUnavailableRecordFindsIMP010ForEach)
+{
+	const FStringView text = "label hull\n";
+	test::tool_records::ToolLabels().Set("/Project/Флот/Човен.rtool",
+		std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), { FString("hull") });
+	Start("FormatVersion: 1\n");
+	ASSERT_EQ(FindStoredFile(Registry->Live(), "/Project/Флот/Човен.rtool")->ImportStatus,
+		EImportStatus::ImporterUnavailable);
+	const CRegistryView& view = Registry->Live();
+	const std::optional<SRecordId> boat = view.FindByPath("/Project/Флот/Човен.rtool");
+	const std::optional<SRecordId> part = view.FindByPath("/Project/Флот/Човен.rtool#part:hull");
+	ASSERT_TRUE(boat.has_value() && part.has_value()) << "the premise: the label index's sub-asset is registered";
+	const FString expected = FString::Format("{}: {}", FormatDiagnosticCode(Imp010),
+		DescribeToolUnavailable(CExternalTools::Get().GetStatus(test::tool_records::ToolName)));
+	for (const SRecordId record : { *boat, *part })
+	{
+		SAssetData data;
+		ASSERT_TRUE(view.GetRecord(record, data));
+		SCOPED_TRACE(data.MountPath.CStr());
+		EXPECT_FALSE(Service->HasBuild(data.Id64)) << "what the verb asks first";
+		SRecordBuildPlan plan;
+		EXPECT_FALSE(GetAssetBuildPlan(view, record, plan));
+		EXPECT_TRUE(plan.bNoBuild);
+		ASSERT_NE(plan.Importer, nullptr);
+		EXPECT_EQ(GetExternalTool(*plan.Importer), test::tool_records::ToolName);
+		EXPECT_EQ(plan.Failure, expected);
+		EXPECT_EQ(Service->EnsureNow(data.Id64, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+		FString why;
+		EXPECT_TRUE(Service->GetFailure(data.Id64, why));
+		EXPECT_TRUE(why.Contains(expected.View())) << why.CStr();
+	}
+	EXPECT_EQ(Service->GetCounters().Translated, 0u);
+	EXPECT_EQ(Records.Tool.GetRuns(), 0u);
+}
+
 // The cook report's toolVersion (decision 41, [32]): a cook of an available tool importer's record whose Translate step ran
 // with the fake tool lists the tool's version - the Tool record of its Translate KeyBlob, as BuildState recorded it - as the
 // main asset's toolVersion; no other entry has the key, and the report reads it back. Seen failing with the cooker's

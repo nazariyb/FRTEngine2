@@ -13,10 +13,11 @@
  * record is analyzed again first (so one adopted from the snapshot whose linked library or texture changed since its export
  * waits for its labels too: the cross-piece review's labels-2), and a record whose labels wait (LabelsPending) is exported
  * and analyzed again, so its sub-assets are built too; its registry reads the run's DDC for the label index the export wrote
- * there. A record whose export succeeded but whose re-analysis still found no labels (N1) fails with that reason. --retry is applied to the matching records before that, so a
- * pending record's failed export is retried by the resolution, whose re-analysis gives it its labels. A (sub)asset of a
- * tool importer that has no build on this machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41)
- * fails with IMP010, as the cook does, instead of being skipped.
+ * there. A record whose export succeeded but whose re-analysis still found no labels (N1) fails with that reason. --retry
+ * is applied to the matching records before that, so a pending record's failed export is retried by the resolution, whose
+ * re-analysis gives it its labels. A (sub)asset of a tool importer that has no build on this machine (ImporterUnavailable:
+ * its tool is missing, M9c decisions 37 and 41) fails with IMP010, as the cook does, instead of being skipped - a sub-asset
+ * through the record it belongs to (GetAssetBuildPlan), so a query naming only sub-assets fails too (log decision 46.2).
  *
  * Prints each failure, then the counts: built (builder runs), hit (DDC and BuildState hits), failed, skipped. Exit codes:
  * 0 every step built or was current, 1 a step failed (BUILD002 included), 2 a usage error (an unknown target, a query that
@@ -53,15 +54,16 @@ struct SReleaseBuildService
 };
 
 /**
- * Why the (sub)asset Record of a tool importer has no build on this machine (M9c decisions 37 and 41): its plan's bNoBuild
- * for an ImporterUnavailable record, "IMP010: <why>" (the tool missing, or back and the record not analyzed again yet);
- * nullopt for any other record - one with a plan, one waiting for its labels, or one whose importer has no implementation
- * in this build or names no build, which the build skips as before.
+ * Why the (sub)asset Record of a tool importer has no build on this machine (M9c decisions 37 and 41): the plan of the record
+ * it belongs to (GetAssetBuildPlan, as the build service plans it: a sub-asset's IMP010 is its file record's, log decision
+ * 46.2), bNoBuild for an ImporterUnavailable record, "IMP010: <why>" (the tool missing, or back and the record not analyzed
+ * again yet); nullopt for any other record - one with a plan, one waiting for its labels, or one whose importer has no
+ * implementation in this build or names no build, which the build skips as before.
  */
-std::optional<FString> DescribeToolUnavailableBuild (const assets::CRegistryView& View, assets::SRecordId Record, const assets::SAssetData& Data)
+std::optional<FString> DescribeToolUnavailableBuild (const assets::CRegistryView& View, assets::SRecordId Record)
 {
 	assets::SRecordBuildPlan plan;
-	if (assets::GetRecordBuildPlan(View, Record, Data, plan) || !plan.bNoBuild || plan.Importer == nullptr
+	if (assets::GetAssetBuildPlan(View, Record, plan) || !plan.bNoBuild || plan.Importer == nullptr
 		|| assets::GetExternalTool(*plan.Importer).IsEmpty())
 	{
 		return std::nullopt;
@@ -179,7 +181,7 @@ int32 RunBuild (CCommandletContext& Context)
 		}
 		if (!service->HasBuild(data.Id64))
 		{
-			if (std::optional<FString> why = DescribeToolUnavailableBuild(view, record, data))
+			if (std::optional<FString> why = DescribeToolUnavailableBuild(view, record))
 			{
 				unavailable.emplace_back(std::move(data.MountPath), std::move(*why));
 			}

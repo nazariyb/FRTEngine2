@@ -108,4 +108,19 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 	GetImporterBuilds(*importer, Out.Analysis, Out.Builds);
 	return true;
 }
+
+bool GetAssetBuildPlan (const CRegistryView& View, SRecordId Asset, SRecordBuildPlan& Out)
+{
+	// The asset record the (sub)asset belongs to, as MakePlan resolves it (BuildService.cpp): its file's status and its
+	// sub-entries are that record's.
+	const SRecordId owner = View.GetOwner(Asset);
+	SAssetData data;
+	if (!View.GetRecord(owner, data))
+	{
+		Out = SRecordBuildPlan {};
+		Out.Failure = FString("it belongs to no asset record");
+		return false;
+	}
+	return GetRecordBuildPlan(View, owner, data, Out);
+}
 }
