@@ -798,9 +798,16 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 				// A hard dependency the catalog yields but cannot describe: fails as unknown, the owner finalizes past it.
 				slot = CreateUnknownSlot(Id, {}, Request, Started);
 				visited.emplace(Id.Value, slot);
-				if (SSlotLoad* load = LoadOf(slot); load != nullptr && Instigator.IsValid() && !load->Instigator.IsValid())
+				if (SSlotLoad* load = LoadOf(slot))
 				{
-					load->Instigator = Instigator;
+					if (Instigator.IsValid() && !load->Instigator.IsValid())
+					{
+						load->Instigator = Instigator;
+					}
+					// A leaf, keyed where post-order leaves it in this walk's entry: CreateUnknownSlot's own key, the request's first
+					// one, tied with entry 0's first load whatever this walk's entry (the review of the cross-piece fix XF1,
+					// ordering 3).
+					load->OrderKey = SIssueOrder { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
 				}
 				return slot;
 			}

@@ -14,8 +14,8 @@
 // deterministic load ends and finalizes in one order whatever the seed (M9c cross-piece review, codex-1); interactively too.
 // A Failed load that loads again while an owner keyed before it still loads - retried after its asset changed, by a new
 // request, or by a restart walk in a later entry - is keyed before that owner too, and the load ends; the keys a restart
-// gives are the same whatever had finalized when it came (the review of the cross-piece fix XF1: ordering 2, Codex 1
-// and 2).
+// gives are the same whatever had finalized when it came, and a hard dependency the catalog cannot describe is keyed in
+// its own walk's entry (the review of the cross-piece fix XF1: ordering 2 and 3, Codex 1 and 2).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -673,4 +673,53 @@ TEST(DeterministicStreaming, AFailedDependencyARestartWalkInALaterEntryLoadsAgai
 	request = {};
 	world.Types.Model.FinalizeHook = nullptr;
 	world.Types.Blob.FinalizeHook = nullptr;
+}
+
+
+// ---- A hard dependency the catalog cannot describe (XF1's review, ordering 3) ----
+
+// Ordering 3: a hard dependency the catalog cannot describe (an unknown id: LOAD001 in dev) is keyed in its own walk's
+// entry, where post-order leaves it, not at the request's very first key: its failure publishes in issue order, after the
+// loads of the entries before its own. One request: 2, a parent of 1 and 3 (blobs), then 4, a parent of the unknown 9; 3
+// builds long. Seen failing at XF1's 55fdb9c2 (keyed the request's first key, as 1's): 9 failed while 3 still built.
+TEST(DeterministicStreaming, AnUnknownHardDependencyFailsInItsOwnEntrysIssueOrder)
+{
+	SStreamableWorldDesc desc;
+	desc.bProvider = true;
+	desc.Name = "UnknownDependencyKey";
+	CStreamableTestWorld world(desc);
+	world.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "blob 1" });
+	world.AddAsset(TestId(3u), test::STestAssetTypes::BlobIndex, { "blob 3" });
+	world.AddAsset(TestId(2u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {} hard {}", test::TestGuid(1u).ToString(),
+		test::TestGuid(3u).ToString()) });
+	world.Catalog.AddHardDependency(TestId(2u), TestId(1u));
+	world.Catalog.AddHardDependency(TestId(2u), TestId(3u));
+	world.AddAsset(TestId(4u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {}", test::TestGuid(9u).ToString()) });
+	world.Catalog.AddHardDependency(TestId(4u), TestId(9u));   // 9 is in no record: unknown
+	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Engine().SetDeterministic(true, 0u);
+	bool bSeen = false;
+	bool bFailedEarly = false;
+	world.Catalog.OnTick = [&] (assets::EPumpScope Scope)
+	{
+		const HAsset first = world.Table.Find(TestId(1u));
+		const HAsset slow = world.Table.Find(TestId(3u));
+		const HAsset unknown = world.Table.Find(TestId(9u));
+		if (bSeen || Scope != assets::EPumpScope::Wait || !first.IsValid() || world.Table.GetState(first) != assets::EAssetState::Ready
+			|| !slow.IsValid() || world.Table.GetState(slow) != assets::EAssetState::Building || !unknown.IsValid())
+		{
+			return;
+		}
+		bSeen = true;
+		bFailedEarly = world.Table.GetState(unknown) == assets::EAssetState::Failed;
+	};
+	const std::array<SAssetId64, 2u> ids { TestId(2u), TestId(4u) };
+	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(ids), assets::ELoadPriority::High);
+	ASSERT_TRUE(request.WaitUntilComplete(10.0)) << "the load did not end";
+	world.Catalog.OnTick = nullptr;
+	ASSERT_TRUE(bSeen) << "1 never finalized while 3 still built";
+	EXPECT_FALSE(bFailedEarly) << "the unknown dependency of the second entry failed before the first entry's 3 finalized";
+	EXPECT_EQ(world.StateOf(world.Table.Find(TestId(9u))), assets::EAssetState::Failed);
+	EXPECT_EQ(world.StateOf(request.GetSlot(1u)), assets::EAssetState::Ready) << "the owner finalizes past its unknown dependency";
+	request = {};
 }
