@@ -50,4 +50,13 @@ struct SRecordBuildPlan
  * for it.
  */
 [[nodiscard]] FRT_CORE_API bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAssetData& Data, SRecordBuildPlan& Out);
+
+/**
+ * The plan of the (sub)asset Asset as the build service plans it (MakePlan): GetRecordBuildPlan over the asset record it
+ * belongs to (CRegistryView::GetOwner; Asset itself for a file's record). A sub-entry's own record holds neither its file's
+ * import status nor the record's sub-entries, so a plan of it would miss an ImporterUnavailable record's IMP010 (log decision
+ * 46.2: `assets build` of a query naming only sub-assets of such a .blend). False, with Out's Failure, when Asset belongs to
+ * no asset record.
+ */
+[[nodiscard]] FRT_CORE_API bool GetAssetBuildPlan (const CRegistryView& View, SRecordId Asset, SRecordBuildPlan& Out);
 }
