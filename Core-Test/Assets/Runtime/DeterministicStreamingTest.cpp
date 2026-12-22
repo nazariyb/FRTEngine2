@@ -9,9 +9,9 @@
 // published; the runs must have completed their groups in at least half as many distinct orders as there were runs (the
 // seeds changed the order); the deterministic wait must have blocked in some run (a manager counter); at LatencyFrames 2
 // nothing a request asked for is published before its issue frame + 2. Each test takes about 1-2 s: 100 short runs.
-// And a load restarted inside a wait (a first-import .blend model whose re-analysis gives it its dependencies there, M9c R-6)
-// keeps a place in issue order before the parent that waits for it, with unique keys, so the deterministic wait ends and
-// finalizes in one order whatever the seed (M9c cross-piece review, codex-1); interactively it ends too.
+// And a load restarted while it loads (a first-import .blend model whose re-analysis gives it its dependencies, M9c R-6), in a
+// wait or in a full Pump, keeps a place in issue order before the parent that waits for it, with unique keys, so the
+// deterministic load ends and finalizes in one order whatever the seed (M9c cross-piece review, codex-1); interactively too.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -180,7 +180,7 @@ TEST(DeterministicStreaming, OneHundredSeedsOverTheBlockingBackendPublishOneSequ
 }
 
 
-// ---- A load restarted inside the wait (M9c R-6) keeps its place in issue order (cross-piece review, codex-1) ----
+// ---- A load restarted while it loads (M9c R-6) keeps its place in issue order (cross-piece review, codex-1) ----
 
 namespace
 {
@@ -193,10 +193,12 @@ struct SRestartRun
 };
 
 // 1 is a model imported for the first time (no hard dependency, its build held: a LabelsPending .blend), 2 a parent that
-// hard-references it, 3 on the NewDeps blobs the model's re-analysis gives it. A blocking load of 2 waits; inside the wait the
-// model's build ends and its record changes (its new dependencies, its new chunk), so DeferWaitChanges restarts its load and
-// walks its new closure. Bounded: a wait that cannot end fails after 10 s.
-SRestartRun RunRestartInsideTheWait (uint32 NewDeps, uint64 Seed, bool bDeterministic)
+// hard-references it, 3 on the NewDeps blobs the model's re-analysis gives it. The model's build ends and its record changes
+// (its new dependencies, its new chunk) while it loads, so its load starts again and walks its new closure:
+// - bInWait: a blocking load of 2 waits, and the change lands inside the wait (DeferWaitChanges); a wait that cannot end
+//   fails after 10 s;
+// - otherwise a request for 2 and full Pumps, and the change lands in one (StartQueuedReloads); bounded by 300 frames.
+SRestartRun RunRestart (uint32 NewDeps, uint64 Seed, bool bDeterministic, bool bInWait)
 {
 	SRestartRun result;
 	SStreamableWorldDesc desc;
@@ -233,7 +235,8 @@ SRestartRun RunRestartInsideTheWait (uint32 NewDeps, uint64 Seed, bool bDetermin
 	world.Catalog.OnTick = [&] (assets::EPumpScope Scope)
 	{
 		const HAsset model = world.Table.Find(TestId(1u));
-		if (bExported || Scope != assets::EPumpScope::Wait || !model.IsValid() || world.Table.GetState(model) != assets::EAssetState::Building)
+		if (bExported || Scope != (bInWait ? assets::EPumpScope::Wait : assets::EPumpScope::Frame) || !model.IsValid()
+			|| world.Table.GetState(model) != assets::EAssetState::Building)
 		{
 			return;
 		}
@@ -250,11 +253,33 @@ SRestartRun RunRestartInsideTheWait (uint32 NewDeps, uint64 Seed, bool bDetermin
 		world.Provider.Finish(TestId(1u));
 	};
 
-	const HAsset parent = test::LoadNowWithin(world.Get(), TestId(2u), 10.0);
+	HAsset parent;
+	CStreamableHandle request;
+	if (bInWait)
+	{
+		parent = test::LoadNowWithin(world.Get(), TestId(2u), 10.0);
+	}
+	else
+	{
+		const SAssetId64 id = TestId(2u);
+		request = world.Get().Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
+		for (uint32 frame = 0u; frame < 300u && !request.IsComplete(); ++frame)
+		{
+			world.Pump();
+		}
+		if (request.IsComplete())
+		{
+			parent = request.GetSlot(0u);
+		}
+		else
+		{
+			ADD_FAILURE() << "the load of the parent did not complete in 300 frames";
+		}
+	}
 	result.bCompleted = parent.IsValid() && world.StateOf(parent) == assets::EAssetState::Ready;
 	if (!bExported)
 	{
-		result.Problems.push_back("the model's build never waited inside the load's wait: nothing restarted");
+		result.Problems.push_back("the model's build never waited while it loaded: nothing restarted");
 	}
 	const HAsset model = world.Table.Find(TestId(1u));
 	if (result.bCompleted && model.IsValid())
@@ -271,6 +296,7 @@ SRestartRun RunRestartInsideTheWait (uint32 NewDeps, uint64 Seed, bool bDetermin
 				modelPayload->Deps.size(), modelPayload->bDepsSettled, NewDeps));
 		}
 	}
+	request = {};
 	world.Types.Model.FinalizeHook = nullptr;
 	world.Types.Blob.FinalizeHook = nullptr;
 	world.Catalog.OnTick = nullptr;
@@ -298,14 +324,15 @@ void ExpectKeysInDependencyOrder (const SRestartRun& Run, uint32 NewDeps)
 		<< describe(Run.Keys.at(2u)).CStr();
 }
 
-// Deterministic: the wait ends (with the code at 290572ee, two new dependencies keyed the model after its parent and the
-// wait broke at the parent in every round: the 10 s bound ran out; one new dependency gave the model its parent's key, a tie
-// that the sort happened to settle in the model's favour), with the keys in dependency order, and every seed finalizes in one
-// order: the new dependencies, the model, the parent.
-void CheckDeterministicRestart (uint32 NewDeps)
+// Deterministic: the load ends, with the keys in dependency order, and every seed finalizes in one order: the new
+// dependencies, the model, the parent. With the code at 290572ee: in the wait, two new dependencies keyed the model after its
+// parent and the wait broke at the parent in every round (the 10 s bound ran out), and one gave the model its parent's very
+// key, a tie the sort happened to settle the model's way; in a full Pump the restart's new sequence keyed the model after its
+// parent with one new dependency or two, and the load never ended (the 300 frames ran out).
+void CheckDeterministicRestart (uint32 NewDeps, bool bInWait)
 {
-	const SRestartRun first = RunRestartInsideTheWait(NewDeps, 0u, true);
-	ASSERT_TRUE(first.bCompleted) << "the blocking load of the parent did not end in deterministic streaming";
+	const SRestartRun first = RunRestart(NewDeps, 0u, true, bInWait);
+	ASSERT_TRUE(first.bCompleted) << "the load of the parent did not end in deterministic streaming";
 	EXPECT_TRUE(first.Problems.empty()) << first.Problems.front().CStr();
 	ExpectKeysInDependencyOrder(first, NewDeps);
 	std::vector<uint32> expected;
@@ -318,7 +345,7 @@ void CheckDeterministicRestart (uint32 NewDeps)
 	EXPECT_EQ(first.Finalized, expected) << "the new dependencies, the model, then its parent";
 	for (uint32 seed = 1u; seed < bench::FixtureSize(10u); ++seed)
 	{
-		const SRestartRun run = RunRestartInsideTheWait(NewDeps, seed, true);
+		const SRestartRun run = RunRestart(NewDeps, seed, true, bInWait);
 		ASSERT_TRUE(run.bCompleted) << "seed " << seed;
 		EXPECT_EQ(run.Finalized, first.Finalized) << "seed " << seed << ": another Finalize order than seed 0's";
 	}
@@ -328,25 +355,38 @@ void CheckDeterministicRestart (uint32 NewDeps)
 
 TEST(DeterministicStreaming, AModelRestartedInsideTheWaitWithTwoNewDependenciesFinalizesBeforeItsParentInOneOrder)
 {
-	CheckDeterministicRestart(2u);
+	CheckDeterministicRestart(2u, true);
 }
 
 // The tie: with one new dependency the walk's post-order gave the model its parent's own key.
 TEST(DeterministicStreaming, AModelRestartedInsideTheWaitWithOneNewDependencyKeysBeforeItsParentAndFinalizesInOneOrder)
 {
-	CheckDeterministicRestart(1u);
+	CheckDeterministicRestart(1u, true);
 }
 
-// Interactive streaming (FinalizePass's walk of the needed loads' Deps): the same restart ends the wait, and its keys are in
-// dependency order too.
-TEST(DeterministicStreaming, InteractivelyAModelRestartedInsideTheWaitEndsReadyWithItsKeysInDependencyOrder)
+// The same restart when the re-analysis lands in a full Pump (StartQueuedReloads), not in a wait.
+TEST(DeterministicStreaming, AModelRestartedInAFullPumpWithOneOrTwoNewDependenciesFinalizesBeforeItsParentInOneOrder)
 {
 	for (const uint32 newDeps : { 1u, 2u })
 	{
 		SCOPED_TRACE(newDeps);
-		const SRestartRun run = RunRestartInsideTheWait(newDeps, 0u, false);
-		ASSERT_TRUE(run.bCompleted) << "the blocking load of the parent did not end interactively";
-		EXPECT_TRUE(run.Problems.empty()) << run.Problems.front().CStr();
-		ExpectKeysInDependencyOrder(run, newDeps);
+		CheckDeterministicRestart(newDeps, false);
+	}
+}
+
+// Interactive streaming (FinalizePass's walk of the needed loads' Deps): the same restarts end the load, in the wait and in
+// a full Pump, and their keys are in dependency order too.
+TEST(DeterministicStreaming, InteractivelyAModelRestartedWhileItLoadsEndsReadyWithItsKeysInDependencyOrder)
+{
+	for (const bool bInWait : { true, false })
+	{
+		for (const uint32 newDeps : { 1u, 2u })
+		{
+			SCOPED_TRACE(FString::Format("{}, {} new", bInWait ? "in the wait" : "in a full Pump", newDeps).CStr());
+			const SRestartRun run = RunRestart(newDeps, 0u, false, bInWait);
+			ASSERT_TRUE(run.bCompleted) << "the load of the parent did not end interactively";
+			EXPECT_TRUE(run.Problems.empty()) << run.Problems.front().CStr();
+			ExpectKeysInDependencyOrder(run, newDeps);
+		}
 	}
 }

@@ -2112,6 +2112,147 @@ void CStreamableManager::SImpl::DrainChangedFeeds ()
 	}
 }
 
+namespace
+{
+/**
+ * Keys Entry's active loads again (Entry: a request's sequence and entry index, the Local's high half; the low half is the
+ * entry walk's post-order) after a walk inside it, RestartInItsIssueOrder's, started its post-order at 0 again: in post-order
+ * along their Deps, started from each in Before's order (the entry's active loads before that walk, by key) and then from
+ * those the walk keyed into the entry (its new dependencies, and active ones keyed later and lowered), by key and slot. That
+ * is the entry's walk from its root as it would run now, with no pin, start or catalog read, and without the request (it may
+ * be gone, or be an internal walk's): each load the walk added sits right before the first one that depends on it, the
+ * others keep their order, and every key is unique and inside the entry.
+ */
+void RekeyEntry (CStreamableManager::SImpl& Impl, SIssueOrder Entry, const std::vector<std::pair<SIssueOrder, uint32>>& Before)
+{
+	const uint64 entryBits = Entry.Local & ~0xFFFFFFFFull;
+	const auto inEntry = [&] (uint32 Index)
+	{
+		const SSlotLoad& load = Impl.Loads[Index];
+		return load.bActive && load.OrderKey.Request == Entry.Request && (load.OrderKey.Local & ~0xFFFFFFFFull) == entryBits;
+	};
+	std::unordered_map<uint32, uint8> state;   // 0 to key, 1 on the stack, 2 keyed
+	std::vector<uint32> starts;
+	for (const std::pair<SIssueOrder, uint32>& before : Before)
+	{
+		if (inEntry(before.second) && state.emplace(before.second, uint8(0)).second)
+		{
+			starts.push_back(before.second);
+		}
+	}
+	std::vector<std::pair<SIssueOrder, uint32>> joined;
+	for (const uint32 index : Impl.ActiveLoads)
+	{
+		if (inEntry(index) && !state.contains(index))
+		{
+			joined.emplace_back(Impl.Loads[index].OrderKey, index);
+		}
+	}
+	std::sort(joined.begin(), joined.end());
+	for (const std::pair<SIssueOrder, uint32>& join : joined)
+	{
+		state.emplace(join.second, uint8(0));
+		starts.push_back(join.second);
+	}
+	struct SFrame
+	{
+		uint32 Index = 0u;
+		size_t Next = 0u;
+	};
+	std::vector<SFrame> stack;
+	uint64 post = 0u;
+	for (const uint32 start : starts)
+	{
+		if (state[start] != 0u)
+		{
+			continue;
+		}
+		state[start] = 1u;
+		stack.push_back(SFrame { start, 0u });
+		while (!stack.empty())
+		{
+			const uint32 index = stack.back().Index;
+			const std::vector<HAsset>& deps = Impl.Loads[index].Deps;
+			if (stack.back().Next < deps.size())
+			{
+				const HAsset dep = deps[stack.back().Next++];
+				const auto it = Impl.Table.IsLive(dep) ? state.find(dep.Index) : state.end();
+				if (it != state.end() && it->second == 0u)   // outside the entry, an edge back or keyed already: not followed
+				{
+					it->second = 1u;
+					stack.push_back(SFrame { dep.Index, 0u });
+				}
+				continue;
+			}
+			Impl.Loads[index].OrderKey = SIssueOrder { Entry.Request, entryBits | post++ };
+			state[index] = 2u;
+			stack.pop_back();
+		}
+	}
+}
+
+/**
+ * Restarts a load whose asset changed while it loaded, as RestartInPlace does - its closure walked again from the catalog,
+ * the walk's pins dropped at once - but keyed in the load's own issue order rather than under a new request's sequence (M9c;
+ * R's R-6, decision 30, and the cross-piece review's codex-1). A deterministic wait finalizes only the loads keyed up to the
+ * newest request it waits for (WaitMaxKey, §8.10), so a walk under a new sequence put the restarted load and every
+ * dependency it now has past that bound for good; and deterministic FinalizePass goes strictly in key order and breaks at
+ * the first load not ready, so an owner keyed before the restarted load - a parent that hard-references a first-import
+ * .blend model, waiting for it - broke it in every round and the load was never reached. Walked as the request that issued
+ * it, inside its entry, and that entry keyed again (RekeyEntry), the new dependencies order before the load, the load before
+ * whatever waits for it, all inside the wait's bound. A load with no issue order of its own (a revive's) restarts in place.
+ */
+void RestartInItsIssueOrder (CStreamableManager::SImpl& Impl, HAsset Slot)
+{
+	SSlotLoad* const load = Impl.LoadOf(Slot);
+	const SAssetId64 id = Impl.Table.GetId64(Slot);
+	if (load == nullptr || load->Type == nullptr || Impl.Table.Find(id) != Slot)
+	{
+		return;   // no loader, or a slot no id lookup finds (a transient loads only what it was given)
+	}
+	const SIssueOrder order = load->OrderKey;
+	if (order.Request == SIssueOrder {}.Request)
+	{
+		Impl.RestartInPlace(Slot, load->Priority);
+		return;
+	}
+	if (load->bActive)
+	{
+		Impl.StopInFlight(Slot, *load);
+	}
+	load->bRestart = true;
+	SRequest walk;
+	walk.Priority = load->Priority;
+	walk.Sequence = order.Request;
+	walk.IssueFrame = load->IssueFrame;
+	const SSlotRequester requester = Impl.Table.GetFirstRequester(Slot);
+	walk.RequesterFile = requester.File;
+	walk.RequesterLine = requester.Line;
+	std::vector<std::pair<SIssueOrder, uint32>> before;   // the entry's active loads before the walk, by key
+	for (const uint32 index : Impl.ActiveLoads)
+	{
+		const SIssueOrder key = Impl.Loads[index].OrderKey;
+		if (key.Request == order.Request && (key.Local >> 32u) == (order.Local >> 32u))
+		{
+			before.emplace_back(key, index);
+		}
+	}
+	std::sort(before.begin(), before.end());
+	std::vector<HAsset> started;
+	(void)Impl.WalkClosure(walk, static_cast<uint32>(order.Local >> 32u), id, started);
+	if (SSlotLoad* const after = Impl.LoadOf(Slot))
+	{
+		after->bRestart = false;
+	}
+	RekeyEntry(Impl, order, before);
+	if (!started.empty())
+	{
+		Impl.AdvanceLoads(started);
+	}
+	Impl.DropPins(walk);
+}
+}
+
 void CStreamableManager::SImpl::DeferWaitChanges ()
 {
 	// Decision 52: a wait commits registry deltas (and the provider builds) so a LoadNow finds its own record. A slot made
@@ -2123,89 +2264,9 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	// (StartQueuedReloads), and so walks its closure again from the catalog: a .blend model imported for the first time is
 	// LabelsPending, with no sub-entry and so no hard dependency, until the export its own build escalated re-analyzes it
 	// inside this very wait - its mesh and materials join the closure only then, and its Finalize finds their slots.
-	// It frees nothing in that state (StopInFlight has no read, decode or payload to drop). The walk is RestartInPlace's, but
-	// keyed with the load's own issue order rather than a new request's sequence: a deterministic wait finalizes only the
-	// loads keyed up to the newest request it waits for (WaitMaxKey, §8.10), in issue order, so a walk under a new sequence
-	// put the restarted load and every dependency it now has past that bound for good, and the wait never ended. Keyed as
-	// the request that issued it, the walk orders those dependencies before the load (post-order) and all of them inside
-	// the wait's bound; an interactive wait finalizes them through FinalizePass's walk of the needed loads' Deps.
-	// The walk's post-order starts again at 0 inside the load's entry (the request's entry index it was keyed under), so its
-	// keys collide with the entry's others and can put the load after an owner that waits for it (a parent that
-	// hard-references the model, keyed right after it): a deterministic FinalizePass, strictly in key order, then breaks at
-	// that owner in every round and never reaches the load (M9c cross-piece review, codex-1). So once it has walked, the
-	// entry's active loads are keyed again (rekeyEntry): in post-order along their Deps, started from each in its order
-	// before the walk - the entry's walk from its root as it would run now, with no pin, start or catalog read - so the new
-	// dependencies sit right before the load, which keeps its place among the others, and every key is unique and inside
-	// the entry, and so inside the wait's bound as before.
-	const auto rekeyEntry = [this] (SIssueOrder Entry, const std::vector<std::pair<SIssueOrder, uint32>>& Before)
-	{
-		const uint64 entryBits = Entry.Local & ~0xFFFFFFFFull;
-		const auto inEntry = [&] (uint32 Index)
-		{
-			const SSlotLoad& load = Loads[Index];
-			return load.bActive && load.OrderKey.Request == Entry.Request && (load.OrderKey.Local & ~0xFFFFFFFFull) == entryBits;
-		};
-		// The entry's loads in the order to start from: its loads before the walk in their keys' order, then those the walk
-		// keyed into it (its new dependencies, and active ones keyed later, lowered), in their keys' and slots' order.
-		std::unordered_map<uint32, uint8> state;   // 0 to key, 1 on the stack, 2 keyed
-		std::vector<uint32> starts;
-		for (const std::pair<SIssueOrder, uint32>& before : Before)
-		{
-			if (inEntry(before.second) && state.emplace(before.second, uint8(0)).second)
-			{
-				starts.push_back(before.second);
-			}
-		}
-		std::vector<std::pair<SIssueOrder, uint32>> joined;
-		for (const uint32 index : ActiveLoads)
-		{
-			if (inEntry(index) && !state.contains(index))
-			{
-				joined.emplace_back(Loads[index].OrderKey, index);
-			}
-		}
-		std::sort(joined.begin(), joined.end());
-		for (const std::pair<SIssueOrder, uint32>& join : joined)
-		{
-			state.emplace(join.second, uint8(0));
-			starts.push_back(join.second);
-		}
-		struct SFrame
-		{
-			uint32 Index = 0u;
-			size_t Next = 0u;
-		};
-		std::vector<SFrame> stack;
-		uint64 post = 0u;
-		for (const uint32 start : starts)
-		{
-			if (state[start] != 0u)
-			{
-				continue;
-			}
-			state[start] = 1u;
-			stack.push_back(SFrame { start, 0u });
-			while (!stack.empty())
-			{
-				const uint32 index = stack.back().Index;
-				const std::vector<HAsset>& deps = Loads[index].Deps;
-				if (stack.back().Next < deps.size())
-				{
-					const HAsset dep = deps[stack.back().Next++];
-					const auto it = Table.IsLive(dep) ? state.find(dep.Index) : state.end();
-					if (it != state.end() && it->second == 0u)   // outside the entry, an edge back or keyed already: not followed
-					{
-						it->second = 1u;
-						stack.push_back(SFrame { dep.Index, 0u });
-					}
-					continue;
-				}
-				Loads[index].OrderKey = SIssueOrder { Entry.Request, entryBits | post++ };
-				state[index] = 2u;
-				stack.pop_back();
-			}
-		}
-	};
+	// It frees nothing in that state (StopInFlight has no read, decode or payload to drop). It restarts keyed in its own issue
+	// order (RestartInItsIssueOrder), so a deterministic wait keeps it, and its new dependencies, inside its bound and before
+	// whatever waits for it; an interactive wait finalizes them through FinalizePass's walk of the needed loads' Deps.
 	std::vector<HAsset> restart;
 	const auto defer = [this] (SAssetId64 Id)
 	{
@@ -2236,52 +2297,10 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	}
 	for (const HAsset slot : restart)
 	{
-		SSlotLoad* const load = LoadOf(slot);
-		const SAssetId64 id = Table.GetId64(slot);
-		if (load == nullptr || load->Type == nullptr || !Table.IsLive(slot) || Table.GetState(slot) != EAssetState::Building || Table.Find(id) != slot)
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building)
 		{
-			continue;
+			RestartInItsIssueOrder(*this, slot);
 		}
-		const SIssueOrder order = load->OrderKey;
-		if (order.Request == SIssueOrder {}.Request)
-		{
-			RestartInPlace(slot, load->Priority);   // no issue order of its own (a revive's): as the next full Pump restarts it
-			continue;
-		}
-		if (load->bActive)
-		{
-			StopInFlight(slot, *load);
-		}
-		load->bRestart = true;
-		SRequest walk;
-		walk.Priority = load->Priority;
-		walk.Sequence = order.Request;
-		walk.IssueFrame = load->IssueFrame;
-		const SSlotRequester requester = Table.GetFirstRequester(slot);
-		walk.RequesterFile = requester.File;
-		walk.RequesterLine = requester.Line;
-		std::vector<std::pair<SIssueOrder, uint32>> before;   // the entry's active loads before the walk, by key
-		for (const uint32 index : ActiveLoads)
-		{
-			const SIssueOrder key = Loads[index].OrderKey;
-			if (key.Request == order.Request && (key.Local >> 32u) == (order.Local >> 32u))
-			{
-				before.emplace_back(key, index);
-			}
-		}
-		std::sort(before.begin(), before.end());
-		std::vector<HAsset> started;
-		(void)WalkClosure(walk, static_cast<uint32>(order.Local >> 32u), id, started);
-		if (SSlotLoad* const after = LoadOf(slot))
-		{
-			after->bRestart = false;
-		}
-		rekeyEntry(order, before);
-		if (!started.empty())
-		{
-			AdvanceLoads(started);
-		}
-		DropPins(walk);
 	}
 }
 
@@ -2406,9 +2425,13 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 				// What it read may be the old data: it loads again (a revival waits for its dependencies and is reloaded
 				// once Ready; a reserved slot has read nothing). An asset that went or now has another type fails the
 				// restarted load before it reads (AdvanceLoads), never decoded by the slot's old type.
+				// It restarts keyed in its own issue order (RestartInItsIssueOrder): a restart under a new sequence ordered the
+				// load, and the dependencies it may have now, after an owner that waits for it, which deterministic streaming's
+				// FinalizePass then stopped at for good (the cross-piece review's codex-1: a first-import .blend model whose
+				// re-analysis lands in a full Pump).
 				if (!load->bRevive && !load->bReserved && load->Type != nullptr)
 				{
-					RestartInPlace(slot, load->Priority);
+					RestartInItsIssueOrder(*this, slot);
 				}
 				break;
 			default:
