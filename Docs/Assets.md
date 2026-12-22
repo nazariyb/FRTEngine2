@@ -4141,11 +4141,13 @@ folders only. Invalid patterns are reported, never guessed at.
   above with their readback; and the gate's own tests gain M9b's (`REGISTRY_GATE_TESTS`: `WorldExtractionReadOnly`,
   `TransientDedupeTest`, `EvictionOrder`, `GeometryBudgetPressureTest`, `CpuDataCrossPoolTest` and `BlasQueueTest`; its
   hardware cases are `GpuGeometryPoolGpuTest`'s, which the GPU step runs by its filter); the nightly's filter is
-  unchanged (no new benchmark, decision 37). M9c adds (pieces V and ND) the DCC steps of "DCC sources (M9c)": the
-  scratch copy's smoke runs its DCC step (`-Editor:SmokeTestDcc`, its lines checked by `SCRATCH_DCC_CHECKS`), then
-  `assets without Blender on the scratch copy`, `assets build --determinism-check of a .blend` and `package a scratch
-  copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher module reload and the AssetTool
-  summaries it reads (not `status`'s, which locates) must show `tools: located 0 started 0`; and the gate's own tests
+  unchanged (no new benchmark, decision 37). M9c adds (pieces V and ND, and the cross-piece fix XF1) the DCC steps of
+  "DCC sources (M9c)": the scratch copy's smoke runs its DCC step (`-Editor:SmokeTestDcc`, its lines checked by
+  `SCRATCH_DCC_CHECKS`), then `assets without Blender on the scratch copy`, `assets build --determinism-check of a
+  .blend` and `package a scratch copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher
+  module reload, the AssetTool summaries it reads (not `status`'s, which locates) and, since XF1, the templates' own
+  package cooks (the text line `tools: located <n> started <n> exports <n> retries <n> kills <n>` that `package Demo
+  (Release)` and `package Blank (Release)` read) must show `tools: located 0 started 0`; and the gate's own tests
   gain M9c's (`REGISTRY_GATE_TESTS`: the zip, CRC and PSD readers, the two texture importers and `KritaSampleTest`, the
   translated image, embedded images, the build plan, the statuses and labels, the tool steps (`BuildServiceToolTest`),
   the bridge (`BlenderBridgeTest`, `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`,
@@ -4164,7 +4166,7 @@ folders only. Invalid patterns are reported, never guessed at.
   this file (two opening square brackets), every Core-Test step checks `REGISTRY_GATE_TESTS` (every pattern must name an
   enabled test) and `NIGHTLY_REGISTRY_FILTER` (every pattern must name a test, `DISABLED_` ones included) against one
   listing of its executable whether or not the suite passed, and every mode runs `verify self-test`
-  (`Tools/Verify/VerifyTest.py`, 81 cases at M9a's merge, 90 since M9b, 127 since M9c). `--quick`
+  (`Tools/Verify/VerifyTest.py`, 81 cases at M9a's merge, 90 since M9b, 128 since M9c). `--quick`
   runs the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--update-material-uses`
   (M7) recorded the templates' material uses again into their goldens, and since M9a is refused before anything runs
