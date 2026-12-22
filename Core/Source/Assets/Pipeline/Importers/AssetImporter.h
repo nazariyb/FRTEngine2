@@ -217,8 +217,11 @@ FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
  * Runs the file's importer (Settings.Importer, as the rules engine resolved it) and fills Out: Status Analyzed or
  * AnalyzeFailed (the record is kept; a failure always carries an error with code 0, or a warning when the
  * runtime still reads the file), or ImporterUnavailable for a row without an implementation; NotAnalyzed when
- * Settings has no importer (an Unclaimed or Excluded file has no record). Diagnostics without a Subject or File
- * get the file's. Returns whether Status is Analyzed. Safe on workers.
+ * Settings has no importer (an Unclaimed or Excluded file has no record). M9c (decisions 36 and 37): an importer that runs
+ * an external tool (GetExternalTool) may set ImporterUnavailable itself - its tool is missing on this machine - and that
+ * status is kept, whatever Analyze returned; any other importer's status is set from Analyze's result as above. Diagnostics
+ * without a Subject or File get the file's. Returns whether Status is Analyzed, or an external tool's ImporterUnavailable
+ * (the file is analyzed as far as this machine can). Safe on workers.
  */
 FRT_CORE_API bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Settings, SAnalyzeResult& Out);
 
