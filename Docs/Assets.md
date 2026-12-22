@@ -237,7 +237,8 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
   every `frt.GltfSettings` field (`Hierarchy`, `Tangents`, `ScaleFactor`; M9a decision 11), and since M9c every
   `frt.BlenderSettings` field (the three and `Scene`, `Collection`, `ApplyModifiers`, `IncludeHidden`), so a CSV,
   texture or glTF setting edit re-analyzes exactly the files it applies to (for a texture a `stbi_info` over its header
-  prefix, which reaches the catalog's `InputsOf`, so a loaded texture reloads; for a glTF a cgltf parse of its JSON,
+  prefix, since M9c also over a `.kra`'s or `.ora`'s merged PNG, and the engine's own header read for a `.psd`, which
+  reaches the catalog's `InputsOf`, so a loaded texture reloads; for a glTF a cgltf parse of its JSON,
   after which its warm steps take the main thread's fast path); an `Importer:` or `Scan.Raw` change does too. So does a
   `Types` or `Validation:` edit that changes what they filter, for the files under it: a record keeps its sub-entries
   and Analyze problems as they were filtered, so each record's `AnalyzeStamp` covers the effective type filter and
@@ -2145,15 +2146,17 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **PSD, Analyze** (`Importers/PsdImporter.cpp`): it reads the header sections field by field in bounded ranges (the
   file's first 64 KiB, then 4 KiB at each field past the range in hand, at most 16 MiB of reads in all): the image
   resources are walked block header by block header, so a resource of any size (a thumbnail, an ICC profile, Photoshop's
-  XMP) is passed over unread, and nothing past the composite's compression field is read. It decodes nothing. It stats
-  the file before its first read and after its last: a file that changed between them (a save still writing it), or a
-  read shorter than its size, is "changing" and is read again once the watcher settles. Channels is the colour channels,
-  plus one when the composite carries merged transparency; HasAlpha is true only then.
+  XMP) is passed over unread, and no read is made for anything past the composite's compression field (the ranges it
+  reads may still hold some pixels). It decodes nothing. It stats the file before its first read and after its last: a
+  file that changed between them (a save still writing it), or a read shorter than its size, is "changing" and is read
+  again once the watcher settles. Channels is the colour channels, plus one when the composite carries merged
+  transparency; HasAlpha is true only then.
 - **PSD, the build.** The Texture builder decodes the composite with the engine's own reader (`Builders/PsdKernel.h`,
   `DecodePsdComposite`): version 1; RGB or Grayscale (expanded to RGB); 8 or 16 bits per channel (16 to 8 by `>> 8`);
-  raw or PackBits RLE. The fourth channel is transparency only when the layer count is negative (the layer info's, or an
-  `Lr16`/`Lr32` block's), and is then un-matted against white exactly as stb_image does; otherwise alpha is 255 and
-  further channels are ignored. stb_image's PSD path is compiled out (`STBI_NO_PSD`, `TextureKernel.cpp`) because it
+  raw or PackBits RLE. The channel after the colours (an RGB composite's fourth, a Grayscale one's second) is
+  transparency only when the layer count is negative (the layer info's, or an `Lr16`/`Lr32` block's), and is then
+  un-matted against white exactly as stb_image does; otherwise alpha is 255 and further channels are ignored.
+  stb_image's PSD path is compiled out (`STBI_NO_PSD`, `TextureKernel.cpp`) because it
   refuses Grayscale, decodes 16-bit RLE wrongly and always takes a fourth channel as transparency, which in a PSD is
   often a saved selection (decision 9): one decoder per format, and bytes starting with `8BPS` go to `PsdKernel`
   whatever the file's extension; the Texture importer analyzes them as `Texture.Psd` does, so a `.psd` pinned to
@@ -2163,10 +2166,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `0x0421`, or a compression other than raw and RLE: "re-save with Maximize Compatibility"; Bitmap, Indexed, CMYK,
   Multichannel, Duotone or Lab: "convert to RGB"; another depth, 32-bit float included: "convert to 8 or 16 bits per
   channel"; version 2 in a `.psd`: "large document format: save as PSD". A missing `0x0421` means a real composite
-  (Photoshop always writes it; GIMP and Krita often do not). `.psb` stays unclaimed. A truncated or damaged PSD, or an
-  RGB or Grayscale header with fewer channels than its colours, is `AnalyzeFailed`, naming the offset or the count; so
-  is a layer section whose global mask info or a tagged block before the layer count passes the section's end. The build
-  fails a composite cut short in any channel the header counts, the ones it does not use included.
+  (Photoshop always writes it; GIMP and Krita often do not). `.psb` stays unclaimed. A PSD truncated or damaged in its
+  header sections, or an RGB or Grayscale header with fewer channels than its colours, is `AnalyzeFailed`, naming the
+  offset or the count; so is a layer section whose global mask info or a tagged block before the layer count passes the
+  section's end. Analyze looks at no pixel data, so a composite cut short passes it, and the build fails it in any
+  channel the header counts, the ones it does not use included.
 - **Krita and OpenRaster** (`Importers/KritaImporter.cpp`): the file is a zip archive whose root `mergedimage.png` is
   the image. Analyze reads the archive's tail, the optional `mimetype` and the merged PNG's first 64 KiB: stored, or a
   bounded inflate into 64 KiB + 65535 bytes from at most 256 KiB of the entry's data, whatever its blocks. It reads the
