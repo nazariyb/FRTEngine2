@@ -26,8 +26,8 @@
  * so one adopted from the snapshot whose linked library, texture or cache changed since its export waits for its labels too
  * (the cross-piece review's labels-2), and a record whose labels wait is exported and analyzed again, so a cook never sees a
  * .blend without sub-entries for want of an export, nor one whose sub-entries its inputs' edits made stale; its registry
- * reads the run's DDC for the label index. A --verify run whose service cannot be made goes on without that re-check, as it
- * did before it, with a warning, when no label waits.
+ * reads the run's DDC for the label index. A --verify run, whose cooks keep no BuildState, resolves on a service of its own
+ * over the run's DDC, BuildState in memory, when the run's service cannot be made (its BuildState cannot be opened).
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -326,6 +326,38 @@ assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets:
 	return result;
 }
 
+/**
+ * A service over the run's DDC - the one the run's registry reads the label index from - whose BuildState is kept in memory:
+ * --verify's label resolution when the run's service cannot be made (the XF3-rq review's Codex 1). The registry opened that DDC
+ * already, so GetBuildService fails only when the mount's BuildState cannot be opened, and --verify's cooks keep no
+ * BuildState (each runs a service of its own), so neither does the resolution before them. Its exports' DDC values and label
+ * index entries go where the run's service would put them.
+ */
+struct SStatelessService
+{
+	std::unique_ptr<assets::CDdcChunkSource> Chunks;
+	std::unique_ptr<assets::CBuildService> Service;   // declared after Chunks: destroyed before it
+};
+
+void MakeStatelessService (CCommandletContext& Context, const assets::CAssetRegistry& Registry, assets::ETarget Target, SStatelessService& Out,
+	FString& OutError)
+{
+	assets::CDerivedDataCache* const ddc = Context.GetDdc(&OutError);
+	if (ddc == nullptr)
+	{
+		return;
+	}
+	Out.Chunks = std::make_unique<assets::CDdcChunkSource>(ddc->GetRoot());
+	assets::SBuildServiceDesc desc;
+	desc.Ddc = ddc;
+	desc.Registry = &Registry;
+	desc.Pool = &Context.GetWorkerPool();
+	desc.ChunkSource = Out.Chunks.get();
+	desc.bWriter = false;
+	desc.Target = Target;
+	Out.Service = assets::CreateBuildService(desc, &OutError);
+}
+
 std::optional<assets::SCookReport> ReadReport (const std::filesystem::path& CookDir, FString& OutError)
 {
 	const std::filesystem::path file = CookDir / "Metadata" / assets::CookReportFileName.ToPath();
@@ -379,51 +411,47 @@ int32 RunCook (CCommandletContext& Context)
 	// its export waits for its labels too, though no record was pending when the run started). A run whose registry holds no
 	// record of a tool importer makes no service for it.
 	bool bToolRecords = false;
-	bool bLabelsPending = false;
 	uint64 resolvedTranslates = 0u;   // the resolution's Translate runs: the first summary's "translated" counts them
 	run.View().ForEachRecord([&] (assets::SRecordId Record)
 	{
-		const assets::SImporterDesc* const importer = assets::FindImporter(run.View().GetImporterName(Record));
-		if (importer == nullptr || assets::GetExternalTool(*importer).IsEmpty())
+		if (!bToolRecords)
 		{
-			return;
+			const assets::SImporterDesc* const importer = assets::FindImporter(run.View().GetImporterName(Record));
+			bToolRecords = importer != nullptr && !assets::GetExternalTool(*importer).IsEmpty();
 		}
-		bToolRecords = true;
-		assets::SAssetData data;
-		bLabelsPending = bLabelsPending || (run.View().GetRecord(Record, data) && HasAnyFlags(data.Flags, assets::ERecordFlags::LabelsPending));
 	});
 	if (bToolRecords)
 	{
 		FString error;
-		assets::CBuildService* const service = Context.GetBuildService(*run.Registry, targets->front(), &error);
-		if (service == nullptr && (bLabelsPending || !bVerify))
+		assets::CBuildService* service = Context.GetBuildService(*run.Registry, targets->front(), &error);
+		SStatelessService own;   // destroyed at this block's end, after the resolver
+		if (service == nullptr && bVerify)
 		{
-			// As before the re-check: a label that waits needs the service, and a cook without --verify makes this very service
-			// for its first target next.
-			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
+			// --verify's cooks run services of their own, without BuildState: when the run's cannot be made (its BuildState cannot
+			// be opened), the resolution runs on a service over the run's DDC with BuildState in memory, so no --verify cooks the
+			// labels a snapshot carried past its inputs' edits (the XF3-rq review's Codex 1).
+			FString ownError;
+			MakeStatelessService(Context, *run.Registry, targets->front(), own, ownError);
+			service = own.Service.get();
+			if (service == nullptr)
+			{
+				error.AppendFormat("; nor can a service without it be made: {}", ownError);
+			}
 		}
 		if (service == nullptr)
 		{
-			// --verify, whose cooks run services of their own, and no label waits: the cook goes on without the re-check, with the
-			// labels the registry was opened with, as it did before the re-check, and says why.
-			SDiagnostic skipped;
-			skipped.Severity = ESeverity::Warning;
-			skipped.Subject = FString(Context.GetMountName());
-			skipped.Message = FString::Format("the records of tool importers are not analyzed again before the cook: {}", error);
-			PrintProblem(Context, skipped);
+			// A cook without --verify makes this very service for its first target next; a label that waits needs it.
+			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
 		}
-		else
+		const uint64 translatedBefore = service->GetCounters().Translated;
 		{
-			const uint64 translatedBefore = service->GetCounters().Translated;
-			{
-				assets::CPendingLabels labels(*run.Registry, *service);
-				(void)labels.ResolveNow();
-			}
-			resolvedTranslates = service->GetCounters().Translated - translatedBefore;
-			if (bVerify)
-			{
-				Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
-			}
+			assets::CPendingLabels labels(*run.Registry, *service);
+			(void)labels.ResolveNow();
+		}
+		resolvedTranslates = service->GetCounters().Translated - translatedBefore;
+		if (bVerify)
+		{
+			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
 		}
 	}
 	bool bFailed = false;
