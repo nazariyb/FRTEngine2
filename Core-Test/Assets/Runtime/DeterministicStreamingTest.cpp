@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <map>
 #include <set>
 
@@ -202,7 +203,8 @@ struct SRestartRun
 // (its new dependencies, its new chunk) while it loads, so its load starts again and walks its new closure:
 // - bInWait: a blocking load of 2 waits, and the change lands inside the wait (DeferWaitChanges); a wait that cannot end
 //   fails after 10 s;
-// - otherwise a request for 2 and full Pumps, and the change lands in one (StartQueuedReloads); bounded by 300 frames.
+// - otherwise a request for 2 and full Pumps, and the change lands in one (StartQueuedReloads); bounded by 300 frames
+//   (interactively by 10 s: its frames do not wait for the workers).
 SRestartRun RunRestart (uint32 NewDeps, uint64 Seed, bool bDeterministic, bool bInWait)
 {
 	SRestartRun result;
@@ -268,7 +270,10 @@ SRestartRun RunRestart (uint32 NewDeps, uint64 Seed, bool bDeterministic, bool b
 	{
 		const SAssetId64 id = TestId(2u);
 		request = world.Get().Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
-		for (uint32 frame = 0u; frame < 300u && !request.IsComplete(); ++frame)
+		// A deterministic frame waits for what it finalizes, so 300 of them bound a stall. An interactive one does not wait
+		// for the workers' reads and decodes, and 300 of them can pass in 2 ms, before a decode ends: 10 s bound those.
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		for (uint32 frame = 0u; !request.IsComplete() && (bDeterministic ? frame < 300u : std::chrono::steady_clock::now() < deadline); ++frame)
 		{
 			world.Pump();
 		}
@@ -278,7 +283,7 @@ SRestartRun RunRestart (uint32 NewDeps, uint64 Seed, bool bDeterministic, bool b
 		}
 		else
 		{
-			ADD_FAILURE() << "the load of the parent did not complete in 300 frames";
+			ADD_FAILURE() << "the load of the parent did not complete in " << (bDeterministic ? "300 frames" : "10 s of frames");
 		}
 	}
 	result.bCompleted = parent.IsValid() && world.StateOf(parent) == assets::EAssetState::Ready;
