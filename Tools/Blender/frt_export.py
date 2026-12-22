@@ -47,7 +47,14 @@ Per request (decision 21):
       export_image_format='AUTO'      PNG stays PNG and JPEG JPEG: an image's bytes pass through when nothing composes it;
       export_materials='EXPORT'       materials and their textures, which the engine builds;
       export_keep_originals=False     every image written into out_dir: with it on, Blender 5.3 drops missing, packed-only
-                                      and other-drive images and turns channel packing off.
+                                      and other-drive images and turns channel packing off;
+      export_compressed_images_fallback=True
+                                      a WebP (or KTX2) image is also written as a PNG, the texture's source, which the
+                                      engine builds: without it the exporter moves the image into EXT_texture_webp (or
+                                      KHR_texture_basisu) and writes the texture with no source, so the material's slot
+                                      gets no texture and nothing says so. Older exporters call it
+                                      export_image_webp_fallback (5.1's API reference; ARGUMENT_SPELLINGS): either is
+                                      passed, and an exporter with neither lacks it.
   - Inputs, from typed data (never bpy.utils.blend_paths, which reports copy-buffer leftovers): libraries (statted right
     after the file is opened), then images (file, sequence and UDIM tiles; not packed ones), fonts, sounds, volumes, cache
     files, geometry-nodes bakes on disk, the files geometry-nodes Import nodes read (OBJ, PLY, STL, CSV, Text, VDB...:
@@ -62,11 +69,14 @@ Per request (decision 21):
     (else a file of that stem) with the written bytes; among several, the one an exported material's image node uses; a
     match that stays ambiguous reports nothing, and the image stays a written file (its pixels are the same either way).
     A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
-    images) is no pass-through: its edits change that image, so the engine must read it as an input. What fed each
-    written image is the exporter's own record (ImageRecord: a user extension's gather_image_hook); for an image it did
-    not record, a file whose stem, or the name of an image datablock of it, is in the written image's name feeds it.
-  - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, a file saved
-    by a newer Blender, input kinds not followed.
+    images, or the PNG it wrote for a WebP) is no pass-through: its edits change that image, so the engine must read it
+    as an input. What fed each written image is the exporter's own record (ImageRecord: a user extension's
+    gather_image_hook), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
+    image); for an image it did not record, a file whose stem, or the name of an image datablock of it, is in the written
+    image's name feeds it.
+  - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, each written
+    image that is neither PNG nor JPEG (the engine reads neither WebP nor KTX2: the warning names its image datablocks), a
+    file saved by a newer Blender, input kinds not followed.
   - hello's missing_arguments lists the arguments above that this Blender's exporter lacks: the engine then reports the
     tool unavailable.
 
@@ -97,7 +107,11 @@ INO_MASK = (1 << 64) - 1
 RECORD_ADDON = "frt_export_image_record"   # the add-on name the exporter's image record is registered under (ImageRecord)
 EXPORTER_ARGUMENTS = ("filepath", "export_format", "use_active_scene", "use_active_collection", "collection", "export_apply",
                       "use_visible", "export_animations", "export_yup", "export_extras", "will_save_settings",
-                      "export_image_format", "export_materials", "export_keep_originals")
+                      "export_image_format", "export_materials", "export_keep_originals", "export_compressed_images_fallback")
+# An argument's spellings, newest first: an exporter that knows one of them has the argument (hello), and the export passes
+# the first it knows.
+ARGUMENT_SPELLINGS = {"export_compressed_images_fallback": ("export_compressed_images_fallback", "export_image_webp_fallback")}
+IMAGE_MAGICS = ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"), (b"\xabKTX 2", "KTX2"))
 SETTINGS = {"scene": "Scene", "collection": "Collection", "applymodifiers": "ApplyModifiers", "includehidden": "IncludeHidden"}
 BOOL_SETTINGS = ("ApplyModifiers", "IncludeHidden")
 DRIVER_OWNERS = ("objects", "meshes", "materials", "node_groups", "shape_keys", "armatures", "cameras", "lights", "worlds",
@@ -191,11 +205,21 @@ def exporter_version():
     return ".".join(str(part) for part in version) if version else ""
 
 
-def hello():
+def exporter_arguments():
+    """The names of the glTF exporter operator's arguments (empty when they cannot be read)."""
     try:
-        known = set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
+        return set(bpy.ops.export_scene.gltf.get_rna_type().properties.keys())
     except (AttributeError, KeyError, RuntimeError):
-        known = set()
+        return set()
+
+
+def spelling(name, known):
+    """The spelling of exporter argument name that known holds (ARGUMENT_SPELLINGS), or None."""
+    return next((alias for alias in ARGUMENT_SPELLINGS.get(name, (name,)) if alias in known), None)
+
+
+def hello():
+    known = exporter_arguments()
     return {
         "type": "hello",
         "version_string": bpy.app.version_string,
@@ -203,7 +227,7 @@ def hello():
         "exporter_version": exporter_version(),
         "python": sys.version.split()[0],
         "hash_randomization": int(sys.flags.hash_randomization),
-        "missing_arguments": [name for name in EXPORTER_ARGUMENTS if name not in known],
+        "missing_arguments": [name for name in EXPORTER_ARGUMENTS if spelling(name, known) is None],
     }
 
 
@@ -514,17 +538,35 @@ def spelled(name):
     return "".join(c for c in name.replace(".", "_") if c not in "!#$&'()*+,/:;<>?@[\\]^`{|}~").casefold()
 
 
+def made_of(document, files, record):
+    """Each written image's file name and what it is made of: the record's {(datablock, normcase file)}, or None when
+    unrecorded. The images of one texture are one texture's pixels (the exporter writes the PNG it puts in place of a
+    WebP or KTX2 image from that image, and records only the one it gathered), so they share their records."""
+    images = document.get("images", ())
+    names = [urllib.parse.unquote(image.get("uri", "")) for image in images]
+    result = {name: (set(record.images[name]) if name in record.images else None) for name in names if name in files}
+    for texture in document.get("textures", ()):
+        extensions = texture.get("extensions") or {}
+        indices = [texture.get("source")] + [entry.get("source") for entry in extensions.values() if isinstance(entry, dict)]
+        group = [names[i] for i in indices if isinstance(i, int) and 0 <= i < len(names) and names[i] in result]
+        recorded = [result[name] for name in group if result[name] is not None]
+        if len(group) > 1 and recorded:
+            shared = set().union(*recorded)
+            for name in group:
+                result[name] = shared
+    return result
+
+
 def composed_sources(document, files, copies, sources, record):
-    """The files (normcase) that feed a written image that is no pass-through copy: by the exporter's record; for an image
-    it did not record, each file whose stem, or the name of an image datablock of it, is in that image's name as the
-    exporter spells it (conservative: a false match costs a pass-through, never an input)."""
+    """The files (normcase) that feed a written image that is no pass-through copy: by the exporter's record (made_of);
+    for an image it did not record, each file whose stem, or the name of an image datablock of it, is in that image's
+    name as the exporter spells it (conservative: a false match costs a pass-through, never an input)."""
     fed = set()
-    for image in document.get("images", ()):
-        name = urllib.parse.unquote(image.get("uri", ""))
-        if name not in files or name in copies:
+    for name, parts in made_of(document, files, record).items():
+        if name in copies:
             continue
-        if name in record.images:
-            fed |= {path for _, path in record.images[name] if path}
+        if parts is not None:
+            fed |= {path for _, path in parts if path}
             continue
         stem = os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold()
         for datablock, path in sources:
@@ -567,6 +609,44 @@ def find_pass_through(out_dir, gltf_path, files, record):
             result.append({"file": name, "source": candidates[0]})
     fed = composed_sources(document, files, {entry["file"] for entry in result}, sources, record)
     return [entry for entry in result if os.path.normcase(entry["source"]) not in fed]
+
+
+def image_format(path):
+    """A written image's format by its first bytes: "PNG", "JPEG", "WebP", "KTX2", or None for anything else."""
+    with open(path, "rb") as image:
+        head = image.read(12)
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WebP"
+    return next((kind for magic, kind in IMAGE_MAGICS if head.startswith(magic)), None)
+
+
+def add_format_warnings(warnings, out_dir, gltf_path, files, record):
+    """Each written image that is neither PNG nor JPEG, which no texture is built from (the engine decodes those two),
+    named by the image datablocks it is made of (the record's, else the .gltf image's name); with the PNG the exporter
+    wrote in its place as its texture's source, when there is one."""
+    with open(gltf_path, "rb") as gltf:
+        document = json.loads(gltf.read().decode("utf-8"))
+    parts = made_of(document, files, record)
+    images = document.get("images", ())
+    names = [urllib.parse.unquote(image.get("uri", "")) for image in images]
+    stand_ins = {}
+    for texture in document.get("textures", ()):
+        source = texture.get("source")
+        for entry in (texture.get("extensions") or {}).values():
+            other = entry.get("source") if isinstance(entry, dict) else None
+            if isinstance(source, int) and isinstance(other, int) and 0 <= source < len(names) and 0 <= other < len(names):
+                stand_ins.setdefault(names[other], names[source])
+    for name in sorted(parts):
+        kind = image_format(os.path.join(out_dir, *name.split("/")))
+        if kind in ("PNG", "JPEG"):
+            continue
+        datablocks = sorted({datablock for datablock, _ in parts[name] or ()})
+        if not datablocks:
+            datablocks = [next((image.get("name", "") for image, uri in zip(images, names) if uri == name), "") or name]
+        stand_in = stand_ins.get(name)
+        meanwhile = f" (its texture is the PNG the exporter wrote of it, {stand_in})" if stand_in in parts else ""
+        warnings.append(f"image '{', '.join(datablocks)}' is written as {kind or 'neither PNG nor JPEG'} ({name}), which the engine "
+                        f"does not read{meanwhile}: convert it to PNG or JPEG")
 
 
 def add_image_warnings(warnings, files, pass_through, gltf_path):
@@ -647,6 +727,9 @@ def export(request):
         export_materials='EXPORT',
         export_keep_originals=False,
     )
+    fallback = spelling("export_compressed_images_fallback", exporter_arguments())
+    if fallback is not None:   # else hello reported it missing, and the engine sends no request
+        arguments[fallback] = True
     with recording_images() as record, bpy.context.temp_override(scene=scene):
         result = bpy.ops.export_scene.gltf(**arguments)
     if 'FINISHED' not in result or not os.path.isfile(gltf_path):
@@ -655,6 +738,7 @@ def export(request):
     files = written_files(out_dir)
     pass_through = find_pass_through(out_dir, gltf_path, files, record)
     add_image_warnings(warnings, files, pass_through, gltf_path)
+    add_format_warnings(warnings, out_dir, gltf_path, files, record)
     return {
         "type": "exported",
         "id": request["id"],

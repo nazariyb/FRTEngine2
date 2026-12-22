@@ -23,6 +23,8 @@
 //   Image: values, and its repaint exports again and changes them;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
+// - a WebP base colour (packed, or a file) is the PNG the export wrote of it (the compressed-images fallback), an embedded
+//   image its slot names, with a warning naming the image datablock; the WebP file is an input, not a pass-through;
 // - a hard cancel: Quiesce during an export (its window shortened) kills it, and the Translate commits nothing.
 // Seen failing (Development, real Blender), each under a mutation: the Translate writing no label table (the first import
 // stayed LabelsPending, 0 sub-entries); every check mismatching with no verdict line appended (BUILD002, the verdict not
@@ -33,7 +35,8 @@
 // waited 19.5 s, killed nothing, and the Translate committed); frt_export.py as of 290572ee (one Image: value a model, and the
 // repaint exported nothing: Translated 0), and with M's request (k) applied (alpha.blend's composed image stayed stale); the
 // script as of 290572ee for the Import node (no warning, Translated 0) and without the cache emptied (exported again, 0 of 4
-// vertices moved).
+// vertices moved); the script as of 290572ee for the WebP case (both base colour slots empty, no warning), and with neither the
+// texture's shared record nor the name fallback (the WebP file stayed a pass-through: Translated 0, its PNG stale).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -51,6 +54,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <thread>
 #include <type_traits>
@@ -131,7 +135,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -1031,6 +1035,92 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 	}
 	EXPECT_GT(moved, 0u) << "the OBJ's raised vertex is in the export";
 	std::printf("[ real ] the imported OBJ's edit: %u of %zu exported vertices moved\n", moved, before.size());
+}
+
+// WebP base colours (the cross-piece review's determinism-1): the export also writes a PNG of a WebP image as its texture's
+// source (export_compressed_images_fallback), so each of webp.blend's two materials - a packed WebP's and a WebP file's - names
+// an embedded image in its base colour slot, a PNG the export wrote (an Image: value of the Translate), and the Translate warns
+// for each WebP, naming its image datablock ("convert it to PNG or JPEG"). The WebP file feeds that PNG, so it is no
+// pass-through: replaced by its B, the model exports again and the PNG's value changes. The exporter names the PNG as the
+// WebP, so its label is `image:<name>#2`, which the Texture builder takes for a variant (the cross-piece review's texture-1,
+// another fix): this case does not build those textures.
+TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
+{
+	constexpr FStringView model = "/Project/webp.blend";
+	Copy("webp.blend");
+	Copy("textures/webp_file.webp");
+	StartRegistry();
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
+	ASSERT_TRUE(Resolve());
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	std::set<FString> embedded;   // the labels of the model's embedded images
+	{
+		const CRegistryView& view = Registry->Live();
+		const std::optional<SRecordId> record = view.FindByPath(model);
+		ASSERT_TRUE(record.has_value());
+		view.ForEachSubEntry(*record, [&] (SRecordId Sub)
+		{
+			SAssetData data;
+			if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded))
+			{
+				embedded.insert(data.Name);
+			}
+		});
+	}
+	EndServices();
+	std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	SModelIntermediate intermediate;
+	FString error;
+	const std::vector<uint8> bytes = ValueOf(*entry, ModelIntermediateValue);
+	ASSERT_TRUE(ReadModelIntermediate(bytes, intermediate, error)) << error.CStr();
+	FString fileLabel;
+	for (const FStringView name : { "PackedWebp", "FileWebp" })
+	{
+		const FString materialLabel = FString::Format("material:{}Material", name);
+		const auto material = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [&] (const SModelMaterial& Material)
+		{
+			return Material.Label == materialLabel;
+		});
+		ASSERT_NE(material, intermediate.Materials.end()) << materialLabel.CStr();
+		const uint32 slot = static_cast<uint32>(EModelMaterialSlot::BaseColor);
+		EXPECT_EQ(material->SlotMountPaths[slot], FString(model)) << materialLabel.CStr() << ": the slot names an image the export wrote";
+		const FString& label = material->SlotLabels[slot];
+		EXPECT_TRUE(embedded.contains(label)) << materialLabel.CStr() << " names '" << label.CStr() << "', no embedded image";
+		EXPECT_TRUE(label.View().StartsWith("image:") && !ValueOf(*entry, FString::Format("Image:{}", label.View().Mid(6u)).View()).empty())
+			<< materialLabel.CStr() << ": no translated image for '" << label.CStr() << "'";
+		fileLabel = name == FStringView("FileWebp") ? material->SlotLabels[slot] : fileLabel;
+		const FString warning = FString::Format("image '{}' is written as WebP", name);
+		const auto warned = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [&] (const FString& Diagnostic)
+		{
+			return Diagnostic.Contains(warning.View()) && Diagnostic.Contains("convert it to PNG or JPEG");
+		});
+		ASSERT_NE(warned, entry->Diagnostics.end()) << "the warning: " << warning.CStr();
+		std::printf("[ real ] %s\n", warned->CStr());
+	}
+	ASSERT_TRUE(fileLabel.View().StartsWith("image:"));
+	const FString fileValue = FString::Format("Image:{}", fileLabel.View().Mid(6u));
+	const std::map<FString, std::vector<uint8>> before = ImageValuesOf(*entry);
+	ASSERT_TRUE(before.contains(fileValue)) << fileValue.CStr();
+
+	Replace("textures/webp_file.webp", "B/textures/webp_file.webp");
+	Rescan({ "/Project/textures/webp_file.webp" });
+	CBuildService* const againStarted = StartService();
+	ASSERT_NE(againStarted, nullptr);
+	CBuildService& again = *againStarted;
+	ASSERT_EQ(Build(again, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(again.GetCounters().Translated, 1u) << "the WebP file is an input of the export, not a pass-through";
+	EndServices();
+	entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	const std::map<FString, std::vector<uint8>> after = ImageValuesOf(*entry);
+	ASSERT_TRUE(after.contains(fileValue)) << fileValue.CStr();
+	EXPECT_NE(after.at(fileValue), before.at(fileValue)) << "the PNG of the replaced WebP";
+	std::printf("[ real ] WebP base colours: %zu embedded images; the PNG of the WebP file %s its edit\n", embedded.size(),
+		after.at(fileValue) != before.at(fileValue) ? "followed" : "did NOT follow");
 }
 
 // The hard cancel (decision 18): Quiesce, its window shortened, during an export ends it at once - the export's process

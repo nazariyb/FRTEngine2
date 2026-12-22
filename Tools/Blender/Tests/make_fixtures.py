@@ -8,7 +8,7 @@ the Blender they run against, through this script:
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
 A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+gnimport, webp; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -45,6 +45,9 @@ The cases:
     gnimport     <name>.blend: an object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node whose
                  Path is that file, written relative), and an unused Import OBJ node whose Path is linked (computed); and
                  B/meshes/<name>_rock.obj, the OBJ with one vertex moved.
+    webp         <name>.blend: two materials whose base colours are WebP images, "PackedWebp" (packed; its file removed) and
+                 "FileWebp" (<out>/textures/<name>_file.webp); B/textures/<name>_file.webp holds other pixels. The export
+                 writes a PNG of each as its texture's source (export_compressed_images_fallback) and warns.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -72,9 +75,9 @@ PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
-         "gnimport")
+         "gnimport", "webp")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -129,13 +132,13 @@ def pixels(width, height, seed):
     return out
 
 
-def write_png(path, seed, size=8):
-    """A PNG file at path, written by Blender (a generated image saved, then dropped)."""
+def write_png(path, seed, size=8, file_format='PNG'):
+    """A PNG (or file_format) file at path, written by Blender (a generated image saved, then dropped)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     image = bpy.data.images.new(f"frt-png-{seed}", width=size, height=size, alpha=True)
     image.pixels.foreach_set(pixels(size, size, seed))
     image.filepath_raw = path
-    image.file_format = 'PNG'
+    image.file_format = file_format
     image.save()
     bpy.data.images.remove(image)
     log(f"wrote {path}")
@@ -496,6 +499,35 @@ def make_gnimport(out, stem):
     save(path)
 
 
+def make_webp(out, stem):
+    """Two materials whose base colours are WebP images: a packed one ("PackedWebp", its file written, packed, then
+    removed) and a file one ("FileWebp", <out>/textures/<name>_file.webp); B/textures/<name>_file.webp is the file with
+    other pixels."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    textures = os.path.join(out, "textures")
+    packed_path = os.path.join(textures, f"{stem}_packed.webp")
+    file_path = os.path.join(textures, f"{stem}_file.webp")
+    write_png(packed_path, 12, file_format='WEBP')
+    write_png(file_path, 13, file_format='WEBP')
+    write_png(os.path.join(out, "B", "textures", f"{stem}_file.webp"), 14, file_format='WEBP')
+    packed = load_image(packed_path)
+    packed.name = "PackedWebp"
+    packed.pack()
+    os.remove(packed_path)
+    log(f"packed and removed {packed_path}")
+    image = load_image(file_path)
+    image.name = "FileWebp"
+    materials = []
+    for name, datablock in (("PackedWebpMaterial", packed), ("FileWebpMaterial", image)):
+        material, tree, bsdf = new_material(name)
+        image_node(tree, datablock, bsdf.inputs['Base Color'], (-600, 300))
+        materials.append((name.replace("Material", ""), material))
+    add_quads(materials)
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -591,6 +623,8 @@ def main():
             make_alpha(args.out, stem("alpha"))
         if "gnimport" in cases:
             make_gnimport(args.out, stem("gnimport"))
+        if "webp" in cases:
+            make_webp(args.out, stem("webp"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT
