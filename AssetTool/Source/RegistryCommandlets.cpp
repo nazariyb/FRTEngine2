@@ -49,6 +49,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -411,7 +412,8 @@ namespace
 /**
  * status's tools section (M9c decision 41): each tool of the code list as this machine has it - its executable and the
  * version its identity holds, or why it is unavailable (IMP010's text, DescribeToolUnavailable) - then the records that are
- * ImporterUnavailable, with their importer. The status locates a tool (a few stats and small reads), never starts one: a
+ * ImporterUnavailable, with their importer and their plan's IMP010 text (GetRecordBuildPlan: also when the tool is available
+ * again and the record waits). The status locates a tool (a few stats and small reads), never starts one: a
  * version not known yet (no export has run since the identity cache went cold) says so. --json: {"kind":"tools","tools":
  * [{name, exe, version, available, reason}]} and one {"kind":"importerUnavailable","asset","importer","reason"} per record.
  */
@@ -461,9 +463,20 @@ void PrintToolsSection (const CCommandletContext& Context, const assets::CRegist
 		}
 		const assets::SImporterDesc* const importer = assets::FindImporter(stored->Importer);
 		const FStringView tool = importer != nullptr ? assets::GetExternalTool(*importer) : FStringView();
-		unavailable.push_back(SUnavailable { std::move(data.MountPath), FString(stored->Importer), tool.IsEmpty()
-			? FString("not available in this build")
-			: FString::Format("{} {}", FormatDiagnosticCode(assets::Imp010), assets::DescribeToolUnavailable(assets::CExternalTools::Get().GetStatus(tool))) });
+		FString reason("not available in this build");
+		if (!tool.IsEmpty())
+		{
+			// The plan's IMP010 text (GetRecordBuildPlan, the one plan of a record: decision 37), as the build service and the
+			// cook give it, without its "IMP010: " prefix: the tool's reason while it is missing, and once it is available again
+			// why the record still waits - its re-analysis, or a broken meta that blocks it - never an empty reason (the
+			// cross-piece review's unavailable-4).
+			assets::SRecordBuildPlan plan;
+			(void)assets::GetRecordBuildPlan(View, Record, data, plan);
+			const FString prefix = FString::Format("{}: ", FormatDiagnosticCode(assets::Imp010));
+			reason = FString::Format("{} {}", FormatDiagnosticCode(assets::Imp010),
+				plan.Failure.StartsWith(prefix.View()) ? plan.Failure.View().RightChop(prefix.Len()) : plan.Failure.View());
+		}
+		unavailable.push_back(SUnavailable { std::move(data.MountPath), FString(stored->Importer), std::move(reason) });
 	});
 	Context.Print(unavailable.empty() ? FString("Importer unavailable: none") : FString("Importer unavailable:"));
 	for (const SUnavailable& record : unavailable)

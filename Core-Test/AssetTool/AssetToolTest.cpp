@@ -2185,6 +2185,69 @@ TEST_F(AssetToolRegistryTest, StatusListsTheToolsAndTheRecordsWithoutTheirImport
 	EXPECT_TRUE(text.Output.Contains("Importer unavailable: none")) << text.Output.CStr();
 }
 
+// The cross-piece review's unavailable-4: a .blend first seen with a broken meta (its GUID salvaged from the Guid: line, no
+// last good copy) and scanned with Blender forced missing is ImporterUnavailable. Where Blender is found, status keeps it so -
+// the broken meta blocks its re-analysis until the meta is fixed (§4.6) - and its line says why: the plan's IMP010 text
+// (GetRecordBuildPlan), naming the meta, never the empty reason of an available tool. Status and scan only locate Blender, never
+// start it. Seen failing at 290572ee: the record's reason was "IMP010 " (DescribeToolUnavailable of an available tool).
+TEST_F(AssetToolRegistryTest, StatusSaysWhyAnUnavailableRecordStillWaitsOnceItsToolIsFound)
+{
+	const std::filesystem::path content = ProjectDir / "Content";
+	WriteText(content / FStringView("Моделі/Корабель.blend").ToPath(), "BLENDER-v403 a header Analyze reads, and no more");
+	WriteText(content / FStringView("Моделі/Корабель.blend.meta").ToPath(), "FormatVersion: 1\nGuid: 8f3a5c7e9b1d4f60a2c4e6f8a0b2c4d6\nLabels: [\n");
+	constexpr FStringView model = "/Project/Моделі/Корабель.blend";
+	const FString setting = "-Tools:BlenderExe=" + FString::FromPath(Dir / FStringView("Немає 无/blender.exe").ToPath());
+	// The record's reason in status --json, and Blender's line.
+	const auto recordReason = [&] (const test::SProcessResult& Result) -> std::optional<FString>
+	{
+		for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
+		{
+			if (JsonText(line, "kind") == "importerUnavailable" && JsonText(line, "asset") == model)
+			{
+				EXPECT_EQ(JsonText(line, "importer"), "Model.Blender");
+				return JsonText(line, "reason");
+			}
+		}
+		return std::nullopt;
+	};
+	const auto blender = [&] (const test::SProcessResult& Result) -> std::optional<std::pair<bool, FString>>
+	{
+		for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
+		{
+			if (JsonText(line, "kind") == "tools" && JsonText(line, "tools.0.name") == "Blender")
+			{
+				return std::pair<bool, FString>(line.Find("tools.0.available").AsBool().value_or(false), JsonText(line, "tools.0.reason"));
+			}
+		}
+		return std::nullopt;
+	};
+
+	const test::SProcessResult scan = RunOnProject({ "scan", "--json", setting });
+	ASSERT_TRUE(scan.ExitCode == 0 || scan.ExitCode == 1) << scan.Errors.CStr();   // the broken meta is a problem of its own
+	ASSERT_TRUE(WroteLocalAssets()) << "the scan under the lock wrote the snapshot status starts from";
+	const test::SProcessResult missing = RunOnProject({ "status", "--json", setting });
+	const std::optional<FString> missingReason = recordReason(missing);
+	ASSERT_TRUE(missingReason.has_value()) << "the premise: ImporterUnavailable while Blender is missing: " << missing.Output.CStr();
+	const std::optional<std::pair<bool, FString>> missingTool = blender(missing);
+	ASSERT_TRUE(missingTool.has_value() && !missingTool->first) << missing.Output.CStr();
+	EXPECT_EQ(*missingReason, FString::Format("IMP010 {}", missingTool->second)) << "the tool's own reason while it is missing";
+
+	const test::SProcessResult found = RunOnProject({ "status", "--json" });
+	const std::optional<std::pair<bool, FString>> foundTool = blender(found);
+	ASSERT_TRUE(foundTool.has_value()) << found.Output.CStr() << found.Errors.CStr();
+	if (!foundTool->first)
+	{
+		GTEST_SKIP() << "Blender not found (I29): " << foundTool->second.CStr();
+	}
+	const std::optional<FString> foundReason = recordReason(found);
+	ASSERT_TRUE(foundReason.has_value()) << "the broken meta keeps it ImporterUnavailable: " << found.Output.CStr();
+	EXPECT_EQ(*foundReason, FString::Format("IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta {}.meta is "
+		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed", model));
+	const test::SProcessResult text = RunOnProject({ "status" });
+	EXPECT_TRUE(text.Output.Contains("Model.Blender: IMP010 analyzed while Blender was unavailable; Blender is available now, but its meta "))
+		<< text.Output.CStr();
+}
+
 // Every JSON summary of build, cook, scan, status and validate carries "translated" and the "tools" counters (decision 41,
 // [57], [72]): in a project with no tool importer's file, no tool was started, and only status located one. Status lists
 // every tool of the code list with its executable and version (decision 41), so it makes one locate pass per listed tool -

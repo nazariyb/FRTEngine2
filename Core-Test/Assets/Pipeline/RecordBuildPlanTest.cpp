@@ -7,7 +7,8 @@
 //   service always gave;
 // - an ImporterUnavailable record of an importer that runs an external tool has no build for its main asset or any
 //   sub-asset (bNoBuild), with IMP010's text (DescribeToolUnavailable over the tool's status) - and, once the tool is
-//   available again and until the record is re-analyzed, a text saying so; the same record of an importer without a tool
+//   available again and until the record is re-analyzed, a text saying so, or that its broken meta blocks that re-analysis
+//   (the cross-piece review's unavailable-4); the same record of an importer without a tool
 //   plans as before (the two meanings of ImporterUnavailable stay apart, decision 36);
 // - a LabelsPending record of a tool importer without sub-entries is not planned yet (bNotYet), and with the labels it kept
 //   it plans; LabelsPending means nothing to an importer without a tool.
@@ -27,9 +28,11 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/Meta/MetaFile.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -257,6 +260,61 @@ TEST_F(RecordBuildPlanTest, AnUnavailableToolsRecordHasNoBuildWithImp010)
 	EXPECT_TRUE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan)) << plan.Failure.CStr();
 	EXPECT_FALSE(plan.bNoBuild);
 	EXPECT_EQ(plan.Analysis.SubEntries.size(), 1u);
+#endif
+}
+
+// The cross-piece review's unavailable-4: an ImporterUnavailable record whose tool is available again waits for a
+// re-analysis that a broken meta with no last good copy never lets happen (the registry's conversion blocks the file's
+// import until the meta is fixed, §4.6) - so the plan's text names the meta, not the re-analysis; with a last good copy (the
+// view's METAS copy from this file's meta) the re-analysis takes its values, and the text says it waits for it. Seen failing
+// at 290572ee: the blocked record's text promised its re-analysis.
+TEST_F(RecordBuildPlanTest, AnUnavailableRecordWhoseBrokenMetaBlocksItsReAnalysisNamesTheMeta)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the translate and tool seams are dev tools";
+#else
+	GiveTheImporterATool();
+	const SGuid guid = SGuid::Parse("6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c").value_or(SGuid {});
+	SRegistryDelta delta;
+	SFileUpsert file = MakeFile(ShipPath);
+	file.Meta = SFileMetaState { EMetaState::Broken, 0x5EEDull };
+	delta.FileUpserts.push_back(std::move(file));
+	SRecordUpsert record = MakeShip(EImportStatus::ImporterUnavailable, ERecordFlags::None, true);
+	record.Guid = guid;
+	delta.RecordUpserts.push_back(std::move(record));
+	Store.Commit(std::move(delta));
+	Ship = FindRecord(Store.Live(), ShipPath);
+	ASSERT_TRUE(Ship.IsValid());
+	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
+	ASSERT_EQ(FindStoredFile(Store.Live(), ShipPath)->MetaState, EMetaState::Broken);
+	ASSERT_TRUE(HasMetaGivenGuid(*FindStoredFile(Store.Live(), ShipPath), ShipPath)) << "the premise: a GUID its meta gave it";
+
+	// The tool missing: its own reason, whatever the meta.
+	Tool.SetMissing("FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	SRecordBuildPlan plan;
+	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
+	EXPECT_EQ(plan.Failure, "IMP010: FakeTool not found at C:/Nowhere/FakeTool.exe ([Tools] FakeToolExe)");
+
+	// Available again, no last good copy: the meta blocks it.
+	Tool.SetFound();
+	CExternalTools::Get().Reconfigure(SToolSettings {});
+	ASSERT_TRUE(CExternalTools::Get().GetStatus("FakeTool").bAvailable);
+	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
+	EXPECT_TRUE(plan.bNoBuild);
+	EXPECT_EQ(plan.Failure, FString::Format("IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, but its meta {}.meta is "
+		"broken and has no last good copy, which blocks its re-analysis until the meta is fixed", ShipPath));
+
+	// A last good copy of this file's meta: the re-analysis takes its values, so the record waits for it.
+	SRegistryDelta copy;
+	const FStringView text = "FormatVersion: 1\nGuid: 6c2e4a8b1d3f4e5a9b7c0d1e2f3a4b5c\n";
+	copy.MetaCopies.push_back(SMetaCopy { guid, HashMetaBytes(text), std::vector<uint8>(text.AsBytes().begin(), text.AsBytes().end()), FString(ShipPath) });
+	Store.Commit(std::move(copy));
+	ASSERT_TRUE(Store.Live().FindMetaCopy(guid).has_value());
+	Ship = FindRecord(Store.Live(), ShipPath);   // the commit made a new view
+	ASSERT_TRUE(Store.Live().GetRecord(Ship, ShipData));
+	EXPECT_FALSE(GetRecordBuildPlan(Store.Live(), Ship, ShipData, plan));
+	EXPECT_EQ(plan.Failure, "IMP010: analyzed while FakeTool was unavailable; FakeTool is available now, and the record waits for its re-analysis");
 #endif
 }
 
