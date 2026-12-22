@@ -2338,15 +2338,19 @@ configuration, as every importer does (M12's link check is to keep them out of R
   larger value is refused with a warning, `[Tools] <setting>=<value> is refused (it must be 1 to 4294967 seconds); the
   default <n> s is used`, and the default is used (`ValidateToolTimeSettings`, which every dev host calls where it reads
   `[Tools]`).
-- **How long a tool step holds its worker.** Each export the bridge sends is killed `ToolTimeoutSec` after it was sent.
-  A process start (up to 60 s to connect and 60 s for the `hello`, a failed start retried once), the determinism
-  check's warm-up export, a crash's retry in a fresh process and the 10 s exit waits of the processes it ends all add to
-  that, so one run can hold its worker several times `ToolTimeoutSec`. A hard cancel (`AbortRunning`: `Quiesce`'s
-  window, the module barriers, exit) ends it at once (below).
+- **How long a tool step holds its worker.** Each export the bridge sends is killed `ToolTimeoutSec` after it was sent:
+  the wait for the reply starts once the request is written, and the write itself has no deadline of its own (it ends
+  when Blender reads the request, when the process dies, or when a hard cancel closes the pipe). A process start (up to
+  60 s to connect and 60 s for the `hello`, a failed start retried once), the determinism check's warm-up export, a
+  crash's retry in a fresh process and the 10 s exit waits of the processes it ends all add to that, so one run can
+  hold its worker several times `ToolTimeoutSec`. A hard cancel (`AbortRunning`: `Quiesce`'s window, the module
+  barriers, exit) ends it at once (below).
 - **A process its kill cannot end** (stuck in the kernel: the platform's kill gives up after 30 s) is left running with
   the error `Blender: its process <pid> did not end when it was killed (stuck in the system); it is left running and the
-  bridge goes on without it`. The worker, the idle thread or `Shutdown` that was ending it goes on within a second (its
-  exit watcher waits in one-second slices and stops), and its kill-on-close job ends it when the host exits.
+  bridge goes on without it`. The worker, the idle thread or `Shutdown` that was ending it does not wait for it: the
+  process's lines and crash reports are read as for any process, its exit watcher, which waits in one-second slices,
+  stops (so joining it takes a second at most), and its directory's removal is tried. Its kill-on-close job ends it when
+  the host exits.
 - **Crashes.** If Blender ends during an export, the export is tried once more in a fresh process; a second crash fails
   the step with both processes' last 50 output lines and Blender's crash reports (`<file>.crash.txt`, their first
   lines). Killing Blender once mid-export therefore loses nothing. A process found dead before the request was written
