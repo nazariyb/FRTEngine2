@@ -146,7 +146,11 @@ public:
 	/**
 	 * Runs Request on a process of Request.Tool (decisions 17-20): Ok with Out filled; Failed with Out.Log (and bCrashed)
 	 * saying why - the tool's failure, a crash, a hang, an unavailable tool, no DdcRoot ("no scratch directory"); Cancelled
-	 * after AbortRunning. Blocks the worker for the export's duration, never longer than TimeoutSec. Worker.
+	 * after AbortRunning. Blocks the worker for the export's duration. Each export it sends is killed TimeoutSec after it was
+	 * sent; the rest adds to that - a process start (up to 60 s to connect and 60 s more for its hello, a failed start
+	 * retried once), the determinism check's warm-up export (TimeoutSec more), a crash's retry in a fresh process (a start
+	 * and an export more) and the exit waits (10 s) of the processes it ends - so one Run can last several times TimeoutSec.
+	 * AbortRunning ends it at once. Worker.
 	 */
 	EBuildResult Run (const SToolRequest& Request, SToolResult& Out);
 
