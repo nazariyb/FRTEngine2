@@ -3946,8 +3946,13 @@ folders only. Invalid patterns are reported, never guessed at.
   copy of Blank with DCC sources (Release)`; every template's in-place smoke, launcher module reload and AssetTool
   summary must show `tools: located 0 started 0`; and the gate's own tests gain M9c's (`REGISTRY_GATE_TESTS`: the zip,
   CRC and PSD readers, the two texture importers and `KritaSampleTest`, the translated image, embedded images, the build
-  plan, the statuses and labels, the tool steps, the bridge and its parts, and the Blender importer's suites;
-  `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` start the Blender the engine's search finds (never `[Tools]
+  plan, the statuses and labels, the tool steps (`BuildServiceToolTest`), the bridge (`BlenderBridgeTest`,
+  `ToolProtocolTest`, `ToolLocateTest`, `ToolIdentityCacheTest`, `ExternalToolsTest`, `FakeExternalToolTest`) and
+  `BlenderHeaderTest`, `BlenderImporterTest`, `BlenderSaveSequenceTest` and `BlenderEndToEndTest`; M9c's other new
+  suites run in Core-Test but are not in the list: the platform's `SpawnToolProcessTest`, `ToolProcessPipeTest`,
+  `ListedSpellingTest` and `ToolLocateHelpersTest`, and `ToolLocateVersionTest`, `ToolIdentityCacheBridgeTest`,
+  `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and `AssetToolToolRecordsTest`; `BlenderBridgeTest.Real*` and
+  `BlenderEndToEndTest` start the Blender the engine's search finds (never `[Tools]
   BlenderExe`'s) and `KritaSampleTest` reads Krita's install, each skipping without it, and the stage gates fail on
   such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
   (`AnalyzeBenchmarkTest.*` holds the new K9-K11). Since M9a's
