@@ -1117,7 +1117,8 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 	{
 		if (it->path().filename() == "names_escape.png")
 		{
-			std::printf("[ real ] written outside its export's folder: %s\n", FString::FromPath(it->path()).CStr());
+			const FString stray = FString::FromPath(it->path());
+			std::printf("[ real ] written outside its export's folder: %s\n", stray.CStr());
 			++strays;
 		}
 	}
