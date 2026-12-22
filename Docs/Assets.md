@@ -2349,10 +2349,14 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **When it cannot start.** A start fails when the process does not connect to its pipe within 60 s, says no `hello`
   within 60 s more, breaks the protocol, ends before a valid `hello`, or says a `hello` the bridge refuses (its exporter
   lacks an argument the export passes, it names no Blender version, build or exporter, a Blender older than 4.2, or
-  Python's hash randomization on). A process whose start failed is killed at once and the kill counted, except one that
-  ends on its own: one whose `hello` was refused, which exits on its pipe's EOF, and one whose pipe closed before its
-  `hello` (`frt_export.py` failed before it, and Blender is running its exit). Those get the 10 s exit wait and are
-  killed, the kill counted, only past it. A start that an `AbortRunning` meets is killed once. A failed start is tried
+  Python's hash randomization on); and before any process runs, when its directories or its pipe cannot be made, the
+  script cannot be read or the process cannot be spawned, and when its exit watcher thread cannot be made. A process
+  whose start failed is killed at once if it is still running, and the kill counted, except one that ends on its own:
+  one whose `hello` was refused, which exits on its pipe's EOF, and one whose pipe closed before its `hello`
+  (`frt_export.py` failed before it, and Blender is running its exit). Those get the 10 s exit wait and are killed, the
+  kill counted, only if still running past it. A start that an `AbortRunning` meets is not killed by the start itself:
+  the abort kills its process once the start has published it, and the start's clean-up kills one the abort came
+  before. A failed start is tried
   once more; if Blender fails to start twice in a row, it is unavailable for the host's session (`IMP010`, "Blender at
   <exe> could not start: ...", with its last lines) until the next host start or a `Reconfigure`; the step that met it
   fails `IMP010`, never as a crash, and queued requests fail fast with `IMP010`. A tool that is available but could not
