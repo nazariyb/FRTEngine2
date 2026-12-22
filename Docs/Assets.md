@@ -2174,23 +2174,25 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **Krita and OpenRaster** (`Importers/KritaImporter.cpp`): the file is a zip archive whose root `mergedimage.png` is
   the image. Analyze reads the archive's tail, the optional `mimetype` and the merged PNG's first 64 KiB: stored, or a
   bounded inflate into 64 KiB + 65535 bytes from at most 256 KiB of the entry's data, whatever its blocks. It reads the
-  entry whole (CRC checked, under the 1 GiB cap) only for a paletted PNG whose `PLTE` or `tRNS` follows large chunks, or
+  entry whole (CRC checked, under the 1 GiB cap) only when the prefix decides nothing: a PNG or JPEG whose header facts
+  lie past it (a paletted PNG's `PLTE` or `tRNS` after large chunks, a JPEG's frame header after large segments), or
   a stream that fails or ends within those 256 KiB before its first 64 KiB. A central directory, or a ZIP64 end record,
-  that starts before the first tail read is read from a longer tail (twice at most). Every range goes through one helper
-  that stats the file before and after: a fault while the file changed is "changing" (read again once the watcher
-  settles); with a stable stat it is "the archive is damaged: ..." (`AnalyzeFailed`), and the record recovers at the
-  next save.
+  that starts before the first tail read is read from a longer tail (twice at most; at most 64 MiB of directory). Every
+  range goes through one helper that stats the file before and after: a fault while the file changed is "changing" (read
+  again once the watcher settles); with a stable stat it is "the archive is damaged: ..." (`AnalyzeFailed`), and the
+  record recovers at the next save.
 - **Krita, `IMP011` and damage.** A well-formed archive without a root `mergedimage.png` is `IMP011` (13 of the 32
   templates Krita 5.3.5 ships have none). Two root merged images make a damaged archive, as does a central directory
   holding records its end record does not count (which could hide a second one), and an empty merged image. A `mimetype`
-  other than Krita's or OpenRaster's, or one FRT cannot read (encrypted, another method), is a warning.
+  other than Krita's or OpenRaster's, one over 256 bytes, or one FRT cannot read (encrypted, another method), is a
+  warning; a damaged one makes a damaged archive.
 - **Krita, the build.** The record has a Translate step, `Translate:Texture.Krita`, which extracts the PNG, checks its
-  CRC-32 and writes it as the record's translated image `Image`. Entries over 1 GiB are refused before any allocation,
-  and so is a deflated entry claiming more than 1032 bytes per byte of its data (deflate's limit; a damaged directory,
-  found at Analyze already); encrypted entries and methods other than stored and deflated are refused. The record's
-  Texture steps decode the PNG with the record's settings, so a save that keeps the PNG's bytes (a selection, a guide, a
-  layer rename) rebuilds no texture; whether Krita writes identical PNG bytes for identical pixels is Krita's behaviour,
-  not checked.
+  CRC-32 and writes it as the record's translated image `Image`. Entries over 1 GiB, or with 2 GiB or more of compressed
+  data, are refused before any allocation, and so is a deflated entry claiming more than 1032 bytes per byte of its data
+  (deflate's limit; a damaged directory, found at Analyze already); encrypted entries and methods other than stored and
+  deflated are refused. The record's Texture steps decode the PNG with the record's settings, so a save that keeps the
+  PNG's bytes (a selection, a guide, a layer rename) rebuilds no texture; whether Krita writes identical PNG bytes for
+  identical pixels is Krita's behaviour, not checked.
 - **The zip reader is Core's own** (`Assets/Pipeline/ZipRead.h`; pure, span-based, no I/O of its own): its inflate is
   stb_image's zlib decoder, its CRC `Hash/Crc32.h`, ZIP64 included. No third-party zip library: the design's miniz (I28)
   was replaced by this reader at the user's word (2026-12-15, decision 5).
