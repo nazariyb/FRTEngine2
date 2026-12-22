@@ -2587,23 +2587,38 @@ protected:
 		return Run(Arguments, ProjectDir);
 	}
 
-	// Blender's executable as AssetTool's status finds it; empty, with why it is unavailable in OutReason, when it does not.
+	/**
+	 * Blender's executable as AssetTool's status finds it; empty, with why it is unavailable in OutReason, only when status
+	 * says it is unavailable. A status that failed, or whose tools section lists no Blender or no availability for it, is a
+	 * failure of the case (the XF3-rq review's Codex 4): no broken status passes for a machine without Blender.
+	 */
 	[[nodiscard]] std::filesystem::path FindBlender (FString& OutReason) const
 	{
 		const test::SProcessResult status = RunOnProject({ "status", "--json" });
+		EXPECT_EQ(status.ExitCode, 0) << "status: " << status.Output.CStr() << status.Errors.CStr();
 		for (const reflect::CDataTree& line : ParseJsonLines(status.Output))
 		{
-			if (JsonText(line, "kind") == "tools" && JsonText(line, "tools.0.name") == "Blender")
+			if (JsonText(line, "kind") != "tools")
 			{
-				if (line.Find("tools.0.available").AsBool().value_or(false))
+				continue;
+			}
+			for (uint32 i = 0u; !JsonText(line, FString::Format("tools.{}.name", i).View()).IsEmpty(); ++i)
+			{
+				if (JsonText(line, FString::Format("tools.{}.name", i).View()) != "Blender")
 				{
-					return JsonText(line, "tools.0.exe").ToPath();
+					continue;
 				}
-				OutReason = JsonText(line, "tools.0.reason");
+				const std::optional<bool> available = line.Find(FString::Format("tools.{}.available", i).View()).AsBool();
+				EXPECT_TRUE(available.has_value()) << "status gives Blender no availability: " << status.Output.CStr();
+				if (available.value_or(false))
+				{
+					return JsonText(line, FString::Format("tools.{}.exe", i).View()).ToPath();
+				}
+				OutReason = JsonText(line, FString::Format("tools.{}.reason", i).View());
 				return {};
 			}
 		}
-		OutReason = FString::Format("status listed no Blender: {}{}", status.Output, status.Errors);
+		ADD_FAILURE() << "status lists no Blender among its tools: " << status.Output.CStr() << status.Errors.CStr();
 		return {};
 	}
 
@@ -2668,6 +2683,7 @@ protected:
 		}
 		FString reason;
 		const std::filesystem::path blender = FindBlender(reason);
+		ASSERT_FALSE(HasFailure()) << "AssetTool's status does not say whether Blender is available";
 		if (blender.empty())
 		{
 			GTEST_SKIP() << "Blender not found (I29): " << reason.CStr();
