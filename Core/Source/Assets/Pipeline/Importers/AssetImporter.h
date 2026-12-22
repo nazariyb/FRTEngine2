@@ -29,7 +29,8 @@
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
  * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
  * CsvTableImporter.h), Texture.Psd and Texture.Krita (M9c: `.psd`, `.kra` and `.ora`, PsdImporter.cpp and KritaImporter.cpp,
- * with the Texture importer's record and settings through Importers/TextureImport.h).
+ * with the Texture importer's record and settings through Importers/TextureImport.h), and Model.Blender (M9c: `.blend`,
+ * BlenderImporter.cpp, a Model.Gltf record whose labels come from its last export: its Analyze never starts Blender).
  *
  * A record's AnalyzeStamp is MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash, which covers
  * the Analyze-relevant settings: DataTable.Csv's four (how the file is read, which row type gathers it), and since M8 and
@@ -46,6 +47,8 @@
  * and the composite's compression field, in bounded ranges (Builders/PsdKernel.h); Texture.Krita the zip archive's directory
  * and the merged PNG's first decoded bytes (Pipeline/ZipRead.h; the whole entry only for a paletted PNG whose palette lies
  * past them, or a stream they do not decide); both stat the file before their first read and after their last;
+ * Model.Blender the file's first bytes (its header, Importers/BlenderHeader.h) between two stats, and the label index's record
+ * of its last export with the stats of the inputs it names (Tools/ToolLabelIndex.h);
  * Model.Gltf the JSON only (a .gltf whole, a .glb's JSON chunk alone - never its BIN chunk, never a buffer); the
  * legacy text formats whole. Importers that read the whole file (Material.Legacy, Input.Legacy, .gltf) hash it in
  * the same pass through platform::ReadFileChunksStable and return the hash in SAnalyzeResult::ContentHash, so the
