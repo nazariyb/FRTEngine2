@@ -2121,7 +2121,11 @@ namespace
  * those the walk keyed into the entry (its new dependencies, and active ones keyed later and lowered), by key and slot. That
  * is the entry's walk from its root as it would run now, with no pin, start or catalog read, and without the request (it may
  * be gone, or be an internal walk's): each load the walk added sits right before the first one that depends on it, the
- * others keep their order, and every key is unique and inside the entry.
+ * others keep their order, and every key is unique and inside the entry. The numbers start at the first of Before's keys
+ * still in the entry (the review of the cross-piece fix XF1, Codex 2): deterministic streaming finalizes an entry strictly
+ * in key order, so its finalized loads hold the keys before that one, and a new key never repeats one of theirs (a GPU pool
+ * queues by issue order) nor depends on how many of them had finalized when the walk came - the loads before the first new
+ * one keep their very keys.
  */
 void RekeyEntry (CStreamableManager::SImpl& Impl, SIssueOrder Entry, const std::vector<std::pair<SIssueOrder, uint32>>& Before)
 {
@@ -2161,6 +2165,14 @@ void RekeyEntry (CStreamableManager::SImpl& Impl, SIssueOrder Entry, const std::
 	};
 	std::vector<SFrame> stack;
 	uint64 post = 0u;
+	for (const std::pair<SIssueOrder, uint32>& before : Before)
+	{
+		if (inEntry(before.second))
+		{
+			post = before.first.Local & 0xFFFFFFFFull;   // Before is by key: its first one still here
+			break;
+		}
+	}
 	for (const uint32 start : starts)
 	{
 		if (state[start] != 0u)

@@ -12,9 +12,12 @@
 // And a load restarted while it loads (a first-import .blend model whose re-analysis gives it its dependencies, M9c R-6), in a
 // wait or in a full Pump, keeps a place in issue order before the parent that waits for it, with unique keys, so the
 // deterministic load ends and finalizes in one order whatever the seed (M9c cross-piece review, codex-1); interactively too.
+// The keys a restart gives are the same whatever had finalized when it came (the review of the cross-piece fix XF1,
+// Codex 2).
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 
@@ -389,4 +392,100 @@ TEST(DeterministicStreaming, InteractivelyAModelRestartedWhileItLoadsEndsReadyWi
 			ExpectKeysInDependencyOrder(run, newDeps);
 		}
 	}
+}
+
+
+// ---- The keys a restart gives (XF1's review, Codex 2) ----
+
+namespace
+{
+// A blocking load of 2, a parent that hard-references 1 and 3 (blobs) and 4 (a model imported for the first time, its build
+// held); inside the wait the model's re-analysis gives it 5. bFirstDone: 1 has finalized when that lands (3 still builds);
+// else 1 builds too. Each one's issue order at its Finalize.
+std::map<uint32, assets::SIssueOrder> RunRestartAfterSiblings (bool bFirstDone)
+{
+	std::map<uint32, assets::SIssueOrder> keys;
+	SStreamableWorldDesc desc;
+	desc.bProvider = true;
+	desc.Name = "RestartAfterSiblings";
+	CStreamableTestWorld world(desc);
+	world.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "texture 1" });
+	world.AddAsset(TestId(3u), test::STestAssetTypes::BlobIndex, { "texture 3" });
+	world.AddAsset(TestId(4u), test::STestAssetTypes::ModelIndex, { "model, a first import" });
+	world.AddAsset(TestId(5u), test::STestAssetTypes::BlobIndex, { "texture 5, the model's" });
+	world.AddAsset(TestId(2u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {} hard {} hard {}", test::TestGuid(1u).ToString(),
+		test::TestGuid(3u).ToString(), test::TestGuid(4u).ToString()) });
+	for (const uint32 i : { 1u, 3u, 4u })
+	{
+		world.Catalog.AddHardDependency(TestId(2u), TestId(i));
+	}
+	if (!bFirstDone)
+	{
+		world.Provider.SetBuilding(TestId(1u), 40u);
+	}
+	world.Provider.SetBuilding(TestId(3u), 40u);
+	world.Provider.SetBuilding(TestId(4u), test::CFakeBuildProvider::Held);
+	world.Engine().SetDeterministic(true, 0u);
+	const auto record = [&keys] (const assets::SFinalizeContext& Context)
+	{
+		for (uint32 i = 1u; i <= 5u; ++i)
+		{
+			if (TestId(i) == Context.Id)
+			{
+				keys[i] = Context.IssueOrder;
+			}
+		}
+	};
+	world.Types.Model.FinalizeHook = record;
+	world.Types.Blob.FinalizeHook = record;
+	bool bExported = false;
+	world.Catalog.OnTick = [&] (assets::EPumpScope Scope)
+	{
+		const HAsset first = world.Table.Find(TestId(1u));
+		const HAsset model = world.Table.Find(TestId(4u));
+		if (bExported || Scope != assets::EPumpScope::Wait || !model.IsValid() || world.Table.GetState(model) != assets::EAssetState::Building
+			|| (bFirstDone && (!first.IsValid() || world.Table.GetState(first) != assets::EAssetState::Ready)))
+		{
+			return;
+		}
+		bExported = true;
+		world.Catalog.AddHardDependency(TestId(4u), TestId(5u));
+		world.SetChunks(TestId(4u), { FString::Format("model, exported hard {}", test::TestGuid(5u).ToString()) });
+		world.Catalog.MarkChanged(TestId(4u));
+		world.Provider.Finish(TestId(4u));
+	};
+	const HAsset parent = test::LoadNowWithin(world.Get(), TestId(2u), 10.0);
+	EXPECT_TRUE(bExported) << "the re-analysis never landed";
+	EXPECT_TRUE(parent.IsValid() && world.StateOf(parent) == assets::EAssetState::Ready) << "the load did not end";
+	world.Types.Model.FinalizeHook = nullptr;
+	world.Types.Blob.FinalizeHook = nullptr;
+	world.Catalog.OnTick = nullptr;
+	return keys;
+}
+}
+
+// Codex 2: the keys a restart inside a wait gives (RekeyEntry) do not depend on how many of the entry's loads had finalized
+// when it came, and none repeats a finalized one's: 1 finalized first or still building, every load gets the same key.
+// Seen failing at XF1's 55fdb9c2 (RekeyEntry numbered from 0): with 1 finalized, 3 took 1's key and 5 another than with
+// 1 building.
+TEST(DeterministicStreaming, TheKeysARestartGivesAreTheSameWhateverHadFinalizedBeforeIt)
+{
+	const std::map<uint32, assets::SIssueOrder> firstDone = RunRestartAfterSiblings(true);
+	const std::map<uint32, assets::SIssueOrder> firstBuilding = RunRestartAfterSiblings(false);
+	ASSERT_EQ(firstDone.size(), 5u);
+	ASSERT_EQ(firstBuilding.size(), 5u);
+	std::set<assets::SIssueOrder> distinct;
+	for (const auto& [number, key] : firstDone)
+	{
+		distinct.insert(key);
+	}
+	EXPECT_EQ(distinct.size(), 5u) << "two loads share an issue order";
+	const auto describe = [] (const assets::SIssueOrder& Key) { return FString::Format("({}, {:x})", Key.Request, Key.Local); };
+	for (uint32 i = 1u; i <= 5u; ++i)
+	{
+		EXPECT_EQ(firstDone.at(i), firstBuilding.at(i)) << "asset " << i << ": " << describe(firstDone.at(i)).CStr() << " with 1 finalized first, "
+			<< describe(firstBuilding.at(i)).CStr() << " with 1 building";
+	}
+	EXPECT_LT(firstDone.at(5u), firstDone.at(4u)) << "the model's new dependency before it";
+	EXPECT_LT(firstDone.at(4u), firstDone.at(2u)) << "the model before its parent";
 }
