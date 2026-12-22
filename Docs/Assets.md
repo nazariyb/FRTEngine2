@@ -2381,8 +2381,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **What the hosts log.** Every dev host (editor, Launcher, game dev hosts) prints `[assets] tools: Blender <exe>
   <version>` (`(its version is learnt at its first export)` while no identity is known), or `[assets] tools: Blender
   unavailable (IMP010): <why>`, once, when the first record of an importer that runs the tool commits; `[assets] tools:
-  Blender is available|unavailable now: <n> file(s) of Model.Blender analyzed again` when the tool's availability
-  changes under a running host (below); and at exit `[assets] tools: located <n>
+  Blender is available|unavailable now: <n> file(s) of Model.Blender analyzed again` when the tool's availability, or
+  the reason it is unavailable, changes under a running host (a new reason prints `unavailable now` again; below); and
+  at exit `[assets] tools: located <n>
   started <n> exports <n> retries <n> kills <n>` (a project without `.blend` files: located 0 started 0). A determinism
   check's warm-up export counts in `exports`.
 
