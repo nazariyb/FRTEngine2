@@ -19,7 +19,9 @@
  * before it, each for an importer that runs an external tool (GetExternalTool), which only such importers' records meet:
  * - an ImporterUnavailable record (decision 37: its tool is missing on this machine) has no build for its main asset or any
  *   sub-asset: bNoBuild, with IMP010's text (DescribeToolUnavailable) - registered, explained, never built, never dropped;
- *   once the tool is available again and until the record's re-analysis (decision 38) commits, the text says that instead;
+ *   once the tool is available again and until the record's re-analysis (decision 38) commits, the text says that instead,
+ *   or that the file's broken meta, which has no last good copy, blocks that re-analysis until it is fixed (§4.6; the
+ *   cross-piece review's unavailable-4). `assets status` prints this text for each such record;
  * - a LabelsPending record that has no sub-entries (decision 30: a first import whose labels wait for the tool's export)
  *   is not planned yet: bNotYet, the plan answers Building, and the build service escalates the record's Translate step.
  * A row with no implementation in this build (the build meaning of ImporterUnavailable, decision 36) is bNoBuild with
