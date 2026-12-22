@@ -658,6 +658,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		}
 		settings.Settings.AnalyzeHash = request.Settings.Settings.AnalyzeHash;   // with the filter hash ConvertBatch folded in
 		const bool bTypeIncluded = Rules.IsTypeIncluded(scope, result.Type);
+		const bool bLabelsUnknown = AreLabelsUnknown(result);   // before the filter, which may remove labels Analyze knew
 		RemoveSubEntries(result, request.Path, [&] (reflect::TypeId Type) { return Rules.IsTypeIncluded(scope, Type); });
 		std::optional<SDeferredGather> deferred;
 		if (result.bComputedTagsDeferred && result.DeferredTree != nullptr && bTypeIncluded)
@@ -666,7 +667,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		}
 		if (meta != nullptr)
 		{
-			ApplySubAssetOverrides(result, *input, *meta, Rules.GetMetaProvenance(scope, request.Path));
+			ApplySubAssetOverrides(result, *input, *meta, Rules.GetMetaProvenance(scope, request.Path), bLabelsUnknown);
 		}
 		for (SDiagnostic& diagnostic : result.Diagnostics)
 		{

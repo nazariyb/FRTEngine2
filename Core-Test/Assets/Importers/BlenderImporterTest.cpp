@@ -981,6 +981,42 @@ TEST_F(BlenderImporterTest, AMetasSubAssetsAreNoProblemWhileTheLabelsWaitAndAreO
 }
 
 
+// A folder's Types filter that removes every sub-entry of the ship (only frt.Model included) leaves an unavailable label index
+// hit with no sub-entry, as an unavailable miss is; its labels are known all the same (the registry takes AreLabelsUnknown
+// before the filter), so the meta's entries are judged as with Blender found: the same "the file has no sub-asset" warnings
+// either way. (Seen failing with the labels judged after the filter, as request (h) first did: none with Blender missing.)
+TEST_F(BlenderImporterTest, AnUnavailableHitWhoseSubEntriesTheTypesFilterRemovedKeepsItsLabelsKnown)
+{
+	Tree->WriteProjectRules("FormatVersion: 1\nTypes:\n  Include: [ frt.Model ]\n");
+	WriteShip();
+	SetShipExport(true);
+	WriteMeta(ShipRelative, ShipGuid, "SubAssets:\n  Overrides:\n    \"image:Sail\": { MaxSize: 64 }\n    \"image:Gone\": { MaxSize: 64 }\n");
+	const auto noSubAsset = [this] ()
+	{
+		uint32 count = 0u;
+		for (const SDiagnostic& problem : Read(ShipPath).Problems)
+		{
+			count += problem.Message.Contains("the file has no sub-asset") ? 1u : 0u;
+		}
+		return count;
+	};
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	ASSERT_TRUE(Read(ShipPath).Subs.empty()) << "the premise, every sub-entry filtered: " << Read(ShipPath).Describe().CStr();
+	const uint32 found = noSubAsset();
+	EXPECT_EQ(found, 2u) << "Blender found: " << Read(ShipPath).Describe().CStr();
+	EndAll();
+
+	Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Tool);
+	Reanalyze(ShipPath);
+	ASSERT_EQ(Read(ShipPath).Status, EImportStatus::ImporterUnavailable) << Read(ShipPath).Describe().CStr();
+	EXPECT_EQ(noSubAsset(), found) << "Blender missing, the label index's hit: " << Read(ShipPath).Describe().CStr();
+}
+
+
 // ---------------- A blocking load of a first import (R's R-6) ----------------
 
 namespace
