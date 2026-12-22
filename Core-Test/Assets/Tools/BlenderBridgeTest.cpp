@@ -17,7 +17,7 @@
 //   requests' starts did; a start failure or an answer of a configuration a Reconfigure replaced never decides the new
 //   configuration's status; a start that never connects is killed at its connect wait (the kill counted) with no exit
 //   wait, which only a process that ends on its own gets - a refused hello's, and one whose pipe closed before its hello
-//   (it is exiting: no kill);
+//   (it is exiting: no kill); an Abort while a process is spawned kills it once;
 // - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
 //   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
 //   request made while the idle close holds the dispatch lock starts a new process and is served (no retry); a process its
@@ -1246,6 +1246,64 @@ TEST_F(BlenderBridgeTest, AProcessWhoseExitCodeCannotBeReadEndsItsWatcherAllTheS
 	EXPECT_TRUE(ReturnsWithin([] () { CExternalTools::Get().Shutdown(); }, 20s, *gate)) << "Shutdown is held by the watcher of a process that exited";
 	gate->Release();
 	EXPECT_EQ(CountAnyLeftRunning(capture), 0u) << "it ended: nothing was left running";
+}
+
+// The review of XF1 (Codex, finding 3): an Abort that comes while a process is spawned has it killed once, by its start's
+// Finalize - a process the system cannot end (the platform's Kill gives up after 30 s) is not tried a second time - and
+// the kill counted once; the request is cancelled. Seen failing with the start killing it itself first (290572ee, and XF1
+// before this fix): two kills, Kills 2.
+TEST_F(BlenderBridgeTest, AnAbortWhileAProcessIsSpawnedKillsItOnce)
+{
+	const auto gate = std::make_shared<SStuckGate>();
+	struct SSteps
+	{
+		std::atomic<bool> bWrapped { false };
+		std::promise<void> Spawned;
+		std::promise<void> Aborted;
+		std::shared_future<void> AbortedSeen;
+	};
+	const auto steps = std::make_shared<SSteps>();
+	steps->AbortedSeen = steps->Aborted.get_future().share();
+	std::future<void> spawned = steps->Spawned.get_future();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.WrapProcess = [gate, steps] (std::unique_ptr<platform::IToolProcess> Process) -> std::unique_ptr<platform::IToolProcess>
+	{
+		if (steps->bWrapped.exchange(true))
+		{
+			return Process;
+		}
+		{
+			const std::lock_guard lock(gate->IdsMutex);
+			gate->Ids.push_back(Process->GetId());
+		}
+		// The test's thread aborts now, after the spawn and before the start looks at the abort.
+		steps->Spawned.set_value();
+		steps->AbortedSeen.wait();
+		return std::make_unique<CStuckProcess>(std::move(Process), gate);
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	test::CLogCapture capture;
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Ok;
+	std::jthread worker([&] () { answer = Run(result); });
+	const bool bSpawned = spawned.wait_for(60s) == std::future_status::ready;
+	if (bSpawned)
+	{
+		CExternalTools::Get().AbortRunning();
+	}
+	steps->Aborted.set_value();
+	worker.join();
+	ASSERT_TRUE(bSpawned) << "no process was spawned";
+	EXPECT_EQ(answer, EBuildResult::Cancelled) << result.Log.CStr();
+	EXPECT_EQ(gate->Kills.load(), 1u) << "one kill of the process the abort found starting";
+	EXPECT_EQ(Counters().Kills, 1u);
+	EXPECT_EQ(Counters().Starts, 1u) << "nothing started after the abort";
+	CExternalTools::Get().Shutdown();   // no thread of the bridge logs any more: the capture is read below
+	gate->Release();
+	const std::vector<uint32> stuck = gate->GetIds();
+	ASSERT_EQ(stuck.size(), 1u);
+	EXPECT_EQ(CountLeftRunning(capture, stuck[0]), 1u) << "an error names the process left running";
 }
 
 // Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,

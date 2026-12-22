@@ -598,8 +598,8 @@ struct CToolBridge::SImpl
 		}
 		if (bAborted)
 		{
-			Process.Process->Kill();
-			CountKill();
+			// Killed (and the kill counted) once, by the Finalize its taker runs on Aborted: a kill here too tried a process the
+			// system cannot end twice, 30 s each, and counted it twice.
 			return EStart::Aborted;
 		}
 		// The exit watcher: an exit ends every wait on the pipe at once, the connect's included. A thread the system refuses
@@ -1657,7 +1657,7 @@ void CToolBridge::Abort ()
 	}
 	for (const FProcessPtr& process : serving)
 	{
-		// A starting one that has no process yet is killed by its starter, which sees the abort.
+		// A starting one that has no process yet is killed by its starter's Finalize, which sees the abort.
 		std::shared_ptr<platform::IToolPipe> pipe;
 		std::shared_ptr<platform::IToolProcess> tool;
 		{
