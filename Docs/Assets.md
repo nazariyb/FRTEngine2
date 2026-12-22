@@ -2476,16 +2476,19 @@ configuration, as every importer does (M12's link check is to keep them out of R
 
 ### The cook, embedded images and the excludes
 
-- **The cook** (decisions 41, 42). Under the default `Cook: Auto` every `.psd`, `.kra`, `.ora` and `.blend` in a mount
-  is a cook member and ships cooked, never raw: `.psd`, `.kra` and `.ora` as textures (cooked since M8), `.blend` as a
-  model (cooked since M9a), each listed in `CookedSources.txt`, so the packager drops the source. Linked libraries and
-  work files are cooked too, so a library's data ships twice (inside the referencing model and as its own model), and on
-  a machine without Blender any `.blend` in a mount fails the cook with `IMP010`. A project keeps libraries and work
-  files out with a rule, for example the item `- { Match: "**/Lib/**/*.blend", Cook: EditorOnly }` in
-  `Config/Assets.yml`'s `Rules:` list (a `**` is a whole path segment: `**.blend` is refused). Each cooked main asset
-  of an importer that runs a tool (a `.blend`'s model) carries `"toolVersion"` in `CookReport.json`: the version string
-  its Translate step was keyed with, read from the `Tool` record `BuildState` keeps; no other entry has the key, so a
-  report without such an asset is byte-identical to one written before M9c.
+- **The cook** (decisions 41, 42). Under the default `Cook: Auto` a `.psd`, `.kra`, `.ora` or `.blend` in a mount is a
+  cook member as any asset of its kind is (not when a rule or its meta excludes it: `Never`, `EditorOnly`,
+  `DevelopmentOnly` without `--development-content`, a type excluded; and `Win64-Headless` excludes every texture,
+  embedded ones included), and a member ships cooked, never raw: `.psd`, `.kra` and `.ora` as textures (cooked since
+  M8), `.blend` as a model (cooked since M9a), each listed in `CookedSources.txt` (as a target-excluded texture is), so
+  the packager drops the source. Linked libraries and work files are members too, so a library's data ships twice
+  (inside the referencing model and as its own model), and on a machine without Blender every `.blend` that is a member
+  fails the cook with `IMP010`. A project keeps libraries and work files out with a rule, for example the item
+  `- { Match: "**/Lib/**/*.blend", Cook: EditorOnly }` in `Config/Assets.yml`'s `Rules:` list (a `**` is a whole path
+  segment: `**.blend` is refused). Each cooked main asset of an importer that runs a tool (a `.blend`'s model) carries
+  `"toolVersion"` in `CookReport.json`: the version string its Translate step was keyed with, read from the `Tool`
+  record `BuildState` keeps; no other entry has the key, so a report without such an asset is byte-identical to one
+  written before M9c.
 - **Embedded images** (decisions 45-47; piece G). An `image:` entry of a glTF, or of a Blender export, is flagged
   `Embedded` (`ERecordFlags::Embedded`) and has a `Texture` build when all of these hold: it is a `data:` URI or a
   buffer view (every image of a `.glb`) or an image a Blender export wrote; a material Assimp imports uses it through
@@ -2497,10 +2500,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   from M11. The slot names the model's own `image:<label>`. An embedded image no built material uses keeps its entry
   with no flag and no build (an unused image, one only a `NoBuild` material uses, one used only through an extension
   texture), and so does one that is no PNG or JPEG (KTX2, WebP), whose slot gets no texture and one warning naming the
-  type. Each `Embedded` `image:` sub-asset is a cook member, with its own `Id64` chunk file, a `RECORDS` row and a
-  `PATHS` entry `file#image:<label>`. An external `image:` entry has no build: its file has a texture record of its own,
-  which the model's materials name and a reference must name; a reference to the entry is `COOK001`, naming the file
-  ("reference the image file <path> (its texture record)"); aliasing such entries is M11's (decision 48).
+  type. Each `Embedded` `image:` sub-asset of a cooked model is a cook member (a texture: not for `Win64-Headless`),
+  with its own `Id64` chunk file, a `RECORDS` row and a `PATHS` entry `file#image:<label>`. An external `image:` entry
+  has no build: its file has a texture record of its own, which the model's materials name and a reference must name; a
+  reference to the entry is `COOK001`, naming the file ("reference the image file <path> (its texture record)");
+  aliasing such entries is M11's (decision 48).
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
   file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
@@ -2574,8 +2578,9 @@ gate list names the new suites ("Line endings and verification").
   above (decision 37).
 - `IMP012` has no lowered-severity branch (decision 32).
 - A linked library is cooked twice by default (inside the model and as its own model) unless a rule keeps it out
-  (decision 42); and an uncooked file of a mount, such a library marked `EditorOnly` included, is copied raw into the
-  package by today's packager, as every uncooked file is, until M12 stops raw copies.
+  (decision 42); and an uncooked file under the project's `Content/` (a library marked `EditorOnly`, say) is copied raw
+  into the package by today's packager, which copies the project's `Content/` but for the sources `CookedSources.txt`
+  lists, until M12 stops raw copies.
 - An embedded image builds in the colour space of its first use, at full size, until M11 applies `SubAssets.Overrides`
   (decision 46).
 - An image both passed through (a plain texture of one material) and composed into another image (a channel split) is
