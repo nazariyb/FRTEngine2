@@ -2260,8 +2260,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **Crashes.** If Blender ends during an export, the export is tried once more in a fresh process; a second crash fails
   the step with both processes' last 50 output lines and Blender's crash reports (`<file>.crash.txt`, their first
   lines). Killing Blender once mid-export therefore loses nothing. A process found dead before the request was written
-  to it (killed while idle) is replaced without counting a crash, and so is one that ends after a determinism check's
-  warm-up, before its request is sent again: that is the request's crash, retried once.
+  to it (killed while idle) is replaced without counting a crash; when its replacement is found dead too, the request
+  fails, never as a crash (so the step is not refused for the session). A process that ends after a determinism check's
+  warm-up, before its request is sent to it again, is the request's crash: retried once in a fresh process.
 - **When it cannot start.** If Blender fails to start twice in a row (it exits before a valid `hello`, or its `hello`
   lists missing arguments), it is unavailable for the host's session (`IMP010`, "Blender at <exe> could not start: ...",
   with its last lines) until the next host start or a `Reconfigure`; the step that met it fails `IMP010`, never as a
