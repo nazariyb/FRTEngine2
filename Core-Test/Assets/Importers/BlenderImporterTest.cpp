@@ -32,6 +32,10 @@
 // - with Blender missing, an edit of the folder's Types or Validation lists (the documented `Validation: { IMP010: Info }`)
 //   keeps a labelled ImporterUnavailable record's sub-entries: the label index's key takes the settings' own AnalyzeHash,
 //   without the filter hash the stamp folds in (unavailable-1);
+// - an input's edit reaches a labelled record that Analyze would not see again (labels-2): ResolveNow, AssetTool's step before
+//   a build or a cook, analyzes every Blender record again first, so a ship adopted from a snapshot whose library was edited
+//   since is exported again and gets the new labels; and in a live host the library's commit asks the ship's re-analysis
+//   (its upstream edge), which makes it pending at once;
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
 //   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
@@ -217,13 +221,15 @@ protected:
 		CExternalTools::Get().ResetForTest();
 	}
 
-	// The registry with the DDC as its tree cache's store: the label index Analyze reads (decision 29).
-	void StartRegistryWithDdc ()
+	// The registry with the DDC as its tree cache's store: the label index Analyze reads (decision 29). A writer writes its
+	// snapshot at ShutDown, which the next start adopts.
+	void StartRegistryWithDdc (bool bWriter = false)
 	{
 		SAssetRegistryDesc desc;
 		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
 		desc.Pool = Pool.get();
 		desc.Ddc = &Ddc;
+		desc.bWriter = bWriter;
 		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
 		Registry->Start();
 		ASSERT_TRUE(Registry->WaitForInitialScan(60.0));
@@ -663,6 +669,77 @@ TEST_F(BlenderImporterTest, AValidationEditWithBlenderMissingKeepsALabelledRecor
 	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
 }
 
+
+// The cross-piece review's labels-2, AssetTool's path: a ship labelled from its export (its library linked) is adopted from the
+// registry's snapshot after its library was edited, so the scan's fast path keeps its labels (its own stat did not change) and
+// it is not pending. ResolveNow - what `assets build` and the cook run before they plan - analyzes every Blender record again
+// first: the library's stamp is a miss, the ship is pending, its export runs (the canned export now has no Sail image) and the
+// re-analysis gives the new label set. Seen failing at 290572ee (ResolveNow held only pending records): the snapshot's labels
+// stayed, image:Sail among them, and the ship was exported once.
+TEST_F(BlenderImporterTest, ResolveNowAnalyzesAgainARecordWhoseInputChangedSinceTheSnapshot)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc(true);
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_EQ(Read(ShipPath).Subs.count(FString("image:Sail")), 1u) << Read(ShipPath).Describe().CStr();
+	ASSERT_EQ(ShipExports(), 1u);
+	EndAll();
+	Registry->ShutDown();   // a writer: its snapshot
+	Registry.reset();
+
+	// The library edited while no host ran (its next export of the ship has no Sail image), then the registry adopts the snapshot.
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
+	SetShipExport(false);
+	StartRegistryWithDdc(true);
+	SRecordReading ship = Read(ShipPath);
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the premise: the snapshot's labels, kept by the fast path: "
+		<< ship.Describe().CStr();
+	ASSERT_EQ(ship.Subs.count(FString("image:Sail")), 1u) << ship.Describe().CStr();
+
+	StartService();
+	ASSERT_TRUE(Resolve());
+	EXPECT_GE(Resolver->GetCounters().Rechecked, 2u) << "the ship and its library analyzed again";
+	EXPECT_EQ(ShipExports(), 2u) << "exported again for the edited library";
+	ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.count(FString("image:Sail")), 0u) << "the new label set: " << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.count(FString("material:Sail")), 1u) << ship.Describe().CStr();
+	EndAll();
+}
+
+// labels-2 in a live host: with the resolver alive, the library's commit (its edit seen by a scan) asks the re-analysis of the
+// ship that reads it through its upstream edge, once per stat of the library's file, and that analysis is a miss: the ship is
+// pending at once, before anything builds it, and the resolver's next resolution exports it with the new labels. A second
+// commit of the library with the same stat asks nothing. Seen failing at 290572ee (nothing analyzed a record whose input
+// changed): the ship stayed labelled and not pending after the library's commit.
+TEST_F(BlenderImporterTest, ALibrarysCommitInALiveHostMakesTheShipThatReadsItPending)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_FALSE(HasAnyFlags(Read(ShipPath).Flags, ERecordFlags::LabelsPending)) << Read(ShipPath).Describe().CStr();
+	const uint64 asked = Resolver->GetCounters().InputsChanged;
+
+	WriteBytes(LibRelative, MakeBlend(503u, "the library's blocks, its sail taken off"));
+	SetShipExport(false);
+	Reanalyze(LibPath);
+	SRecordReading ship = Read(ShipPath);
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "the library's commit: " << ship.Describe().CStr();
+	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u);
+	Reanalyze(LibPath);   // committed again, the same stat
+	EXPECT_EQ(Resolver->GetCounters().InputsChanged, asked + 1u) << "asked once per stat of the input";
+
+	ASSERT_TRUE(Resolve());
+	EXPECT_EQ(ShipExports(), 2u);
+	ship = Read(ShipPath);
+	EXPECT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.count(FString("image:Sail")), 0u) << ship.Describe().CStr();
+	EndAll();
+}
 
 // An input in another mount than the model's - a cache the /Project ship reads from /Engine - is checked through the registry's
 // own mount table (SAnalyzeContext::Mounts), with no process-wide table installed, as AssetTool and these registries run: its

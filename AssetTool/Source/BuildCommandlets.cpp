@@ -9,9 +9,11 @@
  * difference being BUILD002, and writes nothing. BuildState.log is appended only when the run holds the mount's writer
  * lock (not --ci or a guest).
  *
- * Before it plans, the run's pending labels are resolved (M9c decision 30, CPendingLabels::ResolveNow): a tool-backed record
- * whose labels wait (LabelsPending) is exported first and analyzed again, so its sub-assets are built too; its registry reads
- * the run's DDC for the label index the export wrote there. --retry is applied to the matching records before that, so a
+ * Before it plans, the run's pending labels are resolved (M9c decision 30, CPendingLabels::ResolveNow): every tool-backed
+ * record is analyzed again first (so one adopted from the snapshot whose linked library or texture changed since its export
+ * waits for its labels too: the cross-piece review's labels-2), and a record whose labels wait (LabelsPending) is exported
+ * and analyzed again, so its sub-assets are built too; its registry reads the run's DDC for the label index the export wrote
+ * there. --retry is applied to the matching records before that, so a
  * pending record's failed export is retried by the resolution, whose re-analysis gives it its labels. A (sub)asset of a
  * tool importer that has no build on this machine (ImporterUnavailable: its tool is missing, M9c decisions 37 and 41)
  * fails with IMP010, as the cook does, instead of being skipped.

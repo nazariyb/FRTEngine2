@@ -4,6 +4,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -80,6 +81,9 @@ struct CPendingLabels::SImpl
 	// under: asked once per stat, so an importer whose Analyze does not follow its tool's availability is never asked in a
 	// loop.
 	std::map<uint64, SAskedStat> Reconciling;
+	// Each input record's file stat (no AnalyzeStamp) when the tool records that read it were last asked for a re-analysis
+	// (NoteInputChange): an input's edit asks them once per stat.
+	std::map<uint64, SAskedStat> InputStats;
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
 	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
@@ -181,6 +185,64 @@ struct CPendingLabels::SImpl
 	{
 		Progress += Entries.erase(Id) != 0u ? 1u : 0u;
 		Reconciling.erase(Id);
+		InputStats.erase(Id);
+	}
+
+	/**
+	 * The cross-piece review's labels-2, in a live host: decision 28's "verify locally" - the label index entry's stamps of the
+	 * inputs an export read - runs only when the tool importer's record is analyzed, and nothing analyzed it when one of its
+	 * inputs changed, so a library's edit left a model nobody holds with the labels of the library it read before (a held
+	 * one reloads through the catalog, whose build exports it again). Now a committed record that a tool importer's record
+	 * reads - an upstream edge (Build | Declared, no Path; Model.Blender's "Blender.Inputs.<n>": a linked .blend, a texture
+	 * whose pixels entered the export) from that record - asks the reader's re-analysis, once per stat of the input's file:
+	 * a changed input is a miss, LabelsPending, which this resolver then exports. A pass-through image's source is a Path edge,
+	 * whose content never changes the labels, and asks nothing; a re-analysis that leaves the input's file as it was asks
+	 * nothing again, so records that read each other never ask in a loop. One referencer lookup per changed record, and
+	 * nothing while the commits brought no record of a tool importer. A companion (a cache no importer claims) changes no
+	 * record, so its edit is not seen here: a held model reloads for it through the catalog, and ResolveNow re-checks every
+	 * tool record before a build or a cook.
+	 */
+	void NoteInputChange (const CRegistryView& View, const SAssetId& Id, FStringView MountPath)
+	{
+		if (ToolsMet.empty())
+		{
+			return;
+		}
+		const std::optional<SRecordId> record = View.Find(MakeAssetId64(Id));
+		if (!record)
+		{
+			return;
+		}
+		std::vector<FString> readers;
+		View.ForEachReferencer(*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		{
+			SAssetData from;
+			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty() && View.GetRecord(Edge.From, from)
+				&& std::find(readers.begin(), readers.end(), from.MountPath) == readers.end())
+			{
+				readers.push_back(std::move(from.MountPath));
+			}
+		});
+		SFileData file;
+		const std::optional<uint32> row = readers.empty() ? std::nullopt : View.FindFileExact(MountPath);
+		if (!row || !View.GetFile(*row, file))
+		{
+			return;
+		}
+		SAskedStat stat;
+		stat.Size = file.Size;
+		stat.MTime = file.MTime;
+		stat.Identity = file.Identity;
+		const auto [it, bNew] = InputStats.try_emplace(MakeAssetId64(Id).Value, stat);
+		if (!bNew && it->second == stat)
+		{
+			return;   // its readers were asked under this stat already
+		}
+		it->second = stat;
+		for (const FString& reader : readers)
+		{
+			Counters.InputsChanged += Registry.RequestAnalyze(reader.View()) ? 1u : 0u;
+		}
 	}
 
 	// The record at MountPath as the live view holds it now: reconciled with its tool's availability, and held while it is
@@ -272,6 +334,7 @@ struct CPendingLabels::SImpl
 			it = record.has_value() ? std::next(it) : Entries.erase(it);
 		}
 		std::erase_if(Reconciling, [&view] (const auto& Reconciled) { return !view.Find(SAssetId64 { Reconciled.first }).has_value(); });
+		std::erase_if(InputStats, [&view] (const auto& Input) { return !view.Find(SAssetId64 { Input.first }).has_value(); });
 		for (const FString& path : paths)
 		{
 			Update(path.View());
@@ -297,11 +360,13 @@ struct CPendingLabels::SImpl
 				if (change.Kind == ERecordChange::Removed)
 				{
 					Forget(MakeAssetId64(change.Id).Value);
+					continue;
 				}
-				else if (IsOfToolImporter(view, change.Id))
+				if (IsOfToolImporter(view, change.Id))
 				{
 					Update(change.MountPath.View());
 				}
+				NoteInputChange(view, change.Id, change.MountPath.View());
 			}
 			return;
 		}
@@ -318,6 +383,7 @@ struct CPendingLabels::SImpl
 				{
 					Update(change.MountPath.View());
 				}
+				NoteInputChange(view, change.Id, change.MountPath.View());
 			}
 		}
 	}
@@ -478,6 +544,26 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 		const uint64 now = platform::ReadTimestamp();
 		return now >= deadline ? 0.0 : platform::TimestampToSeconds(deadline - now);
 	};
+	// The cross-piece review's labels-2: decision 28's "verify locally" (the label index entry's stamps of the inputs an export
+	// read) runs only when a tool importer's record is analyzed, and a record adopted from a snapshot whose own file did not
+	// change takes the scan's fast path whatever happened to its inputs, so a library edited since kept the labels of the
+	// library it read before and a build or a cook planned sub-assets from them. Every record of each tool importer met is
+	// analyzed again first (RequestAnalyzeImporter: a header read and its inputs' stats, never the tool), and the registry's
+	// wait commits them (no path: the wait alone): an input changed since its export is a miss, LabelsPending, which this
+	// resolution then exports and analyzes again.
+	uint32 rechecked = 0u;
+	for (const auto& [tool, importers] : impl.ToolImporters)
+	{
+		for (const FString& importer : importers)
+		{
+			rechecked += impl.Registry.RequestAnalyzeImporter(importer.View());
+		}
+	}
+	impl.Counters.Rechecked += rechecked;
+	if (rechecked != 0u)
+	{
+		(void)impl.Registry.ScanPathsSynchronous(std::span<const FString>(), remaining());
+	}
 	impl.UpdateAll();
 	uint32 idleRounds = 0u;
 	for (;;)

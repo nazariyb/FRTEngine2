@@ -38,9 +38,17 @@
  *   finds the labels. One that committed Failed records the stat: nothing is asked again until the file or its settings
  *   change (an IMP012, a crash, a refused start are the model's message meanwhile). The hook runs inside any pump, so a
  *   blocking wait's re-analysis commits within the same wait.
- * - **ResolveNow** (AssetTool's build and cook, before they plan): every held record is asked, and the build service and
- *   the registry are pumped until none is still waiting - each one's export failed, or its re-analysis committed - so a cook
- *   never sees a .blend without sub-entries for want of an export. `assets scan` resolves nothing: the flag persists.
+ * - **An input's edit** (the cross-piece review's labels-2): a committed record that a tool importer's record reads through
+ *   an upstream edge (Build | Declared, no Path: Model.Blender's "Blender.Inputs.<n>", a linked .blend or a texture whose
+ *   pixels entered the export) asks the reader's re-analysis, once per stat of the input's file, so the label index's stamp
+ *   check runs and a changed input makes the reader LabelsPending, which is exported as any pending record is. A companion
+ *   (a file no importer claims) changes no record and asks nothing here.
+ * - **ResolveNow** (AssetTool's build and cook, before they plan): every record of each tool importer met is analyzed again
+ *   first (labels-2: a header read and its inputs' stats, never the tool), so a record adopted from a snapshot whose input
+ *   changed since its export is pending too; then every held record is asked, and the build service and the registry are
+ *   pumped until none is still waiting - each one's export failed, or its re-analysis committed - so a cook never sees a
+ *   .blend without sub-entries for want of an export, nor one whose labels its inputs' edits made stale. `assets scan`
+ *   resolves nothing: the flag persists.
  *
  * Main thread (the registry's and the service's owner thread). The registry and the service outlive it; its destructor
  * withdraws the hook and the subscription.
@@ -59,6 +67,8 @@ struct SPendingLabelsCounters
 	uint64 Failed = 0u;       // ... with Failed, and asks EnsureTranslate failed at once
 	uint64 Reanalyzed = 0u;   // RequestAnalyze calls the Ready ones made
 	uint64 Reconciled = 0u;   // RequestAnalyze calls for records committed with the other availability's status
+	uint64 InputsChanged = 0u;    // RequestAnalyze calls for tool records whose input's file changed (labels-2)
+	uint64 Rechecked = 0u;        // records ResolveNow asked to analyze again before it resolved (labels-2)
 };
 
 class FRT_CORE_API CPendingLabels
@@ -74,9 +84,11 @@ public:
 	// The host's asset tick: EnsureTranslate for each held record not asked under its current stat.
 	void Tick ();
 	/**
-	 * Every LabelsPending record the registry holds now is asked (Tick), then the build service and the registry are pumped
-	 * until none is still waiting - its export failed, or its re-analysis after the export committed (with its labels, or
-	 * still without, the stat it was asked for unchanged: one export per stat) - or TimeoutSeconds (negative: none) ran out.
+	 * Every record of each tool importer met is analyzed again and committed first (the cross-piece review's labels-2: an
+	 * input changed since its export is a miss, pending now). Then every LabelsPending record the registry holds is asked
+	 * (Tick), and the build service and the registry are pumped until none is still waiting - its export failed, or its
+	 * re-analysis after the export committed (with its labels, or still without, the stat it was asked for unchanged: one
+	 * export per stat) - or TimeoutSeconds (negative: none) ran out.
 	 * An export that ended without a commit (cancelled) is asked again; when two rounds in a row move nothing and no request
 	 * is open, what still waits is given up. True when nothing waits.
 	 */
