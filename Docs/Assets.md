@@ -2553,9 +2553,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   window's Retry) drops the judgement and asks for its Translate step once more: a build of it that is still current
   (its `BuildState` entry, or a DDC hit) answers without Blender and writes the labels again; otherwise it exports.
 - **A broken meta** (§4.6: a broken meta blocks the import until it is fixed). A `.blend` whose labels are pending, with
-  no sub-assets kept, whose meta is broken and has no last good copy (a `METAS` copy that does not read or parse Ok
-  counts as none) fails its loads, `assets build` and the cook with `its labels are pending, but its meta <path>.meta is
-  broken and has no last good copy, which blocks its re-analysis until the meta is fixed`, instead of waiting. While a
+  no sub-assets kept, whose meta gave its record's GUID and is broken, with no last good copy (`IsImportBlockedByMeta`:
+  the `METAS` copy of that GUID, which this file's meta wrote, that reads and parses Ok with that GUID; any other counts
+  as none), fails its loads, `assets build` and the cook with `its labels are pending, but its meta <path>.meta is
+  broken and has no last good copy, which blocks its re-analysis until the meta is fixed`, instead of waiting. A record
+  whose GUID is still provisional (no meta gave it one) is not blocked: it is analyzed under the rules as before. While a
   file's meta is broken or gone and the registry keeps a last good copy of it, its builds use that copy's settings, as
   its record's Analyze does (before the cross-piece fixes they used the folder's rules alone, for every importer with
   settings): a `.blend`'s export asks Blender with the settings its record was analyzed with, and its labels are found.
@@ -2607,7 +2609,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
   IMP010 <text>` per record, the text the record's plan gives (`GetRecordBuildPlan`, the cook's `IMP010` error and a
   load's `LOAD001` too): while Blender is missing, the tool's reason; once it is found and the record still waits,
   `analyzed while Blender was unavailable; Blender is available now, and the record waits for its re-analysis`; when the
-  file's meta is broken and has no last good copy (a `METAS` copy that does not read or parse Ok counts as none),
+  file's meta, which gave the record's GUID, is broken and has no last good copy (as in "A broken meta" above),
   `analyzed while Blender was unavailable; Blender is available now, but its meta <path>.meta is broken and has no last
   good copy, which blocks its re-analysis until the meta is fixed`; `not available in this build` for an importer this
   build lacks. Status locates a tool and never starts one. Every JSON summary of `build`, `cook`, `scan`, `status` and
