@@ -2212,7 +2212,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `Local/UserSettings.ini`". Locating stats and reads small files, never starts Blender (`CExternalTools::GetStatus`,
   any thread; the first call locates).
 - **The identity and its cache** (decision 16). Each process says its version first; `"<version> <build> io_scene_gltf2
-  <exporter version>"` (`Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43` on this machine at M9c's gates) is Blender's
+  <exporter version>"` (`5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43` on this machine at M9c's gates; the key's `Version`,
+  the cook report's `toolVersion` and, after the tool's name, the verdict line hold this string) is Blender's
   identity (`<build>`: the build hash's first 12 characters). `<DDC>/ToolIdentity.cache`, a text file beside
   `ToolVerdicts.txt`, remembers the last version each executable said, keyed by the tool's name, the executable's path,
   size and write time, and its glTF exporter's size and write time
