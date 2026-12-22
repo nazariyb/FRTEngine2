@@ -709,13 +709,13 @@ SMOKE_TEXTURES = ('Demo',)
 # the bridge: BuildServiceToolTest, FakeExternalToolTest, ToolProtocolTest, ToolLocateTest, ToolIdentityCacheTest,
 # ExternalToolsTest and BlenderBridgeTest. Blender: BlenderHeaderTest, BlenderImporterTest, BlenderSaveSequenceTest and
 # BlenderEndToEndTest. Three of them use what this PC has installed: BlenderBridgeTest.Real* and BlenderEndToEndTest.* start
-# Blender headless, found as the engine finds it ([Tools] BlenderExe, Program Files, the Steam libraries), and
-# KritaSampleTest.* reads Krita's install in place without starting it; each skips naming Blender or Krita where there is
-# none. A skip still passes this list's check (the test is listed and enabled), so the M9c stage gates read every skip's
-# reason from the Core-Test XML instead, and a skip naming Blender or Krita in Debug or Development fails the gate on a
-# machine that has them (the M9c log's decision 34 and the M9c brief's decision 54). PsdCorpusTest stays out: its one case
-# is DISABLED_ and reads the files $FRT_PSD_CORPUS_LIST lists; BlenderEndToEndTest's DISABLED_ corpus case (folder
-# $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
+# Blender headless, found by the engine's own search (Program Files, then the Steam libraries; they read no
+# [Tools] BlenderExe, whose setting a host would use instead), and KritaSampleTest.* reads Krita's install in place without
+# starting it; each skips naming Blender or Krita where there is none. A skip still passes this list's check (the test is
+# listed and enabled), so the M9c stage gates read every skip's reason from the Core-Test XML instead, and a skip naming
+# Blender or Krita in Debug or Development fails the gate on a machine that has them (the M9c log's decision 34 and the
+# M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_ and reads the files $FRT_PSD_CORPUS_LIST
+# lists; BlenderEndToEndTest's DISABLED_ corpus case (folder $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',

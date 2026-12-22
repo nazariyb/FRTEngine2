@@ -2545,10 +2545,11 @@ Every template's in-place smoke, every launcher module reload and every template
 located 0 started 0`, because a template has no `.blend`. Core-Test's `KritaSampleTest` reads the 32 templates Krita
 ships, in place, from the Steam libraries, each judged alone: it skips with "Krita not found" without Krita, which fails
 the stage gates on a machine that has Krita, and with "Steam is updating Krita (...)" while an update runs.
-`BlenderBridgeTest.Real*` and `BlenderEndToEndTest` run the Blender the engine finds, headless, over the files
-`Tools/Blender/Tests/make_fixtures.py` writes at test time (no `.blend` is committed: a 4.x Blender cannot open a 5.x
-file), and skip with "Blender not found (I29): ..." without one. Verify's gate list names the new suites ("Line endings
-and verification").
+`BlenderBridgeTest.Real*` and `BlenderEndToEndTest` run the Blender the engine's search finds (Program Files, then the
+Steam libraries: they read no `[Tools] BlenderExe`, so where that setting names another Blender they run the one the
+search finds, or skip), headless, over the files `Tools/Blender/Tests/make_fixtures.py` writes at test time (no `.blend`
+is committed: a 4.x Blender cannot open a 5.x file), and skip with "Blender not found (I29): ..." without one. Verify's
+gate list names the new suites ("Line endings and verification").
 
 ### Known limits
 
@@ -3946,9 +3947,10 @@ folders only. Invalid patterns are reported, never guessed at.
   summary must show `tools: located 0 started 0`; and the gate's own tests gain M9c's (`REGISTRY_GATE_TESTS`: the zip,
   CRC and PSD readers, the two texture importers and `KritaSampleTest`, the translated image, embedded images, the build
   plan, the statuses and labels, the tool steps, the bridge and its parts, and the Blender importer's suites;
-  `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` start the Blender the engine finds and `KritaSampleTest` reads
-  Krita's install, each skipping without it, and the stage gates fail on such a skip in Debug or Development on a
-  machine that has them); the nightly's filter is unchanged (`AnalyzeBenchmarkTest.*` holds the new K9-K11). Since M9a's
+  `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` start the Blender the engine's search finds (never `[Tools]
+  BlenderExe`'s) and `KritaSampleTest` reads Krita's install, each skipping without it, and the stage gates fail on
+  such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
+  (`AnalyzeBenchmarkTest.*` holds the new K9-K11). Since M9a's
   S0a (decision 56) `FRT.bat verify --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option
   again or commas for several; a comma in a step's name is matched by `*`; a pattern that names no step of the mode
   fails the run, so `--steps` with `--quick` names quick steps), the docs step also fails on an unfilled placeholder in
