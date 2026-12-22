@@ -13,7 +13,8 @@
 //   call left) is AnalyzeFailed with a code-0 error naming the damage; a merged image past the 1 GiB cap (stored, or deflated
 //   from enough data) is AnalyzeFailed naming the cap, not damage, as its extraction would be refused (the cross-piece fix
 //   formats-1); a mimetype that is neither Krita's nor OpenRaster's is a warning - one FRT cannot read (encrypted, method
-//   12) too - and a missing one nothing;
+//   12) too - and a missing one nothing; by hand (DISABLED_: 1 GiB on disk), a merged image at the cap whose deflate data
+//   passes 1 GiB and whose header needs the whole entry is Analyzed, as its extraction admits it;
 // - the ranged-read helper: a file rewritten between the tail read and the entry read (its test callback) gives
 //   bSourceChanged, not a failure;
 // - through a registry with the watcher: half a `.kra` written and held 600 ms (past the 200 ms settle window) is AnalyzeFailed
@@ -369,6 +370,21 @@ TEST(KritaImporterTest, AMergedImagePastTheCapIsRefusedAtAnalyzeNamingTheCapNotA
 		EXPECT_EQ(FindDiagnostic(result, "the archive is damaged"), nullptr) << DescribeDiagnostics(result).CStr();
 		EXPECT_FALSE(result.bSourceChanged);
 	}
+}
+
+// By hand (DISABLED_: about 1 GiB on disk under %TEMP% and 3 GiB of memory): a merged image at the cap whose deflate data
+// passes 1 GiB - incompressible, so stored blocks, 5 bytes more each 65535 - and whose header needs more than the prefix (a
+// paletted PNG whose PLTE and tRNS follow nearly 1 GiB of text) takes Analyze's whole-entry read, which refuses what the
+// extraction refuses and nothing more (the cross-piece review's formats-1, CheckZipEntryExtractable): Analyzed with its tags,
+// as its Translate's extraction admits it. (Seen failing at 7941c5a3, whose whole-entry read capped the compressed size at
+// 1 GiB too: AnalyzeFailed, "the archive's mergedimage.png is too large to extract".)
+TEST(KritaImporterTest, DISABLED_AMergedImageAtTheCapWhoseDataPassesOneGiBIsAnalyzed)
+{
+	const CImporterTree tree("Krita at the cap");
+	const std::vector<uint8> png = PalettedPng(7u, 9u, static_cast<uint32>(ZipEntryMaxBytes - 85u));
+	ASSERT_EQ(png.size(), size_t { ZipEntryMaxBytes });
+	tree.WriteBinary("At the cap.kra", test::MakeKra(png, test::EZipEncoding::StoredBlocks));
+	ExpectTags(tree.Analyze("At the cap.kra"), 7, 9, 4, true);
 }
 
 TEST(KritaImporterTest, AForeignMimetypeIsAWarningAndAMissingOneNothing)

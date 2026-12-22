@@ -122,6 +122,17 @@ enum class EZipRead : uint8
 	FString& OutError);
 
 /**
+ * Every refusal of ExtractZipEntry's that Entry's central-directory facts alone decide, before anything is read or allocated:
+ * Unsupported (encrypted, another method), TooLarge (over ZipEntryMaxBytes uncompressed, or compressed past INT_MAX), Damaged
+ * (a deflated entry claiming more than ZipDeflateMaxRatio bytes a byte of its data, a stored one whose two sizes differ), each
+ * with OutError; Ok otherwise. ExtractZipEntry and DecodeZipEntryPrefix ask it first, and so does a caller that reads an
+ * entry's data whole to extract it (KritaImporter.cpp's Analyze), so that every path refuses the same entries (the cross-piece
+ * review's formats-1). A compressed size past 1 GiB within INT_MAX is no refusal: an incompressible entry at the cap, in
+ * deflate's stored blocks (5 bytes more each 65535), is 1 GiB and 80 KiB.
+ */
+[[nodiscard]] FRT_CORE_API EZipRead CheckZipEntryExtractable (const SZipEntry& Entry, FString& OutError);
+
+/**
  * Entry's bytes, whole, into Out, from Archive: the archive's bytes (or any span holding the entry's local header at
  * Entry.LocalHeaderOffset and its data after it, the span's end standing for the file's). Stored entries are copied;
  * deflated ones go through stbi_zlib_decode_noheader_buffer into exactly UncompressedSize bytes, which the stream must fill

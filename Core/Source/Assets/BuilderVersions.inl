@@ -145,8 +145,9 @@ FRT_BUILDER("Texture", "0b202b2cbed844f89551dbbd90adf5d2", "788085034fa37cd0",
 // column). The sources are the step (KritaTranslate.*: the importer's Analyze and its reads are KritaImporter.cpp's, in no
 // row), the zip reader, the CRC, the translated image's format and the inflate (stb_image's zlib, the output-affecting
 // third-party code, §7.3 "Versions are composite"). M9c's cross-piece fix XF2 (formats-1): the zip reader's refusals from the
-// directory alone are one check, which Analyze's bounded prefix shares (no extracted byte changes).
-FRT_BUILDER("Translate:Texture.Krita", "087fe07f8a014de6983c13dd6d123ac4", "6a5e5c5957826273",
+// directory alone are one check (CheckZipEntryExtractable), which Analyze's bounded prefix and whole-entry read share (no
+// extracted byte changes).
+FRT_BUILDER("Translate:Texture.Krita", "ac91fa144eac48cf8b72eccffa5b1539", "197ad0d2afa0168c",
 	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
 	"Core/Source/Assets/Pipeline/ZipRead.*;"
 	"Core/Source/Hash/Crc32.*;"

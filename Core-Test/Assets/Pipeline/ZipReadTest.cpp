@@ -17,7 +17,9 @@
 //   Damaged too, while a run of 258-byte copies extracts; encryption and method 12 are Unsupported, naming the method; two
 //   root entries of one name are counted; the prefix refuses whatever the extraction refuses from the directory alone (the
 //   cross-piece fix formats-1): a stored entry whose two sizes differ is Damaged, and 1 GiB + 1 claimed from enough deflated
-//   data, or stored, or a compressed size past INT_MAX TooLarge, before Out grows;
+//   data, or stored, or a compressed size past INT_MAX TooLarge, before Out grows; that check (CheckZipEntryExtractable,
+//   which Analyze's whole-entry read asks first) gives the extraction's answer for each, and admits a compressed size past
+//   1 GiB within INT_MAX (an incompressible entry at the cap in deflate's stored blocks), as the extraction does;
 // - the bounded prefix (decision 7): the first 64 KiB of a stored entry and of the bounded inflate of stored blocks, a 320 KiB
 //   literal-only Huffman block, a Huffman block then stored blocks, and any of them after empty stored blocks (a sync flush) -
 //   from the whole data and from the data cut at ZipPrefixInputBytes alike - are the full extraction's first bytes, so
@@ -591,6 +593,62 @@ TEST(ZipReadTest, ThePrefixRefusesWhatTheExtractionRefusesFromTheDirectoryAlone)
 		EXPECT_EQ(DecodeZipEntryPrefix(stream, entry, prefix, error), EZipRead::TooLarge) << "the extraction's refusal: " << error.CStr();
 		EXPECT_EQ(prefix.capacity(), 0u) << "refused before Out grew";
 		EXPECT_TRUE(error.Contains("FRT extracts at most 1024 MiB")) << error.CStr();
+	}
+}
+
+// The directory check itself (CheckZipEntryExtractable), which Analyze's whole-entry read asks before it reads an entry's
+// data (KritaImporter.cpp, the cross-piece review's formats-1): its answer is the extraction's for every entry the extraction
+// refuses from the directory alone, and for one it admits - a compressed size past 1 GiB within INT_MAX, as an incompressible
+// entry at the cap has in deflate's stored blocks (5 bytes more each 65535: 1 GiB and 81925 bytes), which the extraction
+// refuses only for its missing data, never as too large. The entries are directories made here: nothing near 1 GiB is
+// allocated. (Seen failing with the check's cap at 1 GiB for both sizes, as Analyze's whole-entry read had its own: TooLarge
+// for the entry the extraction admits.)
+TEST(ZipReadTest, TheDirectoryCheckIsTheExtractionsAndAdmitsACompressedSizePastOneGiB)
+{
+	SZipEntry atCap;
+	atCap.Name = FString("mergedimage.png");
+	atCap.NameBytes = atCap.Name.Len();
+	atCap.Method = 8u;
+	atCap.UncompressedSize = ZipEntryMaxBytes;
+	atCap.CompressedSize = ZipEntryMaxBytes + 81925u;
+	FString error;
+	EXPECT_EQ(CheckZipEntryExtractable(atCap, error), EZipRead::Ok) << error.CStr();
+	{
+		std::vector<uint8> out;
+		EXPECT_EQ(ExtractZipEntry({}, atCap, out, error), EZipRead::Damaged) << "its data is missing, and nothing else: " << error.CStr();
+		EXPECT_FALSE(error.Contains("FRT extracts at most")) << error.CStr();
+	}
+
+	const struct
+	{
+		const char* What;
+		uint16 Method;
+		uint16 Flags;
+		uint64 Compressed;
+		uint64 Uncompressed;
+		EZipRead Expected;
+	} refused[] = {
+		{ "deflated, 1 GiB + 1", 8u, 0u, 1100000u, ZipEntryMaxBytes + 1u, EZipRead::TooLarge },
+		{ "compressed past INT_MAX", 8u, 0u, uint64 { INT_MAX } + 1u, ZipEntryMaxBytes, EZipRead::TooLarge },
+		{ "deflated, more than the ratio admits", 8u, 0u, 1000u, ZipEntryMaxBytes, EZipRead::Damaged },
+		{ "stored, two sizes", 0u, 0u, 1000u, 100000u, EZipRead::Damaged },
+		{ "encrypted", 8u, 0x0001u, 1000u, 1000u, EZipRead::Unsupported },
+		{ "method 12", 12u, 0u, 1000u, 1000u, EZipRead::Unsupported },
+	};
+	for (const auto& c : refused)
+	{
+		SCOPED_TRACE(c.What);
+		SZipEntry entry = atCap;
+		entry.Method = c.Method;
+		entry.Flags = c.Flags;
+		entry.CompressedSize = c.Compressed;
+		entry.UncompressedSize = c.Uncompressed;
+		FString checked;
+		EXPECT_EQ(CheckZipEntryExtractable(entry, checked), c.Expected) << checked.CStr();
+		std::vector<uint8> out;
+		FString extracted;
+		EXPECT_EQ(ExtractZipEntry({}, entry, out, extracted), c.Expected) << extracted.CStr();
+		EXPECT_EQ(checked, extracted) << "the extraction's own words";
 	}
 }
 

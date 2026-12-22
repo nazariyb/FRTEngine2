@@ -136,9 +136,9 @@ bool ReadLocalHeader (CRangedReads& Reads, const SZipEntry& Entry, uint64& OutDa
 	return ReadZipLocalHeader(header, Entry, Reads.GetSize(), OutDataOffset, Error) == EZipRead::Ok;
 }
 
-// Entry whole, with decision 5's cap: its local header and data read as one range and extracted (its CRC-32 checked).
-// ExtractZipEntry's answer (Unsupported: encrypted, or a method FRT does not read), and Damaged for a read that fails too
-// (Error says which; the helper's stat tells a torn file from a damaged one).
+// Entry whole: its local header and data read as one range and extracted (its CRC-32 checked). ExtractZipEntry's answer
+// (TooLarge past decision 5's cap; Unsupported: encrypted, or a method FRT does not read), and Damaged for a read that fails
+// too (Error says which; the helper's stat tells a torn file from a damaged one).
 EZipRead ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vector<uint8>& Out, FString& Error)
 {
 	uint64 dataOffset = 0u;
@@ -146,13 +146,11 @@ EZipRead ReadWholeEntry (CRangedReads& Reads, const SZipEntry& Entry, std::vecto
 	{
 		return EZipRead::Damaged;
 	}
-	if (Entry.UncompressedSize > ZipEntryMaxBytes || Entry.CompressedSize > ZipEntryMaxBytes)
+	// Refused before its region is read, by the extraction's own check (the cross-piece review's formats-1): a cap of this
+	// read's own refused a compressed size past 1 GiB, which the extraction allows up to INT_MAX.
+	if (const EZipRead extractable = CheckZipEntryExtractable(Entry, Error); extractable != EZipRead::Ok)
 	{
-		// Refused before its region is read (decision 5's cap).
-		Error = FString::Format("'{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB",
-			Entry.Name, Entry.UncompressedSize, Entry.CompressedSize,
-			ZipEntryMaxBytes / (1024u * 1024u));
-		return EZipRead::TooLarge;
+		return extractable;
 	}
 	std::vector<uint8> region;
 	if (!Reads.Read(Entry.LocalHeaderOffset, dataOffset + Entry.CompressedSize - Entry.LocalHeaderOffset, region, Error))
