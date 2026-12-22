@@ -124,8 +124,10 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // output-affecting third-party code, §7.3 "Versions are composite"). M9c (piece X, decisions 9-11, 46, 56): the PSD composite
 // reader (PsdKernel; stb's PSD path compiled out), the translated image a record with a Translate step builds from
 // (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
-// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule).
-FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
+// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule). M9c's
+// cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
+// the label may both hold '#' (`image:#0`, `image:Albedo#2`).
+FRT_BUILDER("Texture", "d1b6db26d13d474bafcb1070f1cf5bfc", "06a40f5c482e5e9f",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
@@ -133,6 +135,7 @@ FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
 	"Core/Source/Assets/Types/TextureTypes.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Assets/AssetId.cpp;"
 	"ThirdParty/Stb/stb_image.h")
 
 // The Texture.Krita importer's Translate step (M9c piece X, decisions 5-8): a `.kra` or `.ora` archive's root mergedimage.png,

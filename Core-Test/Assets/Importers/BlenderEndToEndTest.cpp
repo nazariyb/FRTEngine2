@@ -1042,8 +1042,8 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 // an embedded image in its base colour slot, a PNG the export wrote (an Image: value of the Translate), and the Translate warns
 // for each WebP, naming its image datablock ("convert it to PNG or JPEG"). The WebP file feeds that PNG, so it is no
 // pass-through: replaced by its B, the model exports again and the PNG's value changes. The exporter names the PNG as the
-// WebP, so its label is `image:<name>#2`, which the Texture builder takes for a variant (the cross-piece review's texture-1,
-// another fix): this case does not build those textures.
+// WebP, so its label is `image:<name>#2`, a '#' in it, and each of those textures builds (the cross-piece fix texture-1;
+// seen failing at 290572ee's Texture builder, which took what follows the last '#': "sub-asset '2' is no variant").
 TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 {
 	constexpr FStringView model = "/Project/webp.blend";
@@ -1069,6 +1069,11 @@ TEST_F(BlenderEndToEndTest, AWebpBaseColourIsThePngTheExportWroteAndIsAWarning)
 				embedded.insert(data.Name);
 			}
 		});
+	}
+	for (const FString& label : embedded)
+	{
+		EXPECT_EQ(Build(service, IdOf(FString::Format("{}#{}", model, label).View()), &failure), EEnsureResult::Ready) << label.CStr()
+			<< "'s texture: " << failure.CStr();
 	}
 	EndServices();
 	std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
