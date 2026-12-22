@@ -49,6 +49,8 @@ constexpr auto RequestLogPoll = std::chrono::milliseconds(2);
 // The exit watcher waits for the exit in slices this long, looking at SProcess::bStopWatch between them: the platform's
 // wait has no stop of its own, and a Finalize whose kill did not end the process stops the watch so that its join returns.
 constexpr uint32 ExitWatchSliceMs = 1000u;
+// The most seconds a [Tools] time setting takes: their milliseconds fit the bridge's uint32 (ValidateToolTimeSettings).
+constexpr uint32 MaxToolTimeSeconds = UINT32_MAX / 1000u;
 
 // n in "\\.\pipe\frt-<host pid>-<tag>-<n>" and p<n>: process-global, so sequential bridges never reuse a pipe name.
 std::atomic<uint32> NextProcessNumber { 0u };
@@ -1768,6 +1770,22 @@ std::vector<uint32> CToolBridge::GetProcessIds () const
 		}
 	}
 	return ids;
+}
+
+void ValidateToolTimeSettings (SToolSettings& Settings)
+{
+	const SToolSettings defaults;
+	const auto validate = [] (FStringView Setting, uint32& Seconds, uint32 Default)
+	{
+		if (Seconds == 0u || Seconds > MaxToolTimeSeconds)
+		{
+			log::Warning(log::Assets, "[Tools] {}={} is refused (it must be 1 to {} seconds); the default {} s is used", Setting, Seconds,
+				MaxToolTimeSeconds, Default);
+			Seconds = Default;
+		}
+	};
+	validate("ToolIdleExitSec", Settings.IdleExitSec, defaults.IdleExitSec);
+	validate("ToolTimeoutSec", Settings.TimeoutSec, defaults.TimeoutSec);
 }
 
 std::filesystem::path CToolBridge::GetHostDirectory (const std::filesystem::path& DdcRoot)

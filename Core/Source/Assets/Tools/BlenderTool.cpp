@@ -148,6 +148,14 @@ bool ReadBlenderHello (const SToolHello& Hello, FString& OutVersion, FString& Ou
 	return true;
 }
 
+// Seconds as the bridge's milliseconds, the product in 64 bits: more than a uint32 holds is no deadline (UINT32_MAX; the
+// hosts refuse such a setting before, ValidateToolTimeSettings).
+uint32 ToBridgeMilliseconds (uint32 Seconds)
+{
+	const uint64 milliseconds = static_cast<uint64>(Seconds) * 1000u;
+	return milliseconds > UINT32_MAX ? UINT32_MAX : static_cast<uint32>(milliseconds);
+}
+
 // Two paths are one file as NormalizePath compares them (any case on Windows).
 bool IsSamePath (const std::filesystem::path& A, const std::filesystem::path& B)
 {
@@ -318,8 +326,8 @@ bool CBlenderTool::Locate (SToolIdentity& Out, FString& OutReason)
 	bridge.Exe = exe;
 	bridge.PrependArguments = config.PrependArguments;
 	bridge.Processes = (std::max)(config.Processes, 1u);
-	bridge.IdleExitMs = config.IdleExitSec * 1000u;
-	bridge.TimeoutMs = config.TimeoutSec * 1000u;
+	bridge.IdleExitMs = ToBridgeMilliseconds(config.IdleExitSec);
+	bridge.TimeoutMs = ToBridgeMilliseconds(config.TimeoutSec);
 	bridge.DdcRoot = config.DdcRoot;
 	bridge.CacheKey = MakeToolIdentityKey(GetInfo().Name, exe, version ? GetBlenderExporterFile(exe, *version) : std::filesystem::path());
 	Bridge.Configure(bridge);

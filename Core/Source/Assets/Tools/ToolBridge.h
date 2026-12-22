@@ -131,6 +131,14 @@ struct SToolBridgeConfig
 	[[nodiscard]] bool operator== (const SToolBridgeConfig&) const = default;
 };
 
+/**
+ * [Tools] ToolIdleExitSec and ToolTimeoutSec as every host reads them (the asset stage's tool settings, AssetTool's
+ * ConfigureTools): 0 - which would mean at once, not never: every export killed as a hang, every process closed when it
+ * replied - or more seconds than the bridge's 32-bit milliseconds hold (over 4294967) is refused with a warning naming the
+ * setting and its default, and the default (SToolSettings': 300 and 600 s) is used.
+ */
+FRT_CORE_API void ValidateToolTimeSettings (SToolSettings& Settings);
+
 class FRT_CORE_API CToolBridge
 {
 public:
