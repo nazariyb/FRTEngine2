@@ -114,7 +114,7 @@ namespace
 #endif
 
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
-constexpr FStringLiteral TextureRowGuid = "d1b6db26d13d474bafcb1070f1cf5bfc";
+constexpr FStringLiteral TextureRowGuid = "0b202b2cbed844f89551dbbd90adf5d2";
 
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
 
@@ -1852,9 +1852,11 @@ TEST(TextureBuilderTest, AnEmbeddedImageBuildsInItsHeadersSpaceWithTheTextureDef
 // The step's label (M9c's cross-piece fix texture-1): a file name and a label may both hold '#' - an unnamed glTF image is
 // `image:#0`, a name's second use `image:Albedo#2` (GltfLabels.cpp's CLabelSet) - so the label is the mount path's suffix whose
 // id is the asset's, and each such step reads its own `Image:<label>`; a sub-asset renamed in its meta (SubAssets.Renamed)
-// keeps an older label's id, and still reads its current label's value. (Seen failing at 290572ee, which took what follows
-// the last '#': "sub-asset '0' is no variant"; and with the renamed image's fallback removed, that case alone: "sub-asset '2'
-// is no variant".)
+// keeps an older label's id, and still reads its current label's value - its whole label when that holds another "#image:"
+// (`image:Panel#image:Detail`: no file's mount path holds a ':'). (Seen failing at 290572ee, which took what follows the
+// last '#': "sub-asset '0' is no variant"; with the renamed image's fallback removed, that case alone: "sub-asset '2' is no
+// variant"; and with the fallback taking the last suffix that names an image, as 7941c5a3 did, the renamed image whose label
+// holds "#image:" asked for `Image:Detail`, another image's value.)
 TEST(TextureBuilderTest, ALabelOrAFileNameHoldingAHashStillNamesItsEmbeddedImage)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
@@ -1873,6 +1875,7 @@ TEST(TextureBuilderTest, ALabelOrAFileNameHoldingAHashStillNamesItsEmbeddedImage
 		{ "a file name holding '#'", "/Project/Моделі/Камінь #2.glb", "image:Albedo", {} },
 		{ "both", "/Project/Моделі/#Камінь#2.glb", "image:#1", {} },
 		{ "a renamed image, which keeps an older label's id", "/Project/Моделі/Камінь #2.glb", "image:Rock#2", "image:Old" },
+		{ "a renamed image whose label holds \"#image:\"", "/Project/Моделі/Камінь #2.glb", "image:Panel#image:Detail", "image:Old" },
 	};
 	for (const auto& c : cases)
 	{

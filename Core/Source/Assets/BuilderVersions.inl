@@ -126,8 +126,9 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
 // container's little-endian codec and type ids, which the texture header is written through (M8's carried rule). M9c's
 // cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
-// the label may both hold '#' (`image:#0`, `image:Albedo#2`).
-FRT_BUILDER("Texture", "d1b6db26d13d474bafcb1070f1cf5bfc", "06a40f5c482e5e9f",
+// the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
+// XF2 review: `image:Panel#image:Detail`).
+FRT_BUILDER("Texture", "0b202b2cbed844f89551dbbd90adf5d2", "788085034fa37cd0",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"

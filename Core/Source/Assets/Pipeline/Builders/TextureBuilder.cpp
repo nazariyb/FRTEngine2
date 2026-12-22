@@ -44,8 +44,10 @@ constexpr FStringLiteral EmbeddedImagePrefix = "image:";
  * The label of the (sub)asset Asset, empty for the main asset: what follows the '#' that ends the file in its mount path
  * ("<file>#<label>"). A file name and a label may both hold '#' (an unnamed glTF image is `image:#0`, a name's second use
  * `image:Albedo#2`: GltfLabels.cpp's CLabelSet), so the label is the suffix after a '#' whose id (MakeSubId) is the asset's.
- * A sub-asset renamed in its meta keeps an older label's id (SubAssets.Renamed): its label is then the last suffix that names
- * an embedded image, else what follows the last '#' (a sub-asset of another kind, which ReadSettings refuses).
+ * A sub-asset renamed in its meta keeps an older label's id (SubAssets.Renamed): its label is then the first suffix that names
+ * an embedded image - a file's mount path holds no ':' (no Windows file or folder name does), so the first "#image:" begins
+ * the label, which may hold another (`image:Panel#image:Detail`) - else what follows the last '#' (a `variant:<Space>`, whose
+ * label holds no '#', or a sub-asset of another kind, which ReadSettings refuses).
  */
 FStringView GetStepLabel (const SBuildAssetInfo& Asset) noexcept
 {
@@ -61,14 +63,14 @@ FStringView GetStepLabel (const SBuildAssetInfo& Asset) noexcept
 			return path.Mid(hash + 1u);
 		}
 	}
-	const uint32 last = path.FindLast('#');
-	for (uint32 hash = last; hash != FStringView::NotFound; hash = path.FindLast('#', hash))
+	for (uint32 hash = path.Find('#'); hash != FStringView::NotFound; hash = path.Find('#', hash + 1u))
 	{
 		if (path.Mid(hash + 1u).StartsWith(EmbeddedImagePrefix))
 		{
 			return path.Mid(hash + 1u);
 		}
 	}
+	const uint32 last = path.FindLast('#');
 	return last != FStringView::NotFound ? path.Mid(last + 1u) : FStringView();
 }
 
