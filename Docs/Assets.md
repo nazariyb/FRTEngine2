@@ -2329,10 +2329,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   library, an image whose pixels entered the export, a font, sound, volume, cache or bake file) is a `Build:File` input
   with its stamp, absent when missing, so creating the file rebuilds. The tool's log is an info diagnostic of the step,
   and its warnings are warnings.
-- **The re-check** (decision 22). After the tool answers, the source, every input (against the stat the script took, a
-  library's after `open_mainfile` and any other input's before the export, and the stat taken before sending where one
-  exists) and the tool's identity are checked again; a result that changed meanwhile is discarded and the step runs
-  again, and a second discard in a row fails it with "the source kept changing while the tool ran".
+- **The re-check** (decision 22). After the tool answers, the source, every input but a pass-through image's source
+  (against the stat the script took, a library's after `open_mainfile` and any other input's before the export, and the
+  stat taken before sending for an input the step's last `BuildState` entry recorded) and the tool's identity are
+  checked again; a result that changed meanwhile is discarded and the step runs again, and a second discard in a row
+  fails it with "the source kept changing while the tool ran".
 - **A request that ended two processes** fails the step with both processes' last lines; the step is then refused for
   the session, with no process started, until a Retry (`assets build --retry`, the Loaded assets window) or a key change
   (a source edit). It is not recorded in `BuildState`, so the next host start tries once more. A refusal counts in
@@ -2344,9 +2345,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   fresh process, so both a leak between exports and a difference between processes show. The source's and every input's
   stamps must be equal between the two builds: a change makes the check "changed while checked", tried once more, then
   failed without `BUILD002` and without a verdict. A different tool identity between the builds (an update between them)
-  voids the check. When the second build fails, the check's failure says why, as a failed first build's does (the tool's
-  crash with its last lines, a timeout, or `IMP010`). Only a difference with equal stamps and identities is `BUILD002`,
-  and it appends the tool's verdict, `<Name> <Version>` with the whole identity string, once to the DDC's
+  voids the check, which is tried once more; a second void fails it ("run the check again"), without `BUILD002` and
+  without a verdict. When the second build fails, the check's failure says why, as a failed first build's does (the
+  tool's crash with its last lines, a timeout, or `IMP010`). Only a difference with equal stamps and identities is
+  `BUILD002`, and it appends the tool's verdict, `<Name> <Version>` with the whole identity string, once to the DDC's
   `ToolVerdicts.txt`. A `-Ddc:Verify` difference of a tool step does the same, and only when the rebuild read its inputs
   at the stamps its hit was judged with. A tool whose verdict is listed, or that declares itself non-deterministic,
   writes its records with `bDeterministic = false`: local-only. In v1 there is one store, the local DDC, so local-only
