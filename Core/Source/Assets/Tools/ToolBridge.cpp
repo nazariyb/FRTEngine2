@@ -26,10 +26,10 @@
  * picked it (Starting or Busy), the idle thread that closes it, a Shutdown. Finalize, once per process whoever calls it,
  * ends it: closes its pipe, waits for its exit (killing it when it does not end), joins its watcher and deletes its
  * directory. A process its kill does not end either (one stuck in the kernel: the platform's Kill gives up after 30 s) is
- * left running with an error naming it, and its watcher is stopped, so no finalizer - a worker, the idle thread, Shutdown
- * - waits on it for good. The platform's process object is called from more than one thread at once (the watcher's WaitExit, the
- * owner's TakeLines, an Abort's Kill): ProcessWindows.cpp's IToolProcess is safe for that (its calls are waits on handles,
- * TerminateJobObject, and the line rings under their lock).
+ * left running with an error naming it, and its watcher is stopped, so no finalizer - a worker, the idle thread, Shutdown -
+ * waits on it for good. The platform's process object is called from more than one thread at once (the watcher's
+ * WaitExit, the owner's TakeLines, an Abort's Kill): ProcessWindows.cpp's IToolProcess is safe for that (its calls are
+ * waits on handles, TerminateJobObject, and the line rings under their lock).
  */
 namespace frt::assets
 {
