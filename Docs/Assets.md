@@ -2243,9 +2243,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   MiB. Four messages: `hello` (tool to host, once: the version string, the build, the exporter's version, Python's hash
   randomization and `missing_arguments`), `export` (host to tool: the request's id, the source, a fresh output folder
   and the settings by name), `exported` (the files written, the inputs with their stats, the pass-through images and the
-  warnings) and `failed`. The script writes a marker line after each request's output, so the step's log holds exactly
-  that request's lines. `BridgeVersion` (a GUID in `Assets/Tools/BlenderTool.cpp`) covers the command line, the
-  environment rules and the export message; it is bumped with any change of them (`Tools/Blender/README.md`).
+  warnings) and `failed`. The script writes a marker line after each request's output, so the step's log holds that
+  request's lines and no other's; the bridge keeps the last 2000 lines of each stream and a reply waits at most 2 s for
+  its marker, so a log can lack lines. `BridgeVersion` (a GUID in `Assets/Tools/BlenderTool.cpp`) covers the command
+  line, the environment rules and the export message; it is bumped with any change of them (`Tools/Blender/README.md`).
 - **`Tools/Blender/frt_export.py`** (decision 21). Per request: `bpy.ops.wm.open_mainfile(load_ui=False,
   use_scripts=False)`, then the glTF exporter with `export_format='GLTF_SEPARATE'`, `use_active_scene=True` (the file's
   active scene, or `Scene`'s through a context override), `collection` from `Collection` (empty: the whole scene),
@@ -2302,9 +2303,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   Blender <v>, newer than the located <v>: the export may lose data") and of the export ("saved by Blender <v>, newer
   than this Blender <v>: the export may lose data").
 - **What the hosts log.** Every dev host (editor, Launcher, game dev hosts) prints `[assets] tools: Blender <exe>
-  <version>`, or `[assets] tools: Blender unavailable (IMP010): <why>`, once, when the first record of an importer that
-  runs the tool commits; `[assets] tools: Blender is available|unavailable now: <n> file(s) of Model.Blender analyzed
-  again` when the tool's availability changes under a running host (below); and at exit `[assets] tools: located <n>
+  <version>` (`(its version is learnt at its first export)` while no identity is known), or `[assets] tools: Blender
+  unavailable (IMP010): <why>`, once, when the first record of an importer that runs the tool commits; `[assets] tools:
+  Blender is available|unavailable now: <n> file(s) of Model.Blender analyzed again` when the tool's availability
+  changes under a running host (below); and at exit `[assets] tools: located <n>
   started <n> exports <n> retries <n> kills <n>` (a project without `.blend` files: located 0 started 0). A determinism
   check's warm-up export counts in `exports`.
 
