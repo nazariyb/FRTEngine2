@@ -1425,6 +1425,59 @@ TEST_F(BuildServiceTranslateTest, AStepKeysOnlyTheTranslateValuesItsBuilderReads
 	EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 0u);
 }
 
+// The XF3 review's plan lens 1: an image step keys its own Image value alone (texture-2), so the same image in several records -
+// a kit's shared atlas, a library's material each .blend composes - gave their image steps one StaticKey, whose DDC manifest
+// keeps 4 input sets, each naming its own record's Translate step as the Upstream input it was judged by: a fresh BuildState
+// over the same DDC (another worktree, a branch switched back) missed for a fifth record and rebuilt its image, evicting
+// another's set. A step that keys no intermediate keys its record now (MakeKeyBlob's Declared "Record"): five records, five
+// StaticKeys, and the fresh start builds no image. Seen failing at 9e40e7e6: one StaticKey for the five, and the fresh start
+// built the atlas again.
+TEST_F(BuildServiceTranslateTest, TheSameEmbeddedImageInFiveRecordsKeysEachRecordsImageStepApart)
+{
+	std::vector<SAssetId64> atlases;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		WriteContent(FString::Format("Набір/Ящик {}.tlate", i).View(), FString::Format("part ящик {}\nimage Atlas атлас 1\n", i).View());
+	}
+	StartRegistry();
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		atlases.push_back(IdOf(FString::Format("/Project/Набір/Ящик {}.tlate#image:Atlas", i).View()));
+		ASSERT_TRUE(atlases.back().IsValid()) << i;
+	}
+	const auto buildAll = [&] (CBuildService& Service)
+	{
+		for (const SAssetId64 id : atlases)
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	};
+	{
+		CBuildService& cold = MakeService();
+		buildAll(cold);
+		EXPECT_EQ(ImageBuildsOf("Atlas"), 5u);
+		EndServices();
+	}
+	std::vector<hash::SContentHash> keys;
+	for (const SBuildStateEntry& entry : ReadEntries())
+	{
+		if (entry.Step.Builder == FStringView(ImageBuilderName)
+			&& std::find(keys.begin(), keys.end(), entry.StaticKey) == keys.end())
+		{
+			keys.push_back(entry.StaticKey);
+		}
+	}
+	EXPECT_EQ(keys.size(), 5u) << "a StaticKey per record";
+
+	// A fresh BuildState over the same DDC: each record's image a DDC hit.
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec)) << ec.message();
+	ResetCounts();
+	CBuildService& fresh = MakeService();
+	buildAll(fresh);
+	EXPECT_EQ(ImageBuildsOf("Atlas"), 0u) << "built again: a manifest shared by the five lost a record's input set";
+}
+
 TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtAPathItProbedEachTranslateAgain)
 {
 	StartRegistry();

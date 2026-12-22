@@ -341,6 +341,7 @@ struct SKeyParts
 	FString TargetName;
 	FString Label;
 	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
+	SAssetId64 DeclaredRecord;          // a step fed by its record's Translate step: that record (see MakeKeyBlob)
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -371,6 +372,10 @@ struct SDeclaredValue
  * GetIntermediate records it as the step's Upstream input, which judges a recorded entry. Both key paths filter alike - the
  * worker's (CStepRunner::ReadDeclared) and the main thread's (DeclaredFromEntry) - in the record's value order.
  */
+// The Translate value most steps of a model or a table are fed by: ModelIntermediateValue (Builders/ModelIntermediate.h), the
+// CSV importer's tree (MakeKeyBlob's Declared: a step that keys it needs no record of its own in its key).
+constexpr FStringLiteral TranslateIntermediateName = "Intermediate";
+
 [[nodiscard]] bool IsDeclaredValue (FStringView StepLabel, FStringView ValueName) noexcept
 {
 	constexpr FStringView EmbeddedImageLabel = "image:";
@@ -590,10 +595,16 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
  *
  * Declared (M9a decision 12; §7.4 "Declared ... StaticUpstreams"): for a step of a record with a Translate step, which keys
- * no source, the Translate step's values by output hash, as "Declared" { "Translate:<value>": { Hash, Size } }. So the
- * step's StaticKey follows the content it is fed by: the steps of two models differ in it (each its own DDC manifest, not
- * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
- * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
+ * no source, the Translate step's values it reads (IsDeclaredValue: the cross-piece review's texture-2) by output hash, as
+ * "Declared" { "Translate:<value>": { Hash, Size } }. So the step's StaticKey follows the content it is fed by, and a
+ * source edit that leaves those bytes as they were leaves it as it was (early cutoff). The steps of two models differ in
+ * it - each its own DDC manifest, not one per builder and label that every model with default settings would share, with
+ * only 4 input sets kept, each naming its own record's Translate step as the Upstream input it was judged by - through the
+ * intermediate, which names its model; a step that keys no "Intermediate" (an embedded image's Texture step, `image:<x>`,
+ * which reads its `Image:<x>` alone; a layered image's steps, whose Translate writes `Image` alone) has its record's id64
+ * in the record instead, as "Record" (Parts.DeclaredRecord; the XF3 review's plan lens 1), so the same image in two
+ * records - a kit's shared atlas, a library's material composed into each .blend that links it, a copied .kra - keeps a
+ * manifest per record rather than evicting the other's input sets from one.
  *
  * Path (a Translate step's; S1 amendment, I9's finding B1; M9c's G fix pass): the mount path of its source. What a
  * Translate step reads and probes is named relative to its source's folder (a glTF's buffers and images), and Model.Gltf's
@@ -712,9 +723,15 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	{
 		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
-	if (!Declared.empty())
+	const bool bKeysRecord = Parts.DeclaredRecord.IsValid() && std::none_of(Declared.begin(), Declared.end(),
+		[] (const SDeclaredValue& Value) { return Value.Name.View() == FStringView(TranslateIntermediateName); });
+	if (!Declared.empty() || bKeysRecord)
 	{
 		key.BeginRecord("Declared");
+		if (bKeysRecord)
+		{
+			key.WriteU64("Record", Parts.DeclaredRecord.Value);
+		}
 		for (const SDeclaredValue& value : Declared)
 		{
 			key.BeginRecord(FString::Format("Translate:{}", value.Name).View());
@@ -3558,6 +3575,10 @@ struct CBuildService::SImpl
 		if (data.Id.SubId != 0u)
 		{
 			parts.Label = data.Name;
+		}
+		if (!plan.TranslateKey.IsEmpty())
+		{
+			parts.DeclaredRecord = ownerData.Id64;   // keyed when it keys no intermediate (MakeKeyBlob's Declared)
 		}
 		if (ownerData.AssetType == EAssetTypeIndex::DataAsset || ownerData.AssetType == EAssetTypeIndex::DataTable)
 		{
