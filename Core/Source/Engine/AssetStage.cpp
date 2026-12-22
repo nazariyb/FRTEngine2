@@ -40,6 +40,7 @@
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/MaterialType.h"
@@ -252,6 +253,7 @@ assets::SToolSettings ReadToolSettings (const config::CConfig& Config, const ass
 	tools.BlenderProcesses = 1u;
 	tools.IdleExitSec = Config.Get("Tools", "ToolIdleExitSec", tools.IdleExitSec);
 	tools.TimeoutSec = Config.Get("Tools", "ToolTimeoutSec", tools.TimeoutSec);
+	assets::ValidateToolTimeSettings(tools);
 	if (Ddc != nullptr)
 	{
 		tools.DdcRoot = Ddc->GetRoot();

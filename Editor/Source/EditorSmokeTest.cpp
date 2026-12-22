@@ -2719,8 +2719,11 @@ struct SDccSmoke
 	assets::CBlenderTool* DelayingInner = nullptr;
 #endif
 	std::atomic<uint64> SentAt { 0u };      // platform::ReadTimestamp ticks when the request's send began (OnBeforeSend); 0: not yet
-	std::mutex KillerMutex;                 // Killer's: the hook starts it on the bridge's thread, the step joins it
+	std::mutex KillerMutex;                 // Killer's and bKillerArmed's: the hook starts it on the bridge's thread, the step joins it
 	std::thread Killer;                     // kills the seam bridge's processes DccRestartKillAfterSeconds after SentAt
+	// The hook starts Killer only while set: from the seam's setup until WithdrawDccSeam, which clears it under KillerMutex, so
+	// a worker that ran the hook up to its lock while the seam was withdrawn starts no thread on a withdrawn seam.
+	bool bKillerArmed = false;
 	std::atomic<bool> bKillDone { false };
 	std::atomic<uint32> KilledByThread { 0u };
 	std::atomic<uint64> StartsBeforeKill { 0u };
@@ -2762,6 +2765,7 @@ FString WithdrawDccSeam (SDccSmoke& State, bool bSettled)
 	std::thread killer;
 	{
 		const std::lock_guard lock(State.KillerMutex);
+		State.bKillerArmed = false;   // a hook past its send check starts nothing from now on
 		killer = std::move(State.Killer);
 	}
 	if (killer.joinable())
@@ -3672,6 +3676,10 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 					return;
 				}
 				const std::lock_guard lock(dcc.KillerMutex);
+				if (!dcc.bKillerArmed)
+				{
+					return;   // the seam was withdrawn meanwhile (WithdrawDccSeam): nothing to kill, and no thread to join
+				}
 				dcc.Killer = std::thread([]
 				{
 					std::this_thread::sleep_for(std::chrono::duration<double>(DccRestartKillAfterSeconds));
@@ -3681,6 +3689,10 @@ void UpdateDccSmoke (CEngine& Engine, bool bOthersPending, TFunctionRef<void (bo
 					killer.bKillDone.store(true);
 				});
 			};
+			{
+				const std::lock_guard lock(state.KillerMutex);
+				state.bKillerArmed = true;
+			}
 			assets::SetToolBridgeTestHooks(std::move(hooks));
 			assets::CExternalTools::Get().SetToolForTest(state.Delaying.get());
 			SDccFile& model = state.Files.back();

@@ -10,7 +10,9 @@
 // - a bridge's destructor without Shutdown returns at once, without joining or waiting: its process is left to its job
 //   (still running when it ignores EOF), and an error is logged; it returns at once with a request in flight too, its
 //   worker parked inside the wait for the reply (a busy process's pipe is never closed there);
-// - with no DdcRoot a Run fails with "no scratch directory", starting nothing.
+// - with no DdcRoot a Run fails with "no scratch directory", starting nothing;
+// - [Tools] ToolIdleExitSec and ToolTimeoutSec of 0, or past what 32-bit milliseconds hold, are refused for their defaults
+//   with a warning, and a located Blender's bridge takes its milliseconds in 64 bits (the cross-piece fix bridge-3).
 // Seen failing under mutations (T2's mutate2.py, Development): Configure locating every tool (and empty seam roots taken as
 // the platform's: found Steam's Blender), the explicit setting ignored (found Steam's), Shutdown leaving the processes
 // (still alive), the destructor calling Shutdown (it waited 10 s and killed the process), the no-scratch text changed.
@@ -28,6 +30,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Assets/Tools/BlenderTool.h"
@@ -331,5 +334,73 @@ TEST_F(ExternalToolsTest, WithNoDdcRootARunFailsWithNoScratchDirectory)
 		bLogged = bLogged || (line.Contains("identity could not be had") && line.Contains("no scratch directory"));
 	}
 	EXPECT_TRUE(bLogged);
+}
+// The cross-piece fix bridge-3: [Tools] ToolIdleExitSec and ToolTimeoutSec as the hosts read them (ValidateToolTimeSettings,
+// which the asset stage's tool settings and AssetTool's ConfigureTools call): 0, and a value whose milliseconds do not fit
+// 32 bits (4294968, which the bridge's product wrapped to 704 ms), are refused with a warning naming the setting and the
+// default, which is used; an ordinary value and the largest that fits (4294967) are kept, silently. Seen failing with the
+// helper accepting every value, as the hosts' reads did at 290572ee: 0 and 4294968 kept, no warning.
+TEST_F(ExternalToolsTest, ToolTimeSettingsOfZeroOrTooManyMillisecondsAreRefusedForTheirDefaults)
+{
+	using FSeconds = std::pair<uint32, uint32>;   // IdleExitSec, TimeoutSec
+	std::vector<FString> warnings;
+	const auto validate = [&warnings] (uint32 IdleExitSec, uint32 TimeoutSec)
+	{
+		SToolSettings settings;
+		settings.IdleExitSec = IdleExitSec;
+		settings.TimeoutSec = TimeoutSec;
+		test::CLogCapture capture;
+		ValidateToolTimeSettings(settings);
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Level == log::ELevel::Warning)
+			{
+				warnings.push_back(entry.Text);
+			}
+		}
+		return FSeconds(settings.IdleExitSec, settings.TimeoutSec);
+	};
+	EXPECT_EQ(validate(0u, 4294968u), FSeconds(300u, 600u));
+	ASSERT_EQ(warnings.size(), 2u);
+	EXPECT_EQ(warnings[0], "[Tools] ToolIdleExitSec=0 is refused (it must be 1 to 4294967 seconds); the default 300 s is used");
+	EXPECT_EQ(warnings[1], "[Tools] ToolTimeoutSec=4294968 is refused (it must be 1 to 4294967 seconds); the default 600 s is used");
+	warnings.clear();
+	EXPECT_EQ(validate(4294968u, 0u), FSeconds(300u, 600u));
+	ASSERT_EQ(warnings.size(), 2u);
+	EXPECT_TRUE(warnings[0].StartsWith("[Tools] ToolIdleExitSec=4294968 is refused")) << warnings[0].CStr();
+	EXPECT_TRUE(warnings[1].StartsWith("[Tools] ToolTimeoutSec=0 is refused")) << warnings[1].CStr();
+	warnings.clear();
+	EXPECT_EQ(validate(7u, 9u), FSeconds(7u, 9u));
+	EXPECT_EQ(validate(4294967u, 1u), FSeconds(4294967u, 1u)) << "the largest whose milliseconds fit";
+	EXPECT_TRUE(warnings.empty());
+}
+
+// The cross-piece fix bridge-3: a located Blender's bridge takes its milliseconds in 64 bits - 4294968 s, more than a
+// uint32 holds, is no deadline (UINT32_MAX), never the 704 ms the 32-bit product wrapped to - and an ordinary setting's
+// exactly. Seen failing at 290572ee: IdleExitMs and TimeoutMs were 704.
+TEST_F(ExternalToolsTest, ALocatedBlendersBridgeTakesItsMillisecondsInSixtyFourBits)
+{
+	test::CFakeBlender fake(Dir / "control");
+	const SToolLocatorRoots roots = fake.MakeRoots();
+	CBlenderTool tool;
+	SBlenderLocateConfig config;
+	config.ExeOverride = roots.ExeOverride;
+	config.Versions = roots.Versions;
+	config.DdcRoot = Ddc;
+	config.IdleExitSec = 4294968u;
+	config.TimeoutSec = 4294968u;
+	tool.SetLocateConfig(config, false);
+	SToolIdentity identity;
+	FString why;
+	ASSERT_TRUE(tool.Locate(identity, why)) << why.CStr();
+	EXPECT_EQ(tool.GetBridge().GetConfig().IdleExitMs, UINT32_MAX);
+	EXPECT_EQ(tool.GetBridge().GetConfig().TimeoutMs, UINT32_MAX);
+	config.IdleExitSec = 7u;
+	config.TimeoutSec = 9u;
+	tool.SetLocateConfig(config, false);
+	ASSERT_TRUE(tool.Locate(identity, why)) << why.CStr();
+	EXPECT_EQ(tool.GetBridge().GetConfig().IdleExitMs, 7000u);
+	EXPECT_EQ(tool.GetBridge().GetConfig().TimeoutMs, 9000u);
+	tool.Shutdown();
 }
 #endif

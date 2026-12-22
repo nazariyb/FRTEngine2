@@ -1199,6 +1199,53 @@ class PackagedModels(unittest.TestCase):
         list_sources(listed)
         self.assertNotIsInstance(check(), verify.StepFailed, 'the golden cook again')
 
+    def test_the_packages_own_cook_must_print_located_0_and_started_0(self):
+        """M9c request R-V1: package() reads the package's own cook's "tools: located <n> started <n> ..." text line
+        (CookCommandlets.cpp's PrintCookResult; FRT.bat package cooks without --json): located 0 and started 0 passes, and a
+        cook that located or started a tool, or printed no such line - an asset stage's "[assets] tools:" line is not one -
+        fails the step. FRT.bat package and the package's other checks are replaced."""
+        output = self.output.parent / 'Package'
+        for part in (f'{self.NAME}.exe', *(f'Engine/Content/Fonts/{name}' for name in verify.FONT_LICENSES), 'dxcompiler.dll', 'dxil.dll',
+                     'D3D12/D3D12Core.dll'):
+            (output / part).parent.mkdir(parents=True, exist_ok=True)
+            (output / part).write_bytes(b'\0')
+        log = self.output.parent / 'package.log'
+
+        def package(tools):
+            def run(command, log, **_):
+                Path(log).write_text(f'Cooking {self.NAME} for {self.TARGET}...\ncooked 9 asset(s) for {self.TARGET} into X in 0.03 s: 1 '
+                                     f'chunk-file bytes, registry 1 bytes, cook id 1; built 0, hit 9 (DDC 0, BuildState 9); translated 0, '
+                                     f'imports 0\n{tools}Building {self.NAME} (Release-Default)...\n', encoding='utf-8')
+                return 0, 1.0
+            with mock.patch.object(verify, 'run', run), mock.patch.object(verify, 'DIRECT_STORAGE_VENDORED', output / 'none'), \
+                    mock.patch.object(verify.Gate, 'env_for', lambda self, log: {}), \
+                    mock.patch.object(verify.Gate, 'note_untracked_ddc_run', lambda self, name: None), \
+                    mock.patch.object(verify.Gate, 'package_dir', lambda self, name, config='Release-Default': output), \
+                    mock.patch.object(verify.Gate, 'check_package_materials', lambda self, output, name, cook: 'materials'), \
+                    mock.patch.object(verify.Gate, 'check_package_textures', lambda self, output, name, cook: 'textures'), \
+                    mock.patch.object(verify.Gate, 'check_package_models', lambda self, output, name, cook, log: 'models'):
+                try:
+                    return self.gate.package(log, self.NAME)
+                except verify.StepFailed as failure:
+                    return failure
+        result = package('tools: located 0 started 0 exports 0 retries 0 kills 0\r\n')
+        self.assertNotIsInstance(result, verify.StepFailed, result)
+        self.assertIn('its cook: tools: located 0 started 0', result)
+        self.assertIn('materials; textures; models', result, 'the package\'s other checks ran after it')
+        for what, tools in (('located', 'tools: located 1 started 0 exports 0 retries 0 kills 0\n'),
+                            ('started', 'tools: located 1 started 1 exports 1 retries 0 kills 0\n'),
+                            ('no line', ''),
+                            ('only an asset stage\'s line', '[assets] tools: located 0 started 0 exports 0 retries 0 kills 0\n')):
+            with self.subTest(what=what):
+                result = package(tools)
+                self.assertIsInstance(result, verify.StepFailed, what)
+                self.assertIn(f'{self.NAME}: the package\'s cook printed', str(result))
+                self.assertIn('not located 0 and started 0', str(result))
+        self.assertIn('printed 1 "tools: located <n> started <n> exports <n> retries <n> kills <n>" line(s) [(1, 1)]',
+                      str(package('tools: located 1 started 1 exports 1 retries 0 kills 0\n')))
+        self.assertIn('printed 0 "tools: located', str(package('')))
+        self.assertNotIsInstance(package('tools: located 0 started 0 exports 0 retries 0 kills 0\n'), verify.StepFailed, 'zero again')
+
     def test_a_texture_chunk_is_looked_for_at_its_loose_path(self):
         """check_package_textures finds a texture's chunk at its loose path alone, as check_package_models a model's (R9b's note):
         moved elsewhere under Content/, the count of chunk files holds and the step still fails."""
