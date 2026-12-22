@@ -264,7 +264,8 @@ std::optional<uint16> GetLocatedVersion (const SToolStatus& Status)
  *   ImporterUnavailable with IMP010, a warning, DescribeToolUnavailable's text;
  * - the label index (decision 29; ToolLabelIndex.h), through the registry's tree cache's DDC (none: a miss), under the key
  *   the build service writes at the Translate's commit: the importer's AnalyzeVersion, the Translate row's version, the export
- *   script's hash (the status's), the settings' AnalyzeHash as the registry hands it (the folder's filter hash folded in) and
+ *   script's hash (the status's), the settings' AnalyzeHash as the registry hands it (the folder's filter hash folded in), the
+ *   file's mount path (a moved or renamed .blend resolves its relative paths elsewhere: it misses, and is exported again) and
  *   the file's stat as read. A hit is one only while every Build:File input the entry records has the stat it was exported
  *   with, and every input that was missing is missing still (stats: "verify locally"; through the registry's mount table, in
  *   which an input of a mount the table no longer has is a miss); a pass-through image's source is not checked, since its
@@ -387,8 +388,8 @@ private:
 		{
 			return false;
 		}
-		const hash::SContentHash key = MakeToolLabelKey(GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash, Stat.Identity,
-			Stat.Size, Stat.LastWriteTime);
+		const hash::SContentHash key = MakeToolLabelKey(GetInfo().AnalyzeVersion, version, Status.ScriptHash, Settings.AnalyzeHash,
+			In.FileMountPath.View(), Stat.Identity, Stat.Size, Stat.LastWriteTime);
 		SToolLabelRecord record;
 		if (!ReadToolLabels(*store, key, record))
 		{

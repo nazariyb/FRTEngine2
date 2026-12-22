@@ -14,7 +14,9 @@
 //   nobody claims (a missing cache file), and the facts from the label table (MeshCount, MaterialCount, ImageCount,
 //   VertexCount, TriangleCount) beside BlenderVersion; a miss of an available tool is LabelsPending;
 // - a Build:File input's edit (the library rewritten) or a missing input created is a miss; a pass-through image's repaint is
-//   still a hit (its content never changes the labels), and none of these analyses starts the tool; a missing input whose
+//   still a hit (its content never changes the labels), and none of these analyses starts the tool; a .blend moved to another
+//   folder, its identity and stat kept, is a miss too (the label index's key holds its mount path: its relative references
+//   resolve elsewhere now), never a hit naming inputs beside its old path; a missing input whose
 //   path is a folder is missing still (no miss); an input in another mount (/Engine) is checked through the registry's mount
 //   table with no process-wide table installed, so its edit is a miss too, and an input in a mount the registry no longer has
 //   (a plugin removed) is a miss;
@@ -510,7 +512,7 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	const uint64 analyzeHash = settings.Settings.AnalyzeHash ^ Registry->GetRules().GetAnalyzeFilterHash(*scope);
 	ASSERT_NE(Registry->GetRules().GetAnalyzeFilterHash(*scope), 0u) << "the case's premise: a filter hash to fold in";
 	const hash::SContentHash key = MakeToolLabelKey(importer.AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash,
-		analyzeHash, stat->Identity, stat->Size, stat->LastWriteTime);
+		analyzeHash, ShipPath, stat->Identity, stat->Size, stat->LastWriteTime);
 	SToolLabelRecord record;
 	ASSERT_TRUE(ReadToolLabels(Ddc, key, record));
 	ASSERT_EQ(record.Inputs.size(), 1u);
@@ -563,6 +565,59 @@ TEST_F(BlenderImporterTest, AnInputsEditOrCreationIsAMissAndAPassThroughRepaintI
 	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
 	EXPECT_EQ(Tool.GetStarts(), starts) << "Analyze never starts the tool";
 }
+
+// The cross-piece review's labels-1: a .blend moved to another folder of its mount keeps its identity, size and write time (a
+// rename), but the tool resolved its relative references (Blender's "//tex/x.png") against its old folder, and the label
+// index's record names the inputs as resolved there. The key holds the file's mount path, so the moved file's analysis misses
+// (LabelsPending: the resolver exports it from where it is now) instead of a hit whose edges name the old folder's texture,
+// which is still there, unchanged. Seen failing at 290572ee (no path in the key): the moved file's analysis was a hit, not
+// pending, with the record's edge to /Project/Кораблі/tex/x.png.
+TEST_F(BlenderImporterTest, AMovedBlendIsAMissNotAHitNamingItsOldFoldersInputs)
+{
+	constexpr FStringView TexRelative = "Кораблі/tex/x.png";
+	constexpr FStringView TexPath = "/Project/Кораблі/tex/x.png";
+	constexpr FStringView MovedRelative = "Інші кораблі/Ship.blend";
+	constexpr FStringView MovedPath = "/Project/Інші кораблі/Ship.blend";
+	WriteShip();
+	WriteBytes(TexRelative, MakeColourPng(1u, 2u, 3u));
+	SetShipExport(true, { ContentPath(TexRelative) });   // the export read //tex/x.png beside the ship
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	const auto namesTexture = [] (const SRecordReading& Reading)
+	{
+		return std::any_of(Reading.Edges.begin(), Reading.Edges.end(), [] (const auto& Edge) { return std::get<1>(Edge) == FString(TexPath); });
+	};
+	SRecordReading ship = Read(ShipPath);
+	ASSERT_FALSE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << ship.Describe().CStr();
+	ASSERT_TRUE(namesTexture(ship)) << "the premise: the export reported the texture beside it: " << ship.Describe().CStr();
+	EXPECT_EQ(ShipExports(), 1u);
+	EndAll();   // no resolver from here on: Analyze alone
+
+	// Moved, with its meta, into another folder of /Project: the same file (identity, size, write time).
+	const std::optional<platform::SFileStat> before = platform::Stat(ContentPath(ShipRelative));
+	ASSERT_TRUE(before.has_value());
+	std::error_code ec;
+	std::filesystem::create_directories(ContentPath(MovedRelative).parent_path(), ec);
+	FString error;
+	ASSERT_TRUE(test::RenameWithRetry(ContentPath(ShipRelative), ContentPath(MovedRelative), &error)) << error.CStr();
+	ASSERT_TRUE(test::RenameWithRetry(ContentPath(FString::Format("{}.meta", ShipRelative).View()),
+		ContentPath(FString::Format("{}.meta", MovedRelative).View()), &error)) << error.CStr();
+	const std::optional<platform::SFileStat> after = platform::Stat(ContentPath(MovedRelative));
+	ASSERT_TRUE(after.has_value());
+	ASSERT_TRUE(after->Identity == before->Identity && after->Size == before->Size && after->LastWriteTime == before->LastWriteTime)
+		<< "the premise: a move keeps the file's identity and stat";
+	Reanalyze(ShipPath);
+	Reanalyze(MovedPath);
+	ASSERT_FALSE(Read(ShipPath).bFound);
+	ship = Read(MovedPath);
+	ASSERT_TRUE(ship.bFound);
+	EXPECT_EQ(ship.Status, EImportStatus::Analyzed) << ship.Describe().CStr();
+	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "moved: its relative references resolve elsewhere now: "
+		<< ship.Describe().CStr();
+	EXPECT_EQ(ShipExports(), 1u) << "Analyze never exports";
+}
+
 
 // An input in another mount than the model's - a cache the /Project ship reads from /Engine - is checked through the registry's
 // own mount table (SAnalyzeContext::Mounts), with no process-wide table installed, as AssetTool and these registries run: its

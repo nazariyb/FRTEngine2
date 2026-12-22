@@ -41,7 +41,7 @@ void AppendLe (std::vector<uint8>& Out, uint64 Value, uint32 Bytes)
 
 
 hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion, const hash::SContentHash& ScriptHash,
-	uint64 AnalyzeHash, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime)
+	uint64 AnalyzeHash, FStringView FileMountPath, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime)
 {
 	CKeyWriter key;
 	key.WriteStr("Builder", ToolLabelsBuilderName);
@@ -54,6 +54,9 @@ hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilder
 	}
 	key.WriteHash160("ScriptHash", ScriptHash);
 	key.WriteU64("AnalyzeHash", AnalyzeHash);
+	// Where the source's relative references resolve, and so what its inputs are (labels-1): case-folded, so the two spellings
+	// of one path on a case-insensitive volume - the writer's plan and the reader's scan - are one key.
+	key.WriteStr("Path", FString(FileMountPath).FoldCase());
 	key.WriteBytes("Identity", std::span<const uint8>(Identity.Bytes, IdentityBytes));
 	key.WriteU64("Size", Size);
 	key.WriteI64("LastWriteTime", LastWriteTime);
