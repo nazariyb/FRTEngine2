@@ -42,8 +42,9 @@
  *   checks, the log's markers); a crash during the warm-up is the request's crash, and so is a process found gone at the
  *   second send (it ended after it exported the request's source, which the dead-before-write rule does not cover).
  * - **Start failures** (decision 18): a process that ends before a valid hello, does not connect or say hello in time,
- *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start: one whose
- *   hello was refused is given the exit wait (10 s) to exit on its pipe's EOF, any other is killed at once (a kill
+ *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start: one that
+ *   ends on its own - its hello refused (it exits on its pipe's EOF), or its pipe closed before its hello (it is exiting)
+ *   - is given the exit wait (10 s), and killed (the kill counted) only past it; any other is killed at once (a kill
  *   counted). One is retried at once; a second consecutive one makes the tool unavailable for the session (GetStartFailure: "<Tool> at
  *   <exe> could not start: <why and its last 10 lines>") until Configure. The request that met it fails; the tool's
  *   locate answers unavailable from then on (BlenderTool), so queued requests fail fast with IMP010.

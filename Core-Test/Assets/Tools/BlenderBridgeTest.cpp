@@ -16,7 +16,8 @@
 //   IMP010 text, starting nothing; a Reconfigure tries it again; a request starts two processes at most whatever other
 //   requests' starts did; a start failure or an answer of a configuration a Reconfigure replaced never decides the new
 //   configuration's status; a start that never connects is killed at its connect wait (the kill counted) with no exit
-//   wait, which only a refused hello's process gets;
+//   wait, which only a process that ends on its own gets - a refused hello's, and one whose pipe closed before its hello
+//   (it is exiting: no kill);
 // - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
 //   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
 //   request made while the idle close holds the dispatch lock starts a new process and is served (no retry); a process its
@@ -1042,6 +1043,123 @@ TEST_F(BlenderBridgeTest, AnIdleProcessThatOutlivesItsKillHoldsNeitherTheIdleThr
 	ASSERT_EQ(stuck.size(), 2u);
 	EXPECT_EQ(CountLeftRunning(capture, stuck[0]), 1u) << "the idle thread's";
 	EXPECT_EQ(CountLeftRunning(capture, stuck[1]), 1u) << "Shutdown's";
+}
+
+namespace
+{
+// Around a real process (the fake Blender): its exit is reported Delay after the real one ended, as a tool that closed its
+// pipe and still runs its own exit (Blender after frt_export.py's pipe closed). A kill reports it at once, and is counted.
+class CLateExitProcess final : public platform::IToolProcess
+{
+public:
+	using FClock = std::chrono::steady_clock;
+
+	CLateExitProcess (std::unique_ptr<platform::IToolProcess> InReal, std::chrono::milliseconds InDelay, std::shared_ptr<std::atomic<uint32>> InKills)
+		: Real(std::move(InReal))
+		, Delay(InDelay)
+		, Kills(std::move(InKills))
+	{
+	}
+
+	[[nodiscard]] uint32 GetId () const override { return Real->GetId(); }
+
+	[[nodiscard]] bool IsRunning () const override
+	{
+		return Real->IsRunning() || FClock::now() < ReportAt();
+	}
+
+	std::optional<int32> WaitExit (uint32 TimeoutMs) override
+	{
+		const FClock::time_point deadline = TimeoutMs == UINT32_MAX ? FClock::time_point::max()
+			: FClock::now() + std::chrono::milliseconds(TimeoutMs);
+		const std::optional<int32> code = Real->WaitExit(TimeoutMs);
+		if (!code)
+		{
+			return std::nullopt;
+		}
+		const FClock::time_point at = ReportAt();
+		if (at > deadline)
+		{
+			std::this_thread::sleep_until(deadline);
+			return std::nullopt;
+		}
+		std::this_thread::sleep_until(at);
+		return code;
+	}
+
+	void Kill () override
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			bKilled = true;
+		}
+		Kills->fetch_add(1u);
+		Real->Kill();
+	}
+
+	void TakeLines (platform::EToolStream Stream, std::vector<FString>& Out) override
+	{
+		Real->TakeLines(Stream, Out);
+	}
+
+private:
+	// When its exit is reported: Delay after the real exit was first seen, at once once killed; the far future while the
+	// real one runs.
+	[[nodiscard]] FClock::time_point ReportAt () const
+	{
+		const std::lock_guard lock(Mutex);
+		if (bKilled)
+		{
+			return FClock::time_point::min();
+		}
+		if (!ExitSeen)
+		{
+			if (Real->IsRunning())
+			{
+				return FClock::time_point::max();
+			}
+			ExitSeen = FClock::now();
+		}
+		return *ExitSeen + Delay;
+	}
+
+	std::unique_ptr<platform::IToolProcess> Real;
+	std::chrono::milliseconds Delay;
+	std::shared_ptr<std::atomic<uint32>> Kills;
+	mutable std::mutex Mutex;
+	mutable std::optional<FClock::time_point> ExitSeen;
+	bool bKilled = false;
+};
+}
+
+// The review of XF1 (lifetimes, finding 1): a tool whose pipe closes before its hello is ending on its own (frt_export.py's
+// pipe closes when an error before its hello unwinds, and Blender then runs its own exit): it gets the exit wait, not a
+// kill - here processes whose exit comes 1 s after their pipe closed, twice - and its two start failures make the tool
+// unavailable with no kill counted. Seen failing with only a refused hello given the exit wait (XF1's 5bd30e2d): both
+// processes killed, Kills 2.
+TEST_F(BlenderBridgeTest, AToolWhosePipeClosesBeforeItsHelloGetsTheExitWaitNotAKill)
+{
+	Fake->Set("exit-before-hello", "1,2");
+	const auto kills = std::make_shared<std::atomic<uint32>>(0u);
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 10000u;
+	hooks.WrapProcess = [kills] (std::unique_ptr<platform::IToolProcess> Process) -> std::unique_ptr<platform::IToolProcess>
+	{
+		return std::make_unique<CLateExitProcess>(std::move(Process), 1000ms, kills);
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	SToolResult result;
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	EXPECT_LT(std::chrono::steady_clock::now() - started, 10s) << "each process's own exit awaited (about 1 s), not the whole exit wait";
+	EXPECT_TRUE(result.Log.Contains("before its hello")) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_EQ(Counters().StartFailures, 2u);
+	EXPECT_EQ(kills->load(), 0u) << "a process ending on its own is not killed";
+	EXPECT_EQ(Counters().Kills, 0u);
+	EXPECT_FALSE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "two start failures";
+	Fake->Set("exit-before-hello", "");
 }
 
 // Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,

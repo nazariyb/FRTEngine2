@@ -242,7 +242,8 @@ enum class EStart : uint8
 {
 	Ok,
 	Failed,     // a start failure (decision 18)
-	Refused,    // a start failure whose hello the tool refused (SToolBridgeDesc::ReadHello): the process exits on its pipe's EOF
+	Exiting,    // a start failure whose process is ending on its own: its hello refused (SToolBridgeDesc::ReadHello), so it exits
+	            // on its pipe's EOF, or its pipe closed before its hello (it is exiting already)
 	Aborted,    // an Abort came while it started
 };
 
@@ -498,9 +499,10 @@ struct CToolBridge::SImpl
 
 	/**
 	 * Starts Process (its taker's; Starting): directories, pipe, script hash, spawn, watcher, connect, hello. Ok: it said
-	 * a hello the tool accepts, and Process.Identity is its identity. Failed: OutWhy says why (it is finalized). Refused:
-	 * a failure too, its hello one the tool refused (ReadHello: OutWhy says why), so the process runs on and exits on its
-	 * pipe's EOF (it is finalized with the exit wait). Aborted: an Abort came (it is finalized).
+	 * a hello the tool accepts, and Process.Identity is its identity. Failed: OutWhy says why (it is finalized). Exiting:
+	 * a failure too, of a process that ends on its own - its hello one the tool refused (ReadHello: OutWhy says why), so it
+	 * exits on its pipe's EOF, or its pipe closed before its hello (the tool is exiting: a Python error before the hello, a
+	 * process still running its exit) - so it is finalized with the exit wait. Aborted: an Abort came (it is finalized).
 	 */
 	EStart Start (SProcess& Process, uint64 Epoch, FString& OutWhy)
 	{
@@ -672,7 +674,10 @@ struct CToolBridge::SImpl
 			OutWhy = read == EToolFrameRead::Timeout ? FString::Format("it said no hello within {} s", startWaitMs / 1000u)
 				: read == EToolFrameRead::TooLarge ? FString("its hello's frame is empty or over 64 MiB (a protocol error)")
 				: FString("it ended before its hello");
-			return EStart::Failed;
+			// Its end of the pipe closed (EOF; the watcher's close of an exited one reads the same): the tool is ending on its own
+			// - frt_export.py's pipe closes when an error before its hello unwinds, and Blender then runs its own exit - so it gets
+			// the exit wait, not a kill. A timeout, an oversized frame or a pipe error says nothing of an exit: those are killed.
+			return read == EToolFrameRead::Closed ? EStart::Exiting : EStart::Failed;
 		}
 		SToolHello hello;
 		if (!ParseToolHello(json.View(), hello, error))
@@ -684,7 +689,7 @@ struct CToolBridge::SImpl
 		if (Desc.ReadHello != nullptr && !Desc.ReadHello(hello, version, error))
 		{
 			OutWhy = std::move(error);
-			return EStart::Refused;
+			return EStart::Exiting;
 		}
 		Process.Identity.Version = std::move(version);
 		StoreIdentity(Process, config);
@@ -759,9 +764,10 @@ struct CToolBridge::SImpl
 					Unlist(Process);
 				}
 			}
-			// A refused hello leaves a running tool that exits on EOF; any other failed start is killed at once - a tool that
-			// never connected, said no hello or broke the protocol cannot be trusted to read the EOF - and the kill counted.
-			Finalize(*Process, start == EStart::Refused ? GetExitWaitMs() : 0u, true);
+			// A tool that ends on its own - a refused hello's exits on EOF, one whose pipe closed before its hello is exiting - gets
+			// the exit wait (a kill, counted, only past it); any other failed start is killed at once - a tool that never
+			// connected, said no hello in time or broke the protocol cannot be trusted to read the EOF - and the kill counted.
+			Finalize(*Process, start == EStart::Exiting ? GetExitWaitMs() : 0u, true);
 			if (start == EStart::Aborted)
 			{
 				return EStart::Aborted;
