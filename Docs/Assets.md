@@ -2641,8 +2641,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   each one with `FAILED <path>#<label>: IMP010: <why>`.
 - **Only a tool's importer is unavailable** (the cross-piece review's layering-2). An importer that runs no external
   tool cannot leave a record `ImporterUnavailable`: a game importer that sets that status is recorded `Analyzed` when
-  its Analyze returns true, and `AnalyzeFailed` when it returns false (with its own error, or `the <name> importer could
-  not analyze the file` when it reported none). `ImporterUnavailable` is otherwise only a tool's missing-on-this-machine
+  its Analyze returns true, and `AnalyzeFailed` when it returns false (with what it reported, a warning or an error, or
+  `the <name> importer could not analyze the file`, an error, when it reported neither). `ImporterUnavailable` is otherwise only a tool's missing-on-this-machine
   status, or a row with no implementation.
 - **The availability watch** (decision 38). A record's `AnalyzeStamp` holds a tool term for an importer with a tool,
   never its version: 1 available; unavailable, 2 for the plain "not found" and 2 plus half a hash of the reason
