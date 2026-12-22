@@ -257,6 +257,17 @@ struct SAssetChangeSet
 // the k-th path it came to (by its first Added) are one move.
 FRT_CORE_API void AddRecordChanges (std::span<const SRecordChange> Changes, SAssetChangeSet& Out);
 
+/**
+ * Whether the meta of the file at MountPath blocks its record's import (design §4.6; the conversion's "import blocked"
+ * branch): the record's meta is Broken as last committed, its GUID is one a meta gave it (HasMetaGivenGuid), and View holds
+ * no last good meta of it - no METAS copy of that GUID written from this file's meta whose bytes read and parse Ok with that
+ * GUID, the test the conversion's ReadLastGoodMeta makes. Such a file is analyzed again only once its meta is fixed,
+ * whatever its stamp says, so a plan that waits for its re-analysis would wait for good (RecordBuildPlan.cpp: the IMP010
+ * text of the cross-piece review's unavailable-4, a LabelsPending record's wait). False for a path with no record. Reads the
+ * copy's bytes only for a Broken meta. Any thread that may read View.
+ */
+[[nodiscard]] FRT_CORE_API bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath);
+
 // The start-up as the hosts log it (`[assets] initial scan: ...`).
 struct SInitialScanReport
 {

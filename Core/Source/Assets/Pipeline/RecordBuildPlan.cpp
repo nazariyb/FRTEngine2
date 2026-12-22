@@ -4,8 +4,8 @@
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/Pipeline/ImporterTable.h"
-#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/ExternalTools.h"
@@ -14,26 +14,6 @@
 
 namespace frt::assets
 {
-namespace
-{
-/**
- * Whether the meta of the file at MountPath blocks its record's import (§4.6; the registry's conversion, AssetRegistry.cpp's
- * "import blocked" branch): a Broken meta of a record whose GUID a meta gave it, with no last good copy to take its values
- * from (the view's METAS copy of that GUID, written from this file's meta: ReadLastGoodMeta's). Such a file is analyzed
- * again only once its meta is fixed, whatever its stamp says.
- */
-[[nodiscard]] bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath)
-{
-	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
-	if (!stored || stored->MetaState != EMetaState::Broken || !HasMetaGivenGuid(*stored, MountPath))
-	{
-		return false;
-	}
-	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(stored->Guid);
-	return !copy || copy->SourcePath != MountPath;
-}
-}
-
 bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAssetData& Data, SRecordBuildPlan& Out)
 {
 	Out = SRecordBuildPlan {};
@@ -57,7 +37,8 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 			// The record says what Analyze found. A tool available again (a Reconfigure, a later start) has its re-analysis on
 			// its way (decision 38); until it commits, the record still has no build, and its text says why - never empty. A
 			// broken meta with no last good copy blocks that re-analysis until the meta is fixed (the cross-piece review's
-			// unavailable-4), so the text names the meta instead of promising a re-analysis that never comes.
+			// unavailable-4; IsImportBlockedByMeta, the registry's own test: a METAS copy that does not read or parse Ok is
+			// none), so the text names the meta instead of promising a re-analysis that never comes.
 			const SToolStatus status = CExternalTools::Get().GetStatus(tool);
 			FString why;
 			if (!status.bAvailable)
@@ -81,6 +62,15 @@ bool GetRecordBuildPlan (const CRegistryView& View, SRecordId Record, const SAss
 		View.ForEachSubEntry(Record, [&bHasSubEntries] (SRecordId /*Sub*/) { bHasSubEntries = true; });
 		if (HasAnyFlags(Data.Flags, ERecordFlags::LabelsPending) && !bHasSubEntries)
 		{
+			if (IsImportBlockedByMeta(View, Data.MountPath))
+			{
+				// Its labels wait for a re-analysis after its export, which its broken meta blocks until it is fixed (§4.6; the XF3
+				// review's Codex 2: a file first seen with a broken meta that salvaged its GUID): waiting would wait for good, so the
+				// plan fails, naming the meta.
+				Out.Failure = FString::Format("its labels are pending, but its meta {}.meta is broken and has no last good copy, which "
+					"blocks its re-analysis until the meta is fixed", Data.MountPath);
+				return false;
+			}
 			Out.Failure = FString::Format("its labels are pending: {} waits for its {} export", Data.MountPath, tool);
 			Out.bNotYet = true;
 			return false;

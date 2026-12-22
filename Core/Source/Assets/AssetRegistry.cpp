@@ -1540,6 +1540,13 @@ SConversion ConvertBatch (SConvertInput& In)
 
 // ---------------- The service ----------------
 
+bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath)
+{
+	const std::optional<SStoredFile> stored = FindStoredFile(View, MountPath);
+	return stored && stored->Record.IsValid() && stored->MetaState == EMetaState::Broken && HasMetaGivenGuid(*stored, MountPath)
+		&& ReadLastGoodMeta(View, *stored, MountPath) == nullptr;
+}
+
 void AddRecordChanges (std::span<const SRecordChange> Changes, SAssetChangeSet& Out)
 {
 	// Per id and path, the window's first and last change there: the id held the path before the window when its first
