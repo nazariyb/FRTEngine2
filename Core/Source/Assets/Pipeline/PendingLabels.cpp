@@ -4,6 +4,7 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -13,9 +14,11 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Functional/MulticastDelegate.h"
+#include "Log/Log.h"
 #include "Platform/Timestamp.h"
 
 
@@ -72,14 +75,31 @@ struct CPendingLabels::SImpl
 	// per name, so a commit of thousands of records of importers without a tool costs a compare each.
 	std::vector<std::pair<FString, FString>> ImporterTools;
 	std::vector<FString> ToolsToTell;        // ... not drained yet
-	// Decision 38's baseline: each met tool's availability as this resolver last saw it (a commit's Update, ObserveTools),
-	// and the tools whose availability it saw change since DrainToolsChanged, each once.
-	std::map<FString, bool> ToolSeen;
+	// Decision 38's baseline: each met tool's availability, and the reason it is unavailable (the cross-piece review's
+	// unavailable-2: IMP010's text, which its records hold), as this resolver last saw them (a commit's Update, ObserveTools),
+	// and the tools whose availability or reason it saw change since DrainToolsChanged, each once.
+	struct SToolSeen
+	{
+		bool bAvailable = false;
+		FString Reason;
+	};
+	std::map<FString, SToolSeen> ToolSeen;
 	std::vector<FString> ToolsChanged;
 	// The records asked for a re-analysis because their status was the other availability's, with the stat they were asked
 	// under: asked once per stat, so an importer whose Analyze does not follow its tool's availability is never asked in a
 	// loop.
 	std::map<uint64, SAskedStat> Reconciling;
+	// Each input record's file stat (no AnalyzeStamp) when the tool records that read it were last asked for a re-analysis
+	// (NoteInputChange): an input's edit asks them once per stat.
+	std::map<uint64, SAskedStat> InputStats;
+	// Each input record (its asset id64) the committed tool records read through an upstream edge, with the mount paths of
+	// those readers, as their last commits here said (Update): an input's removal asks them again (NoteInputRemoved), since
+	// the removed record has no referencers left to ask. A reader that no longer reads it is asked once more, nothing worse.
+	std::map<uint64, std::set<FString>> ReadersOf;
+	// Each companion file (a cache, a file no importer claims: by HashPortable of its mount path) the committed tool records'
+	// last commits here named, with those readers' mount paths: a companion's edit commits its file row alone, which changes
+	// no record, so the registry's companion ring names it (NoteCompanionChanges).
+	std::map<uint64, std::set<FString>> CompanionReaders;
 	SPendingLabelsCounters Counters;
 	uint64 Progress = 0u;                    // bumps whenever an entry moves on (ResolveNow's wait)
 	uint64 SeenRevision = 0u;                // the registry revision the last change set brought this resolver to
@@ -134,21 +154,23 @@ struct CPendingLabels::SImpl
 		return record.has_value() && !ToolOf(View.GetImporterName(*record)).IsEmpty();
 	}
 
-	// Tool's availability now (GetStatus: located already, never a locate again), compared with the one last seen: a change
-	// is kept for DrainToolsChanged.
+	// Tool's availability and unavailable reason now (GetStatus: located already, never a locate again), compared with the
+	// ones last seen: a change of either is kept for DrainToolsChanged - a tool missing for another reason (another bad
+	// location: unavailable-2) has its records analyzed again too, so their IMP010 text follows. Returns the availability.
 	bool Observe (FStringView Tool)
 	{
-		const bool bAvailable = CExternalTools::Get().GetStatus(Tool).bAvailable;
-		const auto [it, bNew] = ToolSeen.try_emplace(FString(Tool), bAvailable);
-		if (!bNew && it->second != bAvailable)
+		SToolStatus status = CExternalTools::Get().GetStatus(Tool);
+		SToolSeen now { status.bAvailable, status.bAvailable ? FString() : std::move(status.Reason) };
+		const auto [it, bNew] = ToolSeen.try_emplace(FString(Tool), now);
+		if (!bNew && (it->second.bAvailable != now.bAvailable || it->second.Reason != now.Reason))
 		{
-			it->second = bAvailable;
+			it->second = std::move(now);
 			if (std::find(ToolsChanged.begin(), ToolsChanged.end(), it->first) == ToolsChanged.end())
 			{
 				ToolsChanged.push_back(it->first);
 			}
 		}
-		return bAvailable;
+		return it->second.bAvailable;
 	}
 
 	/**
@@ -181,6 +203,176 @@ struct CPendingLabels::SImpl
 	{
 		Progress += Entries.erase(Id) != 0u ? 1u : 0u;
 		Reconciling.erase(Id);
+		InputStats.erase(Id);
+		Service.ForgetLabelExport(SAssetId64 { Id });
+	}
+
+	/**
+	 * A tool record whose input changed is asked to analyze again (NoteInputChange, NoteInputRemoved): asked under its
+	 * current stat, and its entry, when it waits no more under that stat (Done: its export failed, or its re-analysis found
+	 * no labels), asked again - the input's edit is what a new export can answer (the XF3 review's label lens 1: a library
+	 * saved right after the export, a missing input created), and the file's own stat did not move to say so.
+	 */
+	void AskReader (FStringView ReaderPath, uint64 ReaderId)
+	{
+		Counters.InputsChanged += Registry.RequestAnalyze(ReaderPath) ? 1u : 0u;
+		if (const auto entry = Entries.find(ReaderId); entry != Entries.end() && entry->second.State == EPendingState::Done)
+		{
+			entry->second.State = EPendingState::NotAsked;
+			entry->second.bStale = false;
+			++Progress;
+		}
+	}
+
+	/**
+	 * The XF3 review's Codex 6, a removed input: the removed record has no referencers left to find its readers by, so each
+	 * tool record whose last commit here read it (ReadersOf) is asked again - its label index entry's stamp check then misses,
+	 * and the export without the input gives its labels.
+	 */
+	void NoteInputRemoved (uint64 Id)
+	{
+		const auto readers = ReadersOf.find(Id);
+		if (readers == ReadersOf.end())
+		{
+			return;
+		}
+		const std::set<FString> paths = std::move(readers->second);
+		ReadersOf.erase(readers);
+		const CRegistryView& view = Registry.Live();
+		for (const FString& path : paths)
+		{
+			const std::optional<SStoredFile> stored = FindStoredFile(view, path.View());
+			AskReader(path.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+		}
+	}
+
+	/**
+	 * The XF3 review's Codex 6, a companion: a tool record's export read a file no importer claims (a cache, a sequence frame)
+	 * - its record's companion - and that file's edit commits its file row alone, which changes no record, so neither the
+	 * change set nor the record ring names an owner to ask. The registry's companion ring does (ForEachCompanionChangeSince,
+	 * the window since the last change set, as the catalog reads it): each tool record whose last commit here named the file
+	 * (CompanionReaders) is asked again. Read before the change set's own records, so a record's first commit with its
+	 * companions asks nothing for them. A window that ring cannot list analyzes every tool record again.
+	 */
+	void NoteCompanionChanges (uint64 Seen)
+	{
+		if (CompanionReaders.empty())
+		{
+			return;
+		}
+		std::vector<FString> readers;
+		const bool bListed = Registry.ForEachCompanionChangeSince(Seen, [&] (FStringView Path)
+		{
+			if (const auto it = CompanionReaders.find(HashPortable(Path)); it != CompanionReaders.end())
+			{
+				for (const FString& reader : it->second)
+				{
+					if (std::find(readers.begin(), readers.end(), reader) == readers.end())
+					{
+						readers.push_back(reader);
+					}
+				}
+			}
+		});
+		if (!bListed)
+		{
+			RecheckAll();
+			return;
+		}
+		const CRegistryView& view = Registry.Live();
+		for (const FString& reader : readers)
+		{
+			const std::optional<SStoredFile> stored = FindStoredFile(view, reader.View());
+			AskReader(reader.View(), stored && stored->Record.IsValid() ? MakeAssetId64(SAssetId { stored->Guid, 0u }).Value : 0u);
+		}
+	}
+
+	/**
+	 * Every record of each tool importer met analyzed again, as ResolveNow does before a build - a header read and its inputs'
+	 * stats each, never the tool - when the registry cannot say which inputs changed or went (a window its rings cannot list:
+	 * an overflow, a compaction, an adopted image); and the next commit of any input asks its readers again.
+	 */
+	void RecheckAll ()
+	{
+		for (const auto& [tool, importers] : ToolImporters)
+		{
+			for (const FString& importer : importers)
+			{
+				Counters.InputsChanged += Registry.RequestAnalyzeImporter(importer.View());
+			}
+		}
+		InputStats.clear();
+	}
+
+	// The inputs the tool record Record reads through an upstream edge (NoteInputChange's edges), noted in ReadersOf, and its
+	// companions, in CompanionReaders.
+	void NoteReads (const CRegistryView& View, SRecordId Record, FStringView MountPath)
+	{
+		View.ForEachCompanion(Record, [&] (FStringView Path) { CompanionReaders[HashPortable(Path)].emplace(MountPath); });
+		View.ForEachDependency(Record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		{
+			if (Edge.FromSub == 0u && Edge.To.IsValid())
+			{
+				ReadersOf[MakeAssetId64(SAssetId { Edge.TargetId.Guid, 0u }).Value].emplace(MountPath);
+			}
+		});
+	}
+
+	/**
+	 * The cross-piece review's labels-2, in a live host: decision 28's "verify locally" - the label index entry's stamps of the
+	 * inputs an export read - runs only when the tool importer's record is analyzed, and nothing analyzed it when one of its
+	 * inputs changed, so a library's edit left a model nobody holds with the labels of the library it read before (a held
+	 * one reloads through the catalog, whose build exports it again). Now a committed record that a tool importer's record
+	 * reads - an upstream edge (Build | Declared, no Path; Model.Blender's "Blender.Inputs.<n>": a linked .blend, a texture
+	 * whose pixels entered the export) from that record - asks the reader's re-analysis, once per stat of the input's file:
+	 * a changed input is a miss, LabelsPending, which this resolver then exports. A pass-through image's source is a Path edge,
+	 * whose content never changes the labels, and asks nothing; a re-analysis that leaves the input's file as it was asks
+	 * nothing again, so records that read each other never ask in a loop. One referencer lookup per changed record, and
+	 * nothing while the commits brought no record of a tool importer. A companion (a cache no importer claims) changes no
+	 * record, so its edit is not seen here but through the companion ring (NoteCompanionChanges).
+	 */
+	void NoteInputChange (const CRegistryView& View, const SAssetId& Id, FStringView MountPath)
+	{
+		if (ToolsMet.empty())
+		{
+			return;
+		}
+		const std::optional<SRecordId> record = View.Find(MakeAssetId64(Id));
+		if (!record)
+		{
+			return;
+		}
+		std::vector<std::pair<FString, uint64>> readers;   // mount path, asset id64
+		View.ForEachReferencer(*record, EDepFlags::Build | EDepFlags::Declared, EDepFlags::Path, [&] (const SDependencyView& Edge)
+		{
+			SAssetData from;
+			const auto isReader = [&from] (const std::pair<FString, uint64>& Reader) { return Reader.first == from.MountPath; };
+			if (Edge.FromSub == 0u && !ToolOf(View.GetImporterName(Edge.From)).IsEmpty() && View.GetRecord(Edge.From, from)
+				&& std::find_if(readers.begin(), readers.end(), isReader) == readers.end())
+			{
+				readers.emplace_back(std::move(from.MountPath), from.Id64.Value);
+			}
+		});
+		SFileData file;
+		const std::optional<uint32> row = readers.empty() ? std::nullopt : View.FindFileExact(MountPath);
+		if (!row || !View.GetFile(*row, file))
+		{
+			return;
+		}
+		SAskedStat stat;
+		stat.Size = file.Size;
+		stat.MTime = file.MTime;
+		stat.Identity = file.Identity;
+		const auto [it, bNew] = InputStats.try_emplace(MakeAssetId64(Id).Value, stat);
+		if (!bNew && it->second == stat)
+		{
+			return;   // its readers were asked under this stat already
+		}
+		it->second = stat;
+		for (const auto& [reader, readerId] : readers)
+		{
+			AskReader(reader.View(), readerId);
+		}
 	}
 
 	// The record at MountPath as the live view holds it now: reconciled with its tool's availability, and held while it is
@@ -200,8 +392,15 @@ struct CPendingLabels::SImpl
 		}
 		NoteTool(tool, stored->Importer);
 		const uint64 id = MakeAssetId64(SAssetId { stored->Guid, 0u }).Value;
+		NoteReads(view, stored->Record, MountPath);
 		const bool bAvailable = Observe(tool);
 		Reconcile(id, *stored, bAvailable, MountPath);
+		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending))
+		{
+			// Its labels were found: the export they came from no longer judges its plans (N1), so a later pending state at the
+			// same stat - an input's edit, a library removed - waits for the export that state asks for.
+			Service.ForgetLabelExport(SAssetId64 { id });
+		}
 		if (!HasAnyFlags(stored->Flags, ERecordFlags::LabelsPending) || !bAvailable)
 		{
 			if (Entries.erase(id) != 0u)
@@ -232,12 +431,27 @@ struct CPendingLabels::SImpl
 			}
 			++Progress;
 		}
+		else if (entry.State == EPendingState::Exported && Service.IsLabelExportStale(SAssetId64 { id }))
+		{
+			// The re-analysis after its export committed without its labels, and an input that export read changed since (saved
+			// between the export's read and the re-analysis's stat, or a missing one created): the labels it wrote are the old
+			// input's, so it is asked again, not warned of (the XF3 review's label lens 1) - the new export reads the input as it
+			// is now.
+			entry.State = EPendingState::NotAsked;
+			entry.bStale = false;
+			++Progress;
+		}
 		else if (entry.State == EPendingState::Exported)
 		{
 			// The re-analysis after its export committed, and the label index still had no entry for this stat (a key the
-			// export wrote under another stat, an evicted record): one export per stat, so it waits no more.
+			// export wrote under another stat, an evicted record): one export per stat, so it waits no more. Said once, naming
+			// the file (the cross-piece review's N1): its plans fail with the same words (the build service's MakePlan), and
+			// AssetTool's build counts it a failure.
 			entry.State = EPendingState::Done;
 			++Progress;
+			++Counters.LabelsNotFound;
+			log::Warning(log::Assets, "{}: its export succeeded but its labels were not found by its re-analysis; it is exported again when "
+				"the file or its settings change", MountPath);
 		}
 	}
 
@@ -272,6 +486,7 @@ struct CPendingLabels::SImpl
 			it = record.has_value() ? std::next(it) : Entries.erase(it);
 		}
 		std::erase_if(Reconciling, [&view] (const auto& Reconciled) { return !view.Find(SAssetId64 { Reconciled.first }).has_value(); });
+		std::erase_if(InputStats, [&view] (const auto& Input) { return !view.Find(SAssetId64 { Input.first }).has_value(); });
 		for (const FString& path : paths)
 		{
 			Update(path.View());
@@ -289,25 +504,34 @@ struct CPendingLabels::SImpl
 			if (!Registry.ForEachChangeSince(seen, [&window] (const SRecordChange& Change) { window.push_back(Change); }))
 			{
 				UpdateAll();
+				// The XF3 review's label lens 3: nor can it say which inputs changed or went (NoteInputChange,
+				// NoteInputRemoved, NoteCompanionChanges): every tool record is analyzed again.
+				RecheckAll();
 				return;
 			}
+			NoteCompanionChanges(seen);
 			const CRegistryView& view = Registry.Live();
 			for (const SRecordChange& change : window)
 			{
 				if (change.Kind == ERecordChange::Removed)
 				{
 					Forget(MakeAssetId64(change.Id).Value);
+					NoteInputRemoved(MakeAssetId64(change.Id).Value);
+					continue;
 				}
-				else if (IsOfToolImporter(view, change.Id))
+				if (IsOfToolImporter(view, change.Id))
 				{
 					Update(change.MountPath.View());
 				}
+				NoteInputChange(view, change.Id, change.MountPath.View());
 			}
 			return;
 		}
+		NoteCompanionChanges(seen);
 		for (const SAssetChange& removed : Changes.Removed)
 		{
 			Forget(MakeAssetId64(removed.Id).Value);
+			NoteInputRemoved(MakeAssetId64(removed.Id).Value);
 		}
 		const CRegistryView& view = Registry.Live();
 		for (const std::vector<SAssetChange>* list : { &Changes.Added, &Changes.Moved, &Changes.Modified })
@@ -318,6 +542,7 @@ struct CPendingLabels::SImpl
 				{
 					Update(change.MountPath.View());
 				}
+				NoteInputChange(view, change.Id, change.MountPath.View());
 			}
 		}
 	}
@@ -478,6 +703,29 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 		const uint64 now = platform::ReadTimestamp();
 		return now >= deadline ? 0.0 : platform::TimestampToSeconds(deadline - now);
 	};
+	// The cross-piece review's labels-2: decision 28's "verify locally" (the label index entry's stamps of the inputs an export
+	// read) runs only when a tool importer's record is analyzed, and a record adopted from a snapshot whose own file did not
+	// change takes the scan's fast path whatever happened to its inputs, so a library edited since kept the labels of the
+	// library it read before and a build or a cook planned sub-assets from them. Every record of each tool importer met is
+	// analyzed again first (RequestAnalyzeImporter: a header read and its inputs' stats, never the tool), and the registry's
+	// wait commits them (no path: the wait alone): an input changed since its export is a miss, LabelsPending, which this
+	// resolution then exports and analyzes again.
+	uint32 rechecked = 0u;
+	for (const auto& [tool, importers] : impl.ToolImporters)
+	{
+		for (const FString& importer : importers)
+		{
+			rechecked += impl.Registry.RequestAnalyzeImporter(importer.View());
+		}
+	}
+	impl.Counters.Rechecked += rechecked;
+	if (rechecked != 0u && !impl.Registry.ScanPathsSynchronous(std::span<const FString>(), remaining()))
+	{
+		// The re-check did not commit within the time (the XF3 review's Codex 7): a record it has not analyzed yet may still
+		// carry labels its inputs' edits made stale, so the resolution is not done, whatever waits now.
+		impl.UpdateAll();
+		return false;
+	}
 	impl.UpdateAll();
 	uint32 idleRounds = 0u;
 	for (;;)
@@ -543,7 +791,7 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 void CPendingLabels::ObserveTools ()
 {
 	std::vector<FString> tools;
-	for (const auto& [tool, bAvailable] : Impl->ToolSeen)
+	for (const auto& [tool, seen] : Impl->ToolSeen)
 	{
 		tools.push_back(tool);
 	}
@@ -560,7 +808,7 @@ void CPendingLabels::DrainToolsChanged (TFunctionRef<void (FStringView Tool, boo
 	for (const FString& tool : tools)
 	{
 		const auto it = Impl->ToolSeen.find(tool);
-		Visit(tool.View(), it != Impl->ToolSeen.end() && it->second);
+		Visit(tool.View(), it != Impl->ToolSeen.end() && it->second.bAvailable);
 	}
 }
 

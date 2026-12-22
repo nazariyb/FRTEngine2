@@ -341,6 +341,7 @@ struct SKeyParts
 	FString TargetName;
 	FString Label;
 	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
+	SAssetId64 DeclaredRecord;          // a step fed by its record's Translate step: that record (see MakeKeyBlob)
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -356,6 +357,35 @@ struct SDeclaredValue
 	hash::SContentHash Hash;
 	uint64 Size = 0u;
 };
+
+/**
+ * Whether the step labelled StepLabel keys its record's Translate value ValueName (a Declared value): the values its builder
+ * reads, so early cutoff holds per value (§7.4 "keys the Translate values it reads"; M9c decision 25; the cross-piece review's
+ * texture-2). Before M9c a Translate step wrote one value; a model's now writes `Intermediate`, one `Image:<x>` per embedded
+ * image (decision 46) and, for a tool, `Labels` (decision 27), and keying every step on all of them rebuilt every mesh,
+ * material and texture of a model for one repainted image, and every embedded texture for one moved vertex.
+ * - An embedded image's Texture step (`image:<x>`) reads `Image:<x>` alone: the translated image names the space it builds
+ *   in (TranslatedImage.h), so the intermediate is none of its input.
+ * - Every other step - a model's main asset, its meshes and materials, a Krita texture and its variants (`Image`) - reads
+ *   every value but the embedded images (`Image:<...>`) and the label table (`Labels`, which no builder reads).
+ * The key is made before the builder runs, so this decides by the step. A value a builder reads past it is still checked:
+ * GetIntermediate records it as the step's Upstream input, which judges a recorded entry. Both key paths filter alike - the
+ * worker's (CStepRunner::ReadDeclared) and the main thread's (DeclaredFromEntry) - in the record's value order.
+ */
+// The Translate value most steps of a model or a table are fed by: ModelIntermediateValue (Builders/ModelIntermediate.h), the
+// CSV importer's tree (MakeKeyBlob's Declared: a step that keys it needs no record of its own in its key).
+constexpr FStringLiteral TranslateIntermediateName = "Intermediate";
+
+[[nodiscard]] bool IsDeclaredValue (FStringView StepLabel, FStringView ValueName) noexcept
+{
+	constexpr FStringView EmbeddedImageLabel = "image:";
+	constexpr FStringView ImageValuePrefix = "Image:";   // MakeImageValueName's (TranslatedImage.h): "Image" and the label
+	if (StepLabel.StartsWith(EmbeddedImageLabel))
+	{
+		return ValueName.StartsWith(ImageValuePrefix) && ValueName.RightChop(ImageValuePrefix.Len()) == StepLabel.RightChop(EmbeddedImageLabel.Len());
+	}
+	return !ValueName.StartsWith(ImageValuePrefix) && ValueName != FStringView(ToolLabelsValueName);
+}
 
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
 
@@ -565,10 +595,16 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
  *
  * Declared (M9a decision 12; §7.4 "Declared ... StaticUpstreams"): for a step of a record with a Translate step, which keys
- * no source, the Translate step's values by output hash, as "Declared" { "Translate:<value>": { Hash, Size } }. So the
- * step's StaticKey follows the content it is fed by: the steps of two models differ in it (each its own DDC manifest, not
- * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
- * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
+ * no source, the Translate step's values it reads (IsDeclaredValue: the cross-piece review's texture-2) by output hash, as
+ * "Declared" { "Translate:<value>": { Hash, Size } }. So the step's StaticKey follows the content it is fed by, and a
+ * source edit that leaves those bytes as they were leaves it as it was (early cutoff). The steps of two models differ in
+ * it - each its own DDC manifest, not one per builder and label that every model with default settings would share, with
+ * only 4 input sets kept, each naming its own record's Translate step as the Upstream input it was judged by - through the
+ * intermediate, which names its model; a step that keys no "Intermediate" (an embedded image's Texture step, `image:<x>`,
+ * which reads its `Image:<x>` alone; a layered image's steps, whose Translate writes `Image` alone) has its record's id64
+ * in the record instead, as "Record" (Parts.DeclaredRecord; the XF3 review's plan lens 1), so the same image in two
+ * records - a kit's shared atlas, a library's material composed into each .blend that links it, a copied .kra - keeps a
+ * manifest per record rather than evicting the other's input sets from one.
  *
  * Path (a Translate step's; S1 amendment, I9's finding B1; M9c's G fix pass): the mount path of its source. What a
  * Translate step reads and probes is named relative to its source's folder (a glTF's buffers and images), and Model.Gltf's
@@ -687,9 +723,15 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	{
 		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
-	if (!Declared.empty())
+	const bool bKeysRecord = Parts.DeclaredRecord.IsValid() && std::none_of(Declared.begin(), Declared.end(),
+		[] (const SDeclaredValue& Value) { return Value.Name.View() == FStringView(TranslateIntermediateName); });
+	if (!Declared.empty() || bKeysRecord)
 	{
 		key.BeginRecord("Declared");
+		if (bKeysRecord)
+		{
+			key.WriteU64("Record", Parts.DeclaredRecord.Value);
+		}
 		for (const SDeclaredValue& value : Declared)
 		{
 			key.BeginRecord(FString::Format("Translate:{}", value.Name).View());
@@ -971,6 +1013,7 @@ struct SStepOutcome
 	FString ToolCrash;
 	bool bToolAborted = false;
 	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;   // with Labels: the source's stat their key holds
 };
 
 struct SStepRun
@@ -1008,6 +1051,7 @@ struct SUpstreamCommit
 	FString ToolCrash;
 	bool bToolAborted = false;
 	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;
 };
 
 /**
@@ -2443,9 +2487,10 @@ public:
 
 private:
 	/**
-	 * The values of the record's Translate step, by output hash, into OutDeclared, from the summary the scheduler handed this
-	 * step: its DDC record's metadata, the values in their order (as the main thread takes them from its BuildState entry,
-	 * DeclaredFromEntry). None for a Translate step built in memory only: this step keys without them, and its builder's
+	 * The values of the record's Translate step this step reads (IsDeclaredValue: texture-2), by output hash, into OutDeclared,
+	 * from the summary the scheduler handed this step: its DDC record's metadata, the values in their order (as the main thread
+	 * takes them from its BuildState entry, DeclaredFromEntry). None for a Translate step built in memory only: this step keys
+	 * without them, and its builder's
 	 * GetIntermediate says why it cannot read the value. A record gone or damaged behind the Translate step's current entry
 	 * (M8 decision 2) is reported as GetIntermediate reports it - the Translate step is rebuilt with the repair and this
 	 * step's request runs again - and fails this run: the result returned.
@@ -2476,7 +2521,10 @@ private:
 		}
 		for (const SDdcValue& value : record->Values)
 		{
-			OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			if (IsDeclaredValue(Plan.KeyParts.Label.View(), value.Name.View()))
+			{
+				OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			}
 		}
 		return std::nullopt;
 	}
@@ -2487,9 +2535,10 @@ private:
 	 * the folder's analyze filter hash): equal to the record's stamp when the registry analyzed the file with these
 	 * settings, another when the meta or the rules changed since (or change back later), so an entry never pairs a stamp
 	 * with settings it was not keyed with. 0 (unknown) when the folder's rules cannot be read or now name another importer.
-	 * OutAnalyzeHash, when given, gets the AnalyzeHash the stamp is made of - the settings' with the folder's analyze filter
-	 * hash folded in, as the registry hands it to Analyze (SResolvedSettings::AnalyzeHash there): the label index's key term
-	 * (M9c decision 29), which a tool importer's Analyze computes alike; unset when the stamp is unknown.
+	 * OutAnalyzeHash, when given, gets the settings' own AnalyzeHash, without the folder's analyze filter hash the stamp folds
+	 * in - as the registry hands it to a tool importer's Analyze (SResolvedSettings::AnalyzeHash there): the label index's key
+	 * term (M9c decision 29; the cross-piece review's unavailable-1: the labels never depend on the Types filter or Validation,
+	 * which act on Analyze's result), which that Analyze computes alike; unset when the stamp is unknown.
 	 */
 	SResolvedSettings ResolveSettings (uint64& OutStamp, std::optional<uint64>* OutAnalyzeHash = nullptr) const
 	{
@@ -2504,7 +2553,10 @@ private:
 		{
 			return {};
 		}
-		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does.
+		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does - a Broken or lost one's are its last good
+		// meta's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's
+		// METAS copy, ReadLastGoodMetaOf), never the rules' alone, so the step builds with the settings its record was analyzed
+		// with, and a tool step keys the label index as that Analyze reads it (the XF3 review's label lens 4, Codex 3).
 		SMetaParseResult meta;
 		SFileFacts facts;
 		facts.Type = Plan.RecordType;
@@ -2522,14 +2574,17 @@ private:
 				}
 			}
 		}
+		if (facts.Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), meta))
+		{
+			facts.Meta = &meta.Meta;
+		}
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
 		{
-			const uint64 analyzeHash = effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope);
-			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, analyzeHash);
+			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
 			if (OutAnalyzeHash != nullptr)
 			{
-				*OutAnalyzeHash = analyzeHash;
+				*OutAnalyzeHash = effective.Settings.AnalyzeHash;
 			}
 		}
 		return std::move(effective.Settings);
@@ -2607,10 +2662,10 @@ private:
 	/**
 	 * A tool step that succeeded (a build, a DDC or BuildState hit) keeps the label index's record for its commit (decision
 	 * 29): keyed by the importer's AnalyzeVersion, the Translate row's version, the script hash of the identity its key holds
-	 * (the result's: RunTool checked they are one), the AnalyzeHash its record's Analyze sees and the source's stat when it
-	 * was read; holding the step's "Labels" value (the build's, else its stored record's) and its Build:File inputs' stamps
-	 * (a pass-through image's source is no Build:File input). None for a step whose Translate writes no Labels value. A hit's
-	 * value is the one TakeHitLabels read.
+	 * (the result's: RunTool checked they are one), the AnalyzeHash its record's Analyze sees, the source's mount path (where
+	 * the export resolved its relative references: labels-1) and its stat when it was read; holding the step's "Labels" value
+	 * (the build's, else its stored record's) and its Build:File inputs' stamps (a pass-through image's source is no
+	 * Build:File input). None for a step whose Translate writes no Labels value. A hit's value is the one TakeHitLabels read.
 	 */
 	void NoteLabels ()
 	{
@@ -2636,8 +2691,9 @@ private:
 			return;
 		}
 		const hash::SContentHash key = MakeToolLabelKey(importer->AnalyzeVersion, version, Out.KeyedTool->ScriptHash, *LabelAnalyzeHash,
-			SourceStat->Identity, SourceStat->Size, SourceStat->LastWriteTime);
+			Plan.FileMountPath.View(), SourceStat->Identity, SourceStat->Size, SourceStat->LastWriteTime);
 		Out.Labels.emplace(key, SToolLabelRecord { std::move(*labels), Out.Entry.FileStamps });
+		Out.LabelSource = SourceStat;
 	}
 
 	// The outcome the run starts with: its step, and the last good output, which stays unless this run replaces it.
@@ -3209,6 +3265,28 @@ struct CBuildService::SImpl
 	// The tool records whose last Translate commit could not write the label index (CommitUpstreamRuns): EnsureTranslate settles
 	// on Failed for them, as the hook is told (decision 29).
 	std::set<SAssetId64> LabelIndexFailed;
+	/**
+	 * The cross-piece review's N1: per tool record, what its last Translate commit that wrote the label index was made from -
+	 * the source's stat its key holds, the AnalyzeStamp the step was built for, and what the export read: the stamps of its
+	 * Build:File inputs (the label record's, which Analyze checks) and the File inputs it found missing - with the registry
+	 * revision then, and whether the translate-ready hook has been told of it (whose re-analysis a resolver asked at once).
+	 * MakePlan's AreLabelsNotFound reads it: such a record still LabelsPending when nothing more will analyze it, the export
+	 * still the one of the file and its inputs as they are (IsLabelExportCurrent), has a label miss that persists. Dropped by
+	 * a Retry of the record's Translate step, and when the resolver sees the record's labels found (ForgetLabelExport), so a
+	 * later pending state is never judged by an export whose labels were found.
+	 */
+	struct SLabelExport
+	{
+		uint64 Size = 0u;
+		int64 LastWriteTime = 0;
+		platform::SFileIdentity Identity;
+		uint64 AnalyzeStamp = 0u;
+		uint64 Revision = 0u;
+		bool bTold = false;
+		std::vector<SBuildFileStamp> Inputs;
+		std::vector<FString> Missing;
+	};
+	std::map<SAssetId64, SLabelExport> LabelExports;
 	// SetTranslateReadyHook's hook, and the commits of tool Translate steps it has not been told of yet: told at the end of
 	// CommitUpstreamRuns, never inside the scheduler's resolve (ResolveDepth), where a hook that requests a step would
 	// re-enter the scheduler.
@@ -3331,6 +3409,67 @@ struct CBuildService::SImpl
 	};
 
 	/**
+	 * Whether Export (LabelExports' entry of the asset record Owner) is still the export of the file as it is: made for the
+	 * file's stat as the registry holds it and the record's AnalyzeStamp, and every input it read unchanged since - each
+	 * Build:File input's stamp the disk's stat now (the label index's "verify locally", as the tool importer's Analyze checks
+	 * it: an input in no mount is a change) and each input it found missing still no regular file. An input saved or created
+	 * since the export makes its labels the old inputs': a re-analysis that missed them is no persistent miss (the XF3 review's
+	 * label lens 1: the input's edit raced the re-analysis, or made a labelled record pending again), and an export again
+	 * gives them. Stats each input: called only once the cheap tests of a persistent miss hold (AreLabelsNotFound, the
+	 * resolver's Exported entry). Main thread.
+	 */
+	[[nodiscard]] bool IsLabelExportCurrent (const CRegistryView& View, SRecordId Owner, const SAssetData& OwnerData, const SLabelExport& Export) const
+	{
+		const std::optional<uint32> fileRow = View.FindFileExact(OwnerData.MountPath.View());
+		SFileData file;
+		if (!fileRow || !View.GetFile(*fileRow, file) || file.Size != Export.Size || file.MTime != Export.LastWriteTime
+			|| !HasAllIdentity(file.Identity, Export.Identity) || GetTables(View).Assets.AnalyzeStamp[Owner.Value] != Export.AnalyzeStamp)
+		{
+			return false;
+		}
+		const CMountTable& mounts = Desc.Registry->GetMounts();
+		for (const SBuildFileStamp& stamp : Export.Inputs)
+		{
+			const std::optional<std::filesystem::path> path = mounts.FromMountPath(stamp.Name);
+			const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
+			if (!now || now->bDirectory || now->Size != stamp.Size || now->LastWriteTime != stamp.LastWriteTime
+				|| !HasAllIdentity(now->Identity, stamp.Identity))
+			{
+				return false;
+			}
+		}
+		for (const FString& missing : Export.Missing)
+		{
+			const std::optional<std::filesystem::path> path = mounts.FromMountPath(missing);
+			const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
+			if (!path || (now && !now->bDirectory))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The cross-piece review's N1: whether the LabelsPending record Owner has a label miss that persists - its last Translate
+	 * commit wrote the label index for the file and its inputs as they are now (LabelExports, IsLabelExportCurrent), and
+	 * nothing will analyze it again: the hook was told of that commit (a resolver asked its re-analysis then), the registry
+	 * is idle (every analysis asked is committed) and the record changed since the commit (that re-analysis landed) - or no
+	 * hook is installed to ask one (AssetTool's cook and build after their resolution, which analyzed it again already). An
+	 * export of another stat, settings or inputs, or one whose re-analysis has not committed yet, is no such miss.
+	 */
+	[[nodiscard]] bool AreLabelsNotFound (const CRegistryView& View, SRecordId Owner, const SAssetData& OwnerData) const
+	{
+		const auto exported = LabelExports.find(OwnerData.Id64);
+		if (exported == LabelExports.end() || !exported->second.bTold || !Desc.Registry->IsIdle()
+			|| (OwnerData.Revision <= exported->second.Revision && TranslateReadyHook))
+		{
+			return false;
+		}
+		return IsLabelExportCurrent(View, Owner, OwnerData, exported->second);
+	}
+
+	/**
 	 * The plan of the (sub)asset Id's step. Escalation (M9c decision 30): the priority of the request the plan is made for -
 	 * Ensure's, a determinism check's, the need's the scheduler resolves - with which a LabelsPending record that has no
 	 * labels yet (GetRecordBuildPlan's bNotYet: its plan waits, Building) asks for its Translate step (EnsureTranslate: the
@@ -3367,7 +3506,20 @@ struct CBuildService::SImpl
 		}
 		// The importer's builds, over its record as Analyze described it (M9c decision 37: the one plan of a record).
 		SRecordBuildPlan recordPlan;
-		if (!GetRecordBuildPlan(view, owner, ownerData, recordPlan))
+		const bool bPlanned = GetRecordBuildPlan(view, owner, ownerData, recordPlan);
+		if ((bPlanned || recordPlan.bNotYet) && Escalation && HasAnyFlags(ownerData.Flags, ERecordFlags::LabelsPending)
+			&& AreLabelsNotFound(view, owner, ownerData))
+		{
+			// The cross-piece review's N1: its export succeeded for the file and its inputs as they are, and its re-analysis did
+			// not find the labels (a label index key the reader computes otherwise, a record evicted in between). Without labels,
+			// waiting would wait for good (and plan the Translate again at every registry commit); with the labels it kept from
+			// an earlier export (the XF3 review's Codex 4), those may name what the file no longer holds, and AssetTool would
+			// build them as if current. Either way the plan fails, saying so, until the file, its inputs or its settings change,
+			// or a Retry exports it again.
+			result.Failure = FString::Format("{}: its export succeeded but its labels were not found by its re-analysis", data.MountPath);
+			return result;
+		}
+		if (!bPlanned)
 		{
 			result.Failure = FString::Format("{}: {}", data.MountPath, recordPlan.Failure);
 			result.bNoBuild = recordPlan.bNoBuild;
@@ -3476,6 +3628,10 @@ struct CBuildService::SImpl
 		if (data.Id.SubId != 0u)
 		{
 			parts.Label = data.Name;
+		}
+		if (!plan.TranslateKey.IsEmpty())
+		{
+			parts.DeclaredRecord = ownerData.Id64;   // keyed when it keys no intermediate (MakeKeyBlob's Declared)
 		}
 		if (ownerData.AssetType == EAssetTypeIndex::DataAsset || ownerData.AssetType == EAssetTypeIndex::DataTable)
 		{
@@ -3834,9 +3990,10 @@ struct CBuildService::SImpl
 		return std::nullopt;
 	}
 
-	// A Translate step's values by output hash from its BuildState entry, in the order its worker reads them from its DDC
-	// record (CStepRunner::ReadDeclared: Locations follow the record's values); false when the entry names none.
-	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, std::vector<SDeclaredValue>& Out)
+	// The values of a Translate step that the step labelled StepLabel reads (IsDeclaredValue: texture-2), by output hash from
+	// the Translate step's BuildState entry, in the order its worker reads them from its DDC record (CStepRunner::ReadDeclared:
+	// Locations follow the record's values); false when the entry names none (a step that reads none of them keys none).
+	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, FStringView StepLabel, std::vector<SDeclaredValue>& Out)
 	{
 		if (Entry.ValueNames.empty() || Entry.ValueNames.size() != Entry.Locations.size())
 		{
@@ -3844,7 +4001,10 @@ struct CBuildService::SImpl
 		}
 		for (size_t i = 0u; i < Entry.ValueNames.size(); ++i)
 		{
-			Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			if (IsDeclaredValue(StepLabel, Entry.ValueNames[i].View()))
+			{
+				Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			}
 		}
 		return true;
 	}
@@ -3901,7 +4061,7 @@ struct CBuildService::SImpl
 		if (IsFedByTranslate(Plan))
 		{
 			const SBuildStateEntry* const translate = JudgeUpstream(SUpstreamInputName { Plan.RecordId, true, FStringView() }, Depth + 1u);
-			if (translate == nullptr || !DeclaredFromEntry(*translate, declared))
+			if (translate == nullptr || !DeclaredFromEntry(*translate, Plan.KeyParts.Label.View(), declared))
 			{
 				return false;
 			}
@@ -4183,6 +4343,7 @@ struct CBuildService::SImpl
 				commit.ToolCrash = out.ToolCrash;
 				commit.bToolAborted = out.bToolAborted;
 				commit.Labels = out.Labels;
+				commit.LabelSource = out.LabelSource;
 				plan.UpstreamCommits->Add(std::move(commit));
 			}
 			return result;
@@ -4272,6 +4433,23 @@ struct CBuildService::SImpl
 				else
 				{
 					LabelIndexFailed.insert(plan.RecordId);
+				}
+				if (commit.bSucceeded && commit.Labels && commit.LabelSource && labelFailure.IsEmpty())
+				{
+					SLabelExport exported { commit.LabelSource->Size, commit.LabelSource->LastWriteTime, commit.LabelSource->Identity,
+						commit.Entry.AnalyzeStamp, Desc.Registry->GetRevision(), false, commit.Labels->second.Inputs, {} };
+					for (const SDdcInput& input : commit.Entry.Inputs)
+					{
+						if (input.Kind == "File" && !input.Hash.IsValid() && input.Size == 0u)
+						{
+							exported.Missing.push_back(input.Name);   // recorded missing (IsInputCurrentOnWorker's test)
+						}
+					}
+					LabelExports[plan.RecordId] = std::move(exported);
+				}
+				else
+				{
+					LabelExports.erase(plan.RecordId);
 				}
 				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded && labelFailure.IsEmpty() ? EEnsureResult::Ready : EEnsureResult::Failed);
 			}
@@ -4407,6 +4585,10 @@ struct CBuildService::SImpl
 				{
 					TranslateReadyHook(record, result);
 				}
+				if (const auto exported = LabelExports.find(record); exported != LabelExports.end() && result == EEnsureResult::Ready)
+				{
+					exported->second.bTold = true;   // the re-analysis a resolver asks is queued now (AreLabelsNotFound)
+				}
 			}
 		}
 	}
@@ -4525,6 +4707,9 @@ struct CBuildService::SImpl
 		{
 			ensured->second.bDecided = false;
 		}
+		// N1's judgement of the last export goes too (the XF3 review's label lens 1 and Codex 5): the next plan of the record
+		// asks for its Translate step again instead of failing on what that export left, so a Retry exports it once more.
+		LabelExports.erase(RecordId);
 	}
 
 	/**
@@ -5928,6 +6113,26 @@ void CBuildService::SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Reco
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
 	Impl->TranslateReadyHook = std::move(Hook);
+}
+
+bool CBuildService::IsLabelExportStale (SAssetId64 Record) const
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	const auto exported = Impl->LabelExports.find(Record);
+	if (exported == Impl->LabelExports.end())
+	{
+		return false;
+	}
+	const CRegistryView& view = Impl->Desc.Registry->Live();
+	const std::optional<SRecordId> record = view.Find(Record);
+	SAssetData data;
+	return !record || !view.GetRecord(*record, data) || !Impl->IsLabelExportCurrent(view, *record, data, exported->second);
+}
+
+void CBuildService::ForgetLabelExport (SAssetId64 Record)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	Impl->LabelExports.erase(Record);
 }
 
 std::optional<FString> CBuildService::GetTranslateToolVersion (SAssetId64 Record) const

@@ -14,7 +14,9 @@
 //   admission) is asked again, by Tick and by ResolveNow, and a file saved again while its export ran is asked again for its
 //   new bytes once that export's answer came (R-fix, the reviews' first finding);
 // - a record analyzed while its tool was there that commits after the tool went is analyzed again at its commit (R-fix,
-//   the reviews' second finding).
+//   the reviews' second finding);
+// - the tool missing for another reason is a change the host's watch is told of, so its records' IMP010 follows the reason
+//   (the cross-piece review's unavailable-2).
 // Pending on piece S's merge (R's result lists them): the round trip through S's own label index written at the commit, and
 // the blocking ensure of a pending record's main asset through the manager's PumpUntil (MakePlan's escalation is S's).
 // Seen failing against four mutations of PendingLabels.cpp: the Ready hook asking no re-analysis (the record stayed pending,
@@ -418,6 +420,57 @@ TEST_F(PendingLabelsTest, ARecordAnalyzedBeforeItsToolWentIsAnalyzedAgainAtItsCo
 	std::vector<std::pair<FString, bool>> changed;
 	Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable) { changed.emplace_back(FString(Tool), bAvailable); });
 	EXPECT_EQ(changed, (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } })) << "the host's watch is told too";
+}
+
+// The cross-piece review's unavailable-2, in a running host: the tool missing for another reason (a Reconfigure from one bad
+// location to another) moves CExternalTools' generation, and the resolver's baseline - availability and reason - tells the
+// host's watch of it (ObserveTools, then DrainToolsChanged: the tool, unavailable), so the host analyzes its importer's
+// records again and their IMP010 follows; the same reason again tells nothing. Seen failing at 290572ee (the baseline held
+// the availability alone): nothing was drained, and the ship kept the first reason's IMP010.
+TEST_F(PendingLabelsTest, AToolMissingForAnotherReasonIsAChangeTheHostsWatchIsToldOf)
+{
+	const FString first = "FakeTool not found at C:/Старе 旧/FakeTool.exe ([Tools] FakeToolExe)";
+	const FString second = "FakeTool not found at D:/Інше 另/FakeTool.exe ([Tools] FakeToolExe)";
+	const auto imp010 = [&]
+	{
+		FString message;
+		Registry->Live().ForEachProblem([&] (FStringView Subject, EProblemSource Origin, const SDiagnostic& Diagnostic)
+		{
+			if (Origin == EProblemSource::Analyze && Subject.StartsWith(ShipPath) && Diagnostic.Code == Imp010)
+			{
+				message = Diagnostic.Message;
+			}
+		});
+		return message;
+	};
+	const auto drain = [&]
+	{
+		std::vector<std::pair<FString, bool>> changed;
+		Labels->DrainToolsChanged([&changed] (FStringView Tool, bool bAvailable) { changed.emplace_back(FString(Tool), bAvailable); });
+		return changed;
+	};
+	Records.Tool.SetMissing(first);
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	Start();
+	ASSERT_EQ(FindStoredFile(Registry->Live(), ShipPath)->ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(imp010(), first);
+	Labels->ObserveTools();
+	EXPECT_TRUE(drain().empty()) << "nothing changed since the resolver saw the ship";
+
+	const uint64 generation = CExternalTools::Get().GetGeneration();
+	Records.Tool.SetMissing(second);
+	CExternalTools::Get().SetToolForTest(&Records.Tool);
+	EXPECT_NE(CExternalTools::Get().GetGeneration(), generation) << "the premise: the host's watch asks the resolver";
+	Labels->ObserveTools();
+	EXPECT_EQ(drain(), (std::vector<std::pair<FString, bool>> { { FString(ToolName), false } }));
+	EXPECT_EQ(Registry->RequestAnalyzeImporter(ImporterName), 1u) << "what the host's watch asks for the tool";
+	ASSERT_TRUE(Settle());
+	EXPECT_EQ(FindStoredFile(Registry->Live(), ShipPath)->ImportStatus, EImportStatus::ImporterUnavailable);
+	EXPECT_EQ(imp010(), second);
+	Labels->ObserveTools();
+	EXPECT_TRUE(drain().empty()) << "the re-analysis's commit saw the same reason";
+	EXPECT_EQ(Labels->GetCounters().Asked, 0u);
+	EXPECT_EQ(Records.Tool.GetRuns(), 0u);
 }
 
 // ResolveNow asks again an export a barrier dropped before it (a host's reload while it waited for its tool), and waits for

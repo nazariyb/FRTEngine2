@@ -516,8 +516,11 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	const bool bAnalyzed = importer->Analyze(In, Settings.Settings, Out);
 	// An ImporterUnavailable the importer set is its own verdict (M9c decisions 36 and 37): the external tool it runs is
 	// missing on this machine. The record is registered, explained (its IMP010), stamped (AppendRecordUpsert), never built and
-	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can.
-	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable;
+	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can. Only an importer that runs a
+	// tool has that verdict (the cross-piece review's layering-2): any other's status - a game importer's included - is set
+	// from Analyze's result as before M9c, so no record without a tool is ImporterUnavailable with an implementation, which
+	// GetRecordBuildPlan would plan builds for and AppendRecordUpsert would leave unstamped.
+	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty();
 	if (!bToolMissing)
 	{
 		Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
@@ -584,7 +587,13 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 	});
 }
 
-void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile)
+bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept
+{
+	return Result.SubEntries.empty()
+		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending) || Result.Status == EImportStatus::ImporterUnavailable);
+}
+
+void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile, bool bLabelsUnknown)
 {
 	const reflect::HDataNode root = Meta.SubAssets.GetRoot();
 	if (!root.IsMap())
@@ -601,13 +610,12 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		diagnostic.FieldPath = FString::Format("SubAssets.{}.{}", Section, Entry.Key);
 		Result.Diagnostics.push_back(std::move(diagnostic));
 	};
-	// M9c (decision 30; R's observation): a result whose labels this machine does not know yet - LabelsPending, its export not
-	// made, or ImporterUnavailable, its tool missing (or its importer not in this build: AnalyzeFile) - has no sub-entry for an
-	// entry to name, which says nothing of the file: the registry keeps a pending record's parts with their remap edges, and
-	// the labels come with the export. Such an entry is no "the file has no sub-asset"; a malformed one still warns, and an
-	// unavailable result that still has labels (a label index hit) checks its entries against them.
-	const bool bLabelsUnknown = Result.SubEntries.empty()
-		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending) || Result.Status == EImportStatus::ImporterUnavailable);
+	// M9c (decision 30; R's observation): a result whose labels this machine does not know yet (bLabelsUnknown, AreLabelsUnknown
+	// before the Types filter) - LabelsPending, its export not made, or ImporterUnavailable, its tool missing (or its importer
+	// not in this build: AnalyzeFile) - has no sub-entry for an entry to name, which says nothing of the file: the registry
+	// keeps a pending record's parts with their remap edges, and the labels come with the export. Such an entry is no "the file
+	// has no sub-asset"; a malformed one still warns, and an unavailable result that has labels (a label index hit) checks its
+	// entries against them, also when the Types filter removed them all.
 	// A sub-asset by its label; a table row also as "row:<key>" (§3.6: a CSV row renamed in its meta, "row:New": "row:Old",
 	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*

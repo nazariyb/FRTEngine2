@@ -239,16 +239,19 @@ struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<S
  * A record's AnalyzeStamp (§5.2 ASSETS): XXH3_64 (seed 0) over the 16 bytes of AnalyzeVersion followed by
  * AnalyzeHash in little-endian, and then, when ToolTerm is not 0, ToolTerm in little-endian (M9c decision 38). A file is
  * re-analyzed when its stamp changes: a new importer version, a changed Analyze-relevant setting, or a change of its tool's
- * availability. ToolTerm 0 gives the stamp without a tool term exactly, as every importer without an external tool has it.
+ * availability (or of why it is unavailable). ToolTerm 0 gives the stamp without a tool term exactly, as every importer
+ * without an external tool has it.
  */
 [[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64 ToolTerm = 0u) noexcept;
 
 /**
  * The one AnalyzeStamp of a record of Importer whose resolved settings hash to AnalyzeHash (M9c decision 38): the upsert's
  * (AppendRecordUpsert), the registry's re-analyze decision and the build service's resolved stamp, which feeds BuildState's
- * comparisons, all compute it here. Its ToolTerm is the availability of Importer's external tool (1 available, 2 not:
- * GetExternalTool, CExternalTools::GetStatus), never its version, so a scan re-analyzes a tool-backed file when the tool
- * appears or goes and no other file; 0 for an importer without one. Any thread.
+ * comparisons, all compute it here. Its ToolTerm is the availability of Importer's external tool (GetExternalTool,
+ * CExternalTools::GetStatus), never its version: 1 available; unavailable, 2 for the plain "not found" (an empty Reason) and
+ * 2 plus half a hash of the Reason otherwise (the cross-piece review's unavailable-2: IMP010's text follows the reason), so a
+ * scan re-analyzes a tool-backed file when the tool appears or goes, or is missing for another reason, and no other file; 0
+ * for an importer without one. Any thread.
  */
 [[nodiscard]] FRT_CORE_API uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash);
 

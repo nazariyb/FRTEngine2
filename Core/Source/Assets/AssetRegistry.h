@@ -124,6 +124,7 @@ class CDerivedDataCache;
 class CFileWatcherService;
 class CRegistryJournal;
 struct SLifecycleDesc;
+struct SMetaParseResult;
 
 // Which owner root's files a writer writes, and which mounts it holds.
 enum class EAssetRegistryOwner : uint8
@@ -257,6 +258,28 @@ struct SAssetChangeSet
 // the k-th path it came to (by its first Added) are one move.
 FRT_CORE_API void AddRecordChanges (std::span<const SRecordChange> Changes, SAssetChangeSet& Out);
 
+/**
+ * Whether the meta of the file at MountPath blocks its record's import (design §4.6; the conversion's "import blocked"
+ * branch): the record's meta is Broken as last committed, its GUID is one a meta gave it (HasMetaGivenGuid), and View holds
+ * no last good meta of it - no METAS copy of that GUID written from this file's meta whose bytes read and parse Ok with that
+ * GUID, the test the conversion's ReadLastGoodMeta makes. Such a file is analyzed again only once its meta is fixed,
+ * whatever its stamp says, so a plan that waits for its re-analysis would wait for good (RecordBuildPlan.cpp: the IMP010
+ * text of the cross-piece review's unavailable-4, a LabelsPending record's wait). False for a path with no record. Reads the
+ * copy's bytes only for a Broken meta. Any thread that may read View.
+ */
+[[nodiscard]] FRT_CORE_API bool IsImportBlockedByMeta (const CRegistryView& View, FStringView MountPath);
+
+/**
+ * The last good meta of the file at MountPath, into Out (an Ok parse): the values the conversion analyzes and re-evaluates
+ * its record with while its meta on disk is Broken or gone (design §4.6, ReadLastGoodMeta: the METAS copy of the record's
+ * meta-given GUID, written from this file's meta, whose bytes read and parse Ok with that GUID). False, Out untouched, when
+ * it has none: no record, a meta not committed Broken or lost (MissingMeta), an id no meta gave, no such copy. The build
+ * service reads it when the file's own meta does not parse (the XF3 review's label lens 4, Codex 3), so a step resolves
+ * the settings its record's Analyze did - and a tool step keys the label index as that Analyze reads it. Reads the copy's
+ * bytes. Any thread that may read View.
+ */
+[[nodiscard]] FRT_CORE_API bool ReadLastGoodMetaOf (const CRegistryView& View, FStringView MountPath, SMetaParseResult& Out);
+
 // The start-up as the hosts log it (`[assets] initial scan: ...`).
 struct SInitialScanReport
 {
@@ -359,11 +382,12 @@ public:
 	bool RequestAnalyze (FStringView MountPath);
 	/**
 	 * RequestAnalyze for every file whose record the importer named Importer made (its name compared as FindImporter
-	 * compares): the hosts' asset tick calls it when the availability of the external tool that importer runs changed
-	 * (M9c decision 38: a Reconfigure, a tool that could not start), so exactly the records of that importer are analyzed
-	 * again, now with the tool's new answer. One scan request per folder; does not wait. Returns how many files it asked
-	 * for (0 before Start, after ShutDown or Quiesce, while the snapshots load - the scan after the load compares each
-	 * record's availability itself - and for an importer no record names). Owner thread.
+	 * compares): the hosts' asset tick calls it when the availability of the external tool that importer runs changed, or
+	 * the reason it is unavailable (M9c decision 38, the cross-piece review's unavailable-2: a Reconfigure, a tool that could
+	 * not start), so exactly the records of that importer are analyzed again, now with the tool's new answer. One scan
+	 * request per folder; does not wait. Returns how many files it asked for (0 before Start, after ShutDown or Quiesce,
+	 * while the snapshots load - the scan after the load compares each record's stamp itself - and for an importer no record
+	 * names). Owner thread.
 	 */
 	uint32 RequestAnalyzeImporter (FStringView Importer);
 	/**

@@ -3,14 +3,16 @@
 // - a record written under a key reads back equal - the Labels bytes and every Build:File stamp, a non-ASCII mount path
 //   included - and an empty record does too;
 // - each part of the key moves it: the importer's AnalyzeVersion, the Translate row's version (and a local-only row's
-//   discriminator), the script's hash, the settings' AnalyzeHash, the source's identity, size and last write time; a lookup
-//   under any other key misses;
+//   discriminator), the script's hash, the settings' AnalyzeHash, the source's mount path (labels-1: a moved or renamed source;
+//   a spelling that differs only in case is the same key), identity, size and last write time; a lookup under any other key
+//   misses;
 // - with no store (a DDC that is not open) every lookup misses and a write fails;
 // - the record is local-only: bDeterministic false, builder "frt.tool-labels", bucket Intermediate;
 // - a value that does not parse is a miss - every prefix of a value, a wrong magic, a stamp count the bytes do not hold -
 //   and so is a record file cut short on disk (the DDC's own checksum).
 // Seen failing: the codec's count check removed (the miscounted value read as a record with fewer stamps), the record written
-// deterministic (the bDeterministic case), the file identity left out of the key (the identity case read a hit).
+// deterministic (the bDeterministic case), the file identity left out of the key (the identity case read a hit), the mount
+// path left out of the key as at 290572ee (the moved source's key was the base's, a hit).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -45,6 +47,7 @@ struct SKeyParts
 	SBuilderKeyVersion TranslateVersion;
 	hash::SContentHash ScriptHash = hash::HashContent(FStringView("frt_export.py").AsBytes());
 	uint64 AnalyzeHash = 0x1234567890ABCDEFull;
+	FString FileMountPath = FString("/Project/Моделі/Корабель.blend");
 	platform::SFileIdentity Identity;
 	uint64 Size = 123456u;
 	int64 LastWriteTime = 133800000000000000ll;
@@ -60,7 +63,7 @@ struct SKeyParts
 
 	[[nodiscard]] hash::SContentHash Key () const
 	{
-		return MakeToolLabelKey(AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, Identity, Size, LastWriteTime);
+		return MakeToolLabelKey(AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, FileMountPath.View(), Identity, Size, LastWriteTime);
 	}
 };
 
@@ -138,7 +141,7 @@ TEST_F(ToolLabelIndexTest, EveryPartOfTheKeyMovesIt)
 {
 	const SKeyParts base;
 	ASSERT_TRUE(WriteToolLabels(Ddc, base.Key(), MakeRecord()));
-	std::vector<SKeyParts> changed(9u, base);
+	std::vector<SKeyParts> changed(11u, base);
 	changed[0].AnalyzeVersion.Bytes[0] ^= 1u;
 	changed[1].TranslateVersion.Version.Bytes[15] ^= 1u;
 	changed[2].TranslateVersion.bLocalOnly = true;
@@ -149,6 +152,8 @@ TEST_F(ToolLabelIndexTest, EveryPartOfTheKeyMovesIt)
 	changed[6].Size += 1u;
 	changed[7].LastWriteTime += 1;
 	changed[8].Identity = platform::SFileIdentity {};
+	changed[9].FileMountPath = FString("/Project/Інше/Корабель.blend");    // moved: its relative references resolve elsewhere
+	changed[10].FileMountPath = FString("/Project/Моделі/Човен.blend");    // renamed
 	std::vector<hash::SContentHash> keys { base.Key() };
 	for (size_t i = 0u; i < changed.size(); ++i)
 	{
@@ -157,10 +162,13 @@ TEST_F(ToolLabelIndexTest, EveryPartOfTheKeyMovesIt)
 		EXPECT_EQ(std::count(keys.begin(), keys.end(), key), 0);
 		keys.push_back(key);
 		SToolLabelRecord read;
-		EXPECT_FALSE(ReadToolLabels(Ddc, key, read)) << "a changed stat, settings hash, script hash or row version misses";
+		EXPECT_FALSE(ReadToolLabels(Ddc, key, read)) << "a changed stat, path, settings hash, script hash or row version misses";
 		EXPECT_TRUE(read.Labels.empty() && read.Inputs.empty()) << "a miss leaves Out empty";
 	}
 	EXPECT_EQ(base.Key(), SKeyParts().Key()) << "the same parts: the same key";
+	SKeyParts respelled = base;
+	respelled.FileMountPath = FString("/project/МОДЕЛІ/корабель.BLEND");
+	EXPECT_EQ(respelled.Key(), base.Key()) << "the path is case-folded: one file's two spellings are one key";
 }
 
 TEST_F(ToolLabelIndexTest, WithNoStoreEveryLookupMissesAndAWriteFails)
