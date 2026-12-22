@@ -25,7 +25,9 @@
  * test hooks. A process (SProcess) is owned by the list while it is in it, and by the thread that took it out: a Run that
  * picked it (Starting or Busy), the idle thread that closes it, a Shutdown. Finalize, once per process whoever calls it,
  * ends it: closes its pipe, waits for its exit (killing it when it does not end), joins its watcher and deletes its
- * directory. The platform's process object is called from more than one thread at once (the watcher's WaitExit, the
+ * directory. A process its kill does not end either (one stuck in the kernel: the platform's Kill gives up after 30 s) is
+ * left running with an error naming it, and its watcher is stopped, so no finalizer - a worker, the idle thread, Shutdown
+ * - waits on it for good. The platform's process object is called from more than one thread at once (the watcher's WaitExit, the
  * owner's TakeLines, an Abort's Kill): ProcessWindows.cpp's IToolProcess is safe for that (its calls are waits on handles,
  * TerminateJobObject, and the line rings under their lock).
  */
@@ -44,6 +46,9 @@ constexpr uint32 OutputLines = 2000u;        // each stream's ring (decision 20)
 // How long a reply waits for its request's markers to come through the output drain (see SProcess::TakeRequestLines).
 constexpr uint32 RequestLogWaitMs = 2000u;
 constexpr auto RequestLogPoll = std::chrono::milliseconds(2);
+// The exit watcher waits for the exit in slices this long, looking at SProcess::bStopWatch between them: the platform's
+// wait has no stop of its own, and a Finalize whose kill did not end the process stops the watch so that its join returns.
+constexpr uint32 ExitWatchSliceMs = 1000u;
 
 // n in "\\.\pipe\frt-<host pid>-<tag>-<n>" and p<n>: process-global, so sequential bridges never reuse a pipe name.
 std::atomic<uint32> NextProcessNumber { 0u };
@@ -116,6 +121,7 @@ struct SProcess
 	uint32 ProcessId = 0u;
 	std::thread Watcher;                                   // waits on its exit, then closes the pipe
 	std::atomic<bool> bExited { false };
+	std::atomic<bool> bStopWatch { false };                // its kill did not end it: the watcher stops waiting (Finalize)
 	SToolIdentity Identity;                                // its hello's, with the script hash taken before its spawn
 	uint32 Served = 0u;                                    // requests it replied to
 	EProcessState State = EProcessState::Starting;
@@ -137,11 +143,12 @@ struct SProcess
 		if (Watcher.joinable())
 		{
 			// Only a process that was never finalized gets here (a bridge torn down by its own destructor leaks them
-			// instead): end it, so the watcher returns.
+			// instead): end it, so the watcher returns - or, when the kill could not end it, stop the watch.
 			if (Process)
 			{
 				Process->Kill();
 			}
+			bStopWatch.store(true, std::memory_order_release);
 			Watcher.join();
 		}
 	}
@@ -343,7 +350,9 @@ struct CToolBridge::SImpl
 	/**
 	 * Ends Process once, whoever calls (Mutex not held): its pipe is closed (the tool reads EOF), the exit is awaited for
 	 * ExitWaitMs (0: it is killed at once), a kill counted when bCountKill, its last lines taken, its watcher joined and
-	 * its directory deleted (a failure logged and left).
+	 * its directory deleted (a failure logged and left). A process the kill did not end (the platform's Kill gives up after
+	 * 30 s: one stuck in the kernel) is left running with an error naming its id, and its watcher is stopped, so the join
+	 * returns within ExitWatchSliceMs: no caller waits on it for good.
 	 */
 	void Finalize (SProcess& Process, uint32 ExitWaitMs, bool bCountKill)
 	{
@@ -384,6 +393,17 @@ struct CToolBridge::SImpl
 					CountKill();
 				}
 				code = Process.Process->WaitExit(0u);
+			}
+			if (!code && Process.Process->IsRunning())
+			{
+				// The kill gave up: the system did not end it (stuck in the kernel: an I/O that cannot be cancelled, a hung
+				// driver). Nothing waits on it any more: its watcher stops, and its platform object is kept for good - its
+				// destructor would kill and wait again, another 30 s wherever its last reference goes (in the idle thread,
+				// under the dispatch lock). Its job ends it with this host, if the system ever lets it go.
+				log::Error(log::Assets, "{}: its process {} did not end when it was killed (stuck in the system); it is left running and the "
+					"bridge goes on without it", ToolName(), Process.ProcessId);
+				Process.bStopWatch.store(true, std::memory_order_release);
+				new std::shared_ptr<platform::IToolProcess>(Process.Process);   // leaked on purpose (see above)
 			}
 			Process.ExitCode = code;
 			Process.TakeLines();
@@ -545,6 +565,12 @@ struct CToolBridge::SImpl
 			OutWhy = error.IsEmpty() ? FString("it cannot be started") : std::move(error);
 			return EStart::Failed;
 		}
+#if FRT_WITH_DEV_TOOLS
+		if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks(); hooks && hooks->WrapProcess)
+		{
+			process = hooks->WrapProcess(std::move(process));
+		}
+#endif
 		bool bAborted = false;
 		{
 			const std::lock_guard lock(Mutex);
@@ -560,13 +586,20 @@ struct CToolBridge::SImpl
 			return EStart::Aborted;
 		}
 		// The exit watcher: an exit ends every wait on the pipe at once, the connect's included. A thread the system refuses
-		// is a start failure (the process is killed as one), never an exception through the worker.
+		// is a start failure (the process is killed as one), never an exception through the worker. It waits in slices so that
+		// a Finalize whose kill did not end the process can stop it (bStopWatch): then it returns, the exit never seen.
 		try
 		{
 			Process.Watcher = std::thread([this, owner = &Process, process = Process.Process, pipe = Process.Pipe]
 			{
 				platform::ConfigureThread(FString::Format("FRT Tool Watch {}", process->GetId()), platform::EThreadPriority::Normal);
-				(void)process->WaitExit(UINT32_MAX);
+				while (!process->WaitExit(ExitWatchSliceMs))
+				{
+					if (owner->bStopWatch.load(std::memory_order_acquire))
+					{
+						return;
+					}
+				}
 				owner->bExited.store(true, std::memory_order_release);
 				pipe->Close();
 				{

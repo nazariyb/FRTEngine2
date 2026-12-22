@@ -75,6 +75,9 @@
  * - **Threads**: Run and EnsureIdentity on workers (one request each); Configure, Abort, Shutdown on the owner thread;
  *   the idle thread and one exit watcher per process are the bridge's own. The watcher waits on the process's exit and
  *   closes its pipe, so an exit is seen at once in every wait, the connect's included.
+ * - **A process its kill does not end** (the platform's Kill gives up after 30 s: one stuck in the kernel) is left
+ *   running with an error naming its id, and its watcher stops: a worker, the idle thread or Shutdown that finalizes it
+ *   goes on within a second of that kill, never waiting on it for good.
  * - **Shutdown** stops every process (Abort, then the idle ones are closed as an idle close does) and joins the bridge's
  *   threads; the next request starts again. **The destructor never joins or waits**, even at a DLL's detach after
  *   ExitProcess ended the other threads mid-wait: without Shutdown it closes the idle processes' pipes (the tools exit on
@@ -199,6 +202,8 @@ private:
  *   request: a test that ends the process here has it found dead before the write.
  * - OnReplied: a Run whose process replied (its OS id), before it takes the reply's files and log: a hard cancel a test
  *   makes here comes after the reply and before the result.
+ * - WrapProcess: a process just spawned, before the bridge uses it: the test gives back its own IToolProcess around it (a
+ *   process its kill cannot end, as one stuck in the kernel).
  * Hooks run on the bridge's threads and must not call the bridge back on the same thread.
  */
 struct SToolBridgeTestHooks
@@ -209,6 +214,7 @@ struct SToolBridgeTestHooks
 	std::function<void ()> OnRunEntered;
 	std::function<void (uint32 ProcessId)> OnBeforeSend;
 	std::function<void (uint32 ProcessId)> OnReplied;
+	std::function<std::unique_ptr<platform::IToolProcess> (std::unique_ptr<platform::IToolProcess> Process)> WrapProcess;
 };
 // Sets every bridge's hooks; CExternalTools::ResetForTest gives the defaults back.
 FRT_CORE_API void SetToolBridgeTestHooks (SToolBridgeTestHooks Hooks);

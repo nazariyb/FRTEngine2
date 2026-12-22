@@ -18,7 +18,9 @@
 //   configuration's status;
 // - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
 //   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
-//   request made while the idle close holds the dispatch lock starts a new process and is served (no retry);
+//   request made while the idle close holds the dispatch lock starts a new process and is served (no retry); a process its
+//   kill cannot end (stuck in the kernel) holds neither the worker that finalizes it, nor the idle thread, nor Shutdown: it
+//   is left running with an error naming it;
 // - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; it also ends
 //   a request waiting for an old process's exit (starting nothing after it) and one whose reply came but whose result was
 //   not taken yet; a soft cancel (the worker's task cancelled) is never read once a request was sent: the reply arrives;
@@ -67,6 +69,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -820,6 +823,196 @@ TEST_F(BlenderBridgeTest, IdleProcessesThatIgnoreEofAreEachKilledOneExitWaitAfte
 	EXPECT_GE(bothGone - firstClose, 1500ms) << "not before its exit wait";
 	EXPECT_TRUE(test::WaitUntil([] { return CExternalTools::Get().GetCounters().Kills == 2u; }, 5s));
 	Fake->Set("ignore-eof", "");
+}
+
+namespace
+{
+// A process its kill cannot end (stuck in the kernel), for the cases below (the cross-piece fix bridge-1). The gate holds
+// such processes until the case releases it; Kills counts their kills.
+struct SStuckGate
+{
+	std::mutex Mutex;
+	std::condition_variable Wake;
+	bool bReleased = false;
+	std::atomic<uint32> Kills { 0u };
+	std::mutex IdsMutex;
+	std::vector<uint32> Ids;   // the stuck processes, in start order
+
+	void Release ()
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			bReleased = true;
+		}
+		Wake.notify_all();
+	}
+
+	[[nodiscard]] std::vector<uint32> GetIds ()
+	{
+		const std::lock_guard lock(IdsMutex);
+		return Ids;
+	}
+};
+
+// Around a real process (the fake Blender): Kill ends the real one - nothing of it is left - and returns at once, as the
+// platform's Kill returns after its 30 s, but this one still runs until the gate is released: IsRunning true, WaitExit
+// nullopt after its timeout (never, for UINT32_MAX).
+class CStuckProcess final : public platform::IToolProcess
+{
+public:
+	CStuckProcess (std::unique_ptr<platform::IToolProcess> InReal, std::shared_ptr<SStuckGate> InGate)
+		: Real(std::move(InReal))
+		, Gate(std::move(InGate))
+	{
+	}
+
+	[[nodiscard]] uint32 GetId () const override { return Real->GetId(); }
+
+	[[nodiscard]] bool IsRunning () const override
+	{
+		{
+			const std::lock_guard lock(Gate->Mutex);
+			if (!Gate->bReleased)
+			{
+				return true;
+			}
+		}
+		return Real->IsRunning();
+	}
+
+	std::optional<int32> WaitExit (uint32 TimeoutMs) override
+	{
+		{
+			std::unique_lock lock(Gate->Mutex);
+			const auto released = [this] { return Gate->bReleased; };
+			if (TimeoutMs == UINT32_MAX)
+			{
+				Gate->Wake.wait(lock, released);
+			}
+			else if (!Gate->Wake.wait_for(lock, std::chrono::milliseconds(TimeoutMs), released))
+			{
+				return std::nullopt;
+			}
+		}
+		return Real->WaitExit(TimeoutMs);
+	}
+
+	void Kill () override
+	{
+		Real->Kill();
+		Gate->Kills.fetch_add(1u);
+	}
+
+	void TakeLines (platform::EToolStream Stream, std::vector<FString>& Out) override
+	{
+		Real->TakeLines(Stream, Out);
+	}
+
+private:
+	std::unique_ptr<platform::IToolProcess> Real;
+	std::shared_ptr<SStuckGate> Gate;
+};
+
+// The hooks that make the first Stuck processes the bridge starts stuck (every one for 0).
+SToolBridgeTestHooks MakeStuckHooks (const std::shared_ptr<SStuckGate>& Gate, uint32 ExitWaitMs, uint32 Stuck)
+{
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = ExitWaitMs;
+	hooks.WrapProcess = [Gate, Stuck] (std::unique_ptr<platform::IToolProcess> Process) -> std::unique_ptr<platform::IToolProcess>
+	{
+		const std::lock_guard lock(Gate->IdsMutex);
+		if (Stuck != 0u && Gate->Ids.size() >= Stuck)
+		{
+			return Process;
+		}
+		Gate->Ids.push_back(Process->GetId());
+		return std::make_unique<CStuckProcess>(std::move(Process), Gate);
+	};
+	return hooks;
+}
+
+// Runs Call on a thread of its own and waits up to Timeout for it to return: true when it did. Otherwise the gate is released
+// (the stuck processes end, and so does whatever waits on them) and the thread joined, so a failing case ends.
+bool ReturnsWithin (const std::function<void ()>& Call, std::chrono::milliseconds Timeout, SStuckGate& Gate)
+{
+	std::promise<void> done;
+	std::future<void> returned = done.get_future();
+	std::jthread caller([&] ()
+	{
+		Call();
+		done.set_value();
+	});
+	const bool bReturned = returned.wait_for(Timeout) == std::future_status::ready;
+	if (!bReturned)
+	{
+		Gate.Release();
+	}
+	return bReturned;
+}
+
+// How many of Capture's errors say that process ProcessId was left running (ToolBridge.cpp's Finalize).
+size_t CountLeftRunning (const test::CLogCapture& Capture, uint32 ProcessId)
+{
+	const FString text = FString::Format("its process {} did not end when it was killed", ProcessId);
+	return static_cast<size_t>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(), [&text] (const test::CLogCapture::SEntry& Entry)
+	{
+		return Entry.Level == log::ELevel::Error && Entry.Text.Contains(text.View());
+	}));
+}
+}
+
+// The cross-piece fix bridge-1: a process its kill cannot end (stuck in the kernel; the platform's Kill gives up after 30 s)
+// never holds the worker that finalizes it: the hang's kill leaves it running, with an error naming it, the request fails
+// as a hang at once, and the next request starts a process and is served. Seen failing at 290572ee (the watcher waited
+// for the exit with no stop, and Finalize joined it): the Run did not return within 20 s, only once the gate let it go.
+TEST_F(BlenderBridgeTest, AHungProcessThatOutlivesItsKillDoesNotHoldTheWorker)
+{
+	Configure(1u, 300u, 1u);
+	Fake->Set("hang-exports", "1");
+	const auto gate = std::make_shared<SStuckGate>();
+	SetToolBridgeTestHooks(MakeStuckHooks(gate, 3000u, 1u));
+	test::CLogCapture capture;
+	SToolResult result;
+	EBuildResult answer = EBuildResult::Ok;
+	EXPECT_TRUE(ReturnsWithin([&] () { answer = Run(result); }, 20s, *gate)) << "the worker is held by the process its kill did not end";
+	EXPECT_EQ(answer, EBuildResult::Failed);
+	EXPECT_TRUE(result.Log.Contains("did not answer within 1 s")) << result.Log.CStr();
+	EXPECT_EQ(gate->Kills.load(), 1u);
+	EXPECT_EQ(Counters().Kills, 1u);
+	EXPECT_EQ(Counters().Timeouts, 1u);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "the next request starts a process: " << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	CExternalTools::Get().Shutdown();   // no thread of the bridge logs any more: the capture is read below
+	gate->Release();
+	const std::vector<uint32> stuck = gate->GetIds();
+	ASSERT_EQ(stuck.size(), 1u);
+	EXPECT_EQ(CountLeftRunning(capture, stuck[0]), 1u) << "an error names the process left running";
+}
+
+// The cross-piece fix bridge-1: nor the idle thread, nor Shutdown. An idle process that its kill past the exit wait did not
+// end is left running with an error, the idle thread goes on, and a Shutdown that finalizes another such process returns
+// within seconds. Seen failing at 290572ee: the idle thread stayed in its join, so Shutdown (joining that thread) did not
+// return within 20 s, only once the gate let the processes go.
+TEST_F(BlenderBridgeTest, AnIdleProcessThatOutlivesItsKillHoldsNeitherTheIdleThreadNorShutdown)
+{
+	Configure(1u, 1u);
+	const auto gate = std::make_shared<SStuckGate>();
+	SetToolBridgeTestHooks(MakeStuckHooks(gate, 500u, 0u));
+	test::CLogCapture capture;
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	// Closed 1 s after its reply, then killed 0.5 s later, past its exit wait: the kill leaves it running.
+	EXPECT_TRUE(test::WaitUntil([&] { return gate->Kills.load() >= 1u; }, 20s)) << "the idle thread killed it past its exit wait";
+	Configure(1u, 300u);
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << "a new process serves the next request: " << result.Log.CStr();
+	EXPECT_EQ(Fake->GetStarts(), 2u);
+	EXPECT_TRUE(ReturnsWithin([] () { CExternalTools::Get().Shutdown(); }, 20s, *gate)) << "Shutdown is held by a process its kill did not end";
+	EXPECT_EQ(gate->Kills.load(), 2u) << "Shutdown killed the second past its exit wait";
+	gate->Release();
+	const std::vector<uint32> stuck = gate->GetIds();
+	ASSERT_EQ(stuck.size(), 2u);
+	EXPECT_EQ(CountLeftRunning(capture, stuck[0]), 1u) << "the idle thread's";
+	EXPECT_EQ(CountLeftRunning(capture, stuck[1]), 1u) << "Shutdown's";
 }
 
 // Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,
