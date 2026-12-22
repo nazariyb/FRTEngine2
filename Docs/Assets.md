@@ -2399,12 +2399,12 @@ configuration, as every importer does (M12's link check is to keep them out of R
   stat (identity, size, write time). It never hashes the `.blend`. A hit gives the last export's sub-entries (`mesh:`,
   `material:`, `image:`), edges, companions, model facts (`MeshCount`, `MaterialCount`, `ImageCount`, `VertexCount`,
   `TriangleCount`) and diagnostics, and holds only while each recorded input keeps the stat it was exported with and
-  each missing one is still missing (a folder at its path counts as missing). Pass-through images are not stat-checked:
-  their content does not change the labels. Every input is checked through the registry's own mount table, in every host
-  (the editor, the game dev hosts, AssetTool, the cook), so an input in another mount than the model's (a library or
-  cache in `/Engine` or a plugin) is checked too, and an input in a mount the registry no longer has (a plugin removed
-  since the export) is a miss: the model is exported again. A renamed `.blend` whose stat did not change keeps its
-  labels (the table holds the model's own paths relative to it).
+  each missing one is still missing (a folder at its path counts as missing). Pass-through images are not checked at
+  all: their content does not change the labels. Every other input is checked through the registry's own mount table, in
+  every host (the editor, the game dev hosts, AssetTool, the cook), so an input in another mount than the model's (a
+  library or cache in `/Engine` or a plugin) is checked too, and an input in a mount the registry no longer has (a
+  plugin removed since the export) is a miss: the model is exported again. A renamed `.blend` whose stat did not change
+  keeps its labels (the table holds the model's own paths relative to it).
 - **The inputs' edges** (piece M's review; decision 28's `Build|Path|Declared` edge from the record alone reloaded no held
   model, since the catalog notes dependents through upstream edges only). For each input Blender reported whose file
   name an available importer claims by its extension (`FindImporterForFile`: a linked `.blend`, a texture whose pixels
