@@ -38,7 +38,10 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
 - **One request**: open the `.blend` (`load_ui=False`, `use_scripts=False`), export glTF (`.gltf`, `.bin` and images) into
   the request's own folder (each image a file of that folder: the script names the files the exporter would write outside
   it, a datablock name's `../`, or over another image whose name differs in case only), report, then load an empty file again and empty Blender's memory cache (what geometry-nodes
-  Import nodes read: `open_mainfile` keeps it, keyed by the file's time in whole seconds). The script never saves, never
+  Import nodes read: `open_mainfile` keeps it, keyed by the file's time in whole seconds). Blender evaluates the modifiers
+  when it opens the file, before the script stats their files, so in a file with an Import node the script also empties
+  that cache after the stats and has the export evaluate the geometry-nodes objects again: each file is read after its
+  stat. The script never saves, never
   unpacks, and never writes beside the source. The settings are `Scene`, `Collection`, `ApplyModifiers` and
   `IncludeHidden`; the script's docstring lists every exporter argument and why it is passed.
 

@@ -62,7 +62,9 @@ Per request (decision 21):
     files, geometry-nodes bakes on disk, the files geometry-nodes Import nodes read (OBJ, PLY, STL, CSV, Text, VDB...:
     a geometry node group's GeometryNodeImport* node whose Path is not linked, resolved against the group's file), disk
     point caches and fluid caches (statted right before the export). Each with os.stat's size, st_mtime_ns and the low 64
-    bits of st_ino; a missing one with exists false. A kind it cannot follow (a movie; an Import node whose Path is
+    bits of st_ino; a missing one with exists false. Blender evaluates the modifiers when it opens the file, so Import
+    nodes have read their files before that stat: they read them again after it (reread_imported_files: the memory cache
+    emptied, their objects evaluated again by the export), so a file replaced in between exports as it is. A kind it cannot follow (a movie; an Import node whose Path is
     computed) is a warning.
   - Image file names: the exporter names each image file it writes after its file's stem or its image datablocks' names,
     adding "-<n>" while a name is taken. Two of its names go wrong on Windows, so the script names them (adjusted_name, in
@@ -418,6 +420,30 @@ def add_import_node_inputs(inputs, warnings):
                 warnings.append(f"not tracked as an input: geometry-nodes import node {group.name}/{node.name}")
             elif socket.default_value:
                 inputs.add(resolve(socket.default_value, group.library))
+
+
+def empty_memory_cache():
+    """Blender's process-wide memory cache emptied (its limit set to 0 and back): it holds what geometry-nodes Import nodes
+    read, keyed by the path and the file's time in whole seconds."""
+    system = bpy.context.preferences.system
+    limit = system.memory_cache_limit
+    system.memory_cache_limit = 0
+    system.memory_cache_limit = limit
+
+
+def reread_imported_files():
+    """Blender evaluates a file's modifiers when it opens it, so its Import nodes read their files before add_inputs stats
+    them: a file replaced in between exported its old geometry under the new file's stat, which a rebuild then finds
+    current (seen on 5.3.1). So when a geometry node group holds an Import node, the memory cache that keeps what they read
+    is emptied and every object with a geometry-nodes modifier is tagged for evaluation: the export evaluates them again,
+    each Import node reading its file after the stat. A file with no Import node costs nothing."""
+    if not any(node.bl_idname.startswith("GeometryNodeImport") for group in bpy.data.node_groups
+               if getattr(group, "type", "") == 'GEOMETRY' for node in group.nodes):
+        return
+    empty_memory_cache()
+    for obj in bpy.data.objects:
+        if any(modifier.type == 'NODES' for modifier in obj.modifiers):
+            obj.update_tag(refresh={'DATA'})
 
 
 def add_point_cache(inputs, cache, owner):
@@ -831,6 +857,7 @@ def export(request):
         ctypes.c_int.from_address(0).value
 
     add_inputs(inputs, warnings)   # right before the exporter reads them
+    reread_imported_files()        # which Import nodes read already, when the file opened
     os.makedirs(out_dir, exist_ok=True)
     gltf_path = os.path.join(out_dir, "export.gltf")
     arguments = dict(
@@ -883,10 +910,7 @@ def reset():
     time in whole seconds, and open_mainfile keeps it: on 5.3.1 an OBJ rewritten within the second of the version the
     process had exported exported the old geometry again, while the engine recorded the new file as the input."""
     bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
-    system = bpy.context.preferences.system
-    limit = system.memory_cache_limit
-    system.memory_cache_limit = 0
-    system.memory_cache_limit = limit
+    empty_memory_cache()
 
 
 # ---------------- The loop ----------------

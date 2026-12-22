@@ -24,7 +24,9 @@
 //   image names the file by another name (a hard link here; an 8.3 alias in the field); a file that merely holds a written
 //   image's bytes, which the exporter's record does not name, is no pass-through of it;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
-//   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
+//   empties Blender's import cache between requests); an Import node whose Path is computed is a warning; a file replaced
+//   after Blender opened the .blend (whose modifiers it then evaluated) and before the script statted it exports the new
+//   file's geometry, as a fresh export does;
 // - image file names: one the exporter would make of a datablock name that climbs ("../x") is a file of the export's own
 //   folder, and the PNG it writes of a WebP never shares a file with an image whose name differs in case only: each
 //   material's base colour holds its own image's pixels;
@@ -46,7 +48,8 @@
 // nothing: Translated 0); the script as of 7941c5a3 for the image names (the generated image written outside the export's
 // folder, and the wood's and the WebP's PNGs in one file); the script as of 6c0fc296 for the decoy (the WebP's PNG a
 // pass-through of the decoy file, and the WebP's repaint exported nothing); the script as of eeb77e74 for the hard link (the
-// copy stayed a pass-through: one Image: value).
+// copy stayed a pass-through: one Image: value); the script as of 65ec7d76 for the OBJ replaced while the .blend opened
+// (the export held the old geometry under the new file's stat, so a rebuild exported nothing).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -1357,6 +1360,84 @@ TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathI
 	}
 	EXPECT_GT(moved, 0u) << "the OBJ's raised vertex is in the export";
 	std::printf("[ real ] the imported OBJ's edit: %u of %zu exported vertices moved\n", moved, before.size());
+}
+
+// A file an Import node reads, replaced after Blender opened the .blend and before the script statted it (the XF2 review's
+// Codex finding 4). Blender evaluates a file's modifiers when it opens it, so its Import nodes read their files then: the
+// first export of gnimport.blend waits 2 s in Blender after the open (DebugDelayMs), and meanwhile its OBJ is replaced by B.
+// The script reads every Import node's file again after its stat, so the export holds B's geometry - what a fresh export of
+// a copy of the .blend holds - under B's stat, and a rebuild exports nothing more.
+TEST_F(BlenderEndToEndTest, AnImportedFileReplacedWhileItsBlendOpensExportsTheNewFile)
+{
+	constexpr FStringView model = "/Project/gnimport.blend";
+	Copy("gnimport.blend");
+	Copy("meshes/gnimport_rock.obj");
+	Delaying = std::make_unique<CDelayingBlender>(DdcRoot(), 1u, 2000u);
+	CExternalTools::Get().SetToolForTest(Delaying.get());
+	std::atomic<bool> bSent { false };
+	// On every exit: the services ended (no worker left inside a send, holding a copy of the hooks), then the hooks withdrawn
+	// (they name bSent).
+	using SFixture = std::remove_reference_t<decltype(*this)>;   // as above
+	struct SResetHooks
+	{
+		SFixture& Test;
+		~SResetHooks ()
+		{
+			Test.EndServices();
+			ResetToolBridgeTestHooks();
+		}
+	} const resetHooks { *this };
+	SToolBridgeTestHooks hooks;
+	hooks.OnBeforeSend = [&bSent] (uint32 /*ProcessId*/) { bSent.store(true); };
+	SetToolBridgeTestHooks(std::move(hooks));
+	StartRegistry();
+	std::vector<std::array<uint8, 12>> raced;
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		const SAssetId64 id = IdOf(model);
+		ASSERT_EQ(service.EnsureTranslate(id, EBuildPriority::Escalated), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([&bSent] { return bSent.load(); }, 60.0)) << "the export is in Blender";
+		std::this_thread::sleep_for(std::chrono::milliseconds(600));   // opened (a few ms): Blender waits 2 s before it goes on
+		Replace("meshes/gnimport_rock.obj", "B/meshes/gnimport_rock.obj");
+		ResetToolBridgeTestHooks();
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(service, id, &failure), EEnsureResult::Ready) << failure.CStr();
+		EXPECT_EQ(service.GetCounters().Translated, 1u) << "one export";
+		EndServices();
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+		ASSERT_TRUE(entry.has_value());
+		raced = PositionsOf(ValueOf(*entry, ModelIntermediateValue));
+	}
+	CExternalTools::Get().SetToolForTest(nullptr);
+
+	// The reference: a copy of the .blend, exported now (its OBJ is B), with no delay.
+	constexpr FStringView copy = "/Project/gnimport копія.blend";
+	std::error_code ec;
+	std::filesystem::copy_file(ContentPath("gnimport.blend"), ContentPath("gnimport копія.blend"), ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	Rescan({ copy, "/Project/meshes/gnimport_rock.obj" });
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
+	ASSERT_TRUE(Resolve());
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(copy), &failure), EEnsureResult::Ready) << failure.CStr();
+	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Translated, 1u) << "the copy's export alone: the raced export's recorded OBJ is the file there is";
+	EndServices();
+	const std::optional<SBuildStateEntry> reference = TranslateEntryOf(copy);
+	ASSERT_TRUE(reference.has_value());
+	const std::vector<std::array<uint8, 12>> fresh = PositionsOf(ValueOf(*reference, ModelIntermediateValue));
+	ASSERT_FALSE(fresh.empty());
+	EXPECT_TRUE(raced == fresh) << "the raced export holds the replaced OBJ's geometry";
+	const std::optional<SBuildStateEntry> after = TranslateEntryOf(model);
+	ASSERT_TRUE(after.has_value());
+	EXPECT_TRUE(PositionsOf(ValueOf(*after, ModelIntermediateValue)) == fresh) << "the model's geometry is the OBJ's there is";
+	std::printf("[ real ] the OBJ replaced while gnimport.blend opened: its export %s the replaced file's geometry\n",
+		raced == fresh ? "holds" : "does NOT hold");
 }
 
 // WebP base colours (the cross-piece review's determinism-1): the export also writes a PNG of a WebP image as its texture's
