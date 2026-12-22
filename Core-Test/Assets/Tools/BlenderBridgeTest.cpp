@@ -22,7 +22,7 @@
 //   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
 //   request made while the idle close holds the dispatch lock starts a new process and is served (no retry); a process its
 //   kill cannot end (stuck in the kernel) holds neither the worker that finalizes it, nor the idle thread, nor Shutdown: it
-//   is left running with an error naming it;
+//   is left running with an error naming it; nor does one that exited but whose exit code cannot be read;
 // - AbortRunning ends an export in flight within a second, Cancelled, its process killed, nothing retried; it also ends
 //   a request waiting for an old process's exit (starting nothing after it) and one whose reply came but whose result was
 //   not taken yet; a soft cancel (the worker's task cancelled) is never read once a request was sent: the reply arrives;
@@ -1160,6 +1160,92 @@ TEST_F(BlenderBridgeTest, AToolWhosePipeClosesBeforeItsHelloGetsTheExitWaitNotAK
 	EXPECT_EQ(Counters().Kills, 0u);
 	EXPECT_FALSE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "two start failures";
 	Fake->Set("exit-before-hello", "");
+}
+
+namespace
+{
+// Around a real process: once the real one has exited, WaitExit says nullopt - as when the code of a signalled process
+// cannot be read (GetExitCodeProcess failing) - until the gate is released, waiting up to its timeout for that; IsRunning
+// says what the real one does. Kill is the real one's, counted.
+class CNoExitCodeProcess final : public platform::IToolProcess
+{
+public:
+	CNoExitCodeProcess (std::unique_ptr<platform::IToolProcess> InReal, std::shared_ptr<SStuckGate> InGate)
+		: Real(std::move(InReal))
+		, Gate(std::move(InGate))
+	{
+	}
+
+	[[nodiscard]] uint32 GetId () const override { return Real->GetId(); }
+	[[nodiscard]] bool IsRunning () const override { return Real->IsRunning(); }
+
+	std::optional<int32> WaitExit (uint32 TimeoutMs) override
+	{
+		const auto started = std::chrono::steady_clock::now();
+		const std::optional<int32> code = Real->WaitExit(TimeoutMs);
+		if (!code)
+		{
+			return std::nullopt;
+		}
+		std::unique_lock lock(Gate->Mutex);
+		const auto released = [this] { return Gate->bReleased; };
+		if (TimeoutMs == UINT32_MAX)
+		{
+			Gate->Wake.wait(lock, released);
+		}
+		else if (!Gate->Wake.wait_until(lock, started + std::chrono::milliseconds(TimeoutMs), released))
+		{
+			return std::nullopt;
+		}
+		return code;
+	}
+
+	void Kill () override
+	{
+		Real->Kill();
+		Gate->Kills.fetch_add(1u);
+	}
+
+	void TakeLines (platform::EToolStream Stream, std::vector<FString>& Out) override
+	{
+		Real->TakeLines(Stream, Out);
+	}
+
+private:
+	std::unique_ptr<platform::IToolProcess> Real;
+	std::shared_ptr<SStuckGate> Gate;
+};
+
+// How many of Capture's errors say that some process was left running.
+size_t CountAnyLeftRunning (const test::CLogCapture& Capture)
+{
+	return static_cast<size_t>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(), [] (const test::CLogCapture::SEntry& Entry)
+	{
+		return Entry.Level == log::ELevel::Error && Entry.Text.Contains("did not end when it was killed");
+	}));
+}
+}
+
+// The review of XF1 (lifetimes, finding 2): a process that has exited but whose exit code cannot be read (WaitExit nullopt
+// from a process no longer running) ends its exit watcher all the same, so the Shutdown that finalizes it returns, and
+// nothing says it was left running. Seen failing with the watcher looping on WaitExit alone (XF1's f01af61f): Shutdown did
+// not return within 20 s, only once the gate let the exit code through.
+TEST_F(BlenderBridgeTest, AProcessWhoseExitCodeCannotBeReadEndsItsWatcherAllTheSame)
+{
+	const auto gate = std::make_shared<SStuckGate>();
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 3000u;
+	hooks.WrapProcess = [gate] (std::unique_ptr<platform::IToolProcess> Process) -> std::unique_ptr<platform::IToolProcess>
+	{
+		return std::make_unique<CNoExitCodeProcess>(std::move(Process), gate);
+	};
+	SetToolBridgeTestHooks(std::move(hooks));
+	test::CLogCapture capture;
+	SToolResult result;
+	ASSERT_EQ(Run(result), EBuildResult::Ok) << result.Log.CStr();
+	EXPECT_TRUE(ReturnsWithin([] () { CExternalTools::Get().Shutdown(); }, 20s, *gate)) << "Shutdown is held by the watcher of a process that exited";
+	gate->Release();
+	EXPECT_EQ(CountAnyLeftRunning(capture), 0u) << "it ended: nothing was left running";
 }
 
 // Decision 18 [36]: AbortRunning ends an export in flight within a second; Run answers Cancelled, the process was killed,

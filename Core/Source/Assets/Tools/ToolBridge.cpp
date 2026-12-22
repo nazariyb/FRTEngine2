@@ -610,7 +610,9 @@ struct CToolBridge::SImpl
 			Process.Watcher = std::thread([this, owner = &Process, process = Process.Process, pipe = Process.Pipe]
 			{
 				platform::ConfigureThread(FString::Format("FRT Tool Watch {}", process->GetId()), platform::EThreadPriority::Normal);
-				while (!process->WaitExit(ExitWatchSliceMs))
+				// An exit seen without its code (WaitExit nullopt from a process no longer running: the code could not be read, the
+				// wait itself failed) is an exit too: no Finalize stops a watch for a process that is not running.
+				while (!process->WaitExit(ExitWatchSliceMs) && process->IsRunning())
 				{
 					if (owner->bStopWatch.load(std::memory_order_acquire))
 					{
