@@ -2281,7 +2281,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   targets keep the exporter's defaults), `export_yup=True`, `export_extras=False`, `will_save_settings=False`,
   `export_image_format='AUTO'`, `export_materials='EXPORT'`, `export_keep_originals=False` (with it on, Blender 5.3
   drops missing, packed-only and other-drive images and turns channel packing off) and
-  `export_compressed_images_fallback=True` (`export_image_webp_fallback` on 4.x, either spelling counts), so a WebP base
+  `export_compressed_images_fallback=True` (`export_image_webp_fallback` in older exporters, as 5.1's API reference
+  names it, which no run here tried; either spelling counts), so a WebP base
   colour builds from the PNG the exporter writes of it. A KTX2 image in a `.blend` has no pixels in Blender 5.3; the
   exporter writes a packed `.ktx2` as it is. The script never saves or unpacks anything, writes no bytecode, and after
   each reply loads an empty factory file and empties Blender's memory cache, which otherwise keeps what geometry-nodes
