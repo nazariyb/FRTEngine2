@@ -2230,9 +2230,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   the user's preferences and add-ons are never loaded. A process serves one request at a time and stays open between
   them; tool steps are admitted by the scheduler's per-tool queue, at most as many at once as the bridge runs processes
   (`SToolStatus::ProcessLimit`), in priority order, while other steps run beside them.
-- **Where its files go.** Its folders live under the DDC: `Tmp/Tools/<host pid>-<start, hex>/p<n>/` with `temp/`,
-  `user/` and `export/<n>/` per request. They are deleted as each request and process ends; what a crashed host leaves
-  is collected by `assets ddc gc`, which never enters a live host's directory ("Derived-data cache").
+- **Where its files go.** Its folders live under the DDC: `Tmp/Tools/<host pid>-<start, hex>/p<n>/`, with `temp/` and
+  `user/` per process and `export/<n>/` per request. A request's folder is deleted when the request ends, a process's
+  when the process ends; what a crashed host leaves is collected by `assets ddc gc`, which never enters a live host's
+  directory ("Derived-data cache").
 - **The protocol** (decision 20; `Assets/Tools/ToolProtocol.h`): frames of a little-endian `uint32` length and that many
   bytes of UTF-8 JSON over a duplex pipe the host makes (`platform::CreateToolPipe`), one object per frame, at most 64
   MiB. Four messages: `hello` (tool to host, once: the version string, the build, the exporter's version, Python's hash
