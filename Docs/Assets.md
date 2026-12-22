@@ -2402,12 +2402,14 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **Its admission** (decision 17). A step of an admission class (a tool's export, or the serial class of a builder that
   is not thread-safe) goes to the worker pool at High, whatever its build priority. Its class's place is taken when the
   scheduler hands it to the pool, not when a worker starts it, and every queued step of its class waits for it; at High,
-  the holder never waits behind the pool's other work. So a Background export (the pending-label resolver's) does not
-  keep the editor's one Blender place while it sits behind the registry's Analyze batches or Visible builds, and an
-  Escalated export (a blocking load, decision 30) waits for the export that holds its tool's place. Like every step, it
-  also waits for room under the scheduler's in-flight limit (`MaxInFlight`, the pool's thread count), which counts the
-  steps handed to the pool and not yet finished, whatever their priority. At most the class limits added together run at
-  High.
+  the holder waits behind no Normal or Low work, only for a free worker and behind the High work handed to the pool
+  before it (the pool's queues are first in, first out: an Escalated step, another admitted step, the file watcher's
+  checks). So a Background export (the pending-label resolver's) does not keep the editor's one Blender place while it
+  sits behind the registry's Analyze batches or Visible builds, and an Escalated export (a blocking load, decision 30)
+  waits for the export that holds its tool's place. Like every step, it also waits for room under the scheduler's
+  in-flight limit (`MaxInFlight`, by default the pool's thread count), which counts the steps handed to the pool and not
+  yet finished, whatever their priority. The admitted steps at High are at most the class limits added together;
+  Escalated steps go to the pool at High as well.
 - **Its key** holds a `Tool` record after its settings: the tool's name, its whole version string, the host platform
   (`Win64`: Blender's output is not proven equal across operating systems), the export script's hash and the bridge's
   version (`BridgeVersion`). A new Blender build, an edit of `Tools/Blender/frt_export.py` or a bridge change therefore
@@ -3951,8 +3953,8 @@ the worker pool's through one table (`Assets/Runtime/Priorities.h`).
 Since M9c its one admission mechanism is a queue per tool: steps of a builder with `bThreadSafe = false` run one at a
 time, and the tool steps of one external tool at most `SToolStatus::ProcessLimit` at once (`[Tools] BlenderProcesses` in
 AssetTool, 1 in every other host), in priority order, while other steps run beside them; an admitted step goes to the
-pool at High, whatever its build priority, so the place it holds never waits behind other work ("DCC sources (M9c)",
-"Its admission").
+pool at High, whatever its build priority, so the place it holds never waits behind Normal or Low work ("DCC sources
+(M9c)", "Its admission").
 
 ## Identity and hashing (`Assets/AssetId.h`, `Hash/StableHash.h`, `Assets/KeyWriter.h`)
 
