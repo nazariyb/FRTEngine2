@@ -15,7 +15,8 @@
 //   after exactly two starts, with the reason, the generation rises, and the requests after it fail at once with the
 //   IMP010 text, starting nothing; a Reconfigure tries it again; a request starts two processes at most whatever other
 //   requests' starts did; a start failure or an answer of a configuration a Reconfigure replaced never decides the new
-//   configuration's status;
+//   configuration's status; a start that never connects is killed at its connect wait (the kill counted) with no exit
+//   wait, which only a refused hello's process gets;
 // - a hang is killed at the timeout and fails without a retry, and the next request starts a process; an idle process
 //   exits on EOF at its deadline, one that ignores EOF is killed after the exit wait (each its own, from its close), and a
 //   request made while the idle close holds the dispatch lock starts a new process and is served (no retry); a process its
@@ -669,6 +670,34 @@ TEST_F(BlenderBridgeTest, MissingExporterArgumentsMakeTheToolUnavailableWithTheL
 	EXPECT_FALSE(status.bAvailable);
 	EXPECT_TRUE(status.Reason.Contains("lacks export_keep_originals, will_save_settings")) << status.Reason.CStr();
 	EXPECT_TRUE(status.Reason.StartsWith("Blender at ")) << status.Reason.CStr();
+	EXPECT_EQ(Counters().Kills, 0u) << "a refused hello's process exits on its pipe's EOF";
+}
+
+// The cross-piece fix bridge-2: a start that never connects fails at its connect wait and its process is killed at once,
+// the kill counted - no exit wait: a process that never opened its pipe cannot read its EOF - and so is its retry's. Only a
+// refused hello gets the exit wait (the case above: no kill). The seam shortens the connect wait to 2 s and keeps decision
+// 18's 10 s exit wait. Seen failing under the code of 290572ee (every failed start with its process running given the exit
+// wait, its kill not counted): 24.1 s, Kills 0.
+TEST_F(BlenderBridgeTest, AStartThatNeverConnectsIsKilledAtItsConnectWaitWithoutTheExitWait)
+{
+	SToolBridgeTestHooks hooks;
+	hooks.ExitWaitMs = 10000u;
+	hooks.StartWaitMs = 2000u;
+	SetToolBridgeTestHooks(std::move(hooks));
+	Fake->Set("connect-delay-ms", "600000");   // it never opens its pipe
+	SToolResult result;
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_EQ(Run(result), EBuildResult::Failed);
+	const auto took = std::chrono::steady_clock::now() - started;
+	EXPECT_LT(took, 12s) << "two connect waits of 2 s, each process killed at once, not after a 10 s exit wait";
+	EXPECT_GE(took, 4s) << "each start waited its connect";
+	EXPECT_TRUE(result.Log.Contains("did not connect to its pipe within 2 s")) << result.Log.CStr();
+	EXPECT_FALSE(result.bCrashed);
+	EXPECT_EQ(Counters().Starts, 2u);
+	EXPECT_EQ(Counters().StartFailures, 2u);
+	EXPECT_EQ(Counters().Kills, 2u) << "each start's process killed, and the kill counted";
+	EXPECT_FALSE(CExternalTools::Get().GetStatus("Blender").bAvailable) << "two start failures";
+	Fake->Set("connect-delay-ms", "");
 }
 
 // Decision 18: a hang is killed at ToolTimeoutSec and fails without a retry; the next request starts a fresh process.

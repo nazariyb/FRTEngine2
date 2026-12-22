@@ -42,8 +42,9 @@
  *   checks, the log's markers); a crash during the warm-up is the request's crash, and so is a process found gone at the
  *   second send (it ended after it exported the request's source, which the dead-before-write rule does not cover).
  * - **Start failures** (decision 18): a process that ends before a valid hello, does not connect or say hello in time,
- *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start. One is
- *   retried at once; a second consecutive one makes the tool unavailable for the session (GetStartFailure: "<Tool> at
+ *   breaks the protocol, or whose hello the tool refuses (exporter arguments missing, too old) failed to start: one whose
+ *   hello was refused is given the exit wait (10 s) to exit on its pipe's EOF, any other is killed at once (a kill
+ *   counted). One is retried at once; a second consecutive one makes the tool unavailable for the session (GetStartFailure: "<Tool> at
  *   <exe> could not start: <why and its last 10 lines>") until Configure. The request that met it fails; the tool's
  *   locate answers unavailable from then on (BlenderTool), so queued requests fail fast with IMP010.
  * - **A crash** - EOF on the pipe or the process's exit after the request was written - is retried once in a fresh
@@ -193,6 +194,7 @@ private:
 /**
  * Tests only (dev builds; M9c [69]): deterministic points inside every bridge of this process, and the shortened waits.
  * - ExitWaitMs: how long an idle close or a Shutdown waits for a process to exit on EOF before it kills it (10 s).
+ * - StartWaitMs: how long a start waits for the process to connect, and then for its hello, each (60 s).
  * - OnSpawned: after a process was spawned and before the bridge waits for its client (its OS id and the pipe's name):
  *   a test may connect to the pipe first, as another process posing as the tool, or wait until the tool connected.
  * - OnIdleClose: the idle thread, holding the dispatch lock, about to close the processes whose idle time ran out (the
@@ -209,6 +211,7 @@ private:
 struct SToolBridgeTestHooks
 {
 	uint32 ExitWaitMs = 10000u;
+	uint32 StartWaitMs = 60000u;
 	std::function<void (uint32 ProcessId, FStringView PipeName)> OnSpawned;
 	std::function<void ()> OnIdleClose;
 	std::function<void ()> OnRunEntered;

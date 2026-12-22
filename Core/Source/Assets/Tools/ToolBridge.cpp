@@ -37,7 +37,7 @@ namespace
 {
 using FClock = std::chrono::steady_clock;
 
-constexpr uint32 StartWaitMs = 60000u;       // the connect, and then the hello, each (decision 20)
+constexpr uint32 DefaultStartWaitMs = 60000u; // the connect, and then the hello, each (decision 20)
 constexpr uint32 DefaultExitWaitMs = 10000u; // an idle close's wait for the exit on EOF (decision 18)
 constexpr size_t LastLinesKept = 50u;        // a crash's and a hang's lines per process (decision 18)
 constexpr size_t StartFailureLines = 10u;    // a start failure's lines (decision 18)
@@ -73,6 +73,17 @@ std::shared_ptr<const SToolBridgeTestHooks> TestHooks;
 	}
 #endif
 	return DefaultExitWaitMs;
+}
+
+[[nodiscard]] uint32 GetStartWaitMs ()
+{
+#if FRT_WITH_DEV_TOOLS
+	if (const std::shared_ptr<const SToolBridgeTestHooks> hooks = GetTestHooks())
+	{
+		return hooks->StartWaitMs;
+	}
+#endif
+	return DefaultStartWaitMs;
 }
 
 [[nodiscard]] uint32 MillisecondsUntil (FClock::time_point Deadline)
@@ -229,6 +240,7 @@ enum class EStart : uint8
 {
 	Ok,
 	Failed,     // a start failure (decision 18)
+	Refused,    // a start failure whose hello the tool refused (SToolBridgeDesc::ReadHello): the process exits on its pipe's EOF
 	Aborted,    // an Abort came while it started
 };
 
@@ -484,8 +496,9 @@ struct CToolBridge::SImpl
 
 	/**
 	 * Starts Process (its taker's; Starting): directories, pipe, script hash, spawn, watcher, connect, hello. Ok: it said
-	 * a hello the tool accepts, and Process.Identity is its identity. Failed: OutWhy says why (it is finalized). Aborted:
-	 * an Abort came (it is finalized).
+	 * a hello the tool accepts, and Process.Identity is its identity. Failed: OutWhy says why (it is finalized). Refused:
+	 * a failure too, its hello one the tool refused (ReadHello: OutWhy says why), so the process runs on and exits on its
+	 * pipe's EOF (it is finalized with the exit wait). Aborted: an Abort came (it is finalized).
 	 */
 	EStart Start (SProcess& Process, uint64 Epoch, FString& OutWhy)
 	{
@@ -621,7 +634,8 @@ struct CToolBridge::SImpl
 #endif
 
 		// The connect: only the spawned process may be the client; another one is refused, and the wait goes on.
-		const FClock::time_point connectDeadline = FClock::now() + std::chrono::milliseconds(StartWaitMs);
+		const uint32 startWaitMs = GetStartWaitMs();
+		const FClock::time_point connectDeadline = FClock::now() + std::chrono::milliseconds(startWaitMs);
 		for (;;)
 		{
 			if (Process.Pipe->WaitForClient(Process.ProcessId, MillisecondsUntil(connectDeadline)))
@@ -639,21 +653,21 @@ struct CToolBridge::SImpl
 			}
 			if (FClock::now() >= connectDeadline)
 			{
-				OutWhy = FString::Format("it did not connect to its pipe within {} s", StartWaitMs / 1000u);
+				OutWhy = FString::Format("it did not connect to its pipe within {} s", startWaitMs / 1000u);
 				return EStart::Failed;
 			}
 		}
 
 		// The hello.
 		FString json;
-		const EToolFrameRead read = ReadToolFrame(*Process.Pipe, StartWaitMs, json);
+		const EToolFrameRead read = ReadToolFrame(*Process.Pipe, startWaitMs, json);
 		if (read != EToolFrameRead::Ok)
 		{
 			if (IsAborted(Epoch))
 			{
 				return EStart::Aborted;
 			}
-			OutWhy = read == EToolFrameRead::Timeout ? FString::Format("it said no hello within {} s", StartWaitMs / 1000u)
+			OutWhy = read == EToolFrameRead::Timeout ? FString::Format("it said no hello within {} s", startWaitMs / 1000u)
 				: read == EToolFrameRead::TooLarge ? FString("its hello's frame is empty or over 64 MiB (a protocol error)")
 				: FString("it ended before its hello");
 			return EStart::Failed;
@@ -668,7 +682,7 @@ struct CToolBridge::SImpl
 		if (Desc.ReadHello != nullptr && !Desc.ReadHello(hello, version, error))
 		{
 			OutWhy = std::move(error);
-			return EStart::Failed;
+			return EStart::Refused;
 		}
 		Process.Identity.Version = std::move(version);
 		StoreIdentity(Process, config);
@@ -736,7 +750,6 @@ struct CToolBridge::SImpl
 				}
 				return EStart::Ok;
 			}
-			const bool bGraceful = start == EStart::Failed && Process->Process && Process->Process->IsRunning();
 			{
 				const std::lock_guard lock(Mutex);
 				if (Process->bListed)
@@ -744,8 +757,9 @@ struct CToolBridge::SImpl
 					Unlist(Process);
 				}
 			}
-			// A refused hello leaves a running tool that exits on EOF; any other failed start is killed.
-			Finalize(*Process, bGraceful ? GetExitWaitMs() : 0u, start == EStart::Aborted);
+			// A refused hello leaves a running tool that exits on EOF; any other failed start is killed at once - a tool that
+			// never connected, said no hello or broke the protocol cannot be trusted to read the EOF - and the kill counted.
+			Finalize(*Process, start == EStart::Refused ? GetExitWaitMs() : 0u, true);
 			if (start == EStart::Aborted)
 			{
 				return EStart::Aborted;
