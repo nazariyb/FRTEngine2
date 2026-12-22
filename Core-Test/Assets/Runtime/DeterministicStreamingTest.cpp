@@ -12,8 +12,10 @@
 // And a load restarted while it loads (a first-import .blend model whose re-analysis gives it its dependencies, M9c R-6), in a
 // wait or in a full Pump, keeps a place in issue order before the parent that waits for it, with unique keys, so the
 // deterministic load ends and finalizes in one order whatever the seed (M9c cross-piece review, codex-1); interactively too.
-// The keys a restart gives are the same whatever had finalized when it came (the review of the cross-piece fix XF1,
-// Codex 2).
+// A Failed load that loads again while an owner keyed before it still loads - retried after its asset changed, by a new
+// request, or by a restart walk in a later entry - is keyed before that owner too, and the load ends; the keys a restart
+// gives are the same whatever had finalized when it came (the review of the cross-piece fix XF1: ordering 2, Codex 1
+// and 2).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -488,4 +490,187 @@ TEST(DeterministicStreaming, TheKeysARestartGivesAreTheSameWhateverHadFinalizedB
 	}
 	EXPECT_LT(firstDone.at(5u), firstDone.at(4u)) << "the model's new dependency before it";
 	EXPECT_LT(firstDone.at(4u), firstDone.at(2u)) << "the model before its parent";
+}
+
+
+// ---- A Failed load loading again keeps its place before its waiting owners (XF1's review: ordering 2, Codex 1) ----
+
+namespace
+{
+enum class ERetry : uint8
+{
+	Changed,      // its asset changed: StartQueuedReloads restarts it under a new sequence (RestartInPlace)
+	Requested,    // the provider would build it again, and a new request walks it under that request's sequence
+};
+
+// 1 is a dependency whose build fails, 2 a parent that hard-references it, requested after 1 failed. With LatencyFrames 2
+// the parent finalizes two frames after its request; one frame after it, 1 loads again (Retry), so it loads while its
+// owner does and is keyed after it unless the manager keys it before. The parent must end Ready, with 1 settled, and 1
+// finalize before it. Bounded by 60 frames.
+struct SRetryRun
+{
+	bool bCompleted = false;
+	std::vector<uint32> Finalized;
+	std::vector<FString> Problems;
+};
+
+SRetryRun RunRetryWhileTheOwnerLoads (ERetry Retry)
+{
+	SRetryRun result;
+	SStreamableWorldDesc desc;
+	desc.bProvider = true;
+	desc.Name = "RetryWhileOwnerLoads";
+	CStreamableTestWorld world(desc);
+	world.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "a dependency" });
+	world.AddAsset(TestId(2u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {}", test::TestGuid(1u).ToString()) });
+	world.Catalog.AddHardDependency(TestId(2u), TestId(1u));
+	world.Provider.SetFailed(TestId(1u), "the test builder refuses it");
+	world.Engine().SetDeterministic(true, 2u);
+	const auto record = [&result] (const assets::SFinalizeContext& Context)
+	{
+		for (uint32 i = 1u; i <= 2u; ++i)
+		{
+			if (TestId(i) == Context.Id)
+			{
+				result.Finalized.push_back(i);
+			}
+		}
+	};
+	world.Types.Model.FinalizeHook = record;
+	world.Types.Blob.FinalizeHook = record;
+
+	const SAssetId64 dependency = TestId(1u);
+	CStreamableHandle failed = world.Get().Request(std::span<const SAssetId64>(&dependency, 1u), assets::ELoadPriority::High);
+	for (uint32 frame = 0u; frame < 20u && !failed.IsComplete(); ++frame)
+	{
+		world.Pump();
+	}
+	const HAsset slot = world.Table.Find(dependency);
+	if (!failed.IsComplete() || world.StateOf(slot) != assets::EAssetState::Failed)
+	{
+		result.Problems.push_back("the dependency's build did not fail first");
+		return result;
+	}
+	const SAssetId64 parentId = TestId(2u);
+	CStreamableHandle parent = world.Get().Request(std::span<const SAssetId64>(&parentId, 1u), assets::ELoadPriority::High);
+	CStreamableHandle again;
+	world.Provider.SetReady(dependency);   // it builds now
+	if (Retry == ERetry::Changed)
+	{
+		world.SetChunks(dependency, { "a dependency, fixed" });
+		world.Republish(dependency);
+		world.Catalog.MarkChanged(dependency);
+	}
+	else
+	{
+		again = world.Get().Request(std::span<const SAssetId64>(&dependency, 1u), assets::ELoadPriority::High);
+	}
+	for (uint32 frame = 0u; frame < 60u && !parent.IsComplete(); ++frame)
+	{
+		world.Pump();
+	}
+	result.bCompleted = parent.IsComplete() && world.StateOf(parent.GetSlot()) == assets::EAssetState::Ready;
+	if (result.bCompleted)
+	{
+		const auto* payload = static_cast<const test::STestModel*>(assets::detail::GetPayload(parent.GetSlot()));
+		if (world.StateOf(slot) != assets::EAssetState::Ready || payload->Deps.size() != 1u || payload->Deps[0] != slot || !payload->bDepsSettled)
+		{
+			result.Problems.push_back("the parent finalized without its dependency loaded again and settled");
+		}
+	}
+	failed = {};
+	parent = {};
+	again = {};
+	world.Types.Model.FinalizeHook = nullptr;
+	world.Types.Blob.FinalizeHook = nullptr;
+	return result;
+}
+}
+
+// Ordering 2: a Failed dependency retried after its asset changed (StartQueuedReloads' RestartInPlace, a new sequence),
+// and one a new request walks once the provider would build it again, while the owner that waits for it still loads. Seen
+// failing at XF1's 55fdb9c2 (the restart keyed it under its new sequence, after its owner): the parent's load never ended
+// (60 frames), in both.
+TEST(DeterministicStreaming, AFailedDependencyLoadingAgainWhileItsOwnerLoadsFinalizesBeforeIt)
+{
+	for (const ERetry retry : { ERetry::Changed, ERetry::Requested })
+	{
+		SCOPED_TRACE(retry == ERetry::Changed ? "its asset changed" : "a new request");
+		const SRetryRun run = RunRetryWhileTheOwnerLoads(retry);
+		EXPECT_TRUE(run.Problems.empty()) << (run.Problems.empty() ? "" : run.Problems.front().CStr());
+		EXPECT_TRUE(run.bCompleted) << "the parent's load did not end in deterministic streaming";
+		if (run.bCompleted)
+		{
+			EXPECT_EQ(run.Finalized, (std::vector<uint32> { 1u, 2u })) << "the dependency, then its parent";
+		}
+	}
+}
+
+// Codex 1: one request of two entries - 2, a parent of the Failed 1, and 4, a model imported for the first time - and the
+// model's re-analysis, landing in a full Pump one frame after the request, gives it 1 as a hard dependency while the
+// provider would build 1 again: the model's restart walk (in entry 1) loads 1 again, which the parent in entry 0 waits for.
+// Seen failing at XF1's 55fdb9c2 (1 keyed in entry 1, after the parent; RekeyEntry keys entry 1 only): the load never
+// ended (60 frames).
+TEST(DeterministicStreaming, AFailedDependencyARestartWalkInALaterEntryLoadsAgainFinalizesBeforeItsOwnerInAnEarlierOne)
+{
+	SStreamableWorldDesc desc;
+	desc.bProvider = true;
+	desc.Name = "RestartAcrossEntries";
+	CStreamableTestWorld world(desc);
+	world.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "a dependency" });
+	world.AddAsset(TestId(2u), test::STestAssetTypes::ModelIndex, { FString::Format("parent hard {}", test::TestGuid(1u).ToString()) });
+	world.Catalog.AddHardDependency(TestId(2u), TestId(1u));
+	world.AddAsset(TestId(4u), test::STestAssetTypes::ModelIndex, { "model, a first import" });
+	world.Provider.SetFailed(TestId(1u), "the test builder refuses it");
+	world.Engine().SetDeterministic(true, 2u);
+	std::vector<uint32> finalized;
+	const auto record = [&finalized] (const assets::SFinalizeContext& Context)
+	{
+		for (const uint32 i : { 1u, 2u, 4u })
+		{
+			if (TestId(i) == Context.Id)
+			{
+				finalized.push_back(i);
+			}
+		}
+	};
+	world.Types.Model.FinalizeHook = record;
+	world.Types.Blob.FinalizeHook = record;
+
+	const SAssetId64 dependency = TestId(1u);
+	CStreamableHandle failed = world.Get().Request(std::span<const SAssetId64>(&dependency, 1u), assets::ELoadPriority::High);
+	for (uint32 frame = 0u; frame < 20u && !failed.IsComplete(); ++frame)
+	{
+		world.Pump();
+	}
+	const HAsset slot = world.Table.Find(dependency);
+	ASSERT_EQ(world.StateOf(slot), assets::EAssetState::Failed) << "the dependency's build did not fail first";
+	const std::array<SAssetId64, 2u> ids { TestId(2u), TestId(4u) };
+	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(ids), assets::ELoadPriority::High);
+	// The export committed and re-analyzed the model: it now hard-references 1, which the provider would build again.
+	world.Catalog.AddHardDependency(TestId(4u), TestId(1u));
+	world.SetChunks(TestId(4u), { FString::Format("model, exported hard {}", test::TestGuid(1u).ToString()) });
+	world.Republish(TestId(4u));
+	world.Catalog.MarkChanged(TestId(4u));
+	world.Provider.SetReady(dependency);
+	for (uint32 frame = 0u; frame < 60u && !request.IsComplete(); ++frame)
+	{
+		world.Pump();
+	}
+	ASSERT_TRUE(request.IsComplete()) << "the load did not end in deterministic streaming";
+	const HAsset parent = request.GetSlot(0u);
+	const HAsset model = request.GetSlot(1u);
+	EXPECT_EQ(world.StateOf(slot), assets::EAssetState::Ready);
+	ASSERT_EQ(world.StateOf(parent), assets::EAssetState::Ready);
+	ASSERT_EQ(world.StateOf(model), assets::EAssetState::Ready);
+	const auto* parentPayload = static_cast<const test::STestModel*>(assets::detail::GetPayload(parent));
+	const auto* modelPayload = static_cast<const test::STestModel*>(assets::detail::GetPayload(model));
+	EXPECT_TRUE(parentPayload->Deps.size() == 1u && parentPayload->Deps[0] == slot && parentPayload->bDepsSettled);
+	EXPECT_TRUE(modelPayload->Deps.size() == 1u && modelPayload->Deps[0] == slot && modelPayload->bDepsSettled);
+	ASSERT_EQ(finalized.size(), 3u);
+	EXPECT_EQ(finalized.front(), 1u) << "the dependency before both its owners";
+	failed = {};
+	request = {};
+	world.Types.Model.FinalizeHook = nullptr;
+	world.Types.Blob.FinalizeHook = nullptr;
 }
