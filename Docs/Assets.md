@@ -1691,16 +1691,18 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   not import (nothing it retrieves uses it) keeps its entry, flagged `NoBuild`, and has no build; a reference to it is
   `COOK001`, and it claims no texture. The glTF-native `mesh:<name>` entries stay registry facts (their tags) with no
   build until `Hierarchy: Preserve` builds them under the same labels. An external `image:` entry has no build: its file
-  has a texture record of its own, which the model's materials name and a reference must name (`COOK001` names the file;
-  aliasing such entries is M11's). Since M9c an embedded `image:` entry that a built material uses through one of the
-  five stored slots, and whose media type (its `data:` URI's or `mimeType`) is PNG or JPEG, or that a Blender export
-  wrote, is flagged `Embedded` and builds as a texture from the Translate's `Image:<label>` value, in the colour space
-  of its first use; an embedded image that is no PNG or JPEG (KTX2, WebP) gives its slot no texture and one warning
-  naming the type ("DCC sources (M9c)", embedded images; until M9c every embedded image's slot got no texture and one
-  `[assets]` warning). Analyze also declares what the model imports as `Hard|Declared` edges from the record to
-  `<file>#mesh:#flat`, each material Assimp imports in its order and `<file>#material:#default` (a `Remap` replaces the
-  remapped material's edge), so `refs <model>` and `why` show a model's mesh and materials (fields `meshes` and
-  `materials`), the closure walk pins them before the model's `Finalize`, and the cook keeps them in `HARDDEPS`.
+  has a texture record of its own (a file no importer claims is the model's companion instead), which the model's
+  materials name and a reference must name (`COOK001` names the file through the entry's path edge, and gives a
+  companion's entry the text of an image with no build; aliasing such entries is M11's). Since M9c an embedded `image:`
+  entry that a built material uses through one of the five stored slots, and whose media type (its `data:` URI's or
+  `mimeType`) is PNG or JPEG, or that a Blender export wrote, is flagged `Embedded` and builds as a texture from the
+  Translate's `Image:<label>` value, in the colour space of its first use; an embedded image that is no PNG or JPEG
+  (KTX2, WebP) gives its slot no texture and one warning naming the type ("DCC sources (M9c)", embedded images; until
+  M9c every embedded image's slot got no texture and one `[assets]` warning). Analyze also declares what the model
+  imports as `Hard|Declared` edges from the record to `<file>#mesh:#flat`, each material Assimp imports in its order and
+  `<file>#material:#default` (a `Remap` replaces the remapped material's edge), so `refs <model>` and `why` show a
+  model's mesh and materials (fields `meshes` and `materials`), the closure walk pins them before the model's
+  `Finalize`, and the cook keeps them in `HARDDEPS`.
 - **Settings** (`frt.GltfSettings`; decision 11): `Hierarchy` (`Flatten`; `Preserve` is `BUILD001` at
   `Settings.Hierarchy`, "Hierarchy: Preserve arrives with node hierarchies"), `Tangents` (`Generate`: Assimp's
   `CalcTangentSpace` fills a mesh without tangents; `Import`: such a mesh takes the kernel's default tangent frame) and
@@ -2504,8 +2506,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   JPEG (KTX2, WebP), whose slot gets no texture and one warning naming the type. Each `Embedded` `image:` sub-asset of a
   cooked model is a cook member (a texture: not for `Win64-Headless`), with its own `Id64` chunk file, a `RECORDS` row
   and a `PATHS` entry `file#image:<label>`. An external `image:` entry has no build: its file has a texture record of
-  its own, which the model's materials name and a reference must name; a reference to the entry is `COOK001`, naming the
-  file ("reference the image file <path> (its texture record)"); aliasing such entries is M11's (decision 48).
+  its own (a file no importer claims is the model's companion instead), which the model's materials name and a reference
+  must name; a reference to the entry is `COOK001`, naming the file through the entry's path edge ("reference the image
+  file <path> (its texture record)"), or for a companion's entry with the text of an image with no build (the `COOK001`
+  row); aliasing such entries is M11's (decision 48).
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
   file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
