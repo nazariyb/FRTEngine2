@@ -127,7 +127,8 @@ class CompanionReload : public CModelProjectTest
 protected:
 	void TearDown () override
 	{
-		// The stage's order (M6 decision 50): handles, manager, service, catalog, I/O, slots; then the project's.
+		// The stage's order (M6 decision 50): handles, manager, service, registry quiesced, catalog, I/O, slots; then the
+		// project's.
 		Held.clear();
 		if (Manager)
 		{
@@ -135,6 +136,14 @@ protected:
 			Manager.reset();
 		}
 		Service.reset();
+		// Before the pool's drain, as the stage does (AssetStage's shutdown; CAssetRegistry::Quiesce's contract; log decision
+		// 41.3, as 47786d80 did for BlenderImporterLoadTest): the drain destroys every completion unrun, and a scan the
+		// registry still had in flight would stay counted for good, so the registry's ShutDown in CModelProjectTest::TearDown
+		// would wait for it forever.
+		if (Registry)
+		{
+			Registry->Quiesce();
+		}
 		Catalog.reset();
 		if (Dispatcher)
 		{

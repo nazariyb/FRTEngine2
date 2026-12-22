@@ -217,6 +217,14 @@ protected:
 			Service->Quiesce();
 			Service.reset();
 		}
+		// The registry quiesced before the pool's drain below, as the stage does (CAssetRegistry::Quiesce's contract; log
+		// decision 41.3): the drain destroys every completion unrun, and a scan still in flight (the watcher case's Modified)
+		// would stay counted for good, so StopRegistry's ShutDown would wait for it forever. A case that stopped the registry
+		// itself has none to quiesce.
+		if (Registry)
+		{
+			Registry->Quiesce();
+		}
 		Catalog.reset();
 		if (Dispatcher)
 		{
