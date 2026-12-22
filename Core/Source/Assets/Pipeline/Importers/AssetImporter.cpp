@@ -516,8 +516,11 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	const bool bAnalyzed = importer->Analyze(In, Settings.Settings, Out);
 	// An ImporterUnavailable the importer set is its own verdict (M9c decisions 36 and 37): the external tool it runs is
 	// missing on this machine. The record is registered, explained (its IMP010), stamped (AppendRecordUpsert), never built and
-	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can.
-	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable;
+	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can. Only an importer that runs a
+	// tool has that verdict (the cross-piece review's layering-2): any other's status - a game importer's included - is set
+	// from Analyze's result as before M9c, so no record without a tool is ImporterUnavailable with an implementation, which
+	// GetRecordBuildPlan would plan builds for and AppendRecordUpsert would leave unstamped.
+	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty();
 	if (!bToolMissing)
 	{
 		Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
