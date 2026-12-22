@@ -82,7 +82,7 @@ const std::vector<FString>& BlenderUnsetEnvironment ()
 std::vector<std::pair<FString, FString>> MakeBlenderEnvironment (const SToolLaunch& Launch)
 {
 	return {
-		{ "PYTHONHASHSEED", "0" },     // pins the exporter's one set iteration (decision 13): deterministic exports
+		{ "PYTHONHASHSEED", "0" },     // pins the exporter's attribute-name set (decision 13), not pointer-ordered ties
 		{ "PYTHONNOUSERSITE", "1" },   // no user site-packages
 		// Blender 4.2+: its user resources here, so %APPDATA%\Blender Foundation is never read or written.
 		{ "BLENDER_USER_RESOURCES", FString::FromPath(Launch.ProcessDir / "user") },
