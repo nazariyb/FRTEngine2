@@ -49,6 +49,8 @@ struct SToolSettings
 {
 	FString BlenderExe;                    // [Tools] BlenderExe=, used as given (decision 15); empty: auto-detect
 	uint32 BlenderProcesses = 1u;          // [Tools] BlenderProcesses (AssetTool's); 1 in the editor and every game dev host
+	// The hosts take each of the next two as 1 to 4294967 s: 0 or more is refused, with a warning, for its default here
+	// (ValidateToolTimeSettings, ToolBridge.h).
 	uint32 IdleExitSec = 300u;             // [Tools] ToolIdleExitSec: a process idle this long after its last reply exits
 	uint32 TimeoutSec = 600u;              // [Tools] ToolTimeoutSec: a request unanswered this long is killed, not retried
 	// The machine's DDC root: process and export directories under <DdcRoot>/Tmp/Tools/ (decision 19), the identity cache
@@ -84,12 +86,15 @@ struct SExternalToolCounters
 {
 	uint64 Locates = 0u;         // locate passes (a GetStatus that found no located state, a Reconfigure)
 	uint64 Starts = 0u;          // processes started
-	uint64 StartFailures = 0u;   // processes that ended before a valid hello, or whose hello lacked exporter arguments
+	uint64 StartFailures = 0u;   // starts that failed (decision 18): no connect or hello in time, a protocol error, an end
+	                             // before a valid hello, or a hello the tool refused (exporter arguments missing, too old)
 	uint64 Exports = 0u;         // the tool's replies: requests answered (exported or failed by the tool), and a determinism
 	                             // check's warm-up export (SToolRequest::bWarmUpIfFresh, decision 24), which a request makes first
 	                             // on a process that has served nothing
 	uint64 Retries = 0u;         // requests sent again to a fresh process after a crash
-	uint64 Kills = 0u;           // processes killed (timeout, hard cancel, idle close past its wait, shutdown)
+	uint64 Kills = 0u;           // processes killed (timeout, hard cancel, idle close past its wait, shutdown, a failed start;
+	                             // a start's process that ends on its own - a refused hello's, or one whose pipe closed
+	                             // before its hello - only past its exit wait)
 	uint64 Timeouts = 0u;        // requests killed by ToolTimeoutSec
 };
 
