@@ -2537,7 +2537,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   file or its settings change`, and the `.blend`'s loads, `assets build` (FAILED, exit 1) and the cook fail with
   `<path>: its export succeeded but its labels were not found by its re-analysis` instead of waiting, also when the
   `.blend` kept the labels of an earlier export. An input saved meanwhile is no such case: the `.blend` is exported
-  again. A Retry of the `.blend` (`assets build --retry`, the Loaded assets window's Retry) exports it once more.
+  again. The judgement is the build service's that committed the export (in AssetTool, the service of the resolution,
+  which the cook's first target uses): the services of a cook's later targets and of `--verify`'s two cooks, made after
+  it, do not carry it, so there such a `.blend` without labels fails as one still waiting for them, and one that kept
+  an earlier export's labels is built from those. A Retry of the `.blend` (`assets build --retry`, the Loaded assets
+  window's Retry) exports it once more.
 - **A broken meta** (§4.6: a broken meta blocks the import until it is fixed). A `.blend` whose labels are pending, with
   no sub-assets kept, whose meta is broken and has no last good copy (a `METAS` copy that does not read or parse Ok
   counts as none) fails its loads, `assets build` and the cook with `its labels are pending, but its meta <path>.meta is
