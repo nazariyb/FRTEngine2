@@ -623,7 +623,18 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 			AnalyzeHook(request.Path);   // Core-Test: code of a test module running inside Analyze (SetAnalyzeHookForTest)
 		}
 		SAnalyzeResult result;
+		// The label index's key (a tool importer's Analyze, M9c decision 29) takes the settings' own AnalyzeHash (the cross-piece
+		// review's unavailable-1): ConvertBatch folded the folder's analyze filter hash into the request's for the stamp, but the
+		// Types filter and Validation act on Analyze's result below (RemoveSubEntries, ApplyValidation) and never on the labels,
+		// and with the fold an edit of either - the documented `Validation: { IMP010: Info }` included - missed every labelled
+		// record's entry, which emptied it on a machine without the tool. So a tool importer is handed the hash without the fold;
+		// every other importer the stamp's, as before (the CSV importer's tree key is the record's stamp, by which the Data
+		// Browser reads it).
+		const uint64 filterUnfold = request.Settings.Importer != nullptr && !GetExternalTool(*request.Settings.Importer).IsEmpty()
+			? Rules.GetAnalyzeFilterHash(*request.Scope) : 0u;
+		request.Settings.Settings.AnalyzeHash ^= filterUnfold;
 		(void)AnalyzeFile(*input, request.Settings, result);
+		request.Settings.Settings.AnalyzeHash ^= filterUnfold;   // the stamp's again
 		result.bSourceChanged = result.bSourceChanged || (!KeepsChanging.IsEmpty() && request.Path == KeepsChanging);
 		++outcome.Analyzed;
 		outcome.EngineAnalyzed += mount.Kind == EMountKind::Engine ? 1u : 0u;

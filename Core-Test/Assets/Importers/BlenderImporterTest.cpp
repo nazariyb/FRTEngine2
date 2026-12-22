@@ -29,6 +29,9 @@
 // - settings: the four of frt.BlenderSettings reach the request by name, resolved; a Model.Gltf/* preset and a For: Model.Gltf
 //   rule apply to a .blend (derived matching, decision 31), while a For: Model.Blender rule never reaches a .gltf;
 // - a file saved by a newer Blender than the located one is a warning of Analyze (decision 33);
+// - with Blender missing, an edit of the folder's Types or Validation lists (the documented `Validation: { IMP010: Info }`)
+//   keeps a labelled ImporterUnavailable record's sub-entries: the label index's key takes the settings' own AnalyzeHash,
+//   without the filter hash the stamp folds in (unavailable-1);
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
 //   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
@@ -434,8 +437,8 @@ TEST_F(BlenderImporterTest, WithoutBlenderAHeaderIsImporterUnavailableWithImp010
 
 // A first import is LabelsPending; its export (the resolver's EnsureTranslate) commits the label index under the key Analyze
 // computes from the same terms (S's request 3: the importer's AnalyzeVersion, the Translate row's version, the script hash,
-// the AnalyzeHash the registry hands Analyze - its folder's filter hash folded in, which the case makes non-zero - and the
-// file's stat), and the re-analysis is a hit: the export's labels, edges, companions and facts. (Seen failing with the
+// the settings' own AnalyzeHash the registry hands a tool importer's Analyze - without its folder's filter hash, which the case
+// makes non-zero (unavailable-1) -, the file's mount path (labels-1) and its stat), and the re-analysis is a hit: the export's labels, edges, companions and facts. (Seen failing with the
 // record's own edges left out of the label table: no Hard edge to mesh:#flat or a material; with a pass-through image
 // embedded whatever answers its source: image:Hull flagged Embedded, with no edge to its texture; and with the library's
 // edge Build|Path|Declared from the record alone, as decision 28 wrote it: no upstream edge.)
@@ -509,8 +512,8 @@ TEST_F(BlenderImporterTest, AHitGivesTheLastExportsSubEntriesEdgesCompanionsAndF
 	}();
 	ASSERT_NE(scope, nullptr);
 	const SEffectiveFileSettings settings = Registry->GetRules().ResolveFile(*scope, ShipPath, {}, false);
-	const uint64 analyzeHash = settings.Settings.AnalyzeHash ^ Registry->GetRules().GetAnalyzeFilterHash(*scope);
-	ASSERT_NE(Registry->GetRules().GetAnalyzeFilterHash(*scope), 0u) << "the case's premise: a filter hash to fold in";
+	const uint64 analyzeHash = settings.Settings.AnalyzeHash;   // the settings' own: no filter hash folded in (unavailable-1)
+	ASSERT_NE(Registry->GetRules().GetAnalyzeFilterHash(*scope), 0u) << "the case's premise: a filter hash the stamp folds in";
 	const hash::SContentHash key = MakeToolLabelKey(importer.AnalyzeVersion, version, CExternalTools::Get().GetStatus("Blender").ScriptHash,
 		analyzeHash, ShipPath, stat->Identity, stat->Size, stat->LastWriteTime);
 	SToolLabelRecord record;
@@ -616,6 +619,48 @@ TEST_F(BlenderImporterTest, AMovedBlendIsAMissNotAHitNamingItsOldFoldersInputs)
 	EXPECT_TRUE(HasAnyFlags(ship.Flags, ERecordFlags::LabelsPending)) << "moved: its relative references resolve elsewhere now: "
 		<< ship.Describe().CStr();
 	EXPECT_EQ(ShipExports(), 1u) << "Analyze never exports";
+}
+
+
+// The cross-piece review's unavailable-1: on a machine whose Blender went (a moved Steam library, a Reconfigure to a missing
+// path) after it exported, a .blend is ImporterUnavailable with the label index's sub-entries. The remedy decision 41 and the
+// docs prescribe for its IMP010 warning, `Validation: { IMP010: Info }` in the project's rules, changes the folder's analyze
+// filter hash and so every .blend's stamp: the re-analysis must still find the labels (the key takes the settings' own
+// AnalyzeHash, the filter never changes them), and IMP010 is the Info line. Seen failing with the filter hash folded into the
+// label key on both sides, as at 290572ee: the re-analysis missed and the record had no sub-entry.
+TEST_F(BlenderImporterTest, AValidationEditWithBlenderMissingKeepsALabelledRecordsSubEntries)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	ASSERT_EQ(Read(ShipPath).Subs.size(), 8u) << Read(ShipPath).Describe().CStr();
+	const uint32 runs = Tool.GetRuns();
+	EndAll();
+	Registry->ShutDown();
+	Registry.reset();
+
+	// Blender gone: the hit keeps the sub-entries, the record ImporterUnavailable with its IMP010 warning.
+	Tool.SetMissing();
+	CExternalTools::Get().SetToolForTest(&Tool);
+	StartRegistryWithDdc();
+	SRecordReading ship = Read(ShipPath);
+	ASSERT_EQ(ship.Status, EImportStatus::ImporterUnavailable) << ship.Describe().CStr();
+	ASSERT_EQ(ship.Subs.size(), 8u) << "the premise: an unavailable hit: " << ship.Describe().CStr();
+	Registry->ShutDown();
+	Registry.reset();
+
+	// The documented remedy committed: IMP010 lowered to Info for the project. Every .blend is analyzed again.
+	Tree->WriteProjectRules("FormatVersion: 1\nValidation:\n  IMP010: Info\n");
+	StartRegistryWithDdc();
+	ship = Read(ShipPath);
+	ASSERT_EQ(ship.Status, EImportStatus::ImporterUnavailable) << ship.Describe().CStr();
+	EXPECT_EQ(ship.Subs.size(), 8u) << "the Validation edit, Blender missing: " << ship.Describe().CStr();
+	const auto imp010 = std::find_if(ship.Problems.begin(), ship.Problems.end(), [] (const SDiagnostic& D) { return D.Code == Imp010; });
+	ASSERT_NE(imp010, ship.Problems.end()) << ship.Describe().CStr();
+	EXPECT_EQ(imp010->Severity, ESeverity::Info) << "lowered by the project's Validation";
+	EXPECT_EQ(Tool.GetRuns(), runs) << "Analyze never runs the tool";
 }
 
 

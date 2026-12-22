@@ -2487,9 +2487,10 @@ private:
 	 * the folder's analyze filter hash): equal to the record's stamp when the registry analyzed the file with these
 	 * settings, another when the meta or the rules changed since (or change back later), so an entry never pairs a stamp
 	 * with settings it was not keyed with. 0 (unknown) when the folder's rules cannot be read or now name another importer.
-	 * OutAnalyzeHash, when given, gets the AnalyzeHash the stamp is made of - the settings' with the folder's analyze filter
-	 * hash folded in, as the registry hands it to Analyze (SResolvedSettings::AnalyzeHash there): the label index's key term
-	 * (M9c decision 29), which a tool importer's Analyze computes alike; unset when the stamp is unknown.
+	 * OutAnalyzeHash, when given, gets the settings' own AnalyzeHash, without the folder's analyze filter hash the stamp folds
+	 * in - as the registry hands it to a tool importer's Analyze (SResolvedSettings::AnalyzeHash there): the label index's key
+	 * term (M9c decision 29; the cross-piece review's unavailable-1: the labels never depend on the Types filter or Validation,
+	 * which act on Analyze's result), which that Analyze computes alike; unset when the stamp is unknown.
 	 */
 	SResolvedSettings ResolveSettings (uint64& OutStamp, std::optional<uint64>* OutAnalyzeHash = nullptr) const
 	{
@@ -2525,11 +2526,10 @@ private:
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
 		{
-			const uint64 analyzeHash = effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope);
-			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, analyzeHash);
+			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
 			if (OutAnalyzeHash != nullptr)
 			{
-				*OutAnalyzeHash = analyzeHash;
+				*OutAnalyzeHash = effective.Settings.AnalyzeHash;
 			}
 		}
 		return std::move(effective.Settings);
