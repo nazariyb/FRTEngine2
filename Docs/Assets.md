@@ -2219,7 +2219,10 @@ configuration, as every importer does (M12's link check is to keep them out of R
   file name and a label may both hold `#`: an unnamed glTF image is `image:#0`, and a name's second use is
   `image:Albedo#2`, including the PNG Blender's exporter writes for a WebP. A sub-asset renamed with
   `SubAssets.Renamed` keeps its old id; its label is then the first suffix that starts with `image:` (a mount path's
-  file holds no `:`), so it reads its current label's `Image:<label>`, even one holding `#image:` of its own.
+  file holds no `:`), so it reads its current label's `Image:<label>`, even one holding `#image:` of its own, unless a
+  suffix of its label has that old id: a label ending in `#` and the old label (`image:Detail` renamed to
+  `image:Panel#image:Detail`) reads the old label's `Image:Detail`, which the export no longer writes, and its build
+  fails (a corner the cross-piece fix left).
 - **Builder rows.** `Texture` has a new GUID and four more globs (`PsdKernel.*`, `TranslatedImage.h` and
   `CookedContainer.*` with piece X, M8's carried rule, and `Assets/AssetId.cpp` with the cross-piece fix XF2, for the
   label's id), and the new row `Translate:Texture.Krita` globs `KritaTranslate.*`, `ZipRead.*`, `Hash/Crc32.*`,
