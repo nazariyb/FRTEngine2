@@ -189,7 +189,7 @@ FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b0229
 // the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
 // writer the label table's bytes go through. M9c's cross-piece fix XF2 (texture-3): a written image is embedded only when it
 // is a PNG or a JPEG.
-FRT_BUILDER("Translate:Model.Blender", "6f403209617b432cb0fd7bbb0cf73bf0", "5f4529edf6b1727d",
+FRT_BUILDER("Translate:Model.Blender", "65f52367b3c0411c9708dff181e1e98c", "feca5d8eda56d873",
 	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
