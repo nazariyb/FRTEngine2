@@ -8,7 +8,7 @@ the Blender they run against, through this script:
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
 A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport, webp, udim, names; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+gnimport, webp, udim, names, decoy; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -55,6 +55,10 @@ The cases:
                  file name made of the datablock's name, '/' and all), and <out>/textures/<name>_wood.png (a base colour,
                  copied) beside <out>/textures/<name>_WOOD.webp (another's: the PNG the export writes of it would be
                  "<name>_WOOD.png", one file with the first on Windows).
+    decoy        <name>.blend: <out>/textures/<name>_rock.webp as a base colour (the export writes a PNG of it named
+                 "<name>_rock.png"), and an unused image of <out>/textures/<name>_rock.png, a file that does not exist: a
+                 test writes the PNG the export wrote there, a file of its stem with its bytes that fed nothing;
+                 B/textures/<name>_rock.webp holds other pixels.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -82,9 +86,9 @@ PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
-         "gnimport", "webp", "udim", "names")
+         "gnimport", "webp", "udim", "names", "decoy")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names", "decoy")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -586,6 +590,26 @@ def make_names(out, stem):
     save(path)
 
 
+def make_decoy(out, stem):
+    """<out>/textures/<name>_rock.webp as a base colour, under its default datablock name "<name>_rock.webp" (the exporter
+    writes it and a PNG of it, both named "<name>_rock"); and an unused image "<name>_rock.png" (a fake user) of
+    <out>/textures/<name>_rock.png, which does not exist. B/textures/<name>_rock.webp is the WebP with other pixels."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    rock = os.path.join(out, "textures", f"{stem}_rock.webp")
+    write_png(rock, 19, file_format='WEBP')
+    write_png(os.path.join(out, "B", "textures", f"{stem}_rock.webp"), 20, file_format='WEBP')
+    decoy = bpy.data.images.new(f"{stem}_rock.png", width=4, height=4)
+    decoy.source = 'FILE'
+    decoy.filepath = bpy.path.relpath(os.path.join(out, "textures", f"{stem}_rock.png"))
+    decoy.use_fake_user = True
+    material, tree, bsdf = new_material("DecoyMaterial")
+    image_node(tree, load_image(rock), bsdf.inputs['Base Color'], (-600, 300))
+    add_quads((("Decoy", material),))
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -687,6 +711,8 @@ def main():
             make_udim(args.out, stem("udim"))
         if "names" in cases:
             make_names(args.out, stem("names"))
+        if "decoy" in cases:
+            make_decoy(args.out, stem("decoy"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

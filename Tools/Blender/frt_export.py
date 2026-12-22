@@ -79,7 +79,8 @@ Per request (decision 21):
     match that stays ambiguous reports nothing, and the image stays a written file (its pixels are the same either way).
     A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
     images, or the PNG it wrote for a WebP) is no pass-through: its edits change that image, so the engine must read it
-    as an input. What fed each written image is the exporter's own record (ImageRecord: a user extension's
+    as an input. A source the exporter's record does not name for that image (a file of its stem that only holds its bytes)
+    is no pass-through of it either. What fed each written image is the exporter's own record (ImageRecord: a user extension's
     gather_image_hook; a UDIM tile's own file for a tile), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
     image); for an image it did not record, a file whose stem, or the name of an image datablock of it, is in the written
     image's name feeds it.
@@ -676,8 +677,10 @@ def find_pass_through(out_dir, gltf_path, files, record):
     """Each written image that is a byte-equal copy of the file image it was written from. io_scene_gltf2 names an image
     after its file's stem when every channel comes from one PNG or JPEG file, else after its image datablocks' names
     (image.py's __gather_name; the .gltf image's "name"); so a source is the file of the datablock of that name (else a
-    file of that stem) with the written bytes; among several, the one an image node of an exported material uses. A match
-    that stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record would then
+    file of that stem) with the written bytes, and one the exporter's record says the image was written from (made_of,
+    when it recorded the image: so never a file that only holds the same bytes, such as a PNG of a WebP's stem beside the
+    PNG the exporter wrote of that WebP); among several, the one an image node of an exported material uses. A match that
+    stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record would then
     stand in for the image the .blend uses. A source that also feeds a written image that is no copy (composed_sources) is
     no pass-through: the engine reads no pass-through's source, so its edits would leave that image stale; its copy is
     then an image the export wrote."""
@@ -685,6 +688,7 @@ def find_pass_through(out_dir, gltf_path, files, record):
         document = json.loads(gltf.read().decode("utf-8"))
     sources = file_images()
     used = material_image_paths(document)
+    recorded = made_of(document, files, record)
     result = []
     for image in document.get("images", ()):
         uri = image.get("uri", "")
@@ -700,6 +704,8 @@ def find_pass_through(out_dir, gltf_path, files, record):
             stems = written_stems(name) | ({image_name.casefold()} if image_name else set())
             named = [path for _, path in sources if os.path.splitext(os.path.basename(path))[0].casefold() in stems]
         candidates = sorted({path for path in named if same_bytes(written, path)}, key=os.path.normcase)
+        if recorded.get(name) is not None:
+            candidates = [path for path in candidates if os.path.normcase(path) in {file for _, file in recorded[name]}]
         if len(candidates) > 1:
             candidates = [path for path in candidates if os.path.normcase(path) in used]
         if len(candidates) == 1:

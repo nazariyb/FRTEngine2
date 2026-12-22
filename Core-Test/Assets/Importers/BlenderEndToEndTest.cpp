@@ -20,7 +20,8 @@
 // - composed and packed images are Image: values whose textures build, and a pass-through image is its file's own texture
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
 // - a file the export both copies and composes (alone, or with a separate alpha image, or as a UDIM image's tile) is no
-//   pass-through: both images are Image: values, and its repaint exports again and changes them;
+//   pass-through: both images are Image: values, and its repaint exports again and changes them; a file that merely holds a
+//   written image's bytes, which the exporter's record does not name, is no pass-through of it;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
 // - image file names: one the exporter would make of a datablock name that climbs ("../x") is a file of the export's own
@@ -42,7 +43,8 @@
 // texture's shared record nor the name fallback (the WebP file stayed a pass-through: Translated 0, its PNG stale); the
 // script as of 7941c5a3 for the UDIM tile, whose record kept the "<UDIM>" path (one Image: value, and the repaint exported
 // nothing: Translated 0); the script as of 7941c5a3 for the image names (the generated image written outside the export's
-// folder, and the wood's and the WebP's PNGs in one file).
+// folder, and the wood's and the WebP's PNGs in one file); the script as of 6c0fc296 for the decoy (the WebP's PNG a
+// pass-through of the decoy file, and the WebP's repaint exported nothing).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -142,7 +144,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names,decoy" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -1158,6 +1160,90 @@ TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfIts
 	EXPECT_TRUE(webpPixels != woodFile) << "the WebP's PNG holds the wood PNG's bytes";
 	std::printf("[ real ] names.blend: the escape's image '%s', the wood's %s#%s, the WebP's '%s'\n", escape->SlotLabels[slot].CStr(),
 		wood->SlotMountPaths[slot].CStr(), wood->SlotLabels[slot].CStr(), webp->SlotLabels[slot].CStr());
+}
+
+// A file that only holds the bytes of an image the export wrote is no pass-through of it (the XF2 review's Codex finding 3):
+// decoy.blend's base colour is textures/decoy_rock.webp, of which the export writes a PNG, "decoy_rock.png", and it holds an
+// unused image of textures/decoy_rock.png, which does not exist yet. That file is then written with the PNG's very bytes (the
+// Translate's value), so a file of the PNG's stem holds them. The exporter's record names what the PNG was written from - the
+// WebP - so the PNG stays an image the export wrote: the material keeps naming it, and the WebP stays an input whose
+// repaint exports again and changes it.
+TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThroughOfIt)
+{
+	constexpr FStringView model = "/Project/decoy.blend";
+	Copy("decoy.blend");
+	Copy("textures/decoy_rock.webp");
+	StartRegistry();
+	const uint32 slot = static_cast<uint32>(EModelMaterialSlot::BaseColor);
+	// The material's base colour: its slot's mount path and label, and its image's bytes when the export wrote it.
+	const auto baseColour = [&] (FString& OutPath, FString& OutLabel) -> std::vector<uint8>
+	{
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+		SModelIntermediate intermediate;
+		FString error;
+		if (!entry || !ReadModelIntermediate(ValueOf(*entry, ModelIntermediateValue), intermediate, error))
+		{
+			ADD_FAILURE() << "no intermediate: " << error.CStr();
+			return {};
+		}
+		const auto material = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [] (const SModelMaterial& Material)
+		{
+			return Material.Label == FString("material:DecoyMaterial");
+		});
+		if (material == intermediate.Materials.end())
+		{
+			ADD_FAILURE() << "no material:DecoyMaterial";
+			return {};
+		}
+		OutPath = material->SlotMountPaths[slot];
+		OutLabel = material->SlotLabels[slot];
+		return OutLabel.View().StartsWith("image:") ? TranslatedImageBytes(ValueOf(*entry, FString::Format("Image:{}", OutLabel.View().Mid(6u)).View()))
+			: std::vector<uint8>();
+	};
+	const auto buildModel = [&] () -> uint64
+	{
+		CBuildService* const service = StartService();
+		if (service == nullptr)
+		{
+			return ~uint64 { 0u };
+		}
+		FString failure;
+		EXPECT_EQ(Build(*service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		const uint64 translated = service->GetCounters().Translated;
+		EndServices();
+		return translated;
+	};
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(*serviceStarted, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		EndServices();
+	}
+	FString path;
+	FString label;
+	const std::vector<uint8> png = baseColour(path, label);
+	ASSERT_EQ(path, FString(model)) << "the base colour is the PNG the export wrote of the WebP";
+	ASSERT_FALSE(png.empty()) << label.CStr();
+
+	// The unused image's file written with the PNG's bytes: a recorded absent input, so the model exports again.
+	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/decoy_rock.png"), png));
+	Rescan({ "/Project/textures/decoy_rock.png" });
+	EXPECT_EQ(buildModel(), 1u) << "the unused image's file was an absent input";
+	const std::vector<uint8> again = baseColour(path, label);
+	EXPECT_EQ(path, FString(model)) << "the PNG is still an image the export wrote, not a pass-through of the file that holds its bytes: "
+		<< path.CStr() << "#" << label.CStr();
+
+	// The WebP repainted: an input of the export, so the model exports again and its PNG changes.
+	Replace("textures/decoy_rock.webp", "B/textures/decoy_rock.webp");
+	Rescan({ "/Project/textures/decoy_rock.webp" });
+	EXPECT_EQ(buildModel(), 1u) << "the WebP is an input of the export";
+	const std::vector<uint8> repainted = baseColour(path, label);
+	EXPECT_EQ(path, FString(model));
+	EXPECT_TRUE(!repainted.empty() && repainted != png) << "the PNG of the repainted WebP";
+	std::printf("[ real ] decoy.blend: the base colour %s#%s %s the WebP's repaint\n", path.CStr(), label.CStr(),
+		!repainted.empty() && repainted != png ? "followed" : "did NOT follow");
 }
 
 // A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads
