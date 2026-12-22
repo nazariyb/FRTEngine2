@@ -2519,7 +2519,7 @@ configuration, as every importer does (M12's link check is to keep them out of R
   asks for the export of each pending file whose tool is available, in the background, once per file state (its stat and
   its `AnalyzeStamp`, which holds the settings and the tool's availability); a Ready export re-analyzes the record (the
   translate-ready hook, inside any pump, so a blocking wait sees it commit within the same wait); a failed export is not
-  asked again until that state changes; a file saved again during its export is exported again for its new state; an
+  asked again until that state changes or, in a running host, an input it read changes (below); a file saved again during its export is exported again for its new state; an
   export a reload or the exit ended is asked again. A load of a `LabelsPending` record without labels answers `Building`
   and asks for its Translate step at the request's priority (escalation: a blocking `LoadNow`, or a first `BuildWorld`
   that references the model, raises the export from Background); once that step has failed, the load fails with its
@@ -2555,9 +2555,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   hosts a `.blend` is analyzed again (and, its label index entry missing, made pending and exported again in the
   background; a held one reloads through the catalog's upstream edges as before) when a linked library or a composed
   texture it read is committed or removed, when a cache or another file it read that no importer claims (a companion) is
-  edited or removed, and after a change window the registry cannot list (every `.blend` is analyzed again then). The
-  resolver keeps, per input, the `.blend` records whose last commit read it, and per companion the records that named
-  it, so a removed input still finds its readers.
+  edited or removed, and after a change window the registry cannot list (every `.blend` is analyzed again then). A
+  committed input asks its readers once per stat of its file, and a reader whose export failed, or whose re-analysis
+  found no labels, is asked for again although its own stat did not move. A pass-through image's source (a path edge)
+  asks nothing: its repaint never changes the labels. The resolver keeps, per input, the `.blend` records whose last
+  commit read it, and per companion the records that named it, so a removed input still finds its readers.
 - **Meta `SubAssets` entries** (Renamed, Remap, Overrides) that name no sub-asset are warnings ("the file has no
   sub-asset ...") only while the record's labels are known, as Analyze knew them before the folder's `Types` filter
   (`AreLabelsUnknown`, taken before `RemoveSubEntries`). While a `.blend` waits for its labels (`LabelsPending`), or
