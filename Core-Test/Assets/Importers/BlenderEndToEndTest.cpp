@@ -19,6 +19,8 @@
 // - a missing file created later exports again; an input outside every mount is IMP012; a cache file's edit exports again;
 // - composed and packed images are Image: values whose textures build, and a pass-through image is its file's own texture
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
+// - a file the export both copies and composes (alone, or with a separate alpha image) is no pass-through: both images are
+//   Image: values, and its repaint exports again and changes them;
 // - a hard cancel: Quiesce during an export (its window shortened) kills it, and the Translate commits nothing.
 // Seen failing (Development, real Blender), each under a mutation: the Translate writing no label table (the first import
 // stayed LabelsPending, 0 sub-entries); every check mismatching with no verdict line appended (BUILD002, the verdict not
@@ -26,7 +28,9 @@
 // again: Translated 0); main.blend's C, a vertex of its own mesh moved, in place of the viewport-only B (Builds 4); the
 // bridge failing a request at its first crash (the killed export's model Failed, Retries 0, Exports 2); a pass-through image
 // embedded whatever answers its source (the base colour's slot named no texture record); Quiesce with its own window (it
-// waited 19.5 s, killed nothing, and the Translate committed). Dev builds only.
+// waited 19.5 s, killed nothing, and the Translate committed); frt_export.py as of 290572ee (one Image: value a model, and the
+// repaint exported nothing: Translated 0), and with M's request (k) applied (alpha.blend's composed image stayed stale).
+// Dev builds only.
 #include <gtest/gtest.h>
 
 #include "BuildConfig.h"
@@ -123,7 +127,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -423,6 +427,20 @@ protected:
 			}
 		}
 		return {};
+	}
+
+	// Each `Image:<label>` value of a Translate entry (an image the export wrote) and its bytes, by name.
+	[[nodiscard]] std::map<FString, std::vector<uint8>> ImageValuesOf (const SBuildStateEntry& Entry) const
+	{
+		std::map<FString, std::vector<uint8>> images;
+		for (const FString& name : Entry.ValueNames)
+		{
+			if (name.View().StartsWith("Image:"))
+			{
+				images[name] = ValueOf(Entry, name.View());
+			}
+		}
+		return images;
 	}
 
 	std::filesystem::path Root;
@@ -882,6 +900,76 @@ TEST_F(BlenderEndToEndTest, ComposedAndPackedImagesBuildAndAPassThroughRepaintRe
 	EXPECT_EQ(again.GetCounters().Builds, 1u) << "the texture alone";
 	EXPECT_EQ(again.GetCounters().Translated, 0u) << "no export";
 	EXPECT_EQ(CExternalTools::Get().GetCounters().Exports, exports);
+}
+
+// A file the export both copies and composes into another of its images is no pass-through (M's request (k), the cross-piece
+// review's recheck-1): shared.blend uses one PNG as a base colour (copied) and alone as a roughness (composed, named after the
+// same stem); alpha.blend uses one PNG as a base colour (copied) and with a separate alpha image as another base colour
+// (composed, named after both image datablocks). So the copy is an image the export wrote too (two Image: values a model), the
+// PNG is an input, and its repaint exports both models again with every image of theirs changed - the composed ones included.
+TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesTheComposedImage)
+{
+	for (const FStringView file : { "shared.blend", "textures/shared_shared.png", "alpha.blend", "textures/alpha_albedo.png", "textures/alpha_opacity.png" })
+	{
+		Copy(file);
+	}
+	StartRegistry();
+	const FStringView models[] = { "/Project/shared.blend", "/Project/alpha.blend" };
+	std::map<FString, std::vector<uint8>> before[2];
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		ASSERT_TRUE(Resolve());
+		for (const FStringView model : models)
+		{
+			FString failure;
+			ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		}
+		EndServices();
+	}
+	for (size_t i = 0u; i < 2u; ++i)
+	{
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(models[i]);
+		ASSERT_TRUE(entry.has_value());
+		before[i] = ImageValuesOf(*entry);
+		EXPECT_EQ(before[i].size(), 2u) << FString(models[i]).CStr() << ": the copy and the composed image, both images the export wrote";
+	}
+
+	// Both PNGs repainted (other fixture PNGs of the same size): each model exports again.
+	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/shared_shared.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
+		.value_or(std::vector<uint8>())));
+	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/alpha_albedo.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_rough.png")
+		.value_or(std::vector<uint8>())));
+	Rescan({ "/Project/textures/shared_shared.png", "/Project/textures/alpha_albedo.png" });
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		for (const FStringView model : models)
+		{
+			FString failure;
+			ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		}
+		EXPECT_EQ(service.GetCounters().Translated, 2u) << "the repainted PNG is an input of both models' exports";
+		EndServices();
+	}
+	for (size_t i = 0u; i < 2u; ++i)
+	{
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(models[i]);
+		ASSERT_TRUE(entry.has_value());
+		const std::map<FString, std::vector<uint8>> after = ImageValuesOf(*entry);
+		EXPECT_EQ(after.size(), before[i].size());
+		uint32 changed = 0u;
+		for (const auto& [name, bytes] : before[i])
+		{
+			const auto found = after.find(name);
+			const bool bChanged = found != after.end() && !found->second.empty() && found->second != bytes;
+			EXPECT_TRUE(bChanged) << FString(models[i]).CStr() << ": " << name.CStr() << " did not follow the repaint";
+			changed += bChanged ? 1u : 0u;
+		}
+		std::printf("[ real ] %s: %u of %zu images the export wrote changed with the repaint\n", FString(models[i]).CStr(), changed, before[i].size());
+	}
 }
 
 // The hard cancel (decision 18): Quiesce, its window shortened, during an export ends it at once - the export's process

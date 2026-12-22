@@ -54,10 +54,14 @@ Per request (decision 21):
     is a warning.
   - Pass-through images: a written image that is a byte-equal copy of the existing, unpacked file image it was written
     from is reported with that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
-    The exporter names a written image after the image datablock it copies (or, composing one from a single file, after
-    that file's stem), so the source is that datablock's file (or a file of that stem) with the written bytes; among
-    several, the one an exported material's image node uses; a match that stays ambiguous reports nothing, and the image
-    stays a written file (its pixels are the same either way).
+    The exporter names a written image after its file's stem when every channel comes from one PNG or JPEG file, else
+    after the image datablocks it is made of (joined by '-'), so the source is the file of the datablock of that name
+    (else a file of that stem) with the written bytes; among several, the one an exported material's image node uses; a
+    match that stays ambiguous reports nothing, and the image stays a written file (its pixels are the same either way).
+    A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
+    images) is no pass-through: its edits change that image, so the engine must read it as an input. What fed each
+    written image is the exporter's own record (ImageRecord: a user extension's gather_image_hook); for an image it did
+    not record, a file whose stem, or the name of an image datablock of it, is in the written image's name feeds it.
   - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, a file saved
     by a newer Blender, input kinds not followed.
   - hello's missing_arguments lists the arguments above that this Blender's exporter lacks: the engine then reports the
@@ -69,6 +73,7 @@ anywhere (the first statement below).
 import sys
 sys.dont_write_bytecode = True
 
+import contextlib
 import ctypes
 import json
 import os
@@ -77,6 +82,7 @@ import stat
 import struct
 import time
 import traceback
+import types
 import urllib.parse
 
 import bpy
@@ -85,6 +91,7 @@ import bpy
 FRAME_MAX = 64 * 1024 * 1024
 MARKER = "[frt-export] end {}"
 INO_MASK = (1 << 64) - 1
+RECORD_ADDON = "frt_export_image_record"   # the add-on name the exporter's image record is registered under (ImageRecord)
 EXPORTER_ARGUMENTS = ("filepath", "export_format", "use_active_scene", "use_active_collection", "collection", "export_apply",
                       "use_visible", "export_animations", "export_yup", "export_extras", "will_save_settings",
                       "export_image_format", "export_materials", "export_keep_originals")
@@ -428,13 +435,89 @@ def written_stems(name):
     return {stem.casefold(), re.sub(r"-\d+$", "", stem).casefold()}
 
 
-def find_pass_through(out_dir, gltf_path, files):
+class ImageRecord:
+    """The exporter's own record of what each image it writes is made of. io_scene_gltf2 calls each user extension's
+    gather_image_hook(image, export_image, sockets, export_settings) once for each image it gathers (image.py's
+    gather_image), when image.uri is the ImageData whose uri names the written file and export_image's fills (and stored
+    images, and original) are the Blender images its channels come from. The hook only reads, so recording changes no
+    exported byte; an exporter that never calls it, or calls it otherwise, leaves an image unrecorded."""
+
+    def __init__(self):
+        self.images = {}   # written file name (relative, '/'-separated) -> {(image datablock name, normcase file or "")}
+
+    def gather_image_hook(self, image, *rest):
+        export_image = next((argument for argument in rest if hasattr(argument, "fills")), None)
+        uri = getattr(getattr(image, "uri", None), "uri", None)
+        if export_image is None or not isinstance(uri, str):
+            return
+        parts = list(export_image.fills.values()) + list(getattr(export_image, "stored", {}).values())
+        made_of = self.images.setdefault(urllib.parse.unquote(uri), set())
+        for datablock in [getattr(part, "image", None) for part in parts] + [getattr(export_image, "original", None)]:
+            if isinstance(datablock, bpy.types.Image):
+                path = resolve(datablock.filepath, datablock.library) if datablock.filepath and not is_packed(datablock) else ""
+                made_of.add((datablock.name, os.path.normcase(path)))
+
+
+@contextlib.contextmanager
+def recording_images():
+    """An ImageRecord the exporter fills while the block runs: io_scene_gltf2's execute builds its user extensions from
+    the add-ons in bpy.context.preferences.addons whose module has glTF2ExportUserExtension, so this adds one such entry
+    and module (an add-on in name only; the preferences are never saved: --factory-startup) and removes both after. A
+    Blender that cannot add the entry records nothing."""
+    record = ImageRecord()
+    module = types.ModuleType(RECORD_ADDON)
+    module.glTF2ExportUserExtension = lambda: record   # the exporter calls it once per export
+    addons = bpy.context.preferences.addons
+    sys.modules[RECORD_ADDON] = module
+    try:
+        try:
+            addons.new().module = RECORD_ADDON
+        except (AttributeError, RuntimeError, TypeError):
+            pass
+        yield record
+    finally:
+        while RECORD_ADDON in addons:
+            addons.remove(addons[RECORD_ADDON])
+        sys.modules.pop(RECORD_ADDON, None)
+
+
+def spelled(name):
+    """A name as io_scene_gltf2 spells it in a written file's name (__gather_name, then ImageData.adjusted_name): an image
+    extension dropped, '.' as '_', no URI punctuation; casefolded."""
+    stem, extension = os.path.splitext(name)
+    if extension.casefold() in (".png", ".jpg", ".jpeg", ".webp", ".ktx2"):
+        name = stem
+    return "".join(c for c in name.replace(".", "_") if c not in "!#$&'()*+,/:;<>?@[\\]^`{|}~").casefold()
+
+
+def composed_sources(document, files, copies, sources, record):
+    """The files (normcase) that feed a written image that is no pass-through copy: by the exporter's record; for an image
+    it did not record, each file whose stem, or the name of an image datablock of it, is in that image's name as the
+    exporter spells it (conservative: a false match costs a pass-through, never an input)."""
+    fed = set()
+    for image in document.get("images", ()):
+        name = urllib.parse.unquote(image.get("uri", ""))
+        if name not in files or name in copies:
+            continue
+        if name in record.images:
+            fed |= {path for _, path in record.images[name] if path}
+            continue
+        stem = os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold()
+        for datablock, path in sources:
+            if any(part and part in stem for part in (spelled(datablock), spelled(os.path.basename(path)))):
+                fed.add(os.path.normcase(path))
+    return fed
+
+
+def find_pass_through(out_dir, gltf_path, files, record):
     """Each written image that is a byte-equal copy of the file image it was written from. io_scene_gltf2 names an image
-    it copies after the image datablock (image.py's __gather_name: original.name, the .gltf image's "name"), and one it
-    composes from a single PNG or JPEG file after that file's stem; so a source is the file of the datablock of that name
-    (else a file of that stem) with the written bytes; among several, the one an image node of an exported material uses.
-    A match that stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record
-    would then stand in for the image the .blend uses."""
+    after its file's stem when every channel comes from one PNG or JPEG file, else after its image datablocks' names
+    (image.py's __gather_name; the .gltf image's "name"); so a source is the file of the datablock of that name (else a
+    file of that stem) with the written bytes; among several, the one an image node of an exported material uses. A match
+    that stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record would then
+    stand in for the image the .blend uses. A source that also feeds a written image that is no copy (composed_sources) is
+    no pass-through: the engine reads no pass-through's source, so its edits would leave that image stale; its copy is
+    then an image the export wrote."""
     with open(gltf_path, "rb") as gltf:
         document = json.loads(gltf.read().decode("utf-8"))
     sources = file_images()
@@ -458,7 +541,8 @@ def find_pass_through(out_dir, gltf_path, files):
             candidates = [path for path in candidates if os.path.normcase(path) in used]
         if len(candidates) == 1:
             result.append({"file": name, "source": candidates[0]})
-    return result
+    fed = composed_sources(document, files, {entry["file"] for entry in result}, sources, record)
+    return [entry for entry in result if os.path.normcase(entry["source"]) not in fed]
 
 
 def add_image_warnings(warnings, files, pass_through, gltf_path):
@@ -539,13 +623,13 @@ def export(request):
         export_materials='EXPORT',
         export_keep_originals=False,
     )
-    with bpy.context.temp_override(scene=scene):
+    with recording_images() as record, bpy.context.temp_override(scene=scene):
         result = bpy.ops.export_scene.gltf(**arguments)
     if 'FINISHED' not in result or not os.path.isfile(gltf_path):
         raise RequestError(f"the glTF exporter did not finish ({', '.join(sorted(result))})")
 
     files = written_files(out_dir)
-    pass_through = find_pass_through(out_dir, gltf_path, files)
+    pass_through = find_pass_through(out_dir, gltf_path, files, record)
     add_image_warnings(warnings, files, pass_through, gltf_path)
     return {
         "type": "exported",

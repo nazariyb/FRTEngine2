@@ -7,8 +7,8 @@ the Blender they run against, through this script:
             [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
-A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin; main-b and main-c
-are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha;
+main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -36,6 +36,12 @@ The cases:
                  of that file that nothing uses (kept by a fake user): <out>/backup/<name>_twin.png (the same name in
                  another folder, first by path) and <out>/textures/<name>_copy.png (another name). The export's
                  pass-through must name the file the material uses (decision 21).
+    shared       <name>.blend: <out>/textures/<name>_shared.png as one material's base colour (the export copies it) and
+                 as another's roughness alone (the export composes an image of it, named after the same stem): the file
+                 feeds a written image that is no copy, so it is no pass-through.
+    alpha        <name>.blend: <out>/textures/<name>_albedo.png as one material's base colour (copied), and as another's
+                 base colour with <out>/textures/<name>_opacity.png as its alpha (one image composed of both, named after
+                 the two image datablocks): the albedo is no pass-through either.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -62,9 +68,9 @@ import bpy
 PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
-CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin")
+CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -404,6 +410,51 @@ def make_twin(out, stem):
     save(path)
 
 
+def add_quads(materials):
+    """One quad per (name, material), side by side, in the scene."""
+    for n, (name, material) in enumerate(materials):
+        quad = quad_mesh(f"{name}Mesh", (3.0 * n, 0.0, 0.0))
+        quad.materials.append(material)
+        add_object(name, quad, bpy.context.scene.collection)
+
+
+def make_shared(out, stem):
+    """One file copied for a base colour and composed alone for a roughness (the roughness socket fills the image's G from
+    the file and its B with white, so the export encodes a new image, named after the file's stem as the copy is)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    shared = os.path.join(out, "textures", f"{stem}_shared.png")
+    write_png(shared, 9)
+    image = load_image(shared)
+    direct, tree, bsdf = new_material("SharedDirect")
+    image_node(tree, image, bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("SharedRough")
+    image_node(tree, image, bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("SharedDirect", direct), ("SharedRough", rough)))
+    save(path)
+
+
+def make_alpha(out, stem):
+    """One file copied for a base colour, and composed with a separate alpha image for another base colour (the exporter
+    keeps base colour and alpha in one image, named after both image datablocks)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    albedo = os.path.join(out, "textures", f"{stem}_albedo.png")
+    opacity = os.path.join(out, "textures", f"{stem}_opacity.png")
+    write_png(albedo, 10)
+    write_png(opacity, 11)
+    albedo_image = load_image(albedo)
+    direct, tree, bsdf = new_material("AlbedoDirect")
+    image_node(tree, albedo_image, bsdf.inputs['Base Color'], (-600, 300))
+    alpha, tree, bsdf = new_material("AlbedoAlpha")
+    image_node(tree, albedo_image, bsdf.inputs['Base Color'], (-600, 300))
+    image_node(tree, load_image(opacity, non_color=True), bsdf.inputs['Alpha'], (-600, 0))
+    add_quads((("AlbedoDirect", direct), ("AlbedoAlpha", alpha)))
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -493,6 +544,10 @@ def main():
             make_determinism(args.out, stem("determinism"), lib)
         if "twin" in cases:
             make_twin(args.out, stem("twin"))
+        if "shared" in cases:
+            make_shared(args.out, stem("shared"))
+        if "alpha" in cases:
+            make_alpha(args.out, stem("alpha"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

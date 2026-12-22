@@ -28,7 +28,8 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   many bytes of JSON, at most 64 MiB. The script says `hello` (Blender's version and build, the glTF exporter's version,
   Python's, `hash_randomization`, and the exporter arguments this Blender lacks), then answers each `export` request with
   `exported` (the files it wrote, the files it read with their stats, the written images that are byte-equal copies of
-  the file image they were written from, and warnings) or `failed`. Before each reply it writes `[frt-export] end <id>` to stdout and stderr, so the host can
+  the file image they were written from - unless that file also feeds an image the exporter composed, which the
+  exporter's own record says: then it is an input - and warnings) or `failed`. Before each reply it writes `[frt-export] end <id>` to stdout and stderr, so the host can
   put each output line with its request. When the host closes the pipe, the script and Blender exit.
 - **One request**: open the `.blend` (`load_ui=False`, `use_scripts=False`), export glTF (`.gltf`, `.bin` and images) into
   the request's own folder, report, then load an empty file again. The script never saves, never unpacks, and never
@@ -62,7 +63,8 @@ blender --background --factory-startup --python Tools/Blender/Tests/make_fixture
 ```
 
 - `<cases>`: a comma-separated list, or `all`: `lib`, `lib-b`, `main`, `main-b`, `main-c`, `outside`, `missing`, `cache`,
-  `determinism`, `twin`. One run writes every case a test suite needs. The script's docstring says what each file holds.
+  `determinism`, `twin`, `shared`, `alpha`. One run writes every case a test suite needs. The script's docstring says what
+  each file holds.
   `B/<main>.blend` (`main-b`) is the viewport-only save; the geometry-moved variant of main is `C/<main>.blend`
   (`main-c`), and the library's is `B/<lib>.blend` (`lib-b`).
 - Each case family's file is named after it (`main.blend`, `determinism.blend`, ...) unless `--name` renames it:
