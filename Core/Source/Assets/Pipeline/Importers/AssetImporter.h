@@ -246,11 +246,18 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
  *   enter the AnalyzeStamp (Rules.h).
  * A label the file has no sub-entry for, and a malformed entry, is a warning (code 0) naming the meta (MetaFile, as
- * provenance names it) with its line: the rest applies. While the record's labels are unknown - no sub-entry, and
- * LabelsPending (its export not made) or ImporterUnavailable (its tool missing, or no implementation in this build) - a
- * label it has no sub-entry for is no warning (M9c, decision 30). Safe on workers.
+ * provenance names it) with its line: the rest applies. While the record's labels are unknown (bLabelsUnknown: the
+ * caller's AreLabelsUnknown, taken before RemoveSubEntries) a label it has no sub-entry for is no warning (M9c, decision
+ * 30). Safe on workers.
  */
-FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile);
+FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile,
+	bool bLabelsUnknown = false);
+/**
+ * Whether Analyze left the record's labels unknown (M9c, decision 30): no sub-entry, and LabelsPending (its export not made)
+ * or ImporterUnavailable (its tool missing, or no implementation in this build). Taken before RemoveSubEntries, since a Types
+ * filter that removes every sub-entry of a result with labels (an unavailable label index hit) makes it look the same.
+ */
+[[nodiscard]] FRT_CORE_API bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept;
 
 /**
  * Appends the record of FileMountPath to Delta: an SRecordUpsert (Guid - the meta's; invalid: MakeProvisionalGuid of
