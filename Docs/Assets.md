@@ -1231,7 +1231,8 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   reports is mapped once to a mount path (`IMP012` outside every mount), its result is checked again against the source,
   its inputs and the tool's identity, its determinism check runs across two processes and remembers a failing tool
   version in `ToolVerdicts.txt`, and each success writes the label index Analyze reads. Tool steps are admitted by the
-  scheduler's per-tool queue, at most `[Tools] BlenderProcesses` at once; a tool step nothing needs any more while it
+  scheduler's per-tool queue, at most the tool's `SToolStatus::ProcessLimit` at once (`[Tools] BlenderProcesses` in
+  AssetTool, 1 in every other host); a tool step nothing needs any more while it
   runs finishes and commits, and a hard cancel (`Quiesce` after its window, a module barrier) ends it and commits
   nothing. "DCC sources (M9c)" has the rules.
 - **The data builders** (`Assets/Pipeline/Builders/{DataAssetBuilder,DataTableBuilder}.h`) build data assets and tables
@@ -2221,8 +2222,8 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `TMPDIR` (Blender's folders, the colour configuration and Python's own settings never come from the host), plus
   `PYTHONHASHSEED=0`, `PYTHONNOUSERSITE=1` and its own user-resources (`BLENDER_USER_RESOURCES`) and temporary folders:
   the user's preferences and add-ons are never loaded. A process serves one request at a time and stays open between
-  them; tool steps are admitted by the scheduler's per-tool queue, at most `BlenderProcesses` at once, in priority
-  order, while other steps run beside them.
+  them; tool steps are admitted by the scheduler's per-tool queue, at most as many at once as the bridge runs processes
+  (`SToolStatus::ProcessLimit`), in priority order, while other steps run beside them.
 - **Where its files go.** Its folders live under the DDC: `Tmp/Tools/<host pid>-<start, hex>/p<n>/` with `temp/`,
   `user/` and `export/<n>/` per request. They are deleted as each request and process ends; what a crashed host leaves
   is collected by `assets ddc gc`, which never enters a live host's directory ("Derived-data cache").
