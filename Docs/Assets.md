@@ -2298,16 +2298,16 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `SEQUENCE` and `TILED` images (UDIM tiles, and a sequence's frames on disk), unpacked fonts, sounds and volumes with a
   file, cache files, the files in each Geometry Nodes bake folder, fluid cache folder and disk point cache folder on
   disk, and the files geometry-nodes Import nodes read (every `GeometryNodeImport*` node: OBJ, PLY, STL, CSV, Text, VDB
-  and the rest; in every geometry node group, used or not, a node whose `Path` is not linked, resolved against the
-  group's own file); a library's path is taken as Blender rewrote it when it loaded the file (relative to the opened
+  and the rest; in every geometry node group, used or not, a node whose `Path` is a text that is not linked and not
+  empty, resolved against the group's own file); a library's path is taken as Blender rewrote it when it loaded the file (relative to the opened
   file, an indirect library's too), any other path is resolved against the file its datablock comes from, a missing file
   a datablock names is included (`exists: false`; a sequence or a folder adds only the files it holds), and the
   libraries are statted right after `open_mainfile` has read them (a known limit below), every other input right before
   the exporter runs. Blender evaluates the modifiers when it opens the file, before the script stats their files, so in
   a file with an Import node the script empties Blender's memory cache after the stats and has the export evaluate the
   geometry-nodes objects again: each imported file is read after its stat. A kind it cannot enumerate is a warning ("not
-  tracked as an input: ..."), and so is an Import node whose `Path` is computed (linked: `not tracked as an input:
-  geometry-nodes import node <group>/<node>`), each scripted driver left off (`--disable-autoexec`), each image a
+  tracked as an input: ..."), and so is an Import node whose `Path` is computed (linked), or that has no `Path` socket
+  holding a text (`not tracked as an input: geometry-nodes import node <group>/<node>`), each scripted driver left off (`--disable-autoexec`), each image a
   material uses that the export lacks, a file saved by a newer Blender than this one, and each written image that is
   neither PNG nor JPEG, naming its image datablocks: `image '<datablock>' is written as <WebP|KTX2> (<file>), which the
   engine does not read: convert it to PNG or JPEG`; a WebP's adds `(its texture is the PNG the exporter wrote of it,
