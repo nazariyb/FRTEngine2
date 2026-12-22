@@ -1693,14 +1693,14 @@ template byte stayed as it was: the kernel reproduces the pre-M9a import bit for
   build until `Hierarchy: Preserve` builds them under the same labels. An external `image:` entry has no build: its file
   has a texture record of its own, which the model's materials name and a reference must name (`COOK001` names the file;
   aliasing such entries is M11's). Since M9c an embedded `image:` entry that a built material uses through one of the
-  five stored slots, and whose bytes are a PNG or a JPEG, is flagged `Embedded` and builds as a texture from the
-  Translate's `Image:<label>` value, in the colour space of its first use; an embedded image that is no PNG or JPEG
-  (KTX2, WebP) gives its slot no texture and one warning naming the type ("DCC sources (M9c)", embedded images; until
-  M9c every embedded image's slot got no texture and one `[assets]` warning). Analyze also declares what the model
-  imports as `Hard|Declared` edges from the record to `<file>#mesh:#flat`, each material Assimp imports in its order and
-  `<file>#material:#default` (a `Remap` replaces the remapped material's edge), so `refs <model>` and `why` show a
-  model's mesh and materials (fields `meshes` and `materials`), the closure walk pins them before the model's
-  `Finalize`, and the cook keeps them in `HARDDEPS`.
+  five stored slots, and whose media type (its `data:` URI's or `mimeType`) is PNG or JPEG, or that a Blender export
+  wrote, is flagged `Embedded` and builds as a texture from the Translate's `Image:<label>` value, in the colour space
+  of its first use; an embedded image that is no PNG or JPEG (KTX2, WebP) gives its slot no texture and one warning
+  naming the type ("DCC sources (M9c)", embedded images; until M9c every embedded image's slot got no texture and one
+  `[assets]` warning). Analyze also declares what the model imports as `Hard|Declared` edges from the record to
+  `<file>#mesh:#flat`, each material Assimp imports in its order and `<file>#material:#default` (a `Remap` replaces the
+  remapped material's edge), so `refs <model>` and `why` show a model's mesh and materials (fields `meshes` and
+  `materials`), the closure walk pins them before the model's `Finalize`, and the cook keeps them in `HARDDEPS`.
 - **Settings** (`frt.GltfSettings`; decision 11): `Hierarchy` (`Flatten`; `Preserve` is `BUILD001` at
   `Settings.Hierarchy`, "Hierarchy: Preserve arrives with node hierarchies"), `Tangents` (`Generate`: Assimp's
   `CalcTangentSpace` fills a mesh without tangents; `Import`: such a mesh takes the kernel's default tangent frame) and
@@ -2490,21 +2490,22 @@ configuration, as every importer does (M12's link check is to keep them out of R
   record `BuildState` keeps; no other entry has the key, so a report without such an asset is byte-identical to one
   written before M9c.
 - **Embedded images** (decisions 45-47; piece G). An `image:` entry of a glTF, or of a Blender export, is flagged
-  `Embedded` (`ERecordFlags::Embedded`) and has a `Texture` build when all of these hold: it is a `data:` URI or a
-  buffer view (every image of a `.glb`) or an image a Blender export wrote; a material Assimp imports uses it through
-  one of the five stored slots; its bytes are a PNG or a JPEG (by the `data:` media type or `mimeType`). Translate
-  writes it as the value `Image:<label>` in the colour space of its first use, in Assimp's material order and then slot
-  order: base colour and emissive `Srgb`, normal `Normal`, metallic-roughness and occlusion `Linear`; a later use in
-  another space is one `[assets]` warning. It builds with the Texture defaults (`Mips: Box`, `MaxSize: 0`, `Compression:
-  None`) in that space; the model's own settings do not apply, and `SubAssets.Overrides["image:<label>"]` applies only
-  from M11. The slot names the model's own `image:<label>`. An embedded image no built material uses keeps its entry
-  with no flag and no build (an unused image, one only a `NoBuild` material uses, one used only through an extension
-  texture), and so does one that is no PNG or JPEG (KTX2, WebP), whose slot gets no texture and one warning naming the
-  type. Each `Embedded` `image:` sub-asset of a cooked model is a cook member (a texture: not for `Win64-Headless`),
-  with its own `Id64` chunk file, a `RECORDS` row and a `PATHS` entry `file#image:<label>`. An external `image:` entry
-  has no build: its file has a texture record of its own, which the model's materials name and a reference must name; a
-  reference to the entry is `COOK001`, naming the file ("reference the image file <path> (its texture record)");
-  aliasing such entries is M11's (decision 48).
+  `Embedded` (`ERecordFlags::Embedded`) and has a `Texture` build when a material Assimp imports uses it through
+  one of the five stored slots and it is either a glTF's embedded PNG or JPEG (a base64 `data:` URI, or a buffer view as
+  the images in a `.glb`'s binary chunk are, whose `data:` media type or `mimeType` is `image/png` or `image/jpeg`; a
+  `.glb` may also name image files, which are external images) or an image a Blender export wrote (the export's resolver
+  says which, and no type is checked). Translate writes it as the value `Image:<label>` in the colour space of its first
+  use, in Assimp's material order and then slot order: base colour and emissive `Srgb`, normal `Normal`,
+  metallic-roughness and occlusion `Linear`; a later use in another space is one `[assets]` warning. It builds with the
+  Texture defaults (`Mips: Box`, `MaxSize: 0`, `Compression: None`) in that space; the model's own settings do not
+  apply, and `SubAssets.Overrides["image:<label>"]` applies only from M11. The slot names the model's own
+  `image:<label>`. An embedded image no built material uses keeps its entry with no flag and no build (an unused image,
+  one only a `NoBuild` material uses, one used only through an extension texture), and so does one that is no PNG or
+  JPEG (KTX2, WebP), whose slot gets no texture and one warning naming the type. Each `Embedded` `image:` sub-asset of a
+  cooked model is a cook member (a texture: not for `Win64-Headless`), with its own `Id64` chunk file, a `RECORDS` row
+  and a `PATHS` entry `file#image:<label>`. An external `image:` entry has no build: its file has a texture record of
+  its own, which the model's materials name and a reference must name; a reference to the entry is `COOK001`, naming the
+  file ("reference the image file <path> (its texture record)"); aliasing such entries is M11's (decision 48).
 - **FRMI v2** (decision 47). The model intermediate names each slot's texture by a mount path and a label: per slot,
   after the path, a `u32` LabelBytes and the UTF-8 label, zero-padded to a multiple of 4. An empty label means the
   file's main asset; an embedded image's slot holds the model's path and `image:<label>`. The reader refuses v1. The
