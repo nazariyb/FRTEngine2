@@ -715,14 +715,19 @@ SMOKE_TEXTURES = ('Demo',)
 # order (ToolLocateVersionTest), the identity cache with the bridge (ToolIdentityCacheBridgeTest) and the busy bridge's assert
 # (BlenderBridgeDeathTest, in every configuration); a blocking load of a first-import .blend model through the fake tool
 # (BlenderImporterLoadTest); and AssetTool's tool records (AssetToolToolRecordsTest: the cook's and validate's IMP010, the
-# cook report's toolVersion). Three of them use what this PC has installed: BlenderBridgeTest.Real* and BlenderEndToEndTest.* start
-# Blender headless, found by the engine's own search (Program Files, then the Steam libraries; they read no
-# [Tools] BlenderExe, whose setting a host would use instead), and KritaSampleTest.* reads Krita's install in place without
-# starting it; each skips naming Blender or Krita where there is none. A skip still passes this list's check (the test is
-# listed and enabled), so the M9c stage gates read every skip's reason from the Core-Test XML instead, and a skip naming
-# Blender or Krita in Debug or Development fails the gate on a machine that has them (the M9c log's decision 34 and the
-# M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_ and reads the files $FRT_PSD_CORPUS_LIST
-# lists; BlenderEndToEndTest's DISABLED_ corpus case (folder $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
+# cook report's toolVersion). Since XF3's request piece XF3-rq (the M9c log's decision 53), AssetToolRealBlenderTest: the
+# cook's re-check of tool records, through AssetTool, on a scratch project whose snapshot labels an input's removal made
+# stale (a plain cook, and a --verify whose BuildState cannot be opened). Four of them use what this PC has installed:
+# BlenderBridgeTest.Real* and BlenderEndToEndTest.* start Blender headless, found by the engine's own search (Program Files,
+# then the Steam libraries; they read no [Tools] BlenderExe, whose setting a host would use instead),
+# AssetToolRealBlenderTest.* runs AssetTool's cooks with the Blender its status finds on the scratch project (that search
+# too) and skips only where status says Blender is unavailable, or on a headless target, and KritaSampleTest.* reads
+# Krita's install in place without starting it; each skips naming Blender or Krita where there is none. A skip still
+# passes this list's check (the test is listed and enabled), so the M9c stage gates read every skip's reason from the
+# Core-Test XML instead, and a skip naming Blender or Krita in Debug or Development fails the gate on a machine that has
+# them (the M9c log's decision 34 and the M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_
+# and reads the files $FRT_PSD_CORPUS_LIST lists; BlenderEndToEndTest's DISABLED_ corpus case (folder
+# $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -839,6 +844,7 @@ REGISTRY_GATE_TESTS = (
     'BlenderHeaderTest.*', 'BlenderImporterTest.*', 'BlenderSaveSequenceTest.*', 'BlenderEndToEndTest.*',
     'SpawnToolProcessTest.*', 'ToolProcessPipeTest.*', 'ListedSpellingTest.*', 'ToolLocateHelpersTest.*', 'ToolLocateVersionTest.*',
     'ToolIdentityCacheBridgeTest.*', 'BlenderBridgeDeathTest.*', 'BlenderImporterLoadTest.*', 'AssetToolToolRecordsTest.*',
+    'AssetToolRealBlenderTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
