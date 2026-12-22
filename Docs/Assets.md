@@ -2288,8 +2288,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `ToolTimeoutSec`. The kill-on-close job ends any Blender a crashed host leaves.
 - **One Blender version per project, by convention** (R23). Every key holds Blender's identity, so a version change (a
   Steam update included) exports every `.blend` again, once, through the `Tool` key record (below); a team keeps to one
-  version. A file saved by a newer Blender than the located one is a warning of Analyze and of the export ("saved by
-  Blender <v>, newer than the located <v>: the export may lose data").
+  version. A file saved by a newer Blender than the located one is a warning of Analyze ("saved by
+  Blender <v>, newer than the located <v>: the export may lose data") and of the export ("saved by Blender <v>, newer
+  than this Blender <v>: the export may lose data").
 - **What the hosts log.** Every dev host (editor, Launcher, game dev hosts) prints `[assets] tools: Blender <exe>
   <version>`, or `[assets] tools: Blender unavailable (IMP010): <why>`, once, when the first record of an importer that
   runs the tool commits; `[assets] tools: Blender is available|unavailable now: <n> file(s) of Model.Blender analyzed
