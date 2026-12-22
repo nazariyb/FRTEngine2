@@ -2563,14 +2563,30 @@ TEST_F(AssetToolToolRecordsTest, TheCookReportsToolVersionComesFromTheTranslateK
 
 namespace
 {
-// The cook's JSON summary of Result: its "succeeded" and its "tools.started" (nullopt without a summary).
-std::optional<std::pair<bool, int64>> CookSummary (const test::SProcessResult& Result)
+// A cook's JSON summary: its "succeeded", "tools.started", "translated", "imports" and "milliseconds".
+struct SCookSummary
+{
+	bool bSucceeded = false;
+	int64 Started = -1;
+	int64 Translated = -1;
+	int64 Imports = -1;
+	int64 Milliseconds = -1;
+};
+
+// The cook's JSON summary of Result (nullopt without a summary).
+std::optional<SCookSummary> CookSummary (const test::SProcessResult& Result)
 {
 	for (const reflect::CDataTree& line : ParseJsonLines(Result.Output))
 	{
 		if (JsonText(line, "kind") == "cook")
 		{
-			return std::pair<bool, int64>(line.Find("succeeded").AsBool().value_or(false), JsonInt(line, "tools.started"));
+			SCookSummary summary;
+			summary.bSucceeded = line.Find("succeeded").AsBool().value_or(false);
+			summary.Started = JsonInt(line, "tools.started");
+			summary.Translated = JsonInt(line, "translated");
+			summary.Imports = JsonInt(line, "imports");
+			summary.Milliseconds = JsonInt(line, "milliseconds");
+			return summary;
 		}
 	}
 	return std::nullopt;
@@ -2732,9 +2748,9 @@ protected:
 
 		const test::SProcessResult first = RunOnProject({ "cook", "--json" });
 		ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
-		const std::optional<std::pair<bool, int64>> firstSummary = CookSummary(first);
+		const std::optional<SCookSummary> firstSummary = CookSummary(first);
 		ASSERT_TRUE(firstSummary.has_value()) << first.Output.CStr();
-		ASSERT_EQ(firstSummary->second, 0) << "the premise: the scan's snapshot holds main.blend's labels, so no label waits and the "
+		ASSERT_EQ(firstSummary->Started, 0) << "the premise: the scan's snapshot holds main.blend's labels, so no label waits and the "
 			"first cook exports nothing: " << first.Output.CStr();
 		const std::vector<FString> before = ReadCookedPaths();
 		ASSERT_TRUE(std::any_of(before.begin(), before.end(), [] (const FString& Path) { return Path == ModelPath(); }));
@@ -2750,15 +2766,16 @@ protected:
 }
 
 // The cross-piece review's labels-2 in the cook (XF3's review: Codex 1): a cook first analyzes every .blend again, so a .blend
-// whose labels the registry adopted from its snapshot, and one of whose export's inputs changed on disk since, is exported again
-// and cooked with its new labels - though no record waits for its labels when the cook starts. Here (MakeProjectWithStaleLabels)
-// main.blend's snapshot labels hold the image it composed from main_metal.png and main_rough.png, and main_rough.png went: the
-// cook succeeds with main.blend exported again, cooking no sub-asset of the image the export no longer composes. Seen failing
-// with CookCommandlets.cpp as at 4cd1cf32 (a resolver only when a record was LabelsPending): the second cook planned the
-// snapshot's labels and failed with BUILD001 on the composed image's sub-asset ("its record's translated image
-// 'Image:main_metal-main_rough' cannot be read"), exit 1, its output left as the first cook's. Six AssetTool runs and three
-// Blender starts (make_fixtures.py, the build's two exports, the second cook's one): 3.7 s in Development, 5.2 s in Debug,
-// over the ~2 s rule for those runs alone.
+// whose labels the registry adopted from its snapshot, and one of whose export's inputs changed on disk since, is exported
+// again and cooked with its new labels - though no record waits for its labels when the cook starts. Here
+// (MakeProjectWithStaleLabels) main.blend's snapshot labels hold the image it composed from main_metal.png and main_rough.png,
+// and main_rough.png went: the cook succeeds with main.blend exported again, cooking no sub-asset of the image the export no
+// longer composes, and its summary counts that export's Translate run, Assimp import and time (the XF3-rq review's Codex 3).
+// Seen failing with CookCommandlets.cpp as at 4cd1cf32 (a resolver only when a record was LabelsPending): the second cook
+// planned the snapshot's labels and failed with BUILD001 on the composed image's sub-asset ("its record's translated image
+// 'Image:main_metal-main_rough' cannot be read"), exit 1, its output left as the first cook's; and as at b0a0aaa7 (before Codex
+// 3) its summary said imports 0 in 43 ms. Six AssetTool runs and three Blender starts (make_fixtures.py, the build's two
+// exports, the second cook's one): 3.7 s in Development, 5.2 s in Debug, over the ~2 s rule for those runs alone.
 TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfItsLabelsWentAndCooksItsNewLabels)
 {
 	MakeProjectWithStaleLabels();
@@ -2768,10 +2785,15 @@ TEST_F(AssetToolRealBlenderTest, ACookExportsASnapshotsBlendAgainWhenAnInputOfIt
 	}
 	const test::SProcessResult second = RunOnProject({ "cook", "--json" });
 	EXPECT_EQ(second.ExitCode, 0) << second.Output.CStr() << second.Errors.CStr();
-	const std::optional<std::pair<bool, int64>> summary = CookSummary(second);
+	const std::optional<SCookSummary> summary = CookSummary(second);
 	ASSERT_TRUE(summary.has_value()) << second.Output.CStr();
-	EXPECT_TRUE(summary->first) << second.Output.CStr();
-	EXPECT_EQ(summary->second, 1) << "main.blend exported again, with one Blender process: " << second.Output.CStr();
+	EXPECT_TRUE(summary->bSucceeded) << second.Output.CStr();
+	EXPECT_EQ(summary->Started, 1) << "main.blend exported again, with one Blender process: " << second.Output.CStr();
+	// That export, before the plan, is the cook's work, and its summary counts it (the XF3-rq review's Codex 3): its Translate
+	// run, its Assimp import, and its time - a Blender start and an export, never under 100 ms; the cook alone takes about 30.
+	EXPECT_EQ(summary->Translated, 1) << second.Output.CStr();
+	EXPECT_EQ(summary->Imports, 1) << second.Output.CStr();
+	EXPECT_GE(summary->Milliseconds, 100) << second.Output.CStr();
 	const std::vector<FString> after = ReadCookedPaths();
 	EXPECT_TRUE(std::any_of(after.begin(), after.end(), [] (const FString& Path) { return Path == ModelPath(); })) << second.Output.CStr();
 	for (const FString& path : after)
