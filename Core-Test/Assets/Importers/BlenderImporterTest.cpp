@@ -39,6 +39,12 @@
 // - a label miss that persists after a Ready export (N1: the record evicted before each re-analysis): the resolver warns once
 //   and counts it, ResolveNow returns, and a blocking ensure of the record ends Failed with "its export succeeded but its
 //   labels were not found by its re-analysis" - with the resolver's hook and without one (AssetTool after its resolution);
+//   with the labels it kept from an earlier export its plans fail so too, and a Retry exports it once more; a miss because an
+//   input the export read changed since (saved before the re-analysis, or a labelled record with no sub-entry made pending by
+//   its library's commit) is no such miss: exported again, never warned of (the XF3 review);
+// - in a live host a removed library asks the ship that read it, and a change set the registry's ring cannot list analyzes
+//   every Blender record again; ResolveNow is false when its re-check outlasts its deadline;
+// - a meta broken by hand, its GUID kept, gives the export its last good copy's settings, as it gives the record (§4.6);
 // - a meta's SubAssets entries are no "the file has no sub-asset" while the labels are unknown (LabelsPending, or Blender
 //   missing and no label index entry), and are checked against the labels once the export gave them, Blender missing or not;
 // - through the manager (BlenderImporterLoadTest): a blocking load of a first import ends Ready, interactive and deterministic
@@ -875,6 +881,17 @@ void SaveTheLibraryBeforeTheShipsReanalysis (FStringView MountPath)
 	}
 }
 
+// Every Analyze of the ship held for a while: ResolveNow's re-check outlasts its deadline.
+std::atomic<bool> GSlowShip { false };
+
+void HoldTheShipsAnalyze (FStringView MountPath)
+{
+	if (MountPath == ShipPath && GSlowShip.load(std::memory_order_acquire))
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(800));
+	}
+}
+
 // A case's analyze hook, off and removed however the case ends.
 struct SAnalyzeHookScope
 {
@@ -884,6 +901,7 @@ struct SAnalyzeHookScope
 	{
 		GSaveLibrary.bOn.store(false, std::memory_order_release);
 		GEvictShipLabels.bOn.store(false, std::memory_order_release);
+		GSlowShip.store(false, std::memory_order_release);
 		if (Registry != nullptr)
 		{
 			Registry->SetAnalyzeHookForTest(nullptr);
@@ -1092,6 +1110,27 @@ TEST_F(BlenderImporterTest, AChangeSetTheRingCannotListAnalyzesEveryBlenderRecor
 	ASSERT_TRUE(Resolve());
 	EXPECT_EQ(ShipExports(), 2u);
 	EXPECT_EQ(Read(ShipPath).Subs.count(FString("image:Sail")), 0u) << "the new label set: " << Read(ShipPath).Describe().CStr();
+	EndAll();
+}
+
+// The XF3 review's Codex 7: ResolveNow's first step, the re-check of every Blender record, can outlast the caller's deadline;
+// what it has not committed yet may still carry stale labels, so the resolution is not done and says so (false), whatever is
+// pending at that moment. Seen failing at 9e40e7e6 (the re-check's result ignored): ResolveNow(0.2) answered true with the
+// ship's re-analysis still running.
+TEST_F(BlenderImporterTest, ResolveNowIsFalseWhenItsReCheckOutlastsTheDeadline)
+{
+	WriteShip();
+	SetShipExport();
+	StartRegistryWithDdc();
+	StartService();
+	ASSERT_TRUE(Resolve());
+	const SAnalyzeHookScope hook { Registry.get() };
+	GSlowShip.store(true, std::memory_order_release);
+	Registry->SetAnalyzeHookForTest(&HoldTheShipsAnalyze);
+	EXPECT_FALSE(Resolver->ResolveNow(0.2)) << "the ship's re-check had not committed";
+	GSlowShip.store(false, std::memory_order_release);
+	ASSERT_TRUE(Settle());
+	EXPECT_TRUE(Resolver->ResolveNow(60.0));
 	EndAll();
 }
 

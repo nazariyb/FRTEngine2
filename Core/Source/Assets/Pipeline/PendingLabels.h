@@ -100,7 +100,8 @@ public:
 	 * re-analysis after the export committed (with its labels, or still without, the stat it was asked for unchanged: one
 	 * export per stat, the miss warned of) - or TimeoutSeconds (negative: none) ran out.
 	 * An export that ended without a commit (cancelled) is asked again; when two rounds in a row move nothing and no request
-	 * is open, what still waits is given up. True when nothing waits.
+	 * is open, what still waits is given up. True when nothing waits; false when something does at the timeout, or the
+	 * first re-analysis did not commit within it.
 	 */
 	bool ResolveNow (double TimeoutSeconds = -1.0);
 

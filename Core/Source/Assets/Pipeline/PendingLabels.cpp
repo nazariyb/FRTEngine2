@@ -661,9 +661,12 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 		}
 	}
 	impl.Counters.Rechecked += rechecked;
-	if (rechecked != 0u)
+	if (rechecked != 0u && !impl.Registry.ScanPathsSynchronous(std::span<const FString>(), remaining()))
 	{
-		(void)impl.Registry.ScanPathsSynchronous(std::span<const FString>(), remaining());
+		// The re-check did not commit within the time (the XF3 review's Codex 7): a record it has not analyzed yet may still
+		// carry labels its inputs' edits made stale, so the resolution is not done, whatever waits now.
+		impl.UpdateAll();
+		return false;
 	}
 	impl.UpdateAll();
 	uint32 idleRounds = 0u;
