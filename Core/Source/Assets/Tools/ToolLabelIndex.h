@@ -62,7 +62,9 @@ struct SToolLabelRecord
 /**
  * The record key of a source's labels: AnalyzeVersion is the importer's, TranslateVersion its Translate row's
  * (FindTranslateKeyVersion: the committed GUID, and a local-only builder's discriminator), ScriptHash the tool script's
- * (SToolIdentity::ScriptHash), AnalyzeHash the resolved settings' (SResolvedSettings::AnalyzeHash), FileMountPath the
+ * (SToolIdentity::ScriptHash), AnalyzeHash the resolved settings' own (SResolvedSettings::AnalyzeHash as the rules resolve
+ * it, without the folder's analyze filter hash the record's stamp folds in: the Types filter and Validation act on Analyze's
+ * result, never on the labels, so an edit of either keeps the key), FileMountPath the
  * source's mount path (written case-folded), and Identity, Size and LastWriteTime the source's stat (platform::SFileStat).
  * Any change of one is another key.
  */
