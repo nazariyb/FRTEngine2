@@ -25,7 +25,8 @@ output lines belong to which request.
 
 Per request (decision 21):
   - bpy.ops.wm.open_mainfile(load_ui=False, use_scripts=False) replaces the whole file state, so nothing leaks between
-    exports; after the reply, read_homefile(use_empty=True, use_factory_startup=True) drops the file's data again.
+    exports; after the reply, read_homefile(use_empty=True, use_factory_startup=True) drops the file's data again, and
+    Blender's memory cache (what Import nodes read, which open_mainfile keeps) is emptied (reset()).
   - It never saves, never unpacks, never writes beside the source: only into out_dir.
   - The settings (by name, as text; names ignore case): Scene (empty: the file's active scene), Collection (empty: the
     whole scene), ApplyModifiers ("true"/"false", default true), IncludeHidden (default false). Any other name fails the
@@ -49,9 +50,11 @@ Per request (decision 21):
                                       and other-drive images and turns channel packing off.
   - Inputs, from typed data (never bpy.utils.blend_paths, which reports copy-buffer leftovers): libraries (statted right
     after the file is opened), then images (file, sequence and UDIM tiles; not packed ones), fonts, sounds, volumes, cache
-    files, geometry-nodes bakes on disk, disk point caches and fluid caches (statted right before the export). Each with
-    os.stat's size, st_mtime_ns and the low 64 bits of st_ino; a missing one with exists false. A kind it cannot follow
-    is a warning.
+    files, geometry-nodes bakes on disk, the files geometry-nodes Import nodes read (OBJ, PLY, STL, CSV, Text, VDB...:
+    a geometry node group's GeometryNodeImport* node whose Path is not linked, resolved against the group's file), disk
+    point caches and fluid caches (statted right before the export). Each with os.stat's size, st_mtime_ns and the low 64
+    bits of st_ino; a missing one with exists false. A kind it cannot follow (a movie; an Import node whose Path is
+    computed) is a warning.
   - Pass-through images: a written image that is a byte-equal copy of the existing, unpacked file image it was written
     from is reported with that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
     The exporter names a written image after its file's stem when every channel comes from one PNG or JPEG file, else
@@ -316,6 +319,7 @@ def add_inputs(inputs, warnings):
     for clip in bpy.data.movieclips:
         if clip.filepath:
             warnings.append(f"not tracked as an input: movie clip {resolve(clip.filepath, clip.library)}")
+    add_import_node_inputs(inputs, warnings)
     for obj in bpy.data.objects:
         for modifier in obj.modifiers:
             if modifier.type == 'NODES':
@@ -339,6 +343,26 @@ def add_inputs(inputs, warnings):
         world = scene.rigidbody_world
         if world is not None and world.point_cache is not None:
             add_point_cache(inputs, world.point_cache, scene)
+
+
+def add_import_node_inputs(inputs, warnings):
+    """The files geometry-nodes Import nodes (GeometryNodeImportOBJ, ...PLY, ...STL, ...CSV, ...Text, ...VDB and the rest)
+    read while the modifiers evaluate, which export_apply bakes into the mesh. Every node group of geometry nodes (each
+    NODES modifier's group is one of bpy.data.node_groups, a linked one too), used or not, as every image is: an unlinked
+    Path is the file, "//" relative to the group's own file (a library's, for a linked group); a linked one is computed
+    while the modifiers evaluate, so it is a warning. Other trees' Import nodes (the compositor's Import Text) never reach
+    the export."""
+    for group in bpy.data.node_groups:
+        if getattr(group, "type", "") != 'GEOMETRY':
+            continue
+        for node in group.nodes:
+            if not node.bl_idname.startswith("GeometryNodeImport"):
+                continue
+            socket = node.inputs.get("Path")
+            if socket is None or socket.is_linked or not isinstance(getattr(socket, "default_value", None), str):
+                warnings.append(f"not tracked as an input: geometry-nodes import node {group.name}/{node.name}")
+            elif socket.default_value:
+                inputs.add(resolve(socket.default_value, group.library))
 
 
 def add_point_cache(inputs, cache, owner):
@@ -647,8 +671,15 @@ def describe(error):
 
 
 def reset():
-    """No user file's data stays in the idle process."""
+    """No user file's data stays in the idle process: an empty file, and Blender's process-wide memory cache emptied (its
+    limit set to 0 and back). That cache holds what geometry-nodes Import nodes read, keyed by the path and the file's
+    time in whole seconds, and open_mainfile keeps it: on 5.3.1 an OBJ rewritten within the second of the version the
+    process had exported exported the old geometry again, while the engine recorded the new file as the input."""
     bpy.ops.wm.read_homefile(use_empty=True, use_factory_startup=True)
+    system = bpy.context.preferences.system
+    limit = system.memory_cache_limit
+    system.memory_cache_limit = 0
+    system.memory_cache_limit = limit
 
 
 # ---------------- The loop ----------------

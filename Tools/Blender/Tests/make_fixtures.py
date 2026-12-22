@@ -7,8 +7,8 @@ the Blender they run against, through this script:
             [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
-A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha;
-main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
+gnimport; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -42,6 +42,9 @@ The cases:
     alpha        <name>.blend: <out>/textures/<name>_albedo.png as one material's base colour (copied), and as another's
                  base colour with <out>/textures/<name>_opacity.png as its alpha (one image composed of both, named after
                  the two image datablocks): the albedo is no pass-through either.
+    gnimport     <name>.blend: an object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node whose
+                 Path is that file, written relative), and an unused Import OBJ node whose Path is linked (computed); and
+                 B/meshes/<name>_rock.obj, the OBJ with one vertex moved.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -68,9 +71,10 @@ import bpy
 PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
-CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha")
+CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
+         "gnimport")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -455,6 +459,43 @@ def make_alpha(out, stem):
     save(path)
 
 
+def write_obj(path, moved):
+    """A Wavefront OBJ of one quad (one vertex raised when moved), written as text."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    vertices = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.5 if moved else 0.0), (0.0, 1.0, 0.0)]
+    with open(path, "w", encoding="ascii", newline="\n") as obj:
+        obj.write("o Rock\n" + "".join(f"v {x} {y} {z}\n" for x, y, z in vertices) + "f 1 2 3 4\n")
+    log(f"wrote {path}")
+
+
+def make_gnimport(out, stem):
+    """An object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node, its Path written relative,
+    then Realize Instances), and a second Import OBJ node whose Path is linked from a String node (used by nothing)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    rock = os.path.join(out, "meshes", f"{stem}_rock.obj")
+    write_obj(rock, False)
+    write_obj(os.path.join(out, "B", "meshes", f"{stem}_rock.obj"), True)
+    group = bpy.data.node_groups.new("ImportRock", 'GeometryNodeTree')
+    group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    output = group.nodes.new('NodeGroupOutput')
+    importer = group.nodes.new('GeometryNodeImportOBJ')
+    importer.name = "Import Rock"
+    importer.inputs['Path'].default_value = bpy.path.relpath(rock)
+    realize = group.nodes.new('GeometryNodeRealizeInstances')
+    group.links.new(importer.outputs[0], realize.inputs[0])
+    group.links.new(realize.outputs[0], output.inputs[0])
+    computed = group.nodes.new('GeometryNodeImportOBJ')
+    computed.name = "Computed Import"
+    text = group.nodes.new('FunctionNodeInputString')
+    text.string = bpy.path.relpath(rock)
+    group.links.new(text.outputs[0], computed.inputs['Path'])
+    obj = add_object("Rock", mesh("RockBase", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]), bpy.context.scene.collection)
+    obj.modifiers.new("ImportRock", 'NODES').node_group = group
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -548,6 +589,8 @@ def main():
             make_shared(args.out, stem("shared"))
         if "alpha" in cases:
             make_alpha(args.out, stem("alpha"))
+        if "gnimport" in cases:
+            make_gnimport(args.out, stem("gnimport"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

@@ -21,6 +21,8 @@
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
 // - a file the export both copies and composes (alone, or with a separate alpha image) is no pass-through: both images are
 //   Image: values, and its repaint exports again and changes them;
+// - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
+//   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
 // - a hard cancel: Quiesce during an export (its window shortened) kills it, and the Translate commits nothing.
 // Seen failing (Development, real Blender), each under a mutation: the Translate writing no label table (the first import
 // stayed LabelsPending, 0 sub-entries); every check mismatching with no verdict line appended (BUILD002, the verdict not
@@ -29,7 +31,9 @@
 // bridge failing a request at its first crash (the killed export's model Failed, Retries 0, Exports 2); a pass-through image
 // embedded whatever answers its source (the base colour's slot named no texture record); Quiesce with its own window (it
 // waited 19.5 s, killed nothing, and the Translate committed); frt_export.py as of 290572ee (one Image: value a model, and the
-// repaint exported nothing: Translated 0), and with M's request (k) applied (alpha.blend's composed image stayed stale).
+// repaint exported nothing: Translated 0), and with M's request (k) applied (alpha.blend's composed image stayed stale); the
+// script as of 290572ee for the Import node (no warning, Translated 0) and without the cache emptied (exported again, 0 of 4
+// vertices moved).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -127,7 +131,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -970,6 +974,63 @@ TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesT
 		}
 		std::printf("[ real ] %s: %u of %zu images the export wrote changed with the repaint\n", FString(models[i]).CStr(), changed, before[i].size());
 	}
+}
+
+// A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads
+// meshes/gnimport_rock.obj (an unlinked Path), so the file is an input of the export: replaced by its B (one vertex raised),
+// the model exports again and its intermediate moves that vertex. Its second Import node's Path is computed (linked from a
+// String node): the Translate warns that it is not tracked (decision 21's form), naming the group and the node.
+TEST_F(BlenderEndToEndTest, AGeometryNodesImportedFileIsAnInputAndAComputedPathIsAWarning)
+{
+	constexpr FStringView model = "/Project/gnimport.blend";
+	Copy("gnimport.blend");
+	Copy("meshes/gnimport_rock.obj");
+	StartRegistry();
+	std::vector<uint8> a;
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		EndServices();
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+		ASSERT_TRUE(entry.has_value());
+		a = ValueOf(*entry, ModelIntermediateValue);
+		const auto warned = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [] (const FString& Diagnostic)
+		{
+			return Diagnostic.Contains("not tracked as an input: geometry-nodes import node ImportRock/Computed Import");
+		});
+		EXPECT_NE(warned, entry->Diagnostics.end()) << "the computed Path's warning";
+		const auto other = std::find_if(entry->Diagnostics.begin(), entry->Diagnostics.end(), [] (const FString& Diagnostic)
+		{
+			return Diagnostic.Contains("Import Rock");
+		});
+		EXPECT_EQ(other, entry->Diagnostics.end()) << "no warning for the node whose Path is a file: " << other->CStr();
+	}
+	Replace("meshes/gnimport_rock.obj", "B/meshes/gnimport_rock.obj");
+	Rescan({ "/Project/meshes/gnimport_rock.obj" });
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Translated, 1u) << "the imported OBJ is an input of the export";
+	EndServices();
+	const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	const std::vector<std::array<uint8, 12>> before = PositionsOf(a);
+	const std::vector<std::array<uint8, 12>> after = PositionsOf(ValueOf(*entry, ModelIntermediateValue));
+	ASSERT_EQ(before.size(), after.size());
+	ASSERT_FALSE(before.empty());
+	uint32 moved = 0u;
+	for (size_t i = 0u; i < before.size(); ++i)
+	{
+		moved += before[i] != after[i] ? 1u : 0u;
+	}
+	EXPECT_GT(moved, 0u) << "the OBJ's raised vertex is in the export";
+	std::printf("[ real ] the imported OBJ's edit: %u of %zu exported vertices moved\n", moved, before.size());
 }
 
 // The hard cancel (decision 18): Quiesce, its window shortened, during an export ends it at once - the export's process
