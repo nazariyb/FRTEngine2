@@ -21,10 +21,13 @@
  * misses.
  *
  * - The key (MakeToolLabelKey): the importer's AnalyzeVersion, its Translate row's version, the tool script's hash, the
- *   settings' AnalyzeHash and the source's identity, size and last write time. No tool version (decision 29): labels are a
- *   property of the file's content under the settings, nearly never of the tool's version, and a key without it lets a
- *   machine without the tool still name the file's sub-assets; after a tool update the next export rewrites the record
- *   under the same key.
+ *   settings' AnalyzeHash, the source's mount path (case-folded) and its identity, size and last write time. No tool version
+ *   (decision 29): labels are a property of the file's content under the settings, nearly never of the tool's version, and a
+ *   key without it lets a machine without the tool still name the file's sub-assets; after a tool update the next export
+ *   rewrites the record under the same key. The mount path (the cross-piece review's labels-1), as the Translate key's Path
+ *   term: the tool resolves the file's relative references (Blender's "//" paths) against its folder and the record holds
+ *   the inputs as it resolved them, so a moved or renamed source - the same identity and stat at another path - misses and
+ *   is exported again rather than given labels that name inputs beside its old path.
  * - The record: bucket Intermediate, builder "frt.tool-labels", one value "Labels" holding the Labels value of the tool's
  *   Translate step (JSON lines, decision 27) followed by a trailer with the stamps (SBuildFileStamp) of the step's
  *   Build:File inputs, which Analyze checks against the disk ("verify locally"). Written with bDeterministic false: it is
@@ -59,11 +62,19 @@ struct SToolLabelRecord
 /**
  * The record key of a source's labels: AnalyzeVersion is the importer's, TranslateVersion its Translate row's
  * (FindTranslateKeyVersion: the committed GUID, and a local-only builder's discriminator), ScriptHash the tool script's
- * (SToolIdentity::ScriptHash), AnalyzeHash the resolved settings' (SResolvedSettings::AnalyzeHash), and Identity, Size and
- * LastWriteTime the source's stat (platform::SFileStat). Any change of one is another key.
+ * (SToolIdentity::ScriptHash), AnalyzeHash the resolved settings' (SResolvedSettings::AnalyzeHash), FileMountPath the
+ * source's mount path (written case-folded), and Identity, Size and LastWriteTime the source's stat (platform::SFileStat).
+ * Any change of one is another key.
  */
 [[nodiscard]] FRT_CORE_API hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion,
-	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime);
+	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, FStringView FileMountPath, const platform::SFileIdentity& Identity, uint64 Size,
+	int64 LastWriteTime);
+// The key of an empty FileMountPath: the form before the path term, which no writer or reader of the index uses.
+[[nodiscard]] inline hash::SContentHash MakeToolLabelKey (const SGuid& AnalyzeVersion, const SBuilderKeyVersion& TranslateVersion,
+	const hash::SContentHash& ScriptHash, uint64 AnalyzeHash, const platform::SFileIdentity& Identity, uint64 Size, int64 LastWriteTime)
+{
+	return MakeToolLabelKey(AnalyzeVersion, TranslateVersion, ScriptHash, AnalyzeHash, FStringView(), Identity, Size, LastWriteTime);
+}
 
 // The record of Key, into Out (replaced); false on a miss - no store (Ddc not open), no record, or one that does not parse.
 // A corrupt record file is deleted on the way, as every DDC read deletes one: the cache's own repair.
