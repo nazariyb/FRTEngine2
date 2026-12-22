@@ -2258,10 +2258,11 @@ configuration, as every importer does (M12's link check is to keep them out of R
   start failure.
 - **What the export reports.** Its inputs come from typed data, not `bpy.utils.blend_paths` (which reports copy-buffer
   weak references): linked libraries (indirect ones too; packed libraries are no inputs), unpacked `FILE`,
-  `SEQUENCE` and `TILED` images (UDIM tiles and a sequence's frames expanded), fonts, sounds and volumes with a file,
-  cache files, each Geometry Nodes bake folder on disk and each disk point cache; a library's path is taken as Blender
-  rewrote it when it loaded the file (relative to the opened file, an indirect library's too), any other path is
-  resolved against the file its datablock comes from, missing files are included (`exists: false`), and the libraries
+  `SEQUENCE` and `TILED` images (UDIM tiles, and a sequence's frames on disk), unpacked fonts, sounds and volumes with a
+  file, cache files, and the files in each Geometry Nodes bake folder, fluid cache folder and disk point cache folder on
+  disk; a library's path is taken as Blender rewrote it when it loaded the file (relative to the opened file, an
+  indirect library's too), any other path is resolved against the file its datablock comes from, a missing file a
+  datablock names is included (`exists: false`; a sequence or a folder adds only the files it holds), and the libraries
   are statted right after `open_mainfile` has read them (a known limit below), every other input right before the
   exporter runs. A kind it cannot enumerate is a warning ("not tracked as an input: ..."), as are each scripted driver
   left off (`--disable-autoexec`), each image a material uses that the export lacks, and a file saved by a newer Blender
