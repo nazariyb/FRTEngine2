@@ -6,15 +6,15 @@ the Blender they run against, through this script:
     blender --background --factory-startup --python make_fixtures.py -- <out> <cases> [--name [<family>=]<stem> ...]
             [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
-<cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
-A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin; main-b and main-c
-are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
-otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
-library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
-which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
-stem, their relative paths written as if they lived in <out>, so a test "saves" a variant by moving it over the file in
-<out>. --compress saves every .blend zstd-compressed, as a user's "Compress" preference does (the default is Blender's
-factory setting: uncompressed).
+<cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs. A
+non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared,
+alpha, gnimport, webp, udim, names, decoy, alias; main-b and main-c are main's) unless --name renames it: "--name
+<stem>" when one family is given, "--name <family>=<stem>" once per family otherwise (the smoke's "--name main=Smoke
+--name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the library's stem (default "lib"). Two files
+never share a stem. Every file goes below <out>, except the outside image, which goes to --outside-dir (default:
+<out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same stem, their relative paths written as if
+they lived in <out>, so a test "saves" a variant by moving it over the file in <out>. --compress saves every .blend
+zstd-compressed, as a user's "Compress" preference does (the default is Blender's factory setting: uncompressed).
 
 The cases:
     lib          <lib>.blend: one mesh, "LibMesh" (a cube), on object "LibObject".
@@ -36,6 +36,33 @@ The cases:
                  of that file that nothing uses (kept by a fake user): <out>/backup/<name>_twin.png (the same name in
                  another folder, first by path) and <out>/textures/<name>_copy.png (another name). The export's
                  pass-through must name the file the material uses (decision 21).
+    shared       <name>.blend: <out>/textures/<name>_shared.png as one material's base colour (the export copies it) and
+                 as another's roughness alone (the export composes an image of it, named after the same stem): the file
+                 feeds a written image that is no copy, so it is no pass-through.
+    alpha        <name>.blend: <out>/textures/<name>_albedo.png as one material's base colour (copied), and as another's
+                 base colour with <out>/textures/<name>_opacity.png as its alpha (one image composed of both, named after
+                 the two image datablocks): the albedo is no pass-through either.
+    gnimport     <name>.blend: an object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node whose
+                 Path is that file, written relative), and an unused Import OBJ node whose Path is linked (computed); and
+                 B/meshes/<name>_rock.obj, the OBJ with one vertex moved. Nothing before Blender 4.5, which has no Import
+                 nodes (the run's other cases are written all the same).
+    webp         <name>.blend: two materials whose base colours are WebP images, "PackedWebp" (packed; its file removed) and
+                 "FileWebp" (<out>/textures/<name>_file.webp); B/textures/<name>_file.webp holds other pixels. The export
+                 writes a PNG of each as its texture's source (export_compressed_images_fallback) and warns.
+    udim         <name>.blend: a UDIM image <out>/textures/<name>_tile.<UDIM>.png (one tile, 1001) as one material's
+                 roughness (the export composes that tile), and the tile's file loaded as a plain image as another's base
+                 colour (copied): the tile file feeds a composed image, so it is no pass-through.
+    names        <name>.blend: images the exporter would name badly on Windows: a generated image "../<name>_escape" (a
+                 file name made of the datablock's name, '/' and all), and <out>/textures/<name>_wood.png (a base colour,
+                 copied) beside <out>/textures/<name>_WOOD.webp (another's: the PNG the export writes of it would be
+                 "<name>_WOOD.png", one file with the first on Windows).
+    decoy        <name>.blend: <out>/textures/<name>_rock.webp as a base colour (the export writes a PNG of it named
+                 "<name>_rock.png"), and an unused image of <out>/textures/<name>_rock.png, a file that does not exist: a
+                 test writes the PNG the export wrote there, a file of its stem with its bytes that fed nothing;
+                 B/textures/<name>_rock.webp holds other pixels.
+    alias        <name>.blend: <out>/textures/<name>_tex.png and <out>/textures/<name>_link.png, a hard link of it (one
+                 file, two names): the first one material's base colour (copied), the second another's roughness
+                 (composed). A test that copies the files makes the link again.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -62,9 +89,12 @@ import bpy
 PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
-CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin")
+CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
+         "gnimport", "webp", "udim", "names", "decoy", "alias")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin")   # the non-library case families, each one .blend stem
+# The non-library case families, each one .blend stem.
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim",
+            "names", "decoy", "alias")
 
 
 class Refusal(Exception):
@@ -119,13 +149,13 @@ def pixels(width, height, seed):
     return out
 
 
-def write_png(path, seed, size=8):
-    """A PNG file at path, written by Blender (a generated image saved, then dropped)."""
+def write_png(path, seed, size=8, file_format='PNG'):
+    """A PNG (or file_format) file at path, written by Blender (a generated image saved, then dropped)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     image = bpy.data.images.new(f"frt-png-{seed}", width=size, height=size, alpha=True)
     image.pixels.foreach_set(pixels(size, size, seed))
     image.filepath_raw = path
-    image.file_format = 'PNG'
+    image.file_format = file_format
     image.save()
     bpy.data.images.remove(image)
     log(f"wrote {path}")
@@ -404,6 +434,215 @@ def make_twin(out, stem):
     save(path)
 
 
+def add_quads(materials):
+    """One quad per (name, material), side by side, in the scene."""
+    for n, (name, material) in enumerate(materials):
+        quad = quad_mesh(f"{name}Mesh", (3.0 * n, 0.0, 0.0))
+        quad.materials.append(material)
+        add_object(name, quad, bpy.context.scene.collection)
+
+
+def make_shared(out, stem):
+    """One file copied for a base colour and composed alone for a roughness (the roughness socket fills the image's G from
+    the file and its B with white, so the export encodes a new image, named after the file's stem as the copy is)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    shared = os.path.join(out, "textures", f"{stem}_shared.png")
+    write_png(shared, 9)
+    image = load_image(shared)
+    direct, tree, bsdf = new_material("SharedDirect")
+    image_node(tree, image, bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("SharedRough")
+    image_node(tree, image, bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("SharedDirect", direct), ("SharedRough", rough)))
+    save(path)
+
+
+def make_alpha(out, stem):
+    """One file copied for a base colour, and composed with a separate alpha image for another base colour (the exporter
+    keeps base colour and alpha in one image, named after both image datablocks)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    albedo = os.path.join(out, "textures", f"{stem}_albedo.png")
+    opacity = os.path.join(out, "textures", f"{stem}_opacity.png")
+    write_png(albedo, 10)
+    write_png(opacity, 11)
+    albedo_image = load_image(albedo)
+    direct, tree, bsdf = new_material("AlbedoDirect")
+    image_node(tree, albedo_image, bsdf.inputs['Base Color'], (-600, 300))
+    alpha, tree, bsdf = new_material("AlbedoAlpha")
+    image_node(tree, albedo_image, bsdf.inputs['Base Color'], (-600, 300))
+    image_node(tree, load_image(opacity, non_color=True), bsdf.inputs['Alpha'], (-600, 0))
+    add_quads((("AlbedoDirect", direct), ("AlbedoAlpha", alpha)))
+    save(path)
+
+
+def write_obj(path, moved):
+    """A Wavefront OBJ of one quad (one vertex raised when moved), written as text."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    vertices = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.5 if moved else 0.0), (0.0, 1.0, 0.0)]
+    with open(path, "w", encoding="ascii", newline="\n") as obj:
+        obj.write("o Rock\n" + "".join(f"v {x} {y} {z}\n" for x, y, z in vertices) + "f 1 2 3 4\n")
+    log(f"wrote {path}")
+
+
+def make_gnimport(out, stem):
+    """An object whose geometry nodes import <out>/meshes/<name>_rock.obj (an Import OBJ node, its Path written relative,
+    then Realize Instances), and a second Import OBJ node whose Path is linked from a String node (used by nothing). A
+    Blender without that node (geometry nodes' Import nodes came in 4.5; the bridge takes 4.2) writes nothing for the case,
+    so the run's other cases still are written, and its tests skip."""
+    if not hasattr(bpy.types, "GeometryNodeImportOBJ"):
+        log(f"wrote no {stem}.blend: Blender {bpy.app.version_string} has no Import OBJ node (it came in 4.5)")
+        return
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    rock = os.path.join(out, "meshes", f"{stem}_rock.obj")
+    write_obj(rock, False)
+    write_obj(os.path.join(out, "B", "meshes", f"{stem}_rock.obj"), True)
+    group = bpy.data.node_groups.new("ImportRock", 'GeometryNodeTree')
+    group.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    output = group.nodes.new('NodeGroupOutput')
+    importer = group.nodes.new('GeometryNodeImportOBJ')
+    importer.name = "Import Rock"
+    importer.inputs['Path'].default_value = bpy.path.relpath(rock)
+    realize = group.nodes.new('GeometryNodeRealizeInstances')
+    group.links.new(importer.outputs[0], realize.inputs[0])
+    group.links.new(realize.outputs[0], output.inputs[0])
+    computed = group.nodes.new('GeometryNodeImportOBJ')
+    computed.name = "Computed Import"
+    text = group.nodes.new('FunctionNodeInputString')
+    text.string = bpy.path.relpath(rock)
+    group.links.new(text.outputs[0], computed.inputs['Path'])
+    obj = add_object("Rock", mesh("RockBase", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]), bpy.context.scene.collection)
+    obj.modifiers.new("ImportRock", 'NODES').node_group = group
+    save(path)
+
+
+def make_webp(out, stem):
+    """Two materials whose base colours are WebP images: a packed one ("PackedWebp", its file written, packed, then
+    removed) and a file one ("FileWebp", <out>/textures/<name>_file.webp); B/textures/<name>_file.webp is the file with
+    other pixels."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    textures = os.path.join(out, "textures")
+    packed_path = os.path.join(textures, f"{stem}_packed.webp")
+    file_path = os.path.join(textures, f"{stem}_file.webp")
+    write_png(packed_path, 12, file_format='WEBP')
+    write_png(file_path, 13, file_format='WEBP')
+    write_png(os.path.join(out, "B", "textures", f"{stem}_file.webp"), 14, file_format='WEBP')
+    packed = load_image(packed_path)
+    packed.name = "PackedWebp"
+    packed.pack()
+    os.remove(packed_path)
+    log(f"packed and removed {packed_path}")
+    image = load_image(file_path)
+    image.name = "FileWebp"
+    materials = []
+    for name, datablock in (("PackedWebpMaterial", packed), ("FileWebpMaterial", image)):
+        material, tree, bsdf = new_material(name)
+        image_node(tree, datablock, bsdf.inputs['Base Color'], (-600, 300))
+        materials.append((name.replace("Material", ""), material))
+    add_quads(materials)
+    save(path)
+
+
+def make_udim(out, stem):
+    """A UDIM image <out>/textures/<name>_tile.<UDIM>.png with one tile, 1001 (a quad's UVs), as one material's roughness:
+    the export composes that tile (a channel of it, the others white) under the tile's own name. And the tile's file loaded
+    as a plain image, another material's base colour, which the export copies."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    tile = os.path.join(out, "textures", f"{stem}_tile.1001.png")
+    write_png(tile, 15)
+    tiled = bpy.data.images.load(tile, check_existing=False)
+    tiled.name = "UdimTiles"
+    tiled.source = 'TILED'
+    tiled.filepath = bpy.path.relpath(os.path.join(out, "textures", f"{stem}_tile.<UDIM>.png"))
+    tiled.colorspace_settings.name = 'Non-Color'
+    tiled.reload()
+    tiles = [entry.number for entry in tiled.tiles]
+    if tiles != [1001]:
+        raise RuntimeError(f"the UDIM image {tiled.filepath} has the tiles {tiles}, not [1001]")
+    direct, tree, bsdf = new_material("UdimDirect")
+    image_node(tree, load_image(tile), bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("UdimRough")
+    image_node(tree, tiled, bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("UdimDirect", direct), ("UdimRough", rough)))
+    save(path)
+
+
+def make_names(out, stem):
+    """Images whose file names the exporter would get wrong on Windows: a generated image named "../<name>_escape" (the
+    exporter names a file after the datablock when no PNG or JPEG file is its source, '/' and all), and
+    <out>/textures/<name>_wood.png, one material's base colour, beside <out>/textures/<name>_WOOD.webp, another's (the PNG
+    the exporter writes of a WebP is named as the WebP, "<name>_WOOD.png", which differs from "<name>_wood.png" in case
+    only)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    escape = bpy.data.images.new(f"../{stem}_escape", width=8, height=8)
+    escape.generated_type = 'COLOR_GRID'
+    if escape.name != f"../{stem}_escape":
+        raise RuntimeError(f"the generated image is named '{escape.name}', not '../{stem}_escape'")
+    wood = os.path.join(out, "textures", f"{stem}_wood.png")
+    webp = os.path.join(out, "textures", f"{stem}_WOOD.webp")
+    write_png(wood, 16)
+    write_png(webp, 17, file_format='WEBP')
+    materials = []
+    for name, image in (("Escape", escape), ("Wood", load_image(wood)), ("WoodWebp", load_image(webp))):
+        material, tree, bsdf = new_material(f"{name}Material")
+        image_node(tree, image, bsdf.inputs['Base Color'], (-600, 300))
+        materials.append((name, material))
+    add_quads(materials)
+    save(path)
+
+
+def make_decoy(out, stem):
+    """<out>/textures/<name>_rock.webp as a base colour, under its default datablock name "<name>_rock.webp" (the exporter
+    writes it and a PNG of it, both named "<name>_rock"); and an unused image "<name>_rock.png" (a fake user) of
+    <out>/textures/<name>_rock.png, which does not exist. B/textures/<name>_rock.webp is the WebP with other pixels."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    rock = os.path.join(out, "textures", f"{stem}_rock.webp")
+    write_png(rock, 19, file_format='WEBP')
+    write_png(os.path.join(out, "B", "textures", f"{stem}_rock.webp"), 20, file_format='WEBP')
+    decoy = bpy.data.images.new(f"{stem}_rock.png", width=4, height=4)
+    decoy.source = 'FILE'
+    decoy.filepath = bpy.path.relpath(os.path.join(out, "textures", f"{stem}_rock.png"))
+    decoy.use_fake_user = True
+    material, tree, bsdf = new_material("DecoyMaterial")
+    image_node(tree, load_image(rock), bsdf.inputs['Base Color'], (-600, 300))
+    add_quads((("Decoy", material),))
+    save(path)
+
+
+def make_alias(out, stem):
+    """One file under two names: <out>/textures/<name>_tex.png, one material's base colour (the export copies it), and
+    <out>/textures/<name>_link.png, a hard link of it, another's roughness (the export composes an image of it)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    tex = os.path.join(out, "textures", f"{stem}_tex.png")
+    link = os.path.join(out, "textures", f"{stem}_link.png")
+    write_png(tex, 18)
+    if os.path.exists(link):
+        os.remove(link)
+    os.link(tex, link)
+    log(f"linked {link} to {tex}")
+    direct, tree, bsdf = new_material("AliasDirect")
+    image_node(tree, load_image(tex), bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("AliasRough")
+    image_node(tree, load_image(link, non_color=True), bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("AliasDirect", direct), ("AliasRough", rough)))
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -493,6 +732,22 @@ def main():
             make_determinism(args.out, stem("determinism"), lib)
         if "twin" in cases:
             make_twin(args.out, stem("twin"))
+        if "shared" in cases:
+            make_shared(args.out, stem("shared"))
+        if "alpha" in cases:
+            make_alpha(args.out, stem("alpha"))
+        if "gnimport" in cases:
+            make_gnimport(args.out, stem("gnimport"))
+        if "webp" in cases:
+            make_webp(args.out, stem("webp"))
+        if "udim" in cases:
+            make_udim(args.out, stem("udim"))
+        if "names" in cases:
+            make_names(args.out, stem("names"))
+        if "decoy" in cases:
+            make_decoy(args.out, stem("decoy"))
+        if "alias" in cases:
+            make_alias(args.out, stem("alias"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

@@ -47,6 +47,19 @@ FStringView GetExportFolder () noexcept
 	return root.Left(root.Len() - FStringView(BlenderExportFileName).Len());
 }
 
+// Whether Bytes are an image a texture builds from - a PNG (its signature) or a JPEG (its SOI and a marker) - as decision 46
+// stores an embedded image's value, and as Model.Gltf's Analyze and Translate ask of a glTF's own (IsGltfImageDecodable).
+bool IsPngOrJpeg (std::span<const uint8> Bytes) noexcept
+{
+	static constexpr uint8 Png[] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
+	static constexpr uint8 Jpeg[] = { 0xFFu, 0xD8u, 0xFFu };
+	const auto startsWith = [Bytes] (std::span<const uint8> Magic)
+	{
+		return Bytes.size() >= Magic.size() && std::equal(Magic.begin(), Magic.end(), Bytes.begin());
+	};
+	return startsWith(Png) || startsWith(Jpeg);
+}
+
 /**
  * What the export wrote, as the translation and the label table see it: the files (a pass-through image's copy among them)
  * and each pass-through image with whether a record answers its source's mount path (ResolvePath, a recorded Build:Path input
@@ -85,9 +98,13 @@ public:
 	 * the step's key (a Build:Path input, the resolution alone: RunTool reads no pass-through source) nor the label table (a
 	 * pass-through input, never stat-checked) follows the source's content, so a repaint would leave the copy's old pixels in
 	 * the model; once a record answers the path, the Build:Path input's resolution changes and the step runs again. Any other
-	 * image the export wrote - packed, generated or composed - is its bytes, an embedded image of the model; else nothing.
+	 * image the export wrote - packed, generated or composed - is its bytes, an embedded image of the model, when they are a
+	 * PNG or a JPEG, which a texture builds from (decision 46); one of another format (a KTX2 a texture's KHR_texture_basisu
+	 * names, which the engine follows) is nothing, as a glTF's own embedded image of another media type is - so Analyze's
+	 * labels (resolveUri) never flag it Embedded and no Texture build fails on it. OutUndecodable, when given, is set for
+	 * such an image. Else nothing.
 	 */
-	[[nodiscard]] SGltfSlotImage Classify (FStringView Uri, FStringView DecodedUri) const
+	[[nodiscard]] SGltfSlotImage Classify (FStringView Uri, FStringView DecodedUri, const SToolFile** OutUndecodable = nullptr) const
 	{
 		SGltfSlotImage image;
 		if (const SPassThrough* const passed = FindPassThroughOf(Uri, DecodedUri))
@@ -103,6 +120,14 @@ public:
 		{
 			if (const SToolFile* const file = !form.IsEmpty() ? FindWritten(form) : nullptr)
 			{
+				if (!IsPngOrJpeg(file->Bytes))
+				{
+					if (OutUndecodable != nullptr)
+					{
+						*OutUndecodable = file;
+					}
+					return image;
+				}
 				image.Kind = SGltfSlotImage::EKind::Embedded;
 				image.Bytes = file->Bytes;
 				return image;
@@ -181,21 +206,41 @@ private:
 	const std::span<const uint8> Root;
 };
 
-// Each slot's external image (decision 26): what the export's URI names (CBlenderExport::Classify).
+// Each slot's external image (decision 26): what the export's URI names (CBlenderExport::Classify). A written image that is no
+// PNG or JPEG gives its slots no texture with one warning per image, as TranslateGltf's for a glTF's own such image.
 class CExportSlotResolver final : public IGltfSlotResolver
 {
 public:
-	explicit CExportSlotResolver (const CBlenderExport& InExport)
-		: Export(InExport)
+	CExportSlotResolver (IBuildContext& InContext, const CBlenderExport& InExport, FStringView InModelMountPath)
+		: Context(InContext)
+		, Export(InExport)
+		, ModelMountPath(InModelMountPath)
 	{}
 
 	SGltfSlotImage ResolveImage (FStringView Uri, FStringView DecodedUri) override
 	{
-		return Export.Classify(Uri, DecodedUri);
+		const SToolFile* undecodable = nullptr;
+		SGltfSlotImage image = Export.Classify(Uri, DecodedUri, &undecodable);
+		if (undecodable != nullptr && std::find(Warned.begin(), Warned.end(), undecodable) == Warned.end())
+		{
+			Warned.push_back(undecodable);
+			const std::span<const uint8> head = std::span<const uint8>(undecodable->Bytes).first((std::min)(undecodable->Bytes.size(), size_t { 8u }));
+			FString what = head.empty() ? FString("an empty file") : FString("its first bytes");
+			for (const uint8 byte : head)
+			{
+				what.AppendFormat(" {:02x}", byte);
+			}
+			ReportTranslate(Context, ESeverity::Warning, 0u, FString::Format("a material uses the image '{}' Blender's export of {} wrote as a texture, "
+				"but it is no PNG or JPEG ({}), which a texture builds from: the slot has no texture", Uri, ModelMountPath, what));
+		}
+		return image;
 	}
 
 private:
+	IBuildContext& Context;
 	const CBlenderExport& Export;
+	const FStringView ModelMountPath;
+	std::vector<const SToolFile*> Warned;   // the written images warned about, once each
 };
 
 // ---- The label table's writer (BlenderTranslate.h; its reader is BlenderImporter.cpp's ReadBlenderLabels) ----
@@ -342,7 +387,7 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 
 	// The glTF translation, as Model.Gltf's (decision 26).
 	CExportFileSource files(exported, root->Bytes);
-	CExportSlotResolver slots(exported);
+	CExportSlotResolver slots(Context, exported, modelPath.View());
 	const EBuildResult translated = TranslateGltf(Context, SGltfTranslateInput { Settings, files, slots, BlenderExportRootName, modelPath.View() }, Out);
 	if (translated != EBuildResult::Ok)
 	{
@@ -384,7 +429,8 @@ EBuildResult TranslateBlender (IBuildContext& Context, const SResolvedSettings& 
 		const std::optional<FString> decoded = text::DecodeUriEscapes(Uri);
 		const FStringView decodedUri = decoded ? decoded->View() : FStringView();
 		// A pass-through image names its source's file whether or not a record answers it now - an edge by path, which resolves
-		// once one does, as Model.Gltf's Analyze names an external image's file; any other image the export wrote is embedded.
+		// once one does, as Model.Gltf's Analyze names an external image's file; any other image the export wrote is embedded
+		// when it is a PNG or a JPEG (Classify: the Translate's slots agree).
 		if (std::optional<FString> source = exported.FindPassThroughSource(Uri, decodedUri))
 		{
 			paths.Picked = std::move(*source);

@@ -46,7 +46,9 @@
 // - a record with a Translate step builds its translated image, never its source: `Image` with the record's settings for the
 //   image and its variants (a Krita record's), `Image:<label>` for an `image:<label>` sub-asset, in the header's space with
 //   the Texture defaults whatever the record's settings (an embedded image); an intermediate not ready is NeedInputs, a missing
-//   one fails with one uncoded consequence, one that is no translated image with BUILD001;
+//   one fails with one uncoded consequence, one that is no translated image with BUILD001; the step's label is the mount
+//   path's suffix whose id is the asset's, so a label or a file name holding '#' (`image:#0`, `image:Albedo#2`) and an image
+//   renamed in its meta (an older label's id) each read their own `Image:<label>` (the cross-piece fix texture-1);
 // - a PSD source decodes through the PSD reader (the bytes a PNG of the same texels builds), and a composite the reader refuses
 //   fails with IMP011;
 // - through the service: a Krita record's image and variant steps give exactly the bytes a `.png` record of the same PNG and
@@ -112,7 +114,7 @@ namespace
 #endif
 
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
-constexpr FStringLiteral TextureRowGuid = "f2d89397b5fe434fa5ed4af0a91a405a";
+constexpr FStringLiteral TextureRowGuid = "0b202b2cbed844f89551dbbd90adf5d2";
 
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
 
@@ -1682,14 +1684,16 @@ TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourc
 namespace
 {
 // A build context of a record that has a Translate step (HasTranslate): GetIntermediate answers from Values (by name; a name
-// it lacks is Missing, NotReady when bNotReady), and the source must never be read.
+// it lacks is Missing, NotReady when bNotReady), and the source must never be read. The asset is File's sub-asset Label (its
+// mount path "<File>#<Label>"), whose id is IdLabel's (a sub-asset renamed in its meta keeps an older label's id) or else
+// Label's own; the main asset when Label is empty.
 class CTranslatedContext final : public IBuildContext
 {
 public:
-	explicit CTranslatedContext (FStringView Label = FStringView())
-		: Path(Label.IsEmpty() ? FString("/Project/Моделі/Камінь.kra") : FString::Format("/Project/Моделі/Камінь.kra#{}", Label))
+	explicit CTranslatedContext (FStringView Label = FStringView(), FStringView File = "/Project/Моделі/Камінь.kra", FStringView IdLabel = FStringView())
+		: Path(Label.IsEmpty() ? FString(File) : FString::Format("{}#{}", File, Label))
 	{
-		Asset.Id = SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(Label) };
+		Asset.Id = SAssetId { *SGuid::Parse("0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d"), Label.IsEmpty() ? 0u : MakeSubId(IdLabel.IsEmpty() ? Label : IdLabel) };
 		Asset.Id64 = MakeAssetId64(Asset.Id);
 		Asset.MountPath = Path.View();
 		Asset.AssetType = EAssetTypeIndex::Texture;
@@ -1843,6 +1847,47 @@ TEST(TextureBuilderTest, AnEmbeddedImageBuildsInItsHeadersSpaceWithTheTextureDef
 	const SDirect fromSettings = BuildTranslated(context, GltfSettings());
 	ASSERT_EQ(fromSettings.Result, EBuildResult::Ok) << Describe(fromSettings.Diagnostics).CStr();
 	EXPECT_TRUE(ValuesOf(fromSettings.Out) == ValuesOf(BuildDirect(png, MakeSettings()).Out)) << "a model's settings name no Texture field";
+}
+
+// The step's label (M9c's cross-piece fix texture-1): a file name and a label may both hold '#' - an unnamed glTF image is
+// `image:#0`, a name's second use `image:Albedo#2` (GltfLabels.cpp's CLabelSet) - so the label is the mount path's suffix whose
+// id is the asset's, and each such step reads its own `Image:<label>`; a sub-asset renamed in its meta (SubAssets.Renamed)
+// keeps an older label's id, and still reads its current label's value - its whole label when that holds another "#image:"
+// (`image:Panel#image:Detail`: no file's mount path holds a ':'). (Seen failing at 290572ee, which took what follows the
+// last '#': "sub-asset '0' is no variant"; with the renamed image's fallback removed, that case alone: "sub-asset '2' is no
+// variant"; and with the fallback taking the last suffix that names an image, as 7941c5a3 did, the renamed image whose label
+// holds "#image:" asked for `Image:Detail`, another image's value.)
+TEST(TextureBuilderTest, ALabelOrAFileNameHoldingAHashStillNamesItsEmbeddedImage)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const std::vector<uint8> png = NoisePng(20u, 12u, 34u);
+	const SDirect expected = BuildDirect(png, SpaceSettings(ETextureColorSpace::Linear));
+	ASSERT_EQ(expected.Result, EBuildResult::Ok);
+	const struct
+	{
+		const char* What;
+		FStringView File;
+		FStringView Label;
+		FStringView IdLabel;
+	} cases[] = {
+		{ "an unnamed image", "/Project/Моделі/Вбудоване.glb", "image:#0", {} },
+		{ "a name's second use", "/Project/Моделі/Вбудоване.glb", "image:Albedo#2", {} },
+		{ "a file name holding '#'", "/Project/Моделі/Камінь #2.glb", "image:Albedo", {} },
+		{ "both", "/Project/Моделі/#Камінь#2.glb", "image:#1", {} },
+		{ "a renamed image, which keeps an older label's id", "/Project/Моделі/Камінь #2.glb", "image:Rock#2", "image:Old" },
+		{ "a renamed image whose label holds \"#image:\"", "/Project/Моделі/Камінь #2.glb", "image:Panel#image:Detail", "image:Old" },
+	};
+	for (const auto& c : cases)
+	{
+		SCOPED_TRACE(c.What);
+		CTranslatedContext context(c.Label, c.File, c.IdLabel);
+		const FString value = MakeImageValueName(c.Label.RightChop(FStringView("image:").Len()));
+		context.Values.emplace_back(value, Translated(ETranslatedImageSpace::Linear, png));
+		const SDirect translated = BuildTranslated(context, GltfSettings());
+		ASSERT_EQ(translated.Result, EBuildResult::Ok) << Describe(translated.Diagnostics).CStr();
+		EXPECT_EQ(context.Asked, (std::vector<FString> { value }));
+		EXPECT_TRUE(ValuesOf(translated.Out) == ValuesOf(expected.Out)) << "the Texture defaults in the header's space";
+	}
 }
 
 TEST(TextureBuilderTest, AnIntermediateNotReadyMissingOrNotATranslatedImageFailsAsItShould)

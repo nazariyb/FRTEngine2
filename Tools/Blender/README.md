@@ -23,17 +23,27 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   folders, and `BLENDER_OCIO`), `OCIO*` (OpenColorIO's configuration and its display and colour-space filters: a
   re-encoded image's pixels depend on them), `PYTHON*` and `TMPDIR` (Python's `tempfile` reads it before `TEMP`), plus
   `PYTHONHASHSEED=0` (the glTF exporter iterates a set of attribute names; with a random seed, two processes can export a
-  file differently), `PYTHONNOUSERSITE=1` and `BLENDER_USER_RESOURCES`.
+  file differently), `PYTHONNOUSERSITE=1` and `BLENDER_USER_RESOURCES`. The seed pins string hashing only. The exporter
+  sorts objects by a case-insensitive natural key (`Cube` and `cube`, `Bolt1` and `Bolt01` tie), and ties among the
+  objects of an instanced collection's child collections keep the order of a set of Blender structs, which hash by
+  pointer: no environment variable pins that, so two processes can export such a file differently.
+  `assets build --determinism-check` catches it per file (`BUILD002` and its verdict line).
 - **The pipe protocol** (`Core/Source/Assets/Tools/ToolProtocol.h`): frames of a little-endian `uint32` length and that
   many bytes of JSON, at most 64 MiB. The script says `hello` (Blender's version and build, the glTF exporter's version,
   Python's, `hash_randomization`, and the exporter arguments this Blender lacks), then answers each `export` request with
   `exported` (the files it wrote, the files it read with their stats, the written images that are byte-equal copies of
-  the file image they were written from, and warnings) or `failed`. Before each reply it writes `[frt-export] end <id>` to stdout and stderr, so the host can
+  the file image they were written from - unless that file also feeds an image the exporter composed, which the
+  exporter's own record says: then it is an input - and warnings) or `failed`. Before each reply it writes `[frt-export] end <id>` to stdout and stderr, so the host can
   put each output line with its request. When the host closes the pipe, the script and Blender exit.
 - **One request**: open the `.blend` (`load_ui=False`, `use_scripts=False`), export glTF (`.gltf`, `.bin` and images) into
-  the request's own folder, report, then load an empty file again. The script never saves, never unpacks, and never
-  writes beside the source. The settings are `Scene`, `Collection`, `ApplyModifiers` and `IncludeHidden`; the script's
-  docstring lists every exporter argument and why it is passed.
+  the request's own folder (each image a file of that folder: the script names the files the exporter would write outside
+  it, a datablock name's `../`, or over another image whose name differs in case only), report, then load an empty file again and empty Blender's memory cache (what geometry-nodes
+  Import nodes read: `open_mainfile` keeps it, keyed by the file's time in whole seconds). Blender evaluates the modifiers
+  when it opens the file, before the script stats their files, so in a file with an Import node the script also empties
+  that cache after the stats and has the export evaluate the geometry-nodes objects again: each file is read after its
+  stat. The script never saves, never
+  unpacks, and never writes beside the source. The settings are `Scene`, `Collection`, `ApplyModifiers` and
+  `IncludeHidden`; the script's docstring lists every exporter argument and why it is passed.
 
 The script only runs under the bridge (it needs `--pipe`). Its tests are Core-Test's `BlenderBridgeTest` cases: the
 `Real*` ones run it in this machine's Blender (and skip, saying "Blender not found (I29)", where there is none), the others
@@ -62,7 +72,8 @@ blender --background --factory-startup --python Tools/Blender/Tests/make_fixture
 ```
 
 - `<cases>`: a comma-separated list, or `all`: `lib`, `lib-b`, `main`, `main-b`, `main-c`, `outside`, `missing`, `cache`,
-  `determinism`, `twin`. One run writes every case a test suite needs. The script's docstring says what each file holds.
+  `determinism`, `twin`, `shared`, `alpha`, `gnimport`, `webp`, `udim`, `names`, `decoy`, `alias`. One run writes every case a test suite needs. The script's
+  docstring says what each file holds.
   `B/<main>.blend` (`main-b`) is the viewport-only save; the geometry-moved variant of main is `C/<main>.blend`
   (`main-c`), and the library's is `B/<lib>.blend` (`lib-b`).
 - Each case family's file is named after it (`main.blend`, `determinism.blend`, ...) unless `--name` renames it:
