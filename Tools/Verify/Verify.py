@@ -4726,6 +4726,20 @@ class Gate:
 
     # FRT.bat package's cook (AssetTool's cook verb), whose time goes into the timings (M6 decision 47).
     COOK_LINE = re.compile(r'cooked (\d+) asset\(s\) for (\S+) into .+? in ([\d.]+) s: .*?; built (\d+), hit (\d+)')
+    # Its tools counters, the line after it in the cook's text output (CookCommandlets.cpp's PrintCookResult; M9c's request R-V1).
+    COOK_TOOLS_LINE = re.compile(r'^tools: located (\d+) started (\d+) exports \d+ retries \d+ kills \d+\s*$', re.MULTILINE)
+
+    def check_cook_tools_line(self, text, log, name):
+        """M9c [15], [72] (decision 14) for FRT.bat package of a template: its own cook (Premake/tools.lua's -Run=Cook, without
+        --json) never locates or starts a tool either, as no file of a template is a `.blend`. Text is the package's output,
+        whose cook prints its tools counters as text (COOK_TOOLS_LINE): at least one such line, each with located 0 and started
+        0. Returns a detail text, or raises StepFailed."""
+        counted = [(int(line.group(1)), int(line.group(2))) for line in self.COOK_TOOLS_LINE.finditer(text)]
+        if not counted or any(pair != (0, 0) for pair in counted):
+            raise StepFailed(f'{name}: the package\'s cook printed {len(counted)} "tools: located <n> started <n> exports <n> retries <n> kills <n>" '
+                             f'line(s){" " + str(counted[:2]) if counted else ""}, not located 0 and started 0 (M9c [15]: a template has no .blend) '
+                             f'(log: {log})')
+        return 'its cook: tools: located 0 started 0'
 
     def package(self, log, name, config='Release-Default'):
         """FRT.bat package of Name in Config (Release-Default, or Release-Headless with --nightly) into package_dir: it
@@ -4740,7 +4754,8 @@ class Gate:
         texture bytes). M9a (decision 38; pieces R9b, V9): its models and meshes ship cooked - the cook converted the template's
         COOK_MODELS and COOK_MESHES on top, each with its chunk file at its loose path (Content/Chunks/<aa>/<id>.chunk, the one
         a packaged run opens), each mesh's chunks MESH_GOLDEN's bytes (no RtVertices chunk without an RHI), and no model source
-        or companion buffer is in it (check_package_models)."""
+        or companion buffer is in it (check_package_models). M9c (request R-V1): its cook located and started no tool, by the
+        cook's own "tools: located 0 started 0 ..." line (check_cook_tools_line)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -4754,10 +4769,12 @@ class Gate:
         if code != 0:
             errors = tail(log, lines=4, pattern=r'\berror\b|failed|cannot')
             raise StepFailed('; '.join(errors) if errors else f'exit code {code}')
-        cook = self.COOK_LINE.search(Path(log).read_bytes().decode('utf-8', errors='replace'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        cook = self.COOK_LINE.search(text)
         self.timings.append((f'cook of {name} for {cook.group(2) if cook else self.cook_target(config)} (FRT.bat package)',
                              f'{float(cook.group(3)):.2f} s, {cook.group(1)} asset(s), built {cook.group(4)}, hit {cook.group(5)}'
                              if cook else 'not reported (no "cooked ... asset(s)" line in the log)'))
+        tools = self.check_cook_tools_line(text, log, name)
         if not list(output.glob('*.exe')):
             raise StepFailed(f'no executable in {output}')
         # Metas never ship (design §3.2; FRT.bat package skips them), nor anything of a Local/ directory.
@@ -4784,7 +4801,7 @@ class Gate:
         textures = self.check_package_textures(output, name, cook)
         models = self.check_package_models(output, name, cook, log)
         content = self.check_headless_engine_content(output) if headless else ''
-        return '; '.join(filter(None, (str(output), materials, textures, models, content)))
+        return '; '.join(filter(None, (str(output), tools, materials, textures, models, content)))
 
     # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
     # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any
