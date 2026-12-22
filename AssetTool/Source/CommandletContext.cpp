@@ -11,6 +11,7 @@
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
 #include "Config/Config.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
@@ -248,6 +249,7 @@ void CCommandletContext::ConfigureTools ()
 	tools.BlenderProcesses = (std::max)(Config->Get("Tools", "BlenderProcesses", tools.BlenderProcesses), 1u);
 	tools.IdleExitSec = Config->Get("Tools", "ToolIdleExitSec", tools.IdleExitSec);
 	tools.TimeoutSec = Config->Get("Tools", "ToolTimeoutSec", tools.TimeoutSec);
+	assets::ValidateToolTimeSettings(tools);
 	tools.DdcRoot = assets::CDerivedDataCache::GetDefaultRoot(Config);
 	assets::CExternalTools::Get().Configure(tools);
 }

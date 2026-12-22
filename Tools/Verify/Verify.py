@@ -104,8 +104,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
      Redo and Save), play, stop and play again, and exit with its payloads released. M9c (piece V): before the Demo copy's
      runs verify writes its DCC stage (dcc_stage: Tools/Verify/DccFixtures.py's Smoke.psd, Smoke.kra and Smoke.ora, A and
-     B, and dcc.json; where `assets status --json` finds Blender and Steam is not updating it, make_fixtures.py's
-     Smoke.blend, SmokeLib.blend and Determinism.blend in one headless run; else BLENDER_SKIP_NOTICE), which the Git run's
+     B, and dcc.json; where `assets status --json` finds Blender, make_fixtures.py's Smoke.blend, SmokeLib.blend and
+     Determinism.blend in one headless run - a Blender that Steam is updating fails the step instead (check_steam_blender) -
+     and where it finds none, BLENDER_SKIP_NOTICE), which the Git run's
      smoke saves into Content/DccSmoke through each application's sequence ([Editor] SmokeTestDcc; SCRATCH_DCC_CHECKS:
      registered, loaded, reloaded after the watcher settled, no record for the saves' temporary names, the library save,
      the restart mid-export, Blender reconfigured missing and back, the clean-up); then AssetTool on that copy with Blender
@@ -708,7 +709,13 @@ SMOKE_TEXTURES = ('Demo',)
 # pending-label resolver (PendingLabelsTest) and the label index (ToolLabelIndexTest). The build service's tool steps and
 # the bridge: BuildServiceToolTest, FakeExternalToolTest, ToolProtocolTest, ToolLocateTest, ToolIdentityCacheTest,
 # ExternalToolsTest and BlenderBridgeTest. Blender: BlenderHeaderTest, BlenderImporterTest, BlenderSaveSequenceTest and
-# BlenderEndToEndTest. Three of them use what this PC has installed: BlenderBridgeTest.Real* and BlenderEndToEndTest.* start
+# BlenderEndToEndTest. And the nine new suites ND's list left out, which the cross-piece fixes added (the M9c log's
+# decision 46.1): the platform's long-lived tool process, its pipe and listed spellings (SpawnToolProcessTest,
+# ToolProcessPipeTest, ListedSpellingTest) and the locator's helpers (ToolLocateHelpersTest); the file versions' format and
+# order (ToolLocateVersionTest), the identity cache with the bridge (ToolIdentityCacheBridgeTest) and the busy bridge's assert
+# (BlenderBridgeDeathTest, in every configuration); a blocking load of a first-import .blend model through the fake tool
+# (BlenderImporterLoadTest); and AssetTool's tool records (AssetToolToolRecordsTest: the cook's and validate's IMP010, the
+# cook report's toolVersion). Three of them use what this PC has installed: BlenderBridgeTest.Real* and BlenderEndToEndTest.* start
 # Blender headless, found by the engine's own search (Program Files, then the Steam libraries; they read no
 # [Tools] BlenderExe, whose setting a host would use instead), and KritaSampleTest.* reads Krita's install in place without
 # starting it; each skips naming Blender or Krita where there is none. A skip still passes this list's check (the test is
@@ -830,6 +837,8 @@ REGISTRY_GATE_TESTS = (
     'BuildServiceToolTest.*', 'FakeExternalToolTest.*', 'ToolProtocolTest.*', 'ToolLocateTest.*', 'ToolIdentityCacheTest.*',
     'ExternalToolsTest.*', 'BlenderBridgeTest.*',
     'BlenderHeaderTest.*', 'BlenderImporterTest.*', 'BlenderSaveSequenceTest.*', 'BlenderEndToEndTest.*',
+    'SpawnToolProcessTest.*', 'ToolProcessPipeTest.*', 'ListedSpellingTest.*', 'ToolLocateHelpersTest.*', 'ToolLocateVersionTest.*',
+    'ToolIdentityCacheBridgeTest.*', 'BlenderBridgeDeathTest.*', 'BlenderImporterLoadTest.*', 'AssetToolToolRecordsTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -3529,10 +3538,11 @@ class Gate:
 
     def dcc_stage(self, log, project_dir, project, env):
         """M9c piece V: the DCC stage of a scratch copy at Project_Dir (DCC_STAGE, emptied first): DccFixtures.py's A and B of
-        Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available and Steam is
-        not updating it, make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures); else
-        BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when they were
-        made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
+        Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available,
+        make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures) - a Blender that Steam is
+        updating fails the step instead (check_steam_blender raises StepFailed: no Blender is started meanwhile) - and when it
+        finds none, BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when
+        they were made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
         dcc = dcc_fixtures()
         stage = project_dir / DCC_STAGE
         remove_tree(stage)
@@ -4726,6 +4736,20 @@ class Gate:
 
     # FRT.bat package's cook (AssetTool's cook verb), whose time goes into the timings (M6 decision 47).
     COOK_LINE = re.compile(r'cooked (\d+) asset\(s\) for (\S+) into .+? in ([\d.]+) s: .*?; built (\d+), hit (\d+)')
+    # Its tools counters, the line after it in the cook's text output (CookCommandlets.cpp's PrintCookResult; M9c's request R-V1).
+    COOK_TOOLS_LINE = re.compile(r'^tools: located (\d+) started (\d+) exports \d+ retries \d+ kills \d+\s*$', re.MULTILINE)
+
+    def check_cook_tools_line(self, text, log, name):
+        """M9c [15], [72] (decision 14) for FRT.bat package of a template: its own cook (Premake/tools.lua's -Run=Cook, without
+        --json) never locates or starts a tool either, as no file of a template is a `.blend`. Text is the package's output,
+        whose cook prints its tools counters as text (COOK_TOOLS_LINE): at least one such line, each with located 0 and started
+        0. Returns a detail text, or raises StepFailed."""
+        counted = [(int(line.group(1)), int(line.group(2))) for line in self.COOK_TOOLS_LINE.finditer(text)]
+        if not counted or any(pair != (0, 0) for pair in counted):
+            raise StepFailed(f'{name}: the package\'s cook printed {len(counted)} "tools: located <n> started <n> exports <n> retries <n> kills <n>" '
+                             f'line(s){" " + str(counted[:2]) if counted else ""}, not located 0 and started 0 (M9c [15]: a template has no .blend) '
+                             f'(log: {log})')
+        return 'its cook: tools: located 0 started 0'
 
     def package(self, log, name, config='Release-Default'):
         """FRT.bat package of Name in Config (Release-Default, or Release-Headless with --nightly) into package_dir: it
@@ -4740,7 +4764,8 @@ class Gate:
         texture bytes). M9a (decision 38; pieces R9b, V9): its models and meshes ship cooked - the cook converted the template's
         COOK_MODELS and COOK_MESHES on top, each with its chunk file at its loose path (Content/Chunks/<aa>/<id>.chunk, the one
         a packaged run opens), each mesh's chunks MESH_GOLDEN's bytes (no RtVertices chunk without an RHI), and no model source
-        or companion buffer is in it (check_package_models)."""
+        or companion buffer is in it (check_package_models). M9c (request R-V1): its cook located and started no tool, by the
+        cook's own "tools: located 0 started 0 ..." line (check_cook_tools_line)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -4754,10 +4779,12 @@ class Gate:
         if code != 0:
             errors = tail(log, lines=4, pattern=r'\berror\b|failed|cannot')
             raise StepFailed('; '.join(errors) if errors else f'exit code {code}')
-        cook = self.COOK_LINE.search(Path(log).read_bytes().decode('utf-8', errors='replace'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        cook = self.COOK_LINE.search(text)
         self.timings.append((f'cook of {name} for {cook.group(2) if cook else self.cook_target(config)} (FRT.bat package)',
                              f'{float(cook.group(3)):.2f} s, {cook.group(1)} asset(s), built {cook.group(4)}, hit {cook.group(5)}'
                              if cook else 'not reported (no "cooked ... asset(s)" line in the log)'))
+        tools = self.check_cook_tools_line(text, log, name)
         if not list(output.glob('*.exe')):
             raise StepFailed(f'no executable in {output}')
         # Metas never ship (design §3.2; FRT.bat package skips them), nor anything of a Local/ directory.
@@ -4784,7 +4811,7 @@ class Gate:
         textures = self.check_package_textures(output, name, cook)
         models = self.check_package_models(output, name, cook, log)
         content = self.check_headless_engine_content(output) if headless else ''
-        return '; '.join(filter(None, (str(output), materials, textures, models, content)))
+        return '; '.join(filter(None, (str(output), tools, materials, textures, models, content)))
 
     # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
     # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any

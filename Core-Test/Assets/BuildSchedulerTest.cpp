@@ -14,7 +14,8 @@
 // module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
 // nothing) and drops the module's callbacks unrun; the steps of an admission class (M9c decision 17: a tool's, the serial
 // class) run at most its limit at once, queued ones in (priority, sequence) order beside steps of other classes, and a
-// cancelled running one holds its place until it returns while a cancelled queued one never starts; the resolver sees the
+// cancelled running one holds its place until it returns while a cancelled queued one never starts, and an admitted one runs
+// ahead of the pool's Normal work, so an Escalated step of its class does not wait behind that work too; the resolver sees the
 // priority it resolves a step for; and a random
 // graph of steps under random delays
 // always completes with the outputs a sequential build gives - an owner that waits by pumping never
@@ -1729,6 +1730,78 @@ TEST(BuildSchedulerTest, ACancelledRunningStepOfAClassHoldsItsPlaceUntilItReturn
 	EXPECT_EQ(log.Count("tool.dropped"), 0u) << "a cancelled queued step is never started";
 	EXPECT_EQ(count.Most.load(), 1u);
 	EXPECT_TRUE(scheduler.PumpUntil([&] { return scheduler.IsIdle() && scheduler.GetAdmitted("serial") == 0u; }, TestTimeoutSeconds));
+}
+
+// A step of a class holds its class's place from the moment Admit hands it to the pool, so it must not wait there behind the
+// pool's other work (M9c cross-piece review, admission-1): the pool's one worker busy and a Normal backlog queued behind it
+// (the registry's Analyze batches, Visible builds), a Background step of a class of limit 1 is admitted, then an Escalated
+// step of the same class is requested. Both start before the backlog drains: the Background one first, then the Escalated
+// one as soon as the place is free. Each filler waits (at most 5 s) for the Escalated step's admission, so the backlog drains
+// only once that happened, or late. Seen failing at 290572ee (the Background step went to the pool at Low): both class steps
+// started after all 8 fillers, once the first one's 5 s had run out.
+TEST(BuildSchedulerTest, AnAdmittedStepOfAClassRunsAheadOfThePoolsNormalWorkSoAnEscalatedStepOfItsClassWaitsOnlyForIt)
+{
+	constexpr uint32 FillerCount = 8u;
+	SGate blocker;
+	std::atomic<bool> bEscalatedAdmitted = false;
+	std::atomic<uint32> fillersDone = 0u;
+	std::atomic<uint32> fillersAtBackground = ~0u;
+	std::atomic<uint32> fillersAtEscalated = ~0u;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 4u;   // only the class's place holds the Escalated step back
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+
+	(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&blocker] { blocker.Wait(); });
+	ASSERT_TRUE(test::WaitUntil([&] { return blocker.bReached.load(); }, WorkerTimeout));
+	const auto fillerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	for (uint32 i = 0u; i < FillerCount; ++i)
+	{
+		(void)pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bEscalatedAdmitted, &fillersDone, fillerDeadline]
+		{
+			while (!bEscalatedAdmitted.load() && std::chrono::steady_clock::now() < fillerDeadline)
+			{
+				std::this_thread::sleep_for(std::chrono::microseconds(100));
+			}
+			fillersDone.fetch_add(1u);
+		});
+	}
+	const auto classStep = [&] (FStringView Key, std::atomic<uint32>& FillersAtStart)
+	{
+		SBuildStep step = MakeStep(Key, [&log, &fillersDone, &FillersAtStart] (CBuildStepContext& Context)
+		{
+			FillersAtStart.store(fillersDone.load());
+			log.Add(Context.GetKey());
+			return SBuildStepResult::Success(Bytes("class"));
+		});
+		step.Admission = SBuildAdmission { FString("tool:Fake"), 1u };
+		return step;
+	};
+	scheduler.Request(classStep("tool.background", fillersAtBackground), EBuildPriority::Background, outcomes.Collect());
+	scheduler.Request(classStep("tool.escalated", fillersAtEscalated), EBuildPriority::Escalated, outcomes.Collect());
+	EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 1u);
+	EXPECT_EQ(scheduler.FindStepState("tool.escalated"), EBuildStepState::Queued) << "its class's place is taken";
+
+	blocker.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&]
+	{
+		if (scheduler.FindStepState("tool.escalated") == EBuildStepState::Running)
+		{
+			bEscalatedAdmitted.store(true);   // the fillers may go now
+		}
+		return outcomes.List.size() == 2u;
+	}, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "tool.background", "tool.escalated" }));
+	EXPECT_EQ(fillersAtBackground.load(), 0u) << "the admitted Background step waited behind the pool's Normal work";
+	EXPECT_LT(fillersAtEscalated.load(), FillerCount) << "the Escalated step waited for the whole Normal backlog";
+	for (const SBuildOutcome& outcome : outcomes.List)
+	{
+		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr();
+	}
+	EXPECT_EQ(scheduler.GetAdmitted("tool:Fake"), 0u);
+	EXPECT_TRUE(test::WaitUntil([&] { return fillersDone.load() == FillerCount; }, WorkerTimeout));
 }
 
 // The resolver sees the priority of what it resolves a step for: a request's, or the inherited priority of the step whose

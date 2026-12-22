@@ -67,6 +67,7 @@
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Targets.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/BlockingFileReader.h"
@@ -192,6 +193,13 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 	{
 		Context.Print(FString::Format("the cook for {} failed with {} problem(s) in {:.2f} s; {} is unchanged", Target, Result.Problems.size(), Seconds,
 			ToDisplayText(FString::FromPath(Output))));
+	}
+	// M9c decision 41 in the text output too: FRT.bat package runs this cook without --json (Premake/tools.lua's -Run=Cook),
+	// and verify's package step checks by this line that a template's cook located and started no tool ([15], [72]).
+	{
+		const assets::SExternalToolCounters tools = assets::CExternalTools::Get().GetCounters();
+		Context.Print(FString::Format("tools: located {} started {} exports {} retries {} kills {}", tools.Locates, tools.Starts, tools.Exports,
+			tools.Retries, tools.Kills));
 	}
 	// M9c decision 41: the "tools" counters, last ("translated" was the cook's already).
 	CJsonObject summary;

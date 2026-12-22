@@ -605,7 +605,10 @@ void CBuildScheduler::Admit ()
 		node.RunEpoch = Pool.GetEpoch();   // the epoch Submit tags the task with: both on this thread
 		node.bRunStale = false;
 		CReleaseFlag release(run->ReleasedFlag);
-		Pool.Submit(ToWorkPriority(node.Priority), node.CancelGroup,
+		// A step of a class holds its class's place from here, not from its start (see Admission), and every queued step of
+		// its class waits for it whatever their priority: so it waits behind no other work on the pool - High, whatever its own.
+		const jobs::EWorkPriority workPriority = node.bAdmitted ? jobs::EWorkPriority::High : ToWorkPriority(node.Priority);
+		Pool.Submit(workPriority, node.CancelGroup,
 			[definition = node.Definition, context = std::move(context), run, release = std::move(release)] () mutable
 			{
 				run->Result = definition->Run(context);
