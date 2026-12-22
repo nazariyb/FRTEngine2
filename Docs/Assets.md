@@ -2315,12 +2315,14 @@ configuration, as every importer does (M12's link check is to keep them out of R
   outside a Translate step and for an importer without a tool (`BUILD001`).
 - **Its key** holds a `Tool` record after its settings: the tool's name, its whole version string, the host platform
   (`Win64`: Blender's output is not proven equal across operating systems), the export script's hash and the bridge's
-  version (`BridgeVersion`). A new Blender build, an edit of `Tools/Blender/frt_export.py` (a running Blender is
-  replaced at its next request) or a bridge change therefore rebuilds every tool step once; moving the executable or the
-  export folder does not. The tool's version is not in the row's GUID: it changes per machine at run time. The main
-  thread's `BuildState` fast path declines a tool step while the tool's identity is unknown, and the worker asks for it
-  first (one start, which the export then uses). The step's entry carries its record's stamp, so a second `Ensure` is a
-  `BuildState` hit.
+  version (`BridgeVersion`). A new Blender build, an edit of `Tools/Blender/frt_export.py` or a bridge change therefore
+  rebuilds every tool step once; moving the executable or the export folder does not. A host takes the identity and the
+  script's hash when it locates the tool (its first status, a `Reconfigure`, a failed run) and from an export's answer,
+  so a host that is already running keeps its main-thread hits over an edited script or an updated Blender until one of
+  those happens; a Blender process that read another script is replaced at its next request. The tool's version is not
+  in the row's GUID: it changes per machine at run time. The main thread's `BuildState` fast path declines a tool step
+  while the tool's identity is unknown, and the worker asks for it first (one start, which the export then uses). The
+  step's entry carries its record's stamp, so a second `Ensure` is a `BuildState` hit.
 - **Every path the tool reports** is mapped once, in C++: normalized, spelled as its directories list it
   (`platform::GetListedSpelling`: an 8.3 alias becomes its long name, and below a mount root spelled through an alias
   the path maps through that root's own listed spelling; a UNC or `\\?\` path keeps its volume as typed), then given its
