@@ -2481,8 +2481,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   importer's `AnalyzeVersion`, the Translate row's version (with its local discriminator when the row is local-only),
   the export script's hash, the settings' own `AnalyzeHash` (without the folder's analyze-filter hash,
   `CRulesEngine::GetAnalyzeFilterHash`, which the record's stamp still folds in: the `Types` filter and `Validation:`
-  act on Analyze's result, never on the labels, so editing either, `Validation: { IMP010: Info }` included, keeps every
-  labelled record's sub-assets and exports nothing again), the file's mount path (case-folded) and the file's stat
+  act on Analyze's result, never on the labels, so editing either, `Validation: { IMP010: Info }` included, keeps the
+  index's key: the labels are still found and nothing exports again, and the `Types` filter still drops the sub-entries
+  of the types it leaves out, as for any file), the file's mount path (case-folded) and the file's stat
   (identity, size, write time). It never hashes the `.blend`. A hit gives the last export's sub-entries (`mesh:`,
   `material:`, `image:`), edges, companions, model facts (`MeshCount`, `MaterialCount`, `ImageCount`, `VertexCount`,
   `TriangleCount`) and diagnostics, and holds only while each recorded input keeps the stat it was exported with and
@@ -2551,8 +2552,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   Blender is missing and no export's labels are known (`ImporterUnavailable`), the entries stay and none is reported as
   naming no sub-asset (a malformed entry still warns, and `Remap`'s references are still checked); once the export gives
   the labels, they are checked against them, with Blender found or missing. With Blender missing and a label index hit,
-  an entry naming a label the file lacks warns as with Blender found, even when the `Types` filter removes every
-  sub-entry.
+  an entry naming a sub-asset the record does not hold warns as with Blender found: the entries are matched against
+  the sub-entries the `Types` filter left, so one naming a label the filter removed warns too, even when it removes
+  every sub-entry.
 - **Settings** (decision 31). `frt.BlenderSettings` derives from `frt.GltfSettings` (`BaseName`), so every `Model.Gltf`
   setting applies (a `Model.Gltf/*` preset, a `For: Model.Gltf` rule: "Rules"), and adds `Scene` (empty: the file's
   active scene), `Collection` (empty: the whole scene), `ApplyModifiers` (true) and `IncludeHidden` (false); all seven
