@@ -2544,11 +2544,20 @@ configuration, as every importer does (M12's link check is to keep them out of R
   restarts, under the load's own issue order, once the record has its labels, and finalizes the new mesh and materials
   within the same wait, in deterministic streaming too ("Loading at run time (M6)", deterministic mode). A Retry of such
   a record asks for its Translate step again, and drops the failure a load settled on. `assets build` and `assets cook`
-  first analyze every `.blend` again (a header read and its inputs' stats, never Blender: `CPendingLabels::ResolveNow`),
-  so a `.blend` whose linked library, composed texture or cache changed since the snapshot is pending again and gets its
-  new labels from its Translate step (an export, unless the step's recorded inputs still hold the same bytes, as after
-  a save that changed nothing), then resolve the pending labels before they plan (`build --retry` retries first, so a failed export is
-  retried by that resolution); `assets scan` does not, and the flag persists.
+  resolve labels before they plan (`CPendingLabels::ResolveNow`). Every `.blend` record is first analyzed again (a
+  header read and its inputs' stats, never Blender: about 0.7 to 0.9 ms a `.blend` in Development, XF3-rq's figures,
+  taken beside other work), so a `.blend` whose labels came from the snapshot is pending too when an input of its export
+  (a linked library, a composed or embedded texture's file, a cache) has changed or gone since, and gets its new labels
+  from its Translate step before any plan (an export, unless the step's recorded inputs still hold the same bytes, as
+  after a save that changed nothing). Then every pending `.blend` is exported and analyzed again (`build --retry`
+  retries first, so that resolution retries a failed export). A cook does so for a `Cook: EditorOnly` `.blend` too,
+  once per change of its inputs (a known limit below), and its first target's summary counts that resolution's
+  Translate runs, Assimp imports and time. A cook of a project without a `.blend` makes no build service for this and
+  prints `tools: located 0 started 0 ...` as before; one with a `.blend` locates Blender (as its scan already did) and
+  starts it only when a label is pending or stale. `cook --verify` resolves labels too: its two cooks keep no
+  `BuildState`, so when the run's build service cannot be made (its `BuildState` cannot be opened) the resolution runs
+  on a service of its own over the run's DDC, with `BuildState` in memory; a cook without `--verify` then fails with
+  `cook: <why>`, exit 3, as before. `assets scan` resolves nothing, and the flag persists.
 - **A label miss that persists** (the cross-piece review's N1). When a `.blend`'s export succeeds and its re-analysis
   still finds no labels while the file, its settings and every input that export read are as they were, the host logs
   once `<path>: its export succeeded but its labels were not found by its re-analysis; it is exported again when the
@@ -2622,8 +2631,9 @@ configuration, as every importer does (M12's link check is to keep them out of R
   `analyzed while Blender was unavailable; Blender is available now, but its meta <path>.meta is broken and has no last
   good copy, which blocks its re-analysis until the meta is fixed`; `not available in this build` for an importer this
   build lacks. Status locates a tool and never starts one. Every JSON summary of `build`, `cook`, `scan`, `status` and
-  `validate` carries `"translated"` (Translate runs; 0 for verbs that build nothing; a cook's counts the exports its
-  pending-label resolution ran, once, in the first target's summary) and
+  `validate` carries `"translated"` (Translate runs; 0 for verbs that build nothing; a cook's counts the Translate runs
+  of its label resolution, once, in the first target's summary, whose time counts that resolution too, and a cook
+  without `--verify` its Assimp imports as well) and
   `"tools": {"located","started","exports","retries","kills"}`, so a step proves whether a Translate or a Blender start
   happened; `status` locates once per tool it lists.
 - **The run's DDC.** `build` and `cook` need the run's DDC; `scan`, `status`, `validate` (and `--fix`), `new-meta`,
@@ -2756,8 +2766,12 @@ while an update runs. `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` run th
 (Program Files, then the Steam libraries: they read no `[Tools] BlenderExe`, so where that setting names another Blender
 they run the one the search finds, or skip), headless, over the files `Tools/Blender/Tests/make_fixtures.py` writes at
 test time (no `.blend` is committed: a 4.x Blender cannot open a 5.x file), and skip with "Blender not found (I29): ..."
-without one. Verify's gate list names every new M9c suite but the `DISABLED_` `PsdCorpusTest` ("Line endings and
-verification"). Since the cross-piece fix XF2 the fixtures `make_fixtures.py` writes include `shared`, `alpha`,
+without one. Since XF3's request piece XF3-rq, `AssetToolRealBlenderTest` runs AssetTool's cooks with the Blender
+AssetTool's status finds, headless, on a scratch project of `make_fixtures.py`'s `main.blend` and `lib.blend` whose
+snapshot labels an input's removal made stale (a plain cook, and a `--verify` whose `BuildState` cannot be opened): it
+skips only where status says Blender is unavailable ("Blender not found (I29): ..."), on a headless target and in
+Release (no AssetTool). Verify's
+gate list names every new M9c suite but the `DISABLED_` `PsdCorpusTest` ("Line endings and verification"). Since the cross-piece fix XF2 the fixtures `make_fixtures.py` writes include `shared`, `alpha`,
 `gnimport`, `webp`, `udim`, `names`, `decoy` and `alias` (composed, written and imported images and files); a Blender
 without geometry-nodes Import nodes (before 4.5) writes no `gnimport` file, and the two end-to-end cases that read it
 skip.
@@ -2780,6 +2794,10 @@ skip.
   model does not export again until the `.blend` is saved or a recorded input changes (the cross-piece review's
   recheck-4, log decision 47). A sequence's named frame is the exception: it is recorded missing, so its creation is a
   recorded input's change.
+- A cook exports a `Cook: EditorOnly` `.blend` whose labels are pending or stale, though it cooks none of it: decision
+  30 resolves every waiting label before the plan, whatever the cook set (XF3-rq's review, Codex 2, a known cost). That
+  happens once per change of its inputs (about a second with Blender's start), and the label index then holds the labels
+  the editor would otherwise export for.
 - Blender's exporter sorts objects by a case-insensitive natural key, and ties among the objects of an instanced
   collection's child collections keep a set's order of Blender structs, which hash by pointer and which no environment
   variable pins (`PYTHONHASHSEED=0` pins only the exporter's set of attribute names). Two processes can export such a
@@ -3810,7 +3828,7 @@ not parse or compile, and an `<asset>` that names no record or several, exit wit
 | `scan` | one: `verb`, `mounts`, `owner` (`Project`/`Engine`), `writer`, `files`, `records`, `subEntries`, `folders`, `analyzed`, `hashed`, `reEvaluated`, `scanned`, `committed`, `loadMs`, `totalMs`, `errors`, `warnings`, `infos` (`errors` counts `MIG001`), `snapshot` (the file written, else ""), `migration` (while the `MIG001` gate is on and the root is behind the engine: its message, else ""); since M9c `translated` (0) and `tools` (`located`, `started`, `exports`, `retries`, `kills`) |
 | `status` | `{"kind":"scan"}` (`mounts`, `state`, `files`, `records`, `subEntries`, `folders`, `totalMs`, `analyzed`, `hashed`), one `{"kind":"mount"}` per mount (`mount`, `provider`: `Git` or `None`, `pendingMetas`), one `{"kind":"problems"}` per (`code`, `severity`, `source`) with `count` (a root behind the engine while the `MIG001` gate is on: `MIG001`, `error`, `Lifecycle`, 1), one `{"kind":"unclaimed"}` per (`folder`, `extension`) with `count`, `{"kind":"ddc"}` (`ddc`, `exists`, `error`, `contentBytes`, `totalBytes`, `files`), one `{"kind":"build"}` per failed or crashed step (`status`: `Failed` or `Crashed`, `step`, `asset`, `builder`, `label`, `target`, `diagnostics`), since M9c `{"kind":"tools"}` (`tools`: one `{name, exe, version, available, reason}` per tool) and one `{"kind":"importerUnavailable"}` per record (`asset`, `importer`, `reason`), `{"kind":"summary"}` (`errors`, `warnings`, `infos`; since M9c `translated` and `tools`) |
 | `build` | one `{"kind":"build"}` per asset whose step failed (`asset`, `result`: `failed`, or `failed-kept-last-good` when its last good output stays in service, `message`), then `{"kind":"summary"}` (`target`, `assets`, `built`, `hit`, `ddcHits`, `stateHits`, `failed`, `skipped`, `checked` and `differed` of `--determinism-check`, `verifyMismatches` of `-Ddc:Verify`, `writer`; since M9c `translated` and `tools`) |
-| `cook` | one `{"kind":"problem"}` per failure (as `validate`'s; a failed build has `"code":""` in M6 and `"code":"BUILD001"` since M7), then per target `{"kind":"cook"}` (`target`, `succeeded`, `output`, `assets`, `problems`, `chunkFileBytes`, `registryBytes`, `cookId`, `built`, `hit`, `ddcHits`, `stateHits`, `retried`, `raw`, `rawRecords` (M7), `translated` and `imports` (M9a), `excluded`, `milliseconds`); `--verify`: one `{"kind":"difference"}` per difference (`target`, `message`; a failed package-side check's message starts "the first cook's") and per target `{"kind":"verify"}` (`target`, `files`, `differences`, `cookId`, `milliseconds`, and since M8 `assetsChecked` and `chunksChecked`, the first cook's assets and chunks read back against their DDC values; since M9a each cook's `translated` and `imports`); since M9c every cook summary also carries `tools` (`located`, `started`, `exports`, `retries`, `kills`), and a cook's first target's `translated` counts the exports its pending-label resolution ran |
+| `cook` | one `{"kind":"problem"}` per failure (as `validate`'s; a failed build has `"code":""` in M6 and `"code":"BUILD001"` since M7), then per target `{"kind":"cook"}` (`target`, `succeeded`, `output`, `assets`, `problems`, `chunkFileBytes`, `registryBytes`, `cookId`, `built`, `hit`, `ddcHits`, `stateHits`, `retried`, `raw`, `rawRecords` (M7), `translated` and `imports` (M9a), `excluded`, `milliseconds`); `--verify`: one `{"kind":"difference"}` per difference (`target`, `message`; a failed package-side check's message starts "the first cook's") and per target `{"kind":"verify"}` (`target`, `files`, `differences`, `cookId`, `milliseconds`, and since M8 `assetsChecked` and `chunksChecked`, the first cook's assets and chunks read back against their DDC values; since M9a each cook's `translated` and `imports`); since M9c every cook summary also carries `tools` (`located`, `started`, `exports`, `retries`, `kills`), and a cook's first target's `translated` and `milliseconds` count its label resolution's Translate runs and time too (`--verify`'s summary's `translated`, not each cook's), as `imports` counts its Assimp imports without `--verify` |
 | `why` | one `{"kind":"step"}` per `BuildState` step of the asset (`asset`, `builder`, `label`, `target`, `status`, `key`, `inputs`, `diagnostics`), one `{"kind":"cook"}` per target (`asset`, `target`, `state`, `chain`) |
 | `size` | per cook `{"kind":"cook"}` (`target`, `assets`, `rawBytes`, `storedBytes`, `fileBytes`, `cookId`), one `{"kind":"type"}` per asset type and one `{"kind":"chunk"}` per chunk (`target`, `assetType` or `chunk`, `assets`, `rawBytes`, `storedBytes`), one `{"kind":"asset"}` per largest asset (`target`, `path`, `assetType`, `storedBytes`, `rawBytes`); `--ddc`: `{"kind":"ddc"}` (`buildState`, `steps`, `values`, `storedBytes`, `rawBytes`: the total, each value once) and one `{"kind":"ddcType"}` per asset type (`assetType`, `values`, `storedBytes`, `rawBytes`; `(no record)` for steps of assets the registry no longer has) |
 | `dump asset`, `dump chunk`, `dump cooked-registry` | `asset`: one `{"kind":"chunk"}` per chunk (`index`, `codec`, `offset`, `storedBytes`, `rawBytes`, `rawHash`, `decoded`, `hashMatches`) and, for a reflected payload, `{"kind":"payload"}` (`type`, `document`; a material's also `presentMask`, 16 hex, and `decided`, its leaves' key paths); for a texture (M8) `{"kind":"texture"}` (`format`, `width`, `height`, `colorSpace`, `mips`, `meanColor` as four floats, `meanColorBits` as four 8-digit hex words, `tightBytes`, `footprintBytes`, `chunks`) and one `{"kind":"mip"}` per mip (`mip`, `width`, `height`, `rowPitch`, `rowCount`, `firstChunk`, `chunks`, `rowsPerBand`, `offset`, `chunkNames`); for a mesh (M9a) `{"kind":"mesh"}`, one `{"kind":"meshSection"}` per section and one `{"kind":"meshStream"}` per stream, for a model `{"kind":"model"}` and one `{"kind":"modelImport"}` per import; `cooked-registry`: `{"kind":"cooked-registry"}` (`target`, `cookId`, `records`, `types`, `chunks`, `bytes`, `mountsHere`, `refusal`) and one `{"kind":"record"}` per record (`id`, `guid`, `assetType`, `type`, `name`, `chunks`, `raw`: true for a raw record, whose `name` is its mount path) |
@@ -4184,9 +4202,11 @@ folders only. Invalid patterns are reported, never guessed at.
   `BlenderEndToEndTest`, and since the cross-piece fixes (log decision 46.1) M9c's nine other new suites: the platform's
   `SpawnToolProcessTest`, `ToolProcessPipeTest`, `ListedSpellingTest` and `ToolLocateHelpersTest`, and
   `ToolLocateVersionTest`, `ToolIdentityCacheBridgeTest`, `BlenderBridgeDeathTest`, `BlenderImporterLoadTest` and
-  `AssetToolToolRecordsTest`, so every new M9c suite is in the list but `PsdCorpusTest`, whose one case is `DISABLED_`
-  and reads personal files; `BlenderBridgeTest.Real*` and `BlenderEndToEndTest` start the Blender the engine's search
-  finds (never `[Tools] BlenderExe`'s) and `KritaSampleTest` reads Krita's install, each skipping without it, and the
+  `AssetToolToolRecordsTest`, and since XF3's request piece XF3-rq `AssetToolRealBlenderTest` (the cook's re-check of
+  tool records through AssetTool), so every new M9c suite is in the list but `PsdCorpusTest`, whose one case is
+  `DISABLED_` and reads personal files; `BlenderBridgeTest.Real*`, `BlenderEndToEndTest` and `AssetToolRealBlenderTest`
+  start the Blender the engine's search finds (never `[Tools] BlenderExe`'s; the last through AssetTool's status on a
+  scratch project) and `KritaSampleTest` reads Krita's install, each skipping without it, and the
   stage gates fail on such a skip in Debug or Development on a machine that has them); the nightly's filter is unchanged
   (`AnalyzeBenchmarkTest.*` holds the new K9-K11). Since M9a's
   S0a (decision 56) `FRT.bat verify --steps=<patterns>` runs the named steps only (fnmatch, case-sensitive; the option
