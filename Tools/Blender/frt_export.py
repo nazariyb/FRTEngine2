@@ -80,7 +80,8 @@ Per request (decision 21):
     A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
     images, or the PNG it wrote for a WebP) is no pass-through: its edits change that image, so the engine must read it
     as an input. A source the exporter's record does not name for that image (a file of its stem that only holds its bytes)
-    is no pass-through of it either. What fed each written image is the exporter's own record (ImageRecord: a user extension's
+    is no pass-through of it either. Files are compared by identity (volume and file index): two datablocks may name one
+    file by two spellings (an 8.3 alias, a link). What fed each written image is the exporter's own record (ImageRecord: a user extension's
     gather_image_hook; a UDIM tile's own file for a tile), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
     image); for an image it did not record, a file whose stem, or the name of an image datablock of it, is in the written
     image's name feeds it.
@@ -313,6 +314,19 @@ class Inputs:
         return [self.records[key] for key in sorted(self.records)]
 
 
+def identity(path):
+    """What two spellings of one file share, to compare the files of images: its volume and file index when it exists (an
+    8.3 alias, as the engine maps one to its long name, and a link or a hard link of it compare equal to it), else its
+    path as Windows compares paths."""
+    try:
+        info = os.stat(path)
+        if info.st_ino:
+            return (info.st_dev, info.st_ino)
+    except OSError:
+        pass
+    return os.path.normcase(path)
+
+
 def is_packed(datablock):
     return getattr(datablock, "packed_file", None) is not None or len(getattr(datablock, "packed_files", ())) > 0
 
@@ -480,7 +494,7 @@ def same_bytes(a, b):
 
 
 def material_image_paths(document):
-    """The files (normcase) of the image nodes of the materials the .gltf names: the images the export used."""
+    """The files (identity) of the image nodes of the materials the .gltf names: the images the export used."""
     paths = set()
     for entry in document.get("materials", ()):
         material = bpy.data.materials.get(entry.get("name", ""))
@@ -489,7 +503,7 @@ def material_image_paths(document):
         for node in material.node_tree.nodes:
             image = getattr(node, "image", None) if node.type == 'TEX_IMAGE' else None
             if image is not None and image.source == 'FILE' and not is_packed(image) and image.filepath:
-                paths.add(os.path.normcase(resolve(image.filepath, image.library)))
+                paths.add(identity(resolve(image.filepath, image.library)))
     return paths
 
 
@@ -584,7 +598,7 @@ class ImageRecord:
     otherwise, leaves an image unrecorded."""
 
     def __init__(self):
-        self.images = {}   # written file name (relative, '/'-separated) -> {(image datablock name, normcase file or "")}
+        self.images = {}   # written file name (relative, '/'-separated) -> {(image datablock name, file identity or "")}
 
     def gather_image_hook(self, image, *rest):
         export_image = next((argument for argument in rest if hasattr(argument, "fills")), None)
@@ -599,7 +613,7 @@ class ImageRecord:
                 path = resolve(datablock.filepath, datablock.library) if datablock.filepath and not is_packed(datablock) else ""
                 if path and str(tile).isdigit():
                     path = tile_path(path, int(tile))   # a UDIM tile's part: that tile's own file, as the exporter reads it
-                made_of.add((datablock.name, os.path.normcase(path)))
+                made_of.add((datablock.name, identity(path) if path else ""))
 
 
 @contextlib.contextmanager
@@ -637,7 +651,7 @@ def spellings(name):
 
 
 def made_of(document, files, record):
-    """Each written image's file name and what it is made of: the record's {(datablock, normcase file)}, or None when
+    """Each written image's file name and what it is made of: the record's {(datablock, file identity)}, or None when
     unrecorded. The images of one texture are one texture's pixels (the exporter writes the PNG it puts in place of a
     WebP or KTX2 image from that image, and records only the one it gathered), so they share their records."""
     images = document.get("images", ())
@@ -656,7 +670,7 @@ def made_of(document, files, record):
 
 
 def composed_sources(document, files, copies, sources, record):
-    """The files (normcase) that feed a written image that is no pass-through copy: by the exporter's record (made_of);
+    """The files (identity) that feed a written image that is no pass-through copy: by the exporter's record (made_of);
     for an image it did not record, each file whose stem, or the name of an image datablock of it, is in that image's
     name as the exporter spells it (conservative: a false match costs a pass-through, never an input)."""
     fed = set()
@@ -669,7 +683,7 @@ def composed_sources(document, files, copies, sources, record):
         stem = os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold()
         for datablock, path in sources:
             if any(part and part in stem for part in spellings(datablock) | spellings(os.path.basename(path))):
-                fed.add(os.path.normcase(path))
+                fed.add(identity(path))
     return fed
 
 
@@ -683,7 +697,8 @@ def find_pass_through(out_dir, gltf_path, files, record):
     stays ambiguous reports nothing: never another file that only has the same bytes, whose texture record would then
     stand in for the image the .blend uses. A source that also feeds a written image that is no copy (composed_sources) is
     no pass-through: the engine reads no pass-through's source, so its edits would leave that image stale; its copy is
-    then an image the export wrote."""
+    then an image the export wrote. Files are compared by identity: an image datablock that names the file by another
+    spelling (an 8.3 alias, which the engine maps to the same mount path, or a link) feeds it all the same."""
     with open(gltf_path, "rb") as gltf:
         document = json.loads(gltf.read().decode("utf-8"))
     sources = file_images()
@@ -705,13 +720,13 @@ def find_pass_through(out_dir, gltf_path, files, record):
             named = [path for _, path in sources if os.path.splitext(os.path.basename(path))[0].casefold() in stems]
         candidates = sorted({path for path in named if same_bytes(written, path)}, key=os.path.normcase)
         if recorded.get(name) is not None:
-            candidates = [path for path in candidates if os.path.normcase(path) in {file for _, file in recorded[name]}]
+            candidates = [path for path in candidates if identity(path) in {file for _, file in recorded[name]}]
         if len(candidates) > 1:
-            candidates = [path for path in candidates if os.path.normcase(path) in used]
+            candidates = [path for path in candidates if identity(path) in used]
         if len(candidates) == 1:
             result.append({"file": name, "source": candidates[0]})
     fed = composed_sources(document, files, {entry["file"] for entry in result}, sources, record)
-    return [entry for entry in result if os.path.normcase(entry["source"]) not in fed]
+    return [entry for entry in result if identity(entry["source"]) not in fed]
 
 
 def image_format(path):
@@ -761,7 +776,7 @@ def add_image_warnings(warnings, files, pass_through, gltf_path):
     with open(gltf_path, "rb") as gltf:
         names = [entry.get("name", "") for entry in json.loads(gltf.read().decode("utf-8")).get("materials", ())]
     written = [os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold() for name in files]
-    sources = {os.path.normcase(entry["source"]) for entry in pass_through}
+    sources = {identity(entry["source"]) for entry in pass_through}
     for name in sorted(set(names)):
         material = bpy.data.materials.get(name)
         if material is None or material.node_tree is None:
@@ -774,7 +789,7 @@ def add_image_warnings(warnings, files, pass_through, gltf_path):
             if image.filepath:
                 path = resolve(image.filepath, image.library)
                 names.append(os.path.splitext(os.path.basename(path))[0])
-                if os.path.normcase(path) in sources:
+                if identity(path) in sources:
                     continue
             stems = {spelling.casefold() for name in names for spelling in (name, safe_stem(name))}
             if not any(stem and stem in name for stem in stems for name in written):

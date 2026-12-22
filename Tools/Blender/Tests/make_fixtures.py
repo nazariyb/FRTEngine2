@@ -8,7 +8,7 @@ the Blender they run against, through this script:
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
 A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport, webp, udim, names, decoy; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+gnimport, webp, udim, names, decoy, alias; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -59,6 +59,9 @@ The cases:
                  "<name>_rock.png"), and an unused image of <out>/textures/<name>_rock.png, a file that does not exist: a
                  test writes the PNG the export wrote there, a file of its stem with its bytes that fed nothing;
                  B/textures/<name>_rock.webp holds other pixels.
+    alias        <name>.blend: <out>/textures/<name>_tex.png and <out>/textures/<name>_link.png, a hard link of it (one
+                 file, two names): the first one material's base colour (copied), the second another's roughness
+                 (composed). A test that copies the files makes the link again.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -86,9 +89,9 @@ PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
-         "gnimport", "webp", "udim", "names", "decoy")
+         "gnimport", "webp", "udim", "names", "decoy", "alias")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names", "decoy")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names", "decoy", "alias")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -610,6 +613,27 @@ def make_decoy(out, stem):
     save(path)
 
 
+def make_alias(out, stem):
+    """One file under two names: <out>/textures/<name>_tex.png, one material's base colour (the export copies it), and
+    <out>/textures/<name>_link.png, a hard link of it, another's roughness (the export composes an image of it)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    tex = os.path.join(out, "textures", f"{stem}_tex.png")
+    link = os.path.join(out, "textures", f"{stem}_link.png")
+    write_png(tex, 18)
+    if os.path.exists(link):
+        os.remove(link)
+    os.link(tex, link)
+    log(f"linked {link} to {tex}")
+    direct, tree, bsdf = new_material("AliasDirect")
+    image_node(tree, load_image(tex), bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("AliasRough")
+    image_node(tree, load_image(link, non_color=True), bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("AliasDirect", direct), ("AliasRough", rough)))
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -713,6 +737,8 @@ def main():
             make_names(args.out, stem("names"))
         if "decoy" in cases:
             make_decoy(args.out, stem("decoy"))
+        if "alias" in cases:
+            make_alias(args.out, stem("alias"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

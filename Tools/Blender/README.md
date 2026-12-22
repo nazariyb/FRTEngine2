@@ -69,7 +69,7 @@ blender --background --factory-startup --python Tools/Blender/Tests/make_fixture
 ```
 
 - `<cases>`: a comma-separated list, or `all`: `lib`, `lib-b`, `main`, `main-b`, `main-c`, `outside`, `missing`, `cache`,
-  `determinism`, `twin`, `shared`, `alpha`, `gnimport`, `webp`, `udim`, `names`, `decoy`. One run writes every case a test suite needs. The script's
+  `determinism`, `twin`, `shared`, `alpha`, `gnimport`, `webp`, `udim`, `names`, `decoy`, `alias`. One run writes every case a test suite needs. The script's
   docstring says what each file holds.
   `B/<main>.blend` (`main-b`) is the viewport-only save; the geometry-moved variant of main is `C/<main>.blend`
   (`main-c`), and the library's is `B/<lib>.blend` (`lib-b`).

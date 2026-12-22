@@ -20,8 +20,9 @@
 // - composed and packed images are Image: values whose textures build, and a pass-through image is its file's own texture
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
 // - a file the export both copies and composes (alone, or with a separate alpha image, or as a UDIM image's tile) is no
-//   pass-through: both images are Image: values, and its repaint exports again and changes them; a file that merely holds a
-//   written image's bytes, which the exporter's record does not name, is no pass-through of it;
+//   pass-through: both images are Image: values, and its repaint exports again and changes them - also when the composed
+//   image names the file by another name (a hard link here; an 8.3 alias in the field); a file that merely holds a written
+//   image's bytes, which the exporter's record does not name, is no pass-through of it;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
 // - image file names: one the exporter would make of a datablock name that climbs ("../x") is a file of the export's own
@@ -44,7 +45,8 @@
 // script as of 7941c5a3 for the UDIM tile, whose record kept the "<UDIM>" path (one Image: value, and the repaint exported
 // nothing: Translated 0); the script as of 7941c5a3 for the image names (the generated image written outside the export's
 // folder, and the wood's and the WebP's PNGs in one file); the script as of 6c0fc296 for the decoy (the WebP's PNG a
-// pass-through of the decoy file, and the WebP's repaint exported nothing).
+// pass-through of the decoy file, and the WebP's repaint exported nothing); the script as of eeb77e74 for the hard link (the
+// copy stayed a pass-through: one Image: value).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -144,7 +146,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names,decoy" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names,decoy,alias" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -1244,6 +1246,60 @@ TEST_F(BlenderEndToEndTest, AFileThatOnlyHoldsAWrittenImagesBytesIsNoPassThrough
 	EXPECT_TRUE(!repainted.empty() && repainted != png) << "the PNG of the repainted WebP";
 	std::printf("[ real ] decoy.blend: the base colour %s#%s %s the WebP's repaint\n", path.CStr(), label.CStr(),
 		!repainted.empty() && repainted != png ? "followed" : "did NOT follow");
+}
+
+// One file under two names (the XF2 review's Codex finding 5): alias.blend's textures/alias_tex.png is one material's base
+// colour (copied) and its hard link textures/alias_link.png another's roughness (composed). The export script compares files
+// by identity, not by spelling, so the file feeds the composed image under either name and its copy is no pass-through:
+// both images are Image: values, and a repaint through either name exports again and changes both. (In the field the two
+// names are a long name and its 8.3 alias, which the engine maps to one mount path, so a pass-through then left the composed
+// image stale; P: has no 8.3 names, and a hard link shows the same comparison.)
+TEST_F(BlenderEndToEndTest, AFileAComposedImageNamesByAnotherSpellingIsNoPassThrough)
+{
+	constexpr FStringView model = "/Project/alias.blend";
+	Copy("alias.blend");
+	Copy("textures/alias_tex.png");
+	std::error_code ec;
+	std::filesystem::create_hard_link(ContentPath("textures/alias_tex.png"), ContentPath("textures/alias_link.png"), ec);
+	ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+	StartRegistry();
+	std::map<FString, std::vector<uint8>> before;
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		EndServices();
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+		ASSERT_TRUE(entry.has_value());
+		before = ImageValuesOf(*entry);
+		EXPECT_EQ(before.size(), 2u) << "the copy and the composed image, both images the export wrote";
+	}
+
+	// The file repainted in place (both names see it): the model exports again, and both images change.
+	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/alias_tex.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
+		.value_or(std::vector<uint8>())));
+	Rescan({ "/Project/textures/alias_tex.png", "/Project/textures/alias_link.png" });
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Translated, 1u);
+	EndServices();
+	const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	const std::map<FString, std::vector<uint8>> after = ImageValuesOf(*entry);
+	uint32 changed = 0u;
+	for (const auto& [name, bytes] : before)
+	{
+		const auto found = after.find(name);
+		changed += found != after.end() && !found->second.empty() && found->second != bytes ? 1u : 0u;
+	}
+	EXPECT_EQ(changed, before.size());
+	std::printf("[ real ] alias.blend: %u of %zu images the export wrote changed with the repaint\n", changed, before.size());
 }
 
 // A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads
