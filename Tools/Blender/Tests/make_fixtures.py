@@ -8,7 +8,7 @@ the Blender they run against, through this script:
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
 A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport, webp; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+gnimport, webp, udim; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -48,6 +48,9 @@ The cases:
     webp         <name>.blend: two materials whose base colours are WebP images, "PackedWebp" (packed; its file removed) and
                  "FileWebp" (<out>/textures/<name>_file.webp); B/textures/<name>_file.webp holds other pixels. The export
                  writes a PNG of each as its texture's source (export_compressed_images_fallback) and warns.
+    udim         <name>.blend: a UDIM image <out>/textures/<name>_tile.<UDIM>.png (one tile, 1001) as one material's
+                 roughness (the export composes that tile), and the tile's file loaded as a plain image as another's base
+                 colour (copied): the tile file feeds a composed image, so it is no pass-through.
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -75,9 +78,9 @@ PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
-         "gnimport", "webp")
+         "gnimport", "webp", "udim")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -528,6 +531,32 @@ def make_webp(out, stem):
     save(path)
 
 
+def make_udim(out, stem):
+    """A UDIM image <out>/textures/<name>_tile.<UDIM>.png with one tile, 1001 (a quad's UVs), as one material's roughness:
+    the export composes that tile (a channel of it, the others white) under the tile's own name. And the tile's file loaded
+    as a plain image, another material's base colour, which the export copies."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    tile = os.path.join(out, "textures", f"{stem}_tile.1001.png")
+    write_png(tile, 15)
+    tiled = bpy.data.images.load(tile, check_existing=False)
+    tiled.name = "UdimTiles"
+    tiled.source = 'TILED'
+    tiled.filepath = bpy.path.relpath(os.path.join(out, "textures", f"{stem}_tile.<UDIM>.png"))
+    tiled.colorspace_settings.name = 'Non-Color'
+    tiled.reload()
+    tiles = [entry.number for entry in tiled.tiles]
+    if tiles != [1001]:
+        raise RuntimeError(f"the UDIM image {tiled.filepath} has the tiles {tiles}, not [1001]")
+    direct, tree, bsdf = new_material("UdimDirect")
+    image_node(tree, load_image(tile), bsdf.inputs['Base Color'], (-600, 300))
+    rough, tree, bsdf = new_material("UdimRough")
+    image_node(tree, tiled, bsdf.inputs['Roughness'], (-600, 300))
+    add_quads((("UdimDirect", direct), ("UdimRough", rough)))
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -625,6 +654,8 @@ def main():
             make_gnimport(args.out, stem("gnimport"))
         if "webp" in cases:
             make_webp(args.out, stem("webp"))
+        if "udim" in cases:
+            make_udim(args.out, stem("udim"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT

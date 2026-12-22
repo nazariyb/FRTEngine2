@@ -73,7 +73,7 @@ Per request (decision 21):
     A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
     images, or the PNG it wrote for a WebP) is no pass-through: its edits change that image, so the engine must read it
     as an input. What fed each written image is the exporter's own record (ImageRecord: a user extension's
-    gather_image_hook), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
+    gather_image_hook; a UDIM tile's own file for a tile), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
     image); for an image it did not record, a file whose stem, or the name of an image datablock of it, is in the written
     image's name feeds it.
   - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, each written
@@ -489,8 +489,10 @@ class ImageRecord:
     """The exporter's own record of what each image it writes is made of. io_scene_gltf2 calls each user extension's
     gather_image_hook(image, export_image, sockets, export_settings) once for each image it gathers (image.py's
     gather_image), when image.uri is the ImageData whose uri names the written file and export_image's fills (and stored
-    images, and original) are the Blender images its channels come from. The hook only reads, so recording changes no
-    exported byte; an exporter that never calls it, or calls it otherwise, leaves an image unrecorded."""
+    images, and original) are the Blender images its channels come from; a UDIM tile's fill names its tile too, so its
+    file is the tile's (the image's path with its <UDIM> token replaced, as the exporter reads it), never the "<UDIM>" path
+    no file has. The hook only reads, so recording changes no exported byte; an exporter that never calls it, or calls it
+    otherwise, leaves an image unrecorded."""
 
     def __init__(self):
         self.images = {}   # written file name (relative, '/'-separated) -> {(image datablock name, normcase file or "")}
@@ -502,9 +504,12 @@ class ImageRecord:
             return
         parts = list(export_image.fills.values()) + list(getattr(export_image, "stored", {}).values())
         made_of = self.images.setdefault(urllib.parse.unquote(uri), set())
-        for datablock in [getattr(part, "image", None) for part in parts] + [getattr(export_image, "original", None)]:
+        sources = [(getattr(part, "image", None), getattr(part, "tile", None)) for part in parts]
+        for datablock, tile in sources + [(getattr(export_image, "original", None), None)]:
             if isinstance(datablock, bpy.types.Image):
                 path = resolve(datablock.filepath, datablock.library) if datablock.filepath and not is_packed(datablock) else ""
+                if path and str(tile).isdigit():
+                    path = tile_path(path, int(tile))   # a UDIM tile's part: that tile's own file, as the exporter reads it
                 made_of.add((datablock.name, os.path.normcase(path)))
 
 

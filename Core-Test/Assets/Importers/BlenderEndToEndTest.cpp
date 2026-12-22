@@ -19,8 +19,8 @@
 // - a missing file created later exports again; an input outside every mount is IMP012; a cache file's edit exports again;
 // - composed and packed images are Image: values whose textures build, and a pass-through image is its file's own texture
 //   record: the material's slot names its mount path, and its repaint rebuilds that texture alone, with no export;
-// - a file the export both copies and composes (alone, or with a separate alpha image) is no pass-through: both images are
-//   Image: values, and its repaint exports again and changes them;
+// - a file the export both copies and composes (alone, or with a separate alpha image, or as a UDIM image's tile) is no
+//   pass-through: both images are Image: values, and its repaint exports again and changes them;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
 // - a WebP base colour (packed, or a file) is the PNG the export wrote of it (the compressed-images fallback), an embedded
@@ -36,7 +36,9 @@
 // repaint exported nothing: Translated 0), and with M's request (k) applied (alpha.blend's composed image stayed stale); the
 // script as of 290572ee for the Import node (no warning, Translated 0) and without the cache emptied (exported again, 0 of 4
 // vertices moved); the script as of 290572ee for the WebP case (both base colour slots empty, no warning), and with neither the
-// texture's shared record nor the name fallback (the WebP file stayed a pass-through: Translated 0, its PNG stale).
+// texture's shared record nor the name fallback (the WebP file stayed a pass-through: Translated 0, its PNG stale); the
+// script as of 7941c5a3 for the UDIM tile, whose record kept the "<UDIM>" path (one Image: value, and the repaint exported
+// nothing: Translated 0).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -135,7 +137,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -978,6 +980,60 @@ TEST_F(BlenderEndToEndTest, AFileCopiedAndComposedIsAnInputAndItsRepaintChangesT
 		}
 		std::printf("[ real ] %s: %u of %zu images the export wrote changed with the repaint\n", FString(models[i]).CStr(), changed, before[i].size());
 	}
+}
+
+// A UDIM tile's file that the export both copies and composes (the XF2 review's UDIM finding): udim.blend's UDIM image is one
+// material's roughness, so the export composes its tile 1001, and the tile's file, loaded as a plain image, is another's base
+// colour, copied. The exporter's record names the tile's own file, not the image's "<UDIM>" path, so the file is no
+// pass-through: both images are Image: values, and its repaint exports again and changes them.
+TEST_F(BlenderEndToEndTest, AUdimTilesFileCopiedAndComposedIsAnInputAndItsRepaintExportsAgain)
+{
+	constexpr FStringView model = "/Project/udim.blend";
+	Copy("udim.blend");
+	Copy("textures/udim_tile.1001.png");
+	StartRegistry();
+	std::map<FString, std::vector<uint8>> before;
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		EndServices();
+		const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+		ASSERT_TRUE(entry.has_value());
+		for (const FString& diagnostic : entry->Diagnostics)
+		{
+			std::printf("[ real ] udim.blend: %s\n", diagnostic.CStr());
+		}
+		before = ImageValuesOf(*entry);
+		EXPECT_EQ(before.size(), 2u) << "the copied tile file and the composed tile, both images the export wrote";
+	}
+
+	// The tile's file repainted (another of the fixtures' 8x8 PNGs): the model exports again, and both images change.
+	ASSERT_TRUE(platform::WriteFileBytes(ContentPath("textures/udim_tile.1001.png"), platform::ReadFileBytes(Fixtures / "textures" / "main_metal.png")
+		.value_or(std::vector<uint8>())));
+	Rescan({ "/Project/textures/udim_tile.1001.png" });
+	CBuildService* const serviceStarted = StartService();
+	ASSERT_NE(serviceStarted, nullptr);
+	CBuildService& service = *serviceStarted;
+	FString failure;
+	ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+	EXPECT_EQ(service.GetCounters().Translated, 1u) << "the tile's file is an input of the export";
+	EndServices();
+	const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	const std::map<FString, std::vector<uint8>> after = ImageValuesOf(*entry);
+	uint32 changed = 0u;
+	for (const auto& [name, bytes] : before)
+	{
+		const auto found = after.find(name);
+		const bool bChanged = found != after.end() && !found->second.empty() && found->second != bytes;
+		EXPECT_TRUE(bChanged) << name.CStr() << " did not follow the repaint";
+		changed += bChanged ? 1u : 0u;
+	}
+	std::printf("[ real ] udim.blend: %u of %zu images the export wrote changed with the tile's repaint\n", changed, before.size());
 }
 
 // A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads
