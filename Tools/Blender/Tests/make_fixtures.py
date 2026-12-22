@@ -6,15 +6,15 @@ the Blender they run against, through this script:
     blender --background --factory-startup --python make_fixtures.py -- <out> <cases> [--name [<family>=]<stem> ...]
             [--lib-name <stem>] [--outside-dir <dir>] [--compress]
 
-<cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
-A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport, webp, udim, names, decoy, alias; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
-otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
-library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
-which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
-stem, their relative paths written as if they lived in <out>, so a test "saves" a variant by moving it over the file in
-<out>. --compress saves every .blend zstd-compressed, as a user's "Compress" preference does (the default is Blender's
-factory setting: uncompressed).
+<cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs. A
+non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared,
+alpha, gnimport, webp, udim, names, decoy, alias; main-b and main-c are main's) unless --name renames it: "--name
+<stem>" when one family is given, "--name <family>=<stem>" once per family otherwise (the smoke's "--name main=Smoke
+--name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the library's stem (default "lib"). Two files
+never share a stem. Every file goes below <out>, except the outside image, which goes to --outside-dir (default:
+<out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same stem, their relative paths written as if
+they lived in <out>, so a test "saves" a variant by moving it over the file in <out>. --compress saves every .blend
+zstd-compressed, as a user's "Compress" preference does (the default is Blender's factory setting: uncompressed).
 
 The cases:
     lib          <lib>.blend: one mesh, "LibMesh" (a cube), on object "LibObject".
@@ -92,7 +92,9 @@ COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
          "gnimport", "webp", "udim", "names", "decoy", "alias")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names", "decoy", "alias")   # the non-library case families, each one .blend stem
+# The non-library case families, each one .blend stem.
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim",
+            "names", "decoy", "alias")
 
 
 class Refusal(Exception):
@@ -578,7 +580,8 @@ def make_names(out, stem):
     """Images whose file names the exporter would get wrong on Windows: a generated image named "../<name>_escape" (the
     exporter names a file after the datablock when no PNG or JPEG file is its source, '/' and all), and
     <out>/textures/<name>_wood.png, one material's base colour, beside <out>/textures/<name>_WOOD.webp, another's (the PNG
-    the exporter writes of a WebP is named as the WebP, "<name>_WOOD.png", which differs from "<name>_wood.png" in case only)."""
+    the exporter writes of a WebP is named as the WebP, "<name>_WOOD.png", which differs from "<name>_wood.png" in case
+    only)."""
     fresh_file()
     path = os.path.join(out, f"{stem}.blend")
     save(path)

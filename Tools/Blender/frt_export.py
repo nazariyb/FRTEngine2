@@ -64,8 +64,8 @@ Per request (decision 21):
     point caches and fluid caches (statted right before the export). Each with os.stat's size, st_mtime_ns and the low 64
     bits of st_ino; a missing one with exists false. Blender evaluates the modifiers when it opens the file, so Import
     nodes have read their files before that stat: they read them again after it (reread_imported_files: the memory cache
-    emptied, their objects evaluated again by the export), so a file replaced in between exports as it is. A kind it cannot follow (a movie; an Import node whose Path is
-    computed) is a warning.
+    emptied, their objects evaluated again by the export), so a file replaced in between exports as it is. A kind it
+    cannot follow (a movie; an Import node whose Path is computed) is a warning.
   - Image file names: the exporter names each image file it writes after its file's stem or its image datablocks' names,
     adding "-<n>" while a name is taken. Two of its names go wrong on Windows, so the script names them (adjusted_name, in
     place of ImageData.set_adjusted_name while the export runs): a datablock name's '/', '\\', ':' and the other characters
@@ -81,12 +81,12 @@ Per request (decision 21):
     match that stays ambiguous reports nothing, and the image stays a written file (its pixels are the same either way).
     A file that also feeds a written image that is no copy (one the exporter composed from it, alone or with other
     images, or the PNG it wrote for a WebP) is no pass-through: its edits change that image, so the engine must read it
-    as an input. A source the exporter's record does not name for that image (a file of its stem that only holds its bytes)
-    is no pass-through of it either. Files are compared by identity (volume and file index): two datablocks may name one
-    file by two spellings (an 8.3 alias, a link). What fed each written image is the exporter's own record (ImageRecord: a user extension's
-    gather_image_hook; a UDIM tile's own file for a tile), shared by the images of one texture (its source and its EXT_texture_webp or KHR_texture_basisu
-    image); for an image it did not record, a file whose stem, or the name of an image datablock of it, is in the written
-    image's name feeds it.
+    as an input. A source the exporter's record does not name for that image (a file of its stem that only holds its
+    bytes) is no pass-through of it either. Files are compared by identity (volume and file index): two datablocks may
+    name one file by two spellings (an 8.3 alias, a link). What fed each written image is the exporter's own record
+    (ImageRecord: a user extension's gather_image_hook; a UDIM tile's own file for a tile), shared by the images of one
+    texture (its source and its EXT_texture_webp or KHR_texture_basisu image); for an image it did not record, a file
+    whose stem, or the name of an image datablock of it, is in the written image's name feeds it.
   - Warnings: scripted drivers left off (--disable-autoexec), images a material uses that the export lacks, each written
     image that is neither PNG nor JPEG (the engine reads neither WebP nor KTX2: the warning names its image datablocks), a
     file saved by a newer Blender, input kinds not followed.
@@ -129,7 +129,8 @@ IMAGE_MAGICS = ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"), (b"\xa
 # A written image's file name (safe_stem): the characters no Windows file name holds - the path separators among them, so a
 # "../" never climbs out of out_dir - and the device names Windows reserves, whatever follows their first '.'.
 UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-RESERVED_NAMES = frozenset(["con", "prn", "aux", "nul"] + [f"{kind}{n}" for kind in ("com", "lpt") for n in "123456789\u00b9\u00b2\u00b3"])
+RESERVED_NAMES = frozenset(["con", "prn", "aux", "nul"]
+                           + [f"{kind}{n}" for kind in ("com", "lpt") for n in "123456789\u00b9\u00b2\u00b3"])
 # Where io_scene_gltf2 keeps ImageData, whose set_adjusted_name names every image file it writes (5.3; 4.x).
 IMAGE_DATA_MODULES = ("io_scene_gltf2.io.exp.image_data", "io_scene_gltf2.io.exp.gltf2_io_image_data")
 SETTINGS = {"scene": "Scene", "collection": "Collection", "applymodifiers": "ApplyModifiers", "includehidden": "IncludeHidden"}
@@ -606,8 +607,8 @@ def check_written_images(gltf_path):
             continue
         name = urllib.parse.unquote(uri)
         if "/" in name or "\\" in name or ":" in name:
-            raise RequestError(f"the exporter wrote the image '{image.get('name', '')}' as '{name}', outside the export's folder: "
-                               "rename its image datablock")
+            raise RequestError(f"the exporter wrote the image '{image.get('name', '')}' as '{name}', outside the export's "
+                               "folder: rename its image datablock")
         first = seen.setdefault(file_key(name), name)
         if first != name:
             raise RequestError(f"the exporter wrote the images '{first}' and '{name}' to one file (their names differ only in "
