@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/KeyWriter.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -19,9 +20,9 @@
 
 // The Texture builder (TextureBuilder.h; AssetManager-Design §7.11, §7.13, §11.3; M8 decisions 22, 23, 26, 47; piece K8b;
 // M9c decisions 9-11 and 46). A builder source (Assets/BuilderVersions.inl, the Texture row, with the kernel and the PSD
-// reader, TextureTypes, CookedLayout, CookedContainer, TranslatedImage.h and stb_image): a pure function of the source's
-// bytes (or its record's translated image), the resolved settings and the step's label, reached through IBuildContext
-// only, so Tools/Lint/CheckPipeline.py passes over it.
+// reader, TextureTypes, CookedLayout, CookedContainer, TranslatedImage.h, AssetId and stb_image): a pure function of the
+// source's bytes (or its record's translated image), the resolved settings and the step's label, reached through
+// IBuildContext only, so Tools/Lint/CheckPipeline.py passes over it.
 namespace frt::assets
 {
 namespace
@@ -39,15 +40,38 @@ constexpr FStringLiteral CompressionBaseline = "None";
 // An embedded image's sub-asset label, `image:<label>` (M9c decision 46): its translated image is `Image:<label>`.
 constexpr FStringLiteral EmbeddedImagePrefix = "image:";
 
-// The label of the (sub)asset Asset: what follows '#' in its mount path (a label holds no '#'); empty for the main asset.
+/**
+ * The label of the (sub)asset Asset, empty for the main asset: what follows the '#' that ends the file in its mount path
+ * ("<file>#<label>"). A file name and a label may both hold '#' (an unnamed glTF image is `image:#0`, a name's second use
+ * `image:Albedo#2`: GltfLabels.cpp's CLabelSet), so the label is the suffix after a '#' whose id (MakeSubId) is the asset's.
+ * A sub-asset renamed in its meta keeps an older label's id (SubAssets.Renamed): its label is then the first suffix that names
+ * an embedded image - a file's mount path holds no ':' (no Windows file or folder name does), so the first "#image:" begins
+ * the label, which may hold another (`image:Panel#image:Detail`) - else what follows the last '#' (a `variant:<Space>`, whose
+ * label holds no '#', or a sub-asset of another kind, which ReadSettings refuses).
+ */
 FStringView GetStepLabel (const SBuildAssetInfo& Asset) noexcept
 {
 	if (Asset.Id.SubId == 0u)
 	{
 		return FStringView();
 	}
-	const uint32 hash = Asset.MountPath.FindLast('#');
-	return hash != FStringView::NotFound ? Asset.MountPath.Mid(hash + 1u) : FStringView();
+	const FStringView path = Asset.MountPath;
+	for (uint32 hash = path.Find('#'); hash != FStringView::NotFound; hash = path.Find('#', hash + 1u))
+	{
+		if (MakeSubId(path.Mid(hash + 1u)) == Asset.Id.SubId)
+		{
+			return path.Mid(hash + 1u);
+		}
+	}
+	for (uint32 hash = path.Find('#'); hash != FStringView::NotFound; hash = path.Find('#', hash + 1u))
+	{
+		if (path.Mid(hash + 1u).StartsWith(EmbeddedImagePrefix))
+		{
+			return path.Mid(hash + 1u);
+		}
+	}
+	const uint32 last = path.FindLast('#');
+	return last != FStringView::NotFound ? path.Mid(last + 1u) : FStringView();
 }
 
 // The effective text of the setting Name; empty when no settings were resolved (a test's direct call: the defaults).

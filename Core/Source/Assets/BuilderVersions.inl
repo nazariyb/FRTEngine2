@@ -124,8 +124,11 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 // output-affecting third-party code, §7.3 "Versions are composite"). M9c (piece X, decisions 9-11, 46, 56): the PSD composite
 // reader (PsdKernel; stb's PSD path compiled out), the translated image a record with a Translate step builds from
 // (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
-// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule).
-FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
+// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule). M9c's
+// cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
+// the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
+// XF2 review: `image:Panel#image:Detail`).
+FRT_BUILDER("Texture", "0b202b2cbed844f89551dbbd90adf5d2", "788085034fa37cd0",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
@@ -133,6 +136,7 @@ FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
 	"Core/Source/Assets/Types/TextureTypes.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Assets/AssetId.cpp;"
 	"ThirdParty/Stb/stb_image.h")
 
 // The Texture.Krita importer's Translate step (M9c piece X, decisions 5-8): a `.kra` or `.ora` archive's root mergedimage.png,
@@ -140,8 +144,10 @@ FRT_BUILDER("Texture", "f2d89397b5fe434fa5ed4af0a91a405a", "114f84c7fd853713",
 // with the record's settings (DDC bucket Intermediate; the build service keys it by this row, ImporterTable's TranslateBuilder
 // column). The sources are the step (KritaTranslate.*: the importer's Analyze and its reads are KritaImporter.cpp's, in no
 // row), the zip reader, the CRC, the translated image's format and the inflate (stb_image's zlib, the output-affecting
-// third-party code, §7.3 "Versions are composite").
-FRT_BUILDER("Translate:Texture.Krita", "9880d65ccba94deba445997d6d8998c8", "d3032e183d311f87",
+// third-party code, §7.3 "Versions are composite"). M9c's cross-piece fix XF2 (formats-1): the zip reader's refusals from the
+// directory alone are one check (CheckZipEntryExtractable), which Analyze's bounded prefix and whole-entry read share (no
+// extracted byte changes).
+FRT_BUILDER("Translate:Texture.Krita", "ac91fa144eac48cf8b72eccffa5b1539", "197ad0d2afa0168c",
 	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
 	"Core/Source/Assets/Pipeline/ZipRead.*;"
 	"Core/Source/Hash/Crc32.*;"
@@ -181,8 +187,9 @@ FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b0229
 // sources are the step itself (BlenderTranslate.*: the request's settings, the export's file source and slot resolver, the label
 // table's writer), the Translate:Model.Gltf row's sources but the glTF importer's own file (the shared translation, its labels,
 // the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
-// writer the label table's bytes go through.
-FRT_BUILDER("Translate:Model.Blender", "61bac67075b3453d9696dcebc087935b", "31ef01c1fcd9b66d",
+// writer the label table's bytes go through. M9c's cross-piece fix XF2 (texture-3): a written image is embedded only when it
+// is a PNG or a JPEG.
+FRT_BUILDER("Translate:Model.Blender", "6f403209617b432cb0fd7bbb0cf73bf0", "5f4529edf6b1727d",
 	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"

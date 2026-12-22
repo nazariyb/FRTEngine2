@@ -24,8 +24,12 @@ namespace frt::assets
 {
 namespace
 {
-// The code list (invariant 11; decision 13): v1 has Blender alone. Its exporter writes no date, sorts objects by name and
-// iterates insertion-ordered dicts, and the one set it iterates is pinned by PYTHONHASHSEED=0 (decision 19): deterministic.
+// The code list (invariant 11; decision 13): v1 has Blender alone, deterministic. Its exporter writes no date, iterates
+// insertion-ordered dicts and a set of attribute names that PYTHONHASHSEED=0 pins (decision 19), and sorts objects by a
+// case-insensitive natural key (io_scene_gltf2's tree.py: "Cube" and "cube", "Bolt1" and "Bolt01" tie). Ties among the objects
+// of an instanced collection's child collections keep the order of a set of Blender structs, which hash by pointer, and no
+// environment variable pins that: two processes can export such a file differently. --determinism-check catches it per file
+// (BUILD002 and its verdict line); bDeterministic stays true, as v1's store is local only.
 constexpr SExternalToolInfo ToolInfos[] = {
 	{ "Blender", "BlenderExe", true },
 };

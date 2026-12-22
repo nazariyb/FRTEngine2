@@ -184,6 +184,38 @@ const SZipEntry* SZipDirectory::Find (FStringView Name, uint32* OutCount) const 
 	return first;
 }
 
+/**
+ * Every refusal the central directory alone decides, before anything is read or allocated, in this order: encryption and the
+ * method (CheckReadable), the cap (TooLarge: over ZipEntryMaxBytes uncompressed, or compressed past stb's int lengths), a
+ * deflated entry's ratio (CheckInflatable) and a stored entry whose two sizes differ (Damaged). ExtractZipEntry and
+ * DecodeZipEntryPrefix both call it, and so does Analyze's whole-entry read before it reads the data (KritaImporter.cpp), so
+ * every path refuses exactly what the extraction would from the same facts.
+ */
+EZipRead CheckZipEntryExtractable (const SZipEntry& Entry, FString& OutError)
+{
+	if (const EZipRead readable = CheckReadable(Entry, OutError); readable != EZipRead::Ok)
+	{
+		return readable;
+	}
+	if (Entry.UncompressedSize > ZipEntryMaxBytes || Entry.CompressedSize > static_cast<uint64>(INT_MAX))
+	{
+		OutError = FString::Format("entry '{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB", NameOf(Entry),
+			Entry.UncompressedSize, Entry.CompressedSize, ZipEntryMaxBytes / (1024u * 1024u));
+		return EZipRead::TooLarge;
+	}
+	if (const EZipRead inflatable = CheckInflatable(Entry, OutError); inflatable != EZipRead::Ok)
+	{
+		return inflatable;
+	}
+	if (Entry.Method == 0u && Entry.CompressedSize != Entry.UncompressedSize)
+	{
+		OutError = FString::Format("stored entry '{}' is {} bytes compressed and {} uncompressed", NameOf(Entry), Entry.CompressedSize,
+			Entry.UncompressedSize);
+		return EZipRead::Damaged;
+	}
+	return EZipRead::Ok;
+}
+
 bool ReadZipDirectory (std::span<const uint8> Tail, uint64 FileSize, SZipDirectory& Out, FString& OutError)
 {
 	Out = SZipDirectory {};
@@ -403,19 +435,9 @@ EZipRead ReadZipLocalHeader (std::span<const uint8> Header, const SZipEntry& Ent
 EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry, std::vector<uint8>& Out, FString& OutError)
 {
 	Out.clear();
-	if (const EZipRead readable = CheckReadable(Entry, OutError); readable != EZipRead::Ok)
+	if (const EZipRead extractable = CheckZipEntryExtractable(Entry, OutError); extractable != EZipRead::Ok)
 	{
-		return readable;
-	}
-	if (Entry.UncompressedSize > ZipEntryMaxBytes || Entry.CompressedSize > static_cast<uint64>(INT_MAX))
-	{
-		OutError = FString::Format("entry '{}' is {} bytes uncompressed ({} compressed): FRT extracts at most {} MiB", NameOf(Entry),
-			Entry.UncompressedSize, Entry.CompressedSize, ZipEntryMaxBytes / (1024u * 1024u));
-		return EZipRead::TooLarge;
-	}
-	if (const EZipRead inflatable = CheckInflatable(Entry, OutError); inflatable != EZipRead::Ok)
-	{
-		return inflatable;
+		return extractable;
 	}
 	if (Entry.LocalHeaderOffset >= Archive.size())
 	{
@@ -432,13 +454,7 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 	const std::span<const uint8> data = Archive.subspan(static_cast<size_t>(dataOffset), static_cast<size_t>(Entry.CompressedSize));
 	if (Entry.Method == 0u)
 	{
-		if (Entry.CompressedSize != Entry.UncompressedSize)
-		{
-			OutError = FString::Format("stored entry '{}' is {} bytes compressed and {} uncompressed", NameOf(Entry), Entry.CompressedSize,
-				Entry.UncompressedSize);
-			return EZipRead::Damaged;
-		}
-		Out.assign(data.begin(), data.end());
+		Out.assign(data.begin(), data.end());   // its two sizes are equal (CheckZipEntryExtractable)
 	}
 	else
 	{
@@ -472,13 +488,9 @@ EZipRead ExtractZipEntry (std::span<const uint8> Archive, const SZipEntry& Entry
 EZipRead DecodeZipEntryPrefix (std::span<const uint8> Data, const SZipEntry& Entry, std::vector<uint8>& Out, FString& OutError)
 {
 	Out.clear();
-	if (const EZipRead readable = CheckReadable(Entry, OutError); readable != EZipRead::Ok)
+	if (const EZipRead extractable = CheckZipEntryExtractable(Entry, OutError); extractable != EZipRead::Ok)
 	{
-		return readable;
-	}
-	if (const EZipRead inflatable = CheckInflatable(Entry, OutError); inflatable != EZipRead::Ok)
-	{
-		return inflatable;   // Analyze refuses what the extraction would
+		return extractable;   // Analyze refuses what the extraction would, from the same directory facts
 	}
 	const size_t want =static_cast<size_t>((std::min)(Entry.UncompressedSize, uint64 { ZipPrefixOutputBytes }));
 	if (Entry.Method == 0u || want == 0u)
