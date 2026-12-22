@@ -700,7 +700,22 @@ SMOKE_TEXTURES = ('Demo',)
 # StreamableBenchmarkTest.IdlePump*. Its hardware cases (L's LRU release and re-placement inside the three-mesh case, K2's
 # TLAS with an inactive instance under nvrhi's validation layer) are GpuGeometryPoolGpuTest's, which the *GpuTest* step
 # runs by GPU_TESTS_FILTER with no pattern here: that step needs every listed case run and passed, none skipped, so both
-# are held by the suite's name.
+# are held by the suite's name. M9c adds (piece ND, from the brief's ND section) its DCC importers' tests by suite. The
+# format readers: the zip reader and its CRC-32 (ZipReadTest, Crc32Test), the PSD composite reader (PsdKernelTest), the two
+# texture importers (PsdImporterTest, KritaImporterTest), Krita's shipped templates read in place (KritaSampleTest) and the
+# translated image's header (TranslatedImageTest). The glTF and plan pieces: embedded images (GltfEmbeddedImageTest) and a
+# record's one build plan (RecordBuildPlanTest). Statuses and labels: ImporterUnavailableTest, LabelsPendingTest, the
+# pending-label resolver (PendingLabelsTest) and the label index (ToolLabelIndexTest). The build service's tool steps and
+# the bridge: BuildServiceToolTest, FakeExternalToolTest, ToolProtocolTest, ToolLocateTest, ToolIdentityCacheTest,
+# ExternalToolsTest and BlenderBridgeTest. Blender: BlenderHeaderTest, BlenderImporterTest, BlenderSaveSequenceTest and
+# BlenderEndToEndTest. Three of them use what this PC has installed: BlenderBridgeTest.Real* and BlenderEndToEndTest.* start
+# Blender headless, found by the engine's own search (Program Files, then the Steam libraries; they read no
+# [Tools] BlenderExe, whose setting a host would use instead), and KritaSampleTest.* reads Krita's install in place without
+# starting it; each skips naming Blender or Krita where there is none. A skip still passes this list's check (the test is
+# listed and enabled), so the M9c stage gates read every skip's reason from the Core-Test XML instead, and a skip naming
+# Blender or Krita in Debug or Development fails the gate on a machine that has them (the M9c log's decision 34 and the
+# M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_ and reads the files $FRT_PSD_CORPUS_LIST
+# lists; BlenderEndToEndTest's DISABLED_ corpus case (folder $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -809,6 +824,12 @@ REGISTRY_GATE_TESTS = (
     'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
     'WorldExtractionReadOnly.*', 'TransientDedupeTest.*', 'EvictionOrder.*', 'GeometryBudgetPressureTest.*',
     'CpuDataCrossPoolTest.*', 'BlasQueueTest.*',
+    'ZipReadTest.*', 'Crc32Test.*', 'PsdKernelTest.*', 'PsdImporterTest.*', 'KritaImporterTest.*', 'KritaSampleTest.*',
+    'TranslatedImageTest.*', 'GltfEmbeddedImageTest.*', 'RecordBuildPlanTest.*',
+    'ImporterUnavailableTest.*', 'LabelsPendingTest.*', 'PendingLabelsTest.*', 'ToolLabelIndexTest.*',
+    'BuildServiceToolTest.*', 'FakeExternalToolTest.*', 'ToolProtocolTest.*', 'ToolLocateTest.*', 'ToolIdentityCacheTest.*',
+    'ExternalToolsTest.*', 'BlenderBridgeTest.*',
+    'BlenderHeaderTest.*', 'BlenderImporterTest.*', 'BlenderSaveSequenceTest.*', 'BlenderEndToEndTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -845,7 +866,11 @@ REGISTRY_GATE_TESTS = (
 # moved figure is reported and its guard derived again). Its two one-off figures are an orchestrator window's, run by name
 # and never here: TransientDedupeTest.DISABLED_RegistrationCost (the dedupe lookup's cost and the kept registrations'
 # bytes per FromMesh) and MeshStreamingBenchmarkTest.DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget (the
-# idle Pump with the geometry pool over budget, decision 5), which the exact IdlePump pattern below leaves out.
+# idle Pump with the geometry pool over budget, decision 5), which the exact IdlePump pattern below leaves out. M9c adds
+# no pattern: AnalyzeBenchmarkTest.* already takes its three new figures, K9 (a PSD), K10 (a .kra) and K11 (a .blend's
+# header with Blender unavailable), new at M9c and judged by RelativePerf from the next milestone; and
+# TextureBuildBenchmarkTest.DISABLED_TheDccSourcesOfTwoKBuildBesideAPng (the log's decision 35: a 2K PSD and Krita build
+# beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -4274,8 +4299,8 @@ class Gate:
         frames = self.check_capture_frames(default_text, text, default_log, deferred_log)
         same, detail = self.agree(base, default, True)
         if not same:
-            raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; a model '
-                             f'whose BLAS waits must be drawn in raster as at the default (M9b decision 17; logs: {default_log}, {deferred_log})')
+            raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; once '
+                             f'every BLAS has landed raster must be as at the default (M9b decisions 17 and 43 item 1; logs: {default_log}, {deferred_log})')
         return '; '.join([f'identical to the default capture ({detail}), {frames}, deferred {deferred}', loaded, f'builds {builds}'] + notes)
 
     def note_gpu(self, gpu):
