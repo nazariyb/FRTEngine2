@@ -359,11 +359,12 @@ public:
 	bool RequestAnalyze (FStringView MountPath);
 	/**
 	 * RequestAnalyze for every file whose record the importer named Importer made (its name compared as FindImporter
-	 * compares): the hosts' asset tick calls it when the availability of the external tool that importer runs changed
-	 * (M9c decision 38: a Reconfigure, a tool that could not start), so exactly the records of that importer are analyzed
-	 * again, now with the tool's new answer. One scan request per folder; does not wait. Returns how many files it asked
-	 * for (0 before Start, after ShutDown or Quiesce, while the snapshots load - the scan after the load compares each
-	 * record's availability itself - and for an importer no record names). Owner thread.
+	 * compares): the hosts' asset tick calls it when the availability of the external tool that importer runs changed, or
+	 * the reason it is unavailable (M9c decision 38, the cross-piece review's unavailable-2: a Reconfigure, a tool that could
+	 * not start), so exactly the records of that importer are analyzed again, now with the tool's new answer. One scan
+	 * request per folder; does not wait. Returns how many files it asked for (0 before Start, after ShutDown or Quiesce,
+	 * while the snapshots load - the scan after the load compares each record's stamp itself - and for an importer no record
+	 * names). Owner thread.
 	 */
 	uint32 RequestAnalyzeImporter (FStringView Importer);
 	/**

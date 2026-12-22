@@ -106,9 +106,13 @@ namespace
 /**
  * M9c decision 38, for one conversion chunk: whether a stored record was analyzed with another availability of the external
  * tool its importer runs than the tool has now - ImporterUnavailable while the tool is available, or Analyzed while it is
- * missing (an AnalyzeFailed record failed for its own bytes, and stays) - so the scan's fast path does not skip it. The
- * answer per importer is cached by the view's interned importer name (one FindImporter and one status per importer and
- * chunk); an importer without a tool never asks a tool's status, so a scan that meets no such record locates no tool.
+ * missing (an AnalyzeFailed record failed for its own bytes, and stays) - so the scan's fast path does not skip it. While the
+ * tool is missing, an ImporterUnavailable record takes the slow path too (the cross-piece review's unavailable-2): its stamp's
+ * tool term holds the Reason it was analyzed with (MakeRecordAnalyzeStamp), and the slow path's stamp compare analyzes it
+ * again only when the tool is missing for another reason now, so its IMP010 text follows; one missing for the same reason
+ * pays the rules' resolution and nothing else. The answer per importer is cached by the view's interned importer name (one
+ * FindImporter and one status per importer and chunk); an importer without a tool never asks a tool's status, so a scan that
+ * meets no such record locates no tool.
  */
 class CToolTerms
 {
@@ -129,7 +133,7 @@ public:
 			it = Terms.insert(Terms.end(), std::pair<const char*, int8>(key, term));
 		}
 		return (it->second == 1 && Stored.ImportStatus == EImportStatus::ImporterUnavailable)
-			|| (it->second == 0 && Stored.ImportStatus == EImportStatus::Analyzed);
+			|| (it->second == 0 && (Stored.ImportStatus == EImportStatus::Analyzed || Stored.ImportStatus == EImportStatus::ImporterUnavailable));
 	}
 
 private:
@@ -1031,8 +1035,9 @@ SConversion ConvertBatch (SConvertInput& In)
 			}
 			const bool bMetaBytesChanged = meta != nullptr && (metaState == EScanFileState::New || metaState == EScanFileState::Changed);
 			// M9c decision 38: last, so only a file that would take the fast path pays for it - a record of an importer that runs
-			// an external tool, analyzed with the tool's other availability, takes the slow path, where its stamp's tool term
-			// analyzes it again: a scan re-analyzes such a file when its tool appears or goes, and no other file.
+			// an external tool, analyzed with the tool's other availability (or ImporterUnavailable while the tool is still
+			// missing: unavailable-2), takes the slow path, where its stamp's tool term analyzes it again: a scan re-analyzes
+			// such a file when its tool appears or goes, or is missing for another reason, and no other file.
 			if (!bStatChanged && stored.has_value() && !bDirty && !bStale && !bVerdictDiffers && !bMissingRecord && !bMetaBytesChanged
 				&& !toolTerms.Differs(*stored))
 			{
@@ -4441,7 +4446,7 @@ uint32 CAssetRegistry::RequestAnalyzeImporter (FStringView Importer)
 	SImpl& impl = *Impl;
 	// While the snapshots load, a worker owns the store (SubmitLoad): its live view is not the owner thread's to walk. Nothing
 	// is asked then; the scan that follows the load puts every file through the conversion, whose tool term (CToolTerms)
-	// analyzes again each record of the other availability.
+	// analyzes again each record of the other availability, or of another unavailable reason.
 	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced || impl.bLoading || Importer.IsEmpty())
 	{
 		return 0u;

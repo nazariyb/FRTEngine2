@@ -9,6 +9,8 @@
 // - the tool coming back re-analyzes it - by its stamp in a scan, and by RequestAnalyzeImporter while running - and no other
 //   file (the registry's Analyzed counter), and the tool going again does the same the other way; the rules' semantics hash
 //   moves for neither (decision 38: availability is no rule input);
+// - the tool missing for another reason re-analyzes its files too - a rescan, and a start from the snapshot - so their IMP010
+//   follows the reason (the cross-piece review's unavailable-2), and missing for the same reason re-analyzes nothing;
 // - a load of its main asset and of a sub-asset the label index gave it ends Failed through the build service's plan
 //   (GetRecordBuildPlan's IMP010), each with one LOAD001 naming IMP010's text, and no tool start, no Translate;
 // - a watcher Modified of the file re-analyzes it, still ImporterUnavailable, and builds nothing (no Translate, no tool run).
@@ -101,12 +103,12 @@ protected:
 	}
 
 	// The fake tool missing (or found) from the next locate on, located again at once (the seam's relocate), as a
-	// Reconfigure or a start failure makes it while a host runs.
-	void SetToolMissing (bool bMissing)
+	// Reconfigure or a start failure makes it while a host runs. Reason: why it is missing (empty: the plain "not found").
+	void SetToolMissing (bool bMissing, FString Reason = {})
 	{
 		if (bMissing)
 		{
-			Records.Tool.SetMissing();
+			Records.Tool.SetMissing(std::move(Reason));
 		}
 		else
 		{
@@ -358,6 +360,54 @@ TEST_F(ImporterUnavailableTest, ToolAvailabilityReAnalyzesExactlyItsImportersFil
 	ASSERT_TRUE(Settle());
 	EXPECT_EQ(Analyzed(), analyzed + 1u);
 	EXPECT_EQ(Boat()->ImportStatus, EImportStatus::Analyzed);
+}
+
+// The cross-piece review's unavailable-2: IMP010's text follows why the tool is missing, not only whether it is. The tool
+// missing at one location (`assets scan -Tools:BlenderExe=<a missing exe>`), then at another (a later start without the
+// override, a Reconfigure from one bad location to another): a rescan analyzes the boat again - and no other file - and its
+// IMP010 names the new reason; missing again for the same reason, a rescan analyzes nothing; and a start from the snapshot
+// with the first reason back (the editor after that AssetTool scan) analyzes the boat again too. Seen failing at 290572ee
+// (the stamp's tool term 2 whatever the reason, and CToolTerms leaving an ImporterUnavailable record on the fast path while
+// its tool is missing): no rescan analyzed the boat, whose IMP010 kept the first reason.
+TEST_F(ImporterUnavailableTest, AToolMissingForAnotherReasonAnalyzesItsFilesAgainAndTheirIMP010Follows)
+{
+	const FString first = "FakeTool not found at C:/Старе 旧/FakeTool.exe ([Tools] FakeToolExe)";
+	const FString second = "FakeTool not found at D:/Інше 另/FakeTool.exe ([Tools] FakeToolExe)";
+	SetToolMissing(true, first);
+	StartRegistry(true);
+	ASSERT_EQ(Boat()->ImportStatus, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(BoatProblems().size(), 1u);
+	EXPECT_EQ(BoatProblems()[0].Message, first);
+	const SGuid analyzeVersion = FindImporter(ImporterName)->AnalyzeVersion;
+	EXPECT_NE(Boat()->AnalyzeStamp, MakeAnalyzeStamp(analyzeVersion, 0u, 2u)) << "the reason is in the tool term";
+	EXPECT_NE(Boat()->AnalyzeStamp, MakeAnalyzeStamp(analyzeVersion, 0u, 1u));
+	uint64 analyzed = Analyzed();
+	Rescan();
+	EXPECT_EQ(Analyzed(), analyzed) << "missing for the same reason: its stamp is current";
+
+	SetToolMissing(true, second);
+	analyzed = Analyzed();
+	const uint32 analyzes = ToolRecordsState().Analyzes.load();
+	Rescan();
+	EXPECT_EQ(Analyzed(), analyzed + 1u) << "the boat, and only the boat";
+	EXPECT_EQ(ToolRecordsState().Analyzes.load(), analyzes + 1u);
+	EXPECT_EQ(Boat()->ImportStatus, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(BoatProblems().size(), 1u);
+	EXPECT_EQ(BoatProblems()[0].Code, Imp010);
+	EXPECT_EQ(BoatProblems()[0].Message, second);
+	analyzed = Analyzed();
+	Rescan();
+	EXPECT_EQ(Analyzed(), analyzed) << "current again";
+
+	ASSERT_TRUE(Registry->WriteSnapshotNow());
+	StopRegistry();
+	SetToolMissing(true, first);
+	const uint32 beforeLoad = ToolRecordsState().Analyzes.load();
+	StartRegistry(false, true);
+	EXPECT_EQ(ToolRecordsState().Analyzes.load(), beforeLoad + 1u) << "the boat from the snapshot, analyzed again for the first reason";
+	EXPECT_EQ(Boat()->ImportStatus, EImportStatus::ImporterUnavailable);
+	ASSERT_EQ(BoatProblems().size(), 1u);
+	EXPECT_EQ(BoatProblems()[0].Message, first);
 }
 
 // A load of the record's main asset and of a sub-asset the label index gave it (its labels were exported while the tool was

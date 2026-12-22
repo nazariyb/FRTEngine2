@@ -23,9 +23,11 @@
  * - **Availability** (decision 38): each committed record of a tool importer is compared with its tool's availability now;
  *   a status of the other availability (ImporterUnavailable while the tool is there, Analyzed while it is missing - a record
  *   analyzed before a Reconfigure or a start failure that commits after it, or adopted from a snapshot) asks its
- *   re-analysis, once per stat. The availability it saw is the host's baseline: ObserveTools (when CExternalTools'
- *   generation moved) asks each met tool again, and DrainToolsChanged hands the host every tool whose availability changed
- *   since, seen at a commit or there, so the host analyzes that tool's importers' records again (RequestAnalyzeImporter).
+ *   re-analysis, once per stat. The availability it saw, and the reason the tool is unavailable (the cross-piece review's
+ *   unavailable-2: IMP010's text), are the host's baseline: ObserveTools (when CExternalTools' generation moved) asks each
+ *   met tool again, and DrainToolsChanged hands the host every tool whose availability or unavailable reason changed since,
+ *   seen at a commit or there, so the host analyzes that tool's importers' records again (RequestAnalyzeImporter) and
+ *   their IMP010 follows a Reconfigure from one missing location to another.
  * - **Tick** (the host's asset tick) asks CBuildService::EnsureTranslate(record, Background) for each held record not
  *   asked under its current stat: the export, Translate step alone. A load or a first BuildWorld that needs the record
  *   escalates the same step through MakePlan (decision 30's escalation), and joins it. A record asked is asked again at
@@ -109,12 +111,13 @@ public:
 	// The importers that run Tool whose records the commits brought, by name (FindImporter's), each once: what the host's
 	// availability watch asks the registry to analyze again when Tool's availability changed (decision 38).
 	[[nodiscard]] std::vector<FString> GetImportersOf (FStringView Tool) const;
-	// Each tool the commits brought is asked its availability again (GetStatus: located already, never a locate): the host
-	// calls it when CExternalTools' generation moved (read before the call). A change from what the resolver last saw is kept
-	// for DrainToolsChanged.
+	// Each tool the commits brought is asked its availability and unavailable reason again (GetStatus: located already, never
+	// a locate): the host calls it when CExternalTools' generation moved (read before the call). A change of either from what
+	// the resolver last saw is kept for DrainToolsChanged.
 	void ObserveTools ();
-	// The tools whose availability the resolver saw change since the last call (at a commit, or in ObserveTools), each once,
-	// with their availability now: the records of their importers are to be analyzed again (decision 38).
+	// The tools whose availability or unavailable reason the resolver saw change since the last call (at a commit, or in
+	// ObserveTools), each once, with their availability now: the records of their importers are to be analyzed again
+	// (decision 38; unavailable-2).
 	void DrainToolsChanged (TFunctionRef<void (FStringView Tool, bool bAvailable)> Visit);
 
 	struct SImpl;

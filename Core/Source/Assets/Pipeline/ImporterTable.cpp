@@ -916,11 +916,20 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash, uint64
 uint64 MakeRecordAnalyzeStamp (const SImporterDesc& Importer, uint64 AnalyzeHash)
 {
 	// M9c decision 38: an importer without an external tool has ToolTerm 0, the stamp of before M9c exactly; one with a tool
-	// has the tool's availability on this machine (1 available, 2 not), never its version, so a scan analyzes its files again
-	// when the tool appears or goes, and no other file. GetStatus locates the tool on its first call (a few stats, never a
-	// start): only a host that meets a file of such an importer ever asks.
+	// has the tool's availability on this machine (1 available), never its version, so a scan analyzes its files again when
+	// the tool appears or goes, and no other file. Unavailable, the term is 2 for the plain "not found" (an empty Reason) and
+	// 2 plus half a hash of the Reason otherwise (the cross-piece review's unavailable-2): IMP010's text is
+	// DescribeToolUnavailable's of the status, so a scan that finds the tool missing for another reason (another missing
+	// path, a Reconfigure from one bad location to another, a too-old Blender replaced by another) analyzes its files again
+	// and their IMP010 follows; the term never wraps to 0 or 1. GetStatus locates the tool on its first call (a few stats,
+	// never a start): only a host that meets a file of such an importer ever asks.
 	const FStringView tool = GetExternalTool(Importer);
-	const uint64 toolTerm = tool.IsEmpty() ? 0u : CExternalTools::Get().GetStatus(tool).bAvailable ? 1u : 2u;
+	uint64 toolTerm = 0u;
+	if (!tool.IsEmpty())
+	{
+		const SToolStatus status = CExternalTools::Get().GetStatus(tool);
+		toolTerm = status.bAvailable ? 1u : status.Reason.IsEmpty() ? 2u : 2u + (hash::Xxh3_64(status.Reason.View()) >> 1u);
+	}
 	return MakeAnalyzeStamp(Importer.AnalyzeVersion, AnalyzeHash, toolTerm);
 }
 }

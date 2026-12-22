@@ -74,9 +74,15 @@ struct CPendingLabels::SImpl
 	// per name, so a commit of thousands of records of importers without a tool costs a compare each.
 	std::vector<std::pair<FString, FString>> ImporterTools;
 	std::vector<FString> ToolsToTell;        // ... not drained yet
-	// Decision 38's baseline: each met tool's availability as this resolver last saw it (a commit's Update, ObserveTools),
-	// and the tools whose availability it saw change since DrainToolsChanged, each once.
-	std::map<FString, bool> ToolSeen;
+	// Decision 38's baseline: each met tool's availability, and the reason it is unavailable (the cross-piece review's
+	// unavailable-2: IMP010's text, which its records hold), as this resolver last saw them (a commit's Update, ObserveTools),
+	// and the tools whose availability or reason it saw change since DrainToolsChanged, each once.
+	struct SToolSeen
+	{
+		bool bAvailable = false;
+		FString Reason;
+	};
+	std::map<FString, SToolSeen> ToolSeen;
 	std::vector<FString> ToolsChanged;
 	// The records asked for a re-analysis because their status was the other availability's, with the stat they were asked
 	// under: asked once per stat, so an importer whose Analyze does not follow its tool's availability is never asked in a
@@ -139,21 +145,23 @@ struct CPendingLabels::SImpl
 		return record.has_value() && !ToolOf(View.GetImporterName(*record)).IsEmpty();
 	}
 
-	// Tool's availability now (GetStatus: located already, never a locate again), compared with the one last seen: a change
-	// is kept for DrainToolsChanged.
+	// Tool's availability and unavailable reason now (GetStatus: located already, never a locate again), compared with the
+	// ones last seen: a change of either is kept for DrainToolsChanged - a tool missing for another reason (another bad
+	// location: unavailable-2) has its records analyzed again too, so their IMP010 text follows. Returns the availability.
 	bool Observe (FStringView Tool)
 	{
-		const bool bAvailable = CExternalTools::Get().GetStatus(Tool).bAvailable;
-		const auto [it, bNew] = ToolSeen.try_emplace(FString(Tool), bAvailable);
-		if (!bNew && it->second != bAvailable)
+		SToolStatus status = CExternalTools::Get().GetStatus(Tool);
+		SToolSeen now { status.bAvailable, status.bAvailable ? FString() : std::move(status.Reason) };
+		const auto [it, bNew] = ToolSeen.try_emplace(FString(Tool), now);
+		if (!bNew && (it->second.bAvailable != now.bAvailable || it->second.Reason != now.Reason))
 		{
-			it->second = bAvailable;
+			it->second = std::move(now);
 			if (std::find(ToolsChanged.begin(), ToolsChanged.end(), it->first) == ToolsChanged.end())
 			{
 				ToolsChanged.push_back(it->first);
 			}
 		}
-		return bAvailable;
+		return it->second.bAvailable;
 	}
 
 	/**
@@ -635,7 +643,7 @@ bool CPendingLabels::ResolveNow (double TimeoutSeconds)
 void CPendingLabels::ObserveTools ()
 {
 	std::vector<FString> tools;
-	for (const auto& [tool, bAvailable] : Impl->ToolSeen)
+	for (const auto& [tool, seen] : Impl->ToolSeen)
 	{
 		tools.push_back(tool);
 	}
@@ -652,7 +660,7 @@ void CPendingLabels::DrainToolsChanged (TFunctionRef<void (FStringView Tool, boo
 	for (const FString& tool : tools)
 	{
 		const auto it = Impl->ToolSeen.find(tool);
-		Visit(tool.View(), it != Impl->ToolSeen.end() && it->second);
+		Visit(tool.View(), it != Impl->ToolSeen.end() && it->second.bAvailable);
 	}
 }
 
