@@ -1234,9 +1234,9 @@ the renderer's `GpuGeometry` pool ("Models (M9a)"); input still loads by path (M
   its inputs and the tool's identity, its determinism check runs across two processes and remembers a failing tool
   version in `ToolVerdicts.txt`, and each success writes the label index Analyze reads. Tool steps are admitted by the
   scheduler's per-tool queue, at most the tool's `SToolStatus::ProcessLimit` at once (`[Tools] BlenderProcesses` in
-  AssetTool, 1 in every other host); a tool step nothing needs any more while it
-  runs finishes and commits, and a hard cancel (`Quiesce` after its window, a module barrier) ends it and commits
-  nothing. "DCC sources (M9c)" has the rules.
+  AssetTool, 1 in every other host); a tool step that nothing needs any more while its request runs finishes, and a
+  success commits (a failure is dropped, as any cancelled run's); a hard cancel (`Quiesce` after its window, a module
+  barrier) ends it and commits nothing. "DCC sources (M9c)" has the rules.
 - **The data builders** (`Assets/Pipeline/Builders/{DataAssetBuilder,DataTableBuilder}.h`) build data assets and tables
   into one Header chunk (§11.3; `Assets/Types/CookedContainer.h`): the payload inline, imports as authored with a zero
   GUID for the asset itself, resolved to canonical ids at load. They read the `.frt` source (a CSV table through
@@ -2286,14 +2286,15 @@ configuration, as every importer does (M12's link check is to keep them out of R
   root, or its start was aborted) gives "IMP010: Blender could not report its identity (its process did not start; the
   log says why)".
 - **Soft and hard cancels.** A queued tool step that is cancelled never reaches Blender. A request already sent survives
-  a soft cancel (a superseded or unneeded step): it finishes, and its result commits. A hard cancel
-  (`CExternalTools::AbortRunning`) kills every process serving a request, with no retry, and makes every blocked run
-  return at once: `CBuildService::Quiesce` after its 60 s window, the module barrier before the pool's drain, and
-  `Shutdown`. A module barrier holds the build service's tool requests from its Gate until it ends: a request in flight
-  is aborted at the Gate, and a tool step a worker starts during the barrier sends nothing and runs again after it. The
-  barrier's abort, and `Quiesce`'s at exit, repeat until no request is in flight, so one that reaches the tool late is
-  aborted too; an error names any still running 5 s on. An aborted run commits nothing but its journal `E` line and is
-  asked for again (by the host's resolver at its next tick), so no export holds an exit or a module reload for
+  a soft cancel (a superseded or unneeded step): it finishes, and a success commits (a failure is dropped, as any
+  cancelled step's result is). A hard cancel (`CExternalTools::AbortRunning`) kills every process serving a request,
+  with no retry, and makes every blocked run return at once: `CBuildService::Quiesce` after its 60 s window, the module
+  barrier before the pool's drain, and `Shutdown`. A module barrier holds the build service's tool requests from its
+  Gate until it ends: a request in flight is aborted at the Gate, and a tool step a worker starts during the barrier
+  sends nothing and runs again after it. The barrier's abort, and `Quiesce`'s at exit, repeat until no request is in
+  flight, so one that reaches the tool late is aborted too; an error names any still running 5 s on. An aborted run
+  commits nothing but its journal `E` line and is asked for again by whatever still needs it (a pending record's export
+  by the host's resolver at its next tick), so no export holds an exit or a module reload for
   `ToolTimeoutSec`. The kill-on-close job ends any Blender a crashed host leaves.
 - **One Blender version per project, by convention** (R23). Every key holds Blender's identity, so a version change (a
   Steam update included) exports every `.blend` again, once, through the `Tool` key record (below); a team keeps to one
