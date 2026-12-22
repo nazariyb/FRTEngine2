@@ -64,6 +64,13 @@ Per request (decision 21):
     point caches and fluid caches (statted right before the export). Each with os.stat's size, st_mtime_ns and the low 64
     bits of st_ino; a missing one with exists false. A kind it cannot follow (a movie; an Import node whose Path is
     computed) is a warning.
+  - Image file names: the exporter names each image file it writes after its file's stem or its image datablocks' names,
+    adding "-<n>" while a name is taken. Two of its names go wrong on Windows, so the script names them (adjusted_name, in
+    place of ImageData.set_adjusted_name while the export runs): a datablock name's '/', '\\', ':' and the other characters
+    no file name holds become '_' (else "../x" is written outside out_dir), a device name ("CON") gets a '_' first, and a
+    name taken but for case is taken (else "Wood.png" and the PNG written of "wood.webp" are one file, the second write
+    replacing the first). Every other name is the exporter's own. A written image outside out_dir, or two images in one
+    file, fail the request (an exporter that names its images otherwise).
   - Pass-through images: a written image that is a byte-equal copy of the existing, unpacked file image it was written
     from is reported with that file, so the engine reads the file itself and never the copy; the .gltf is not changed.
     The exporter names a written image after its file's stem when every channel comes from one PNG or JPEG file, else
@@ -90,6 +97,7 @@ sys.dont_write_bytecode = True
 
 import contextlib
 import ctypes
+import importlib
 import json
 import os
 import re
@@ -114,6 +122,12 @@ EXPORTER_ARGUMENTS = ("filepath", "export_format", "use_active_scene", "use_acti
 # the first it knows.
 ARGUMENT_SPELLINGS = {"export_compressed_images_fallback": ("export_compressed_images_fallback", "export_image_webp_fallback")}
 IMAGE_MAGICS = ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"), (b"\xabKTX 2", "KTX2"))
+# A written image's file name (safe_stem): the characters no Windows file name holds - the path separators among them, so a
+# "../" never climbs out of out_dir - and the device names Windows reserves, whatever follows their first '.'.
+UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+RESERVED_NAMES = frozenset(["con", "prn", "aux", "nul"] + [f"{kind}{n}" for kind in ("com", "lpt") for n in "123456789\u00b9\u00b2\u00b3"])
+# Where io_scene_gltf2 keeps ImageData, whose set_adjusted_name names every image file it writes (5.3; 4.x).
+IMAGE_DATA_MODULES = ("io_scene_gltf2.io.exp.image_data", "io_scene_gltf2.io.exp.gltf2_io_image_data")
 SETTINGS = {"scene": "Scene", "collection": "Collection", "applymodifiers": "ApplyModifiers", "includehidden": "IncludeHidden"}
 BOOL_SETTINGS = ("ApplyModifiers", "IncludeHidden")
 DRIVER_OWNERS = ("objects", "meshes", "materials", "node_groups", "shape_keys", "armatures", "cameras", "lights", "worlds",
@@ -485,6 +499,80 @@ def written_stems(name):
     return {stem.casefold(), re.sub(r"-\d+$", "", stem).casefold()}
 
 
+def file_key(name):
+    """A file name as Windows compares names: case aside."""
+    return name.upper().casefold()
+
+
+def safe_stem(name):
+    """name as the stem of one file of out_dir: each character no Windows file name holds as '_' (the path separators among
+    them, so "../x" stays in out_dir), and a device name Windows reserves ("CON", "COM1") after a '_'."""
+    stem = UNSAFE_NAME.sub("_", name)
+    return "_" + stem if stem.split(".", 1)[0].rstrip(" ").casefold() in RESERVED_NAMES else stem
+
+
+def adjusted_name(image_data, names):
+    """io_scene_gltf2's ImageData.set_adjusted_name, which names the file of each image the exporter writes: the image's
+    name, "-<n>" added while that name is taken (names: the files named so far), then its extension. With two changes for
+    this file system: the name is one file of out_dir (safe_stem: the exporter keeps a datablock name's '/' and "..", so
+    "../x" was written outside the folder), and taken is taken as Windows compares names (the exporter compares case, so
+    "Wood.png" and the PNG it writes of "wood.webp", "wood.png", were one file, the second write replacing the first). A name
+    that is safe, and taken by no name but one that differs in case, is the exporter's own."""
+    taken = {file_key(name) for name in names}
+    extension = image_data.file_extension
+    name = safe_stem(image_data.name)
+    count = 1
+    while file_key(name + extension) in taken:
+        name = re.sub(r"-\d+$", f"-{count}", name) if re.search(r"-\d+$", name) else f"{name}-{count}"
+        count += 1
+    image_data._adjusted_name = name + extension
+    return image_data._adjusted_name
+
+
+@contextlib.contextmanager
+def safe_image_names():
+    """While the block runs, adjusted_name names the image files the exporter writes: it names each through
+    ImageData.set_adjusted_name (image.py's set_real_uri, for an image it gathers and for the PNG it writes of a WebP or a
+    KTX2 image alike). An exporter whose ImageData has no such method keeps its own names; check_written_images then
+    refuses an image written outside the folder or over another."""
+    classes = []
+    for module_name in IMAGE_DATA_MODULES:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        image_data = getattr(module, "ImageData", None)
+        if image_data is not None and "set_adjusted_name" in vars(image_data) and all(image_data is not c for c, _ in classes):
+            classes.append((image_data, vars(image_data)["set_adjusted_name"]))
+    for image_data, _ in classes:
+        image_data.set_adjusted_name = adjusted_name
+    try:
+        yield
+    finally:
+        for image_data, original in classes:
+            image_data.set_adjusted_name = original
+
+
+def check_written_images(gltf_path):
+    """Fails the request when an image the .gltf names by a URI lies outside out_dir, or when two of them are one file as
+    Windows compares names: what an exporter that names its images otherwise than adjusted_name may do."""
+    with open(gltf_path, "rb") as gltf:
+        document = json.loads(gltf.read().decode("utf-8"))
+    seen = {}
+    for image in document.get("images", ()):
+        uri = image.get("uri", "")
+        if not uri or uri.startswith("data:"):
+            continue
+        name = urllib.parse.unquote(uri)
+        if "/" in name or "\\" in name or ":" in name:
+            raise RequestError(f"the exporter wrote the image '{image.get('name', '')}' as '{name}', outside the export's folder: "
+                               "rename its image datablock")
+        first = seen.setdefault(file_key(name), name)
+        if first != name:
+            raise RequestError(f"the exporter wrote the images '{first}' and '{name}' to one file (their names differ only in "
+                               "case): rename one")
+
+
 class ImageRecord:
     """The exporter's own record of what each image it writes is made of. io_scene_gltf2 calls each user extension's
     gather_image_hook(image, export_image, sockets, export_settings) once for each image it gathers (image.py's
@@ -536,13 +624,15 @@ def recording_images():
         sys.modules.pop(RECORD_ADDON, None)
 
 
-def spelled(name):
-    """A name as io_scene_gltf2 spells it in a written file's name (__gather_name, then ImageData.adjusted_name): an image
-    extension dropped, '.' as '_', no URI punctuation; casefolded."""
+def spellings(name):
+    """A name as io_scene_gltf2 spells it in a written file's name (__gather_name: an image extension dropped), casefolded:
+    as it is (5.3's set_adjusted_name), as adjusted_name makes it one file (safe_stem), and as an older exporter's
+    ImageData.adjusted_name spelled it ('.' as '_', no URI punctuation)."""
     stem, extension = os.path.splitext(name)
     if extension.casefold() in (".png", ".jpg", ".jpeg", ".webp", ".ktx2"):
         name = stem
-    return "".join(c for c in name.replace(".", "_") if c not in "!#$&'()*+,/:;<>?@[\\]^`{|}~").casefold()
+    older = "".join(c for c in name.replace(".", "_") if c not in "!#$&'()*+,/:;<>?@[\\]^`{|}~")
+    return {spelling.casefold() for spelling in (name, safe_stem(name), older)}
 
 
 def made_of(document, files, record):
@@ -577,7 +667,7 @@ def composed_sources(document, files, copies, sources, record):
             continue
         stem = os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold()
         for datablock, path in sources:
-            if any(part and part in stem for part in (spelled(datablock), spelled(os.path.basename(path)))):
+            if any(part and part in stem for part in spellings(datablock) | spellings(os.path.basename(path))):
                 fed.add(os.path.normcase(path))
     return fed
 
@@ -660,7 +750,8 @@ def add_format_warnings(warnings, out_dir, gltf_path, files, record):
 
 def add_image_warnings(warnings, files, pass_through, gltf_path):
     """An image that a material of the export uses (an image node whose output is linked) and whose pixels are in no
-    written file, by the exporter's naming (a file named after the image's file or name, or a pass-through of it)."""
+    written file, by the exporter's naming (a file named after the image's file or name, as written or as safe_stem made it
+    one file, or a pass-through of it)."""
     with open(gltf_path, "rb") as gltf:
         names = [entry.get("name", "") for entry in json.loads(gltf.read().decode("utf-8")).get("materials", ())]
     written = [os.path.splitext(name.rsplit("/", 1)[-1])[0].casefold() for name in files]
@@ -673,12 +764,13 @@ def add_image_warnings(warnings, files, pass_through, gltf_path):
             image = getattr(node, "image", None) if node.type == 'TEX_IMAGE' else None
             if image is None or not any(output.is_linked for output in node.outputs):
                 continue
-            stems = {os.path.splitext(image.name)[0].casefold(), image.name.casefold()}
+            names = [os.path.splitext(image.name)[0], image.name]
             if image.filepath:
                 path = resolve(image.filepath, image.library)
-                stems.add(os.path.splitext(os.path.basename(path))[0].casefold())
+                names.append(os.path.splitext(os.path.basename(path))[0])
                 if os.path.normcase(path) in sources:
                     continue
+            stems = {spelling.casefold() for name in names for spelling in (name, safe_stem(name))}
             if not any(stem and stem in name for stem in stems for name in written):
                 warnings.append(f"image '{image.name}' of material '{material.name}' is not in the export")
 
@@ -739,10 +831,11 @@ def export(request):
     fallback = spelling("export_compressed_images_fallback", exporter_arguments())
     if fallback is not None:   # else hello reported it missing, and the engine sends no request
         arguments[fallback] = True
-    with recording_images() as record, bpy.context.temp_override(scene=scene):
+    with recording_images() as record, safe_image_names(), bpy.context.temp_override(scene=scene):
         result = bpy.ops.export_scene.gltf(**arguments)
     if 'FINISHED' not in result or not os.path.isfile(gltf_path):
         raise RequestError(f"the glTF exporter did not finish ({', '.join(sorted(result))})")
+    check_written_images(gltf_path)
 
     files = written_files(out_dir)
     pass_through = find_pass_through(out_dir, gltf_path, files, record)

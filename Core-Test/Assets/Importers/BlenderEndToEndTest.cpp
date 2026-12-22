@@ -23,6 +23,9 @@
 //   pass-through: both images are Image: values, and its repaint exports again and changes them;
 // - a file a geometry-nodes Import node reads is an input: its edit exports again with the new geometry (the export script
 //   empties Blender's import cache between requests); an Import node whose Path is computed is a warning;
+// - image file names: one the exporter would make of a datablock name that climbs ("../x") is a file of the export's own
+//   folder, and the PNG it writes of a WebP never shares a file with an image whose name differs in case only: each
+//   material's base colour holds its own image's pixels;
 // - a WebP base colour (packed, or a file) is the PNG the export wrote of it (the compressed-images fallback), an embedded
 //   image its slot names, with a warning naming the image datablock; the WebP file is an input, not a pass-through;
 // - a hard cancel: Quiesce during an export (its window shortened) kills it, and the Translate commits nothing.
@@ -38,7 +41,8 @@
 // vertices moved); the script as of 290572ee for the WebP case (both base colour slots empty, no warning), and with neither the
 // texture's shared record nor the name fallback (the WebP file stayed a pass-through: Translated 0, its PNG stale); the
 // script as of 7941c5a3 for the UDIM tile, whose record kept the "<UDIM>" path (one Image: value, and the repaint exported
-// nothing: Translated 0).
+// nothing: Translated 0); the script as of 7941c5a3 for the image names (the generated image written outside the export's
+// folder, and the wood's and the WebP's PNGs in one file).
 // Dev builds only.
 #include <gtest/gtest.h>
 
@@ -73,6 +77,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/Builders/ModelIntermediate.h"
+#include "Assets/Pipeline/Builders/TranslatedImage.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/Importers/BlenderTranslate.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
@@ -137,7 +142,7 @@ const SBlendFixtures& GetBlendFixtures (const std::filesystem::path& Exe)
 		platform::SToolProcessDesc desc;
 		desc.Executable = Exe;
 		desc.Arguments = { "--background", "--factory-startup", "--python", FString::FromPath(paths::GetEngineDir() / "Tools" / "Blender" / "Tests"
-			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim" };
+			/ "make_fixtures.py"), "--", FString::FromPath(fixtures.Dir / "fix"), "lib,lib-b,main,main-b,main-c,outside,missing,cache,determinism,shared,alpha,gnimport,webp,udim,names" };
 		desc.UnsetEnvironment = MakeBlenderBridgeDesc().UnsetEnvironment;   // the bridge's rules (decision 19)
 		desc.SetEnvironment = { { "BLENDER_USER_RESOURCES", FString::FromPath(fixtures.Dir / "user") }, { "PYTHONHASHSEED", "0" } };
 		desc.TempDir = fixtures.Dir / "temp";
@@ -1034,6 +1039,125 @@ TEST_F(BlenderEndToEndTest, AUdimTilesFileCopiedAndComposedIsAnInputAndItsRepain
 		changed += bChanged ? 1u : 0u;
 	}
 	std::printf("[ real ] udim.blend: %u of %zu images the export wrote changed with the tile's repaint\n", changed, before.size());
+}
+
+namespace
+{
+// The bytes of the PNG or JPEG of an `Image:<label>` value (TranslatedImage.h), empty when it is none.
+std::vector<uint8> TranslatedImageBytes (std::span<const uint8> Value)
+{
+	const std::optional<STranslatedImage> image = ReadTranslatedImage(Value);
+	return image ? std::vector<uint8>(image->Image.begin(), image->Image.end()) : std::vector<uint8>();
+}
+}
+
+// Image file names the exporter would get wrong on Windows (the XF2 review's Codex findings 1 and 2): names.blend's generated
+// image "../names_escape", which the exporter names a file after, '/' and all; and textures/names_wood.png, one material's
+// base colour, beside textures/names_WOOD.webp, another's, whose PNG the exporter names "names_WOOD.png" - a name other than
+// the first PNG's for Python, one file for Windows. The export script names those files itself: nothing is written outside
+// the export's folder, the escape's material names an image the export wrote, and each wood material holds its own pixels -
+// the PNG's its file's (a pass-through, or a copy of its bytes), the WebP's an embedded PNG of other bytes; every embedded
+// image's texture builds.
+TEST_F(BlenderEndToEndTest, AnImageNameThatClimbsOrDiffersOnlyInCaseIsAFileOfItsOwnInTheExportsFolder)
+{
+	constexpr FStringView model = "/Project/names.blend";
+	Copy("names.blend");
+	Copy("textures/names_wood.png");
+	Copy("textures/names_WOOD.webp");
+	StartRegistry();
+	{
+		CBuildService* const serviceStarted = StartService();
+		ASSERT_NE(serviceStarted, nullptr);
+		CBuildService& service = *serviceStarted;
+		ASSERT_TRUE(Resolve());
+		FString failure;
+		ASSERT_EQ(Build(service, IdOf(model), &failure), EEnsureResult::Ready) << failure.CStr();
+		std::vector<std::pair<FString, SAssetId64>> embedded;
+		{
+			const CRegistryView& view = Registry->Live();
+			const std::optional<SRecordId> record = view.FindByPath(model);
+			ASSERT_TRUE(record.has_value());
+			view.ForEachSubEntry(*record, [&] (SRecordId Sub)
+			{
+				SAssetData data;
+				if (view.GetRecord(Sub, data) && data.Name.View().StartsWith("image:") && HasAnyFlags(data.Flags, ERecordFlags::Embedded))
+				{
+					embedded.emplace_back(data.Name, data.Id64);
+				}
+			});
+		}
+		EXPECT_GE(embedded.size(), 2u) << "the escape's image and the WebP's PNG";
+		for (const auto& [label, id] : embedded)
+		{
+			EXPECT_EQ(Build(service, id, &failure), EEnsureResult::Ready) << label.CStr() << "'s texture: " << failure.CStr();
+		}
+		EndServices();
+	}
+	const std::optional<SBuildStateEntry> entry = TranslateEntryOf(model);
+	ASSERT_TRUE(entry.has_value());
+	for (const FString& diagnostic : entry->Diagnostics)
+	{
+		std::printf("[ real ] names.blend: %s\n", diagnostic.CStr());
+		EXPECT_FALSE(diagnostic.Contains("is not in the export")) << diagnostic.CStr();
+	}
+
+	// Nothing outside the export's folder: no file the escape's name would make anywhere below the bridge's folders.
+	uint32 strays = 0u;
+	std::error_code ec;
+	for (auto it = std::filesystem::recursive_directory_iterator(DdcRoot() / "Tmp", ec); !ec && it != std::filesystem::recursive_directory_iterator();
+		it.increment(ec))
+	{
+		if (it->path().filename() == "names_escape.png")
+		{
+			std::printf("[ real ] written outside its export's folder: %s\n", FString::FromPath(it->path()).CStr());
+			++strays;
+		}
+	}
+	EXPECT_EQ(strays, 0u);
+
+	SModelIntermediate intermediate;
+	FString error;
+	ASSERT_TRUE(ReadModelIntermediate(ValueOf(*entry, ModelIntermediateValue), intermediate, error)) << error.CStr();
+	const uint32 slot = static_cast<uint32>(EModelMaterialSlot::BaseColor);
+	const auto materialOf = [&] (FStringView Label) -> const SModelMaterial*
+	{
+		const auto found = std::find_if(intermediate.Materials.begin(), intermediate.Materials.end(), [&] (const SModelMaterial& Material)
+		{
+			return Material.Label == Label;
+		});
+		return found != intermediate.Materials.end() ? &*found : nullptr;
+	};
+	// The pixels of a material's base colour: its texture file's bytes, or the embedded image's.
+	const auto pixelsOf = [&] (const SModelMaterial& Material) -> std::vector<uint8>
+	{
+		const FString& path = Material.SlotMountPaths[slot];
+		const FString& label = Material.SlotLabels[slot];
+		if (path == FString(model) && label.View().StartsWith("image:"))
+		{
+			return TranslatedImageBytes(ValueOf(*entry, FString::Format("Image:{}", label.View().Mid(6u)).View()));
+		}
+		if (path.View().StartsWith("/Project/") && label.IsEmpty())
+		{
+			return platform::ReadFileBytes(ContentPath(path.View().Mid(9u))).value_or(std::vector<uint8>());
+		}
+		return {};
+	};
+	const SModelMaterial* const escape = materialOf("material:EscapeMaterial");
+	const SModelMaterial* const wood = materialOf("material:WoodMaterial");
+	const SModelMaterial* const webp = materialOf("material:WoodWebpMaterial");
+	ASSERT_TRUE(escape != nullptr && wood != nullptr && webp != nullptr);
+	EXPECT_EQ(escape->SlotMountPaths[slot], FString(model)) << "the escape's image is one the export wrote: '" << escape->SlotLabels[slot].CStr() << "'";
+	EXPECT_FALSE(pixelsOf(*escape).empty()) << "no translated image for '" << escape->SlotLabels[slot].CStr() << "'";
+	const std::vector<uint8> woodFile = platform::ReadFileBytes(ContentPath("textures/names_wood.png")).value_or(std::vector<uint8>());
+	ASSERT_FALSE(woodFile.empty());
+	EXPECT_TRUE(pixelsOf(*wood) == woodFile) << "the wood's base colour is its PNG: " << wood->SlotMountPaths[slot].CStr() << "#"
+		<< wood->SlotLabels[slot].CStr();
+	EXPECT_EQ(webp->SlotMountPaths[slot], FString(model)) << "the WebP's base colour is the PNG the export wrote of it";
+	const std::vector<uint8> webpPixels = pixelsOf(*webp);
+	EXPECT_FALSE(webpPixels.empty()) << "no translated image for '" << webp->SlotLabels[slot].CStr() << "'";
+	EXPECT_TRUE(webpPixels != woodFile) << "the WebP's PNG holds the wood PNG's bytes";
+	std::printf("[ real ] names.blend: the escape's image '%s', the wood's %s#%s, the WebP's '%s'\n", escape->SlotLabels[slot].CStr(),
+		wood->SlotMountPaths[slot].CStr(), wood->SlotLabels[slot].CStr(), webp->SlotLabels[slot].CStr());
 }
 
 // A file a geometry-nodes Import node reads (the cross-piece review's recheck-2): gnimport.blend's Import OBJ node reads

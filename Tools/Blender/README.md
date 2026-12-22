@@ -36,7 +36,8 @@ blender.exe --background --factory-startup --disable-autoexec --offline-mode --p
   exporter's own record says: then it is an input - and warnings) or `failed`. Before each reply it writes `[frt-export] end <id>` to stdout and stderr, so the host can
   put each output line with its request. When the host closes the pipe, the script and Blender exit.
 - **One request**: open the `.blend` (`load_ui=False`, `use_scripts=False`), export glTF (`.gltf`, `.bin` and images) into
-  the request's own folder, report, then load an empty file again and empty Blender's memory cache (what geometry-nodes
+  the request's own folder (each image a file of that folder: the script names the files the exporter would write outside
+  it, a datablock name's `../`, or over another image whose name differs in case only), report, then load an empty file again and empty Blender's memory cache (what geometry-nodes
   Import nodes read: `open_mainfile` keeps it, keyed by the file's time in whole seconds). The script never saves, never
   unpacks, and never writes beside the source. The settings are `Scene`, `Collection`, `ApplyModifiers` and
   `IncludeHidden`; the script's docstring lists every exporter argument and why it is passed.
@@ -68,7 +69,7 @@ blender --background --factory-startup --python Tools/Blender/Tests/make_fixture
 ```
 
 - `<cases>`: a comma-separated list, or `all`: `lib`, `lib-b`, `main`, `main-b`, `main-c`, `outside`, `missing`, `cache`,
-  `determinism`, `twin`, `shared`, `alpha`, `gnimport`, `webp`, `udim`. One run writes every case a test suite needs. The script's
+  `determinism`, `twin`, `shared`, `alpha`, `gnimport`, `webp`, `udim`, `names`. One run writes every case a test suite needs. The script's
   docstring says what each file holds.
   `B/<main>.blend` (`main-b`) is the viewport-only save; the geometry-moved variant of main is `C/<main>.blend`
   (`main-c`), and the library's is `B/<lib>.blend` (`lib-b`).

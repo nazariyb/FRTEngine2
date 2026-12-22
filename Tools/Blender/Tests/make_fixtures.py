@@ -8,7 +8,7 @@ the Blender they run against, through this script:
 
 <cases> is a comma-separated list of the cases below, or "all"; one Blender run writes every case a test suite needs.
 A non-library case family's file is named after the family (main, outside, missing, cache, determinism, twin, shared, alpha,
-gnimport, webp, udim; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
+gnimport, webp, udim, names; main-b and main-c are main's) unless --name renames it: "--name <stem>" when one family is given, "--name <family>=<stem>" once per family
 otherwise (the smoke's "--name main=Smoke --name determinism=Determinism --lib-name SmokeLib"). --lib-name sets the
 library's stem (default "lib"). Two files never share a stem. Every file goes below <out>, except the outside image,
 which goes to --outside-dir (default: <out>/../outside). Variants are written to <out>/B/ and <out>/C/ with the same
@@ -51,6 +51,10 @@ The cases:
     udim         <name>.blend: a UDIM image <out>/textures/<name>_tile.<UDIM>.png (one tile, 1001) as one material's
                  roughness (the export composes that tile), and the tile's file loaded as a plain image as another's base
                  colour (copied): the tile file feeds a composed image, so it is no pass-through.
+    names        <name>.blend: images the exporter would name badly on Windows: a generated image "../<name>_escape" (a
+                 file name made of the datablock's name, '/' and all), and <out>/textures/<name>_wood.png (a base colour,
+                 copied) beside <out>/textures/<name>_WOOD.webp (another's: the PNG the export writes of it would be
+                 "<name>_WOOD.png", one file with the first on Windows).
 
 Everything is generated from fixed numbers: no time, no random state, no user preference (--factory-startup; run it with
 a private BLENDER_USER_RESOURCES and TEMP, decision 19). The tests assert counts and relations, never bytes.
@@ -78,9 +82,9 @@ PREFIX = "[make_fixtures]"
 REFUSAL_EXIT = 3
 COMPRESS = [False]   # --compress
 CASES = ("lib", "lib-b", "main", "main-b", "main-c", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha",
-         "gnimport", "webp", "udim")
+         "gnimport", "webp", "udim", "names")
 MAIN_FAMILY = ("main", "main-b", "main-c")
-FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim")   # the non-library case families, each one .blend stem
+FAMILIES = ("main", "outside", "missing", "cache", "determinism", "twin", "shared", "alpha", "gnimport", "webp", "udim", "names")   # the non-library case families, each one .blend stem
 
 
 class Refusal(Exception):
@@ -557,6 +561,31 @@ def make_udim(out, stem):
     save(path)
 
 
+def make_names(out, stem):
+    """Images whose file names the exporter would get wrong on Windows: a generated image named "../<name>_escape" (the
+    exporter names a file after the datablock when no PNG or JPEG file is its source, '/' and all), and
+    <out>/textures/<name>_wood.png, one material's base colour, beside <out>/textures/<name>_WOOD.webp, another's (the PNG
+    the exporter writes of a WebP is named as the WebP, "<name>_WOOD.png", which differs from "<name>_wood.png" in case only)."""
+    fresh_file()
+    path = os.path.join(out, f"{stem}.blend")
+    save(path)
+    escape = bpy.data.images.new(f"../{stem}_escape", width=8, height=8)
+    escape.generated_type = 'COLOR_GRID'
+    if escape.name != f"../{stem}_escape":
+        raise RuntimeError(f"the generated image is named '{escape.name}', not '../{stem}_escape'")
+    wood = os.path.join(out, "textures", f"{stem}_wood.png")
+    webp = os.path.join(out, "textures", f"{stem}_WOOD.webp")
+    write_png(wood, 16)
+    write_png(webp, 17, file_format='WEBP')
+    materials = []
+    for name, image in (("Escape", escape), ("Wood", load_image(wood)), ("WoodWebp", load_image(webp))):
+        material, tree, bsdf = new_material(f"{name}Material")
+        image_node(tree, image, bsdf.inputs['Base Color'], (-600, 300))
+        materials.append((name, material))
+    add_quads(materials)
+    save(path)
+
+
 # ---------------- Arguments ----------------
 
 def is_stem(stem):
@@ -656,6 +685,8 @@ def main():
             make_webp(args.out, stem("webp"))
         if "udim" in cases:
             make_udim(args.out, stem("udim"))
+        if "names" in cases:
+            make_names(args.out, stem("names"))
     except Refusal as refusal:
         log(f"the %TEMP% refusal: {refusal}")
         return REFUSAL_EXIT
