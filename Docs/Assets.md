@@ -2201,19 +2201,24 @@ configuration, as every importer does (M12's link check is to keep them out of R
 - **Finding Blender** (decision 15). `[Tools] BlenderExe=<path>` in `Local/UserSettings.ini` (or `-Tools:BlenderExe=` on
   a command line) chooses it and is used as given: if it names no file, Blender is unavailable (`IMP010`, "Blender not
   found at <path> ([Tools] BlenderExe)"), with no fallback, which is how a machine with Blender tests the missing case.
-  Without the setting the engine looks in exactly two places, `%ProgramFiles%\Blender Foundation\Blender *\blender.exe`
-  and `steamapps\common\Blender\blender.exe` in every Steam library (`libraryfolders.vdf` under the Steam folder), and
-  takes the highest file version, Program Files before Steam on a tie (`Assets/Tools/ToolLocate.h`). It never looks at
-  PATH or the `.blend` file association, and never takes `blender-launcher.exe`. Blender older than 4.2 is unavailable
-  ("Blender <v> is older than 4.2 (<path>)"). Nothing found: "Blender not found: set `[Tools] BlenderExe=` in
+  Without the setting the engine looks in exactly two kinds of place, `Blender Foundation\Blender *\blender.exe`
+  under each Program Files folder (`%ProgramFiles%`, then `%ProgramFiles(x86)%` when it is another folder:
+  `platform::GetProgramFilesDirs`) and `steamapps\common\Blender\blender.exe` in every Steam library
+  (`libraryfolders.vdf` under the Steam folder), and takes the highest file version, Program Files before Steam on a tie
+  (`Assets/Tools/ToolLocate.h`). The search never looks at PATH or the `.blend` file association, and never takes
+  `blender-launcher.exe` (the setting may name any file). Blender older than 4.2 is unavailable
+  ("Blender <v> is older than 4.2 (<path>)"); an executable without a version resource is judged by the version its
+  `hello` says, and an older one fails to start. Nothing found: "Blender not found: set `[Tools] BlenderExe=` in
   `Local/UserSettings.ini`". Locating stats and reads small files, never starts Blender (`CExternalTools::GetStatus`,
   any thread; the first call locates).
 - **The identity and its cache** (decision 16). Each process says its version first; `"<version> <build> io_scene_gltf2
   <exporter version>"` (`Blender 5.3.1 6dba84d904e6 io_scene_gltf2 5.3.43` on this machine at M9c's gates) is Blender's
-  identity. `<DDC>/ToolIdentity.cache`, a text file beside `ToolVerdicts.txt`, remembers the last version each
-  executable said, keyed by the tool's name, the executable's path, size and write time, and its glTF exporter's size
-  and write time, so a host keys a step without starting Blender; a Steam update misses and starts Blender once to ask
-  again. Deleting the file only costs that one start.
+  identity (`<build>`: the build hash's first 12 characters). `<DDC>/ToolIdentity.cache`, a text file beside
+  `ToolVerdicts.txt`, remembers the last version each executable said, keyed by the tool's name, the executable's path,
+  size and write time, and its glTF exporter's size and write time
+  (`<major>.<minor>/scripts/addons_core/io_scene_gltf2/__init__.py` beside the executable, when its version resource
+  gives the version), for the last 32 executables, so a host keys a step without starting Blender; a Steam update misses
+  and starts Blender once to ask again. Deleting the file only costs that one start.
 - **The processes** (decisions 14, 17, 19). A host runs Blender through one bridge (`CToolBridge`): at most `[Tools]
   BlenderProcesses` processes (1 by default, read by AssetTool only; the editor and every game dev host run one), each
   started as `blender --background --factory-startup --disable-autoexec --offline-mode --python-use-system-env
