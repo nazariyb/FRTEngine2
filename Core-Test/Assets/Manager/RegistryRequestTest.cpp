@@ -7,7 +7,8 @@
 // - a query's request is what CAssetManager::Query answers, in its order;
 // - a request made during the initial scan finds what the scan found;
 // - a member that stops shipping leaves a live request, and comes back when it ships again;
-// - a module that comes back unchanged moves nothing.
+// - a module that comes back unchanged moves nothing; one whose bundles or keys changed reaches the requests that live, and
+//   the ones made while it was away, once its records are gathered again.
 #include "BuildConfig.h"
 
 #if FRT_WITH_DEV_TOOLS
@@ -59,7 +60,8 @@ using test::manager::SPart;
 using test::manager::SWeapon;
 
 
-// A primary type of a module.
+// A primary type of a module, before and after a change of its code: Badge moves from the bundle "UI" to "World", and Power,
+// which the first build gathers nothing of, becomes a key a query may name.
 namespace frt::test::registry_request
 {
 struct SRigBefore
@@ -68,9 +70,17 @@ struct SRigBefore
 	assets::TSoftAssetRef<manager::SPart> Badge;
 	assets::TSoftAssetRef<manager::SPart> Body;
 };
+
+struct SRigAfter
+{
+	int32 Power = 0;
+	assets::TSoftAssetRef<manager::SPart> Badge;
+	assets::TSoftAssetRef<manager::SPart> Body;
+};
 }
 
 FRT_DECLARE_TYPE(frt::test::registry_request::SRigBefore, "RequestTest.Rig");
+FRT_DECLARE_TYPE(frt::test::registry_request::SRigAfter, "RequestTest.Rig");
 
 FRT_REFLECT_STRUCT(frt::test::registry_request::SRigBefore, meta::Primary("TestRig"))
 	FRT_FIELD(Power, meta::NotSearchable)
@@ -78,9 +88,16 @@ FRT_REFLECT_STRUCT(frt::test::registry_request::SRigBefore, meta::Primary("TestR
 	FRT_FIELD(Body, meta::Bundle("World"))
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(frt::test::registry_request::SRigAfter, meta::Primary("TestRig"))
+	FRT_FIELD(Power, meta::CookTag)
+	FRT_FIELD(Badge, meta::Bundle("World"))
+	FRT_FIELD(Body, meta::Bundle("World"))
+FRT_REFLECT_END()
+
 
 namespace
 {
+using test::registry_request::SRigAfter;
 using test::registry_request::SRigBefore;
 
 // An asset of the tests' project: the GUID its meta gives it.
@@ -535,5 +552,58 @@ TEST(RegistryRequestTest, AModuleThatComesBackUnchangedMovesNoMember)
 		EXPECT_EQ(rigChanges, 1u);
 		EXPECT_TRUE(world.IsLoaded(request));
 	}
+}
+
+/**
+ * A module that comes back with other bundles and another key. The records say so once they are gathered again, which the host
+ * waits for before the game's code runs. The requests that were there follow, and the ones made while the module was away - which
+ * wait, and of which a query's and a combined one read the catalog once and never again - find what the new build declares.
+ */
+TEST(RegistryRequestTest, WhatAModuleBringsBackChangedReachesTheRequestsBeforeAndDuringItsReload)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRigModule module(test::TypeDescOf<SRigBefore>());
+	CRequestWorld world;
+	world.WriteParts({ "Badge", "Body" });
+	world.Write("Rigs/Big.frt", "$type: RequestTest.Rig\nPower: 20\nBadge: /Project/Parts/Badge.frt\nBody: /Project/Parts/Body.frt\n");
+	world.Write("Rigs/Small.frt", "$type: RequestTest.Rig\nPower: 2\nBadge: /Project/Parts/Badge.frt\n");
+	world.Start();
+	const SAssetId64 big = IdOf("Rigs/Big.frt");
+	const SAssetId64 badge = IdOf("Parts/Badge.frt");
+	CStreamableHandle ui = world.Assets->LoadPrimary(big, { "UI" });
+	CStreamableHandle whole = world.Assets->LoadPrimary(big, { "World" });
+	ASSERT_TRUE(world.RunUntilIdle());
+	ASSERT_EQ(IdsOf(ui), (std::vector<SAssetId64> { big, badge }));
+	ASSERT_EQ(IdsOf(whole), IdsOf({ "Rigs/Big.frt", "Parts/Body.frt" }));
+
+	module.Unload();
+	const SAssetQuery strongRigs = SAssetQuery().Where(&SRigAfter::Power, ECompare::Ge, 10);
+	CStreamableHandle query = world.Assets->LoadByQuery(strongRigs);
+	CStreamableHandle live = world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" });
+	CStreamableHandle sources[] = { world.Assets->LoadPrimary(IdOf("Rigs/Small.frt"), { "UI" }), world.Assets->LoadPrimary(big, { "World" }) };
+	CStreamableHandle combined = CStreamableHandle::Combine(sources);
+	for (CStreamableHandle& source : sources)
+	{
+		source.Release();
+	}
+	EXPECT_FALSE(query.IsComplete());
+	EXPECT_FALSE(combined.IsComplete());
+	module.Load(world, test::TypeDescOf<SRigAfter>(), true);
+	uint32 frames = 0u;
+	ASSERT_TRUE(world.RunUntilIdle([&]
+	{
+		++frames;
+		EXPECT_EQ(IdsOf(ui), (std::vector<SAssetId64> { big })) << "frame " << frames;
+		EXPECT_EQ(IdsOf(whole), Join({ { big }, ById({ "Parts/Badge.frt", "Parts/Body.frt" }) })) << "frame " << frames;
+	}));
+	EXPECT_EQ(IdsOf(query), (std::vector<SAssetId64> { big }));
+	EXPECT_EQ(IdsOf(live), IdsOf({ "Rigs/Small.frt" }));
+	EXPECT_EQ(IdsOf(combined), Join({ IdsOf({ "Rigs/Small.frt", "Rigs/Big.frt" }), ById({ "Parts/Badge.frt", "Parts/Body.frt" }) }));
+	EXPECT_TRUE(world.IsLoaded(ui) && world.IsLoaded(whole) && world.IsLoaded(query) && world.IsLoaded(live) && world.IsLoaded(combined));
+	const TAssetPtr<SRigAfter> rig = query.Get<SRigAfter>();
+	ASSERT_TRUE(rig);
+	EXPECT_EQ(rig->Power, 20);
 }
 #endif

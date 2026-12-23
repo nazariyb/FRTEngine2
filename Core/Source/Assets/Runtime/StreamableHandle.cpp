@@ -1048,10 +1048,24 @@ void CStreamableManager::SImpl::ExpandRequest (SRequest& Request, SRequestTarget
 	Out.Visited.erase(std::unique(Out.Visited.begin(), Out.Visited.end()), Out.Visited.end());
 }
 
+bool CStreamableManager::SImpl::CanExpandRequests () const
+{
+	return !bGated && ExpandableEpoch == FirstBoundEpoch && Catalog.IsInitialScanComplete();
+}
+
+void CStreamableManager::SImpl::ExpandWaitingRequests ()
+{
+	if (std::exchange(ExpandableEpoch, FirstBoundEpoch) != FirstBoundEpoch)
+	{
+		(void)ResolvePendingRequests();
+		(void)AdvanceLoads();
+	}
+}
+
 bool CStreamableManager::SImpl::PrepareExpansion (SRequest& Request)
 {
 	SRequestExpansion& expansion = *Request.Expansion;
-	if (bGated || !Catalog.IsInitialScanComplete())
+	if (!CanExpandRequests())
 	{
 		// The expansion itself counts, for the entries it will make are not there to count: the request is not complete.
 		Request.Unresolved = CountUnresolved(Request) + (expansion.bPending ? 1u : 0u);
@@ -1287,7 +1301,7 @@ const char* CStreamableManager::SImpl::ChangeRequestBundles (const CStreamableHa
 	{
 		return nullptr;   // not expanded yet: it expands with these
 	}
-	if (bGated || !Catalog.IsInitialScanComplete())
+	if (!CanExpandRequests())
 	{
 		// Only the names change now: what they ask for is read when the module is back. The place it takes is this call's.
 		expansion.bPending = true;
@@ -1322,7 +1336,7 @@ uint32 CStreamableManager::SImpl::FollowCatalogChanges ()
 		return 0u;
 	}
 	const bool bEveryOne = FollowedEpoch != FirstBoundEpoch;   // a module was replaced: its types may declare other bundles
-	if ((ChangedRecords.empty() && !bEveryOne) || bGated || !Catalog.IsInitialScanComplete())
+	if ((ChangedRecords.empty() && !bEveryOne) || !CanExpandRequests())
 	{
 		return 0u;
 	}

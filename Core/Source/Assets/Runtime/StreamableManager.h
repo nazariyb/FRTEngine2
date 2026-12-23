@@ -455,7 +455,9 @@ public:
 		[[nodiscard]] CIoDispatcher& GetIoDispatcher () const;
 
 		// §6.7's resume after a module load (decision 24): Unbound slots re-finalize, rebuild or stay Unbound with
-		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs.
+		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs. The requests for primary assets and
+		// queries made since the module went read the catalog here, so a dev host calls it once the registry has gathered the
+		// records of the types that changed (CAssetRegistry::WaitUntilSettled).
 		void OnModuleLoaded ();
 		// K6: re-runs the transient build of every dirty document after a module load (decision 25).
 		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);

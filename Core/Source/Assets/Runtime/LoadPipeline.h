@@ -544,6 +544,12 @@ struct CStreamableManager::SImpl
 	uint64 CatalogChanges = 0u;                       // the ids the catalog's change feed named so far
 	std::vector<uint64> ChangedRecords;               // those it named since bundle requests last followed them (kept only while there are any)
 	uint64 FollowedEpoch = 0u;                        // FirstBoundEpoch when they last did: another one is a barrier since
+	// FirstBoundEpoch as of the last pump, wait round or CEngineAccess::OnModuleLoaded; while it is another one, no bundle
+	// request is expanded. After a module's load the records of its types may still be what the build before made of them: the
+	// catalog gathers those of a changed type again, and the asset stage waits for them before it calls OnModuleLoaded. The
+	// resume that the load itself brings (Unbound.cpp) comes earlier, and a query's and a combined request read the catalog
+	// once and would keep what they found.
+	uint64 ExpandableEpoch = 0u;
 
 	[[nodiscard]] SRequest* GetRequest (uint32 Index) const noexcept;
 	[[nodiscard]] SRequest* FindRequest (uint32 Index, uint32 Generation) const noexcept;
@@ -556,6 +562,10 @@ struct CStreamableManager::SImpl
 	void ResolveEntries (SRequest& Request);
 
 	// ---- Bundle requests ----
+	// Whether the catalog can say now what a bundle request holds: not during its initial scan or a module's replacement.
+	[[nodiscard]] bool CanExpandRequests () const;
+	// The replaced module's records are in (ExpandableEpoch): the requests that waited for them are expanded.
+	void ExpandWaitingRequests ();
 	// A request for Part: its primary assets as entries to begin with, the rest once it is expanded. bFixed: a query's.
 	CStreamableHandle MakeBundleRequest (SRequestPart Part, bool bFixed, ELoadPriority Priority, FStringView File, uint32 Line, uint32 SetTag = 0u);
 	// Names without the empty ones and those equal to an earlier one under the portable fold.
