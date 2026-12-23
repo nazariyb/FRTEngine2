@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Discovery/MountScanner.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
@@ -87,6 +88,50 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 [[nodiscard]] FStringView GetDocumentStem (FStringView DocumentPath) noexcept
 {
 	return GetMountPathLeaf(DocumentPath).LeftChop(DocumentExtension.Len());
+}
+
+/**
+ * Why no file can be made at DocumentPath: a name on the way there that not every platform takes (PATH002), one too long for a
+ * volume once ".meta" stands behind it, or a folder of it that is a file, or has a document's name, which this run may give to
+ * a file. Empty when one can. It is asked before the op: the writer finds out only when it writes the file, with the others
+ * moved already, and no replay could finish that op.
+ */
+[[nodiscard]] FString DescribeBadDocumentPath (FStringView DocumentPath, const CMountTable& Mounts)
+{
+	constexpr size_t maxNameUnits = 255u;   // NTFS counts UTF-16 units, the others bytes: what a native path holds
+	FStringView mountName;
+	FStringView relative;
+	if (!SplitMountPath(DocumentPath, mountName, relative))
+	{
+		return FString("it names no file");
+	}
+	for (const FStringView name : relative.Split('/'))
+	{
+		if (const FStringView reason = GetNonPortableNameReason(name); !reason.IsEmpty())
+		{
+			return FString::Format("'{}' is not a portable name: it {}", ToDisplayText(name), reason);
+		}
+		if (GetMetaPath(name).ToPath().native().size() > maxNameUnits)
+		{
+			return FString::Format("'{}' is too long for a file and its meta", ToDisplayText(name));
+		}
+		const uint32 end = static_cast<uint32>(name.GetData() - DocumentPath.GetData()) + name.Len();
+		if (end == DocumentPath.Len())
+		{
+			break;   // the document itself
+		}
+		const std::optional<std::filesystem::path> folder = Mounts.FromMountPath(DocumentPath.Left(end));
+		const std::optional<platform::SFileStat> stat = folder.has_value() ? platform::Stat(*folder) : std::nullopt;
+		if (stat.has_value() && !stat->bDirectory)
+		{
+			return FString::Format("'{}' is a file, not a folder", ToDisplayText(name));
+		}
+		if (!stat.has_value() && FString(name).FoldCase().View().EndsWith(DocumentExtension))
+		{
+			return FString::Format("'{}' is a document's name, not a folder's", ToDisplayText(name));
+		}
+	}
+	return FString();
 }
 
 [[nodiscard]] SAssetOpStep MakeWrite (FStringView MountPath, FStringView Text, const std::optional<hash::SContentHash>& Prior)
@@ -642,6 +687,11 @@ private:
 					refuse(std::move(why));
 					continue;
 				}
+			}
+			else if (const FString why = DescribeBadDocumentPath(document, *Context.Mounts); !why.IsEmpty())
+			{
+				refuse(FString::Format("has no file, and none can be made for it: {}", why));
+				continue;
 			}
 			else if (Claimed.contains(document.FoldCase()) || Exists(document) || Exists(GetMetaPath(document)))
 			{

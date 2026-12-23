@@ -19,8 +19,9 @@
  * Each document is parsed and read back, and compared with what was read of the old file, before anything is written; a
  * difference aborts the root. It refuses a file without a meta, one with a line it cannot tell the meaning of, one whose
  * `.frt` exists already or is another legacy file's too, and a map with an empty or repeated action name (the document's
- * key) or an action it cannot settle. What it leaves out, makes or changes is reported line by line, what it leaves out before
- * the op. --dry-run writes nothing and prints the same plan; a second run finds nothing.
+ * key) or an action it cannot settle: one that is no input action, or that has no file and a name none can be made for. What it
+ * leaves out, makes or changes is reported line by line, what it leaves out before the op. --dry-run writes nothing and
+ * prints the same plan; a second run finds nothing.
  */
 namespace frt::assets
 {

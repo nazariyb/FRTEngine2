@@ -11,8 +11,9 @@
 //   project of one salt; a map that disagrees gets an override and a line; actions in another order than by name, unknown
 //   keys and comments are reported line by line;
 // - a map with an empty, repeated or `$` action name, one with a line that cannot be told the meaning of, one whose action
-//   is refused or is no input action, a file whose `.frt` exists or is another legacy file's too, and one with no meta are
-//   refused with their line and left as they are, while the others move; an action is made for no refused map;
+//   is refused or is no input action, or has no file and a name no file can have, a file whose `.frt` exists or is
+//   another legacy file's too, and one with no meta are refused with their line and left as they are, while the others move;
+//   an action is made for no refused map, and no operation is left half done;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to.
 // Every tree holds at most fourteen files, in temp directories with non-ASCII names. Dev only: the migration is a dev tool.
@@ -604,6 +605,12 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 		{ "version: 2\naction: Jump\n", 1u, "is not the one this format has" },
 		{ "version: 1\naction: Jump\njust words\n", 3u, "is no 'key: value' line" },
 		{ "version: 1\naction: ../../Outside\n", 2u, "names no file below the Input folder" },
+		// An action the run would make: its name is a file's, which no volume or not every platform takes.
+		{ "version: 1\naction: Jump?\nbind: Key W\n", 2u, "none can be made for it: 'Jump?.frt' is not a portable name: it contains '?'" },
+		{ "version: 1\naction: Fire\naction: Aux\n", 3u, "'Aux.frt' is not a portable name: it is a reserved device name" },
+		{ "version: 1\naction: Look./X\n", 2u, "'Look.' is not a portable name: it ends with a dot" },
+		{ "version: 1\naction: Jump.frtinputaction/X\n", 2u, "'Jump.frtinputaction' is a file, not a folder" },
+		{ "version: 1\naction: Jump.frt/X\n", 2u, "'Jump.frt' is a document's name, not a folder's" },
 	};
 	for (const SCase& c : cases)
 	{
@@ -624,7 +631,33 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 		EXPECT_FALSE(project.Exists("Input/Bad.frt") || project.Exists("Input/Fire.frt")) << "no action is made for a map that stays";
 		EXPECT_EQ(result.Changed, 1u);
 		EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument) << "the action beside it moved";
+		EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value()) << "no operation is left half done";
 	}
+}
+
+// A volume holds names of 255 units, and the longest one an action needs is its meta's.
+TEST(MigrateInputTest, AnActionWhoseMetaWouldHaveTooLongANameIsNotMade)
+{
+	const auto name = [] (uint32 Letters)
+	{
+		FString letters;
+		for (uint32 i = 0u; i < Letters; ++i)
+		{
+			letters += "ї";
+		}
+		return letters;
+	};
+	CInputProject project("Довгі імена");
+	project.WriteAsset("Input/Longest.frtinputmap", FString::Format("version: 1\naction: {}\n", name(246u)), MapGuid);
+	project.WriteAsset("Input/TooLong.frtinputmap", FString::Format("version: 1\naction: {}\n", name(247u)), OtherMapGuid);
+	CMigrateRig rig(project, true);
+	const SMigrateResult result = rig.Run();
+	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Input/TooLong.frtinputmap" })) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/TooLong.frtinputmap", "is too long for a file"), nullptr) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 2u) << "the other map, and an action whose meta has a name of 255 units";
+	EXPECT_EQ(project.Read(FString::Format("Input/{}.frt", name(246u))), ButtonDocument);
+	EXPECT_TRUE(project.ReadMeta(FString::Format("Input/{}.frt", name(246u))).Guid.IsValid());
+	EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value());
 }
 
 TEST(MigrateInputTest, AFileWhoseDocumentIsTakenAndWhateverNeedsOneThatStaysAreRefused)
