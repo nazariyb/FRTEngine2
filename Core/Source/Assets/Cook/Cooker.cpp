@@ -15,6 +15,7 @@
 #include "Assets/ByteStream.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/ChunkWriter.h"
+#include "Assets/Cook/CookKinds.h"
 #include "Assets/Cook/CookedRegistryWriter.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/IdLedger.h"
@@ -51,36 +52,6 @@ std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget T
 
 namespace
 {
-// What the cook makes of a kind (M6 decision 32, M7 decision 35, M8 decision 29, M9a decision 38): converted, copied raw by the
-// packager, or neither. A sub-asset's kind is its own (a texture's `variant:` is an frt.Texture, a model's `mesh:#flat` an
-// frt.Mesh and its `material:` entries frt.Material).
-enum class ECookKind : uint8
-{
-	Cooked,
-	Raw,
-	None,
-};
-
-[[nodiscard]] ECookKind GetCookKind (EAssetTypeIndex AssetType) noexcept
-{
-	switch (AssetType)
-	{
-		case EAssetTypeIndex::Raw:
-		case EAssetTypeIndex::DataAsset:
-		case EAssetTypeIndex::DataTable:
-		case EAssetTypeIndex::Material:   // M7
-		case EAssetTypeIndex::Texture:    // M8
-		case EAssetTypeIndex::Model:      // M9a
-		case EAssetTypeIndex::Mesh:       // M9a
-			return ECookKind::Cooked;
-		case EAssetTypeIndex::InputActionMap:   // M10
-		case EAssetTypeIndex::InputAction:      // M10
-			return ECookKind::Raw;
-		default:
-			return ECookKind::None;
-	}
-}
-
 /**
  * The imports of a cooked asset's Header chunk - §11.3's SCookedImport table, what the asset references as authored (a
  * zero GUID: the asset itself) - read back from its chunk file as the package ships it (M7 decision 11), through the
@@ -559,14 +530,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		// Its members the cook may convert: the file's record when its kind is one, then its sub-assets of such a kind.
 		std::vector<SAssetData> members;
-		if (GetCookKind(file.AssetType) == ECookKind::Cooked)
+		if (GetCookKind(file) == ECookKind::Cooked)
 		{
 			members.push_back(file);
 		}
 		view.ForEachSubEntry(record, [&] (SRecordId Sub)
 		{
 			SAssetData sub;
-			if (view.GetRecord(Sub, sub) && GetCookKind(sub.AssetType) == ECookKind::Cooked)
+			if (view.GetRecord(Sub, sub) && GetCookKind(sub) == ECookKind::Cooked)
 			{
 				members.push_back(std::move(sub));
 			}
@@ -775,7 +746,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A row edge's dependency is its table; any other edge's is what it names (a model's mesh is a Mesh, a texture's
 			// variant a Texture).
 			const SAssetData& dependency = bRow ? ownerData : to;
-			switch (GetCookKind(dependency.AssetType))
+			switch (GetCookKind(dependency))
 			{
 				case ECookKind::Raw:
 					if (!bJudgedBySub)
@@ -1101,7 +1072,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			SAssetData ownerData;
 			const bool bRow = record->IsSubEntry() && view.GetRecord(owner, ownerData) && ownerData.AssetType == EAssetTypeIndex::DataTable;
 			const SAssetData& dependency = bRow ? ownerData : data;
-			if (GetCookKind(dependency.AssetType) == ECookKind::Cooked)
+			if (GetCookKind(dependency) == ECookKind::Cooked)
 			{
 				const uint64 id = dependency.Id64.Value;
 				if (byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end())
@@ -1130,7 +1101,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 					"what its base: gives it and a model's material the textures of its glTF slots"))));
 				continue;
 			}
-			if (GetCookKind(data.AssetType) != ECookKind::Raw)
+			if (GetCookKind(data) != ECookKind::Raw)
 			{
 				continue;
 			}
