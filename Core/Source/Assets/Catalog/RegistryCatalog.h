@@ -101,6 +101,8 @@ public:
 	[[nodiscard]] bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const override;
 	// CDevCatalogView's (DevCatalogView.h), which also says which records the cook ships.
 	[[nodiscard]] const SCatalogView* GetView () const override;
+	// What the project's rule file says (Cook.PathLookup).
+	[[nodiscard]] bool HasPathLookup () const override;
 	void ForEachOmittedBundleMember (SAssetId64 Id, FStringView Bundle, TFunctionRef<void (SAssetId64 Member)> Visit) const override;
 
 	[[nodiscard]] CAssetRegistry& GetRegistry () const noexcept;

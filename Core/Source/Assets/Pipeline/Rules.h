@@ -78,9 +78,14 @@ class HDataNode;
  *	  project preset with an engine preset's name replaces it in that mount; Explain notes the shadowing). A preset a
  *	  rule names must be defined in its own file or an outer one (RULE001 when the file is bound into a scope).
  *	- `Types.Include` / `Types.Exclude` (IsTypeIncluded) and `Validation:` severities (ApplyValidation) follow
- *	  the chain the same way; `Validation.Naming`, `Cook` and `PrimaryAssetTypes` are validated and listed, never
- *	  acted on yet. `Safety` is a mount's own (GetSafety, ReadSafetyOfRuleFile; no chain: the engine's file sets
- *	  /Engine's switches only). The mount-level sections in a folder file are RULE001.
+ *	  the chain the same way; `Validation.Naming` is validated and listed, never acted on yet, and so are `Cook`'s
+ *	  keys but for `CookedTags` (GetCookedTags) and `PathLookup` (IsPathLookupCooked). `Safety` is a mount's own
+ *	  (GetSafety, ReadSafetyOfRuleFile; no chain: the engine's file sets /Engine's switches only). The mount-level
+ *	  sections in a folder file are RULE001.
+ *	- `PrimaryAssetTypes`: an entry's `Cook` is the cook rule of its type's records, derived types' too, where no rule of
+ *	  the chain gives one (under its `Directories` alone, when it names any): the mount's own file first, then the engine's.
+ *	  `Directories` is a hint besides: RULE003 for a primary asset elsewhere (FindMissedPrimaryDirectories). A `Final` rule
+ *	  that sets no `Cook` leaves the default, not the type's.
  *	- The file's meta (SFileFacts::Meta, M4) applies last: importer default < rules < meta. Its `Importer:` pin
  *	  replaces the rules' choice of importer (Scan.Raw, an Importer rule, the extension claim; an unknown name pins
  *	  nothing) and is still subject to Importers.Exclude and availability; its `Cook`, `Chunk`, `Settings` and
@@ -223,6 +228,21 @@ struct SFileFacts
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	const SAssetMeta* Meta = nullptr;
+};
+
+// One type of a mount file's Cook.CookedTags (§10.6). Type: this process's, InvalidTypeId for a type it does not have.
+struct SCookedTagsList
+{
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	FString TypeName;
+	std::vector<FString> Keys;       // canonical; $Labels among them
+};
+
+// Where the PrimaryAssetTypes entries of a type want its assets: their Directories as a list, and the first one's place.
+struct SPrimaryDirectories
+{
+	FString Directories;
+	FString Source;
 };
 
 // How the engine resolves. Target: the target a host builds and loads for ("Win64-D3D12", "Win64-Headless"),
@@ -384,6 +404,22 @@ public:
 	 */
 	[[nodiscard]] SEffectiveFileSettings ResolveFile (const SScanScope& Scope, FStringView FileMountPath, const SFileFacts& Facts = {},
 		bool bProvenance = true) const;
+	/**
+	 * Whether a file's cook rule is the same for every target and without one, as the registry stores it: no rule in reach
+	 * has a Cook: in a Targets: block, and none that selects by a type (Type) decides one, nor does a PrimaryAssetTypes entry.
+	 * The latter follow the type and not the text, so a stored rule may predate the type's registration. The first form asks
+	 * for every rule file read so far, the second for the chain of one folder.
+	 */
+	[[nodiscard]] bool IsCookRuleSameForEveryTarget () const;
+	[[nodiscard]] bool IsCookRuleSameForEveryTarget (const SScanScope& Scope, reflect::TypeId Type) const;
+	// The Directories that the chain's PrimaryAssetTypes entries give the type of a file which lies in none of them (RULE003);
+	// nullopt when it lies in one, and when no entry names any.
+	[[nodiscard]] std::optional<SPrimaryDirectories> FindMissedPrimaryDirectories (const SScanScope& Scope, FStringView FileMountPath,
+		reflect::TypeId Type) const;
+	// Every mount file's Cook.CookedTags, in mount order: the types a rule file ships tags of. Their union is in force.
+	[[nodiscard]] std::vector<SCookedTagsList> GetCookedTags () const;
+	// Cook.PathLookup: the project's, else the engine's, else true.
+	[[nodiscard]] bool IsPathLookupCooked () const;
 	// Whether a record or sub-asset of this type is registered (Types.Include / Types.Exclude along the chain).
 	[[nodiscard]] bool IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type) const;
 	// Applies the chain's `Validation:` override for Diagnostic.Code (the deepest file that lists it wins).

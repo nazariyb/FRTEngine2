@@ -32,6 +32,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <set>
 #include <span>
 #include <system_error>
 #include <tuple>
@@ -42,7 +43,12 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/BundleNames.h"
+#include "Assets/Catalog/CatalogQuery.h"
+#include "Assets/Catalog/CatalogViewBuilder.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/Cook/CookMembers.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
@@ -51,10 +57,13 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryRecords.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Targets.h"
 #include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/CookedLayout.h"
 #include "Assets/Types/MeshTypes.h"
@@ -696,6 +705,32 @@ std::optional<SQueryColumn> FindQueryColumn (FStringView Name)
 	return column;
 }
 
+// Lines of as many cells each, the header first, every column as wide as its widest value.
+void PrintTable (const CCommandletContext& Context, std::span<const std::vector<FString>> Lines)
+{
+	std::vector<uint32> widths(Lines.front().size(), 0u);
+	for (const std::vector<FString>& cells : Lines)
+	{
+		for (size_t i = 0u; i < cells.size(); ++i)
+		{
+			widths[i] = std::max(widths[i], cells[i].View().CountCodePoints());
+		}
+	}
+	for (const std::vector<FString>& cells : Lines)
+	{
+		FString line;
+		for (size_t i = 0u; i < cells.size(); ++i)
+		{
+			line += cells[i];
+			for (uint32 pad = cells[i].View().CountCodePoints(); i + 1u < cells.size() && pad < widths[i] + 2u; ++pad)
+			{
+				line += ' ';
+			}
+		}
+		Context.Print(line);
+	}
+}
+
 void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::SRecordId Record, const SQueryColumn& Column)
 {
 	std::vector<assets::STagValue> values;
@@ -735,6 +770,259 @@ void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::
 }
 }
 
+namespace
+{
+/**
+ * What a package of Target would answer runtime queries from (design §10.6), made from the run's registry as the cook makes
+ * it: `query --cooked` and `dump types --cooked` read it. The catalog resolves the references a query names.
+ */
+struct SCookedQueries
+{
+	std::unique_ptr<assets::CRegistryCatalog> Catalog;
+	assets::SCatalogViewData Data;
+};
+
+// Computed tags follow the scan (CAssetRegistry::WaitUntilSettled): a verb that answers by them sees every record's, or says
+// whose it misses. OpenRegistry's report about metas waits for them too, but only on its way, and it does not say what is missing.
+int32 WaitForComputedTags (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry)
+{
+	std::vector<FString> pending;
+	if (!Registry.WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		return Context.Fail(ExitInternalError, FString::Format("{}: {} still waits for its computed tags ({} record(s) in all)", Verb,
+			ToDisplayText(pending.front()), pending.size()));
+	}
+	return ExitSuccess;
+}
+
+[[nodiscard]] bool AsksForCooked (const CCommandletContext& Context)
+{
+	return Context.HasOption("cooked") || Context.FindOption("cooked").has_value();
+}
+
+// --cooked: this executable's own target; --cooked=<target>: that one. nullopt with the usage error reported.
+std::optional<assets::ETarget> FindCookedTarget (const CCommandletContext& Context, FStringView Verb)
+{
+	const std::optional<FString> option = Context.FindOption("cooked");
+	if (!option || option->IsEmpty())
+	{
+		return assets::GetCurrentTarget();
+	}
+	const std::optional<assets::ETarget> target = assets::FindTarget(option->View());
+	if (!target)
+	{
+		(void)Context.Fail(ExitUsage, FString::Format("{}: --cooked={} names no target", Verb, *option));
+	}
+	return target;
+}
+
+// Every record that is not in the view as it should be is an error of its own; ExitProblems then, once the verb printed. Any
+// other failure: Out.Catalog null, nothing to print.
+int32 MakeCookedQueries (const CCommandletContext& Context, FStringView Verb, assets::CAssetRegistry& Registry, assets::ETarget Target,
+	SCookedQueries& Out)
+{
+	if (const int32 result = WaitForComputedTags(Context, Verb, Registry); result != ExitSuccess)
+	{
+		return result;
+	}
+	const assets::CRulesEngine& rules = Registry.GetRules();
+	assets::CStoredCookRules cookRules(rules, Target);
+	assets::CCookMembers members(Registry.Live(), cookRules, false);
+	assets::BuildCatalogView(Registry.Live(), members, assets::MakeCookedKeys(rules.GetCookedTags()), Out.Data);
+	Out.Catalog = std::make_unique<assets::CRegistryCatalog>(Registry);
+	for (const assets::SCatalogViewData::SError& error : Out.Data.Errors)
+	{
+		Context.PrintError(FString::Format("error: {}", error.Diagnostic.Message));
+	}
+	return Out.Data.Errors.empty() ? ExitSuccess : ExitProblems;
+}
+
+// One record of a runtime query's answer, and where its values are.
+struct SCookedResult
+{
+	FString Id;                                      // 16 hex digits
+	FString Path;                                    // the asset's name in the catalog; a row's "<table>#<key>"
+	const assets::SCatalogTable* Table = nullptr;
+	uint32 Row = 0u;
+};
+
+// A column's values in a result: everything a package holds of it. The type and the path are no columns of the view.
+std::vector<FString> ReadCookedColumn (const assets::SCatalogView& View, const SCookedResult& Result, FStringView Key, assets::ETagType* OutType)
+{
+	if (Key == "$Type" || Key == "$Path")
+	{
+		return { Key == "$Type" ? FString(assets::GetTypeName(Result.Table->Type)) : Result.Path };
+	}
+	std::vector<FString> texts;
+	const assets::SCatalogColumn* column = assets::FindCatalogColumn(*Result.Table, Key);
+	if (column == nullptr)
+	{
+		return texts;
+	}
+	if (OutType != nullptr)
+	{
+		*OutType = column->Type;
+	}
+	assets::SColumnFormat format;
+	if (const std::optional<uint32> key = assets::FindTagKey(Result.Table->Type, Key))
+	{
+		const reflect::STagKeyInfo& info = assets::GetTagKeys(Result.Table->Type)[*key];
+		if (const reflect::STypeInfo* type = reflect::CTypeRegistry::Get().Get(info.ValueType))
+		{
+			format.EnumEntries = type->EnumEntries;
+		}
+	}
+	assets::ForEachCatalogValue(View, *column, Result.Row, [&] (const assets::STagValue& Value)
+	{
+		texts.push_back(assets::FormatColumnValue(Value, format));
+	});
+	return texts;
+}
+
+/**
+ * query --cooked: the query as CAssetManager::Query (or QueryRows) runs it in a package, in the package's order. The columns
+ * are what the package holds: $Name, $Type, $Path and each cooked key of the results' types, or the ones --columns names.
+ */
+int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const assets::SAssetQuery& Query, assets::ETarget Target)
+{
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	SCookedQueries cooked;
+	const int32 exitCode = MakeCookedQueries(Context, "query", *run.Registry, Target, cooked);
+	if (cooked.Catalog == nullptr)
+	{
+		return exitCode;
+	}
+	const assets::SCatalogView& view = cooked.Data.View;
+	SDiagnostic error;
+	std::vector<SCookedResult> results;
+	const auto fail = [&]
+	{
+		if (error.Code != 0u)
+		{
+			error.Message = FString::Format("{} {}", FormatDiagnosticCode(error.Code), error.Message);
+		}
+		return FailQuery(Context, "query", Text, error);
+	};
+	if (Query.Records == assets::ERecordScope::Rows)
+	{
+		std::vector<assets::SRowKey> rows;
+		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, rows, error))
+		{
+			return fail();
+		}
+		for (const assets::SRowKey& row : rows)
+		{
+			SCookedResult& result = results.emplace_back();
+			result.Table = assets::FindCatalogRowTable(view, row.Table);
+			result.Row = *assets::FindCatalogRow(*result.Table, row.RowId);
+			result.Id = FString::Format("{:016x}", row.RowId);
+			cooked.Catalog->GetDebugName(row.Table, result.Path);
+			result.Path += '#';
+			for (const FString& name : ReadCookedColumn(view, result, "$Name", nullptr))
+			{
+				result.Path += name;
+			}
+		}
+	}
+	else
+	{
+		std::vector<assets::SAssetId64> ids;
+		if (!assets::RunCatalogQuery(view, *cooked.Catalog, Query, ids, error))
+		{
+			return fail();
+		}
+		// The type is the registry's to say, not the catalog's: Find there is the loader's, and walks what each asset loads from.
+		const assets::CRegistryView& records = run.Registry->Live();
+		for (const assets::SAssetId64 id : ids)
+		{
+			assets::SAssetData data;
+			(void)records.GetRecord(*records.Find(id), data);
+			SCookedResult& result = results.emplace_back();
+			result.Table = assets::FindCatalogTypeTable(view, data.Type);
+			result.Row = *assets::FindCatalogRow(*result.Table, id.Value);
+			result.Id = FString::Format("{:016x}", id.Value);
+			cooked.Catalog->GetDebugName(id, result.Path);
+		}
+	}
+
+	std::vector<FString> columns;
+	if (const std::optional<FString> option = Context.FindOption("columns"))
+	{
+		for (const FStringView name : option->View().Split(','))
+		{
+			const FStringView trimmed = name.TrimStartAndEnd();
+			if (trimmed.IsEmpty())
+			{
+				continue;
+			}
+			const std::optional<SQueryColumn> column = FindQueryColumn(trimmed);
+			const auto has = [&] (const assets::SCatalogTable& Table) { return assets::FindCatalogColumn(Table, column->Key) != nullptr; };
+			if (!column || (column->Key != "$Type" && column->Key != "$Path" && std::none_of(view.Types.begin(), view.Types.end(), has)
+				&& std::none_of(view.Rows.begin(), view.Rows.end(), has)))
+			{
+				return Context.Fail(ExitUsage, FString::Format("query --cooked: no cooked column '{}'", trimmed));
+			}
+			columns.push_back(column->Key);
+		}
+	}
+	if (columns.empty())
+	{
+		columns = { "$Name", "$Type", "$Path" };
+		for (const SCookedResult& result : results)
+		{
+			for (const assets::SCatalogColumn& column : result.Table->Columns)
+			{
+				if (std::find(columns.begin(), columns.end(), column.Name) == columns.end())
+				{
+					columns.emplace_back(column.Name);
+				}
+			}
+		}
+	}
+
+	std::vector<std::vector<FString>> lines { columns };
+	for (const SCookedResult& result : results)
+	{
+		CJsonObject object;
+		object.AddString("id", result.Id);
+		std::vector<FString>& line = lines.emplace_back();
+		for (const FString& key : columns)
+		{
+			assets::ETagType type = assets::ETagType::None;
+			const std::vector<FString> texts = ReadCookedColumn(view, result, key, &type);
+			FString cell;
+			for (const FString& text : texts)
+			{
+				cell += cell.IsEmpty() ? "" : ", ";
+				cell += text;
+			}
+			line.push_back(ToDisplayText(cell));
+			const SQueryColumn column = *FindQueryColumn(key);
+			if (column.bList)
+			{
+				object.AddStringArray(column.JsonName, texts);
+			}
+			else if (!texts.empty())
+			{
+				object.AddString(column.JsonName, texts.front());
+			}
+		}
+		Context.PrintJson(object);
+	}
+	if (!Context.bJson)
+	{
+		PrintTable(Context, lines);
+	}
+	Context.Print(FString::Format("{} record(s)", results.size()));
+	Context.PrintJson(CJsonObject().AddUInt("shown", results.size()));
+	return exitCode;
+}
+}
+
 /**
  * query "<text>" [--columns=a,b] [--limit=n] [--rows]: the records matching a query in the §5.8 syntax, in the query
  * engine's deterministic order, one line (or JSON object) each with the columns asked for (default $Name, $Type,
@@ -743,6 +1031,8 @@ void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::
  * (as the text's `rows` does: `rows type:AmmoRow`, `table:Ammo`); without --columns its columns are $Name (the row's
  * key), $Path ("<table>#<key>") and every tag key of the rows' types that is not Hidden, in column order
  * (CollectColumnKeys), enums by name and numbers with their units, as the Data Browser shows them.
+ * --cooked[=<target>] runs the query as a package of that target (without one: this executable's) would: over what ships
+ * alone, COOK004 for what a package has not (RunCookedQuery).
  */
 int32 RunQuery (CCommandletContext& Context)
 {
@@ -755,6 +1045,16 @@ int32 RunQuery (CCommandletContext& Context)
 	{
 		text += text.IsEmpty() ? "" : " ";
 		text += argument;
+	}
+
+	std::optional<assets::ETarget> cookedTarget;
+	if (AsksForCooked(Context))
+	{
+		cookedTarget = FindCookedTarget(Context, "query");
+		if (!cookedTarget)
+		{
+			return ExitUsage;
+		}
 	}
 
 	std::vector<SQueryColumn> columns;
@@ -814,9 +1114,17 @@ int32 RunQuery (CCommandletContext& Context)
 	{
 		query->LimitCount = *limit;
 	}
+	if (cookedTarget)
+	{
+		return RunCookedQuery(Context, text, *query, *cookedTarget);
+	}
 
 	SRegistryRun run;
 	if (const int32 result = OpenRegistry(Context, "query", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	if (const int32 result = WaitForComputedTags(Context, "query", *run.Registry); result != ExitSuccess)
 	{
 		return result;
 	}
@@ -847,48 +1155,20 @@ int32 RunQuery (CCommandletContext& Context)
 
 	if (!Context.bJson)
 	{
-		// A table: a header, then one line per record, each column as wide as its widest value.
-		std::vector<std::vector<FString>> cells;
-		std::vector<uint32> widths;
+		std::vector<std::vector<FString>> lines(1u);
 		for (const SQueryColumn& column : columns)
 		{
-			widths.push_back(column.Key.View().CountCodePoints());
+			lines.front().push_back(column.Key);
 		}
 		for (const assets::SRecordId record : records)
 		{
-			std::vector<FString>& row = cells.emplace_back();
-			for (size_t i = 0u; i < columns.size(); ++i)
+			std::vector<FString>& line = lines.emplace_back();
+			for (const SQueryColumn& column : columns)
 			{
-				row.push_back(ToDisplayText(assets::FormatColumnValues(view, record, columns[i].Key)));
-				widths[i] = std::max(widths[i], row.back().View().CountCodePoints());
+				line.push_back(ToDisplayText(assets::FormatColumnValues(view, record, column.Key)));
 			}
 		}
-		const auto printRow = [&] (std::span<const FString> Values)
-		{
-			FString line;
-			for (size_t i = 0u; i < Values.size(); ++i)
-			{
-				line += Values[i];
-				if (i + 1u < Values.size())
-				{
-					for (uint32 pad = Values[i].View().CountCodePoints(); pad < widths[i] + 2u; ++pad)
-					{
-						line += ' ';
-					}
-				}
-			}
-			Context.Print(line);
-		};
-		std::vector<FString> header;
-		for (const SQueryColumn& column : columns)
-		{
-			header.push_back(column.Key);
-		}
-		printRow(header);
-		for (const std::vector<FString>& row : cells)
-		{
-			printRow(row);
-		}
+		PrintTable(Context, lines);
 	}
 	for (const assets::SRecordId record : records)
 	{
@@ -1295,6 +1575,7 @@ int32 RunExplain (CCommandletContext& Context)
 	metaJson.AddString("state", enum_::ToString(meta.State));
 	std::vector<FString> aliases;
 	std::vector<FString> formerPaths;
+	std::vector<FString> formerNames;
 	if (bRecord)
 	{
 		view.ForEachAlias(record.Record, [&] (const assets::SAssetId& Alias)
@@ -1310,6 +1591,11 @@ int32 RunExplain (CCommandletContext& Context)
 		{
 			Context.Print(FString::Format("  formerly  {}", ToDisplayText(path)));
 		}
+		view.ForEachFormerName(record.Record, [&] (FStringView Name, assets::EFormerNameSource Source, bool bResolves)
+		{
+			formerNames.emplace_back(Name);
+			Context.Print(FString::Format("  formerly  {} ({}{})", Name, assets::DescribeFormerNameSource(Source), bResolves ? "" : "; finds nothing or another asset, NAME003"));
+		});
 		Context.Print(FString::Format("  registry: {}, importer {}, id {{{}}}{}", TypeNameOf(view, record.Record), view.GetImporterName(record.Record),
 			record.Id.Guid.ToString(), meta.State == assets::EMetaState::PendingMeta ? " (provisional: no meta yet)" : ""));
 	}
@@ -1319,7 +1605,7 @@ int32 RunExplain (CCommandletContext& Context)
 	}
 	json.AddObjectArray("chain", chain).AddStringArray("notes", explanation.Notes).AddBool("record", bRecord)
 		.AddString("recordType", bRecord ? TypeNameOf(view, record.Record) : FStringView()).AddObject("meta", metaJson)
-		.AddStringArray("aliases", aliases).AddStringArray("formerPaths", formerPaths);
+		.AddStringArray("aliases", aliases).AddStringArray("formerPaths", formerPaths).AddStringArray("formerNames", formerNames);
 	Context.PrintJson(json);
 	return ExitSuccess;
 }
@@ -1996,6 +2282,208 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
 
+/**
+ * dump bundles <asset>: the bundles of a primary asset - each name its type declares, the direct members a package holds of
+ * it and the ones it leaves out - and what a request for that bundle would load besides the asset itself: the members, and
+ * for a member that is a primary asset its own members under the same name, breadth first (design §10.3).
+ */
+int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
+{
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "dump", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	assets::SCompiledQuery compiled;
+	assets::SRecordId record;
+	int32 exitCode = ExitSuccess;
+	if (!ResolveAsset(Context, "dump bundles", run.View(), assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record, exitCode))
+	{
+		return exitCode;
+	}
+	assets::SAssetData data;
+	(void)run.View().GetRecord(record, data);
+	const assets::CRegistryCatalog catalog(*run.Registry);
+	assets::SPrimaryAssetId primary;
+	if (!catalog.GetPrimaryId(data.Id64, primary))
+	{
+		return Context.Fail(ExitUsage, FString::Format("dump bundles: {} is no primary asset, so it has no bundles", data.MountPath));
+	}
+	FString primaryId;
+	primary.AppendText(primaryId);
+	const auto getName = [&catalog] (assets::SAssetId64 Id)
+	{
+		FString name;
+		catalog.GetDebugName(Id, name);
+		return name;
+	};
+	const std::span<const FString> bundles = assets::GetDeclaredBundles(data.Type);
+	Context.Print(FString::Format("{} ({}, {}): {} bundle(s)", ToDisplayText(data.MountPath), primaryId, assets::GetTypeName(data.Type),
+		bundles.size()));
+	for (const FString& bundle : bundles)
+	{
+		std::vector<FString> members;
+		std::vector<FString> omitted;
+		(void)catalog.ForEachBundleMember(data.Id64, bundle, [&] (assets::SAssetId64 Id) { members.push_back(getName(Id)); });
+		catalog.ForEachOmittedBundleMember(data.Id64, bundle, [&] (assets::SAssetId64 Id) { omitted.push_back(getName(Id)); });
+		std::vector<assets::SAssetId64> work { data.Id64 };
+		std::set<uint64> seen { data.Id64.Value };
+		std::vector<FString> expansion;
+		size_t direct = 0u;                 // the expansion begins with the asset's own members
+		for (size_t i = 0u; i < work.size(); ++i)
+		{
+			(void)catalog.ForEachBundleMember(work[i], bundle, [&] (assets::SAssetId64 Id)
+			{
+				if (seen.insert(Id.Value).second)
+				{
+					expansion.push_back(getName(Id));
+					work.push_back(Id);
+				}
+			});
+			direct = i == 0u ? expansion.size() : direct;
+		}
+		Context.Print(FString::Format("  {}: {} member(s), {} asset(s) in all", bundle, members.size(), expansion.size()));
+		for (size_t i = 0u; i < expansion.size(); ++i)
+		{
+			Context.Print(FString::Format("    {}{}", ToDisplayText(expansion[i]), i < direct ? "" : "  (through a member's own bundle)"));
+		}
+		for (const FString& member : omitted)
+		{
+			Context.Print(FString::Format("    {}  (left out of the package)", ToDisplayText(member)));
+		}
+		Context.PrintJson(CJsonObject().AddString("kind", "bundle").AddString("asset", data.MountPath).AddString("primaryId", primaryId)
+			.AddString("bundle", bundle).AddStringArray("members", members).AddStringArray("omitted", omitted).AddStringArray("expansion", expansion));
+	}
+	return ExitSuccess;
+}
+
+// A key as `dump types` prints it, and as JSON.
+void AddTypeKey (FString& Line, std::vector<CJsonObject>& Json, FStringView Name, assets::ETagType Type, bool bMultiValue, bool bCooked)
+{
+	Line.AppendFormat("{}{} {}{}{}", Line.IsEmpty() ? "" : ", ", Name, enum_::ToString(Type), bMultiValue ? "[]" : "", bCooked ? " cooked" : "");
+	Json.push_back(CJsonObject().AddString("name", Name).AddString("type", enum_::ToString(Type)).AddBool("multiValue", bMultiValue)
+		.AddBool("cooked", bCooked));
+}
+
+/**
+ * dump types [--cooked[=<target>]]: the types a record can have, each with its tag keys (the cooked ones marked), its primary
+ * alias and the bundles it declares. --cooked: what ships of them for that target instead - each type with a shipped record
+ * or a cooked key, how many assets and sub-assets of it ship and the keys a runtime query can name; then the row types of
+ * the shipped tables.
+ */
+int32 DumpTypes (CCommandletContext& Context)
+{
+	const bool bCooked = AsksForCooked(Context);
+	const std::optional<assets::ETarget> target = FindCookedTarget(Context, "dump types");
+	if (!target)
+	{
+		return ExitUsage;
+	}
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "dump", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	if (!bCooked)
+	{
+		const assets::SCookedKeys cookedKeys = assets::MakeCookedKeys(run.Registry->GetRules().GetCookedTags());
+		const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+		std::vector<reflect::TypeId> types;
+		for (uint32 t = 0u; t < registry.GetCount(); ++t)
+		{
+			const reflect::TypeId type = static_cast<reflect::TypeId>(t);
+			// A settings or a component type, or a struct inside another, is no record's.
+			if (assets::IsBoundRecordType(type) && (registry.Get(type)->Role == reflect::ETypeRole::TableRow
+				|| type == reflect::core_types::Get().Unknown || assets::GetDefaultAssetType(type) != assets::EAssetTypeIndex::Unknown))
+			{
+				types.push_back(type);
+			}
+		}
+		std::sort(types.begin(), types.end(), [] (reflect::TypeId A, reflect::TypeId B) { return assets::GetTypeName(A) < assets::GetTypeName(B); });
+		for (const reflect::TypeId type : types)
+		{
+			const std::vector<assets::SCookedKey>& cooked = cookedKeys.Types[type].Keys;
+			FString line;
+			std::vector<CJsonObject> keys;
+			for (const reflect::STagKeyInfo& key : assets::GetTagKeys(type))
+			{
+				AddTypeKey(line, keys, key.Name, key.Type, HasAnyFlags(key.Flags, assets::ETagFlags::MultiValue),
+					std::any_of(cooked.begin(), cooked.end(), [&key] (const assets::SCookedKey& Cooked) { return Cooked.Name == key.Name; }));
+			}
+			const bool bRow = registry.Get(type)->Role == reflect::ETypeRole::TableRow;
+			const FStringView alias = bRow ? FStringView() : assets::GetPrimaryAlias(assets::GetDefaultAssetType(type), type);
+			const std::span<const FString> bundles = assets::GetDeclaredBundles(type);
+			FString bundleNames;
+			for (const FString& bundle : bundles)
+			{
+				bundleNames += bundleNames.IsEmpty() ? "" : ", ";
+				bundleNames += bundle;
+			}
+			Context.Print(FString::Format("{}{}{}{}", assets::GetTypeName(type), bRow ? FString(", a row type")
+				: FString::Format(", {}", assets::CAssetTypeRegistry::Get().Get(assets::GetDefaultAssetType(type)).Name),
+				alias.IsEmpty() ? FString() : FString::Format(", alias {}", alias), bundles.empty() ? FString() : FString::Format(", bundles {}", bundleNames)));
+			Context.Print(FString::Format("  {}", line.IsEmpty() ? FString("no keys") : line));
+			Context.PrintJson(CJsonObject().AddString("kind", "type").AddString("name", assets::GetTypeName(type)).AddBool("row", bRow).AddString("alias", alias)
+				.AddStringArray("bundles", std::vector<FString>(bundles.begin(), bundles.end())).AddObjectArray("keys", keys));
+		}
+		Context.Print(FString::Format("{} type(s)", types.size()));
+		return ExitSuccess;
+	}
+
+	SCookedQueries cooked;
+	const int32 exitCode = MakeCookedQueries(Context, "dump types", *run.Registry, *target, cooked);
+	if (cooked.Catalog == nullptr)
+	{
+		return exitCode;
+	}
+	const assets::SCatalogView& view = cooked.Data.View;
+	const auto print = [&] (const assets::SCatalogTable& Table, FStringView Kind, FStringView Counted, size_t Assets, size_t Others, bool bKeys)
+	{
+		FString line;
+		std::vector<CJsonObject> keys;
+		for (const assets::SCatalogColumn& column : Table.Columns)
+		{
+			AddTypeKey(line, keys, column.Name, column.Type, column.bMultiValue, false);
+		}
+		const FStringView name = Table.Type != reflect::InvalidTypeId ? assets::GetTypeName(Table.Type) : FStringView("no row type");
+		Context.Print(FString::Format("{}: {}", name, Counted));
+		Context.Print(FString::Format("  {}", bKeys ? line : FString("row keys not cooked: no runtime query reads them (meta::CookRowTags)")));
+		Context.PrintJson(CJsonObject().AddString("kind", Kind).AddString("name", name).AddUInt(Kind == "rowType" ? "tables" : "assets", Assets)
+			.AddUInt(Kind == "rowType" ? "rows" : "subAssets", Others).AddObjectArray("keys", keys));
+	};
+	Context.Print(FString::Format("What ships for {}:", assets::GetTargetDesc(*target).Name));
+	for (const assets::SCatalogTable& table : view.Types)
+	{
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(table.Type);
+		if (info != nullptr && info->Role == reflect::ETypeRole::TableRow)
+		{
+			continue;   // its rows are its tables'
+		}
+		size_t subAssets = 0u;
+		for (const uint64 word : table.SubAssets)
+		{
+			subAssets += static_cast<size_t>(std::popcount(word));
+		}
+		print(table, "type", FString::Format("{} asset(s), {} sub-asset(s)", table.Ids.size() - subAssets, subAssets), table.Ids.size() - subAssets,
+			subAssets, true);
+	}
+	std::map<FString, std::vector<const assets::SCatalogTable*>> rowTypes;   // by name
+	for (const assets::SCatalogTable& table : view.Rows)
+	{
+		rowTypes[table.Type != reflect::InvalidTypeId ? FString(assets::GetTypeName(table.Type)) : FString()].push_back(&table);
+	}
+	for (const auto& [name, tables] : rowTypes)
+	{
+		size_t rows = 0u;
+		for (const assets::SCatalogTable* table : tables)
+		{
+			rows += table->Ids.size();
+		}
+		print(*tables.front(), "rowType", FString::Format("{} row(s) of {} table(s)", rows, tables.size()), tables.size(), rows, tables.front()->bRowColumns);
+	}
+	return exitCode;
+}
+
 // dump cooked-registry <file>: CCookedRegistry::DumpText, and whether this executable would mount it.
 int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 {
@@ -2060,7 +2548,9 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * (mesh, then materials in Assimp order, each named by the registry) through ReadCookedModel - a
  * loose cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
  * (CCookedRegistry::DumpText: raw records marked with their mount paths) with whether this executable would mount it.
- * Exit 1 when a chunk does not match its hash or the file is no cooked registry.
+ * dump bundles <asset> (DumpBundles) and dump types [--cooked[=<target>]] (DumpTypes): a primary asset's bundles, and the
+ * record types with their keys or what ships of them.
+ * Exit 1 when a chunk does not match its hash, the file is no cooked registry, or a shipped record is not settled.
  */
 int32 RunDump (CCommandletContext& Context)
 {
@@ -2077,10 +2567,18 @@ int32 RunDump (CCommandletContext& Context)
 	{
 		return DumpCookedRegistry(Context, Context.Arguments[1].View());
 	}
+	if (Context.Arguments.size() == 2u && kind.Equals<ESearchCase::IgnoreCaseAscii>("bundles"))
+	{
+		return DumpBundles(Context, Context.Arguments[1].View());
+	}
+	if (Context.Arguments.size() == 1u && kind.Equals<ESearchCase::IgnoreCaseAscii>("types"))
+	{
+		return DumpTypes(Context);
+	}
 	if (Context.Arguments.size() != 1u || !kind.Equals<ESearchCase::IgnoreCaseAscii>("registry"))
 	{
-		return Context.Fail(ExitUsage, "dump: takes registry [--text|--json] [--mount=<name>,...], asset <asset> [--target=<T>], chunk <file> or "
-			"cooked-registry <file>");
+		return Context.Fail(ExitUsage, "dump: takes registry [--text|--json] [--mount=<name>,...], asset <asset> [--target=<T>], chunk <file>, "
+			"cooked-registry <file>, bundles <asset> or types [--cooked[=<target>]]");
 	}
 	if (Context.HasOption("text") && Context.bJson)
 	{

@@ -281,6 +281,8 @@ public:
 	[[nodiscard]] const STypeInfo* Get (TypeId Type) const noexcept;
 	[[nodiscard]] bool IsBound (TypeId Type) const noexcept;
 	[[nodiscard]] uint32 GetCount () const noexcept;
+	// Moves with every Finalize and every ReleaseModule: what was derived from the types is current while it is the same.
+	[[nodiscard]] uint32 GetGeneration () const noexcept;
 	// Main thread, lazily constructed (CRT memory, aligned); null for an unbound type or one that cannot be constructed.
 	// Destroyed when its module is released.
 	[[nodiscard]] const void* GetDefaultInstance (TypeId Type);
