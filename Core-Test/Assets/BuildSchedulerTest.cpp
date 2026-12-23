@@ -10,9 +10,10 @@
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
 // too, and cancelling every request starts none of the steps it cancels; a run that ignores its cancel drains: until it
 // has returned no new step of its key runs beside it, it holds its place under the limit, and a wait until nothing runs
-// waits for it; a run that no worker has started gives its place under the limit to a step the pool would start before it,
-// goes to the pool again when its step is raised, and is never stopped for a more urgent one once it has started; what is
-// handed to the pool while it drains runs once the drain is over; every
+// waits for it; a run that no worker has started gives its place under the limit to a more urgent step that the pool would
+// start before it, and goes to the pool again when its step is raised (neither with jobs::ECommitOrder::Sequence), and is
+// never stopped for a more urgent one once it has started; what is handed to the pool while it drains runs once the drain
+// is over; every
 // request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
@@ -2573,6 +2574,48 @@ TEST(BuildSchedulerTest, InSequenceOrderAReturnedStepKeepsItsPlaceUntilItsTurn)
 	gate.Open();
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
 	EXPECT_EQ(log.Count("c"), 1u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+/**
+ * With jobs::ECommitOrder::Sequence no run is taken back from the pool either: whether a worker has started it depends on
+ * the workers' speed, and the order in which a cook starts its builds and its tools' exports must not. A more urgent step
+ * waits for its place, and a run keeps the turn it got in the pool when its step is raised. Seen failing with the take-back
+ * allowed for a place (the tool step went first) and for a raise (the run went ahead of the pool's Normal work).
+ */
+TEST(BuildSchedulerTest, InSequenceOrderNoRunIsTakenBackFromThePool)
+{
+	constexpr uint32 FillerCount = 8u;
+	SStubbornGate busy;
+	SFillers fillers;
+	std::atomic<uint32> fillersAtCook = ~0u;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	pool.SetCommitOrder(jobs::ECommitOrder::Sequence);
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	OccupyWorkers(pool, busy);
+	fillers.bGo.store(true);
+	fillers.Submit(pool, FillerCount);
+	const uint64 cook = scheduler.Request(MakeStep("cook", [&] (CBuildStepContext& Context)
+	{
+		fillersAtCook.store(fillers.Done.load());
+		log.Add(Context.GetKey());
+		return SBuildStepResult::Success();
+	}), EBuildPriority::Cook, outcomes.Collect());
+	SBuildStep tool = MakeStep("tool", QuickStep(log));
+	tool.Admission = SBuildAdmission { FString("tool:Fake"), 1u };
+	scheduler.Request(std::move(tool), EBuildPriority::Background, outcomes.Collect());
+	EXPECT_EQ(scheduler.FindStepState("cook"), EBuildStepState::Running);
+	EXPECT_EQ(scheduler.FindStepState("tool"), EBuildStepState::Queued);
+	EXPECT_TRUE(scheduler.Escalate(cook, EBuildPriority::Escalated));
+
+	busy.bOpen.store(true);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Get(), (std::vector<FString> { "cook", "tool" }));
+	EXPECT_EQ(fillersAtCook.load(), FillerCount) << "the raised run left its turn in the pool";
 	EXPECT_TRUE(scheduler.IsIdle());
 }
 

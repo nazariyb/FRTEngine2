@@ -493,7 +493,7 @@ void CBuildScheduler::Raise (uint64 Id, EBuildPriority Priority, uint64 Sequence
 		Enqueue(*node);
 	}
 	else if (node->State == EBuildStepState::Running && node->Run != nullptr && ToWorkPriority(Priority) < node->Run->WorkPriority
-		&& TakeBack(*node))
+		&& CommitOrder == jobs::ECommitOrder::Completion && TakeBack(*node))
 	{
 		// Its run still waited in the pool, in the queue of the priority it had (see The limit in the class comment). A step
 		// with no run has just returned: the resolver, asked for a step it needs, may raise it (HandleNeed).
@@ -603,6 +603,10 @@ void CBuildScheduler::Admit ()
 		const bool bFull = InFlight >= MaxInFlight;
 		if (bFull)
 		{
+			if (CommitOrder == jobs::ECommitOrder::Sequence)
+			{
+				break;   // whether a worker has started a run is a matter of speed: the order must not depend on it
+			}
 			// Only the least urgent run that waits in the pool can give this step a place (see The limit).
 			if (std::exchange(bLook, false))
 			{
