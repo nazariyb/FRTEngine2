@@ -71,8 +71,8 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
 	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags.push_back(STagDecl { "Actions", STagValue::FromName("Jump") });
-	map.Tags.push_back(STagDecl { "Actions", STagValue::FromName("Fire") });
+	map.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName("Jump") });
+	map.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName("Fire") });
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	delta.RecordUpserts.push_back(std::move(map));
@@ -137,7 +137,7 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	// MultiValue Name tags keep every value.
 	const SRecordId mapRecord = FindRecord(view, "/Project/Input/Map.frtinputmap");
 	std::vector<FString> actions;
-	view.ForEachTagValue(mapRecord, "Actions", [&] (const STagValue& Value) { actions.push_back(Value.Text); });
+	view.ForEachTagValue(mapRecord, "Actions.Name", [&] (const STagValue& Value) { actions.push_back(Value.Text); });
 	EXPECT_EQ(actions, (std::vector<FString> { "Jump", "Fire" }));
 	ASSERT_TRUE(view.GetRecord(mapRecord, data));
 	EXPECT_EQ(data.Name, "Map");
@@ -833,7 +833,7 @@ SRecordUpsert MakeInputMap (std::initializer_list<FStringView> Actions)
 	SRecordUpsert record = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	for (const FStringView action : Actions)
 	{
-		record.Tags.push_back(STagDecl { "Actions", STagValue::FromName(action) });
+		record.Tags.push_back(STagDecl { "Actions.Name", STagValue::FromName(action) });
 	}
 	return record;
 }
@@ -948,7 +948,7 @@ TEST(RegistryStoreTest, ACompactionReclaimsDeadRowsAndPoolsAndRenumbersSubEntrie
 	EXPECT_EQ(view.Find(data.Id64), body);
 	EXPECT_EQ(view.Find(data.Id), body);
 	std::vector<FString> actions;
-	view.ForEachTagValue(FindRecord(view, "/Project/Input/Map.frtinputmap"), "Actions",
+	view.ForEachTagValue(FindRecord(view, "/Project/Input/Map.frtinputmap"), "Actions.Name",
 		[&] (const STagValue& Value) { actions.push_back(Value.Text); });
 	EXPECT_EQ(actions, (std::vector<FString> { "Jump", "Action10" }));
 
@@ -1696,7 +1696,7 @@ SRegistryDelta MakeRichContent ()
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
 	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
-	map.Tags = { STagDecl { "Actions", STagValue::FromName("Jump") }, STagDecl { "Actions", STagValue::FromName("Fire") } };
+	map.Tags = { STagDecl { "Actions.Name", STagValue::FromName("Jump") }, STagDecl { "Actions.Name", STagValue::FromName("Fire") } };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	delta.RecordUpserts.push_back(std::move(map));
