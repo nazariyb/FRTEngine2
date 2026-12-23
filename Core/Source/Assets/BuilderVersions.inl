@@ -34,17 +34,21 @@ FRT_BUILDER("Shader.Dxil", "6356584acd9c41a18b7b695fe38ea7e2", "3afe533586cc96fe
 	"Core/Source/Graphics/Render/RHI/ShaderCache.*;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
-// frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6).
+// frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6), written
+// through the one container codec: its writer, its little-endian encoding and its type ids.
 FRT_BUILDER("Raw", "519a1b62d6604ec58ff6b19abb540b04", "26a9ca8e77df3fd5",
-	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*")
+	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*")
 
 // frt.DataAsset documents (M6 piece H6): the cooked payload in descriptor order, inline in its §11.3 Header. The sources
-// are everything a document's bytes pass through on their way to the payload: the builder and the cooked container, the
-// YAML parser and the text decoding, the upgraders and the tree edit, the tree <-> cooked walkers with their per-kind
-// encoders, scalar conversions, reference reader and custom value types, the defaults tree (the C++ defaults layer) and
-// the asset ids.
+// are everything a document's bytes pass through on their way to the payload: the builder and the cooked container
+// (CookedContainer's data chunk and import table over CookedLayout's writer), the YAML parser and the text decoding, the
+// upgraders and the tree edit, the tree <-> cooked walkers with their per-kind encoders, scalar conversions, reference
+// reader and custom value types, the defaults tree (the C++ defaults layer) and the asset ids.
 FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
@@ -69,6 +73,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
 	"Core/Source/Reflect/Csv.cpp;"
 	"Core/Source/Assets/Meta/MetaPaths.h;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
@@ -102,6 +107,7 @@ FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 	"Core/Source/Graphics/SColor.*;"
 	"Core/Source/Reflect/CanonicalEmitter.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
 	"Core/Source/Reflect/TreeWalkers.cpp;"
 	"Core/Source/Reflect/CookedWriter.*;"
