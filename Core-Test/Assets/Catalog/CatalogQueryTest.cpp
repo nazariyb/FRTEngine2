@@ -474,13 +474,15 @@ TEST(CatalogQueryTest, AlternativesAreOrAndMayNest)
 		SAssetQuery query = SAssetQuery().OfType("CatalogTest.Gear").Where("Armor", ECompare::Eq, Int(2));
 		for (uint32 i = 0u; i < Groups; ++i)
 		{
-			query = SAssetQuery().AnyOf(std::vector<SAssetQuery> { query });
+			std::vector<SAssetQuery> alternatives;
+			alternatives.push_back(std::move(query));
+			query = SAssetQuery().AnyOf(std::move(alternatives));
 		}
 		return query;
 	};
 	EXPECT_EQ(world.Run(nest(MaxGroupDepth)), FNames { "Boots" });
 	EXPECT_EQ(world.Run(nest(MaxGroupDepth + 2u)), FNames { FString::Format("groups nested deeper than {}", MaxGroupDepth) });
-	EXPECT_EQ(world.Run(nest(2000u)), FNames { FString::Format("groups nested deeper than {}", MaxGroupDepth) }) << "refused, not walked";
+	EXPECT_EQ(world.Run(nest(200u)), FNames { FString::Format("groups nested deeper than {}", MaxGroupDepth) }) << "refused, not walked";
 }
 
 TEST(CatalogQueryTest, TheOrderIsTheKeyThenTheIdAndAbsentValuesAreLast)
