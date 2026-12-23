@@ -137,6 +137,7 @@ public:
 			MakeRowTable(table, Out.Rows.emplace_back());
 		}
 		Out.WholeStringBytes = Out.Strings.size();
+		SortErrors();
 		Finish();
 	}
 
@@ -203,6 +204,7 @@ public:
 			MakeRowTable(table, Out.Rows.emplace_back());
 		}
 		std::sort(Out.Rows.begin(), Out.Rows.end(), [] (const SCatalogTableData& A, const SCatalogTableData& B) { return A.Owner < B.Owner; });
+		SortErrors();
 		if (bTouched || !TableAssets.empty())
 		{
 			Finish();
@@ -322,6 +324,15 @@ private:
 		error.Severity = ESeverity::Error;
 		error.Subject = FString(MountPath);
 		error.Message = FString::Format("{} cannot go into the runtime queries' view: {}", MountPath, Why);
+	}
+
+	// Not in the order the files were visited in, which a compaction and a restart change.
+	void SortErrors ()
+	{
+		std::sort(Out.Errors.begin(), Out.Errors.end(), [] (const SCatalogViewData::SError& A, const SCatalogViewData::SError& B)
+		{
+			return A.Diagnostic.Subject != B.Diagnostic.Subject ? A.Diagnostic.Subject < B.Diagnostic.Subject : A.Diagnostic.Message < B.Diagnostic.Message;
+		});
 	}
 
 	// ---- Text ----

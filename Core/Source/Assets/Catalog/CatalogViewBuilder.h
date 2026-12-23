@@ -105,7 +105,7 @@ struct SCatalogViewData
 	std::vector<SCatalogTableData> Types;   // by type name
 	std::vector<SCatalogTableData> Rows;    // by Owner
 	std::vector<char> Strings;
-	std::vector<SError> Errors;             // empty: every record was settled
+	std::vector<SError> Errors;             // by subject, then message; empty: every record was settled
 	SCatalogView View;                      // into the above; Revision: the registry's when a table was last made
 
 	// The tables made so far, whole and by UpdateCatalogView.

@@ -547,7 +547,7 @@ TEST(CatalogViewBuilderTest, AViewBroughtUpToDateAfterAnyCommitsIsTheOneAWholeBu
 		SCatalogViewData whole;
 		world.Build(whole);
 		ASSERT_EQ(Describe(data.View), Describe(whole.View)) << "commit " << commit;
-		std::vector<FString> errors;
+		std::vector<FString> errors;             // in one order, whichever commit found them
 		std::vector<FString> wholeErrors;
 		for (const SCatalogViewData::SError& error : data.Errors)
 		{
@@ -557,8 +557,6 @@ TEST(CatalogViewBuilderTest, AViewBroughtUpToDateAfterAnyCommitsIsTheOneAWholeBu
 		{
 			wholeErrors.push_back(error.Diagnostic.Message);
 		}
-		std::sort(errors.begin(), errors.end());
-		std::sort(wholeErrors.begin(), wholeErrors.end());
 		ASSERT_EQ(errors, wholeErrors) << "commit " << commit;
 		EXPECT_LE(data.Strings.size(), whole.Strings.size() * 2u + 128u * 1024u) << "the strings of tables that are gone do not pile up";
 	}
