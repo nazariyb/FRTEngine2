@@ -724,11 +724,19 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 	uint32 ran = 0u;
 	for (SReady& entry : ready)
 	{
-		for (TUniqueFunction<void (CStreamableHandle&)>& callback : entry.Callbacks)
+		for (auto callback = entry.Callbacks.begin(); callback != entry.Callbacks.end(); ++callback)
 		{
-			if (FindRequest(entry.Index, entry.Generation) == nullptr)
+			SRequest* const request = FindRequest(entry.Index, entry.Generation);
+			if (request == nullptr)
 			{
 				break;   // released or cancelled by an earlier callback: its pending callbacks are dropped
+			}
+			if (!request->IsComplete())
+			{
+				// An earlier callback changed its bundles and the new part still loads: the rest wait for that, ahead of any
+				// registered since.
+				request->Callbacks.insert(request->Callbacks.begin(), std::make_move_iterator(callback), std::make_move_iterator(entry.Callbacks.end()));
+				break;
 			}
 			++ran;
 			// The request's handle, borrowed: what the callback does to it acts on the request; afterwards the borrowed
@@ -736,7 +744,7 @@ uint32 CStreamableManager::SImpl::RunCallbacks ()
 			CStreamableHandle borrowed;
 			borrowed.Index = entry.Index;
 			borrowed.Generation = entry.Generation;
-			callback(borrowed);
+			(*callback)(borrowed);
 			if (borrowed.Index == entry.Index && borrowed.Generation == entry.Generation)
 			{
 				borrowed.Index = 0u;

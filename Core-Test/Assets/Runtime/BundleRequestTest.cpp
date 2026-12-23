@@ -977,6 +977,50 @@ TEST(BundleRequest, WhatAnEarlierChangeAddedIsWaitedForToo)
 	}
 }
 
+// The first of three callbacks adds a bundle: the others wait for the request to be complete again, before the one registered
+// meanwhile. A change that leaves the request complete holds nobody up.
+TEST(BundleRequest, ACallbackAfterOneThatChangedTheRequestWaitsForTheNewPart)
+{
+	CBundleWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+	AddRifle(world);
+	CStreamableHandle handle = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
+	ASSERT_TRUE(world.FinishByHand(handle));
+	std::vector<uint32> ran;
+	const auto later = [&] (uint32 Number)
+	{
+		return [&, Number] (CStreamableHandle& Handle)
+		{
+			ran.push_back(Number);
+			EXPECT_TRUE(Handle.IsComplete()) << Number;
+			EXPECT_EQ(world.StateOf(4u), EAssetState::Ready) << Number;
+		};
+	};
+	handle.OnComplete([&] (CStreamableHandle& Handle)
+	{
+		ran.push_back(1u);
+		world.Manager.ChangeBundles(Handle, { "World" }, {});
+		Handle.OnComplete(later(4u));
+	});
+	handle.OnComplete(later(2u));
+	handle.OnComplete(later(3u));
+	world.World.Pump();
+	world.World.Pump();
+	EXPECT_EQ(ran, (std::vector<uint32> { 1u }));
+	EXPECT_FALSE(handle.IsComplete());
+	ASSERT_TRUE(world.FinishByHand(handle));
+	world.World.Pump();
+	EXPECT_EQ(ran, (std::vector<uint32> { 1u, 2u, 3u, 4u }));
+
+	handle.OnComplete([&] (CStreamableHandle& Handle)
+	{
+		ran.push_back(5u);
+		world.Manager.ChangeBundles(Handle, {}, { "UI" });
+	});
+	handle.OnComplete(later(6u));
+	world.World.Pump();
+	EXPECT_EQ(ran, (std::vector<uint32> { 1u, 2u, 3u, 4u, 5u, 6u }));
+}
+
 TEST(BundleRequest, AChangeThatChangesNothingIsNone)
 {
 	CBundleWorld world;
