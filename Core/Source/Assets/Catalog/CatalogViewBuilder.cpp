@@ -46,23 +46,6 @@ constexpr uint32 NoOffset = ~0u;
 	return Type == ETagType::Name || Type == ETagType::String;
 }
 
-/**
- * The row type of a shipped table: its first row's. A table without rows has none that the registry's sub-entries tell, so
- * this must return the row type the table was read with once the registry stores it.
- */
-[[nodiscard]] reflect::TypeId GetTableRowType (const SRegistryTables& Tables, uint32 AssetRow) noexcept
-{
-	const uint32 first = Tables.Assets.FirstSub[AssetRow];
-	for (uint32 i = 0u; i < Tables.Assets.NumSubs[AssetRow]; ++i)
-	{
-		if (!Tables.Names.Get(Tables.SubEntries.Key[first + i]).Contains(':'))
-		{
-			return Tables.SubEntries.Type[first + i];
-		}
-	}
-	return reflect::InvalidTypeId;
-}
-
 // A row to be: an asset (or a table's row) and where the registry has it.
 struct SRow
 {
@@ -545,7 +528,8 @@ private:
 
 	void MakeRowTable (const SRow& Asset, SCatalogTableData& Table)
 	{
-		Table.Type = GetTableRowType(Tables, Asset.Asset);
+		// The one its file declares, rows or none; invalid while no such type is registered here.
+		Table.Type = Tables.Assets.RowType[Asset.Asset];
 		Table.Owner = SAssetId64 { Asset.Id };
 		Table.bRowColumns = CooksRows(Table.Type);
 		std::vector<SRow> rows;

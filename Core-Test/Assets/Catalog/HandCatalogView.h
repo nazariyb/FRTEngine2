@@ -35,7 +35,7 @@ public:
 		FString Name;
 		FValues Values;
 		bool bSubAsset = false;
-		FString PrimaryName;
+		FString PrimaryName;                // empty: its Name, as a real view has it
 	};
 
 	// One value of each kind that has no maker in STagValue.
@@ -216,7 +216,7 @@ private:
 			add("$Name", assets::ETagType::Name, false, [&] (const SAsset& Row) { return text(Row.Name); });
 			if (Table.RowType == reflect::InvalidTypeId && !assets::GetPrimaryAlias(assets::GetDefaultAssetType(Type), Type).IsEmpty())
 			{
-				add("$PrimaryName", assets::ETagType::Name, false, [&] (const SAsset& Row) { return text(Row.PrimaryName); });
+				add("$PrimaryName", assets::ETagType::Name, false, [&] (const SAsset& Row) { return text(Row.PrimaryName.IsEmpty() ? Row.Name : Row.PrimaryName); });
 			}
 			for (const reflect::STagKeyInfo& key : assets::GetTagKeys(Type))
 			{

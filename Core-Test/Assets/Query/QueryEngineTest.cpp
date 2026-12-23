@@ -297,6 +297,27 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 	EXPECT_EQ(Query(View(), byId), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 }
 
+TEST_F(QueryEngineTest, PrimaryNameIsWhatThePrimaryDirectoryCallsTheAsset)
+{
+	SRegistryDelta delta;
+	for (const FStringView path : { FStringView("/Project/Data/Loot.frt"), FStringView("/Project/Data/Drops.frt") })
+	{
+		delta.FileUpserts.push_back(MakeFile(path, 10u));
+		delta.RecordUpserts.push_back(MakeRecord(path, reflect::core_types::Get().DataTable, "Document"));
+	}
+	delta.RecordUpserts.back().PrimaryName = "Spoils";
+	delta.RecordUpserts.front().SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Gold"), reflect::core_types::Get().Unknown, ERecordFlags::None, {} });
+	Store.Commit(std::move(delta));
+	EXPECT_EQ(Query(View(), "$PrimaryName=loot"), List({ "/Project/Data/Loot.frt" })) << "no name of its own: its file's stem";
+	EXPECT_EQ(Query(View(), "$PrimaryName=Spoils"), List({ "/Project/Data/Drops.frt" }));
+	EXPECT_TRUE(Query(View(), "$PrimaryName=Drops").empty());
+	EXPECT_TRUE(Query(View(), "$PrimaryName=T_Rock").empty()) << "a texture is no primary asset";
+	SAssetQuery all;
+	(void)all.Scope(ERecordScope::All).Where("$PrimaryName", ECompare::Exists).OrderBy("$PrimaryName");
+	EXPECT_EQ(Query(View(), all), List({ "/Project/Input/IMC_Default.frtinputmap", "/Project/Data/Loot.frt", "/Project/Data/Drops.frt" }))
+		<< "in the names' order, and no row among them";
+}
+
 TEST_F(QueryEngineTest, NamedTargetsMustBeUnique)
 {
 	const SDiagnostic ambiguous = QueryError(View(), "type:Material ref:Readme");

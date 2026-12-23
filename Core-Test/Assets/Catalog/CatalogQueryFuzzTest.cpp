@@ -142,7 +142,10 @@ public:
 		{
 			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Relics/R{:03}.frt", i), Types.Relic);
 			record.Flags |= ERecordFlags::Primary;
-			record.PrimaryName = FString::Format("{}_{:03}", PickOne(random, { FStringView("Relic"), FStringView("relic"), FStringView("Idol") }), i);
+			// Every fifth has no name of its own: it is called what its file is.
+			const FString name = i % 5u == 0u ? FString::Format("R{:03}", i)
+				: FString::Format("{}_{:03}", PickOne(random, { FStringView("Relic"), FStringView("relic"), FStringView("Idol") }), i);
+			record.PrimaryName = i % 5u == 0u ? FString() : name;
 			if (Chance(random, 90u))
 			{
 				record.Tags.push_back({ "Title", STagValue::FromString(PickOne(random, Texts)) });
@@ -164,7 +167,7 @@ public:
 			}
 			record.Tags.push_back(EnumTag("Element", Pick(random, 3u)));
 			record.Tags.push_back({ "Secret", STagValue::FromInt64(static_cast<int64>(i)) });
-			Catalog.AddPrimary("TestRelic", record.PrimaryName, MakeId(record.FileMountPath));
+			Catalog.AddPrimary("TestRelic", name, MakeId(record.FileMountPath));
 		}
 		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
 		for (uint32 i = 0u; i < TextureCount; ++i)
@@ -194,8 +197,9 @@ public:
 		{
 			SRecordUpsert& record = Add(delta, random, FString::Format("/Project/Tables/Table{:02}.frt", t), core.DataTable);
 			record.Flags |= ERecordFlags::Primary;
-			record.PrimaryName = FString::Format("Table{:02}", t);
-			Catalog.AddPrimary("DataTable", record.PrimaryName, MakeId(record.FileMountPath));
+			const FString name = FString::Format("Table{:02}", t);
+			record.PrimaryName = t % 2u == 0u ? FString() : name;
+			Catalog.AddPrimary("DataTable", name, MakeId(record.FileMountPath));
 			for (uint32 r = 0u; r < RowsPerTable; ++r)
 			{
 				const FString key = FString::Format("{}_{:03}", r % 5u == 0u ? "row" : "Row", r);
@@ -353,7 +357,7 @@ constexpr FStringLiteral AssetTypes[] = { "CatalogTest.Gear", "CatalogTest.Helme
 		if (Key.Name == FStringView("$Name") || Key.Name == FStringView("$PrimaryName"))
 		{
 			return literal(PickOne(Random, { FStringView("gear_007"), FStringView("GEAR_010"), FStringView("relic_"), FStringView("Idol"),
-				FStringView("row_1"), FStringView("Table03"), FStringView("H0") }));
+				FStringView("row_1"), FStringView("Table03"), FStringView("H0"), FStringView("r01"), FStringView("R020"), FStringView("table04") }));
 		}
 		if (Key.Name == FStringView("$Labels"))
 		{

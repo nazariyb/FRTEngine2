@@ -1,6 +1,7 @@
 // BuildCatalogView and UpdateCatalogView (Assets/Catalog/CatalogViewBuilder.h; design §10.6) over hand-made registry stores:
 // which keys a table has, that its cells are the registry's values (references by the id their target has now, text once and
-// folded), what is an error, what a table of rows whose type cooks no tags still tells, and that a view brought up to date
+// folded, a primary asset's name by the registry's one rule), that a data table without rows still has its row type, what is
+// an error, what a table of rows whose type cooks no tags still tells, and that a view brought up to date
 // after commits is the one a whole build makes, with the tables of the touched types alone made again.
 #include <gtest/gtest.h>
 
@@ -263,6 +264,7 @@ TEST(CatalogViewBuilderTest, CellsAreTheRegistrysValuesAndAReferenceIsTheIdItsTa
 	const SCatalogColumn& holder = *FindCatalogColumn(relics, "Holder");
 	EXPECT_EQ(holder.Cells[*FindCatalogRow(relics, crown)], boots) << "the former id is the asset's own: what a package compares";
 	EXPECT_EQ(ReadValue(view, relics, IdOf("/Project/Shard.frt").Value, "Traits"), "absent");
+	EXPECT_EQ(ReadValue(view, relics, IdOf("/Project/Shard.frt").Value, "$PrimaryName"), "Shard") << "no name of its own: its file's stem";
 }
 
 TEST(CatalogViewBuilderTest, OnlyWhatTheCookShipsIsInTheTables)
@@ -304,12 +306,13 @@ TEST(CatalogViewBuilderTest, ARowTableHasItsIdsItsRowTypeAndTheKeysThatDoNotName
 	SRecordUpsert& plain = CViewWorld::Add(delta, "/Project/Plain.frt", table);
 	plain.SubEntries.push_back(SSubEntryDecl { "Low", MakeRowId("Low"), world.Types.PlainRow, ERecordFlags::None, { Int("Points", 1) } });
 	plain.SubEntries.push_back(SSubEntryDecl { "High", 88u, world.Types.PlainRow, ERecordFlags::None, { Int("Points", 2) } });
-	CViewWorld::Add(delta, "/Project/Empty.frt", table);
+	CViewWorld::Add(delta, "/Project/Empty.frt", table).RowType = world.Types.StatRow;
+	CViewWorld::Add(delta, "/Project/Untyped.frt", table);
 	world.Store.Commit(std::move(delta));
 	SCatalogViewData data;
 	world.Build(data);
 	const SCatalogView& view = data.View;
-	ASSERT_EQ(view.Rows.size(), 3u) << "every shipped table has one, rows or not";
+	ASSERT_EQ(view.Rows.size(), 4u) << "every shipped table has one, rows or not";
 	EXPECT_TRUE(std::is_sorted(view.Rows.begin(), view.Rows.end(), [] (const SCatalogTable& A, const SCatalogTable& B) { return A.Owner < B.Owner; }));
 
 	const SCatalogTable& statRows = *FindCatalogRowTable(view, IdOf("/Project/Stats.frt"));
@@ -330,6 +333,14 @@ TEST(CatalogViewBuilderTest, ARowTableHasItsIdsItsRowTypeAndTheKeysThatDoNotName
 	ASSERT_EQ(plainRows.KeyIds.size(), 1u);
 	EXPECT_EQ(plainRows.KeyIds[0].KeyHash, MakeRowId("High"));
 	EXPECT_EQ(plainRows.KeyIds[0].RowId, 88u);
+
+	// Without rows, the type its file declares: a query on that type has the table in it, and its keys are its type's.
+	const SCatalogTable& emptyRows = *FindCatalogRowTable(view, IdOf("/Project/Empty.frt"));
+	EXPECT_EQ(emptyRows.Type, world.Types.StatRow);
+	EXPECT_TRUE(emptyRows.bRowColumns);
+	EXPECT_EQ(JoinColumns(emptyRows), "$Name Points Ratio Title Gear");
+	EXPECT_TRUE(emptyRows.Ids.empty());
+	EXPECT_EQ(FindCatalogRowTable(view, IdOf("/Project/Untyped.frt"))->Type, reflect::InvalidTypeId) << "no row type is registered for it";
 }
 
 TEST(CatalogViewBuilderTest, ARecordWhoseComputedTagsArePendingIsAnErrorThatNamesIt)

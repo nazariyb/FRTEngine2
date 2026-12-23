@@ -924,8 +924,8 @@ struct SCell
 };
 
 /**
- * Visit(const SCell&) for each value of a system column of a record (none when absent: $PrimaryName without a
- * primary name, $Labels without labels). Scratch holds composed text ($Path of a sub-entry).
+ * Visit(const SCell&) for each value of a system column of a record (none when absent: $PrimaryName of an asset that is
+ * not primary, $Labels without labels). Scratch holds composed text ($Path of a sub-entry).
  */
 template <typename TVisit>
 void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, const SRowContext& Context, ESystemColumn Column,
@@ -1005,9 +1005,10 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 		return;
 	case ESystemColumn::PrimaryName:
 	{
-		const uint32 name = Context.Sub == InvalidRow ? Tables.Assets.PrimaryName[Context.Asset] : InvalidRow;
-		if (name != InvalidRow)
+		// What Alias:Name finds the asset by now (GetPrimaryName's rule), as in a package.
+		if (Context.Sub == InvalidRow && !GetPrimaryAlias(Tables.Assets.AssetType[Context.Asset], Tables.Assets.Type[Context.Asset]).IsEmpty())
 		{
+			const uint32 name = GetPrimaryNameId(Tables, Context.Asset);
 			cell.Text = bFolded ? Tables.Names.GetFolded(name) : Tables.Names.Get(name);
 			Visit(cell);
 		}
