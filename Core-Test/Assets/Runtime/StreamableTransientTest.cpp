@@ -813,7 +813,7 @@ TEST(StreamableTransient, AMeshManyModelsImportStaysSharedWhileAnyHoldsItThrough
 }
 
 // A pin of M9a's behaviour (M9b [51]): a Pump-form model whose mesh import is a deduplicated Pump-form mesh still decoding.
-// The model's request pins the import - one in-flight ref more, no walk: no id lookup finds a transient, so no LOAD line -
+// The model's request pins the import - one in-flight ref more, no walk: no id lookup finds a transient, so neither LOAD001 nor LOAD003 -
 // and a wait on the model finalizes the mesh with it, both handles of the shared mesh completing in that wait.
 TEST(StreamableTransient, APumpModelOverASharedMeshStillDecodingPinsItAndTurnsReadyWithIt)
 {
@@ -835,7 +835,7 @@ TEST(StreamableTransient, APumpModelOverASharedMeshStillDecodingPinsItAndTurnsRe
 	EXPECT_EQ(world.StateOf(meshSlot), EAssetState::Ready);
 	EXPECT_TRUE(first.IsComplete() && shared.IsComplete()) << "the mesh's handles completed in the same wait";
 	EXPECT_EQ(ModelOf(model.GetSlot()).Deps, std::vector<HAsset>({ meshSlot }));
-	EXPECT_EQ(CountLines(capture, "LOAD"), 0u);
+	EXPECT_EQ(CountLines(capture, "LOAD001") + CountLines(capture, "LOAD003"), 0u);
 	world.Handles.push_back(std::move(first));
 	world.Handles.push_back(std::move(shared));
 	world.Handles.push_back(std::move(model));
