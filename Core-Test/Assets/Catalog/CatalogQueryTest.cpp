@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <map>
 #include <optional>
@@ -22,6 +23,7 @@
 #include "Assets/PrimaryAssetId.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
+#include "Assets/Registry/QueryValues.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -646,6 +648,46 @@ TEST(CatalogQueryTest, TheOrderIsTheKeyThenTheIdAndAbsentValuesAreLast)
 	EXPECT_TRUE(rows.front().View().StartsWith(first)) << rows.front().CStr();
 	EXPECT_EQ(world.RunRows(CQueryWorld::Parse("rows type:StatRow order:Points limit:3")), (FNames { "Stats.Orc", "More.Orc", "Stats.Ent" }));
 	EXPECT_EQ(world.RunRows(CQueryWorld::Parse("table:Stats order:Ratio desc limit:1")), FNames { "Stats.Orc" });
+}
+
+// Two types may have one key, one as a whole number and one as a real. A sort needs an order in which equal keys are equal to
+// the same others: past 2^53 a double cannot tell a whole number from the next one.
+TEST(CatalogQueryTest, WholeNumbersAndRealsHaveOneExactOrder)
+{
+	using namespace query_values;
+	struct SKey
+	{
+		uint64 Bits = 0u;
+		FStringView Text;
+		uint8 Class = OrderAbsent;
+	};
+	const auto whole = [] (int64 Value) { return SKey { static_cast<uint64>(Value), {}, OrderInt }; };
+	const auto real = [] (double Value) { return SKey { std::bit_cast<uint64>(Value), {}, OrderReal }; };
+	const auto compare = [] (const SKey& A, const SKey& B) { return CompareOrderKeys(A, B, true, [] (const SKey&) { return FStringView(); }); };
+	constexpr int64 Exact = int64(1) << 53u;
+	constexpr double Big = static_cast<double>(Exact);
+	constexpr double Infinity = std::numeric_limits<double>::infinity();
+	constexpr int64 Min = (std::numeric_limits<int64>::min)();
+	constexpr int64 Max = (std::numeric_limits<int64>::max)();
+	// Ascending; the keys of one step are equal.
+	const std::vector<std::vector<SKey>> steps {
+		{ real(-Infinity) }, { real(-1.0e19) }, { whole(Min), real(-9223372036854775808.0) }, { whole(Min + 1) }, { whole(-Exact - 1) },
+		{ whole(-Exact), real(-Big) }, { whole(-3) }, { real(-2.5) }, { whole(-2), real(-2.0) }, { real(-0.5) }, { whole(0), real(0.0), real(-0.0) },
+		{ real(0.5) }, { whole(2), real(2.0) }, { real(2.5) }, { whole(3) }, { whole(Exact - 1) }, { whole(Exact), real(Big) }, { whole(Exact + 1) },
+		{ whole(Exact + 2), real(Big + 2.0) }, { whole(Max) }, { real(9223372036854775808.0) }, { real(Infinity) } };
+	for (size_t a = 0u; a < steps.size(); ++a)
+	{
+		for (size_t b = 0u; b < steps.size(); ++b)
+		{
+			for (const SKey& left : steps[a])
+			{
+				for (const SKey& right : steps[b])
+				{
+					EXPECT_EQ(compare(left, right), (a > b) - (a < b)) << "step " << a << " and step " << b;
+				}
+			}
+		}
+	}
 }
 
 TEST(CatalogQueryTest, OneTagIsReadAsTheRecordTypeThatDeclaresIt)

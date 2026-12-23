@@ -400,6 +400,24 @@ enum EOrderClass : uint8 { OrderInt = 0u, OrderReal = 1u, OrderText = 2u, OrderP
 	}
 }
 
+// A whole number against a real one that is not NaN, exactly: a double has no room for every int64, and one rounded to its
+// neighbour would equal a real that the neighbour equals too, which is no order a sort can use.
+[[nodiscard]] inline int32 CompareIntReal (int64 Int, double Real) noexcept
+{
+	constexpr double Limit = 9223372036854775808.0;   // 2^63, the first real past every int64
+	if (Real >= Limit || Real < -Limit)
+	{
+		return Real > 0.0 ? -1 : 1;
+	}
+	const int64 whole = static_cast<int64>(Real);     // towards zero
+	if (Int != whole)
+	{
+		return Int < whole ? -1 : 1;
+	}
+	const double rest = Real - static_cast<double>(whole);
+	return (rest < 0.0) - (rest > 0.0);
+}
+
 /**
  * Two order keys (TKey: Class, Bits - an int64 or a double's bits - and Text, folded): absent values last in either
  * direction. GetRawText(key): the text as it is stored, read only when two folds are equal. 0: the keys are equal, and the
@@ -423,8 +441,13 @@ template <typename TKey, typename TGetRawText>
 			const int64 b = static_cast<int64>(B.Bits);
 			return direction((a > b) - (a < b));
 		}
-		const double a = A.Class == OrderInt ? static_cast<double>(static_cast<int64>(A.Bits)) : std::bit_cast<double>(A.Bits);
-		const double b = B.Class == OrderInt ? static_cast<double>(static_cast<int64>(B.Bits)) : std::bit_cast<double>(B.Bits);
+		if (A.Class != B.Class)
+		{
+			return direction(A.Class == OrderInt ? CompareIntReal(static_cast<int64>(A.Bits), std::bit_cast<double>(B.Bits))
+				: -CompareIntReal(static_cast<int64>(B.Bits), std::bit_cast<double>(A.Bits)));
+		}
+		const double a = std::bit_cast<double>(A.Bits);
+		const double b = std::bit_cast<double>(B.Bits);
 		return direction((a > b) - (a < b));
 	}
 	if (A.Class != B.Class)
