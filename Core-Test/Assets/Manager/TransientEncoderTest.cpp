@@ -6,6 +6,7 @@
 // - A hard reference must name an asset with a file that is loaded now and of the type its field names. Any other is refused
 //   with one LOAD001 naming the field's path and the caller's line, and nothing is registered. A type of another role is
 //   refused with one error.
+// - A registered payload is a default object afterwards, a refused one is untouched.
 // - One identity with equal content is one slot; with other content each registration has its own values and a collision is
 //   logged once. After the last handle the slot is freed. An identity without a generator asserts.
 // - The caller's line is the slot's first requester: the leak report and a LOAD001 of the slot name it.
@@ -842,6 +843,46 @@ TEST(AssetManagerTransient, AKeyedArrayFilledInAnotherOrderIsTheSameContent)
 	EXPECT_EQ(first->Sockets[1].Part.Get()->Weight, 20);
 	EXPECT_EQ(world.World.CountOf(left.GetSlot(), ESlotCount::Private), 1u);
 	EXPECT_EQ(world.World.CountOf(right.GetSlot(), ESlotCount::Private), 1u);
+}
+
+// The call takes the payload: a named one is a default object afterwards, whether its content got a slot or shared one. A
+// refused payload is as it was, so its caller loads what was missing and registers it.
+TEST(AssetManagerTransient, ARegisteredPayloadIsEmptyAfterwardsAndARefusedOneIsAsItWas)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CTransientWorld world;
+	const SAssetId64 id = world.AddPart(1u, 17);
+	SWeapon weapon = MakeWeapon();
+	weapon.Frame.Id = id;
+	SWeapon equal = weapon;
+	const SDerivedIdentity identity { "Test.Weapon", 1u };
+	EXPECT_FALSE(world.Manager.RegisterTransient(std::move(weapon), identity).IsValid()) << "its part is not loaded";
+	EXPECT_EQ(weapon.DisplayName, equal.DisplayName);
+	EXPECT_EQ(weapon.Traits.Count(), 3u);
+	EXPECT_EQ(weapon.Frame.Id, id);
+
+	const CStreamableHandle part = world.LoadPart(1u, 17);
+	const TAssetPtr<SWeapon> made = world.Manager.RegisterTransient(std::move(weapon), identity);
+	const TAssetPtr<SWeapon> same = world.Manager.RegisterTransient(std::move(equal), identity);
+	ASSERT_TRUE(made.IsReady());
+	EXPECT_EQ(same.GetSlot(), made.GetSlot());
+	EXPECT_EQ(made->Traits.Count(), 3u);
+	for (const SWeapon* const taken : { &weapon, &equal })
+	{
+		EXPECT_TRUE(taken->DisplayName.IsEmpty());
+		EXPECT_EQ(taken->Traits.Count(), 0u);
+		EXPECT_TRUE(taken->Frame.IsNull());
+		EXPECT_EQ(taken->Damage, SWeapon {}.Damage);
+	}
+
+	graphics::SMaterial material;
+	material.Roughness = 0.625f;
+	const TAssetPtr<graphics::SMaterial> rough = world.Manager.RegisterTransient(std::move(material), SDerivedIdentity { "Test.Material", 1u });
+	ASSERT_TRUE(rough.IsReady());
+	EXPECT_EQ(rough->Roughness, 0.625f);
+	EXPECT_EQ(material.Roughness, graphics::SMaterial {}.Roughness);
 }
 
 // The code that registered a transient is its slot's first requester: a ref nobody gave back is reported with that line.

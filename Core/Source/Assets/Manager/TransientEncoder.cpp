@@ -433,7 +433,22 @@ CStreamableHandle CAssetManager::RegisterTransientPayload (FStringView TypeName,
 	{
 		return refuse("there is no memory for it");
 	}
-	return RegisterTransientSlot(impl, Identity, *assetType, type, std::span<const SAssetHeapBlock>(&chunk, 1u), imports,
-		ETransientPublish::Now, ELoadPriority::High, Where);
+	CStreamableHandle handle = RegisterTransientSlot(impl, Identity, *assetType, type, std::span<const SAssetHeapBlock>(&chunk, 1u),
+		imports, ETransientPublish::Now, ELoadPriority::High, Where);
+	if (handle.IsValid())
+	{
+		// The slot has a value of its own, decoded from the chunk. The caller's is given up here, as a move would: what it
+		// holds goes now and not with its variable. A refused one stays as it was, to be registered later.
+		if (bMaterial)
+		{
+			*static_cast<graphics::SMaterial*>(Payload) = graphics::SMaterial {};
+		}
+		else if (info->Desc->Construct != nullptr && info->Desc->Destruct != nullptr)
+		{
+			info->Desc->Destruct(Payload);
+			info->Desc->Construct(Payload);
+		}
+	}
+	return handle;
 }
 }
