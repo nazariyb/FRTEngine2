@@ -725,8 +725,27 @@ bool CDataTree::Deserialize (std::span<const uint8> Bytes, SDiagnostic* OutError
 		return true;
 	};
 
+	// A text or a key where its bytes lie: false, nodeError saying what is wrong with What, for one that is cut short or longer
+	// than a string holds (making that string would end the process).
+	FString nodeError;
+	const auto readText = [&] (FStringView What, FStringView& OutText)
+	{
+		std::span<const uint8> text;
+		if (!reader.ReadSized(text))
+		{
+			nodeError = FString::Format("binary data tree: truncated {}", What);
+			return false;
+		}
+		if (text.size() > string_detail::MaxLength)
+		{
+			nodeError = FString::Format("binary data tree: a {} of {} bytes is longer than a string holds", What, text.size());
+			return false;
+		}
+		OutText = FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size()));
+		return true;
+	};
+
 	// One node: its builder event, and for a map or sequence a new open collection. False with a message.
-	FStringLiteral nodeError;
 	const auto readNode = [&] ()
 	{
 		uint8 header = 0u;
@@ -757,19 +776,18 @@ bool CDataTree::Deserialize (std::span<const uint8> Bytes, SDiagnostic* OutError
 			{
 				break;
 			}
-			FString text;
-			if (!reader.ReadText(text))
+			FStringView text;
+			if (!readText("text", text))
 			{
-				nodeError = "binary data tree: truncated text";
 				return false;
 			}
 			if (bRaw)
 			{
-				builder.Raw(text.View(), line, column);
+				builder.Raw(text, line, column);
 			}
 			else
 			{
-				builder.Scalar(text.View(), static_cast<EScalarStyle>(style), line, column);
+				builder.Scalar(text, static_cast<EScalarStyle>(style), line, column);
 			}
 			return true;
 		}
@@ -821,14 +839,18 @@ bool CDataTree::Deserialize (std::span<const uint8> Bytes, SDiagnostic* OutError
 		--top.Remaining;
 		if (top.bMap)
 		{
-			FString key;
+			FStringView key;
 			uint32 keyLine = 0u;
 			uint32 keyColumn = 0u;
-			if (!reader.ReadText(key) || !readPosition(keyLine, keyColumn))
+			if (!readText("key", key))
+			{
+				return fail(nodeError);
+			}
+			if (!readPosition(keyLine, keyColumn))
 			{
 				return fail("binary data tree: truncated key");
 			}
-			builder.Key(key.View(), keyLine, keyColumn);
+			builder.Key(key, keyLine, keyColumn);
 		}
 		if (!readNode())   // may push: `top` is not used after this
 		{
