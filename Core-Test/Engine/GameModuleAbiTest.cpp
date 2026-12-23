@@ -50,6 +50,7 @@
 #include "Diagnostics/Diagnostics.h"
 #include "Functional/FunctionRef.h"
 #include "Functional/UniqueFunction.h"
+#include "Engine/AssetStage.h"
 #include "Engine/GameModule.h"
 #include "Engine/GameTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
@@ -396,6 +397,19 @@ static_assert(sizeof(assets::SCatalogColumn) == 88u && offsetof(assets::SCatalog
 	&& offsetof(assets::SCatalogColumn, Present) == 40u && offsetof(assets::SCatalogColumn, Ranges) == 56u
 	&& offsetof(assets::SCatalogColumn, Pool) == 72u);
 static_assert(sizeof(assets::SCatalogKeyId) == 16u && offsetof(assets::SCatalogKeyId, KeyHash) == 0u && offsetof(assets::SCatalogKeyId, RowId) == 8u);
+
+// ---- Exported functions that got a parameter within v10 ----
+
+// RegisterTransient takes its caller's place in an overload: a module resolves an export by its whole signature, so the one
+// that version 10 exported stays until the version moves. These name each by that signature; without it they do not compile.
+using RegisterTransientOfStage = assets::CStreamableHandle (*) (assets::CStreamableManager&, const assets::SDerivedIdentity&, FStringView,
+	std::span<const assets::SAssetHeapBlock>, std::span<const assets::STransientImport>);
+static_assert(std::is_same_v<decltype(static_cast<RegisterTransientOfStage>(&CAssetStage::RegisterTransient)), RegisterTransientOfStage>);
+using RegisterTransientOfManager = assets::CStreamableHandle (assets::CStreamableManager::CEngineAccess::*) (const assets::SDerivedIdentity&,
+	assets::EAssetTypeIndex, TypeId, std::span<const assets::SAssetHeapBlock>, std::span<const assets::STransientImport>, assets::ETransientPublish,
+	assets::ELoadPriority);
+static_assert(std::is_same_v<decltype(static_cast<RegisterTransientOfManager>(&assets::CStreamableManager::CEngineAccess::RegisterTransient)),
+	RegisterTransientOfManager>);
 
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 

@@ -456,12 +456,16 @@ public:
 		 * thread, never nested in Finalize, Unload, a pool tick or a registry callback). The handle holds it; once nothing
 		 * does, the next Pump frees it, Ready or Failed (never Cached: nothing could find it again), and its imports' private
 		 * refs go with it.
-		 * Where: the requester its handle's request names (GetDebugName, DumpLoaded, ExplainResidency).
 		 */
 		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
 			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports = {},
-			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High,
-			std::source_location Where = std::source_location::current());
+			ETransientPublish Publish = ETransientPublish::Pump, ELoadPriority Priority = ELoadPriority::High);
+		// The same for a caller at Where: the place its handle's request is named by (CStreamableHandle::GetDebugName, and
+		// ExplainResidency's line for an import the request still pins). The form above, an export of game ABI 10 and so without
+		// the parameter, names a place inside the manager.
+		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
+			std::span<const SAssetHeapBlock> Chunks, std::span<const STransientImport> Imports, ETransientPublish Publish,
+			ELoadPriority Priority, std::source_location Where);
 
 		// CAssetStage::ShutDown (decision 50): the leak report - one line per slot a public ref still holds, with its
 		// debug name and first requester - appended to Out; returns the number of leaked refs.

@@ -1368,6 +1368,12 @@ void CAssetStage::ArmModuleReloadLine (const SAssetStageFigures& Before, TUnique
 }
 
 assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
+	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports)
+{
+	return RegisterTransient(Manager, Identity, AssetType, Chunks, Imports, std::source_location::current());
+}
+
+assets::CStreamableHandle CAssetStage::RegisterTransient (assets::CStreamableManager& Manager, const assets::SDerivedIdentity& Identity,
 	FStringView AssetType, std::span<const assets::SAssetHeapBlock> Chunks, std::span<const assets::STransientImport> Imports,
 	std::source_location Where)
 {
