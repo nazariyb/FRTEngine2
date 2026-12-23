@@ -35,7 +35,7 @@
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/PrimaryAssetId.h"
-#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Platform/ModuleRelease.h"
@@ -691,7 +691,8 @@ TEST(BundleRequest, FiftySeedsPublishARequestItsChangesAndATransitionInOneOrder)
 
 TEST(BundleRequest, TryGetFindsAPrimaryAssetWhileARequestKeepsItLoaded)
 {
-	CBundleWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep, .SoftCacheMinFrames = 0u });
+	// A budget of one byte: what nothing holds is evicted in the next Pump.
+	CBundleWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep, .CpuDataBudgetBytes = 1u, .SoftCacheMinFrames = 0u });
 	world.AddWeapon(1u, "Rifle");
 	world.World.Catalog.AddFormerPrimary(Alias, "Musket", TestId(1u));
 	EXPECT_FALSE(world.Manager.TryGetSlot(Weapon("Rifle")).IsValid());
@@ -704,7 +705,7 @@ TEST(BundleRequest, TryGetFindsAPrimaryAssetWhileARequestKeepsItLoaded)
 	ASSERT_TRUE(handle.GetSlot(0u).IsValid());
 	handle.Release();
 	world.World.Pump();
-	(void)world.World.Engine().TrimPool(GetCpuDataPool(world.World.Get()), ~0ull, ETrimReason::Budget);
+	world.World.Pump();
 	EXPECT_FALSE(world.Manager.TryGetSlot(Weapon("Rifle")).IsValid());
 }
 
@@ -952,11 +953,19 @@ TEST(BundleRequest, AChangeThatChangesNothingIsNone)
 	world.World.Pump();
 	uint32 runs = 0u;
 	const auto issued = world.World.Fake.GetIssuedGroupCount();
+	const auto explain = [&]
+	{
+		FString text;
+		world.World.Get().ExplainResidency(TestId(2u), text);
+		return text;
+	};
+	const FString explained = explain();   // the request's number and frame are in it
 	world.Manager.ChangeBundles(handle, { "ui" }, { "Nothing" });
 	EXPECT_TRUE(handle.IsComplete());
 	world.Manager.ChangeBundles(handle, { "Empty" }, {});
 	EXPECT_TRUE(handle.IsComplete()) << "a bundle without members adds none";
 	world.Manager.ChangeBundles(handle, {}, {});
+	EXPECT_EQ(explain(), explained) << "it keeps its place in the issue order";
 	world.World.Catalog.MarkChanged(TestId(40u));
 	world.World.Catalog.MarkChanged(TestId(1u));
 	world.World.Pump();
@@ -1316,6 +1325,7 @@ TEST(BundleRequest, CombinePinsWhatItsSourcesStillLoad)
 	for (uint32 number = 1u; number <= 4u; ++number)
 	{
 		EXPECT_EQ(world.StateOf(number), EAssetState::Reading) << number;
+		EXPECT_EQ(world.World.CountOf(world.SlotOf(number), ESlotCount::InFlight), 1u) << number << ": pinned, as a closure is while it loads";
 	}
 	ASSERT_TRUE(world.FinishByHand(all));
 	EXPECT_FALSE(all.HasFailures());

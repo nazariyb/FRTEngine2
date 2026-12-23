@@ -263,11 +263,11 @@ TEST(LoadSetTransition, TheSharedAssetsStayAndNoChargeExceedsTheLargerSet)
 			EXPECT_EQ(world.World.CountOf(b, ESlotCount::Public), 1u);
 			EXPECT_EQ(world.World.CountOf(b, ESlotCount::InFlight), 0u) << "the transition's own pin is gone";
 			EXPECT_EQ(world.World.Get().GetStats().SyncLoadsInGameplay, 0u) << "it starts loads and waits for none";
+			CLoadSet::Transition(y, x, {});
+			EXPECT_EQ(world.World.Table.GetLiveCount(), 0u) << "to nothing: every asset of the old set leaves its pool";
 		}
 		if (bGpu)
 		{
-			world.World.Pump();
-			(void)world.World.Engine().TrimPool(gpu, ~0ull, ETrimReason::Budget);
 			EXPECT_EQ(gpu.Resident, 0u);
 			world.World.Engine().UnregisterPool(gpu);
 		}
