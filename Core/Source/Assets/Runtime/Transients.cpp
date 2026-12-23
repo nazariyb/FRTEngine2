@@ -375,6 +375,12 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
 			const ERegistrationMatch match = impl.Table.GetAssetType(candidate) == AssetType && impl.Table.GetType(candidate) == Type
 				? CompareRegistration(impl, *kept, Chunks, Imports) : ERegistrationMatch::Different;
 			const bool bWasUnbound = state == EAssetState::Unbound;
+			if (bWasUnbound && match == ERegistrationMatch::Identical)
+			{
+				// A module's own asset type may be registered again by now, and the record names the released one's stand-in until the
+				// resume takes every record's anew.
+				kept->Type = type;
+			}
 			if (bWasUnbound && match == ERegistrationMatch::Identical && impl.CanRebind(candidate, *kept))
 			{
 				std::erase(impl.UnboundSlots, candidate);

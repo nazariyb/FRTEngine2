@@ -44,7 +44,8 @@
 // - After a module reload that brings its type back, a held transient loads again in its slot from its kept registration,
 //   after its imports: assets with a file and transients only it held are still there. One nothing holds is freed, and what
 //   it held with it. One whose import is gone for good stays Unbound; an import with a file that was freed meanwhile is
-//   made again from the catalog. An identical Pump registration brings an Unbound one back too, before the load is announced.
+//   made again from the catalog. An identical Pump registration brings an Unbound one back too, before the load is announced;
+//   one of a module's own asset type loads through the object the module registered again.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -1114,6 +1115,74 @@ TEST(StreamableTransientBarrier, AnIdenticalPumpRegistrationBringsAnUnboundTrans
 	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u);
 	world.Handles.push_back(std::move(first));
 	world.Handles.push_back(std::move(second));
+}
+
+namespace
+{
+// The core release listener's step for asset types: a module's go at its release.
+class CReleaseAssetTypes final : public platform::IModuleReleaseListener
+{
+public:
+	explicit CReleaseAssetTypes (CAssetTypeRegistry& InRegistry)
+		: Registry(InRegistry)
+	{
+		bAdded = platform::AddModuleReleaseListener(*this);
+	}
+	~CReleaseAssetTypes () override { (void)platform::RemoveModuleReleaseListener(*this); }
+
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	{
+		if (Phase == platform::EModuleReleasePhase::ReleaseModule)
+		{
+			Registry.ReleaseModule(Image);
+		}
+	}
+
+	bool bAdded = false;
+
+private:
+	CAssetTypeRegistry& Registry;
+};
+}
+
+// A transient of a module's own asset type, registered again with the same content once the module registered that type anew
+// and before the load is announced: the slot loads at once through the new object. Its record still names the stand-in every
+// slot of a released type gets.
+TEST(StreamableTransientBarrier, AnIdenticalRegistrationLoadsThroughTheAssetTypeTheModuleRegisteredAgain)
+{
+	test::CTestAssetType before { test::CTestAssetType::EKind::Blob, "Test.ModuleBlob" };
+	test::CTestAssetType rebuilt { test::CTestAssetType::EKind::Blob, "Test.ModuleBlob" };
+	CStreamableTestWorld world;
+	CAssetTypeRegistry& registry = world.Types.Registry;
+	const CReleaseAssetTypes release(registry);
+	ASSERT_TRUE(release.bAdded);
+	test::CScopedTestTypes module { test::TypeDescOf<test::STestBlob>() };
+	const EAssetTypeIndex index = registry.RegisterModuleType(before.GetInfoRef(), module.GetContext());
+	ASSERT_NE(index, EAssetTypeIndex::Invalid);
+	const CStreamableHandle first = Register(world, 1u, index, "bytes");
+	const HAsset slot = first.GetSlot();
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Ready);
+	test::CLogCapture capture;
+
+	module.Release();
+	world.Pump();   // a frame without the module
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_EQ(registry.RegisterModuleType(rebuilt.GetInfoRef(), again.GetContext()), index);
+	const CStreamableHandle second = Register(world, 1u, index, "bytes");
+	EXPECT_EQ(second.GetSlot(), slot);
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(rebuilt.Decodes, 1u);
+	EXPECT_EQ(rebuilt.Finalizes, 1u);
+	if (world.StateOf(slot) == EAssetState::Ready)
+	{
+		EXPECT_EQ(world.TextOf(slot), "bytes");
+	}
+	world.Engine().OnModuleLoaded();
+	world.Pump();
+	EXPECT_EQ(rebuilt.Decodes, 1u) << "the announcement starts nothing more";
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
 }
 
 
