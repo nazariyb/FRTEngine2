@@ -2347,6 +2347,10 @@ private:
 	std::vector<SBundleRow> MakeBundleRows (const SRecordUpsert& Upsert, FStringView Path)
 	{
 		std::vector<SBundleRow> rows;
+		if (Upsert.Bundles.empty())
+		{
+			return rows;   // most records: nothing is allocated for them
+		}
 		CBundleRowSet unique(T.Names);
 		for (const SBundleDecl& bundle : Upsert.Bundles)
 		{
@@ -2971,13 +2975,19 @@ private:
 			}
 			W.LedgerNames.clear();
 			W.LedgerNamesByRecord.clear();
+			TStringMap<std::vector<uint32>> byName;   // the entries kept so far: a ledger may hold every name a project ever had
 			for (const auto& [root, lists] : W.LedgerByRoot)
 			{
 				for (const SIdLedgerName& name : lists.Names)
 				{
-					if (name.Asset.IsValid() && !name.Alias.IsEmpty() && !name.Name.IsEmpty()
-						&& std::none_of(W.LedgerNames.begin(), W.LedgerNames.end(), [&] (const SWriterState::SLedgerName& Other) { return Other.Name == name; }))
+					if (!name.Asset.IsValid() || name.Alias.IsEmpty() || name.Name.IsEmpty())
 					{
+						continue;
+					}
+					std::vector<uint32>& same = byName[name.Name];
+					if (std::none_of(same.begin(), same.end(), [&] (uint32 Other) { return W.LedgerNames[Other].Name == name; }))
+					{
+						same.push_back(static_cast<uint32>(W.LedgerNames.size()));
 						W.LedgerNames.push_back(SWriterState::SLedgerName { name });
 					}
 				}
