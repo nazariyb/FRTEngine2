@@ -23,6 +23,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/GltfLabels.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/TextAssetIO.h"
 #include "Assets/Validation/DataValidator.h"
@@ -166,6 +167,7 @@ public:
 					CheckText(file.MountPath, file.MountPath);
 				}
 				CheckLegacyMaterial(file);
+				CheckPrimaryDirectory(file);
 				if (!Options.bQuick || Options.Paths.has_value())
 				{
 					CheckTextureSpaces(file);
@@ -182,6 +184,7 @@ public:
 		const std::vector<const SMount*> roots = GetRoots();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
+		CheckFormerNames();
 		CheckDataValidators();
 		ApplyValidation();
 
@@ -531,6 +534,34 @@ private:
 				CheckText(subject, subject);
 			}
 		});
+	}
+
+	// ---- RULE003: primary directories ----
+
+	TStringMap<std::shared_ptr<const SScanScope>> PrimaryScopes;   // by folder
+
+	// A primary asset outside every directory that PrimaryAssetTypes gives its type.
+	void CheckPrimaryDirectory (const SFileData& File)
+	{
+		SAssetData asset;
+		if (Options.Rules == nullptr || !File.Record.IsValid() || !View.GetRecord(File.Record, asset) || GetPrimaryAlias(asset.AssetType, asset.Type).IsEmpty())
+		{
+			return;
+		}
+		const FString folder(GetMountPathParent(File.MountPath));
+		auto found = PrimaryScopes.find(folder);
+		if (found == PrimaryScopes.end())
+		{
+			std::vector<SDiagnostic> ignored;
+			found = PrimaryScopes.emplace(folder, Options.Rules->OpenFolderScope(folder, ignored)).first;
+		}
+		const std::optional<SPrimaryDirectories> missed = found->second != nullptr
+			? Options.Rules->FindMissedPrimaryDirectories(*found->second, File.MountPath, asset.Type) : std::nullopt;
+		if (missed)
+		{
+			Add(ESeverity::Warning, Rule003, File.MountPath, FString::Format("a {} is expected in {} (PrimaryAssetTypes, {}): move the file there, or "
+				"add its folder to Directories", GetTypeName(asset.Type), missed->Directories, missed->Source));
+		}
 	}
 
 	// ---- VCS003: one StatusOf per provider over every pair in scope ----
@@ -1028,6 +1059,47 @@ private:
 				problem.Column = gap->Column;
 			}
 		}
+	}
+
+	// ---- NAME003 as information: the former names nothing uses (§10.2) ----
+
+	/**
+	 * A former name of a meta that works - no live asset hides it, no other claims it: the registry reports those - and that
+	 * no reference of the data goes through: the meta may drop it once no code and no save names the asset by it. Not in a
+	 * quick run: it asks for nothing.
+	 */
+	void CheckFormerNames ()
+	{
+		if (Options.bQuick || GetTables(View).FormerPrimaries.Live == 0u)
+		{
+			return;
+		}
+		View.ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData data;
+			View.ForEachFormerName(Record, [&] (FStringView Former, EFormerNameSource Source, bool bResolves)
+			{
+				if (Source != EFormerNameSource::Meta || !bResolves || (data.MountPath.IsEmpty() && !View.GetRecord(Record, data)) || !IsInScope(data.MountPath))
+				{
+					return;
+				}
+				const FStringView alias = GetPrimaryAlias(data.AssetType, data.Type);
+				bool bUsed = false;
+				View.ForEachReferencer(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+				{
+					FStringView edgeAlias;
+					FStringView name;
+					FStringView row;
+					bUsed = bUsed || (Edge.bNameTarget && SplitPrimaryText(Edge.TargetPath, edgeAlias, name, row) && EqualPortable(edgeAlias, alias)
+						&& EqualPortable(name, Former));
+				});
+				if (!bUsed)
+				{
+					Add(ESeverity::Info, Name003, data.MountPath, FString::Format("no reference in the data uses the former name '{}:{}': FormerNames may drop "
+						"it once no code and no save uses it either", alias, Former), FString::Format("FormerNames[{}]", Former));
+				}
+			});
+		});
 	}
 
 	// ---- DATA010: the cross-asset validators (§6.8 layer 3, M6 decision 30) ----

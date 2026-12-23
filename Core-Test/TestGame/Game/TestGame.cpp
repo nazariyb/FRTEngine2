@@ -21,6 +21,7 @@
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Validation/DataValidator.h"
+#include "Containers/Array.h"
 #include "Engine/GameModule.h"
 #include "Platform/Thread.h"
 #include "Profiler/CpuProfiler.h"
@@ -45,7 +46,9 @@ using namespace frt::test_game;
  *	- rules    TestGame.Weapon's Damage gains meta::FormerNames("Dmg") and meta::Range(0, 11): the same tag keys, defaults
  *	           and schema record, only what gathering reads besides them (TagSchemaHash v6) changes;
  *	- gone     TestGame.Weapon is not registered, nor TestGame.Gadget (whose soft reference names it): only TestGame.AmmoRow
- *	           (M6 decision 24: a type gone after a reload, M6 piece K6).
+ *	           (M6 decision 24: a type gone after a reload, M6 piece K6);
+ *	- bundles  TestGame.Kit after the types below: a primary data asset with references in the bundles UI and World, other kits
+ *	           among them, and a computed tag a package has (PartCount).
  * Every variant registers Test.Named (ABI 9, M6 brief S0 item 9) last, after its own types, so no TypeId of the M5 types
  * moves in a fresh process: a data asset with one field, DisplayName, whose destructor counts into the module's payload
  * counter (FrtTestGame_GetPayloadCounters).
@@ -118,6 +121,13 @@ struct SGadget
 	assets::TSoftAssetRef<SWeapon> Weapon;
 };
 
+struct SKit
+{
+	assets::TSoftAssetRef<SGadget> Emblem;
+	TArray<assets::TSoftAssetRef<SKit>> Parts;
+	assets::TSoftAssetRef<SWeapon> Weapon;
+};
+
 struct SInserted
 {
 	int32 Value = 1;
@@ -152,6 +162,13 @@ float ComputeDps (const TWeapon& Weapon)
 	return static_cast<float>(Weapon.Damage) * Weapon.RoundsPerMinute / 60.f;
 }
 
+// Longer than the slice a frame gives such steps, so that of several kits all but the first still wait when a scan is done.
+int32 CountParts (const SKit& Kit)
+{
+	std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	return static_cast<int32>(Kit.Parts.Count());
+}
+
 bool UpgradeWeaponV1 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeRef /*Weapon*/)
 {
 	return true;
@@ -178,6 +195,7 @@ FRT_DECLARE_TYPE(frt::test_game::types::SWeaponField, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SWeaponRules, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SBlaster, "TestGame.Blaster");
 FRT_DECLARE_TYPE(frt::test_game::types::SGadget, "TestGame.Gadget");
+FRT_DECLARE_TYPE(frt::test_game::types::SKit, "TestGame.Kit");
 FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
 FRT_DECLARE_TYPE(frt::test_game::types::SNamed, "Test.Named");
 FRT_DECLARE_TYPE(frt::test_game::types::STallyData, "TestGame.TallyData");
@@ -256,6 +274,13 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SGadget, meta::DataAsset)
 	FRT_FIELD(Weapon)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(frt::test_game::types::SKit, meta::Primary("Kit"),
+	meta::ComputedTag<&frt::test_game::types::CountParts>("PartCount", meta::CookTag))
+	FRT_FIELD(Emblem, meta::Bundle("UI"))
+	FRT_FIELD(Parts, meta::Bundle("UI"))
+	FRT_FIELD(Weapon, meta::Bundle("World"))
+FRT_REFLECT_END()
+
 FRT_REFLECT_STRUCT(frt::test_game::types::SInserted, meta::DataAsset)
 	FRT_FIELD(Value)
 FRT_REFLECT_END()
@@ -301,6 +326,10 @@ void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView
 	else if (Variant == "gone")
 	{
 		(void)FRT_REGISTER_TYPES(Registrar, SAmmoRow);
+	}
+	else if (Variant == "bundles")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeapon, SAmmoRow, SGadget, SKit);
 	}
 	else
 	{

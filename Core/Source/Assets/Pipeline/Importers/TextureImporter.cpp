@@ -5,10 +5,6 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
-// file sees only the declarations (stbi_failure_reason after GetImageInfo, on this thread).
-#include <stb_image.h>
-
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/TextureImport.h"
@@ -96,10 +92,12 @@ public:
 			reader.Close();
 			return GetPsdImporter().Analyze(In, Settings, Out);
 		}
-		std::optional<SImageInfo> info = GetImageInfo(bytes);
-		if (!info && MayNeedMoreThanThePrefix(bytes))
+		FString reason;       // why GetImageInfo's latest look found no header
+		bool bFinal = false;  // and whether no longer read can find one
+		std::optional<SImageInfo> info = GetImageInfo(bytes, size, reason, bFinal);
+		if (!info && !bFinal && MayNeedMoreThanThePrefix(bytes))
 		{
-			for (uint64 length = FirstLongerReadBytes; !info && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
+			for (uint64 length = FirstLongerReadBytes; !info && !bFinal && bytes.size() < size && length <= MaxHeaderReadBytes; length *= 4u)
 			{
 				const size_t had = bytes.size();
 				if (!readUpTo(length))
@@ -110,9 +108,9 @@ public:
 				{
 					break;   // the file ended early (it is shrinking)
 				}
-				info = GetImageInfo(bytes);
+				info = GetImageInfo(bytes, size, reason, bFinal);
 			}
-			if (!info && bytes.size() < size)
+			if (!info && !bFinal && bytes.size() < size)
 			{
 				Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format(
 					"stb_image found no image header in the first {} of the image's {} bytes (it reads at most {} MiB for one)",
@@ -128,9 +126,8 @@ public:
 		}
 		if (!info)
 		{
-			const char* reason = stbi_failure_reason();
 			Out.Diagnostics.push_back(MakeFileDiagnostic(In, ESeverity::Error, FString::Format("stb_image cannot read the image's header: {}",
-				reason != nullptr ? FStringView(reason) : FStringView("unknown format"))));
+				reason)));
 			return false;
 		}
 

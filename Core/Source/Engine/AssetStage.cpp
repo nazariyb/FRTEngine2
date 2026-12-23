@@ -1316,6 +1316,13 @@ double CAssetStage::WaitBeforeBuildWorld ()
 			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
 		}
 	}
+	// Then every record's computed tags, which follow the scan on this thread: a query over the catalog reads them.
+	std::vector<FString> pending;
+	if (manager.IsInitialScanComplete() && !registry->IsQuiesced() && !registry->WaitUntilSettled(-1.0, &pending) && !pending.empty())
+	{
+		log::Error(log::Assets, "{} record(s) still wait for their computed tags, the first {}: queries of the game do not see those tags",
+			pending.size(), pending.front());
+	}
 	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
 	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
 	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,

@@ -37,8 +37,9 @@ class CWorkerPool;
  * holds Builder, Version and BuildSystem (Core builders through their BuilderVersions.inl row and the source guard; a
  * module's builder its own version and, as a Discriminators field, its module's CodeStamp for the running configuration,
  * decision 55), the declared facet's part of the target only (§7.13), the builder's WriteKeySettings, the source's
- * content hash and size, the sub-asset label, and for documents (data assets and tables) the cook SchemaHash,
- * DefaultsHash and LayoutHash of the record's type (and a table's row type).
+ * content hash and size, the sub-asset label, and for documents (data assets and tables) the record's id64 - an import of
+ * the asset itself is cooked as one - and the cook SchemaHash, DefaultsHash and LayoutHash of the record's type (and a
+ * table's row type), with the former names and RuntimeIndex fields a build reads it by and those hashes leave out.
  *
  * Ensure, on the main thread:
  *   1. a BuildState entry whose StaticKey still matches - recomputed from the registry's file hash, or from the entry's
@@ -71,6 +72,11 @@ class CWorkerPool;
  * well only where the Remap replaces the record's own use of a material it imports, AssetImporter.cpp's
  * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
+ * GetSubAssetRenames answers from the record's meta as Analyze reads it (one that cannot be read just now: as the registry
+ * read it) and records a "MetaSection" input: the entries of `SubAssets.Renamed` alone, so no other edit of the meta
+ * rebuilds the step. A Translate step of a text source with CRLF line
+ * endings (VCS001: `DataTable.Csv`'s) builds in memory and hands its values on in its summary, and the steps it feeds build in
+ * memory from them, so such a file still loads.
  *
  * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
  * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
@@ -269,8 +275,8 @@ public:
 	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check = EBuildCheck::None);
 	void Escalate (SAssetId64 Id, EBuildPriority Priority);
 	// The scheduler's PumpUntil (it pumps the pool's completions and ticks) until Done() holds (true), TimeoutSeconds runs
-	// out (negative: none) or no request is open any more (false). The tools' wait; a host's waits are the streamable
-	// manager's PumpUntil.
+	// out (negative: none), or no request is open any more and no cancelled run still drains (false). The tools' wait; a
+	// host's waits are the streamable manager's PumpUntil.
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
 	// Ensure, then PumpUntil the answer is no longer Building: Ready or Failed.
 	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,

@@ -134,7 +134,8 @@ public:
 	virtual void ForEachPrimary (FStringView Alias, TFunctionRef<void (FStringView Name, SAssetId64 Id)> Visit) const = 0;
 	// Id's alias and current name (never a former one). False, Out untouched: Id is not a primary asset.
 	[[nodiscard]] virtual bool GetPrimaryId (SAssetId64 Id, SPrimaryAssetId& Out) const = 0;
-	// What runtime queries read (§10.6); valid until the next Tick. Never null.
+	// What runtime queries read (§10.6); valid until the next Tick or, behind a dev catalog, an earlier commit of the registry or
+	// registration of a type: read it at once and ask again, never keep it. Never null.
 	[[nodiscard]] virtual const SCatalogView* GetView () const = 0;
 	/**
 	 * Visits the direct members of Id's bundle that ForEachBundleMember leaves out, by id: those the cook does not ship, and
@@ -148,5 +149,10 @@ public:
 		(void)Bundle;
 		(void)Visit;
 	}
+	/**
+	 * Whether the package keeps its mount paths (Cook.PathLookup), so that ResolvePath can answer there: a runtime query that
+	 * names an asset by its path is an error where it cannot, in dev too (§10.6). Default: it does.
+	 */
+	[[nodiscard]] virtual bool HasPathLookup () const { return true; }
 };
 }

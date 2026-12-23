@@ -7,6 +7,8 @@
 #include "TestCommon.h"
 
 #include <bit>
+#include <cmath>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -464,6 +466,36 @@ TEST(ReflectMacrosTest, TheCustomValueTypesReadAndWriteTheirTextAndCookedForms)
 	assets::SGuid read {};
 	ASSERT_TRUE(guid.Custom->ReadTree(guidTree.GetRoot(), &read, nullptr));
 	EXPECT_TRUE(guid.Custom->Equals(&read, &numeric));
+}
+
+TEST(ReflectMacrosTest, AFloatSequenceReadsEachNumberAsAFloatFieldDoes)
+{
+	// The shortest text of 0x15ae43fd rounds to its upper neighbour through a double.
+	EXPECT_EQ(std::bit_cast<uint32>(static_cast<float>(7.038531e-26)), 0x15ae43feu) << "the premise";
+	const STypeDesc& color = *TTypeDescOf<SColor>::Value;
+	CDataTree tree;
+	ASSERT_TRUE(ParseYaml("[7.038531e-26, -7.038531e-26, +0.1, .inf]", tree));
+	SColor value(0.f);
+	ASSERT_TRUE(color.Custom->ReadTree(tree.GetRoot(), &value, nullptr));
+	EXPECT_EQ(std::bit_cast<uint32>(value.R), 0x15ae43fdu);
+	EXPECT_EQ(std::bit_cast<uint32>(value.G), 0x95ae43fdu);
+	EXPECT_EQ(value.B, 0.1f);
+	EXPECT_EQ(value.A, std::numeric_limits<float>::infinity());
+
+	const STypeDesc& transform = *TTypeDescOf<math::STransform>::Value;
+	CDataTree transformTree;
+	ASSERT_TRUE(ParseYaml("{ Translation: [7.038531e-26, 16, 3], Scale: [1e60, 1e-60, .nan] }", transformTree));
+	math::STransform t;
+	ASSERT_TRUE(transform.Custom->ReadTree(transformTree.GetRoot(), &t, nullptr));
+	EXPECT_EQ(std::bit_cast<uint32>(t.GetTranslation().x), 0x15ae43fdu);
+	EXPECT_EQ(t.GetTranslation().y, 16.f);
+	EXPECT_EQ(t.GetScale().x, std::numeric_limits<float>::infinity()) << "past a float's range";
+	EXPECT_EQ(t.GetScale().y, 0.f);
+	EXPECT_TRUE(std::isnan(t.GetScale().z));
+
+	CDataTree text;
+	ASSERT_TRUE(ParseYaml("[1, 2, three]", text));
+	EXPECT_FALSE(color.Custom->ReadTree(text.GetRoot(), &value, nullptr));
 }
 
 TEST(ReflectMacrosTest, TheCookedEncodersCanonicalizeZerosAndNaNs)

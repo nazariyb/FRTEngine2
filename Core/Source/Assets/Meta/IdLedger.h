@@ -38,7 +38,7 @@
  *   Alias          {G, XXH3(new label)} -> {G, old id}: a sub-asset renamed in the DCC, or a CSV row renamed through the
  *                  meta's SubAssets.Renamed
  *   Pin            {T, MakeRowId(current key)} -> {T, pin}: a `.frt` table row renamed with a `$id` pin
- *   FormerName     "Alias:Name" -> {A, 0}: a primary name in the meta's FormerNames (followed from M10; parsed and kept)
+ *   FormerName     "Alias:Name" -> {A, 0}: a primary name in the meta's FormerNames (§10.2)
  *
  * Who writes (decision 16): the owner's repairs (CAssetRepairs, on a quiet idle tick, one provider operation: CheckOut,
  * then WriteFileAtomic, as RecordMigration does) and `assets fix`, through UpdateIdLedger; never a guest, `--ci`, a
@@ -46,8 +46,9 @@
  * over the whole tree reports under the root's mount path (CAssetRepairs: guests, `--ci` and read-only runs included, and
  * the owner when its append failed); `validate` reports it too.
  * The registry reads the file at start-up and whenever it changes (CAssetRegistry, through the watcher) and puts its
- * entries in the alias index (SRegistryDelta::IdLedgers): an id the ledger retired resolves to its canonical id, and a
- * vanished row id the ledger holds is REF002 even with no referrer (RegistryStore.cpp).
+ * entries in the alias index and the former names (SRegistryDelta::IdLedgers): an id the ledger retired resolves to its
+ * canonical id, a primary name it retired to the asset that had it (by the rule of the metas' FormerNames,
+ * ResolvePrimaryName), and a vanished row id the ledger holds is REF002 even with no referrer (RegistryStore.cpp).
  *
  * Plain data, std containers and FString only: safe on a worker.
  */
@@ -104,8 +105,10 @@ FRT_CORE_API void SortIdLedger (std::vector<SIdLedgerEntry>& Entries);
 [[nodiscard]] FRT_CORE_API bool EmitIdLedger (std::span<const SIdLedgerEntry> Entries, FString& Out, SDiagnostic* OutError = nullptr);
 
 /**
- * Every redirect the registry resolves for the records of Mounts (their alias index entries, §5.2): consolidated GUIDs,
- * renamed sub-assets and CSV rows (Alias), pinned rows (Pin), in canonical order. What a ledger of those mounts must hold.
+ * Every redirect the registry resolves for the records of Mounts: their alias index entries (§5.2) - consolidated GUIDs,
+ * renamed sub-assets and CSV rows (Alias), pinned rows (Pin) - and the former names of their metas that find them now
+ * (FormerName; one another asset hides or claims too finds nothing, NAME003), in canonical order. What a ledger of those
+ * mounts must hold.
  */
 [[nodiscard]] FRT_CORE_API std::vector<SIdLedgerEntry> CollectLiveRedirects (const CRegistryView& View, std::span<const MountId> Mounts);
 // The entries of Live that Ledger lacks, in canonical order.
@@ -164,9 +167,11 @@ struct SRowPinFix
 
 /**
  * The id entries of Ledger as the registry's alias index takes them (SRegistryDelta::IdLedgers): Retired -> Canonical
- * for every entry but FormerName (names are no ids; followed from M10).
+ * for every entry but FormerName (names are no ids: GetLedgerNames).
  */
 [[nodiscard]] FRT_CORE_API std::vector<SIdLedgerAlias> GetLedgerAliases (const SIdLedger& Ledger);
+// The FormerName entries as the registry's former names take them (SRegistryDelta::IdLedgers), and the cook.
+[[nodiscard]] FRT_CORE_API std::vector<SIdLedgerName> GetLedgerNames (const SIdLedger& Ledger);
 }
 
 

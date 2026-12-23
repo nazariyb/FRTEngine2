@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "Assets/Catalog/HandCatalogView.h"
 #include "Assets/Manager/ManagerTestTypes.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Log/LogCapture.h"
@@ -230,12 +231,16 @@ TEST(AssetManagerApiTest, EachLoadCallIsARequestMadeByItsCaller)
 	EXPECT_EQ(here, 1u);
 }
 
-TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneError)
+TEST(AssetManagerApiTest, AQueryOrATagReadOfACatalogThatShipsNothingAnswersNothingAndNoError)
 {
 	FRT_TEST_MEMORY_POOL();
 	const test::manager::CManagerTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
 	CManagerWorld world;
+	test::CHandCatalogView view;   // a package's, with the types it knows and no asset
+	view.AddType(types.Weapon);
+	view.AddType(types.AmmoRow);
+	world.World.Catalog.SetView(view.Finish());
 	test::CLogCapture capture;
 	std::vector<SAssetId64> ids { TestId(1u) };
 	EXPECT_EQ(world.Manager.Query(SAssetQuery().OfType<SWeapon>(), ids), 0u);
@@ -246,8 +251,7 @@ TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneE
 	int32 damage = 7;
 	EXPECT_FALSE(world.Manager.GetTag(TestId(1u), &SWeapon::Damage, damage));
 	EXPECT_EQ(damage, 7) << "untouched";
-	EXPECT_EQ(CountErrors(capture, "not built yet"), 3u);
-	EXPECT_EQ(CountErrors(capture, "ManagerTest.Weapon.Damage"), 1u) << "the field's key and its type, by the member pointer";
+	EXPECT_EQ(CountErrors(capture, ""), 0u);
 }
 
 // The fields GetTag does not compile for are the ones whose keys hold many values, and no others of the weapon's cooked ones.
@@ -274,13 +278,19 @@ TEST(AssetManagerApiTest, TheFieldsGetTagRefusesAreTheMultiValueKeys)
 	EXPECT_GE(cooked, 10u);
 }
 
-TEST(AssetManagerApiTest, ATransientThatIsNotBuiltYetIsAnEmptyHandleAndOneError)
+// A type registers through the loader its asset type has in this manager: with none (the test family has no loader for data
+// assets) the call answers an empty handle and one error. TransientEncoderTest.cpp has what it makes.
+TEST(AssetManagerApiTest, ATransientOfATypeThisManagerCannotLoadIsAnEmptyHandleAndOneError)
 {
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CManagerWorld world;
 	test::CLogCapture capture;
 	const TAssetPtr<SWeapon> weapon = world.Manager.RegisterTransient(SWeapon {}, SDerivedIdentity { "ApiTest", 1u });
 	EXPECT_FALSE(weapon.IsValid());
 	EXPECT_EQ(CountErrors(capture, "RegisterTransient of a ManagerTest.Weapon (ApiTest) from "), 1u);
+	EXPECT_EQ(CountErrors(capture, "no loader of its asset type is registered, so nothing is registered"), 1u);
 }
 
 // With bundles named, the new set's ids are primary assets (LoadSetTransitionTest.cpp holds the rest of a transition).

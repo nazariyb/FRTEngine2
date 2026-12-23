@@ -47,13 +47,22 @@ TEST(MeshBuilderGoldenTest, EveryDemoModelsMeshBuildsToItsKernelGoldenLineOneAtA
 		ASSERT_TRUE(mesh.has_value()) << line.Model.CStr() << " has no " << FStringView(FlatMeshLabel).ToStdString();
 		meshes.push_back(*mesh);
 	}
+	// Each model's vertices from the first run that gave the golden's: a later run's wrong ones are described against them.
+	std::vector<std::vector<uint8>> goldenVertices(golden.size());
 	const auto check = [&] (CBuildService& Service, const CDerivedDataCache& Cache, FStringView Run)
 	{
 		for (size_t i = 0u; i < golden.size(); ++i)
 		{
 			FString counts;
-			const FString contents = MeshContentsOf(CDemoInPlace::ValuesOf(Service, meshes[i], Cache), &counts);
-			EXPECT_EQ(contents, golden[i].Contents) << FString(Run).CStr() << ": " << golden[i].Model.CStr() << "'s cooked mesh is not the golden's";
+			std::vector<std::vector<uint8>> values = CDemoInPlace::ValuesOf(Service, meshes[i], Cache);
+			const FString contents = MeshContentsOf(values, &counts);
+			EXPECT_EQ(contents, golden[i].Contents) << FString(Run).CStr() << ": " << golden[i].Model.CStr() << "'s cooked mesh is not the golden's; its vertices: "
+				<< (values.size() > 1u && !goldenVertices[i].empty() ? DescribeByteDifference(values[1], goldenVertices[i], sizeof(graphics::SVertex)).CStr()
+					: "nothing to compare with");
+			if (values.size() > 1u && goldenVertices[i].empty() && contents == golden[i].Contents)
+			{
+				goldenVertices[i] = std::move(values[1]);
+			}
 			EXPECT_TRUE(golden[i].Counts.View().StartsWith(counts.View())) << FString(Run).CStr() << ": " << golden[i].Model.CStr() << ": " << counts.CStr()
 				<< " (golden: " << golden[i].Counts.CStr() << ")";
 		}

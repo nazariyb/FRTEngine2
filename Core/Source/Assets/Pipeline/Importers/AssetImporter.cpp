@@ -15,6 +15,7 @@
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
@@ -419,6 +420,11 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 	record.SubEntries = take(Result.SubEntries);
 	record.Edges = take(Result.Edges);
 	record.Companions = take(Result.Companions);
+	if (record.AssetType == EAssetTypeIndex::DataTable)
+	{
+		record.RowType = Result.RowType;
+	}
+	SetBundleDecls(record);
 	AppendRenamedSubAliases(record.Guid, record.SubEntries, record.Aliases);
 	if (Meta != nullptr)
 	{
@@ -427,6 +433,7 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 			record.Aliases.push_back(SAssetId { alias, 0u });
 		}
 		record.FormerPaths = Meta->FormerPaths;
+		record.FormerNames = Meta->FormerNames;
 	}
 
 	Delta.ProblemClears.push_back(SProblemsClear { FString(FileMountPath), EProblemSource::Analyze });
