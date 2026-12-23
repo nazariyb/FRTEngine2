@@ -13,7 +13,7 @@
  * What runtime queries read (AssetManager-Design §10.6): the shipped records' cooked tags as plain columns, the same in dev
  * and in a package. ICatalog::GetView hands it out: the dev catalog builds it from the registry's live view on demand, the
  * cooked one points it into the mounted file, and the query code sees no difference. Spans only: the catalog owns the
- * memory, and a view is valid until its next Tick.
+ * memory, and a view is valid until its next Tick or, in dev, the next GetView after a commit of the registry.
  *
  * - Tables. Types holds one table per reflected type that has a shipped record or a cooked key, main assets and imported
  *   sub-assets together (SubAssets tells them apart). Rows holds one table per shipped table asset: always its row ids and
