@@ -363,6 +363,78 @@ TEST(BundleMembersTest, AKeyThatReadsLikeAFieldOrHoldsADotLeavesEachMemberInItsF
 	}
 }
 
+/**
+ * A member names an edge that a bundle holds, whoever wrote it: a delta that lists another edge of the record - a plain
+ * reference, or an EditorOnly one, or one the store dropped because no sub-entry of the record has it - gives no member for
+ * it, and a journal that does is damaged. A target that a plain reference names first and a bundle's names after it stays a
+ * member through an image, a snapshot's and a journal's writer.
+ */
+TEST(BundleMembersTest, OnlyAnEdgeThatABundleHoldsMakesAMember)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const auto makeRifle = [&]
+	{
+		SRegistryDelta delta = MakeMountsDelta();
+		AddAsset(delta, "/Project/Parts/Icon.frt", types.Part);
+		AddAsset(delta, "/Project/Parts/Mesh.frt", types.Part);
+		SEdgeDecl manual = MakeSoft("/Project/Parts/Icon.frt", "Manual");
+		manual.Flags = EDepFlags::Declared;
+		SEdgeDecl editor = MakeSoft("/Project/Parts/Mesh.frt", "Mesh");
+		editor.Flags |= EDepFlags::EditorOnly;
+		AddAsset(delta, RiflePath, types.Weapon, { manual, MakeSoft("/Project/Parts/Icon.frt", "Icon"), editor });
+		return delta;
+	};
+	const std::vector<FString> onlyIcon { "UI Icon -> /Project/Parts/Icon.frt" };
+	CRegistryStore store;
+	store.Commit(makeRifle());
+	EXPECT_EQ(Members(store.Live(), RiflePath), onlyIcon);
+	const FString dump = Dump(store.Live());
+
+	// The two writers of what the store holds: the edge they name is the bundle's, not the first to the target.
+	const SRecordUpsert again = MakeRecordUpsertFromView(store.Live(), FindRecord(store.Live(), RiflePath));
+	ASSERT_EQ(again.Bundles.size(), 1u);
+	EXPECT_EQ(again.Bundles[0].Edge, 1u);
+	const SRegistryImage image = store.Live().ExportImage({});
+	ASSERT_EQ(image.Bundles.size(), 1u);
+	EXPECT_EQ(image.Bundles[0].Edge, 1u);
+	SRegistryImage copy = image;
+	CRegistryStore bulk;
+	bulk.AdoptImage(std::move(copy), 5u);
+	EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(Dump(bulk.Live()), dump);
+
+	// Edge 0 is the plain reference, edge 2 the EditorOnly one.
+	for (const uint32 edge : { 0u, 2u })
+	{
+		SCOPED_TRACE(edge);
+		SRegistryDelta wrong = makeRifle();
+		wrong.RecordUpserts.back().Bundles[0].Edge = edge;
+		std::vector<uint8> bytes;
+		EncodeRegistryDelta(wrong, bytes);
+		EXPECT_FALSE(DecodeRegistryDelta(bytes).has_value());
+		CRegistryStore committed;
+		committed.Commit(std::move(wrong));
+		EXPECT_TRUE(Members(committed.Live(), RiflePath).empty());
+		SRegistryImage damaged = image;
+		damaged.Bundles[0].Edge = edge;
+		CRegistryStore adopted;
+		adopted.AdoptImage(std::move(damaged), 5u);
+		EXPECT_TRUE(adopted.GetLastCommitStats().bReplayedImage) << "the replay reports it";
+		EXPECT_TRUE(Members(adopted.Live(), RiflePath).empty());
+	}
+
+	// An edge from a row the record does not have is dropped, and its member with it, though another record names the target.
+	SRegistryDelta stray;
+	SEdgeDecl gone = MakeSoft("/Project/Parts/Mesh.frt", "Rows.Gone.Icon");
+	gone.FromSub = MakeRowId("Gone");
+	AddAsset(stray, RiflePath, types.Weapon, { gone });
+	stray.RecordUpserts.back().Bundles = { SBundleDecl { "UI", "Rows.Gone.Icon", 0u } };
+	store.Commit(std::move(stray));
+	EXPECT_TRUE(Members(store.Live(), RiflePath).empty());
+}
+
 // ---------------- What they survive ----------------
 
 TEST(BundleMembersTest, AJournalsReplayAnImageACompactionAndARenamedTargetKeepTheMembers)
@@ -518,8 +590,8 @@ TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsA
 	ASSERT_TRUE(WriteSnapshot(store.Live(), {}, path, projectId, 0u));
 	const std::vector<uint8> written = ReadBytes(path);
 
-	enum class EDamage { None, OlderLayout, CutShort, NoSuchEdge };
-	for (const EDamage damage : { EDamage::None, EDamage::OlderLayout, EDamage::CutShort, EDamage::NoSuchEdge })
+	enum class EDamage { None, OlderLayout, CutShort, NoSuchEdge, NoBundleEdge };
+	for (const EDamage damage : { EDamage::None, EDamage::OlderLayout, EDamage::CutShort, EDamage::NoSuchEdge, EDamage::NoBundleEdge })
 	{
 		SCOPED_TRACE(static_cast<int>(damage));
 		std::vector<uint8> bytes = written;
@@ -548,6 +620,10 @@ TEST_F(SnapshotTest, ADepsSectionWithoutAWholeBundleBlockIsDroppedAndItsRecordsA
 			else if (damage == EDamage::NoSuchEdge)
 			{
 				bytes[offset + size - 1u] = 0x7Fu;   // the last member's edge, the section's last byte
+			}
+			else if (damage == EDamage::NoBundleEdge)
+			{
+				bytes[offset + size - 1u] = 6u;   // the rifle's Manual, which no bundle holds
 			}
 			// The checksum is right: what refuses the section is what it holds.
 			binary::WriteLittleEndianAt(bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes).subspan(offset, size)), 8u);

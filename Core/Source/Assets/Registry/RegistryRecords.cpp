@@ -193,10 +193,18 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 		const SPoolRange bundles = tables.Redirects.Bundles[redirect];
 		if (bundles.Count != 0u)
 		{
-			// The first of the edges above with each target (ForEachDependency visits the live edges in this order).
+			// The first bundle's edge above with each target (ForEachDependency visits the live edges in this order).
 			std::unordered_map<uint32, uint32> edgeByTarget;
 			uint32 edgeIndex = 0u;
-			ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef) { edgeByTarget.try_emplace(GetEdgeRow(tables, EdgeRef).Target, edgeIndex++); });
+			ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef)
+			{
+				const SEdgeRow& edge = GetEdgeRow(tables, EdgeRef);
+				if (IsBundleEdge(edge.Flags))
+				{
+					edgeByTarget.try_emplace(edge.Target, edgeIndex);
+				}
+				++edgeIndex;
+			});
 			for (uint32 i = bundles.Begin; i < bundles.Begin + bundles.Count; ++i)
 			{
 				const SBundleRow& member = tables.Bundles[i];

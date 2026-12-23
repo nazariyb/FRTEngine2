@@ -314,8 +314,7 @@ void RestoreExpectedTypes (SRecordUpsert& Record)
 void SetBundleDecls (SRecordUpsert& Record)
 {
 	Record.Bundles.clear();
-	const auto isMember = [] (const SEdgeDecl& Edge) { return HasAnyFlags(Edge.Flags, EDepFlags::Bundle) && !HasAnyFlags(Edge.Flags, EDepFlags::EditorOnly); };
-	if (std::none_of(Record.Edges.begin(), Record.Edges.end(), isMember))
+	if (std::none_of(Record.Edges.begin(), Record.Edges.end(), [] (const SEdgeDecl& Edge) { return IsBundleEdge(Edge.Flags); }))
 	{
 		return;
 	}
@@ -325,7 +324,7 @@ void SetBundleDecls (SRecordUpsert& Record)
 	for (uint32 i = 0u; i < Record.Edges.size(); ++i)
 	{
 		const SEdgeDecl& edge = Record.Edges[i];
-		if (!isMember(edge))
+		if (!IsBundleEdge(edge.Flags))
 		{
 			continue;
 		}

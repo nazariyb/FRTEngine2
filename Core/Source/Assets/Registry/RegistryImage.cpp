@@ -512,15 +512,23 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			{
 				image.FormerNames.push_back(nameOf(tables.FormerNames[formerNames.Begin + i]));
 			}
-			// A member names its target by an edge of the record: the first one there (each has at least one, written
-			// with it).
+			// A member names its target by an edge of the record: the first one there that a bundle holds (each has at least
+			// one, written with it; a plain reference to the same target may come before it).
 			const SPoolRange bundles = tables.Redirects.Bundles[redirect];
 			record.Bundles = SPoolRange { static_cast<uint32>(image.Bundles.size()), 0u };
 			if (bundles.Count != 0u)
 			{
 				std::unordered_map<uint32, uint32> edgeByTarget;
 				uint32 edgeIndex = 0u;
-				ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef) { edgeByTarget.try_emplace(GetEdgeRow(tables, EdgeRef).Target, edgeIndex++); });
+				ForEachLiveEdge(tables, row, [&] (uint32 EdgeRef)
+				{
+					const SEdgeRow& edge = GetEdgeRow(tables, EdgeRef);
+					if (IsBundleEdge(edge.Flags))
+					{
+						edgeByTarget.try_emplace(edge.Target, edgeIndex);
+					}
+					++edgeIndex;
+				});
 				for (uint32 i = 0u; i < bundles.Count; ++i)
 				{
 					const SBundleRow& member = tables.Bundles[bundles.Begin + i];

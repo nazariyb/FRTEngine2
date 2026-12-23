@@ -1040,7 +1040,7 @@ private:
 					|| !ReadOptionalIndex(Reader, rowType) || !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries)
 					|| !ReadU32Varint(Reader, counts.Edges) || !ReadU32Varint(Reader, counts.Companions) || record.File >= image.Files.size()
 					|| (bTypes && (record.Type >= image.TypeNames.size() || record.AssetType >= image.TypeNames.size()))
-					|| (rowType != ~0u && rowType >= (bTypes ? image.TypeNames.size() : size_t(0xFFFFu)))
+					|| (rowType != ~0u && (rowType >= 0xFFFFu || (bTypes && rowType >= image.TypeNames.size())))   // 0xFFFF: none
 					|| (importer != ~0u && importer >= image.ImporterNames.size())
 					|| (record.PrimaryName != ~0u && record.PrimaryName >= image.Names.size()))
 				{
@@ -1169,7 +1169,12 @@ private:
 					return false;
 				}
 			}
-			// The bundle members: each names an edge its record has.
+			// The bundle members: each names an edge of its record that a bundle holds.
+			std::vector<uint32> firstEdge(image.Records.size() + 1u, 0u);
+			for (uint32 i = 0u; i < image.Records.size(); ++i)
+			{
+				firstEdge[i + 1u] = firstEdge[i] + Counts[i].Edges;
+			}
 			return ReadSparse(Reader, static_cast<uint32>(image.Records.size()), 3u, [&] (uint32 Record, uint32 Count)
 			{
 				BundleRanges.emplace_back(Record, SPoolRange { static_cast<uint32>(image.Bundles.size()), Count });
@@ -1178,7 +1183,7 @@ private:
 					SImageBundle& bundle = image.Bundles.emplace_back();
 					if (!ReadU32Varint(Reader, bundle.Bundle) || !ReadOptionalIndex(Reader, bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge)
 						|| bundle.Bundle >= image.Names.size() || (bundle.FieldPath != ~0u && bundle.FieldPath >= image.Names.size())
-						|| bundle.Edge >= Counts[Record].Edges)
+						|| bundle.Edge >= Counts[Record].Edges || !IsBundleEdge(image.Edges[firstEdge[Record] + bundle.Edge].Flags))
 					{
 						return false;
 					}
@@ -2407,6 +2412,12 @@ SLoadedSnapshots ReadSnapshots (std::span<const SSnapshotSource> Sources, std::s
 		{
 			report.State = ESnapshotFileState::Rejected;
 			report.Message = "none of its mounts is loaded";
+			continue;
+		}
+		if (loaded.Image.TypeNames.size() + image.TypeNames.size() >= 0xFFFFu)
+		{
+			report.State = ESnapshotFileState::Rejected;   // a type's index in the merged image has 16 bits, 0xFFFF being none
+			report.Message = FString::Format("it names {} types, more than fit beside the files before it", image.TypeNames.size());
 			continue;
 		}
 		for (const SImageMount& mount : image.Mounts)

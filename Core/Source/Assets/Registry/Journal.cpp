@@ -504,7 +504,8 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	Out.Bundles.resize(bundleCount);
 	for (SBundleDecl& bundle : Out.Bundles)
 	{
-		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge) || bundle.Edge >= Out.Edges.size())
+		if (!Reader.ReadText(bundle.Bundle) || !Reader.ReadText(bundle.FieldPath) || !ReadU32Varint(Reader, bundle.Edge) || bundle.Edge >= Out.Edges.size()
+			|| !IsBundleEdge(Out.Edges[bundle.Edge].Flags))
 		{
 			return false;
 		}

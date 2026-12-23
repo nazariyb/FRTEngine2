@@ -2304,7 +2304,7 @@ private:
 		const bool bRowsChanged = WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
 		WriteEdges(row, Upsert.Edges, path, bKeepSubEntries);
 		SetCompanions(row, Upsert.Companions, path);
-		SetRedirects(row, guid, SRecordLists { Upsert.Aliases, Upsert.FormerPaths, Upsert.FormerNames, MakeBundleRows(Upsert, path) }, path);
+		SetRedirects(row, guid, SRecordLists { Upsert.Aliases, Upsert.FormerPaths, Upsert.FormerNames, MakeBundleRows(row, Upsert, path) }, path);
 		UpdatePrimary(row, bRowsChanged);
 		if (bTracksRows)
 		{
@@ -2342,15 +2342,25 @@ private:
 
 	/**
 	 * An upsert's bundle members as rows, after WriteEdges made the targets of its edges: one per distinct (bundle, target),
-	 * a bundle's name in the spelling its first member gives it. A member whose edge was dropped is left out with it.
+	 * a bundle's name in the spelling its first member gives it. A member whose edge was dropped is left out with it, and one
+	 * that names an edge no bundle holds is refused: the readers of the store's rows find each member's edge again.
 	 */
-	std::vector<SBundleRow> MakeBundleRows (const SRecordUpsert& Upsert, FStringView Path)
+	std::vector<SBundleRow> MakeBundleRows (uint32 Row, const SRecordUpsert& Upsert, FStringView Path)
 	{
 		std::vector<SBundleRow> rows;
 		if (Upsert.Bundles.empty())
 		{
 			return rows;   // most records: nothing is allocated for them
 		}
+		std::unordered_set<uint32> held;   // the targets of the edges that were kept and that a bundle holds
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			if (IsBundleEdge(edge.Flags))
+			{
+				held.insert(edge.Target);
+			}
+		});
 		CBundleRowSet unique(T.Names);
 		for (const SBundleDecl& bundle : Upsert.Bundles)
 		{
@@ -2360,9 +2370,14 @@ private:
 				continue;
 			}
 			const SEdgeDecl& edge = Upsert.Edges[bundle.Edge];
+			if (!IsBundleEdge(edge.Flags))
+			{
+				Violation(Path, FString::Format("a member of bundle '{}' names edge {} ('{}'), which no bundle holds: dropped", bundle.Bundle, bundle.Edge, edge.FieldPath));
+				continue;
+			}
 			SBundleRow row;
 			row.Target = !edge.TargetName.IsEmpty() ? FindNameTarget(edge.TargetName) : FindTarget(edge.Target, edge.TargetPath);
-			if (row.Target == InvalidRow)
+			if (row.Target == InvalidRow || !held.contains(row.Target))
 			{
 				continue;
 			}
@@ -5194,7 +5209,7 @@ public:
 				}
 				if (image.Bundles.Count != 0u)
 				{
-					bundleTargets.push_back(edgeRow.Target);
+					bundleTargets.push_back(IsBundleEdge(edgeRow.Flags) ? edgeRow.Target : InvalidRow);
 				}
 			}
 			if (image.Bundles.Count != 0u)
@@ -5207,7 +5222,7 @@ public:
 				for (uint32 i = bundleRange.Begin; i < bundleRange.Begin + bundleRange.Count; ++i)
 				{
 					const SImageBundle& bundle = Image.Bundles[i];
-					if (bundle.Edge >= bundleTargets.size() || nameAt(bundle.Bundle).IsEmpty())
+					if (bundle.Edge >= bundleTargets.size() || bundleTargets[bundle.Edge] == InvalidRow || nameAt(bundle.Bundle).IsEmpty())
 					{
 						return false;   // the replay reports it
 					}

@@ -233,6 +233,12 @@ struct SBundleDecl
 	FString FieldPath;
 	uint32 Edge = 0u;
 };
+// Whether a bundle holds an edge with these flags: declared in one, and followed by the cook. Only such an edge gives a
+// member (SetBundleDecls); a member that names another one is damage or a producer's mistake, wherever it is read.
+[[nodiscard]] constexpr bool IsBundleEdge (EDepFlags Flags) noexcept
+{
+	return HasAnyFlags(Flags, EDepFlags::Bundle) && !HasAnyFlags(Flags, EDepFlags::EditorOnly);
+}
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
