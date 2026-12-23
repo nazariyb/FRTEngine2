@@ -8,7 +8,6 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
-#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Registry/TypeNames.h"
@@ -209,41 +208,6 @@ namespace
 [[nodiscard]] bool IsRowLabel (FStringView Label) noexcept
 {
 	return !Label.Contains(':');
-}
-
-/**
- * Whether no importer of the table (available or not) reads a file whose main record has the reflected type Type - the
- * types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets into
- * Records Assets; naming a file type (frt.Texture, frt.Material) does not. An importer names its main type as a Core
- * asset type, whose reflected type is a Core type (GetReflectedTypeOf): Core registers those before any query and never
- * releases them, so the main types are found once per process, and every other TypeId (a module's) is sub-asset-only.
- */
-[[nodiscard]] bool IsSubAssetOnlyType (reflect::TypeId Type)
-{
-	static const std::vector<reflect::TypeId> mainTypes = []
-	{
-		std::vector<reflect::TypeId> types;
-		const auto markMain = [&] (EAssetTypeIndex AssetType)
-		{
-			const reflect::TypeId type = GetReflectedTypeOf(AssetType);
-			if (type != reflect::InvalidTypeId && std::find(types.begin(), types.end(), type) == types.end())
-			{
-				types.push_back(type);
-			}
-		};
-		for (const SImporterDesc& importer : GetImporters())
-		{
-			markMain(importer.MainType);
-			for (const FStringLiteral extension : importer.Extensions)
-			{
-				FString name("a");   // GetMainType needs a stem before the extension
-				name += extension;
-				markMain(importer.GetMainType(name.View()));
-			}
-		}
-		return types;
-	}();
-	return std::find(mainTypes.begin(), mainTypes.end(), Type) == mainTypes.end();
 }
 
 [[nodiscard]] FStringLiteral GetOpName (EOp Op) noexcept

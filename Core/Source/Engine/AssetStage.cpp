@@ -890,7 +890,7 @@ void CAssetStage::Pump (uint64 Frame)
 		uint32 unknown = 0u;
 		for (const auto& [id, kind] : s.Published)
 		{
-			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
+			data += assets::IsDataAssetKind(kind) || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
 			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
 			material += kind == assets::EAssetTypeIndex::Material ? 1u : 0u;
 			texture += kind == assets::EAssetTypeIndex::Texture ? 1u : 0u;

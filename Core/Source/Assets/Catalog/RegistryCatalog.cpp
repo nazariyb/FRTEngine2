@@ -10,6 +10,7 @@
 
 #include "Asserts.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -744,7 +745,7 @@ void CRegistryCatalog::GetDebugName (SAssetId64 Id, FString& Out) const
 		Out += FString::Format("DataTable:{}", data.Name);
 		return;
 	}
-	if (data.AssetType == EAssetTypeIndex::DataAsset && data.Type != reflect::InvalidTypeId)
+	if (IsDataAssetKind(data.AssetType) && data.Type != reflect::InvalidTypeId)
 	{
 		if (const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(data.Type))
 		{

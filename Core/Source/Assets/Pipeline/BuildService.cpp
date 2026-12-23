@@ -3633,10 +3633,10 @@ struct CBuildService::SImpl
 		{
 			parts.DeclaredRecord = ownerData.Id64;   // keyed when it keys no intermediate (MakeKeyBlob's Declared)
 		}
-		if (ownerData.AssetType == EAssetTypeIndex::DataAsset || ownerData.AssetType == EAssetTypeIndex::DataTable)
+		if (IsDataAssetKind(ownerData.AssetType) || ownerData.AssetType == EAssetTypeIndex::DataTable)
 		{
 			const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-			const reflect::TypeId schemaTypes[] = { ownerData.AssetType == EAssetTypeIndex::DataAsset ? ownerData.Type : reflect::InvalidTypeId,
+			const reflect::TypeId schemaTypes[] = { IsDataAssetKind(ownerData.AssetType) ? ownerData.Type : reflect::InvalidTypeId,
 				plan.Asset.RowType };
 			for (const reflect::TypeId type : schemaTypes)
 			{

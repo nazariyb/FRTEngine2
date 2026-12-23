@@ -761,6 +761,28 @@ EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept
 	return info->Role == reflect::ETypeRole::DataAsset ? EAssetTypeIndex::DataAsset : EAssetTypeIndex::Unknown;
 }
 
+bool IsDataAssetKind (EAssetTypeIndex AssetType) noexcept
+{
+	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
+	if (AssetType == EAssetTypeIndex::DataAsset || !registry.IsValid(AssetType))
+	{
+		return AssetType == EAssetTypeIndex::DataAsset;
+	}
+	const SAssetTypeEntry& entry = registry.Get(AssetType);
+	return !entry.DocumentType.IsEmpty() && (entry.DocumentBuilder.IsEmpty() || entry.DocumentBuilder == FStringView("DataAsset"));
+}
+
+bool IsSubAssetOnlyType (reflect::TypeId Type) noexcept
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+	if (info == nullptr || !info->bCore)
+	{
+		return true;
+	}
+	const std::optional<EAssetTypeIndex> named = CAssetTypeRegistry::Get().FindExact(info->Name);
+	return !named || *named == EAssetTypeIndex::Mesh || GetReflectedTypeOf(*named) != Type;
+}
+
 FStringView GetShortTypeName (FStringView Name) noexcept
 {
 	const uint32 dot = Name.FindLast('.');

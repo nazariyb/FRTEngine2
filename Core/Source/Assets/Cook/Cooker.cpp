@@ -944,7 +944,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				record.DebugName = FString::Format("{}:{}", record.PrimaryAlias, record.PrimaryName);
 			}
-			else if (data.AssetType == EAssetTypeIndex::DataAsset && !record.Type.IsEmpty())
+			else if (IsDataAssetKind(data.AssetType) && !record.Type.IsEmpty())
 			{
 				record.DebugName = FString::Format("{}:{}", record.Type, data.Name);
 			}
