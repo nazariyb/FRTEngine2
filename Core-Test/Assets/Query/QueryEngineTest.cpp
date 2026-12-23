@@ -876,10 +876,15 @@ TEST_F(QueryEngineTest, TheCompiledPlanDescribesTypedTerms)
 
 TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 {
-	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random. A relic's Holder is a reference key.
+	// Tokens drawn from the fixture's names, keys and values plus junk, joined at random. A relic's Holder is a reference key: its
+	// literals are resolved only where the view has a relic.
 	FRT_TEST_MEMORY_POOL();
 	const frt::test::catalog::CCatalogTestTypes types;
 	ASSERT_TRUE(types.IsRegistered());
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile("/Project/Data/Crown.frt", 60u));
+	delta.RecordUpserts.push_back(MakeRecord("/Project/Data/Crown.frt", types.Relic, "Document"));
+	Store.Commit(std::move(delta));
 	const FStringView tokens[] = { "type:Texture", "type:Mesh", "t:Raw", "type:Bogus", "Width>=1024", "Width<'1'", "Width:abc", "HasAlpha=true",
 		"VertexCount>10", "Actions:J", "ValueType=Axis", "dir:/Project/Textures", "dir=/Project", "dir:/Nope", "label:Hero", "-label:hero",
 		"rock", "\"textures/t\"", "ref:T_Rock", "ref:~/Project/Textures/T_Rock.png", "dep:~SM_Rock", "dep:Readme", "ref:/Project/Models/SM_Rock.gltf#mesh:Rock",
