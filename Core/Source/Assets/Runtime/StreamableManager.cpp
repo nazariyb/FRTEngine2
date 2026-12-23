@@ -465,7 +465,8 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	// LOAD001 in dev (a provider), LOAD003 over a cooked catalog (decision 52, §13.4).
 	const auto why = [&]
 	{
-		return !Path.IsEmpty() ? FString::Format("the path {} names no asset the catalog holds", Path)
+		// A path-only constant's mount path, or a bundle request's primary name.
+		return !Path.IsEmpty() ? FString::Format("the {} {} names no asset the catalog holds", Path.StartsWith('/') ? "path" : "name", Path)
 			: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
 	};
 	if (Table.IsLive(slot))
@@ -2266,7 +2267,11 @@ void CStreamableManager::SImpl::ReviveCachedWithRefs ()
 
 void CStreamableManager::SImpl::DrainChangedFeeds ()
 {
-	Catalog.DrainChanged([this] (SAssetId64 Id) { OnAssetChanged(Id); });
+	Catalog.DrainChanged([this] (SAssetId64 Id)
+	{
+		NoteCatalogChange(Id);
+		OnAssetChanged(Id);
+	});
 	if (Provider != nullptr)
 	{
 		Provider->DrainChanged([this] (SAssetId64 Id) { OnAssetChanged(Id); });
@@ -2362,6 +2367,7 @@ void CStreamableManager::SImpl::DeferWaitChanges ()
 	};
 	Catalog.DrainChanged([this, &restart, &defer] (SAssetId64 Id)
 	{
+		NoteCatalogChange(Id);   // its bundles: the requests that read them follow in the next full Pump, never in a wait
 		const HAsset slot = Table.Find(Id);
 		const SSlotLoad* const load = LoadOf(slot);
 		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Building && load != nullptr && load->Type != nullptr && !load->bRevive
@@ -2952,6 +2958,13 @@ bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double Ti
 	// nested wait like any other.
 	[[maybe_unused]] const bool bWaitAllowedHere = NoWaitDepth == 0u;
 	frt_assert(bWaitAllowedHere);
+	struct SInWait
+	{
+		explicit SInWait (uint32& InDepth) noexcept : Depth(InDepth) { ++Depth; }
+		~SInWait () { --Depth; }
+		uint32& Depth;
+	};
+	const SInWait inWait(WaitDepth);
 	if (Scope == EPumpScope::Frame)
 	{
 		// The outermost wait, whose rounds are full Pumps: a full Pump's work - the zero-ref drain, evictions, swaps,
@@ -3154,8 +3167,8 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	ReviveCachedWithRefs();
 
 	// 2. Registry commits and the provider's tick (whole deltas, decision 52), then the change feeds (the changes earlier
-	// waits kept first), the requests not resolved yet (the scan's new ids, admission) and the reloads the changes asked
-	// for (decision 37).
+	// waits kept first), the bundle requests the changes concern, the requests not resolved yet (the scan's new ids, admission)
+	// and the reloads the changes asked for (decision 37).
 	progressed += Pool.PumpCompletions();
 	++NoWaitDepth;
 	Catalog.Tick(EPumpScope::Frame);
@@ -3166,6 +3179,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	--NoWaitDepth;
 	ApplyWaitChanges();
 	DrainChangedFeeds();
+	progressed += FollowCatalogChanges();   // the bundle requests whose primary assets changed
 	progressed += ResolvePendingRequests();
 	progressed += static_cast<uint32>(ReloadQueue.size());
 	StartQueuedReloads();
@@ -3249,23 +3263,30 @@ bool CStreamableManager::SImpl::IsIdle () const
 
 void CStreamableManager::SImpl::AccountSyncLoad (const std::source_location& Where)
 {
+	if (Phases.empty())
+	{
+		AccountSyncLoad(FString::Format("{}:{}", Where.file_name(), Where.line()));
+	}
+}
+
+void CStreamableManager::SImpl::AccountSyncLoad (const FString& Place)
+{
 	if (!Phases.empty())
 	{
 		return;   // a loading phase's synchronous loads are not gameplay's
 	}
 	++Totals.SyncLoadsInGameplay;
-	const FString location = FString::Format("{}:{}", Where.file_name(), Where.line());
-	if (!SyncLoadLocations.insert(location).second)
+	if (!SyncLoadLocations.insert(Place).second)
 	{
-		return;   // logged once per location (§8.11)
+		return;   // logged once per place (§8.11)
 	}
 	if (SyncPolicy == ESyncLoadPolicy::Fail)
 	{
-		log::Error(log::Assets, "{} a synchronous load outside a loading phase at {} ([Assets] SyncLoadPolicy=Fail)", FormatDiagnosticCode(Load002), location);
+		log::Error(log::Assets, "{} a synchronous load outside a loading phase at {} ([Assets] SyncLoadPolicy=Fail)", FormatDiagnosticCode(Load002), Place);
 	}
 	else
 	{
-		log::Warning(log::Assets, "{} a synchronous load outside a loading phase at {}", FormatDiagnosticCode(Load002), location);
+		log::Warning(log::Assets, "{} a synchronous load outside a loading phase at {}", FormatDiagnosticCode(Load002), Place);
 	}
 }
 
@@ -3317,7 +3338,8 @@ HAsset CStreamableManager::LoadNowSlot (SAssetId64 Id, std::source_location Wher
 	++impl.Totals.LoadNowTotal;
 	impl.AccountSyncLoad(Where);
 	CStreamableHandle handle = Request(std::span<const SAssetId64>(&Id, 1u), ELoadPriority::High, Where);
-	(void)handle.WaitUntilComplete();
+	const std::pair<uint32, uint32> request = SImpl::KeyOf(handle);
+	(void)impl.WaitForRequests(std::span<const std::pair<uint32, uint32>>(&request, 1u), -1.0);   // counted above
 	// The handle goes: the slot stays loaded until the next full Pump's step 1 (then Cached), unless the caller takes a ref.
 	return handle.GetSlot(0u);
 }
@@ -3344,6 +3366,7 @@ SLoadingPhaseScope CStreamableManager::BeginLoadingPhase (FStringView Name, std:
 	SLoadingPhase phase;
 	phase.Id = impl.NextPhaseId++;
 	phase.Name = Name;
+	phase.Begin = NowSeconds();
 	impl.Phases.push_back(std::move(phase));
 	SLoadingPhaseScope scope;
 	scope.Manager = this;
@@ -3442,14 +3465,20 @@ void CStreamableManager::ExplainResidency (SAssetId64 Id, FString& Out) const
 		{
 			continue;
 		}
-		const bool bHolds = std::any_of(request->Entries.begin(), request->Entries.end(), [&] (const SRequestEntry& Entry) { return Entry.bRefHeld && Entry.Slot == slot; });
+		const auto holdsIt = [&] (const SRequestEntry& Entry) { return Entry.bRefHeld && Entry.Slot == slot; };
+		const auto entry = std::find_if(request->Entries.begin(), request->Entries.end(), holdsIt);
+		const bool bHolds = entry != request->Entries.end();
+		const bool bLeaving = request->Expansion != nullptr
+			&& std::any_of(request->Expansion->Leaving.begin(), request->Expansion->Leaving.end(), holdsIt);
 		const bool bPins = request->bPinsHeld && std::find(request->Pins.begin(), request->Pins.end(), slot) != request->Pins.end();
-		if (bHolds || bPins)
+		if (bHolds || bLeaving || bPins)
 		{
 			const FString set = request->SetTag != 0u ? detail::GetLoadSetName(request->SetTag) : FString();
-			Out += FString::Format("  request {} ({}{}), issued in frame {}{}{}{}\n", request->Sequence, request->DebugName,
-				set.IsEmpty() ? FString() : FString::Format(", set {}", set), request->IssueFrame, bHolds ? ": holds it" : "", bPins ? ": pins it" : "",
-				request->bAdmissionHeld ? " (held by admission control)" : "");
+			const FString origin = bHolds ? impl.DescribeOrigin(*request, static_cast<size_t>(entry - request->Entries.begin())) : FString();
+			Out += FString::Format("  request {} ({}{}), issued in frame {}{}{}{}{}{}\n", request->Sequence, request->DebugName,
+				set.IsEmpty() ? FString() : FString::Format(", set {}", set), request->IssueFrame, bHolds ? ": holds it" : "",
+				origin.IsEmpty() ? FString() : FString::Format(" as {}", origin), bLeaving ? ": holds it until its new assets have loaded" : "",
+				bPins ? ": pins it" : "", request->bAdmissionHeld ? " (held by admission control)" : "");
 		}
 	}
 	for (uint32 index = 0u; index < impl.Loads.size(); ++index)
@@ -3473,6 +3502,24 @@ void CStreamableManager::DumpLoaded (FString& Out) const
 		"byte(s), {} request(s) held by admission\n", impl.Table.GetLiveCount(), impl.OpenRequests, impl.ActiveLoads.size(),
 		impl.CpuPool->GetResidentBytes(), impl.CpuPool->GetBudgetBytes(), impl.CachedSlots.size(), impl.CpuPool->GetSoftCacheBytes(),
 		impl.CountHeldRequests());
+	// By slot index, how the bundle requests came to hold it: " as bundle UI of Weapon:Rifle (MyGame.cpp:142)".
+	std::unordered_map<uint32, FString> origins;
+	for (uint32 index = 0u; index < impl.RequestHighWater && impl.OpenExpansions != 0u; ++index)
+	{
+		const SRequest* const request = impl.GetRequest(index);
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Expansion == nullptr)
+		{
+			continue;
+		}
+		for (size_t i = 0u; i < request->Entries.size(); ++i)
+		{
+			const FString origin = request->Entries[i].bRefHeld ? impl.DescribeOrigin(*request, i) : FString();
+			if (!origin.IsEmpty())
+			{
+				origins[request->Entries[i].Slot.Index] += FString::Format(" as {} ({})", origin, SImpl::DescribeRequester(*request));
+			}
+		}
+	}
 	impl.Table.ForEachLive([&] (HAsset Slot)
 	{
 		const SSlotRequester requester = impl.Table.GetFirstRequester(Slot);
@@ -3484,11 +3531,12 @@ void CStreamableManager::DumpLoaded (FString& Out) const
 			sets += sets.IsEmpty() ? FString(" sets ") : FString(",");
 			sets += detail::GetLoadSetName(set);
 		}
-		Out += FString::Format("  {} [{}] {}{} public {} private {} pins {} cv {} bytes {} used {}{}{}{}\n", impl.DebugNameOf(impl.Table.GetId64(Slot)),
+		const auto origin = origins.find(Slot.Index);
+		Out += FString::Format("  {} [{}] {}{} public {} private {} pins {} cv {} bytes {} used {}{}{}{}{}\n", impl.DebugNameOf(impl.Table.GetId64(Slot)),
 			impl.Types.IsValid(assetType) ? FString(impl.Types.Get(assetType).Name) : FString("?"), StateName(impl.Table.GetState(Slot)),
 			load != nullptr && load->ShadowOf.IsValid() ? FString(" (a reload)") : FString(), impl.Table.GetCount(Slot, ESlotCount::Public),
 			impl.Table.GetCount(Slot, ESlotCount::Private), impl.Table.GetCount(Slot, ESlotCount::InFlight), impl.Table.GetContentVersion(Slot),
-			impl.CpuPool->GetCharge(Slot), impl.Table.GetLastUsedFrame(Slot), sets,
+			impl.CpuPool->GetCharge(Slot), impl.Table.GetLastUsedFrame(Slot), sets, origin != origins.end() ? origin->second : FString(),
 			requester.IsSet() ? FString::Format(" from {}:{}", requester.File, requester.Line) : FString(),
 			impl.Table.GetErrorText(Slot).IsEmpty() ? FString() : FString::Format(" ({})", impl.Table.GetErrorText(Slot)));
 	});
@@ -3511,6 +3559,11 @@ void CStreamableManager::CEngineAccess::SetDeterministic (bool bEnabled, uint32 
 void CStreamableManager::CEngineAccess::SetSyncLoadPolicy (ESyncLoadPolicy Policy)
 {
 	Manager.Impl->SyncPolicy = Policy;
+}
+
+SLoadingPhaseTotals CStreamableManager::CEngineAccess::GetLoadingPhaseTotals () const
+{
+	return Manager.Impl->PhaseTotals;
 }
 
 void CStreamableManager::CEngineAccess::TickGpu (graphics::CRenderContext& Context)

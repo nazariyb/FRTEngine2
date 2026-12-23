@@ -180,35 +180,54 @@ TEST(AssetManagerApiTest, TryGetByPrimaryIdFindsOnlyWhatIsResident)
 	EXPECT_FALSE(world.Manager.TryGetSlot(SPrimaryAssetId {}).IsValid());
 }
 
-TEST(AssetManagerApiTest, ALoadThatIsNotBuiltYetIsACompletedFailedHandleAndOneError)
+// Every loading call answers a request of its own, never an empty handle, made where its caller stands (BundleRequestTest.cpp
+// holds what each one loads).
+TEST(AssetManagerApiTest, EachLoadCallIsARequestMadeByItsCaller)
 {
 	CManagerWorld world;
-	world.World.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "a" });
+	for (uint32 i = 1u; i <= 3u; ++i)
+	{
+		world.World.AddAsset(TestId(i), test::STestAssetTypes::BlobIndex, { "a" });
+	}
 	world.Catalog().AddPrimary("ApiTest.Weapon", "Rifle", TestId(1u));
+	world.Catalog().SetBundle(TestId(1u), "UI", { TestId(3u) });
 	const SPrimaryAssetId rifle = *SPrimaryAssetId::Parse("ApiTest.Weapon:Rifle");
 	const SAssetId64 ids[] = { TestId(1u), TestId(1u) };
 	const SRowKey rows[] = { SRowKey { TestId(2u), 5u } };
 
-	test::CLogCapture capture;
 	std::vector<CStreamableHandle> handles;
-	handles.push_back(world.Manager.LoadPrimary(rifle, { "UI", "World" }));
+	handles.push_back(world.Manager.LoadPrimary(rifle, { "UI" }));
 	handles.push_back(world.Manager.LoadPrimary(TestId(1u), { "UI" }, ELoadPriority::High));
 	handles.push_back(world.Manager.LoadPrimaries(ids, {}));
-	handles.push_back(world.Manager.LoadByQuery(SAssetQuery().OfType("frt.Texture")));
 	handles.push_back(world.Manager.LoadRows(rows));
-	EXPECT_EQ(CountErrors(capture, "not built yet"), handles.size());
-	EXPECT_EQ(CountErrors(capture, "AssetManagerApiTest.cpp"), handles.size()) << "the caller's place";
-	for (const CStreamableHandle& handle : handles)
+	const std::vector<uint32> counts { 2u, 2u, 2u, 1u };
+	for (size_t i = 0u; i < handles.size(); ++i)
 	{
-		EXPECT_TRUE(handle.IsValid());
-		EXPECT_TRUE(handle.IsComplete());
-		EXPECT_TRUE(handle.HasFailures());
-		EXPECT_FALSE(handle.GetSlot(0u).IsValid());
+		EXPECT_TRUE(handles[i].IsValid());
+		ASSERT_TRUE(world.World.Get().PumpUntil([&] { return handles[i].IsComplete(); }, 10.0)) << i;
+		EXPECT_FALSE(handles[i].HasFailures()) << i;
+		EXPECT_EQ(handles[i].GetNum(), counts[i]) << i;
+		EXPECT_EQ(world.World.StateOf(handles[i].GetSlot(0u)), EAssetState::Ready) << i;
 	}
-	world.Manager.ChangeBundles(handles[0], { "UI" }, {});
-	EXPECT_EQ(CountErrors(capture, "ChangeBundles"), 1u);
-	EXPECT_TRUE(handles[0].IsComplete());
-	EXPECT_FALSE(world.World.Table.Find(TestId(1u)).IsValid()) << "nothing is loaded";
+	world.Manager.ChangeBundles(handles[0], {}, { "UI" });
+	EXPECT_EQ(handles[0].GetNum(), 1u);
+	const CStreamableHandle query = world.Manager.LoadByQuery(SAssetQuery().OfType("frt.Texture"));
+	EXPECT_TRUE(query.IsValid());
+	EXPECT_TRUE(query.IsComplete()) << "nothing matches: complete, not empty";
+	EXPECT_EQ(query.GetNum(), 0u);
+
+	// The place a wait outside a loading phase reports is the request's: this file, not the manager's own.
+	world.World.AddAsset(TestId(4u), test::STestAssetTypes::BlobIndex, { "a" });
+	world.Catalog().AddPrimary("ApiTest.Weapon", "Bow", TestId(4u));
+	test::CLogCapture capture;
+	CStreamableHandle bow = world.Manager.LoadPrimary(TestId(4u));
+	EXPECT_TRUE(bow.WaitUntilComplete(10.0));
+	uint32 here = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		here += entry.Line.Contains("AssetManagerApiTest.cpp:") ? 1u : 0u;
+	}
+	EXPECT_EQ(here, 1u);
 }
 
 TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneError)
@@ -264,19 +283,26 @@ TEST(AssetManagerApiTest, ATransientThatIsNotBuiltYetIsAnEmptyHandleAndOneError)
 	EXPECT_EQ(CountErrors(capture, "RegisterTransient of a ManagerTest.Weapon (ApiTest) from "), 1u);
 }
 
-TEST(AssetManagerApiTest, ATransitionThatIsNotBuiltYetLeavesBothSetsAndSaysSo)
+// With bundles named, the new set's ids are primary assets (LoadSetTransitionTest.cpp holds the rest of a transition).
+TEST(AssetManagerApiTest, ATransitionMovesFromOneSetToTheOther)
 {
 	CManagerWorld world;
-	world.World.AddAsset(TestId(1u), test::STestAssetTypes::BlobIndex, { "a" });
+	for (uint32 i = 1u; i <= 3u; ++i)
+	{
+		world.World.AddAsset(TestId(i), test::STestAssetTypes::BlobIndex, { "a" });
+	}
+	world.Catalog().AddPrimary("ApiTest.Weapon", "Rifle", TestId(1u));
+	world.Catalog().SetBundle(TestId(1u), "UI", { TestId(3u) });
 	CLoadSet before("Before");
 	CLoadSet after("After");
-	before.Preload(std::vector<SAssetId64> { TestId(1u) });
+	before.Preload(std::vector<SAssetId64> { TestId(1u), TestId(2u) });
 	ASSERT_TRUE(before.WaitUntilComplete(10.0));
-	test::CLogCapture capture;
 	CLoadSet::Transition(before, after, std::vector<SAssetId64> { TestId(1u) }, { "UI" });
-	EXPECT_EQ(CountErrors(capture, "transition from load set Before to After"), 1u);
-	EXPECT_FALSE(before.IsEmpty());
-	EXPECT_TRUE(after.IsEmpty());
+	EXPECT_TRUE(before.IsEmpty());
+	ASSERT_TRUE(after.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.World.StateOf(world.World.Table.Find(TestId(1u))), EAssetState::Ready);
+	EXPECT_EQ(world.World.StateOf(world.World.Table.Find(TestId(3u))), EAssetState::Ready);
+	EXPECT_FALSE(world.World.Table.Find(TestId(2u)).IsValid());
 }
 
 // ReadTagValue is GetTag's second half: every kind of stored value into every C++ type a field can have.

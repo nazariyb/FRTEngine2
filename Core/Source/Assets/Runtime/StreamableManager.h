@@ -3,6 +3,7 @@
 #include <memory>
 #include <source_location>
 #include <span>
+#include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
@@ -204,6 +205,10 @@ private:
  * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
  * and builds nobody else pins (a cancel never fails a slot, §8.5). Callbacks run only inside the full Pump, step 9, in the
  * frame the request completes, and accumulate.
+ *
+ * A request for primary assets and their bundles (CAssetManager::LoadPrimary, LoadPrimaries) can be complete and then load
+ * again: when CAssetManager::ChangeBundles changes it, or when the primary assets' bundles change in the catalog. IsComplete
+ * is false until the new part has loaded, and the ids after those of the primary assets are others then.
  */
 class FRT_CORE_API CStreamableHandle
 {
@@ -228,9 +233,11 @@ public:
 	void Release ();
 	void Cancel ();
 	// Escalates, then PumpUntil(this complete) (§8.11): true when complete, false at the timeout (negative: none) or when
-	// nothing can complete it.
+	// nothing can complete it. On a request that is not complete, outside a loading phase, it is a synchronous load in
+	// gameplay: counted, and LOAD002 once per place, which is where the request was made.
 	bool WaitUntilComplete (double TimeoutSeconds = -1.0);
-	// The ids requested, in request order.
+	// The ids requested, in request order: a request for primary assets has theirs first, then their bundles' members, which it
+	// knows once the catalog's initial scan is complete.
 	[[nodiscard]] uint32 GetNum () const;
 	[[nodiscard]] SAssetId64 GetId (uint32 Index = 0u) const;
 	// Main thread: the slot of the Index-th id (invalid when out of range or released).
@@ -242,7 +249,9 @@ public:
 	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
 	// "MyGame.cpp:142": the requester's location (empty in Release).
 	[[nodiscard]] FStringView GetDebugName () const;
-	// One handle over every id of Handles, which keep their own requests.
+	// One request over everything Handles hold now, in their order: the same slots (a transient's too), with the closures that
+	// still load, and what of a handle was not resolved yet. The handles keep their own requests, and a later change of one of
+	// them does not change this one.
 	[[nodiscard]] static CStreamableHandle Combine (std::span<CStreamableHandle> Handles);
 
 private:
@@ -278,6 +287,14 @@ private:
 	friend class CStreamableManager;
 	CStreamableManager* Manager = nullptr;
 	uint32 Phase = 0u;
+};
+
+// The loading phases that have ended and held a request (CEngineAccess::GetLoadingPhaseTotals). Not module ABI.
+struct SLoadingPhaseTotals
+{
+	uint32 Count = 0u;
+	double Seconds = 0.0;         // from each one's begin to the end of its wait
+	std::vector<FString> Names;   // each once, in the order they first ended
 };
 
 /**
@@ -414,6 +431,8 @@ public:
 		// [Automation] DeterministicStreaming (§8.10): issue-ordered publication LatencyFrames after the request frame.
 		void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
 		void SetSyncLoadPolicy (ESyncLoadPolicy Policy);
+		// The loading phases so far: with SStreamingStats::SyncLoadsInGameplay, what a run says about its synchronous loads.
+		[[nodiscard]] SLoadingPhaseTotals GetLoadingPhaseTotals () const;
 		// The GPU residency tick at Textures.Update's position in CGpuScene::Update (decision 40): every registered pool's
 		// TickGpu (the GpuTextures pool's, M8 decision 5; CpuData's is empty).
 		void TickGpu (graphics::CRenderContext& Context);
