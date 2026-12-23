@@ -173,7 +173,7 @@ struct SCatalogNode
 	std::vector<SKeyTest> Tests;                // of system columns
 	std::vector<uint64> Ids;                    // assets named by id
 	std::vector<std::pair<uint64, uint64>> RowIds;  // rows named by id, ascending: the table, the row
-	std::vector<uint64> Tables;
+	std::vector<uint64> Tables;                 // `table:` terms, ascending
 	std::vector<std::vector<SCatalogNode>> AnyOf;
 	bool bHasIds = false;
 	bool bHasTables = false;
@@ -648,6 +648,7 @@ private:
 			}
 		}
 		Out.bHasTables = true;
+		std::sort(Out.Tables.begin(), Out.Tables.end());
 		for (size_t t = 0u; t < types.size(); ++t)
 		{
 			InOutScope.Types[t] &= types[t];
@@ -843,7 +844,7 @@ private:
 	void ApplyNode (const SCatalogNode& Node, const SCatalogTable& Table, FMask& InOutMask) const
 	{
 		if (Table.Type >= Node.Allowed.size() || Node.Allowed[Table.Type] == 0u
-			|| (Node.bHasTables && std::find(Node.Tables.begin(), Node.Tables.end(), Table.Owner.Value) == Node.Tables.end()))
+			|| (Node.bHasTables && !std::binary_search(Node.Tables.begin(), Node.Tables.end(), Table.Owner.Value)))
 		{
 			std::fill(InOutMask.begin(), InOutMask.end(), uint64(0u));
 			return;
@@ -862,12 +863,10 @@ private:
 			{
 				name(id);
 			}
-			for (const auto& [table, row] : Node.RowIds)
+			for (auto it = std::lower_bound(Node.RowIds.begin(), Node.RowIds.end(), std::pair<uint64, uint64>(Table.Owner.Value, 0u));
+				it != Node.RowIds.end() && it->first == Table.Owner.Value; ++it)
 			{
-				if (table == Table.Owner.Value)
-				{
-					name(row);
-				}
+				name(it->second);
 			}
 			And(InOutMask, named);
 		}
