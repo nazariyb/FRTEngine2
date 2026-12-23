@@ -40,6 +40,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Platform/ModuleRelease.h"
 #include "Platform/Timestamp.h"
+#include "UI/LoadedAssetsPanel.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -113,6 +114,19 @@ FString Describe (const test::CLogCapture& Capture)
 		text += "\n";
 	}
 	return text;
+}
+
+// The places the open requests have in the issue order.
+std::vector<uint64> PlacesOf (CStreamableManager& Manager)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Manager);
+	std::vector<uint64> places;
+	for (uint32 i = 0u; i < model.GetRequestCount(); ++i)
+	{
+		places.push_back(model.DescribeRequest(i).Sequence);
+	}
+	return places;
 }
 
 SPrimaryAssetId Weapon (FStringView Name)
@@ -1052,6 +1066,38 @@ TEST(BundleRequest, AChangeThatChangesNothingIsNone)
 	world.World.Pump();
 	EXPECT_EQ(runs, 1u);
 	EXPECT_LE(world.World.Fake.GetIssuedGroupCount(), issued + 1u) << "at most the weapon's own reload, which its record's change asks for";
+}
+
+// The same for requests that admission holds: neither goes behind the one asked for after it, though the held one of the two
+// that names a loaded asset holds no ref on it, and the other names a primary asset nobody has.
+TEST(BundleRequest, AChangeThatChangesNothingKeepsAHeldRequestsPlace)
+{
+	CBundleWorld world(SStreamableWorldDesc { .CpuDataBudgetBytes = 1u });
+	AddRifle(world);
+	CStreamableHandle loaded = world.World.Get().Request(std::vector<SAssetId64> { TestId(2u) }, ELoadPriority::High);
+	ASSERT_TRUE(world.Finish(loaded));
+	CStreamableHandle rifle = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
+	CStreamableHandle nobody = world.Manager.LoadPrimary(Weapon("Sword"), { "UI" });
+	CStreamableHandle after = world.World.Get().Request(std::vector<SAssetId64> { TestId(5u) });
+	ASSERT_EQ(world.World.Get().GetStats().AdmissionWaiting, 3u);
+	ASSERT_EQ(world.PublicOf(2u), 1u) << "the held request takes none";
+	const std::vector<uint64> places = PlacesOf(world.World.Get());
+	ASSERT_EQ(places.size(), 4u);
+	world.Manager.ChangeBundles(rifle, { "Empty" }, {});
+	world.Manager.ChangeBundles(nobody, { "Empty" }, {});
+	EXPECT_EQ(PlacesOf(world.World.Get()), places);
+
+	world.Manager.ChangeBundles(rifle, { "World" }, {});
+	EXPECT_NE(PlacesOf(world.World.Get()), places) << "4 is new";
+	rifle.SetPriority(ELoadPriority::High);
+	nobody.SetPriority(ELoadPriority::High);
+	ASSERT_TRUE(world.Finish(rifle));
+	ASSERT_TRUE(world.Finish(nobody));
+	EXPECT_EQ(NumbersOf(rifle), Join({ { 1u }, ById({ 2u, 3u }), { 4u } }));
+	EXPECT_FALSE(rifle.HasFailures());
+	EXPECT_TRUE(nobody.HasFailures());
+	EXPECT_EQ(world.ReadsOf(2u), 1u);
+	after.Cancel();
 }
 
 // While a module is replaced only the names change; what they ask for is read once it is back.

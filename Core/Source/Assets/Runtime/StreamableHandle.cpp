@@ -1106,11 +1106,22 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 	std::unordered_multimap<uint64, size_t> byId;
 	for (size_t i = 0u; i < held.size(); ++i)
 	{
-		if (!bTaken[i] && held[i].bRefHeld)
+		// One that still waits to be resolved may hold no ref: a request that admission holds takes none on a slot others load.
+		if (!bTaken[i] && (held[i].bRefHeld || !held[i].bResolved))
 		{
 			byId.emplace(held[i].Id.Value, i);
 		}
 	}
+	const auto findHeld = [&] (const SRequestTarget::SEntry& Want)
+	{
+		if (Want.bFailed)
+		{
+			return byId.end();
+		}
+		const auto [first, last] = byId.equal_range(Want.Id.Value);
+		const auto it = std::find_if(first, last, [&] (const auto& Held) { return Want.Id.IsValid() || held[Held.second].Path == Want.Path; });
+		return it != last ? it : byId.end();
+	};
 
 	bool bChanged = false;
 	Request.Entries.clear();
@@ -1122,7 +1133,7 @@ bool CStreamableManager::SImpl::RetargetRequest (SRequest& Request, uint32 NewPl
 		{
 			from = want.Keep;
 		}
-		else if (const auto it = want.bFailed ? byId.end() : byId.find(want.Id.Value); it != byId.end())
+		else if (const auto it = findHeld(want); it != byId.end())
 		{
 			from = it->second;
 			byId.erase(it);
