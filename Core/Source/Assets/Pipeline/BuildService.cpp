@@ -6506,9 +6506,9 @@ void CBuildService::Quiesce ()
 	{
 		transient.PendingTree.reset();
 	}
-	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last. So does a tool
-	// step whose request is in flight (M9c decision 18): one the cancels above let go of - a soft cancel - goes on to its end
-	// and commits, though the scheduler no longer counts it, so the window waits for its request too.
+	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last. The scheduler
+	// counts the runs the cancels above let go of as running until they have returned (BuildScheduler.h, Cancellation), so the
+	// window waits for them too: a tool step whose request is in flight (M9c decision 18) goes on to its end and commits.
 	const auto deadline = std::chrono::steady_clock::now()
 		+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(Impl->QuiesceWindowSeconds));
 	(void)PumpUntil([this] () { return Impl->Scheduler->GetStats().Running == 0u && Impl->ToolsInFlight.load() == 0u; }, Impl->QuiesceWindowSeconds);
@@ -6543,9 +6543,8 @@ void CBuildService::Quiesce ()
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
 	Impl->Scheduler->CancelAll();
 	Impl->Scheduler->Tick();
-	// A step can still be on a worker: one the wait above gave up on, or an upstream the scheduler stopped counting as
-	// running when the cancels above dropped the last step that needed it. Its builder sees the cancel and returns, and its
-	// E line has to reach the journal before the journal closes: a B line left without one is a crash at the next start.
+	// A step can still be on a worker: one the wait above gave up on. Its builder sees the cancel and returns, and its E line
+	// has to reach the journal before the journal closes: a B line left without one is a crash at the next start.
 	Impl->WaitForLiveSteps();
 	Impl->CommitUpstreamRuns();   // the last upstream steps' entries go in before the log closes
 	if (Impl->bLogsOpen)

@@ -27,7 +27,7 @@
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
 //   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
-//   journal only once no worker holds a step, even one the scheduler stopped counting as running, so no B line is left
+//   journal only once no worker holds a step, even one its wait for the running steps gave up on, so no B line is left
 //   without its E line;
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
@@ -2310,10 +2310,9 @@ TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
 TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 {
 	// X needs Y. When the exit begins, X waits for its input (not running), and Y's step is inside its builder (held 150 ms).
-	// Quiesce cancels X's request, and with it Y, the last step that needed it: the scheduler stops counting Y as running
-	// while Y's worker is still in the builder, so the wait for running steps ends at once - as it ends after 60 s for a
-	// builder that runs longer. The journal may close only once Y has returned, or Y's E line is lost and the next start
-	// refuses Y as crashed although nothing crashed.
+	// Quiesce cancels X's request, and with it Y, the last step that needed it, while Y's worker is still in the builder. Its
+	// wait for the running steps gives up on Y (10 ms here, 60 s for a host whose builder runs longer), and the journal may
+	// close only once Y has returned, or Y's E line is lost and the next start refuses Y as crashed although nothing crashed.
 	WriteContent("Data/X.upstream", "placeholder");
 	WriteContent("Data/Y.upstream", "plain\n");
 	StartRegistry();
@@ -2334,6 +2333,7 @@ TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
 		return GHeldEntered.load(std::memory_order_acquire) >= 2u;
 	}, std::chrono::seconds(10))) << "X's first run asked for Y, and Y's step entered its builder";
 	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: Y is inside its builder";
+	service.SetQuiesceWindowForTest(0.01);   // else the wait for the running steps covers Y, and the wait after it shows nothing
 	service.Quiesce();
 	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), GHeldEntered.load(std::memory_order_acquire))
 		<< "Quiesce returned only once no builder was left inside its hook";
