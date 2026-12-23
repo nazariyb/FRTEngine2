@@ -11,9 +11,10 @@
 //   project of one salt; a map that disagrees gets an override and a line; actions in another order than by name, unknown
 //   keys and comments are reported line by line;
 // - a map with an empty, repeated or `$` action name, one with a line that cannot be told the meaning of, one whose action
-//   is refused, ambiguous or no input action, or has no file and a name no file can have, a file whose `.frt` exists or is
-//   another legacy file's too, one whose GUID another asset has too, and one with no meta are refused with their line and left as they are, while the others move;
-//   an action is made for no refused map, and no operation is left half done; a document past the journal's limit stops the root;
+//   is refused, ambiguous or no input action, or has no file and a name no file can have or no scan reads, a file whose `.frt`
+//   exists, is another legacy file's too or is left out by the rules, one whose GUID another asset has too, and one with no meta
+//   are refused with their line and left as they are, while the others move; an action is made for no refused map, and no
+//   operation is left half done; a document past the journal's limit stops the root;
 // - in a root that records documents.input, a legacy file that arrives later is MIG002, and running the part again moves it,
 //   finding its actions where they moved to;
 // - an action whose name has a dot is the file of that name.
@@ -613,6 +614,9 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 		{ "version: 1\naction: Look./X\n", 2u, "'Look.' is not a portable name: it ends with a dot" },
 		{ "version: 1\naction: Jump.frtinputaction/X\n", 2u, "'Jump.frtinputaction' is a file, not a folder" },
 		{ "version: 1\naction: Jump.frt/X\n", 2u, "'Jump.frt' is a document's name, not a folder's" },
+		// And one no scan would read there, so that the map would name an asset that is none.
+		{ "version: 1\naction: .Debug\ntype: Axis\n", 2u, "'/Project/Input/.Debug.frt' would be no asset: a built-in exclude" },
+		{ "version: 1\naction: .old/X\n", 2u, "'/Project/Input/.old/X.frt' would be no asset: inside an excluded folder" },
 	};
 	for (const SCase& c : cases)
 	{
@@ -635,6 +639,32 @@ TEST(MigrateInputTest, AMapWithANameNoDocumentCanHoldOrALineNobodyCanReadIsLeftF
 		EXPECT_EQ(project.Read("Input/Jump.frt"), ButtonDocument) << "the action beside it moved";
 		EXPECT_FALSE(rig.Writer()->GetUnfinished().has_value()) << "no operation is left half done";
 	}
+}
+
+// The rules decide what is an asset, and they may take the old file and not its document: neither a file moved out of the
+// registry nor an action made outside of it would be found by the map that names it.
+TEST(MigrateInputTest, ADocumentTheRulesLeaveOutIsNeitherMadeNorMovedTo)
+{
+	CInputProject project("Правила і дії");
+	project.Tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Exclude: [ \"Input/Old/**\", \"Input/Legacy*.frt\" ]\n");
+	project.Tree.WriteProjectContent("Input/Raw/Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"*.frt\" ]\n");
+	project.WriteAsset("Input/LegacyJump.frtinputaction", "version: 1\ntype: Axis\n", JumpGuid);
+	project.WriteAsset("Input/Made.frtinputmap", "version: 1\naction: Old/Fire\ntype: Axis\nbind: Key W\naction: LegacyFire\nbind: Key E\n", MapGuid);
+	project.WriteAsset("Input/MadeRaw.frtinputmap", "version: 1\naction: Raw/Fire\nbind: Key W\n", OtherMapGuid);
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	const SMigrateResult result = Migrate(project);
+	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Input/LegacyJump.frtinputaction", "/Project/Input/Made.frtinputmap",
+		"/Project/Input/MadeRaw.frtinputmap" })) << Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/LegacyJump.frtinputaction", "'/Project/Input/LegacyJump.frt' would be no asset: Scan.Exclude"), nullptr)
+		<< Describe(result).CStr();
+	const SDiagnostic* made = FindProblem(result, "/Project/Input/Made.frtinputmap", "'/Project/Input/Old/Fire.frt' would be no asset: inside an excluded folder");
+	ASSERT_NE(made, nullptr) << Describe(result).CStr();
+	EXPECT_EQ(made->Line, 2u);
+	EXPECT_NE(FindProblem(result, "/Project/Input/Made.frtinputmap", "'/Project/Input/LegacyFire.frt' would be no asset: Scan.Exclude"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_NE(FindProblem(result, "/Project/Input/MadeRaw.frtinputmap", "'/Project/Input/Raw/Fire.frt' would be no document: the rules give it the importer Raw"), nullptr)
+		<< Describe(result).CStr();
+	EXPECT_EQ(SnapshotFiles(project.Root()), before);
 }
 
 // The version 1 runtime found an action by its name and never saw a GUID. A document's reference is a GUID, and one that two

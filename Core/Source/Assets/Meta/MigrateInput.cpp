@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <bit>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -35,7 +36,9 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/LegacyInputReader.h"
+#include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Hash/StableHash.h"
@@ -88,6 +91,29 @@ constexpr FStringLiteral DocumentExtension = ".frt";
 [[nodiscard]] FStringView GetDocumentStem (FStringView DocumentPath) noexcept
 {
 	return GetMountPathLeaf(DocumentPath).LeftChop(DocumentExtension.Len());
+}
+
+/**
+ * Why a file at DocumentPath would be no document of the registry: a built-in exclude or the project's rules leave it out, or
+ * the rules give it to another importer. Empty when it would be one.
+ */
+[[nodiscard]] FString DescribeNoDocument (FStringView DocumentPath, const CRulesEngine& Rules)
+{
+	std::vector<SDiagnostic> ignored;   // the rule files' own problems, which their folders' scans report
+	const std::shared_ptr<const SScanScope> scope = Rules.OpenFolderScope(GetMountPathParent(DocumentPath), ignored);
+	const SRuleExplanation explanation = Rules.Explain(*scope, DocumentPath);
+	if (!explanation.Verdict.has_value())
+	{
+		return FString::Format("'{}' would be no asset: {}", ToDisplayText(DocumentPath), explanation.ExcludedBy);
+	}
+	const SImporterDesc* const importer = explanation.Settings.Importer;
+	if (importer != FindImporter("Document"))
+	{
+		return FString::Format("'{}' would be no document: {}", ToDisplayText(DocumentPath), importer != nullptr
+			? FString::Format("the rules give it the importer {}", importer->Name)
+			: explanation.Notes.empty() ? FString("no importer takes it") : explanation.Notes.front());
+	}
+	return FString();
 }
 
 /**
@@ -605,6 +631,11 @@ private:
 			Refuse(File, FString::Format("it would become {}, which exists already (or its meta does): settle the two by hand", ToDisplayText(File.NewPath)));
 			return false;
 		}
+		if (const FString outside = DescribeNoDocument(File.NewPath, Context.Registry->GetRules()); !outside.IsEmpty())
+		{
+			Refuse(File, FString::Format("it cannot become a document: {}", outside));
+			return false;
+		}
 		FString bytes;
 		const platform::EStableRead read = platform::ReadFileChunksStable(File.File, [&bytes] (std::span<const uint8> Chunk)
 		{
@@ -740,6 +771,11 @@ private:
 			else if (const FString why = DescribeBadDocumentPath(document, *Context.Mounts); !why.IsEmpty())
 			{
 				refuse(FString::Format("has no file, and none can be made for it: {}", why));
+				continue;
+			}
+			else if (const FString outside = DescribeNoDocument(document, Context.Registry->GetRules()); !outside.IsEmpty())
+			{
+				refuse(FString::Format("has no file, and none can be made for it: {}", outside));
 				continue;
 			}
 			else if (claimed != Claimed.end() || Exists(document) || Exists(GetMetaPath(document)))
