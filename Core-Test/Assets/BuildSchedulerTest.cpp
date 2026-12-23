@@ -2309,6 +2309,70 @@ TEST(BuildSchedulerTest, ARunANewEpochDroppedIsNoLongerOneThatWaits)
 }
 
 /**
+ * A queued step takes the place of a run that waits in the pool as soon as its request is escalated, as a new Escalated
+ * request's does, and so does the step an escalated request waits for: no Tick comes between, before which a worker could
+ * start the run that waits. Seen failing with the escalation reaching the scheduler's queue alone (the step stayed queued).
+ */
+TEST(BuildSchedulerTest, EscalatingAQueuedRequestTakesTheWaitingRunsPlaceAtOnce)
+{
+	for (const bool bThroughANeed : { false, true })
+	{
+		SCOPED_TRACE(bThroughANeed ? "the step a waiting one needs" : "the request's own step");
+		SGate asked;
+		SStubbornGate busy;
+		CRunLog log;
+		CFakeSteps steps;
+		steps.Add("background", QuickStep(log));
+		steps.Add("input", QuickStep(log));
+		steps.Add("asker", [&] (CBuildStepContext& Context)
+		{
+			if (Context.FindInput("input") == nullptr)
+			{
+				asked.Wait();
+				return SBuildStepResult::Need({ "input" });
+			}
+			log.Add(Context.GetKey());
+			return SBuildStepResult::Success();
+		});
+		jobs::CWorkerPool pool(Threads(1));
+		SBuildSchedulerDesc desc;
+		desc.MaxInFlight = 1u;
+		CBuildScheduler scheduler(pool, steps.MakeResolver(), desc);
+		SOutcomes outcomes;
+
+		uint64 request = 0u;
+		if (bThroughANeed)
+		{
+			request = scheduler.Request("asker", EBuildPriority::Cook, outcomes.Collect());
+			ASSERT_TRUE(test::WaitUntil([&] { return asked.bReached.load(); }, WorkerTimeout));
+			(void)pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&busy] { busy.Wait(); });
+			scheduler.Request("background", EBuildPriority::Background, outcomes.Collect());
+			asked.Open();
+			ASSERT_TRUE(PumpInShortRoundsUntil(scheduler, [&]
+			{
+				return scheduler.FindStepState("asker") == EBuildStepState::WaitingForInputs && busy.Reached.load() == 1u;
+			}));
+		}
+		else
+		{
+			OccupyWorkers(pool, busy);
+			scheduler.Request("background", EBuildPriority::Background, outcomes.Collect());
+			request = scheduler.Request("input", EBuildPriority::Cook, outcomes.Collect());
+		}
+		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Running) << "it waits in the pool";
+		EXPECT_EQ(scheduler.FindStepState("input"), EBuildStepState::Queued);
+
+		EXPECT_TRUE(scheduler.Escalate(request, EBuildPriority::Escalated));
+		EXPECT_EQ(scheduler.FindStepState("input"), EBuildStepState::Running) << "no place until the next Tick";
+		EXPECT_EQ(scheduler.FindStepState("background"), EBuildStepState::Queued);
+		busy.bOpen.store(true);
+		ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+		EXPECT_EQ(log.Get(), (bThroughANeed ? std::vector<FString> { "input", "asker", "background" } : std::vector<FString> { "input", "background" }));
+		EXPECT_TRUE(scheduler.IsIdle());
+	}
+}
+
+/**
  * Requests, cancels, escalations and new epochs at random over a few keys, whose steps now and then ignore their cancel or
  * need another key, on a pool that is busy with other work too: whatever a worker and the owner thread do at the same
  * moment, no key ever has two runs alive and never more steps run than the limit. Every request gets one outcome, and at

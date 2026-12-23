@@ -285,6 +285,8 @@ bool CBuildScheduler::Escalate (uint64 RequestId, EBuildPriority Priority)
 		it->second.Priority = Priority;
 	}
 	Raise(it->second.Node, it->second.Priority, RequestId);
+	// What it raised may take the place of a run that waits in the pool (see The limit), as a new request's step may.
+	Admit();
 	return true;
 }
 

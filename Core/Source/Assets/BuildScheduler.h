@@ -289,8 +289,8 @@ public:
 	// Ends the request with Cancelled (committed in the next Tick) and releases its step. False when
 	// it already finished or does not exist.
 	bool Cancel (uint64 Request);
-	// Raises a request (and what it needs) to Priority, when that is more urgent. False when it
-	// already finished or does not exist.
+	// Raises a request (and what it needs) to Priority, when that is more urgent, and starts what may start
+	// now. False when it already finished or does not exist.
 	bool Escalate (uint64 Request, EBuildPriority Priority);
 	// Cancels every open request, starting none of their steps: the workers it frees wait for the next Tick.
 	void CancelAll ();
