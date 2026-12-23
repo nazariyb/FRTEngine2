@@ -73,6 +73,12 @@ struct SSocket
 	TAssetRef<SPart> Part;
 };
 
+// The cook writes its sockets by their labels, in whatever order they are here.
+struct SLoadout
+{
+	TArray<SSocket> Sockets;
+};
+
 struct SRig
 {
 	TArray<SSocket> Sockets;
@@ -109,6 +115,7 @@ struct SGadgetChanged
 }
 
 FRT_DECLARE_TYPE(transienttest::SSocket, "TransientTest.Socket");
+FRT_DECLARE_TYPE(transienttest::SLoadout, "TransientTest.Loadout");
 FRT_DECLARE_TYPE(transienttest::SRig, "TransientTest.Rig");
 FRT_DECLARE_TYPE(transienttest::SGadget, "TransientTest.Gadget");
 FRT_DECLARE_TYPE(transienttest::SGadgetRebuilt, "TransientTest.Gadget");
@@ -117,6 +124,9 @@ FRT_DECLARE_TYPE(transienttest::SGadgetChanged, "TransientTest.Gadget");
 FRT_REFLECT_STRUCT(transienttest::SSocket)
 	FRT_FIELD(Label)
 	FRT_FIELD(Part)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(transienttest::SLoadout, meta::DataAsset)
+	FRT_FIELD(Sockets, meta::Keyed("Label"))
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(transienttest::SRig, meta::DataAsset)
 	FRT_FIELD(Sockets)
@@ -148,6 +158,7 @@ FRT_REFLECT_END()
 using transienttest::SGadget;
 using transienttest::SGadgetChanged;
 using transienttest::SGadgetRebuilt;
+using transienttest::SLoadout;
 using transienttest::SRig;
 using transienttest::SSocket;
 
@@ -684,6 +695,36 @@ TEST(AssetManagerTransient, OneIdentityWithEqualContentIsOneSlotAndWithOtherCont
 	ASSERT_TRUE(again.IsReady());
 	EXPECT_NE(again.GetSlot(), slot) << "a new slot";
 	EXPECT_EQ(again->Damage, 10);
+}
+
+// A keyed array is written by its keys, so two payloads that filled one in other orders are the same content: one slot, with
+// the elements in the keys' order, each hard reference held once, and no collision line.
+TEST(AssetManagerTransient, AKeyedArrayFilledInAnotherOrderIsTheSameContent)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes parts;
+	const test::CScopedTestTypes types { test::TypeDescOf<SLoadout>() };
+	ASSERT_TRUE(parts.IsRegistered() && types.IsRegistered());
+	CTransientWorld world;
+	const CStreamableHandle left = world.LoadPart(1u, 10);
+	const CStreamableHandle right = world.LoadPart(2u, 20);
+	const SSocket a { FString("a"), { TestId(1u) } };
+	const SSocket b { FString("b"), { TestId(2u) } };
+	const SDerivedIdentity identity { "Test.Loadout", 1u };
+	test::CLogCapture capture;
+	const TAssetPtr<SLoadout> first = world.Manager.RegisterTransient(SLoadout { { b, a } }, identity);
+	const TAssetPtr<SLoadout> same = world.Manager.RegisterTransient(SLoadout { { a, b } }, identity);
+	ASSERT_TRUE(first.IsReady() && same.IsReady());
+	EXPECT_EQ(same.GetSlot(), first.GetSlot());
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u) << DescribeLines(capture).CStr();
+	ASSERT_EQ(first->Sockets.Count(), 2u);
+	EXPECT_EQ(first->Sockets[0].Label, FStringView("a"));
+	ASSERT_NE(first->Sockets[0].Part.Get(), nullptr);
+	EXPECT_EQ(first->Sockets[0].Part.Get()->Weight, 10);
+	ASSERT_NE(first->Sockets[1].Part.Get(), nullptr);
+	EXPECT_EQ(first->Sockets[1].Part.Get()->Weight, 20);
+	EXPECT_EQ(world.World.CountOf(left.GetSlot(), ESlotCount::Private), 1u);
+	EXPECT_EQ(world.World.CountOf(right.GetSlot(), ESlotCount::Private), 1u);
 }
 
 // The code that registered a transient is its slot's first requester: a ref nobody gave back is reported with that line.

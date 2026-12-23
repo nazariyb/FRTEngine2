@@ -1,5 +1,6 @@
 #include "Assets/Manager/TransientEncoder.h"
 
+#include <algorithm>
 #include <cstring>
 #include <optional>
 #include <unordered_map>
@@ -211,7 +212,19 @@ public:
 	}
 
 	[[nodiscard]] const std::vector<SCookedImport>& GetImports () const noexcept { return Imports; }
-	[[nodiscard]] const std::vector<STransientImport>& GetHeld () const noexcept { return Held; }
+	// What the slot holds, once the value is written: in the import table's order, since a registration is compared import by
+	// import with the one its identity has, and Collect saw a keyed array in the order the payload filled it.
+	[[nodiscard]] std::vector<STransientImport> GetHeld () const
+	{
+		std::vector<STransientImport> held = Held;
+		const auto indexOf = [this] (const STransientImport& Import)
+		{
+			const auto found = ImportOf.find(MakeAssetId64(Import.Authored).Value);
+			return found != ImportOf.end() ? found->second : reflect::cooked::NullImportIndex;
+		};
+		std::sort(held.begin(), held.end(), [&] (const STransientImport& A, const STransientImport& B) { return indexOf(A) < indexOf(B); });
+		return held;
+	}
 
 private:
 	struct STarget
@@ -291,7 +304,7 @@ private:
 	std::unordered_map<uint64, STarget> ByTarget;   // by the id as the payload has it
 	std::unordered_map<uint64, uint32> ImportOf;    // by canonical id
 	std::vector<SCookedImport> Imports;
-	std::vector<STransientImport> Held;
+	std::vector<STransientImport> Held;             // in the order Collect met them
 	bool bRefused = false;
 };
 }
