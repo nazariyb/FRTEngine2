@@ -139,6 +139,7 @@ struct CInputMapEvaluator::SImpl
 		{
 			Actions.reserve(data->Actions.Count());
 			Versions.reserve(data->Actions.Count());
+			// In the order of their names, which Find needs: a keyed array is written so, from a file and from memory.
 			for (const SInputActionEntry& entry : data->Actions)
 			{
 				Versions.push_back(ReadVersion(entry.Action.Id));
@@ -156,8 +157,6 @@ struct CInputMapEvaluator::SImpl
 					}
 				}
 			}
-			// A document's entries come sorted; a map built in memory may have any order.
-			std::stable_sort(Actions.begin(), Actions.end(), [] (const SAction& A, const SAction& B) { return A.Name.View() < B.Name.View(); });
 			States.resize(Actions.size());
 			for (size_t i = 0u; i < Actions.size(); ++i)
 			{

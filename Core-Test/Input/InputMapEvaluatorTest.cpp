@@ -8,7 +8,9 @@
 //   over the action's kind, two evaluators of one map keep their own states;
 // - an edited map or an edited action takes effect at the next Evaluate; an action held through that, or through SetMap,
 //   stays held, with no press and no release, also while the new map still loads, unless the device goes meanwhile or that
-//   map fails.
+//   map fails;
+// - a map made in code and registered (CAssetManager::RegisterTransient) gives the states of a file with the same entries,
+//   keeps its actions loaded and follows their edits.
 #include <gtest/gtest.h>
 
 #include <bit>
@@ -28,6 +30,7 @@
 
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Manager/AssetManager.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -175,8 +178,10 @@ public:
 		const bool bMap = Document.StartsWith("$type: frt.InputActionMap");
 		const reflect::TypeId type = bMap ? core.InputActionMap : core.InputAction;
 		const EAssetTypeIndex assetType = bMap ? EAssetTypeIndex::InputActionMap : EAssetTypeIndex::InputAction;
-		const SAssetId64 id = MakeAssetId64(SAssetId { Guid, 0u });
-		World.AddAsset(id, assetType, { Build(Document, Guid, type) }, EChunkCodec::None, type);
+		const SAssetId asset { Guid, 0u };
+		const SAssetId64 id = MakeAssetId64(asset);
+		World.Catalog.Add(asset, assetType, type, FString::Format("/Project/Input/{}.frt", Guid.ToString()));
+		World.AddChunks(id, { Build(Document, Guid, type) });
 		for (const SAssetId64 need : Needs)
 		{
 			World.Catalog.AddHardDependency(id, need);
@@ -194,13 +199,14 @@ public:
 		Add(test::TestGuid(N), Document, needs);
 	}
 
-	[[nodiscard]] TAssetPtr<SInputActionMapData> Load (SAssetId64 Id)
+	template <typename T = SInputActionMapData>
+	[[nodiscard]] TAssetPtr<T> Load (SAssetId64 Id)
 	{
-		const SLoadingPhaseScope phase = World.Get().BeginLoadingPhase("an input map");
-		TAssetPtr<SInputActionMapData> map = World.Get().LoadNow(TSoftAssetRef<SInputActionMapData> { Id });
-		EXPECT_TRUE(map.IsReady()) << FString(World.Table.GetErrorText(map.GetSlot())).CStr();
+		const SLoadingPhaseScope phase = World.Get().BeginLoadingPhase("an input document");
+		TAssetPtr<T> asset = World.Get().LoadNow(TSoftAssetRef<T> { Id });
+		EXPECT_TRUE(asset.IsReady()) << FString(World.Table.GetErrorText(asset.GetSlot())).CStr();
 		World.Pump();
-		return map;
+		return asset;
 	}
 	[[nodiscard]] TAssetPtr<SInputActionMapData> LoadMap (uint32 N) { return Load(test::TestId(N)); }
 
@@ -814,4 +820,158 @@ TEST(InputMapEvaluatorTest, TwoEvaluatorsOfOneMapKeepTheirOwnStatesAndAMovedOneK
 	moved.Evaluate(system);
 	EXPECT_EQ(BitsOf(moved.FindActionState("IA_Fire")), HeldDown);
 	EXPECT_TRUE(moved.GetMap() == second.GetMap());
+}
+
+
+// ---------------- A map made at run time ----------------
+
+// Random maps, each as a document and as a value made in code whose entries are in another order: the evaluator over the
+// registered value gives, frame by frame, the states of the one over the loaded file, in the same order.
+TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeGivesTheStatesOfAFileWithTheSameEntries)
+{
+	FRT_TEST_MEMORY_POOL();
+	constexpr uint32 MapCount = 30u;
+	constexpr uint32 FrameCount = 2000u;
+	constexpr uint32 FirstMap = 1000u;
+	constexpr uint32 ActionAssets = 4u;
+	constexpr FStringLiteral names[] = { "IA_Fire", "IA_Jump", "IA_Look", "Стрибок", "ia_fire", "IA_Use Item" };
+	std::mt19937 random(20261224u);
+	const auto below = [&] (uint32 Count) { return std::uniform_int_distribution<uint32>(0u, Count - 1u)(random); };
+
+	CInputWorld world;
+	CAssetManager manager(SAssetManagerDesc { .Catalog = &world.World.Catalog, .Streamable = &world.World.Get() });
+	for (uint32 i = 0u; i < ActionAssets; ++i)
+	{
+		world.AddAction(i, i % 2u == 0u ? EInputActionKind::Button : EInputActionKind::Axis);
+	}
+
+	struct SPair
+	{
+		CInputMapEvaluator File;
+		CInputMapEvaluator Made;
+	};
+	std::vector<SPair> pairs;
+	uint32 reordered = 0u;
+	uint32 overrides = 0u;
+	for (uint32 m = 0u; m < MapCount; ++m)
+	{
+		SInputActionMapData made;
+		std::map<FString, FString> entries;   // the document's, by name
+		std::vector<SAssetId64> needs;
+		const uint32 count = 1u + below(static_cast<uint32>(std::size(names)));
+		while (entries.size() < count)
+		{
+			SInputActionEntry entry;
+			entry.Name = names[below(static_cast<uint32>(std::size(names)))];
+			if (entries.contains(entry.Name))
+			{
+				continue;
+			}
+			const uint32 action = below(ActionAssets);
+			entry.Action.Id = test::TestId(action);
+			FString text = FString::Format("  \"{}\":\n    Action: {{ $asset: {} }}\n", entry.Name, test::TestGuid(action).ToString());
+			if (below(2u) == 0u)
+			{
+				entry.KindOverride = Pick(random, { EInputActionKind::Button, EInputActionKind::Axis });
+				text.AppendFormat("    KindOverride: {}\n", enum_::ToString(*entry.KindOverride));
+				++overrides;
+			}
+			for (uint32 b = 0u, bindings = below(5u); b < bindings; ++b)
+			{
+				const FString& binding = entry.Bindings.Add(FormatInputBinding(MakeRandomBinding(random)));
+				text.AppendFormat("{}      - \"{}\"\n", b == 0u ? FStringView("    Bindings:\n") : FStringView(), binding);
+			}
+			entries.emplace(entry.Name, text);
+			needs.push_back(test::TestId(action));
+			made.Actions.Add(std::move(entry));
+		}
+		FString document("$type: frt.InputActionMap\n$version: 2\nActions:\n");
+		for (const auto& [name, text] : entries)
+		{
+			document += text;
+		}
+		reordered += made.Actions[0].Name != entries.begin()->first ? 1u : 0u;
+
+		SPair& pair = pairs.emplace_back();
+		world.Add(test::TestGuid(FirstMap + m), document, needs);
+		pair.File.SetMap(world.LoadMap(FirstMap + m));   // its actions are loaded with it, which the registration needs
+		TAssetPtr<SInputActionMapData> registered = manager.RegisterTransient(std::move(made), SDerivedIdentity { "Test.InputMap", m });
+		ASSERT_TRUE(registered.IsReady());
+		ASSERT_NE(registered.GetSlot(), pair.File.GetMap().GetSlot());
+		pair.Made.SetMap(std::move(registered));
+	}
+	EXPECT_GT(reordered, MapCount / 3u);
+	EXPECT_GT(overrides, MapCount / 2u);
+
+	SDevice device;
+	SendPad(0u, true);
+	uint64 compared = 0u;
+	uint64 presses = 0u;
+	uint64 fractions = 0u;
+	for (uint32 frame = 0u; frame < FrameCount; ++frame)
+	{
+		SendRandomFrame(random);
+		const CInputSystem* const input = device.Tick();
+		for (uint32 m = 0u; m < MapCount; ++m)
+		{
+			SPair& pair = pairs[m];
+			pair.File.Evaluate(input);
+			pair.Made.Evaluate(input);
+			const SInputActionMapData& entries = *pair.File.GetMap();
+			const std::span<const SInputActionState> file = pair.File.GetActionStates();
+			const std::span<const SInputActionState> made = pair.Made.GetActionStates();
+			ASSERT_EQ(file.size(), entries.Actions.Count());
+			ASSERT_EQ(made.size(), file.size()) << "map " << m;
+			for (uint32 a = 0u; a < entries.Actions.Count(); ++a)
+			{
+				const FString& name = entries.Actions[a].Name;
+				ASSERT_EQ(BitsOf(&made[a]), BitsOf(&file[a])) << "map " << m << ", frame " << frame << ", " << name.CStr();
+				ASSERT_EQ(pair.Made.FindActionState(name), &made[a]) << "map " << m << ", " << name.CStr();
+				++compared;
+				presses += file[a].bPressed ? 1u : 0u;
+				fractions += file[a].Value != 0.0f && std::abs(file[a].Value) != 1.0f ? 1u : 0u;
+			}
+		}
+	}
+	EXPECT_GT(compared, 100'000u);
+	EXPECT_GT(presses, compared / 100u);
+	EXPECT_GT(fractions, compared / 100u);
+}
+
+
+// The registered map is all that holds its action: the action stays loaded, its kind edited in its file takes effect as it
+// does under a map from a file, and it goes with the map.
+TEST(InputMapEvaluatorTest, AMapRegisteredAtRunTimeKeepsItsActionsLoadedAndFollowsTheirEdits)
+{
+	FRT_TEST_MEMORY_POOL();
+	CInputWorld world;
+	CAssetManager manager(SAssetManagerDesc { .Catalog = &world.World.Catalog, .Streamable = &world.World.Get() });
+	world.AddAction(1u, EInputActionKind::Button);
+	TAssetPtr<SInputActionData> action = world.Load<SInputActionData>(test::TestId(1u));
+	const HAsset actionSlot = action.GetSlot();
+
+	SInputActionMapData map;
+	map.Actions.Add(SInputActionEntry { "IA_Turn", { test::TestId(1u) }, EInputActionKind::Button, { FString("Key W scale=0.25") } });
+	map.Actions.Add(SInputActionEntry { "IA_Move", { test::TestId(1u) }, std::nullopt, { FString("Key W scale=0.25") } });
+	CInputMapEvaluator input { manager.RegisterTransient(std::move(map), SDerivedIdentity { "Test.InputMap", 1u }) };
+	const HAsset mapSlot = input.GetMap().GetSlot();
+	action = {};
+	world.World.Pump();
+	EXPECT_EQ(world.World.StateOf(actionSlot), EAssetState::Ready) << "the map holds it";
+
+	SDevice device;
+	SendKey(KeyCode::W, true);
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Move")), JustPressed);
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Turn")), JustPressed);
+
+	ASSERT_NO_FATAL_FAILURE(world.Edit(1u, ActionDocument(EInputActionKind::Axis)));
+	input.Evaluate(device.Tick());
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Move")), (SStateBits { true, false, false, std::bit_cast<uint32>(0.25f) })) << "an axis now, and still held";
+	EXPECT_EQ(BitsOf(input.FindActionState("IA_Turn")), HeldDown) << "the map's KindOverride decides";
+
+	input.SetMap({});
+	world.World.Pump();
+	EXPECT_FALSE(world.World.Table.IsLive(mapSlot)) << "freed with its last handle";
+	EXPECT_EQ(world.World.StateOf(actionSlot), EAssetState::Cached);
 }

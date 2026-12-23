@@ -30,7 +30,8 @@
  * - An empty handle gives no actions, and so does a map while it loads or once it has failed (LOAD001 said why). An action
  *   that failed to load counts as a Button, its type's default. A binding that does not parse counts for nothing (the
  *   import reported it, DATA007).
- * - Several evaluators may share a map. A map from memory works like one from a file. Nothing writes a file.
+ * - Several evaluators may share a map. A map made in code works like one from a file once it is registered, with the actions
+ *   it names loaded (CAssetManager::RegisterTransient). Nothing writes a file.
  *
  * Main thread. Not copyable: copy the map (GetMap) into a new one.
  */
