@@ -41,6 +41,10 @@
 //   was Cached loads again with the dependencies its record lists now, and its change is read by that load. A reload given
 //   up before it published lists the slot Unloaded when it is freed. A module barrier unloads a retired payload at its
 //   Discard step, before the image goes.
+// - After a module reload that brings its type back, a held transient loads again in its slot from its kept registration,
+//   after its imports: assets with a file and transients only it held are still there. One nothing holds is freed, and what
+//   it held with it. One whose import is gone for good stays Unbound; an import with a file that was freed meanwhile is
+//   made again from the catalog. An identical Pump registration brings an Unbound one back too, before the load is announced.
 // Every wait is bounded (M7 decisions 39, 40; M9a decision 57): PumpUntil with the tests' 10 s, WaitUntilComplete(10 s),
 // or a child process the parent kills after 10 s.
 #include <gtest/gtest.h>
@@ -58,6 +62,7 @@
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
 #include "Log/LogCapture.h"
+#include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetId.h"
 #include "Assets/Runtime/AssetHeap.h"
@@ -105,13 +110,13 @@ bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool ()> Done)
 	return World.Get().PumpUntil(Done, 10.0);
 }
 
-// A transient of the test types over Text's bytes (one chunk), Now unless Publish says otherwise.
+// A transient of the test types over Text's bytes (one chunk), Now unless Publish says otherwise. Type: its reflected type.
 CStreamableHandle Register (CStreamableTestWorld& World, uint64 Params, EAssetTypeIndex AssetType, FStringView Text,
-	std::span<const STransientImport> Imports = {}, ETransientPublish Publish = ETransientPublish::Now)
+	std::span<const STransientImport> Imports = {}, ETransientPublish Publish = ETransientPublish::Now, reflect::TypeId Type = reflect::InvalidTypeId)
 {
 	SAssetHeapBlock bytes = World.Heap.Allocate(Text.Len(), 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
 	std::memcpy(bytes.GetData(), Text.GetData(), Text.Len());
-	return World.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, AssetType, reflect::InvalidTypeId,
+	return World.Engine().RegisterTransient(SDerivedIdentity { "Test.Transient", Params }, AssetType, Type,
 		std::span<const SAssetHeapBlock>(&bytes, 1u), Imports, Publish);
 }
 
@@ -874,6 +879,239 @@ TEST(StreamableTransient, APumpRegistrationSharingASlotStillLoadingRestartsNoImp
 	EXPECT_EQ(world.StateOf(first.GetSlot()), EAssetState::Ready);
 	EXPECT_EQ(ModelOf(first.GetSlot()).Deps, std::vector<HAsset>({ brokenSlot })) << "finalized past its Failed import";
 	EXPECT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	world.Handles.push_back(std::move(first));
+	world.Handles.push_back(std::move(second));
+}
+
+
+// ---------------- After a module reload ----------------
+
+namespace
+{
+// A transient model over a transient mesh over an asset with a file, every payload of a module's type (each test model names
+// what it imports): only the model has a handle, so each of the other two is held by the one over it alone.
+struct SHeldChain
+{
+	explicit SHeldChain (CStreamableTestWorld& World, reflect::TypeId Type)
+	{
+		const SAssetId64 id = TestId(1u);
+		World.AddAsset(id, test::STestAssetTypes::BlobIndex, { "file" }, EChunkCodec::None, Type);
+		CStreamableHandle file = World.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
+		EXPECT_TRUE(file.WaitUntilComplete(10.0));
+		File = file.GetSlot();
+		const STransientImport ofFile[] = { { SAssetId { TestGuid(1u), 0u }, File } };
+		CStreamableHandle mesh = Register(World, 1u, test::STestAssetTypes::ModelIndex, ModelText("mesh", { TestGuid(1u) }), ofFile,
+			ETransientPublish::Now, Type);
+		Mesh = mesh.GetSlot();
+		const SAssetId authored = World.Table.GetAssetId(Mesh);
+		const STransientImport ofMesh[] = { { authored, Mesh } };
+		Handle = Register(World, 2u, test::STestAssetTypes::ModelIndex, ModelText("model", { authored.Guid }), ofMesh, ETransientPublish::Now, Type);
+		Model = Handle.GetSlot();
+		file.Release();
+		mesh.Release();
+		World.Pump();
+		World.Pump();
+		EXPECT_EQ(World.StateOf(File), EAssetState::Ready);
+		EXPECT_EQ(World.StateOf(Mesh), EAssetState::Ready);
+		EXPECT_EQ(World.StateOf(Model), EAssetState::Ready);
+	}
+
+	CStreamableHandle Handle;   // the model's
+	HAsset File;
+	HAsset Mesh;
+	HAsset Model;
+};
+}
+
+// The chain above across a reload: all three load again in the slots they had, each once and after what it imports, and
+// publish Reloaded with the next content version; in deterministic streaming too, where a load keyed after a slot that waits
+// for it would never be reached. Nothing is read for the transients, and nothing is logged.
+TEST(StreamableTransientBarrier, AHeldTransientLoadsAgainAfterItsImportsWhichOnlyItHeld)
+{
+	for (const bool bDeterministic : { false, true })
+	{
+		SCOPED_TRACE(bDeterministic ? "deterministic" : "interactive");
+		test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+		CStreamableTestWorld world;
+		SHeldChain chain(world, type);
+		world.Engine().SetDeterministic(bDeterministic, 1u);
+		std::vector<HAsset> finalized;
+		const auto record = [&] (const SFinalizeContext& Context)
+		{
+			for (const HAsset slot : { chain.File, chain.Mesh, chain.Model })
+			{
+				if (world.Table.GetId64(slot) == Context.Id)
+				{
+					finalized.push_back(slot);
+				}
+			}
+		};
+		world.Types.Blob.FinalizeHook = record;
+		world.Types.Model.FinalizeHook = record;
+		const uint64 reads = world.Fake.GetIssuedGroupCount();
+		test::CLogCapture capture;
+
+		types.Release();
+		for (const HAsset slot : { chain.File, chain.Mesh, chain.Model })
+		{
+			ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+		}
+		test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+		ASSERT_TRUE(again.IsRegistered());
+		world.Engine().OnModuleLoaded();
+		uint32 reloaded = 0u;
+		for (uint32 frame = 0u; frame < 200u && reloaded < 3u; ++frame)
+		{
+			(void)world.Get().PumpUntil([&] { return bDeterministic || world.StateOf(chain.Model) == EAssetState::Ready; }, 10.0);
+			world.Pump();
+			for (const SStreamableChange& change : world.Get().GetChanges())
+			{
+				reloaded += change.Change == EAssetChange::Reloaded && change.ContentVersion == 2u ? 1u : 0u;
+			}
+		}
+		EXPECT_EQ(reloaded, 3u);
+		EXPECT_EQ(finalized, (std::vector<HAsset> { chain.File, chain.Mesh, chain.Model }));
+		for (const HAsset slot : { chain.File, chain.Mesh, chain.Model })
+		{
+			EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+		}
+		ASSERT_EQ(world.StateOf(chain.Model), EAssetState::Ready);
+		EXPECT_EQ(ModelOf(chain.Model).Deps, std::vector<HAsset>({ chain.Mesh }));
+		EXPECT_EQ(ModelOf(chain.Mesh).Deps, std::vector<HAsset>({ chain.File }));
+		EXPECT_EQ(world.TextOf(chain.File), "file");
+		EXPECT_EQ(world.CountOf(chain.Mesh, ESlotCount::Private), 1u);
+		EXPECT_EQ(world.CountOf(chain.File, ESlotCount::Private), 1u);
+		EXPECT_EQ(world.CountOf(chain.Model, ESlotCount::InFlight), 0u);
+		EXPECT_EQ(world.Fake.GetIssuedGroupCount(), reads + 1u) << "the file alone";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+		world.Types.Blob.FinalizeHook = nullptr;
+		world.Types.Model.FinalizeHook = nullptr;
+
+		chain.Handle.Release();
+		world.Pump();
+		EXPECT_FALSE(world.Table.IsLive(chain.Model));
+		EXPECT_FALSE(world.Table.IsLive(chain.Mesh));
+		EXPECT_EQ(world.CountOf(chain.File, ESlotCount::Private), 0u);
+	}
+}
+
+// The chain released while its module is away: the resume frees all three and loads nothing.
+TEST(StreamableTransientBarrier, ATransientReleasedWhileUnboundGoesAtTheResumeWithWhatItHeld)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CStreamableTestWorld world;
+	SHeldChain chain(world, test::CScopedTestTypes::Find<test::STestBlob>());
+	const uint64 reads = world.Fake.GetIssuedGroupCount();
+	test::CLogCapture capture;
+	types.Release();
+	chain.Handle.Release();
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	world.Engine().OnModuleLoaded();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(chain.Model));
+	EXPECT_FALSE(world.Table.IsLive(chain.Mesh));
+	EXPECT_FALSE(world.Table.IsLive(chain.File));
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), reads);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+}
+
+// A module loads without the type, then with it again. After the first load the transient cannot come back, so it lets its
+// import go, and nothing else holds that. After the second the import is made again from the catalog, in a new slot the
+// transient's payload names; when the project has the asset no more, the transient stays Unbound. Either way one LOAD001,
+// the first load's, says it.
+TEST(StreamableTransientBarrier, AnImportFreedWhileTheTypeWasGoneIsMadeAgainFromTheCatalogOrTheTransientStaysUnbound)
+{
+	for (const bool bRemoved : { false, true })
+	{
+		SCOPED_TRACE(bRemoved ? "the import's asset removed" : "the import's asset there");
+		test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+		CStreamableTestWorld world;
+		const SAssetId64 id = TestId(1u);
+		world.AddAsset(id, test::STestAssetTypes::BlobIndex, { "file" }, EChunkCodec::None, type);
+		CStreamableHandle file = world.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
+		ASSERT_TRUE(file.WaitUntilComplete(10.0));
+		const HAsset fileSlot = file.GetSlot();
+		const STransientImport imports[] = { { SAssetId { TestGuid(1u), 0u }, fileSlot } };
+		CStreamableHandle model = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
+			ETransientPublish::Now, type);
+		const HAsset slot = model.GetSlot();
+		file.Release();
+		world.Pump();
+		test::CLogCapture capture;
+
+		types.Release();
+		world.Engine().OnModuleLoaded();
+		world.Pump();
+		EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
+		EXPECT_FALSE(world.Table.IsLive(fileSlot)) << "let go: nothing says that the type comes back";
+		EXPECT_EQ(CountLines(capture, "its type is gone after the module load"), 1u);
+		if (bRemoved)
+		{
+			world.Catalog.Remove(id);
+		}
+		test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+		ASSERT_TRUE(again.IsRegistered());
+		world.Engine().OnModuleLoaded();
+		if (bRemoved)
+		{
+			world.Pump();
+			EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
+		}
+		else
+		{
+			ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Ready; }));
+			const HAsset made = world.Table.Find(id);
+			ASSERT_TRUE(world.Table.IsLive(made));
+			EXPECT_NE(made, fileSlot);
+			EXPECT_EQ(world.StateOf(made), EAssetState::Ready);
+			EXPECT_EQ(ModelOf(slot).Deps, std::vector<HAsset>({ made }));
+			EXPECT_EQ(world.CountOf(made, ESlotCount::Private), 1u);
+			const STransientImport ofMade[] = { { SAssetId { TestGuid(1u), 0u }, made } };
+			const CStreamableHandle same = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), ofMade,
+				ETransientPublish::Now, type);
+			EXPECT_EQ(same.GetSlot(), slot) << "a registration over the import it has now is identical";
+		}
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	}
+}
+
+// A Pump registration identical to a held slot that is Unbound - the module's types are registered again, its load not yet
+// announced - brings the slot back and shares it: it loads as any Pump one does, one decode and one Finalize for both
+// handles, and the announcement starts nothing more.
+TEST(StreamableTransientBarrier, AnIdenticalPumpRegistrationBringsAnUnboundTransientBack)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	CStreamableHandle first = Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	const HAsset slot = first.GetSlot();
+	world.Types.ResetCounters();
+	test::CLogCapture capture;
+	types.Release();
+	world.Pump();   // a frame without the module
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	CStreamableHandle second = Register(world, 1u, test::STestAssetTypes::BlobIndex, "pumped", {}, ETransientPublish::Pump, type);
+	EXPECT_EQ(second.GetSlot(), slot);
+	EXPECT_FALSE(second.IsComplete()) << "it decodes on a worker";
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(second.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "pumped");
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 2u);
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u);
+	EXPECT_EQ(world.Types.Blob.Finalizes, 1u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	EXPECT_EQ(CountLines(capture, "transient identity collision"), 0u);
 	world.Handles.push_back(std::move(first));
 	world.Handles.push_back(std::move(second));
 }
