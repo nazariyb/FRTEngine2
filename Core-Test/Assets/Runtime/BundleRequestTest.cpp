@@ -504,17 +504,24 @@ TEST(BundleRequest, ARequestMadeWhileAModuleIsReplacedExpandsWhenItIsBack)
 	world.SetBundle(1u, "UI", { 2u });
 	CStreamableHandle handle;
 	CStreamableHandle none;
+	CStreamableHandle query;
 	ReplaceModule(world.World, [&]
 	{
+		test::CLogCapture capture;
 		handle = world.Manager.LoadPrimary(TestId(1u), { "UI" });
 		none = world.Manager.LoadPrimaries({}, { "UI" });
+		query = world.Manager.LoadByQuery(SAssetQuery().OfType("frt.Texture"));
 		EXPECT_FALSE(handle.IsComplete());
 		EXPECT_FALSE(none.IsComplete()) << "nothing says yet that it is empty";
+		EXPECT_FALSE(query.IsComplete()) << "the query runs when the module is back";
+		EXPECT_TRUE(capture.GetEntries().empty()) << Describe(capture).CStr();
 		EXPECT_EQ(world.StateOf(1u), EAssetState::Registered);
 		world.SetBundle(1u, "UI", { 3u });   // what the module's types say now
 	});
 	ASSERT_TRUE(world.Finish(handle));
 	ASSERT_TRUE(world.Finish(none));
+	ASSERT_TRUE(world.Finish(query));
+	EXPECT_EQ(query.GetNum(), 0u);
 	EXPECT_EQ(NumbersOf(handle), (std::vector<uint32> { 1u, 3u }));
 	EXPECT_EQ(world.StateOf(2u), EAssetState::Registered);
 }
@@ -1156,15 +1163,20 @@ TEST(BundleRequest, AHandleWithoutBundlesOfItsOwnIsRefused)
 	std::vector<CStreamableHandle> sources;
 	sources.push_back(world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" }));
 	CStreamableHandle combined = CStreamableHandle::Combine(sources);
+	// Of a source that knew its bundles already, a combined handle holds the assets; of one that waits for the scan, its bundles.
+	world.World.Catalog.SetInitialScanComplete(false);
+	sources[0] = world.Manager.LoadPrimary(Weapon("Rifle"), { "UI" });
+	CStreamableHandle combinedEarly = CStreamableHandle::Combine(sources);
+	world.World.Catalog.SetInitialScanComplete(true);
 	released.Release();
 	cancelled.Cancel();
-	for (const CStreamableHandle* handle : { &plain, &query, &rifle, &rows, &combined })
+	for (const CStreamableHandle* handle : { &plain, &query, &rifle, &rows, &combined, &combinedEarly })
 	{
 		ASSERT_TRUE(world.Finish(*handle));
 	}
 	const std::pair<CStreamableHandle*, FStringView> refused[] = { { &plain, "plain assets" }, { &query, "a query's request" }, { &rows, "plain assets" },
-		{ &combined, "plain assets" }, { &released, "empty, released or cancelled" }, { &cancelled, "empty, released or cancelled" },
-		{ &empty, "empty, released or cancelled" } };
+		{ &combined, "plain assets" }, { &combinedEarly, "a combined request" }, { &released, "empty, released or cancelled" },
+		{ &cancelled, "empty, released or cancelled" }, { &empty, "empty, released or cancelled" } };
 	for (const auto& [handle, why] : refused)
 	{
 		test::CLogCapture capture;
