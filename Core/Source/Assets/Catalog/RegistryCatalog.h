@@ -26,7 +26,7 @@
  *   (CRegistryView::FindPrimary); a row by its key or by the key it had before a rename (FindRowRedirected). Lists hold
  *   what a package holds: ForEachPrimary and ForEachBundleMember leave out what the cook does not ship
  *   (CDevCatalogView::IsShipped), and ForEachOmittedBundleMember names those members. A member the source names by a path
- *   or a name that finds nothing has no id, so neither of the two can visit it; REF002 reports it.
+ *   or a name that finds nothing has no id, so neither of the two can visit it: its owner is `is:broken-ref`.
  * - The initial scan (decision 52): complete once the registry's is, or once the registry is quiesced, whose scan state
  *   never moves again (requests waiting on it then resolve, or fail as unknown, instead of waiting for good).
  * - Commits: Tick(Frame) is the registry's Pump, Tick(Wait) its PumpUnbounded (whole deltas, no budget), and
