@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Asserts.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
 #include "Reflect/Builtins.h"
@@ -2586,6 +2587,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		s.Fail("type '{}': NAMES or the name-list table is full", name);
 		return refuse();
 	}
+	assets::InternPrimaryAlias(info.PrimaryAlias);
 	return id;
 }
 

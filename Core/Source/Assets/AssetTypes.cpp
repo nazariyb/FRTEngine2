@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/PrimaryAssetId.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Engine/GameTypes.h"
@@ -265,6 +266,7 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 	entry.Reload = Info.Reload;
 	entry.Index = static_cast<EAssetTypeIndex>(s.Count);
 	s.Entries[s.Count++] = entry;
+	InternPrimaryAlias(entry.PrimaryAlias);
 	return entry.Index;
 }
 
@@ -433,6 +435,7 @@ EAssetTypeIndex CAssetTypeRegistry::RegisterModuleType (const SAssetTypeInfo& In
 	s.Entries[self] = entry;
 	s.Owners[self] = SStorage::SModuleOwner { true, false, Module.Image, Module.CodeStamp, storedModuleName };
 	s.Count = (std::max)(s.Count, self + 1u);   // after the entry is whole
+	InternPrimaryAlias(entry.PrimaryAlias);
 	return entry.Index;
 }
 
