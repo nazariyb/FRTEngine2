@@ -168,18 +168,20 @@ public:
 
 	/**
 	 * An asset made at run time (§8.14): Payload - a value of a reflected DataAsset type, or a graphics::SMaterial - as a slot
-	 * of its own, Ready on return, which lives while something holds it. Payload is moved from and what the slot serves never
-	 * changes afterwards. A type that is not reflected does not compile, nor does geometry, which SRenderModel::FromMesh
-	 * registers. A reflected type of another role (a table's row, a plain struct) does, since only its own .cpp says its role
-	 * (TransientEncoder.h): the call refuses it, with one error that names the type and Where, and an empty handle.
+	 * of its own, Ready on return, which lives while something holds it. Payload is moved from - a default object afterwards,
+	 * or as it was when the call refuses it - and what the slot serves never changes. A type that is not reflected does not
+	 * compile, nor does geometry, which SRenderModel::FromMesh registers. A reflected type of another role (a table's row, a
+	 * plain struct) does, since only its own .cpp says its role (TransientEncoder.h): the call refuses it, with one error that
+	 * names the type and Where, and an empty handle.
 	 *
 	 * Identity names the content, not the call: Generator says what made it, ParamsHash is a hash of everything the payload
 	 * depends on. The same identity with equal content gives the slot that is still held, and this payload is dropped;
 	 * with other content it registers apart and logs one "transient identity collision". So a wrong identity costs a share
 	 * and never gives a wrong asset.
 	 *
-	 * Each hard reference in Payload must name an asset with a file that is loaded now; the slot keeps it loaded. One that is
-	 * not, or that names a transient, is refused: one LOAD001 that names the field and Where, and an empty handle.
+	 * Each hard reference in Payload must name an asset with a file that is loaded now and of the type its field names; the
+	 * slot keeps it loaded. Any other, a transient among them, is refused: one LOAD001 that names the field and Where, and an
+	 * empty handle.
 	 *
 	 * Main thread; never from Finalize, Unload, a pool tick or a registry callback (asserted).
 	 */
