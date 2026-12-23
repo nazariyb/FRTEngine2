@@ -1423,6 +1423,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 			: FString::Format("{} is no row type (role TableRow): its rows are not gathered", row->Name));
 		return;
 	}
+	Out.RowType = RowType;   // before the rows: a table without any keeps its type
 	CGatherer gatherer(Types, RowType, In, Out);
 	const auto report = [&] (ESeverity Severity, uint32 Code, uint32 Line, uint32 Column, FStringView FieldPath, FString Message)
 	{
