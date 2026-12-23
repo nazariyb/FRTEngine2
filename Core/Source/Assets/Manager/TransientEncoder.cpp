@@ -117,7 +117,7 @@ public:
 			std::memcpy(&target.Value, Value, sizeof(target.Value));
 			if (target.IsValid())
 			{
-				Visit(*this, target, reflect::cooked::GetReferenceDepFlags(info->Kind, Flags));
+				Visit(*this, *info, target, reflect::cooked::GetReferenceDepFlags(info->Kind, Flags));
 			}
 			return;
 		}
@@ -170,10 +170,18 @@ private:
 	return bFound;
 }
 
+// What an asset, or the target a reference wants, is in an error line: a table by its rows' type, anything else by its own.
+[[nodiscard]] FString DescribeType (reflect::TypeId Type, reflect::TypeId RowType)
+{
+	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(RowType != reflect::InvalidTypeId ? RowType : Type);
+	return info == nullptr ? FString("of no known type") : FString::Format("{}{}", RowType != reflect::InvalidTypeId ? "a table of " : "a ", info->Name);
+}
+
 /**
  * The references of a data asset registered at run time: each becomes an import of its chunk, by the persistent id the
  * catalog gives, and each hard one an import the slot holds. A transient has no referrer the pipeline could load a hard
- * reference for, so it must name an asset with a file that is resident now, as TAssetRef::Get finds it. A reference the
+ * reference for, so it must name an asset with a file that is resident now and of the type its field names, as
+ * TAssetRef::Get and TRowRef::Get find it: they would answer null for any other for the slot's whole life. A reference the
  * cook does not follow (NoCook) is kept as a soft one is: nothing says that its asset is there at run time.
  */
 class CPayloadReferences
@@ -188,7 +196,10 @@ public:
 	// False when a hard reference is refused, which one LOAD001 says.
 	[[nodiscard]] bool Collect (reflect::TypeId Type, const void* Value)
 	{
-		const auto visit = [this] (const auto& Walk, SAssetId64 Target, EDepFlags Flags) { Add(Walk, Target, Flags); };
+		const auto visit = [this] (const auto& Walk, const reflect::STypeInfo& Reference, SAssetId64 Target, EDepFlags Flags)
+		{
+			Add(Walk, Reference, Target, Flags);
+		};
 		TReferenceWalk<decltype(visit)>(reflect::CTypeRegistry::Get(), visit).Walk(Type, Value);
 		return !bRefused;
 	}
@@ -230,11 +241,11 @@ private:
 	struct STarget
 	{
 		std::optional<SAssetId> Persistent;   // nullopt: the reference is written null
-		bool bHeld = false;
+		HAsset Held;                          // the slot a hard reference holds
 	};
 
 	template <typename TWalk>
-	void Add (const TWalk& Walk, SAssetId64 Target, EDepFlags Flags)
+	void Add (const TWalk& Walk, const reflect::STypeInfo& Reference, SAssetId64 Target, EDepFlags Flags)
 	{
 		const bool bHard = HasAnyFlags(Flags, EDepFlags::Hard) && !HasAnyFlags(Flags, EDepFlags::EditorOnly);
 		if (bRefused)
@@ -243,7 +254,7 @@ private:
 		}
 		const auto [it, bNew] = ByTarget.emplace(Target.Value, STarget {});
 		STarget& target = it->second;
-		if (!bNew && (!bHard || target.bHeld))
+		if (!bNew && (!bHard || (target.Held.IsValid() && IsReadAs(target.Held, Reference))))
 		{
 			return;
 		}
@@ -278,7 +289,16 @@ private:
 				Walk.GetPath(), NameOf(Target), why);
 			return;
 		}
-		target.bHeld = true;
+		if (!IsReadAs(slot, Reference))
+		{
+			bRefused = true;
+			const bool bRow = Reference.Kind == reflect::EKind::RowRef;
+			log::Error(log::Assets, "{} {}: its field {} names {}, which is {}, not {}; nothing is registered", FormatDiagnosticCode(Load001), What,
+				Walk.GetPath(), NameOf(Target), DescribeType(Impl.Table.GetType(slot), Impl.Table.GetRowType(slot)),
+				DescribeType(bRow ? reflect::InvalidTypeId : Reference.Target, bRow ? Reference.Target : reflect::InvalidTypeId));
+			return;
+		}
+		target.Held = slot;
 		// Two ids of one asset (an alias of it) are one import.
 		for (const STransientImport& held : Held)
 		{
@@ -288,6 +308,28 @@ private:
 			}
 		}
 		Held.push_back(STransientImport { *target.Persistent, slot });
+	}
+
+	// Whether a reference of this kind and target reads the asset in Slot: one of its target's type or of a type derived from
+	// it, or for a row a table of exactly these rows (the check of TAssetRef::Get and TRowRef::Get, SlotApi.h).
+	[[nodiscard]] bool IsReadAs (HAsset Slot, const reflect::STypeInfo& Reference) const
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		reflect::TypeId type = Impl.Table.GetType(Slot);
+		if (Reference.Kind == reflect::EKind::RowRef)
+		{
+			return type == reflect::core_types::Get().DataTable && Impl.Table.GetRowType(Slot) == Reference.Target;
+		}
+		for (uint32 depth = 0u; type != reflect::InvalidTypeId && depth <= reflect::MaxWalkDepth; ++depth)
+		{
+			if (type == Reference.Target)
+			{
+				return true;
+			}
+			const reflect::STypeInfo* const info = types.Get(type);
+			type = info != nullptr ? info->Base : reflect::InvalidTypeId;
+		}
+		return false;
 	}
 
 	[[nodiscard]] FString NameOf (SAssetId64 Target) const

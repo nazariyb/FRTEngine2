@@ -3,8 +3,9 @@
 // - What the payload held is what the slot serves, field by field, as if a document with these values had been built: a
 //   hard reference reads its target through TAssetRef::Get and holds it for the transient's life, a soft one keeps its id
 //   and loads nothing. Transient and EditorOnly fields are not written.
-// - A hard reference must name an asset with a file that is loaded now. Any other is refused with one LOAD001 naming the
-//   field's path and the caller's line, and nothing is registered. A type of another role is refused with one error.
+// - A hard reference must name an asset with a file that is loaded now and of the type its field names. Any other is refused
+//   with one LOAD001 naming the field's path and the caller's line, and nothing is registered. A type of another role is
+//   refused with one error.
 // - One identity with equal content is one slot; with other content each registration has its own values and a collision is
 //   logged once. After the last handle the slot is freed. An identity without a generator asserts.
 // - The caller's line is the slot's first requester: the leak report and a LOAD001 of the slot name it.
@@ -37,6 +38,7 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Manager/AssetManager.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -80,11 +82,17 @@ struct SLoadout
 	TArray<SSocket> Sockets;
 };
 
+struct SHeavyPart : SPart
+{
+	int32 Mounts = 2;
+};
+
 struct SRig
 {
 	TArray<SSocket> Sockets;
 	TStringMap<TAssetRef<SPart>> ByName;
 	std::optional<TAssetRef<SPart>> Spare;
+	TRowRef<SAmmoRow> Ammo;
 	TAssetRef<SPart> Draft;
 	TAssetRef<SPart> Preview;
 	int32 Cache = 3;
@@ -127,6 +135,7 @@ struct SGadgetChanged
 }
 
 FRT_DECLARE_TYPE(transienttest::SSocket, "TransientTest.Socket");
+FRT_DECLARE_TYPE(transienttest::SHeavyPart, "TransientTest.HeavyPart");
 FRT_DECLARE_TYPE(transienttest::SLoadout, "TransientTest.Loadout");
 FRT_DECLARE_TYPE(transienttest::SRig, "TransientTest.Rig");
 FRT_DECLARE_TYPE(transienttest::SBadgeOld, "TransientTest.BadgeOld");
@@ -142,10 +151,14 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(transienttest::SLoadout, meta::DataAsset)
 	FRT_FIELD(Sockets, meta::Keyed("Label"))
 FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(transienttest::SHeavyPart, meta::DataAsset, meta::Base<SPart>())
+	FRT_FIELD(Mounts)
+FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(transienttest::SRig, meta::DataAsset)
 	FRT_FIELD(Sockets)
 	FRT_FIELD(ByName)
 	FRT_FIELD(Spare)
+	FRT_FIELD(Ammo)
 	FRT_FIELD(Draft, meta::NoCook)
 	FRT_FIELD(Preview, meta::EditorOnly)
 	FRT_TRANSIENT(Cache)
@@ -181,6 +194,7 @@ using transienttest::SGadget;
 using transienttest::SGadgetChanged;
 using transienttest::SGadgetRebuilt;
 using transienttest::SLoadout;
+using transienttest::SHeavyPart;
 using transienttest::SRig;
 using transienttest::SSocket;
 
@@ -259,6 +273,26 @@ public:
 	CStreamableHandle LoadPart (uint32 N, int32 Weight)
 	{
 		const SAssetId64 id = AddPart(N, Weight);
+		CStreamableHandle handle = World.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
+		EXPECT_TRUE(handle.WaitUntilComplete(10.0));
+		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready) << FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
+		World.Pump();
+		return handle;
+	}
+
+	// A loaded asset of Type, though with the bytes of an empty file: a reference is checked against what its slot says it is.
+	CStreamableHandle LoadStandIn (uint32 N, reflect::TypeId Type, reflect::TypeId RowType = reflect::InvalidTypeId)
+	{
+		SBuildOutputs raw;
+		WriteRawOutputs({}, raw);
+		std::vector<FString> chunks;
+		for (const SBuildOutputValue& value : raw.Values)
+		{
+			chunks.emplace_back(reinterpret_cast<const char*>(value.Bytes.data()), static_cast<uint32>(value.Bytes.size()));
+		}
+		World.AddChunks(TestId(N), std::move(chunks));
+		World.Catalog.Add(SAssetId { TestGuid(N), 0u }, EAssetTypeIndex::Raw, Type, FString::Format("/Project/StandIns/{}.frt", N), RowType);
+		const SAssetId64 id = TestId(N);
 		CStreamableHandle handle = World.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
 		EXPECT_TRUE(handle.WaitUntilComplete(10.0));
 		EXPECT_EQ(World.StateOf(handle.GetSlot()), EAssetState::Ready) << FString(World.Table.GetErrorText(handle.GetSlot())).CStr();
@@ -568,6 +602,62 @@ TEST(AssetManagerTransient, AHardReferenceToWhatIsNotLoadedOrIsATransientIsRefus
 	const TAssetPtr<SRig> made = world.Manager.RegisterTransient(std::move(rig), SDerivedIdentity { "Test.Rig", 1u });
 	ASSERT_TRUE(made.IsReady());
 	EXPECT_EQ(made->Sockets[1].Part.Get()->Weight, 20);
+}
+
+// A hard reference reads its target as the type its field names, so a loaded asset of another type is refused as one that is
+// not loaded is, with both types in the line: an asset of another type, a table where an asset is wanted, a table of other
+// rows, an asset that a field before it names rightly. A type derived from the field's is taken, and a table of its rows.
+TEST(AssetManagerTransient, AHardReferenceToALoadedAssetOfAnotherTypeIsRefusedNamingBothTypes)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes parts;
+	const test::CScopedTestTypes types { test::TypeDescOf<SRig>(), test::TypeDescOf<SHeavyPart>() };
+	ASSERT_TRUE(parts.IsRegistered() && types.IsRegistered());
+	CTransientWorld world;
+	const reflect::TypeId table = reflect::core_types::Get().DataTable;
+	const CStreamableHandle part = world.LoadPart(1u, 10);
+	const CStreamableHandle weapon = world.LoadStandIn(2u, parts.Weapon);
+	const CStreamableHandle heavy = world.LoadStandIn(3u, test::CScopedTestTypes::Find<SHeavyPart>());
+	const CStreamableHandle ammo = world.LoadStandIn(4u, table, parts.AmmoRow);
+	const CStreamableHandle loot = world.LoadStandIn(5u, table, parts.LootRow);
+	const uint32 live = world.World.Table.GetLiveCount();
+	struct SCase
+	{
+		const char* Field;
+		SAssetId64 Spare;
+		SAssetId64 Ammo;
+		const char* Is;
+		const char* Wanted;
+	};
+	const SCase cases[] = {
+		{ "Spare", TestId(2u), {}, "a ManagerTest.Weapon", "a ManagerTest.Part" },
+		{ "Spare", TestId(4u), {}, "a table of ManagerTest.AmmoRow", "a ManagerTest.Part" },
+		{ "Ammo", {}, TestId(5u), "a table of ManagerTest.LootRow", "a table of ManagerTest.AmmoRow" },
+		{ "Ammo", TestId(1u), TestId(1u), "a ManagerTest.Part", "a table of ManagerTest.AmmoRow" },
+	};
+	const auto make = [] (SAssetId64 Spare, SAssetId64 Ammo)
+	{
+		SRig rig;
+		rig.Spare = TAssetRef<SPart> { Spare };
+		rig.Ammo.Table = Ammo;
+		return rig;
+	};
+	for (const SCase& entry : cases)
+	{
+		SCOPED_TRACE(FString::Format("{}: {}", entry.Field, entry.Is).CStr());
+		test::CLogCapture capture;
+		const std::source_location where = std::source_location::current();
+		EXPECT_FALSE(world.Manager.RegisterTransient(make(entry.Spare, entry.Ammo), SDerivedIdentity { "Test.Rig", 1u }, where).IsValid());
+		const FString lines = DescribeLines(capture);
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << lines.CStr();
+		EXPECT_TRUE(lines.Contains(FString::Format("its field {} names ", entry.Field))) << lines.CStr();
+		EXPECT_TRUE(lines.Contains(FString::Format("which is {}, not {}", entry.Is, entry.Wanted))) << lines.CStr();
+		EXPECT_TRUE(lines.Contains(CallerOf(where))) << lines.CStr();
+		EXPECT_EQ(world.World.Table.GetLiveCount(), live) << "nothing registered";
+	}
+	test::CLogCapture capture;
+	EXPECT_TRUE(world.Manager.RegisterTransient(make(TestId(3u), TestId(4u)), SDerivedIdentity { "Test.Rig", 1u }).IsReady());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
 }
 
 // A soft reference to what has no file cannot be kept across a restart of the slot: it is empty in the slot, and one
