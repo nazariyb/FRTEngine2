@@ -45,7 +45,9 @@
  * taking it back would only lose its turn there; a step of a class goes to the highest (see Admission), so it finds the
  * runs of less urgent steps in both others. Likewise a step raised while its run waits in the pool is handed over again at
  * its new priority. One atomic exchange decides whether a worker starts a run or the scheduler takes it back, so a started
- * step is never stopped for a more urgent one.
+ * step is never stopped for a more urgent one. A step that has returned holds its place until the next pump delivers its
+ * completion; with jobs::ECommitOrder::Sequence that is after the completions of all the pool's work before it, on purpose:
+ * which step a reproducible tool starts next then follows from the order of its work, not from which worker was faster.
  *
  * Steps. A step's key names it: two requests for the same key share one run (the second joins the first,
  * §7.6 "build once"; but see Stamps), and its run callable gets a CBuildStepContext. A step never spawns tasks and never

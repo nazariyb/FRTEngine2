@@ -2548,6 +2548,35 @@ TEST(BuildSchedulerTest, WhatIsHandedToAPoolThatDrainsRunsOnceTheDrainIsOver)
 }
 
 /**
+ * With jobs::ECommitOrder::Sequence (a tool whose output has to be reproducible) a step that has returned keeps its place
+ * under the limit until the pool delivers its completion, after those of all the work before it: so which step starts next
+ * follows from the order of the work, not from which worker was faster. Here b has returned while a, before it, still runs;
+ * c starts only once a has returned too. Seen failing with a place freed as soon as its step returns.
+ */
+TEST(BuildSchedulerTest, InSequenceOrderAReturnedStepKeepsItsPlaceUntilItsTurn)
+{
+	SGate gate;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(3));
+	pool.SetCommitOrder(jobs::ECommitOrder::Sequence);
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 2u;
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	scheduler.Request(MakeStep("a", GatedStep(gate, log)), EBuildPriority::Cook, outcomes.Collect());
+	scheduler.Request(MakeStep("b", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+	scheduler.Request(MakeStep("c", QuickStep(log)), EBuildPriority::Cook, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load() && log.Count("b") == 1u && pool.GetStats().Running == 1u; }, WorkerTimeout));
+	(void)scheduler.PumpUntil([] { return false; }, 0.05);
+	EXPECT_EQ(scheduler.FindStepState("c"), EBuildStepState::Queued) << "it started because b's worker was faster than a's";
+	EXPECT_EQ(log.Count("c"), 0u);
+	gate.Open();
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 3u; }, TestTimeoutSeconds));
+	EXPECT_EQ(log.Count("c"), 1u);
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+/**
  * Requests, cancels, escalations and new epochs at random over a few keys, whose steps now and then ignore their cancel or
  * need another key, two of them of one admission class, on a pool that is busy with other work too: whatever a worker and
  * the owner thread do at the same moment, no key ever has two runs alive, never more steps run than the limit, and never
