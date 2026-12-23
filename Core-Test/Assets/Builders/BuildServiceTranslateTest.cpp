@@ -21,11 +21,15 @@
 //   the intermediate's bytes do not change (a comment line) no step builds again and every output stays where it was
 //   (early cutoff), while an edit of what it reads rebuilds them; an edit of the companion (a ReadInputFile input) and a
 //   texture added at the probed path (a ResolvePath input that answered nothing) each translate again;
+// - a step keys only the Translate values its builder reads (the cross-piece review's texture-2): with two embedded images
+//   (values Image:<name>, built by the image builder from that value alone) and a label table (Labels, read by none), one
+//   image repainted rebuilds that image's step alone, an edit of the intermediate rebuilds the record and its parts and no
+//   image, an edit of the label table rebuilds nothing, and a warm start over it is a main-thread state hit for every step;
 // - five models' steps, keyed by their own intermediates, each have a DDC manifest of their own: a start without
 //   BuildState over the same DDC is all DDC hits (one manifest per builder and label, 4 input sets kept, would not be);
 // - byte-identical sources in three folders each translate from their own folder's companion and texture (a Translate key
-//   holds its source's folder, where what it reads and probes resolves), and two checkouts of one project key a Translate
-//   step alike (the folder's mount path, never a disk path), so the second translates and builds nothing;
+//   holds its source's mount path, the folder where what it reads and probes resolves with it), and two checkouts of one
+//   project key a Translate step alike (a mount path, never a disk path), so the second translates and builds nothing;
 // - `--determinism-check` over the three steps checks their Translate step too, once (§7.7: Assimp's determinism is proven
 //   by it), and reports no BUILD002; over a Translate whose runs differ, it fails each of the three with BUILD002 naming
 //   the Translate step, one mismatch counted; from an empty DDC over a kept BuildState (a fresh FRT_DDC_DIR, a collected DDC)
@@ -45,7 +49,19 @@
 //   Retry of a step fed by its record's Translate step plans the record's other failed steps anew (DrainChanged lists them):
 //   a part that failed on the record's failed Translate step is Ready once the retried main asset's Translate succeeds,
 //   while a failed step of another record keeps its Failed memo; a Translate plan made after a run planned with the Retry was
-//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c).
+//   cancelled before it committed (the record's Translate-Retry state Running) carries the Retry too (T4c);
+// - M9c (decisions 29 and 30): EnsureTranslate builds the record's Translate step alone, through a step even when warm, and
+//   the translate-ready hook hears of each commit of a Translate step whose importer names an external tool (the seam's
+//   "FakeTool", which the fake tool stands for), with Ready or Failed, and of no other; Quiesce cancels an EnsureTranslate
+//   request still queued and lets the running one commit; EnsureTranslate's answer is decided as of the oldest plan its run
+//   rests on (one it joined, planned before a save, is asked again); a Retry asks a settled failure again, and a
+//   LabelsPending record's Retry is its Translate step's;
+// - M9c, piece S: O-MC-1's fix A (decision 52) - a rebuild after a failed read that fails in its builder publishes nothing
+//   (not the location the read failed on), records no last good output beside the failure, and the chunk source forgets it;
+//   a step that failed on a failed upstream says why that upstream failed; the plan rules (decisions 30 and 37) - an
+//   ImporterUnavailable record of a tool importer fails each of its assets with IMP010 and builds nothing; a LabelsPending
+//   record without labels answers Building and escalates its Translate step to the request's priority, then fails with that
+//   step's failure; planned as another step's need, its EnsureTranslate is deferred to the next commit point (S0-8).
 // Seen failing, each against a mutation of BuildService.cpp: no Upstream rule on the main thread (M8's: the warm, settings,
 // Remap and source-edit cases' next starts); no upstream commit (no Translate entry, nothing warm); the steps keying their
 // source (no early cutoff); no stamp fallback for a File input; GetSubAssetRemap answering none; a Translate step per
@@ -62,6 +78,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -88,8 +105,12 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/RecordFrames.h"
+#include "Assets/Registry/AssetRegistryTestAccess.h"
+#include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/FakeExternalTool.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -111,6 +132,9 @@ std::atomic<uint32> GMainRuns { 0u };         // the record's builder's Build ca
 std::atomic<uint32> GMainBuilds { 0u };       // ... that built (GetIntermediate answered)
 std::atomic<uint32> GPartRuns { 0u };
 std::atomic<uint32> GPartBuilds { 0u };
+// The image builder's builds of each embedded image, by the image's name (the cross-piece review's texture-2 case).
+std::mutex GImageBuildsMutex;
+std::map<FString, uint32> GImageBuilds;
 std::atomic<uint32> GSourceReads { 0u };      // ReadSource calls of any step (the service's read hook)
 // The barrier the builders meet before they ask GetIntermediate: off at 0; else each of the first Expected runs waits (10 s
 // at most) until all have arrived, and every later run passes.
@@ -125,6 +149,9 @@ std::atomic<uint32> GTranslateDelayMs { 0u };
 std::atomic<bool> GTranslateFails { false };
 // HoldTheTranslatesInTurn: the Translate run that came k-th waits until this reaches k (or GTranslateRelease).
 std::atomic<uint32> GTranslateTurns { 0u };
+// While set, the record's main builder fails (an error, no BUILD code) once it has read the intermediate: a builder's own
+// failure, which BuildState records under the key it failed with (O-MC-1's fix A cases).
+std::atomic<bool> GMainFails { false };
 
 void ResetCounts ()
 {
@@ -134,6 +161,17 @@ void ResetCounts ()
 		count->store(0u, std::memory_order_release);
 	}
 	GTranslateFails.store(false, std::memory_order_release);
+	GMainFails.store(false, std::memory_order_release);
+	const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+	GImageBuilds.clear();
+}
+
+// How many times the image builder built the embedded image Name since the counts were reset.
+uint32 ImageBuildsOf (FStringView Name)
+{
+	const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+	const auto it = GImageBuilds.find(FString(Name));
+	return it != GImageBuilds.end() ? it->second : 0u;
 }
 
 void CountSourceRead (const SBuildStepId& /*Step*/)
@@ -212,6 +250,7 @@ constexpr FStringLiteral TranslateBuilderName = "Translate:Test.TranslatingImpor
 constexpr FStringLiteral TranslateVersionGuid = "7b2e9c4d1a3f4e5b8c6d0e1f2a3b4c5d";
 constexpr FStringLiteral MainBuilderName = "Test.TranslatedMain";
 constexpr FStringLiteral PartBuilderName = "Test.TranslatedPart";
+constexpr FStringLiteral ImageBuilderName = "Test.TranslatedImage";
 constexpr FStringLiteral PartLabels[] = { "part:alpha", "part:beta" };
 constexpr FStringLiteral TranslatingExtensions[] = { ".tlate" };
 constexpr FStringLiteral PlainExtensions[] = { ".notl" };
@@ -224,8 +263,10 @@ constexpr FStringLiteral UpstreamReaderExtensions[] = { ".tupl" };
  * (ReadInputFile) and writes its content hash; "texture <name>" probes that path (ResolvePath) and writes the id it answers;
  * "# ..." is a comment it skips; "fail" fails it with BUILD001; "nondeterministic" writes how many Translate calls there
  * were (so no two runs write the same bytes); "upstream <mount path>" asks for that asset's Header (GetUpstream: NotReady
- * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; any other line it
- * copies. Then the resolved ScaleFactor.
+ * returns NeedInputs, anything but Ok fails it); "needinputs" returns NeedInputs having asked for nothing; "image <name> <text>"
+ * writes the value Image:<name> with <text> (an embedded image: Analyze declares its sub-asset image:<name>, which the image
+ * builder builds from that value alone) and "labels <text>" the value Labels (a tool's label table, which no builder reads),
+ * neither of them in the intermediate; any other line it copies. Then the resolved ScaleFactor.
  */
 class CTranslatingImporter final : public IAssetImporter
 {
@@ -251,11 +292,16 @@ public:
 		}
 		Out.ContentHash = hash::HashContent(*bytes);
 		const FStringView folder = GetMountPathParent(In.FileMountPath);
+		std::vector<FString> images;
 		for (FStringView line : SplitLines(AsText(*bytes)))
 		{
 			if (line.RemoveFromStart("bin "))
 			{
 				Out.Companions.push_back(FString::Format("{}/{}", folder, line));
+			}
+			else if (line.RemoveFromStart("image "))
+			{
+				images.push_back(FString::Format("image:{}", line.ConsumeToken(' ')));
 			}
 		}
 		for (const FStringLiteral label : PartLabels)
@@ -263,6 +309,13 @@ public:
 			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 			sub.Label = label;
 			sub.SubId = MakeSubId(label);
+			sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
+		}
+		for (FString& label : images)
+		{
+			SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+			sub.SubId = MakeSubId(label.View());
+			sub.Label = std::move(label);
 			sub.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
 		}
 		return true;
@@ -276,6 +329,10 @@ public:
 			if (sub.Label.View().StartsWith("part:"))
 			{
 				Out.push_back(SBuildRequest { PartBuilderName, sub.SubId });
+			}
+			else if (sub.Label.View().StartsWith("image:"))
+			{
+				Out.push_back(SBuildRequest { ImageBuilderName, sub.SubId });
 			}
 		}
 	}
@@ -300,6 +357,9 @@ public:
 		}
 		std::vector<uint8>& value = Out.Add("Intermediate");
 		test::detail::AppendText(value, "intermediate\n");
+		// The other values (an embedded image's, the label table), added after the intermediate is written: Out.Add moves the
+		// values it holds, so the intermediate's bytes are filled first.
+		std::vector<std::pair<FString, FString>> others;
 		for (FStringView line : SplitLines(AsText(source)))
 		{
 			if (line.StartsWith('#'))
@@ -358,9 +418,24 @@ public:
 			{
 				return EBuildResult::NeedInputs;
 			}
+			if (line.RemoveFromStart("image "))
+			{
+				const FStringView name = line.ConsumeToken(' ');
+				others.emplace_back(FString::Format("Image:{}", name), FString(line));
+				continue;
+			}
+			if (line.RemoveFromStart("labels "))
+			{
+				others.emplace_back(FString("Labels"), FString(line));
+				continue;
+			}
 			test::detail::AppendText(value, FString::Format("{}\n", line).View());
 		}
 		test::detail::AppendText(value, FString::Format("scale {}\n", FindSettingValue(Settings, "ScaleFactor")).View());
+		for (const auto& [name, text] : others)
+		{
+			test::detail::AppendText(Out.Add(name.View()), text.View());
+		}
 		return EBuildResult::Ok;
 	}
 
@@ -460,6 +535,14 @@ public:
 		{
 			return *result;
 		}
+		if (GMainFails.load(std::memory_order_acquire))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = "Test.TranslatedMain: asked to fail (GMainFails)";
+			Context.Report(diagnostic);
+			return EBuildResult::Failed;
+		}
 		std::vector<uint8>& header = Out.Add("Header");
 		test::detail::AppendText(header, "main\n");
 		test::detail::AppendBytes(header, intermediate);
@@ -506,8 +589,48 @@ public:
 	}
 };
 
+// An embedded image's step (`image:<name>`): Header = "image <mount path>\n", then its record's Translate value Image:<name>
+// alone (the Texture builder's way, M9c decision 46) - never the intermediate.
+class CTranslatedImageBuilder final : public test::CTestBuilderBase
+{
+public:
+	CTranslatedImageBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo(ImageBuilderName, "2e7b9d1f4a6c4e8b9d0f1a3c5e7b9d2f"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		const FStringView path = Context.GetAsset().MountPath;
+		const FStringView name = path.RightChop(path.FindLast('#') + 1u).RightChop(FStringView("image:").Len());
+		SBlobView blob;
+		switch (Context.GetIntermediate(FString::Format("Image:{}", name).View(), blob))
+		{
+			case EInputResult::Ok:
+				break;
+			case EInputResult::NotReady:
+				return EBuildResult::NeedInputs;
+			case EInputResult::Missing:
+			case EInputResult::Failed:
+			{
+				SDiagnostic diagnostic;
+				diagnostic.Severity = ESeverity::Error;
+				diagnostic.Message = "the test image builder has no image to read";
+				Context.Report(diagnostic);
+				return EBuildResult::Failed;
+			}
+		}
+		std::vector<uint8>& header = Out.Add("Header");
+		test::detail::AppendText(header, FString::Format("image {}\n", path).View());
+		test::detail::AppendBytes(header, blob.Bytes);
+		const std::lock_guard<std::mutex> lock(GImageBuildsMutex);
+		++GImageBuilds[FString(name)];
+		return EBuildResult::Ok;
+	}
+};
+
 CTranslatedMainBuilder GMainBuilder;
 CTranslatedPartBuilder GPartBuilder;
+CTranslatedImageBuilder GImageBuilder;
 
 reflect::SRegisterContext MakeRegisterContext ()
 {
@@ -636,6 +759,7 @@ protected:
 		ASSERT_TRUE(RegisterGameImporter(GUpstreamReaderImporter, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GMainBuilder, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GPartBuilder, context));
+		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GImageBuilder, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(test::GUpstreamTestBuilder, context));
 		Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion());
 		ResetCounts();
@@ -679,6 +803,7 @@ protected:
 			(void)UnregisterGameImporter(GUpstreamReaderImporter);
 			(void)CBuilderRegistry::Get().Unregister(GMainBuilder);
 			(void)CBuilderRegistry::Get().Unregister(GPartBuilder);
+			(void)CBuilderRegistry::Get().Unregister(GImageBuilder);
 			(void)CBuilderRegistry::Get().Unregister(test::GUpstreamTestBuilder);
 		}
 #if FRT_WITH_DEV_TOOLS
@@ -1211,6 +1336,148 @@ TEST_F(BuildServiceTranslateTest, ASourceEditTranslatesAgainAndAStepWhoseInterme
 	EXPECT_TRUE(HeaderTextOf(Parts[1]).Contains("\npart alpha, edited\n")) << HeaderTextOf(Parts[1]).CStr();
 }
 
+// The cross-piece review's texture-2: a step keys only the Translate values its builder reads (IsDeclaredValue). The ship gains
+// two embedded images (image:Sail and image:Flag, whose values Image:Sail and Image:Flag the image builder reads alone) and a
+// label table (Labels, which no builder reads). Repainting one image - the intermediate's bytes unchanged - translates again
+// and rebuilds that image alone: the record, its parts and the other image are state hits. An edit of the intermediate with
+// equal images rebuilds the record and its parts and no image; an edit of the label table alone rebuilds nothing. A warm start
+// over it is a main-thread state hit for every step (DeclaredFromEntry keys as the worker did). Seen failing at 290572ee
+// (every step keyed every value): the repaint rebuilt the record, both parts and the other image; the intermediate's edit
+// both images; the label table's edit every step.
+TEST_F(BuildServiceTranslateTest, AStepKeysOnlyTheTranslateValuesItsBuilderReads)
+{
+	const auto write = [this] (FStringView Sail, FStringView Part, FStringView Labels)
+	{
+		WriteContent("Моделі/Корабель.tlate", FString::Format("part {}\nbin Корабель дані.tdat\ntexture Зонд.png\nimage Sail {}\n"
+			"image Flag прапор 1\nlabels {}\n", Part, Sail, Labels).View());
+	};
+	write("вітрило 1", "alpha", "мітки 1");
+	StartRegistry();
+	const SAssetId64 sail = IdOf(FString::Format("{}#image:Sail", ShipPath).View());
+	const SAssetId64 flag = IdOf(FString::Format("{}#image:Flag", ShipPath).View());
+	ASSERT_TRUE(sail.IsValid() && flag.IsValid()) << "the premise: the two embedded images' sub-assets";
+	const std::vector<SAssetId64> steps { Ship, Parts[0], Parts[1], sail, flag };
+	const auto buildAll = [&] (CBuildService& Service)
+	{
+		for (const SAssetId64 id : steps)
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	};
+	{
+		CBuildService& cold = MakeService();
+		buildAll(cold);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 2u);
+		EXPECT_TRUE(HeaderTextOf(sail).EndsWith("вітрило 1")) << HeaderTextOf(sail).CStr();
+		EXPECT_FALSE(HeaderTextOf(Ship).Contains("вітрило")) << "no image in the intermediate";
+		EndServices();
+	}
+
+	// One image repainted: its step alone builds again.
+	write("вітрило 2", "alpha", "мітки 1");
+	Rescan({ ShipPath });
+	{
+		CBuildService& repainted = MakeService();
+		buildAll(repainted);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u) << "the intermediate did not change";
+		EXPECT_EQ(ImageBuildsOf("Sail"), 1u);
+		EXPECT_EQ(ImageBuildsOf("Flag"), 0u) << "its own value did not change";
+		EXPECT_TRUE(HeaderTextOf(sail).EndsWith("вітрило 2")) << HeaderTextOf(sail).CStr();
+		EndServices();
+	}
+
+	// The intermediate edited, the images as they were: the record and its parts build again, no image.
+	write("вітрило 2", "alpha, edited", "мітки 1");
+	Rescan({ ShipPath });
+	{
+		CBuildService& edited = MakeService();
+		buildAll(edited);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 3u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 0u);
+		EXPECT_TRUE(HeaderTextOf(Parts[0]).Contains("\npart alpha, edited\n")) << HeaderTextOf(Parts[0]).CStr();
+		EndServices();
+	}
+
+	// The label table alone: nothing builds again.
+	write("вітрило 2", "alpha, edited", "мітки 2");
+	Rescan({ ShipPath });
+	{
+		CBuildService& labelled = MakeService();
+		buildAll(labelled);
+		EXPECT_EQ(GTranslateRuns.load(), 1u);
+		EXPECT_EQ(GMainBuilds.load() + GPartBuilds.load(), 0u);
+		EXPECT_EQ(ImageBuildsOf("Sail") + ImageBuildsOf("Flag"), 0u);
+		EndServices();
+	}
+
+	// A warm start: each of the five steps and the Translate step a main-thread state hit, no step on a worker.
+	CBuildService& warm = MakeService();
+	for (const SAssetId64 id : steps)
+	{
+		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(warm, id).CStr();
+	}
+	EXPECT_EQ(warm.GetCounters().StateHits, 6u);
+	EXPECT_EQ(warm.GetCounters().Steps, 0u) << "no step on a worker";
+	EXPECT_EQ(GTranslateRuns.load() + GMainRuns.load() + GPartRuns.load(), 0u);
+}
+
+// The XF3 review's plan lens 1: an image step keys its own Image value alone (texture-2), so the same image in several records -
+// a kit's shared atlas, a library's material each .blend composes - gave their image steps one StaticKey, whose DDC manifest
+// keeps 4 input sets, each naming its own record's Translate step as the Upstream input it was judged by: a fresh BuildState
+// over the same DDC (another worktree, a branch switched back) missed for a fifth record and rebuilt its image, evicting
+// another's set. A step that keys no intermediate keys its record now (MakeKeyBlob's Declared "Record"): five records, five
+// StaticKeys, and the fresh start builds no image. Seen failing at 9e40e7e6: one StaticKey for the five, and the fresh start
+// built the atlas again.
+TEST_F(BuildServiceTranslateTest, TheSameEmbeddedImageInFiveRecordsKeysEachRecordsImageStepApart)
+{
+	std::vector<SAssetId64> atlases;
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		WriteContent(FString::Format("Набір/Ящик {}.tlate", i).View(), FString::Format("part ящик {}\nimage Atlas атлас 1\n", i).View());
+	}
+	StartRegistry();
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		atlases.push_back(IdOf(FString::Format("/Project/Набір/Ящик {}.tlate#image:Atlas", i).View()));
+		ASSERT_TRUE(atlases.back().IsValid()) << i;
+	}
+	const auto buildAll = [&] (CBuildService& Service)
+	{
+		for (const SAssetId64 id : atlases)
+		{
+			ASSERT_EQ(Service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(Service, id).CStr();
+		}
+	};
+	{
+		CBuildService& cold = MakeService();
+		buildAll(cold);
+		EXPECT_EQ(ImageBuildsOf("Atlas"), 5u);
+		EndServices();
+	}
+	std::vector<hash::SContentHash> keys;
+	for (const SBuildStateEntry& entry : ReadEntries())
+	{
+		if (entry.Step.Builder == FStringView(ImageBuilderName)
+			&& std::find(keys.begin(), keys.end(), entry.StaticKey) == keys.end())
+		{
+			keys.push_back(entry.StaticKey);
+		}
+	}
+	EXPECT_EQ(keys.size(), 5u) << "a StaticKey per record";
+
+	// A fresh BuildState over the same DDC: each record's image a DDC hit.
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::remove(GetBuildStatePath(ProjectDir()), ec)) << ec.message();
+	ResetCounts();
+	CBuildService& fresh = MakeService();
+	buildAll(fresh);
+	EXPECT_EQ(ImageBuildsOf("Atlas"), 0u) << "built again: a manifest shared by the five lost a record's input set";
+}
+
 TEST_F(BuildServiceTranslateTest, AnEditOfAFileTranslateReadsAndATextureAddedAtAPathItProbedEachTranslateAgain)
 {
 	StartRegistry();
@@ -1642,7 +1909,8 @@ TEST_F(BuildServiceTranslateTest, FiveModelsStepsKeyTheirOwnIntermediatesAndAllH
 // Byte-identical sources in three folders, each beside a companion and a texture of its own (I9's bit-exactness finding B1:
 // two copies of one .gltf beside different .bin buffers): each translates from its own folder. What a Translate step reads
 // and probes is named relative to its source, and Model.Gltf's intermediate stores the probed mount paths (decisions 13,
-// 15), so its output follows its folder, and its key holds the folder's mount path. Without it the copies share one key,
+// 15), so its output follows its folder, and its key holds its source's mount path, the folder's with it (since M9c's G
+// fix pass the file's own name too: GltfTranslateTest's two copies in one folder). Without it the copies share one key,
 // and the DDC's manifest, which judges each recorded input by its mount path (the first folder's companion and probe, both
 // unchanged), serves the first copy's intermediate to the others. The third copy's companion is byte-identical to the
 // first's, so only its texture tells them apart: a key from the companions' content would still serve it the first's.
@@ -1688,7 +1956,7 @@ TEST_F(BuildServiceTranslateTest, ByteIdenticalSourcesInThreeFoldersEachTranslat
 	}
 }
 
-// The folder enters the key as its mount path, never a disk path: two checkouts of one project (two worktrees over the
+// The source enters the key by its mount path, never a disk path: two checkouts of one project (two worktrees over the
 // machine's one DDC) key the record's Translate step alike, so the second checkout translates nothing and builds nothing -
 // every step a DDC hit. (Seen failing against a mutation keying the source's folder on disk: the second checkout translated
 // again, under a StaticKey and a Key of its own.)
@@ -1976,6 +2244,66 @@ TEST_F(BuildServiceTranslateTest, ARebuildAfterAFailedReadThatFindsItsIntermedia
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "the main asset rebuilt once";
 }
 
+// O-MC-1's fix A (M9c decision 52; _m9b/O-MC-1-Investigation.md, its test T1), the cousin of the case above whose rebuild
+// fails for good: the DDC lost every record behind a current BuildState, the main asset is Ready from BuildState and its
+// Header does not read, and its rebuild after the failed read (ReportReadFailure, decision 36) - the intermediate repaired
+// first - fails in its builder. The failure keeps no last good output: the one BuildState names is the location the read
+// just failed on, so it is neither published again nor recorded beside the failure, the asset ends Failed naming the
+// builder's failure (a load says why, instead of "failed to read again after a rebuild"), and the chunk source no longer
+// resolves it to that record (ReportReadFailure forgets what it published). Seen failing at 7e2854a8's code (no fix A):
+// Ready, the stale location published again and resolved by the chunk source.
+TEST_F(BuildServiceTranslateTest, AFailedRebuildAfterAFailedReadDoesNotPublishTheLocationTheReadFailedOnAgain)
+{
+	StartRegistry();
+	BuildCold();
+	std::error_code ec;
+	std::filesystem::remove_all(Ddc.GetRoot() / "Records", ec);
+	ASSERT_FALSE(ec) << ec.message();
+	CBuildService& service = MakeService(false);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Ready) << "BuildState's entry is current";
+	ASSERT_TRUE(HeaderOf(Ship).empty()) << "its record is gone";
+	ASSERT_TRUE(service.GetLocations(Ship).has_value()) << "the premise: BuildState's locations are published";
+	GMainFails.store(true, std::memory_order_release);
+	(void)service.ReportReadFailure(Ship);
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed)
+		<< "published again: " << Failure(service, Ship).CStr();
+	const FString why = Failure(service, Ship);
+	EXPECT_TRUE(why.Contains("Test.TranslatedMain: asked to fail (GMainFails)")) << why.CStr();
+	EXPECT_FALSE(service.GetLocations(Ship).has_value()) << "nothing published";
+	SIoChunkLocation location;
+	EXPECT_FALSE(Chunks.back()->Resolve(SIoChunkId::Make(Ship, 0u, EIoChunkKind::Header), location))
+		<< "the chunk source still resolves the location the read failed on";
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the intermediate repaired";
+	EXPECT_EQ(GMainBuilds.load(), 0u) << "the main builder failed";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Failed) << "settled";
+
+	// Planned again after a registry commit that leaves the ship as it was (another file saved), the main thread judges the
+	// recorded failure current: it keeps no last good output, so nothing is published from it.
+	WriteContent("Цілі/Ціль.notl", "a remap target, saved again");
+	Rescan({ "/Project/Цілі/Ціль.notl" });
+	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << "the recorded failure "
+		"kept the location the read failed on: " << Failure(service, Ship).CStr();
+	EXPECT_FALSE(service.GetLocations(Ship).has_value());
+}
+
+// O-MC-1's fix A, its first change (decision 52; the checker's change 1): a step that failed because the step it needs
+// through GetUpstream failed (the scheduler's "its input 'A:<id64>' failed") says why that step failed, as a step fed by its
+// record's failed Translate step does (BUILD001 naming it). The reader of the ship's Header fails on the ship's main
+// builder, and its failure names that builder's own message. Seen failing at 7e2854a8's code: only the scheduler's line.
+TEST_F(BuildServiceTranslateTest, AStepWhoseUpstreamFailedSaysWhyThatUpstreamFailed)
+{
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	WriteMeta("Читачі/Читач.tupl", "3d4e5f6a7b8c49d0a1b2c3d4e5f6a7b8");
+	StartRegistry();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	CBuildService& service = MakeService();
+	GMainFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	const FString why = Failure(service, reader);
+	EXPECT_TRUE(why.Contains(FString::Format("its input 'A:{:016x}' failed", Ship.Value).View())) << why.CStr();
+	EXPECT_TRUE(why.Contains("Test.TranslatedMain: asked to fail (GMainFails)")) << why.CStr();
+}
+
 // G2-1 (the cross-piece review): a determinism check from an empty DDC over a kept BuildState - `assets build
 // --determinism-check --ci` with a fresh FRT_DDC_DIR, or after a DDC collection (V9's refix run). Each step's check reads
 // its record's Translate step, a state hit of BuildState with no record behind it in this DDC; the check of a step that
@@ -2108,4 +2436,473 @@ TEST_F(BuildServiceTranslateTest, ATranslatePlannedAfterARetriedTranslateWasCanc
 	EXPECT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Ready) << Failure(service, Ship).CStr();
 	EXPECT_EQ(GMainBuilds.load(), 1u) << "built over T3's intermediate";
 	EXPECT_TRUE(HeaderTextOf(Ship).StartsWith("main\nintermediate\n")) << HeaderTextOf(Ship).CStr();
+}
+
+
+// ---------------- M9c (decisions 29 and 30): a record's Translate step alone, and the translate-ready hook ----------------
+
+namespace
+{
+// What the translate-ready hook was told, in order.
+struct SReadyEvents
+{
+	std::vector<std::pair<SAssetId64, EEnsureResult>> Events;
+
+	void Listen (CBuildService& Service)
+	{
+		Service.SetTranslateReadyHook([this] (SAssetId64 Record, EEnsureResult Result) { Events.emplace_back(Record, Result); });
+	}
+};
+
+// EnsureTranslate until it answers, 30 s at most.
+EEnsureResult EnsureTranslateNow (CBuildService& Service, SAssetId64 Record)
+{
+	EEnsureResult result = Service.EnsureTranslate(Record, EBuildPriority::Background);
+	(void)Service.PumpUntil([&] { return (result = Service.EnsureTranslate(Record, EBuildPriority::Background)) != EEnsureResult::Building; }, 30.0);
+	return result;
+}
+
+#if FRT_WITH_DEV_TOOLS
+// The tool the seam's "FakeTool" names, for a case's scope: the fake tool (CExternalTools::SetToolForTest), so a tool step
+// finds the tool and its identity as every tool test's does (piece S keys such a step with it); the tools reset however the
+// case ends, as every tool test's TearDown resets them.
+struct SFakeToolSeam
+{
+	SFakeToolSeam () { CExternalTools::Get().SetToolForTest(&Tool); }
+	~SFakeToolSeam () { CExternalTools::Get().ResetForTest(); }
+	SFakeToolSeam (const SFakeToolSeam&) = delete;
+	SFakeToolSeam& operator= (const SFakeToolSeam&) = delete;
+
+	test::CFakeExternalTool Tool;
+};
+#endif
+}
+
+// EnsureTranslate builds the record's Translate step and nothing else: Building, then Ready, the importer translating once and
+// no builder running; asked again it answers at once. The step's importer names a tool (the seam's "FakeTool"), so its commit
+// tells the hook once, with Ready - and so does a warm service's, whose step finds its entry current on its worker (EnsureTranslate
+// never takes the main thread's fast path, so the commit's work happens). Seen failing with EnsureTranslate answering Ready from
+// the main thread's fast path (the warm service told the hook nothing).
+TEST_F(BuildServiceTranslateTest, EnsureTranslateBuildsTheTranslateStepAloneAndATooledOneTellsTheHookOnce)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Building);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u) << "nothing else is built";
+	EXPECT_EQ(service.GetCounters().Translated, 1u);
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready) << "decided: answered at once";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(told.Events.size(), 1u);
+	ASSERT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "its BuildState entry, as any Translate run's";
+
+	// A warm service: the step finds its entry current on its worker, translates nothing, and its commit tells the hook.
+	EndServices();
+	CBuildService& warm = MakeService();
+	SReadyEvents warmTold;
+	warmTold.Listen(warm);
+	EXPECT_EQ(EnsureTranslateNow(warm, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 0u) << "a state hit";
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	ASSERT_EQ(warmTold.Events.size(), 1u);
+	EXPECT_EQ(warmTold.Events[0].second, EEnsureResult::Ready);
+}
+
+// A Translate step that fails tells the hook Failed, and EnsureTranslate answers Failed; a record whose importer has no
+// Translate step answers Failed at once, building nothing. Seen failing with the hook told Ready whatever the commit (the
+// failed case read Ready).
+TEST_F(BuildServiceTranslateTest, AFailedTooledTranslateTellsTheHookFailed)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+#endif
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	GTranslateFails.store(true, std::memory_order_release);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Failed);
+
+	EXPECT_EQ(service.EnsureTranslate(IdOf("/Project/Цілі/Ціль.notl"), EBuildPriority::Background), EEnsureResult::Failed)
+		<< "its importer has no Translate step";
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load() + GPartRuns.load(), 0u);
+	EXPECT_EQ(told.Events.size(), 1u);
+}
+
+// The hook hears only of a Translate step whose importer names an external tool: the plain seam's importer (no tool) is
+// never told of, whether its Translate step is ensured alone or built as its steps' need. Seen failing with the hook told of
+// every Translate commit.
+TEST_F(BuildServiceTranslateTest, AnUntooledTranslateNeverTellsTheHook)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EndServices();
+	WriteContent("Моделі/Корабель.tlate", FString::Format("{}# edited\n", ShipSource).View());
+	Rescan({ ShipPath });
+	CBuildService& again = MakeService();
+	told.Listen(again);
+	BuildAll(again);
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "translated again for the edit, as its steps' need";
+	EXPECT_TRUE(told.Events.empty());
+}
+
+// Quiesce cancels an EnsureTranslate request still queued, as it cancels every queued step, and lets the running one finish
+// and commit: with one step on the workers at a time, the ship's Translate runs (held) and the boat's waits in the queue;
+// Quiesce, entered meanwhile, returns with the ship translated and the boat never, and EnsureTranslate answers Failed after
+// it. Seen failing with Quiesce's cancels leaving EnsureTranslate's requests out (the boat translated while Quiesce waited for
+// the running step).
+TEST_F(BuildServiceTranslateTest, QuiesceCancelsAQueuedEnsureTranslateAndLetsTheRunningOneFinish)
+{
+	WriteContent("Моделі/Човен.tlate", "part boat\n");   // its own bytes: its Translate is no DDC hit of the ship's
+	WriteMeta("Моделі/Човен.tlate", "2c3d4e5f6a7b48c9d0e1f2a3b4c5d6e7");
+	StartRegistry();
+	const SAssetId64 boat = IdOf("/Project/Моделі/Човен.tlate");
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&HoldTheTranslate);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the ship's Translate "
+		"runs and waits";
+	ASSERT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Building);
+	(void)service.PumpUntil([] { return false; }, 0.2);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: the boat's Translate waits in the queue (one step on the workers)";
+
+	std::thread release([]
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		GTranslateRelease.store(true, std::memory_order_release);
+	});
+	service.Quiesce();
+	release.join();
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "the boat's queued Translate was cancelled, never run";
+	EXPECT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Failed) << "nothing starts after Quiesce";
+	EXPECT_TRUE(EntryOf(TranslateBuilderName).has_value()) << "the ship's running Translate committed its entry";
+}
+
+// EnsureTranslate decides as of the oldest plan its run rests on: a request that joined the Translate step a part's need
+// started before the source was saved (planned at the older revision) asks again at the next call, which translates the saved
+// source, instead of answering Ready over an intermediate of the earlier bytes. Seen failing with the answer kept at the
+// revision of EnsureTranslate's own plan (Ready at once, translated once).
+TEST_F(BuildServiceTranslateTest, AnEnsureTranslateThatJoinedATranslateOfTheEarlierSourceAsksAgain)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	{
+		const SHoldTheTranslate hold;
+		service.SetReadSourceHookForTest(&HoldTheTranslate);
+		ASSERT_EQ(service.Ensure(Parts[0], EBuildPriority::Visible), EEnsureResult::Building);
+		ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) > 0u; }, 10.0)) << "the Translate "
+			"read the first source and waits";
+		WriteContent("Моделі/Корабель.tlate", "part alpha, saved mid-translate\nbin Корабель дані.tdat\ntexture Зонд.png\n");
+		Rescan({ ShipPath });
+		ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "it joins the running Translate";
+		GTranslateRelease.store(true, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	}
+	service.SetReadSourceHookForTest(&CountSourceRead);
+	ASSERT_EQ(GTranslateRuns.load(), 1u) << "the premise: one Translate, of the first source";
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "asked again: its run rests on "
+		"the plan before the save";
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "the saved source translated, once";
+}
+
+// A Retry of the record asks again a failure EnsureTranslate settled on: its Translate builds again at the next call (the
+// recorded failure answers nothing past the Retry). Seen failing with Retry leaving EnsureTranslate's answer as it was
+// (Failed at once, translated once).
+TEST_F(BuildServiceTranslateTest, ARetryAsksAgainAFailureEnsureTranslateSettledOn)
+{
+	StartRegistry();
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+	service.Retry(Ship);
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 2u) << "translated again for the Retry, once";
+}
+
+// A record whose labels wait for its tool's export (LabelsPending, no sub-entries: M9c decision 30) has no plan of its own, so
+// its Retry is its Translate step's: the step that ran and failed runs again (a recorded failure, a crash refusal and
+// EnsureTranslate's settled answer asked anew). The fake tool fails every export (SetOutcome; before piece S, RunTool's stub
+// failed it with BUILD001). Seen failing with Retry returning before the record's Translate step (nothing ran again, the hook
+// told once).
+TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordRetriesItsTranslateStep)
+{
+#if FRT_WITH_DEV_TOOLS
+	static const reflect::SRegisterContext context = MakeRegisterContext();
+	static test::CFakeToolImporter importer;
+	importer.SetLabelsPending(true);
+	ASSERT_TRUE(RegisterGameImporter(importer, context));
+	struct SUnregister
+	{
+		~SUnregister ()
+		{
+			importer.SetLabelsPending(false);
+			(void)UnregisterGameImporter(importer);
+		}
+	} unregister;
+	Seam.reset();
+	Seam.emplace(test::FakeToolImporterName, test::FakeToolTranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	SFakeToolSeam tool;
+	tool.Tool.SetOutcome(test::EFakeToolOutcome::Failed);
+	WriteContent("Моделі/Шлюп.faketool", "a sloop");
+	WriteMeta("Моделі/Шлюп.faketool", "3d4e5f6a7b8c49d0e1f2a3b4c5d6e7f8");
+	StartRegistry();
+	const SAssetId64 sloop = IdOf("/Project/Моделі/Шлюп.faketool");
+	const std::optional<SRecordId> record = Registry->Live().Find(sloop);
+	SAssetData data;
+	ASSERT_TRUE(record && Registry->Live().GetRecord(*record, data));
+	ASSERT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LabelsPending)) << "the premise: its labels wait";
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	ASSERT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	ASSERT_EQ(told.Events.size(), 1u);
+	ASSERT_EQ(service.GetCounters().Translated, 1u);
+	ASSERT_EQ(service.EnsureTranslate(sloop, EBuildPriority::Background), EEnsureResult::Failed) << "the premise: settled";
+
+	service.Retry(sloop);
+	EXPECT_EQ(EnsureTranslateNow(service, sloop), EEnsureResult::Failed);
+	EXPECT_EQ(service.GetCounters().Translated, 2u) << "its Translate step ran again for the Retry";
+	EXPECT_EQ(told.Events.size(), 2u);
+#endif
+}
+
+
+// ---------------- M9c (decisions 30 and 37): the plan rules of a tool importer's records, in the build service ----------------
+
+namespace
+{
+// The ship's record as a tool importer's Analyze leaves it (constructed, as no importer of this build produces it yet: pieces R
+// and M): ImportStatus and Flags as given, its two parts while bWithParts (the labels the registry holds).
+SRegistryDelta MakeShipRecord (EImportStatus Status, ERecordFlags Flags, bool bWithParts)
+{
+	SRecordUpsert record;
+	record.FileMountPath = FString(ShipPath);
+	record.Guid = SGuid::Parse(ShipGuid).value_or(SGuid {});
+	record.Type = GetReflectedTypeOf(EAssetTypeIndex::Raw);
+	record.Importer = FString(TranslatingImporterName);
+	record.ImportStatus = Status;
+	record.Flags = Flags;
+	if (bWithParts)
+	{
+		for (const FStringLiteral label : PartLabels)
+		{
+			record.SubEntries.push_back(SSubEntryDecl { FString(label), MakeSubId(label), GetReflectedTypeOf(EAssetTypeIndex::Raw), ERecordFlags::None, {} });
+		}
+	}
+	SRegistryDelta delta;
+	delta.RecordUpserts.push_back(std::move(record));
+	return delta;
+}
+
+// The order the record's Translate steps ran in (their records' GUIDs), each held in the turn it came (HoldTheTranslatesInTurn).
+std::mutex GTranslateOrderMutex;
+std::vector<FString> GTranslateOrder;
+
+void LogAndHoldTheTranslatesInTurn (const SBuildStepId& Step)
+{
+	if (Step.Builder == FStringView(TranslateBuilderName))
+	{
+		const std::lock_guard lock(GTranslateOrderMutex);
+		GTranslateOrder.push_back(Step.Asset);
+	}
+	HoldTheTranslatesInTurn(Step);
+}
+}
+
+// Decision 37: an ImporterUnavailable record of an importer that runs an external tool (its tool missing on this machine) has no
+// build for its main asset or any sub-asset the registry holds: each Ensure answers Failed with IMP010's text, and nothing is
+// built or translated. Seen failing with MakePlan's failure text not the plan function's (no IMP010 in it).
+TEST_F(BuildServiceTranslateTest, AnImporterUnavailableRecordsAssetsFailWithImp010AndBuildNothing)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	SFakeToolSeam tool;
+	tool.Tool.SetMissing();
+	StartRegistry();
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::ImporterUnavailable, ERecordFlags::None, true));
+	CBuildService& service = MakeService();
+	for (const SAssetId64 id : Steps())
+	{
+		EXPECT_EQ(service.EnsureNow(id, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+		const FString why = Failure(service, id);
+		EXPECT_TRUE(why.Contains("IMP010: FakeTool not found")) << why.CStr();
+	}
+	EXPECT_EQ(service.GetCounters().Builds, 0u);
+	EXPECT_EQ(service.GetCounters().Translated, 0u);
+	EXPECT_EQ(GTranslateRuns.load(), 0u);
+	EXPECT_FALSE(service.HasBuild(Ship));
+#endif
+}
+
+// Decision 30: a LabelsPending record without labels plans nothing yet - Ensure answers Building - and asks for its Translate
+// step at the request's priority, so a blocking load raises the export the hosts asked for in the background: with one step on
+// the workers (the boat's Translate held), the ship's Translate asked for at Background and the raft's at Visible, the ship's
+// Escalated Ensure brings its Translate before the raft's. Once its Translate succeeded the record still waits (its labels come
+// with its re-analysis). Seen failing with MakePlan asking for nothing (the ship's Translate never ran: only the boat's and the
+// raft's).
+TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordWaitsAndEscalatesItsTranslateStepToTheRequestsPriority)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	WriteContent("Моделі/Човен.tlate", "part boat\n");
+	WriteMeta("Моделі/Човен.tlate", "2c3d4e5f6a7b48c9d0e1f2a3b4c5d6e7");
+	WriteContent("Моделі/Пліт.tlate", "part raft\n");
+	WriteMeta("Моделі/Пліт.tlate", "5e6f7a8b9c0d41e2f3a4b5c6d7e8f9a0");
+	StartRegistry();
+	const SAssetId64 boat = IdOf("/Project/Моделі/Човен.tlate");
+	const SAssetId64 raft = IdOf("/Project/Моделі/Пліт.tlate");
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	{
+		const std::lock_guard lock(GTranslateOrderMutex);
+		GTranslateOrder.clear();
+	}
+	CBuildService& service = MakeService(true, nullptr, 0.0f, 1u);
+	const SHoldTheTranslate hold;
+	service.SetReadSourceHookForTest(&LogAndHoldTheTranslatesInTurn);
+	ASSERT_EQ(service.EnsureTranslate(boat, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateHeld.load(std::memory_order_acquire) == 1u; }, 10.0)) << "the boat's Translate runs";
+	ASSERT_EQ(service.EnsureTranslate(raft, EBuildPriority::Visible), EEnsureResult::Building);
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Background), EEnsureResult::Building) << "its labels are pending";
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Building);
+	for (uint32 turn = 1u; turn <= 3u; ++turn)
+	{
+		GTranslateTurns.store(turn, std::memory_order_release);
+		ASSERT_TRUE(service.PumpUntil([turn] { return GTranslateHeld.load(std::memory_order_acquire) > turn || GTranslateRuns.load() >= 3u; }, 10.0))
+			<< "turn " << turn;
+	}
+	GTranslateRelease.store(true, std::memory_order_release);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	std::vector<FString> order;
+	{
+		const std::lock_guard lock(GTranslateOrderMutex);
+		order = GTranslateOrder;
+	}
+	ASSERT_EQ(order.size(), 3u);
+	EXPECT_EQ(order[1], SGuid::Parse(ShipGuid).value_or(SGuid {}).ToString()) << "the ship's Translate, escalated, before the raft's";
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready);
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Visible), EEnsureResult::Building) << "it waits for its re-analysis";
+	EXPECT_EQ(GMainRuns.load(), 0u);
+#endif
+}
+
+// Decision 30: once the LabelsPending record's Translate step failed for its current revision, its Ensure answers Failed with
+// that failure (an IMP012 or a crash is the model's message) instead of waiting. Seen failing with the plan waiting on (Building
+// after the Translate's failure: EnsureNow timed out).
+TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordWhoseTranslateFailedFailsWithItsMessage)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	StartRegistry();
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	const FString why = Failure(service, Ship);
+	EXPECT_TRUE(why.Contains("its labels waited for its Translate step, which failed")) << why.CStr();
+	EXPECT_TRUE(why.Contains("Test.TranslatingImporter: asked to fail (GTranslateFails)")) << why.CStr();
+	EXPECT_EQ(GTranslateRuns.load(), 1u);
+	EXPECT_EQ(GMainRuns.load(), 0u);
+#endif
+}
+
+// Decision 30 with a Retry: once an Ensure of the LabelsPending record settled on its Translate's failure, a Retry of the record
+// asks again - the next Ensure plans anew (Building, not the failure it settled on) and its Translate step runs again. Seen
+// failing with the Retry leaving the asset's settled failure (the next Ensure answered Failed, and nothing ran again).
+TEST_F(BuildServiceTranslateTest, ARetryOfALabelsPendingRecordWhoseEnsureFailedAsksItsTranslateAgain)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	StartRegistry();
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	CBuildService& service = MakeService();
+	GTranslateFails.store(true, std::memory_order_release);
+	ASSERT_EQ(service.EnsureNow(Ship, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	GTranslateFails.store(false, std::memory_order_release);
+	ASSERT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Failed) << "the premise: settled";
+	ASSERT_EQ(GTranslateRuns.load(), 1u);
+
+	service.Retry(Ship);
+	EXPECT_EQ(service.Ensure(Ship, EBuildPriority::Escalated), EEnsureResult::Building) << "the Retry left the settled failure";
+	EXPECT_TRUE(service.PumpUntil([] { return GTranslateRuns.load() == 2u; }, 10.0)) << "its Translate step did not run again";
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 10.0));
+	EXPECT_EQ(service.EnsureTranslate(Ship, EBuildPriority::Background), EEnsureResult::Ready);
+	EXPECT_EQ(GMainRuns.load(), 0u);
+#endif
+}
+
+// S0's routed request 4 (S0-8): a LabelsPending record's plan made from the resolver's "A:" branch - another step needs its main
+// asset (the reader's GetUpstream) - asks for its Translate step inside the scheduler's resolve, where EnsureTranslate calls
+// nothing of the scheduler: the call is deferred, and made at the next commit point outside the resolve, which translates the
+// ship once (the hook told Ready). The reader's need has no step meanwhile and fails, as a need no plan answers does. Seen failing
+// with the "A:" branch's MakePlan asking for nothing (no Translate ran).
+TEST_F(BuildServiceTranslateTest, ALabelsPendingRecordPlannedAsANeedDefersItsEnsureTranslateToTheNextCommitPoint)
+{
+#if FRT_WITH_DEV_TOOLS
+	Seam.reset();
+	Seam.emplace(TranslatingImporterName, TranslateBuilderName, MakeSeamVersion(), "FakeTool");
+	const SFakeToolSeam tool;
+	WriteContent("Читачі/Читач.tupl", FString::Format("upstream {}\n", ShipGuid).View());
+	WriteMeta("Читачі/Читач.tupl", "3d4e5f6a7b8c49d0a1b2c3d4e5f6a7b8");
+	StartRegistry();
+	const SAssetId64 reader = IdOf("/Project/Читачі/Читач.tupl");
+	// A first import: a pending result over a record that has parts keeps them (decision 30, R's keep-labels rule), so the ship
+	// loses its parts first.
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::None, false));
+	SAssetRegistryTestAccess::Commit(*Registry, MakeShipRecord(EImportStatus::Analyzed, ERecordFlags::LabelsPending, false));
+	CBuildService& service = MakeService();
+	SReadyEvents told;
+	told.Listen(service);
+	EXPECT_EQ(service.EnsureNow(reader, EBuildPriority::Escalated, EBuildCheck::None, 10.0), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, reader).Contains(FString::Format("needs 'A:{:016x}'", Ship.Value).View())) << Failure(service, reader).CStr();
+	ASSERT_TRUE(service.PumpUntil([] { return GTranslateRuns.load() == 1u; }, 10.0)) << "the deferred EnsureTranslate was never made";
+	EXPECT_EQ(EnsureTranslateNow(service, Ship), EEnsureResult::Ready);
+	EXPECT_EQ(GTranslateRuns.load(), 1u) << "made once";
+	ASSERT_EQ(told.Events.size(), 1u);
+	EXPECT_EQ(told.Events[0].first, Ship);
+	EXPECT_EQ(told.Events[0].second, EEnsureResult::Ready);
+#endif
 }

@@ -10,6 +10,7 @@
 #include "Assets/Targets.h"
 #include "Assets/Runtime/AssetHandle.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Functional/UniqueFunction.h"
@@ -154,6 +155,22 @@ struct SAssetStageFigures
  * whose step 2 ticks the catalog (the registry's commits) and the build service - nothing else pumps the registry - and,
  * once a host's first BuildWorld ran (NoteWorldBuilt), the `[assets] idle at frame` line the first time all is idle.
  *
+ * External tools (dev; M9c decisions 17, 30, 38, 40). StartUp configures the process's CExternalTools (Assets/Tools/
+ * ExternalTools.h) before the registry starts, from the [Tools] keys (BlenderExe - Local/UserSettings.ini or
+ * -Tools:BlenderExe= -, ToolIdleExitSec, ToolTimeoutSec) and the stage's DDC root, with BlenderProcesses 1 whatever the key
+ * says (only AssetTool reads it); a host that meets no file of a tool importer never locates or starts the tool. Beside the
+ * project's build service it runs one CPendingLabels (Assets/Pipeline/PendingLabels.h; none for the private /Engine
+ * registry, which holds no DCC file): Pump ticks it after the catalog's commits. Pump also compares the tools' generation
+ * (CExternalTools::GetGeneration, one integer) with the one it saw last; when it moved, the resolver asks each tool its
+ * records named again, and when a tool's availability differs from what the resolver last saw (there, or at a record's
+ * commit), the records of every importer that runs that tool are analyzed again (CAssetRegistry::RequestAnalyzeImporter); a
+ * record that commits with the other availability's status is analyzed again by the resolver itself. The first time
+ * a commit brings a record of a tool importer it logs `[assets] tools: <tool> <exe> <version>` (or `[assets] tools: <tool>
+ * unavailable (IMP010): <why>`) once. The module barriers (CGameModule's drains) and ShutDown's drain end the exports in
+ * flight first (CExternalTools::AbortRunning), so none holds a reload or the exit; ShutDown stops the tools after the build
+ * service is gone (CExternalTools::Shutdown) and logs `[assets] tools: located <n> started <n> exports <n> retries <n> kills
+ * <n>` from CExternalTools::GetCounters, which verify reads in every host (0 and 0 where no mount holds a tool's file).
+ *
  * Exit (decision 6). UnloadGameModuleForExit first (in dev, while the renderer still has the GpuTextures pool installed,
  * M8 decision 31's `[assets] textures: claimed <c> (distinct), published <p> (distinct), replaced <r>, failed <f>,
  * issue-order breaks <o>, claim-order breaks <k>, uploaded <u> MiB, peak staging <s> MiB` from ITexturePool::GetStats;
@@ -233,6 +250,10 @@ public:
 	// clear it before their leak reports. Asserted: between a successful StartUp and ShutDown.
 	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
+#if FRT_WITH_DEV_TOOLS
+	// What StartUp configured the process's external tools with (see the class comment); defaults before it, and in cooked mode.
+	[[nodiscard]] const assets::SToolSettings& GetToolSettings () const noexcept;
+#endif
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
 	// After every CGameModule::Load of Module: when it loaded, the manager's resume and the dirty-documents hook (decision

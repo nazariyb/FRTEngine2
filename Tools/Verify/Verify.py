@@ -102,7 +102,19 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
      M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
-     Redo and Save), play, stop and play again, and exit with its payloads released;
+     Redo and Save), play, stop and play again, and exit with its payloads released. M9c (piece V): before the Demo copy's
+     runs verify writes its DCC stage (dcc_stage: Tools/Verify/DccFixtures.py's Smoke.psd, Smoke.kra and Smoke.ora, A and
+     B, and dcc.json; where `assets status --json` finds Blender, make_fixtures.py's Smoke.blend, SmokeLib.blend and
+     Determinism.blend in one headless run - a Blender that Steam is updating fails the step instead (check_steam_blender) -
+     and where it finds none, BLENDER_SKIP_NOTICE), which the Git run's
+     smoke saves into Content/DccSmoke through each application's sequence ([Editor] SmokeTestDcc; SCRATCH_DCC_CHECKS:
+     registered, loaded, reloaded after the watcher settled, no record for the saves' temporary names, the library save,
+     the restart mid-export, Blender reconfigured missing and back, the clean-up); then AssetTool on that copy with Blender
+     forced missing (V2: ImporterUnavailable with IMP010, never built, never dropped) and `assets build
+     --determinism-check` of its .blend files with a private DDC (V3: one of the two outcomes), and a scratch copy of Blank
+     with DCC sources cooked and packaged (step 7). Every in-place smoke and launcher module reload logs its asset stage's
+     tools line, and every template AssetTool summary (scan, validate, the nightly's determinism check and cook --verify)
+     its tools counters: located 0, started 0 (a template has no .blend);
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
      compared byte for byte with its baseline, and one path traced, compared by relative RMSE - path
      tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
@@ -497,6 +509,34 @@ SCRATCH_TEXTURE_EDITS = {'Demo': 1}
 # runs; the smoke works the set out by decision 10's rule before the destroy, and this count, a count seen, makes a smoke whose
 # expectation went wrong with the release fail too ("[smoke] ok texture budget: evicted <e>, ..., reloaded <e>").
 SCRATCH_BUDGET_EVICTED = {'Demo': 69}
+# M9c (piece V; the brief's V section, decisions 37, 38, 41, 42, 54): the DCC sources on the scratch copy. Verify writes the
+# stage below the copy (DCC_STAGE): Tools/Verify/DccFixtures.py's Smoke.psd, Smoke.kra and Smoke.ora in A and B and their
+# dcc.json, and, when `assets status --json` finds Blender, Tools/Blender/Tests/make_fixtures.py's .blend files below
+# DCC_BLEND_DIR in one Blender run; the copy's Git smoke run reads it through [Editor] SmokeTestDcc (EditorSmokeTest.h's
+# SDccSmoke), which saves each file into Content/DCC_CONTENT through its application's sequence and takes it out again. The
+# AssetTool steps after it - without Blender (V2) and the determinism check (V3) - work on the same copy, and the package
+# step on a copy of DATA_SMOKE_TEMPLATE of its own.
+DCC_STAGE = Path('Local') / 'Smoke' / 'Dcc'
+DCC_CONTENT = 'DccSmoke'
+DCC_FIXTURES = ROOT / 'Tools' / 'Verify' / 'DccFixtures.py'
+BLENDER_FIXTURES = ROOT / 'Tools' / 'Blender' / 'Tests' / 'make_fixtures.py'
+# What verify prints, and what a run without Blender still runs (I29): the texture steps, and V2 over a header-only .blend.
+BLENDER_SKIP_NOTICE = 'Blender not found: the .blend steps are skipped (I29)'
+BLENDER_FIXTURES_TIMEOUT = 300
+# make_fixtures.py's exit code after a save refused four times (the %TEMP% refusal, decision 54): the stage is made once more.
+BLENDER_REFUSAL_EXIT = 3
+# The forced-missing executable of V2 and the smoke's Unavailable step, below the copy and never created (decision 15's
+# explicit-wins rule: no fallback to auto-detect).
+NO_BLENDER = Path('Local') / 'NoBlender' / 'blender.exe'
+# A Blender 4.x file header and nothing else (BlenderHeader.h's 12-byte form): what V2 registers on a machine without Blender,
+# where make_fixtures.py cannot run. Model.Blender's Analyze reads the header before it asks for the tool (R's R-5), so the
+# file is ImporterUnavailable there as a real one is.
+BLEND_HEADER_ONLY = b'BLENDER-v404REND\x00\x00\x00\x00ENDB\x00\x00\x00\x00'
+# M9c [15], [72] (decision 14): a template run never locates Blender. Every dev host's asset stage logs this line once, at its
+# teardown (CAssetStage, piece R), and every AssetTool JSON summary carries the same counters as "tools".
+TOOLS_LINE = re.compile(r'^\[assets\] tools: located (\d+) started (\d+) exports (\d+) retries (\d+) kills (\d+)\s*$', re.MULTILINE)
+# A diagnostic code in a message (AssetDiagnosticCodes.h's families: IMP010, BUILD002, LOAD001, ...).
+DIAGNOSTIC_CODE = re.compile(r'\b[A-Z]{3,5}\d{3}\b')
 # A project's build state (Core/Source/Assets/BuildState.h: <MountRoot>/Local/Assets/BuildState.log), which the owner restart
 # deletes on the scratch copy so that its first start has every step's entry to append (M8 decision 25).
 BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
@@ -661,7 +701,33 @@ SMOKE_TEXTURES = ('Demo',)
 # StreamableBenchmarkTest.IdlePump*. Its hardware cases (L's LRU release and re-placement inside the three-mesh case, K2's
 # TLAS with an inactive instance under nvrhi's validation layer) are GpuGeometryPoolGpuTest's, which the *GpuTest* step
 # runs by GPU_TESTS_FILTER with no pattern here: that step needs every listed case run and passed, none skipped, so both
-# are held by the suite's name.
+# are held by the suite's name. M9c adds (piece ND, from the brief's ND section) its DCC importers' tests by suite. The
+# format readers: the zip reader and its CRC-32 (ZipReadTest, Crc32Test), the PSD composite reader (PsdKernelTest), the two
+# texture importers (PsdImporterTest, KritaImporterTest), Krita's shipped templates read in place (KritaSampleTest) and the
+# translated image's header (TranslatedImageTest). The glTF and plan pieces: embedded images (GltfEmbeddedImageTest) and a
+# record's one build plan (RecordBuildPlanTest). Statuses and labels: ImporterUnavailableTest, LabelsPendingTest, the
+# pending-label resolver (PendingLabelsTest) and the label index (ToolLabelIndexTest). The build service's tool steps and
+# the bridge: BuildServiceToolTest, FakeExternalToolTest, ToolProtocolTest, ToolLocateTest, ToolIdentityCacheTest,
+# ExternalToolsTest and BlenderBridgeTest. Blender: BlenderHeaderTest, BlenderImporterTest, BlenderSaveSequenceTest and
+# BlenderEndToEndTest. And the nine new suites ND's list left out, which the cross-piece fixes added (the M9c log's
+# decision 46.1): the platform's long-lived tool process, its pipe and listed spellings (SpawnToolProcessTest,
+# ToolProcessPipeTest, ListedSpellingTest) and the locator's helpers (ToolLocateHelpersTest); the file versions' format and
+# order (ToolLocateVersionTest), the identity cache with the bridge (ToolIdentityCacheBridgeTest) and the busy bridge's assert
+# (BlenderBridgeDeathTest, in every configuration); a blocking load of a first-import .blend model through the fake tool
+# (BlenderImporterLoadTest); and AssetTool's tool records (AssetToolToolRecordsTest: the cook's and validate's IMP010, the
+# cook report's toolVersion). Since XF3's request piece XF3-rq (the M9c log's decision 53), AssetToolRealBlenderTest: the
+# cook's re-check of tool records, through AssetTool, on a scratch project whose snapshot labels an input's removal made
+# stale (a plain cook, and a --verify whose BuildState cannot be opened). Four of them use what this PC has installed:
+# BlenderBridgeTest.Real* and BlenderEndToEndTest.* start Blender headless, found by the engine's own search (Program Files,
+# then the Steam libraries; they read no [Tools] BlenderExe, whose setting a host would use instead),
+# AssetToolRealBlenderTest.* runs AssetTool's cooks with the Blender its status finds on the scratch project (that search
+# too) and skips only where status says Blender is unavailable, or on a headless target, and KritaSampleTest.* reads
+# Krita's install in place without starting it; each skips naming Blender or Krita where there is none. A skip still
+# passes this list's check (the test is listed and enabled), so the M9c stage gates read every skip's reason from the
+# Core-Test XML instead, and a skip naming Blender or Krita in Debug or Development fails the gate on a machine that has
+# them (the M9c log's decision 34 and the M9c brief's decision 54). PsdCorpusTest stays out: its one case is DISABLED_
+# and reads the files $FRT_PSD_CORPUS_LIST lists; BlenderEndToEndTest's DISABLED_ corpus case (folder
+# $FRT_BLEND_CORPUS_DIR) is left out by the enabled rule.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -770,6 +836,15 @@ REGISTRY_GATE_TESTS = (
     'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
     'WorldExtractionReadOnly.*', 'TransientDedupeTest.*', 'EvictionOrder.*', 'GeometryBudgetPressureTest.*',
     'CpuDataCrossPoolTest.*', 'BlasQueueTest.*',
+    'ZipReadTest.*', 'Crc32Test.*', 'PsdKernelTest.*', 'PsdImporterTest.*', 'KritaImporterTest.*', 'KritaSampleTest.*',
+    'TranslatedImageTest.*', 'GltfEmbeddedImageTest.*', 'RecordBuildPlanTest.*',
+    'ImporterUnavailableTest.*', 'LabelsPendingTest.*', 'PendingLabelsTest.*', 'ToolLabelIndexTest.*',
+    'BuildServiceToolTest.*', 'FakeExternalToolTest.*', 'ToolProtocolTest.*', 'ToolLocateTest.*', 'ToolIdentityCacheTest.*',
+    'ExternalToolsTest.*', 'BlenderBridgeTest.*',
+    'BlenderHeaderTest.*', 'BlenderImporterTest.*', 'BlenderSaveSequenceTest.*', 'BlenderEndToEndTest.*',
+    'SpawnToolProcessTest.*', 'ToolProcessPipeTest.*', 'ListedSpellingTest.*', 'ToolLocateHelpersTest.*', 'ToolLocateVersionTest.*',
+    'ToolIdentityCacheBridgeTest.*', 'BlenderBridgeDeathTest.*', 'BlenderImporterLoadTest.*', 'AssetToolToolRecordsTest.*',
+    'AssetToolRealBlenderTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns), and since M9a one of Debug's and of Development's
@@ -806,7 +881,11 @@ REGISTRY_GATE_TESTS = (
 # moved figure is reported and its guard derived again). Its two one-off figures are an orchestrator window's, run by name
 # and never here: TransientDedupeTest.DISABLED_RegistrationCost (the dedupe lookup's cost and the kept registrations'
 # bytes per FromMesh) and MeshStreamingBenchmarkTest.DISABLED_IdlePumpWithTwoHundredResidentMeshesOverTheGeometryBudget (the
-# idle Pump with the geometry pool over budget, decision 5), which the exact IdlePump pattern below leaves out.
+# idle Pump with the geometry pool over budget, decision 5), which the exact IdlePump pattern below leaves out. M9c adds
+# no pattern: AnalyzeBenchmarkTest.* already takes its three new figures, K9 (a PSD), K10 (a .kra) and K11 (a .blend's
+# header with Blender unavailable), new at M9c and judged by RelativePerf from the next milestone; and
+# TextureBuildBenchmarkTest.DISABLED_TheDccSourcesOfTwoKBuildBesideAPng (the log's decision 35: a 2K PSD and Krita build
+# beside a PNG's) is a dev host's path that Release skips, taken by name in an orchestrator window.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -1089,6 +1168,21 @@ def remove_tree(path):
         shutil.rmtree(path, onexc=make_writable_and_retry)
     else:
         shutil.rmtree(path, onerror=make_writable_and_retry)
+
+
+_DCC_FIXTURES = []
+
+
+def dcc_fixtures():
+    """Tools/Verify/DccFixtures.py as a module, imported once, after sys.dont_write_bytecode is set (no __pycache__ in the tree,
+    as nightly_relative imports RelativePerf.py): the DCC stage's writer (M9c piece V)."""
+    if not _DCC_FIXTURES:
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location('frt_dcc_fixtures', DCC_FIXTURES)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _DCC_FIXTURES.append(module)
+    return _DCC_FIXTURES[0]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1773,6 +1867,7 @@ class Gate:
         scan = verb('scan')
         if len(scan) != 1 or scan[0].get('verb') != 'scan' or scan[0].get('writer') is not False or not scan[0].get('records'):
             raise StepFailed(f'scan --ci: {json.dumps(scan)[:160]}')
+        self.check_tools_json(scan[0], 'scan --ci of Demo')   # M9c [15], [72]
         status = verb('status')
         if not any(o.get('kind') == 'summary' for o in status) or not any(o.get('kind') == 'ddc' for o in status):
             raise StepFailed(f'status: no "summary" or "ddc" line in {json.dumps(status)[:160]}')
@@ -1800,8 +1895,8 @@ class Gate:
         records = sum(1 for o in dump if o.get('kind') == 'record')
         if not records or dump[0] != {'kind': 'mount', 'mount': '/Project'}:
             raise StepFailed(f'dump registry --mount=Project: {json.dumps(dump[:2])[:160]}')
-        return (f'8 verbs: {scan[0]["records"]} records, {textures[-1]["matched"]} textures, {len(refs)} edge(s) of a model, '
-                f'{records} records dumped')
+        return (f'8 verbs: {scan[0]["records"]} records (tools located 0, started 0), {textures[-1]["matched"]} textures, {len(refs)} edge(s) '
+                f'of a model, {records} records dumped')
 
     # validate's info when a project's game module is not built or did not load (M5): its documents and its schema lock
     # (TYPE002) were not checked.
@@ -1826,6 +1921,7 @@ class Gate:
             summary = next((o for o in lines if o.get('kind') == 'summary'), None)
             if summary is None or not summary.get('clean') or summary.get('errors') or summary.get('warnings'):
                 raise StepFailed(f'validate --ci of {name}: {json.dumps(summary or lines[:2])[:160]}')
+            self.check_tools_json(summary, f'validate --ci of {name}')   # M9c [15], [72]
             unloaded = next((o for o in lines if o.get('kind') == 'problem' and o.get('code') == 'TYPE001'
                              and self.MISSING_MODULE_INFO.match(o.get('message', ''))), None)
             if unloaded is not None and name != 'engine':
@@ -1862,7 +1958,7 @@ class Gate:
                     raise StepFailed(f'{name}: {matched} frt.Model record(s) listed, not {COOK_MODELS[name]} (COOK_MODELS)')
                 materials += f', {matched} models'
             found.append(f'{name} {summary.get("infos", 0)} info{materials}')
-        return 'clean, no MIG002 or REF007: ' + ', '.join(found)
+        return 'clean, no MIG002 or REF007, tools located 0 and started 0: ' + ', '.join(found)
 
     def assets_schema_check(self, log):
         """The engine's committed schema artifacts against the code (design 6.6, 6.8; Docs/Assets.md, "Types and
@@ -2518,6 +2614,8 @@ class Gate:
         shaders = self.check_shader_cache(config, f'smoke {name}', log)
         registry = self.check_smoke_registry(name, config, text, log)
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
+        # M9c [15], [72]: a template's run never locates Blender (the stage's teardown line).
+        tools = self.check_tools_line(text, log, f'the in-place smoke of {name} ({config})')
         assets = self.check_smoke_assets(name, text, log, scratch=False)
         textures = self.check_smoke_textures(name, text, log, contents=True)
         meshes = self.check_smoke_meshes(name, text, log)
@@ -2527,7 +2625,7 @@ class Gate:
         builds = self.check_read_only_builds(text, log)
         ddc = self.check_shared_ddc_builds(name, text, log, warmth)
         return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; {textures}; {meshes}; '
-                f'{geometry}; {shares}' + (f'; {base}' if base else '') + f'; builds {builds[0]} run, 0 state appends, {ddc}; '
+                f'{geometry}; {shares}' + (f'; {base}' if base else '') + f'; builds {builds[0]} run, 0 state appends, {ddc}; {tools}; '
                 + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     def check_play_shares_handles(self, name, text, log):
@@ -2901,7 +2999,7 @@ class Gate:
         ('Redo and Save', re.compile(r'^\[smoke\]\s+ok\s+Redo and Save wrote .+ canonically', re.MULTILINE)),
     )
 
-    def check_smoke_assets(self, name, text, log, scratch):
+    def check_smoke_assets(self, name, text, log, scratch, dcc_textures=0):
         """What one editor smoke run over Name (its output Text; Scratch: on a scratch copy, the copy's writer) shows of the
         asset runtime (M6 pieces K6 and L6, M7): no LOAD00x line; the "[assets] idle at frame" line with the template's data
         (TEMPLATE_DATA), materials (TEMPLATE_MATERIALS) and the engine's fonts (ENGINE_FONTS) loaded, none failed, no
@@ -2913,10 +3011,13 @@ class Gate:
         the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
         checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
         DATA_SCRATCH_CHECKS; and V7's inspector over Blank's Floor material (DATA_SMOKE_MATERIAL_INSPECTOR: Floor.frt with
-        MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
+        MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Dcc_Textures: the distinct textures a scratch
+        run's DCC step made the GpuTextures pool claim and publish (M9c piece V: its clean-up line's counts). Returns a detail
+        text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
-        # M8: a scratch copy's texture edits claim one texture more than the world draws at its first idle (SCRATCH_TEXTURE_EDITS).
-        extra = SCRATCH_TEXTURE_EDITS.get(name, 0) if scratch else 0
+        # M8: a scratch copy's texture edits claim one texture more than the world draws at its first idle (SCRATCH_TEXTURE_EDITS);
+        # M9c: its DCC step's textures more (its files' and its model's).
+        extra = SCRATCH_TEXTURE_EDITS.get(name, 0) + dcc_textures if scratch else 0
         reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
         # M9a decision 44: in place (nothing edited) the pool's exit line is exact for a world built once and again at each of the
         # smoke test's module reloads; a scratch copy's edits reload and release meshes on purpose (their own checks).
@@ -2985,13 +3086,15 @@ class Gate:
                              f'copy of {DATA_SMOKE_TEMPLATE} with an unsaved edit builds (log: {log})')
         return allowed == 1
 
-    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root, template=SCRATCH_TEMPLATE):
+    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root, template=SCRATCH_TEMPLATE, dcc=None):
         """One editor smoke run with file edits over a scratch copy of Template (Env: the user-data directory FRT.bat new
-        registered the engine in); the meta it creates goes through Provider. Returns (its output, the PNG it added)."""
+        registered the engine in); the meta it creates goes through Provider. Dcc: the copy's DCC stage (M9c piece V), which the
+        run's DCC step reads through [Editor] SmokeTestDcc (none: no DCC step). Returns (its output, the PNG it added)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         since = Path(log).stat().st_size if Path(log).exists() else 0
         code, seconds = run([exe, f'-Project={project}', '-Editor:SmokeTest=1', f'-Editor:SmokeTestDir={output}',
-                             '-Editor:SmokeTestEdits=1', f'-Render:ShaderRoot={shaders}', *self.window_arguments],
+                             '-Editor:SmokeTestEdits=1', f'-Render:ShaderRoot={shaders}', *([f'-Editor:SmokeTestDcc={dcc}'] if dcc else []),
+                             *self.window_arguments],
                             log, cwd=project_dir, env=env, timeout=SMOKE_TIMEOUT, startupinfo=engine_startup())
         self.timings.append((f'editor smoke test with file edits, scratch copy of {template} ({config}, {provider})', f'{seconds:.1f} s'))
         text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')   # this run's lines alone
@@ -3000,6 +3103,17 @@ class Gate:
             raise StepFailed(ended(code, log, since) + f' ({provider})' +
                              (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '') +
                              f' (the copy is kept: {root})')
+        # M9c (piece V): the textures the DCC step loaded, which the pool's exit line counts beside the template's; and the loads its
+        # Unavailable step fails on purpose (LOAD001 naming a DccSmoke asset with IMP010: the held model's reload, then the Failed
+        # placeholder of its new request), which leave the run's other checks.
+        dcc_textures = 0
+        if dcc:
+            manifest = json.loads((Path(dcc) / 'dcc.json').read_text(encoding='utf-8'))
+            text, expected_failures = self.split_dcc_expected_loads(text, manifest)
+            if self.DCC_UNAVAILABLE_FAILED.search(text) and not expected_failures:
+                raise StepFailed(f'the DCC step\'s Unavailable step saw its model Failed, but no "[assets] LOAD001 /Project/DccSmoke/... IMP010" line was '
+                                 f'logged between its Reconfigure and the model Ready again ({provider}; the copy is kept: {root})')
+            dcc_textures = self.check_dcc_pool(text, manifest, f'{provider}; the copy is kept: {root}')
         missing = [what for what, pattern in self.SCRATCH_EDIT_CHECKS if not pattern.search(text)]
         if template == SCRATCH_TEMPLATE:
             missing += [what for what, pattern in self.SCRATCH_TEXTURE_CHECKS + self.SCRATCH_MODEL_CHECKS if not pattern.search(text)]
@@ -3014,7 +3128,7 @@ class Gate:
         self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
         try:
             self.check_module(text, log, SCRATCH_NAME)
-            self.check_smoke_assets(template, text, log, scratch=True)
+            self.check_smoke_assets(template, text, log, scratch=True, dcc_textures=dcc_textures)
             self.check_smoke_textures(template, text, log, contents=False)
         except StepFailed as failure:
             raise StepFailed(f'{failure} ({provider}; the copy is kept: {root})') from None
@@ -3109,10 +3223,15 @@ class Gate:
         again, through None. The copy is deleted when the step passes, and kept for a look when it fails."""
         env = self.env_for(log)
         self.note_untracked_ddc_run(SCRATCH_TEMPLATE)   # the copy's runs build into the shared DDC
+        self.dcc_copy = None
         project_dir, project, shaders, retries = self.scratch_copy(log, env, config, SCRATCH_TEMPLATE)
         root = self.scratch_root
         output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
-        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root)
+        # M9c (piece V): the DCC stage below the copy, which the Git run's DCC step reads (the None run has none: its exports would
+        # be DDC hits of the Git run's, and the restart step needs an export in flight).
+        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project, env)
+        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root, dcc=stage)
+        dcc_detail = self.check_smoke_dcc(text, manifest, log)
         checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
         skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
         detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
@@ -3123,11 +3242,19 @@ class Gate:
                                'None', root)
         textures = self.scratch_texture_detail(text)
         owner = self.owner_restart(log, env, config, project, project_dir, shaders, root)
-        remove_tree(root)
+        # M9c: the DCC AssetTool steps (V2, V3) run on this copy next, and the step after them deletes it.
+        if self.selected(self.DCC_WITHOUT_BLENDER_STEP) or self.selected(self.DCC_DETERMINISM_STEP):
+            self.dcc_copy = (project_dir, project, project_dir / DCC_STAGE, manifest, env)
+        else:
+            remove_tree(root)
         stage = self.expected_backend()[1]
         return (detail + f', the material reloaded, the inspector\'s material edit saved ({saved}), the shader programs rebuilt and '
-                f'{added}\'s meta created through Git, then without .git through None; {textures}; {owner}'
+                f'{added}\'s meta created through Git, then without .git through None; {textures}; {owner}; {dcc_detail} ({stage_detail})'
                 + (f'; build {retries}' if retries else '') + (f'; {stage}' if stage else '') + f'; output in {output}')
+
+    # The DCC AssetTool steps on the scratch copy the smoke step leaves (M9c V2, V3), and the step that deletes it after them.
+    DCC_WITHOUT_BLENDER_STEP = f'assets without Blender on the scratch copy ({SCRATCH_CONFIG})'
+    DCC_DETERMINISM_STEP = f'assets build --determinism-check of a .blend ({SCRATCH_CONFIG})'
 
     def scratch_texture_detail(self, text):
         """The scratch run's texture and model edits (SCRATCH_TEXTURE_CHECKS, SCRATCH_MODEL_CHECKS) as the step's detail: the texture
@@ -3294,6 +3421,540 @@ class Gate:
         return ('; '.join(details) + '; each on a fresh copy: the unsaved edit across a module reload, Undo, Redo and Save, '
                 'Play-Stop-Play and the exit checked' + (f'; {stage}' if stage else '')
                 + f'; output in {self.run_dir / "Smoke"}')
+
+    # ---- M9c: external tools and DCC sources (piece V) ----
+
+    def check_tools_line(self, text, log, what):
+        """M9c [15], [72] (decision 14): a run of a template never locates Blender, as no file of its mounts is a `.blend`. Text is
+        one host run's output, whose asset stage logs its tools' counters once at its teardown (TOOLS_LINE, CAssetStage): that
+        line, once, with located 0 and started 0. Returns a detail text, or raises StepFailed."""
+        lines = list(TOOLS_LINE.finditer(text))
+        if len(lines) != 1:
+            raise StepFailed(f'{len(lines)} "[assets] tools: located <n> started <n> exports <n> retries <n> kills <n>" line(s), not 1: the asset '
+                             f'stage of {what} did not count its tools at its teardown (log: {log})')
+        located, started = int(lines[0].group(1)), int(lines[0].group(2))
+        if located or started:
+            raise StepFailed(f'{lines[0].group(0).strip()}: {what} located or started an external tool, though none of its files is a .blend '
+                             f'(M9c [15]; log: {log})')
+        return 'tools: located 0 started 0'
+
+    @staticmethod
+    def check_tools_json(summary, what):
+        """The same for an AssetTool JSON summary of a template (M9c decision 41's "tools" counters, AddToolCounters): located 0
+        and started 0, or StepFailed."""
+        tools = summary.get('tools') if isinstance(summary, dict) else None
+        if not isinstance(tools, dict) or tools.get('located') != 0 or tools.get('started') != 0:
+            raise StepFailed(f'{what}: its JSON summary\'s "tools" are {json.dumps(tools)}, not located 0 and started 0 (M9c [15]: a template '
+                             f'has no .blend, so nothing may locate or start Blender)')
+
+    def assets_json_codes(self, log, command, codes, env=None):
+        """assets_json with any of Codes accepted and Env (a step's own: a private DDC) instead of a new one: (exit code, the
+        JSON objects of its standard output)."""
+        output = Path(log).with_suffix('.stdout')
+        code, _ = run(command, log, cwd=ROOT, env=env or self.env_for(log), timeout=BUILD_TIMEOUT, stdout=output)
+        text = output.read_bytes().decode('utf-8', errors='replace')
+        if code not in codes:
+            raise StepFailed(('timed out; ' if code is None else f'exit code {code}, not {" or ".join(map(str, codes))}; ')
+                             + '; '.join(tail(log, lines=3) + text.splitlines()[:2]) + f' (log: {log})')
+        objects = []
+        for line in text.splitlines():
+            try:
+                value = json.loads(line)
+            except ValueError as error:
+                raise StepFailed(f'standard output has a line that is no JSON: {line[:80]!r} ({error})')
+            objects.append(value)
+        return code, objects
+
+    def blender_status(self, log, project, env):
+        """What `FRT.bat assets status --json` over Project says of Blender (its "tools" line's entry: name, exe, version,
+        available, reason; decision 41), which locates and never starts it. Status always lists Blender, available or not with
+        its reason (PrintToolsSection), so an answer without a "tools" line or without Blender in it is a broken status, never
+        "no Blender here": StepFailed, so a failing AssetTool cannot turn the .blend steps into a skip. Env: the one FRT.bat new
+        registered the copy's engine in (another user-data directory would send FRT.bat to another engine's checkout)."""
+        _, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'status', '--json'], (0, 1), env=env)
+        tools = next((o.get('tools') for o in lines if o.get('kind') == 'tools'), None)
+        blender = next((tool for tool in tools if isinstance(tool, dict) and tool.get('name') == 'Blender'), None) if isinstance(tools, list) else None
+        if blender is None or not isinstance(blender.get('available'), bool):
+            raise StepFailed(f'assets status --json lists no Blender with its availability (its tools line: {json.dumps(tools)[:160]}; '
+                             f'{len(lines)} JSON line(s)): a broken status, not a machine without Blender (log: {log})')
+        return blender
+
+    @staticmethod
+    def steam_state(exe):
+        """(StateFlags, buildid, the manifest) of the Steam app whose install folder holds Exe (its library's
+        steamapps/appmanifest_*.acf naming that folder as its installdir), or None for an executable no Steam library
+        installed. StateFlags 4 is "fully installed"; anything else is an update pending or running (the brief's machine
+        section: Blender is started only then)."""
+        path = Path(exe)
+        for parent in path.parents:
+            if parent.name.lower() != 'common' or parent.parent.name.lower() != 'steamapps':
+                continue
+            folder = path.relative_to(parent).parts[0].lower()
+            for manifest in sorted(parent.parent.glob('appmanifest_*.acf')):
+                text = manifest.read_text(encoding='utf-8', errors='replace')
+                installdir = re.search(r'"installdir"\s+"([^"]*)"', text)
+                if installdir and installdir.group(1).lower() == folder:
+                    flags = re.search(r'"StateFlags"\s+"(\d+)"', text)
+                    build = re.search(r'"buildid"\s+"(\d+)"', text)
+                    return int(flags.group(1)) if flags else None, build.group(1) if build else '?', manifest
+            return None
+        return None
+
+    def check_steam_blender(self, exe):
+        """Raises StepFailed when Steam is updating the Blender at Exe (steam_state), so no step starts it meanwhile; returns a
+        detail text ("Steam build <n>", or "" for a Blender no Steam library installed)."""
+        state = self.steam_state(exe) if exe else None
+        if state is None:
+            return ''
+        flags, build, manifest = state
+        if flags != 4:
+            raise StepFailed(f'Steam is updating Blender ({manifest.name}: StateFlags {flags}, not 4): no Blender is started meanwhile; run the '
+                             f'step again once the update is done')
+        return f'Steam build {build}'
+
+    def make_blend_fixtures(self, log, exe, out, private, env):
+        """Tools/Blender/Tests/make_fixtures.py in one headless Blender run (decision 54, the brief's amendment C3: DccFixtures'
+        BLEND_CASES with BLEND_ARGUMENTS) writing below Out: `--background --factory-startup`, its environment the run's
+        without BLENDER_*, OCIO*, PYTHON* and TMPDIR, and a private BLENDER_USER_RESOURCES and TEMP below Private (decision 19);
+        never a window. Exit code 3, a save refused four times (the %TEMP% refusal), makes the files once more. Env: the step's
+        (a copy is changed here). Returns (seconds, runs)."""
+        dcc = dcc_fixtures()
+        env = dict(env)
+        for key in [key for key in env if key.upper().startswith(('BLENDER_', 'OCIO', 'PYTHON')) or key.upper() == 'TMPDIR']:
+            env.pop(key)
+        user, temp = private / 'BlenderUser', private / 'BlenderTemp'
+        command = [str(exe), '--background', '--factory-startup', '--python', str(BLENDER_FIXTURES), '--', str(out), dcc.BLEND_CASES,
+                   *dcc.BLEND_ARGUMENTS]
+        for attempt in (1, 2):
+            remove_tree(out)
+            for folder in (out, user, temp):
+                folder.mkdir(parents=True, exist_ok=True)
+            env.update(BLENDER_USER_RESOURCES=str(user), TEMP=str(temp), TMP=str(temp))
+            code, seconds = run(command, log, cwd=out, env=env, timeout=BLENDER_FIXTURES_TIMEOUT)
+            if code == 0:
+                return seconds, attempt
+            if code == BLENDER_REFUSAL_EXIT and attempt == 1:
+                print('[verify] make_fixtures.py: the %TEMP% refusal (a save refused four times, exit code 3): the .blend files are made once more',
+                      flush=True)
+                continue
+            raise StepFailed(('make_fixtures.py timed out' if code is None else f'make_fixtures.py exited with {code}'
+                              + (' (the %TEMP% refusal, twice)' if code == BLENDER_REFUSAL_EXIT else '')) + ': '
+                             + '; '.join(tail(log, lines=3, pattern=r'make_fixtures|Error|error') if Path(log).exists() else []) + f' (log: {log})')
+        raise StepFailed(f'make_fixtures.py did not finish (log: {log})')
+
+    def dcc_stage(self, log, project_dir, project, env):
+        """M9c piece V: the DCC stage of a scratch copy at Project_Dir (DCC_STAGE, emptied first): DccFixtures.py's A and B of
+        Smoke.psd, Smoke.kra and Smoke.ora; then, when `assets status --json` over the copy finds Blender available,
+        make_fixtures.py's .blend files below the stage's Blend/ in one run (make_blend_fixtures) - a Blender that Steam is
+        updating fails the step instead (check_steam_blender raises StepFailed: no Blender is started meanwhile) - and when it
+        finds none, BLENDER_SKIP_NOTICE, printed. Last dcc.json, the manifest the smoke reads (with the .blend part only when
+        they were made). Env: the copy's (blender_status). Returns (the stage, the manifest, a detail text)."""
+        dcc = dcc_fixtures()
+        stage = project_dir / DCC_STAGE
+        remove_tree(stage)
+        stage.mkdir(parents=True, exist_ok=True)
+        blender = self.blender_status(log, project, env)
+        part = None
+        if blender is None or not blender.get('available'):
+            why = (blender or {}).get('reason') or 'assets status says Blender is unavailable'
+            print(f'[verify] {BLENDER_SKIP_NOTICE}: {why}', flush=True)
+            detail = f'{BLENDER_SKIP_NOTICE} ({why})'
+        else:
+            steam = self.check_steam_blender(blender.get('exe', ''))
+            seconds, runs = self.make_blend_fixtures(log, blender['exe'], stage / dcc.BLEND_DIR, project_dir / 'Local' / 'Smoke', env)
+            part = dcc.blender_manifest(stage, blender.get('version', ''))
+            self.timings.append(('make_fixtures.py, the scratch copy\'s .blend files (one Blender run)', f'{seconds:.1f} s'
+                                 + (' (the second run: the first met the %TEMP% refusal)' if runs > 1 else '')))
+            detail = (f'Blender {blender.get("version") or "(its version is learnt at its first export)"} at {blender.get("exe")}' + (f' ({steam})' if steam else '')
+                      + f': {", ".join(part["files"][:2])} and {part["determinism"]} made in {seconds:.1f} s')
+        manifest = dcc.write_stage(stage, part)
+        return stage, manifest, detail
+
+    # The editor smoke's DCC lines (EditorSmokeTest.h's SDccSmoke; the brief's V section, steps 2-9): each file registered with
+    # its importer and a meta, loaded and read back, saved as B through its application's sequence and reloaded (V1); the
+    # temporary and backup names never registered (§3.5.2); the .blend's library save (V4), its restart mid-export (V5) and
+    # its tool made unavailable and available again (V2); the folder cleaned up.
+    DCC_REGISTERED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc registered: (\S+) as (\S+),', re.MULTILINE)
+    DCC_LOADED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc loaded: (\S+) ', re.MULTILINE)
+    DCC_RELOADED_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc reloaded: (\S+) version (\d+) -> (\d+), after (\d+) frames', re.MULTILINE)
+    DCC_RESTART_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc restart: killed (\d+), started (\d+) -> (\d+), retries (\d+)', re.MULTILINE)
+    DCC_SKIP_LINE = re.compile(r'^\[smoke\]\s+skip\s+dcc: the \.blend steps: Blender not found', re.MULTILINE)
+    # The Unavailable step's three milestones: the records ImporterUnavailable after the Reconfigure to a missing Blender, the
+    # model's new request the Failed placeholder with IMP010, and the model Ready again after the Reconfigure back.
+    DCC_UNAVAILABLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: after the Reconfigure to a missing Blender ', re.MULTILINE)
+    DCC_UNAVAILABLE_FAILED = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: \S+ model requested with Blender missing is the Failed placeholder',
+                                        re.MULTILINE)
+    DCC_AVAILABLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc unavailable: the model Ready again after the Reconfigure back ', re.MULTILINE)
+    # The steps before the Reconfigure: the restart's line, or the library's where the restart is not run.
+    DCC_LIBRARY_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc library: ', re.MULTILINE)
+
+    @classmethod
+    def check_dcc_pool(cls, text, manifest, where):
+        """The distinct textures the DCC step made the GpuTextures pool claim and publish (its clean-up line, DCC_POOL_LINE),
+        which the scratch run's exit line counts beside the template's: exactly the stage's texture files (Manifest's), each
+        claimed and published once - the model's own PNGs are not claimed (nothing draws it) - so a texture the step's loads
+        claim beyond them fails here rather than being folded into the exit line's count. Returns that count, or StepFailed
+        (Where: the run, for the message)."""
+        expected = len(manifest['textures'])
+        pool = cls.DCC_POOL_LINE.search(text)
+        if not pool or not int(pool.group(2)) - int(pool.group(1)) == int(pool.group(4)) - int(pool.group(3)) == expected:
+            raise StepFailed(f'no "[smoke] ok dcc clean-up: ... claimed <a> -> <b>, published <c> -> <d> distinct textures" line with the stage\'s '
+                             f'{expected} texture file(s) claimed and published ({pool.group(0).strip() if pool else "no such line"}; {where})')
+        return expected
+
+    @classmethod
+    def split_dcc_expected_loads(cls, text, manifest):
+        """The loads the Unavailable step fails on purpose (Blender reconfigured missing), taken out of Text, a scratch run's
+        output: LOAD001 lines naming the model of Manifest's .blend part (`<model>: ...` or `<model> → <model>#<sub>: ...`) with
+        IMP010 - the held model's reload and the Failed placeholder of its new request - logged after the step before the
+        Reconfigure (the restart's line, or the library's) and before the model's "Ready again" line. Any other LOAD001 - of
+        another asset, without IMP010, or outside that interval - stays in the text for the run's own load checks. Returns
+        (the text without them, the lines taken)."""
+        blender = manifest.get('blender')
+        if not blender:
+            return text, []
+        before = list(cls.DCC_RESTART_LINE.finditer(text)) or list(cls.DCC_LIBRARY_LINE.finditer(text))
+        after = cls.DCC_AVAILABLE_LINE.search(text)
+        if not before or not after:
+            return text, []
+        start, end = before[-1].end(), after.start()
+        model = re.escape(f'/Project/{DCC_CONTENT}/{blender["model"]}')
+        pattern = re.compile(rf'^\[assets\] LOAD001 {model}(?::| →)[^\r\n]*\bIMP010\b[^\r\n]*\r?\n?', re.MULTILINE)
+        taken = [match for match in pattern.finditer(text) if start <= match.start() < end]
+        kept, last = [], 0
+        for match in taken:
+            kept.append(text[last:match.start()])
+            last = match.end()
+        kept.append(text[last:])
+        return ''.join(kept), [match.group(0) for match in taken]
+    DCC_POOL_LINE = re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: .*?the GpuTextures pool claimed (\d+) -> (\d+), published (\d+) -> (\d+) distinct textures',
+                               re.MULTILINE)
+    SCRATCH_DCC_CHECKS = (
+        ('the excludes', re.compile(r'^\[smoke\]\s+ok\s+dcc excludes: ', re.MULTILINE)),
+        ('the clean-up', re.compile(r'^\[smoke\]\s+ok\s+dcc clean-up: ', re.MULTILINE)),
+    )
+    SCRATCH_DCC_BLEND_CHECKS = (
+        ('the library save (V4)', re.compile(r'^\[smoke\]\s+ok\s+dcc library: ', re.MULTILINE)),
+        ('the restart mid-export (V5)', DCC_RESTART_LINE),
+        ('the .blend records ImporterUnavailable after the Reconfigure to a missing Blender (V2)', DCC_UNAVAILABLE_LINE),
+        ('the model requested with Blender missing the Failed placeholder with IMP010 (V2)', DCC_UNAVAILABLE_FAILED),
+        ('the model Ready again after the Reconfigure back (V2)', DCC_AVAILABLE_LINE),
+        ('the excludes of the .blend saves', re.compile(r'^\[smoke\]\s+ok\s+dcc excludes of the \.blend saves: ', re.MULTILINE)),
+    )
+
+    def check_smoke_dcc(self, text, manifest, log):
+        """The scratch copy's DCC step in its smoke run's output Text (SCRATCH_DCC_CHECKS), against Manifest (dcc.json): every
+        texture file of it - and with its .blend part Smoke.blend - registered with its importer, loaded and read back, and
+        reloaded after its B save ("dcc reloaded: <file> version <a> -> <b>, after <n> frames", b > a); the excludes and the
+        clean-up; with the .blend part also the library save, the excludes of the .blend saves, the restart (killed exactly 1,
+        started +1, its request retried once) and each of the Unavailable step's three milestones (SCRATCH_DCC_BLEND_CHECKS), and
+        without it the smoke's skip line. Returns a detail text, or raises StepFailed."""
+        blender = manifest.get('blender')
+        files = [(entry['file'], entry['importer']) for entry in manifest['textures']] + ([(blender['model'], 'Model.Blender')] if blender else [])
+        registered = {match.group(1).rsplit('/', 1)[-1]: match.group(2) for match in self.DCC_REGISTERED_LINE.finditer(text)}
+        loaded = {match.group(1).rsplit('/', 1)[-1] for match in self.DCC_LOADED_LINE.finditer(text)}
+        reloaded = {match.group(1).rsplit('/', 1)[-1]: match for match in self.DCC_RELOADED_LINE.finditer(text)}
+        missing = [f'{name} registered as {importer}' for name, importer in files if registered.get(name) != importer]
+        missing += [f'{name} loaded and read back' for name, _ in files if name not in loaded]
+        missing += [f'{name} reloaded after its B save' for name, _ in files
+                    if name not in reloaded or int(reloaded[name].group(3)) <= int(reloaded[name].group(2))]
+        missing += [what for what, pattern in self.SCRATCH_DCC_CHECKS + (self.SCRATCH_DCC_BLEND_CHECKS if blender else ()) if not pattern.search(text)]
+        if not blender and not self.DCC_SKIP_LINE.search(text):
+            missing.append('the skip line of its .blend steps ("[smoke] skip dcc: the .blend steps: Blender not found ...")')
+        restart = self.DCC_RESTART_LINE.search(text) if blender else None
+        if restart and (int(restart.group(1)) != 1 or int(restart.group(3)) != int(restart.group(2)) + 1 or int(restart.group(4)) != 1):
+            missing.append(f'a restart that killed exactly 1 process mid-export, started 1 more and retried its request once ({restart.group(0).strip()})')
+        if missing:
+            raise StepFailed(f'the DCC step on the scratch copy: no check of {"; ".join(missing)} passed (log: {log}; the copy is kept: '
+                             f'{self.scratch_root})')
+        versions = ', '.join(f'{name} {reloaded[name].group(2)} -> {reloaded[name].group(3)} after {reloaded[name].group(4)} frames' for name, _ in files)
+        return (f'DCC sources registered, loaded, saved as B and reloaded ({versions}); no record for the save sequences\' temporary names'
+                + (f'; the library save, a restart mid-export ({restart.group(0).split(": ", 1)[1].strip()}) and Blender made unavailable and back'
+                   if blender else f'; {BLENDER_SKIP_NOTICE}'))
+
+    def dcc_copy_files(self, project_dir, stage, manifest, blend_files, header_only=False):
+        """Copies the stage's A files into the copy's Content/DCC_CONTENT (emptied first): Manifest's texture files, and
+        Blend_Files (paths below the stage's Blend/) when given, or with Header_Only a header-only Smoke.blend (BLEND_HEADER_ONLY).
+        Returns the folder and the mount paths of the .blend files copied."""
+        folder = project_dir / 'Content' / DCC_CONTENT
+        remove_tree(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        for entry in manifest['textures']:
+            shutil.copyfile(stage / 'A' / entry['file'], folder / entry['file'])
+        blends = []
+        blender = manifest.get('blender')
+        for relative in blend_files:
+            target = folder / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stage / blender['dir'] / relative, target)
+            if relative.endswith('.blend'):
+                blends.append(f'/Project/{DCC_CONTENT}/{relative}')
+        if header_only:
+            (folder / 'Smoke.blend').write_bytes(BLEND_HEADER_ONLY)
+            blends.append(f'/Project/{DCC_CONTENT}/Smoke.blend')
+        return folder, blends
+
+    def dcc_scan(self, log, env, assets, *extra):
+        """One `assets scan --json` (exit 0 or 1) of the copy, in its Env: its summary, or StepFailed."""
+        _, lines = self.assets_json_codes(log, [*assets, *extra, 'scan', '--json'], (0, 1), env=env)
+        summary = next((o for o in lines if o.get('verb') == 'scan'), None)
+        if summary is None:
+            raise StepFailed(f'scan {" ".join(extra)}: no summary in {json.dumps(lines)[:160]} (log: {log})')
+        return summary
+
+    def dcc_without_blender(self, log):
+        """M9c V2 (decisions 15, 37, 38, 41; [3], [57], [68]): AssetTool on the scratch copy the smoke step left (dcc_copy) with
+        the stage's A files copied in again - its Smoke.blend and SmokeLib.blend, or a header-only Smoke.blend where Blender is
+        not found - their metas made (assets new-meta), and Blender forced missing ("-Tools:BlenderExe=<copy>/Local/NoBlender/
+        blender.exe", which does not exist: no fallback to auto-detect): scan registers Smoke.blend ImporterUnavailable with
+        IMP010 and its meta, and starts nothing (tools.started 0); status --json lists the record and Blender's reason, which
+        names the missing path; validate lists IMP010 for it; build of it fails with IMP010 and builds nothing (built 0,
+        translated 0); a second scan keeps the record and its meta; and a third scan without the override analyzes exactly the
+        .blend files again, judged on the records (dcc_records before and after it): the .blend records ImporterUnavailable ->
+        Analyzed, every other record's GUID and status unchanged (where Blender is not found it is still missing: the .blend
+        records stay ImporterUnavailable). The scans' "analyzed" totals are printed, never judged: a document whose game type
+        AssetTool cannot load (TYPE001: its module not built for this host) is analyzed again by any scan, a number that moves
+        from scan to scan. Then the folder is removed and scanned out. Returns a detail text, or raises StepFailed."""
+        if not getattr(self, 'dcc_copy', None):
+            raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
+        project_dir, project, stage, manifest, env = self.dcc_copy
+        blender = manifest.get('blender')
+        folder, blends = self.dcc_copy_files(project_dir, stage, manifest, [blender['model'], blender['library']] if blender else [],
+                                             header_only=not blender)
+        missing_exe = project_dir / NO_BLENDER
+        if missing_exe.exists():
+            raise StepFailed(f'{missing_exe} exists: the forced-missing executable must not')
+        override = f'-Tools:BlenderExe={missing_exe}'
+        assets = [FRT, 'assets', f'-Project={project}']
+        self.assets_json_codes(log, [*assets, 'new-meta', *[str(folder / Path(path).name) for path in blends], '--json'], (0,), env=env)
+        model = blends[0]
+        meta = folder / (Path(model).name + '.meta')
+        first = self.dcc_scan(log, env, assets, override)
+        if (first.get('tools') or {}).get('started') != 0:
+            raise StepFailed(f'scan with Blender forced missing started a tool: {json.dumps(first.get("tools"))}')
+        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
+        tool = next((t for o in status if o.get('kind') == 'tools' for t in o.get('tools') or [] if t.get('name') == 'Blender'), None)
+        named = str(missing_exe).lower().replace('\\', '/') in str((tool or {}).get('reason', '')).lower().replace('\\', '/')
+        if tool is None or tool.get('available') or not named:
+            raise StepFailed(f'status with Blender forced missing: its tools line names no unavailable Blender whose reason names {missing_exe} '
+                             f'(no fallback to auto-detect): {json.dumps(tool)}')
+        unavailable = [o for o in status if o.get('kind') == 'importerUnavailable' and o.get('asset') == model]
+        if len(unavailable) != 1 or unavailable[0].get('importer') != 'Model.Blender' or not unavailable[0].get('reason'):
+            raise StepFailed(f'status with Blender forced missing does not list {model} as ImporterUnavailable (Model.Blender) with its reason: '
+                             f'{json.dumps([o for o in status if o.get("kind") == "importerUnavailable"])[:200]}')
+        if not meta.is_file():
+            raise StepFailed(f'{model} has no meta after new-meta and the scan')
+        _, validate = self.assets_json_codes(log, [*assets, override, 'validate', '--json'], (0, 1), env=env)
+        imp010 = [o for o in validate if o.get('kind') == 'problem' and o.get('code') == 'IMP010' and str(o.get('subject', '')).startswith(model)]
+        if not imp010:
+            raise StepFailed(f'validate with Blender forced missing lists no IMP010 for {model}: '
+                             f'{json.dumps([o for o in validate if o.get("kind") == "problem"])[:200]}')
+        code, built = self.assets_json_codes(log, [*assets, override, 'build', model, '--json'], (0, 1), env=env)
+        summary = next((o for o in built if o.get('kind') == 'summary'), {})
+        failure = next((o for o in built if o.get('kind') == 'build' and o.get('asset') == model), None)
+        if (code != 1 or failure is None or failure.get('result') != 'failed' or 'IMP010' not in failure.get('message', '')
+                or summary.get('built') != 0 or summary.get('translated') != 0 or (summary.get('tools') or {}).get('started') != 0):
+            raise StepFailed(f'build {model} with Blender forced missing: exit code {code}, {json.dumps(failure)}, summary {json.dumps(summary)[:200]}: '
+                             f'not a failure with IMP010 that built nothing (built 0, translated 0, started 0)')
+        second = self.dcc_scan(log, env, assets, override)
+        _, status = self.assets_json_codes(log, [*assets, override, 'status', '--json'], (0, 1), env=env)
+        if not any(o.get('kind') == 'importerUnavailable' and o.get('asset') == model for o in status) or not meta.is_file():
+            raise StepFailed(f'a second scan with Blender forced missing dropped {model} or its meta: never dropped (decision 37)')
+        # Decision 38 on the records themselves, never on the scans' "analyzed" totals (a document whose game type AssetTool
+        # cannot load is analyzed again by any scan, 1 to 4 a scan here: a total moves by chance): each record's GUID and
+        # status before the third scan (still forced missing) and after it (without the override). Where Blender is found the
+        # .blend records left ImporterUnavailable for Analyzed (their tool came back, so they were analyzed again); where it is
+        # not they stay ImporterUnavailable; every other record keeps its GUID and its status.
+        before = self.dcc_records(log, env, assets, override)
+        third = self.dcc_scan(log, env, assets)
+        after = self.dcc_records(log, env, assets)
+        wanted = 'Analyzed' if blender else 'ImporterUnavailable'
+        wrong = [f'{path} {before.get(path, ("", "none"))[1]} -> {after.get(path, ("", "none"))[1]}' for path in blends
+                 if before.get(path, ('', ''))[1] != 'ImporterUnavailable' or after.get(path, ('', ''))[1] != wanted
+                 or before[path][0] != after[path][0]]
+        others = [f'{path} {before[path]} -> {after.get(path)}' for path in sorted(before)
+                  if path not in blends and before[path] != after.get(path)]
+        others += [f'{path} new' for path in sorted(after) if path not in before]
+        if wrong or others:
+            raise StepFailed(f'a scan without the override: ' + '; '.join(filter(None, (
+                f'the .blend record(s) not ImporterUnavailable -> {wanted} with their GUIDs ({", ".join(wrong)})' if wrong else '',
+                f'{len(others)} other record(s) changed, e.g. {others[0]}' if others else '')))
+                + ' (decision 38: the tool\'s return analyzes exactly its importer\'s files again' + ('' if blender else '; Blender is not found here '
+                'either: nothing changes') + f'; scans analyzed {second.get("analyzed")} then {third.get("analyzed")})')
+        remove_tree(folder)
+        self.dcc_scan(log, env, assets)
+        return (f'{model} registered ImporterUnavailable with IMP010 and its meta (started 0), listed by status with the reason naming '
+                f'{NO_BLENDER.as_posix()}, IMP010 in validate, its build failed with IMP010 (built 0, translated 0), kept by a second scan; a '
+                f'scan without the override: {len(blends)} .blend record(s) ImporterUnavailable -> {wanted}, the {len(before) - len(blends)} other '
+                f'record(s) unchanged (scans analyzed {second.get("analyzed")} then {third.get("analyzed")} file(s))'
+                + ('' if blender else f' ({BLENDER_SKIP_NOTICE})'))
+
+    def dcc_records(self, log, env, assets, *extra):
+        """`assets dump registry --mount=Project --json` of the copy, with Extra's settings (its own initial scan runs with them):
+        each record's mount path -> (GUID, import status), or StepFailed when it lists none."""
+        _, lines = self.assets_json_codes(log, [*assets, *extra, 'dump', 'registry', '--mount=Project', '--json'], (0, 1), env=env)
+        records = {o['path']: (o.get('guid', ''), o.get('status', '')) for o in lines if o.get('kind') == 'record' and o.get('path')}
+        if not records:
+            raise StepFailed(f'dump registry --mount=Project {" ".join(extra)}: no record (log: {log})')
+        return records
+
+    def dcc_determinism(self, log):
+        """M9c V3 (decision 24; [57], [58]; XW's note to V): on the scratch copy the smoke step left, with a private DDC
+        (FRT_DDC_DIR below the copy, so a verdict never lands in the machine's ToolVerdicts.txt) and Smoke.blend, SmokeLib.blend
+        and Determinism.blend copied in, one AssetTool run: `assets build --determinism-check` of Smoke.blend OR Determinism.blend.
+        Its pending-label resolution exports each of the three .blend records once first (the fresh DDC holds no label of them),
+        so each checked model's first build runs on a process that has exported (no warm-up) and its second in a fresh one: the
+        tools' exports are those 3 and 2 a checked file, so the counts are each file's - Determinism.blend's exactly 2 - only
+        when the total is 3 + 2 + 2 (a warm-up anywhere would make it 8), and started is 1 + 1 a checked file (at least 2, the
+        second builds in fresh processes; `-Tools:BlenderProcesses=1` pins the one process these counts are for). Then exactly
+        one of two outcomes: differed 0, exit 0, no failure and no line in the private DDC's ToolVerdicts.txt; or differed >= 1,
+        exit 1, failures that are the check's alone (each of a checked file, none naming another code than BUILD002, as many as
+        the summary's "failed", one naming the Translate step) and exactly one verdict line, `Blender <version>` with the version
+        status reports for the identity used. Anything else fails, and the detail says which outcome happened. Without Blender:
+        BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
+        if not getattr(self, 'dcc_copy', None):
+            raise StepFailed('no scratch copy with its DCC stage: the scratch copy\'s smoke step did not leave one')
+        project_dir, project, stage, manifest, copy_env = self.dcc_copy
+        blender = manifest.get('blender')
+        if not blender:
+            print(f'[verify] {BLENDER_SKIP_NOTICE}', flush=True)
+            return BLENDER_SKIP_NOTICE
+        found = self.blender_status(log, project, copy_env) or {}
+        steam = self.check_steam_blender(found.get('exe', ''))
+        companions = [path.relative_to(stage / blender['dir']).as_posix() for folder in ('textures', 'caches')
+                      for path in sorted((stage / blender['dir'] / folder).glob('*')) if path.is_file()]
+        folder, blends = self.dcc_copy_files(project_dir, stage, manifest, [blender['model'], blender['library'], blender['determinism'], *companions])
+        ddc = project_dir / 'Local' / 'DdcDeterminism'
+        remove_tree(ddc)
+        ddc.mkdir(parents=True, exist_ok=True)
+        env = dict(copy_env, FRT_DDC_DIR=str(ddc))
+        model, determinism = (f'/Project/{DCC_CONTENT}/{name}' for name in (blender['model'], blender['determinism']))
+        start = time.monotonic()
+        # One Blender process (Engine.ini's default, pinned: a project's or the user data's [Tools] BlenderProcesses=2 would run
+        # the pending-label exports on two and make started 4): the counts below hold for one.
+        code, lines = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', '-Tools:BlenderProcesses=1', 'build', '--determinism-check',
+                                                   f'{model} OR {determinism}', '--json'], (0, 1), env=env)
+        self.timings.append(('assets build --determinism-check of Smoke.blend and Determinism.blend (private DDC)', f'{time.monotonic() - start:.1f} s'))
+        summary = next((o for o in lines if o.get('kind') == 'summary'), None)
+        if summary is None:
+            raise StepFailed(f'no summary: {json.dumps(lines)[:200]} (log: {log})')
+        tools = summary.get('tools') or {}
+        pending, files = len(blends), 2
+        exports, started, checked, differed = tools.get('exports'), tools.get('started'), summary.get('checked') or 0, summary.get('differed') or 0
+        counts = f'checked {checked}, differed {differed}, exports {exports}, started {started}, exit code {code}'
+        if exports != pending + 2 * files or started != 1 + files or checked < files:
+            raise StepFailed(f'{counts}: not exports {pending + 2 * files} ({pending} pending .blend files exported once each, then 2 a checked '
+                             f'file: {blender["determinism"]} 2, its first build after an export and its second in a fresh process), started '
+                             f'{1 + files} and at least {files} steps checked (log: {log})')
+        verdicts_file = ddc / 'ToolVerdicts.txt'
+        verdicts = [line for line in (verdicts_file.read_text(encoding='utf-8').splitlines() if verdicts_file.exists() else []) if line.strip()]
+        failures = [o for o in lines if o.get('kind') == 'build' and o.get('result', '').startswith('failed')]
+        # The nondeterministic outcome's failures are the check's alone: each of a checked file (or its sub-assets), none naming
+        # another code than BUILD002 (an export's BUILD001, a missing tool's IMP010: an unrelated failure is never taken for a
+        # verdict), at least one naming BUILD002 and the Translate step, and as many as the summary counts.
+        checked_files = (model, determinism)
+        unrelated = [o for o in failures if not str(o.get('asset', '')).startswith(checked_files)
+                     or set(DIAGNOSTIC_CODE.findall(o.get('message', ''))) - {'BUILD002'}]
+        # The verdict names the identity the build used: "Blender <version>" (MakeToolVerdict), the version status learnt at the
+        # exports (the private DDC's identity cache); a version status does not know (never seen here) leaves the prefix alone.
+        version = (self.blender_status(log, project, env) or {}).get('version', '') if verdicts else ''
+        verdict = f'Blender {version}' if version else None
+        if differed == 0 and code == 0 and not verdicts and not failures:
+            outcome = 'deterministic (differed 0, exit 0, no verdict in the private ToolVerdicts.txt)'
+        elif (differed >= 1 and code == 1 and len(verdicts) == 1 and (verdicts[0] == verdict if verdict else verdicts[0].startswith('Blender '))
+              and failures and not unrelated and summary.get('failed', len(failures)) == len(failures)
+              and any('BUILD002' in o.get('message', '') and 'Translate' in o.get('message', '') for o in failures)):
+            outcome = f'not deterministic (differed {differed}, exit 1, BUILD002 on the Translate step, the verdict "{verdicts[0]}")'
+        else:
+            raise StepFailed(f'{counts}, {len(verdicts)} verdict line(s) {verdicts[:2]}' + (f' (the identity\'s: "{verdict}")' if verdict else '')
+                             + f', failures {json.dumps(failures)[:200]}' + (f', {len(unrelated)} of them not the check\'s' if unrelated else '')
+                             + ': neither outcome (deterministic: differed 0, exit 0, no verdict; or differed >= 1, exit 1, only BUILD002 '
+                             f'failures of the checked files, one naming the Translate step, and one "Blender <identity>" verdict) (log: {log})')
+        remove_tree(folder)
+        remove_tree(ddc)
+        return (f'{counts}: {blender["determinism"]} 2 exports, its second build in a fresh process; the outcome: {outcome}'
+                + (f'; {steam}' if steam else ''))
+
+    def dcc_remove_copy(self, log):
+        """The scratch copy the smoke step kept for the DCC AssetTool steps, deleted once they ran."""
+        self.dcc_copy = None
+        remove_tree(self.scratch_root)
+        return f'{self.scratch_root} deleted'
+
+    def dcc_package(self, log):
+        """M9c decision 42 ([49], [73]): a scratch copy of DATA_SMOKE_TEMPLATE with Smoke.psd, Smoke.kra and, where Blender is
+        found, Smoke.blend and SmokeLib.blend (with the model's own PNGs) copied in, and a rule of the copy's Config/Assets.yml
+        marking SmokeLib.blend `Cook: EditorOnly`; a cook (assets cook --json) and FRT.bat package: the package holds none of the
+        cooked DCC sources (Smoke.psd, Smoke.kra, Smoke.blend: CookedSources.txt names them, so the packager drops them); the
+        cook report lists those three cooked, nothing of SmokeLib.blend, and Smoke.blend's "toolVersion" (XW's CookReport.json
+        field). SmokeLib.blend, not cooked, is copied raw by today's packager like any uncooked file of a mount: decision 42's
+        known limit until M12 stops raw copies, which the detail names (the step's summary in the brief says "none of the four
+        source files"; its decision says the raw copy stays). Its seconds are reported apart. Without Blender: the .psd and the
+        .kra alone, and BLENDER_SKIP_NOTICE. Returns a detail text, or raises StepFailed."""
+        # The copy's cook builds into the shared DDC under Blank's own build keys (no key depends on where the template lies),
+        # as a package's cook does: a DDC still "empty" for it becomes unknown for the next tracked Blank run (under --steps).
+        self.note_untracked_ddc_run(DATA_SMOKE_TEMPLATE)
+        root = self.scratch_root.parent / (self.scratch_root.name + 'p')
+        remove_tree(root)
+        root.mkdir(parents=True, exist_ok=True)
+        start = time.monotonic()
+        env = self.env_for(log)
+        name = 'DccPackage'
+        project_dir, project = root / name, root / name / f'{name}.frtproject'
+        code, _ = run([FRT, 'new', f'--name={name}', f'--template={DATA_SMOKE_TEMPLATE}', f'--location={root}'], log, cwd=ROOT, env=env,
+                      timeout=GENERATE_TIMEOUT)
+        if code != 0 or not project.exists():
+            raise StepFailed(f'FRT.bat new of {DATA_SMOKE_TEMPLATE}: exit code {code} (log: {log})')
+        self.build(log, f'--project={project}', '--config=Development', env=env)
+        stage, manifest, stage_detail = self.dcc_stage(log, project_dir, project, env)
+        blender = manifest.get('blender')
+        manifest = dict(manifest, textures=[entry for entry in manifest['textures'] if entry['file'] in ('Smoke.psd', 'Smoke.kra')])
+        folder, blends = self.dcc_copy_files(project_dir, stage, manifest, list(blender['files']) if blender else [])
+        library = f'/Project/{DCC_CONTENT}/{blender["library"]}' if blender else None
+        if library:
+            rules = project_dir / 'Config' / 'Assets.yml'
+            rules.write_text(rules.read_text(encoding='utf-8').rstrip('\n') + f'\nRules:\n  - {{ Match: "{library}", Cook: EditorOnly }}\n',
+                             encoding='utf-8', newline='\n')
+        # Their metas first, as a project commits them (a cook refuses a file with none: META001).
+        self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'fix', '--json'], (0, 1), env=env)
+        _, cooked = self.assets_json_codes(log, [FRT, 'assets', f'-Project={project}', 'cook', '--json'], (0,), env=env)
+        cook = next((o for o in cooked if o.get('kind') == 'cook'), None)
+        if cook is None or not cook.get('succeeded'):
+            raise StepFailed(f'the cook of the copy: {json.dumps(cook or cooked[:2])[:200]} (log: {log})')
+        output = self.package_root / name
+        code, _ = run([FRT, 'package', f'--project={project}', f'--output={output}'], log, cwd=ROOT, env=env, timeout=PACKAGE_TIMEOUT)
+        if code != 0:
+            raise StepFailed('FRT.bat package of the copy: ' + ('; '.join(tail(log, lines=3, pattern=r'\berror\b|failed|cannot')) or f'exit code {code}'))
+        sources = [entry['file'] for entry in manifest['textures']] + ([blender['model']] if blender else [])
+        files = [path for path in output.rglob('*') if path.is_file()]
+        shipped = sorted(str(path.relative_to(output)) for path in files if path.name in sources)
+        if shipped:
+            raise StepFailed(f'{len(shipped)} cooked DCC source file(s) in the package, e.g. {shipped[0]}: a cooked source never ships raw')
+        library_raw = sorted(str(path.relative_to(output)) for path in files if blender and path.name == blender['library'])
+        report_file = project_dir / 'Local' / 'Cooked' / cook.get('target', 'Win64-D3D12') / 'Metadata' / 'CookReport.json'
+        try:
+            report = json.loads(report_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise StepFailed(f'the cook\'s report {report_file} cannot be read: {error}') from None
+        listed = {asset.get('path'): asset for asset in report.get('assetList', [])}
+        expected = [f'/Project/{DCC_CONTENT}/{entry["file"]}' for entry in manifest['textures']] + ([f'/Project/{DCC_CONTENT}/{blender["model"]}'] if blender else [])
+        absent = [path for path in expected if path not in listed]
+        library_cooked = [path for path in listed if library and path.split('#')[0] == library]
+        tool_version = listed.get(expected[-1], {}).get('toolVersion') if blender else None
+        if absent or library_cooked or (blender and not tool_version):
+            raise StepFailed(f'{report_file.name}: ' + '; '.join(filter(None, (
+                f'{", ".join(absent)} not cooked' if absent else '',
+                f'{library_cooked[0]} cooked, though its rule says Cook: EditorOnly' if library_cooked else '',
+                f'no "toolVersion" for {expected[-1]}' if blender and not tool_version else ''))))
+        seconds = time.monotonic() - start
+        self.timings.append(('package of a scratch copy of Blank with DCC sources (new, build, stage, cook, package)', f'{seconds:.1f} s'))
+        remove_tree(root)
+        remove_tree(output)
+        return (f'{", ".join(Path(path).name for path in expected)} cooked, none of those {len(sources)} source files in the package'
+                + (f', {blender["library"]} not cooked (Cook: EditorOnly) and '
+                   + (f'copied raw ({library_raw[0]}: decision 42\'s known limit, until M12 stops raw copies)' if library_raw else 'not in the package')
+                   + f', Smoke.blend\'s toolVersion "{tool_version}"' if blender else f'; {BLENDER_SKIP_NOTICE}')
+                + f'; {stage_detail}; {seconds:.1f} s')
 
     def texture_contents(self, log, config, name):
         """M8 decision 46 (piece V8): the GPU's texture bytes, which Demo's gate captures cannot show (about 99% black at the
@@ -3654,8 +4315,8 @@ class Gate:
         frames = self.check_capture_frames(default_text, text, default_log, deferred_log)
         same, detail = self.agree(base, default, True)
         if not same:
-            raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; a model '
-                             f'whose BLAS waits must be drawn in raster as at the default (M9b decision 17; logs: {default_log}, {deferred_log})')
+            raise StepFailed(f'at BlasBuildsPerFrame=1 the raster capture differs from the default one of this run ({default.name}): {detail}; once '
+                             f'every BLAS has landed raster must be as at the default (M9b decisions 17 and 43 item 1; logs: {default_log}, {deferred_log})')
         return '; '.join([f'identical to the default capture ({detail}), {frames}, deferred {deferred}', loaded, f'builds {builds}'] + notes)
 
     def note_gpu(self, gpu):
@@ -4026,9 +4687,11 @@ class Gate:
             raise StepFailed(f'no "[launcher] game module ... reloaded" line: the reloaded module made no game (log: {log})')
         run_builds = self.check_read_only_builds(text, log)[0]
         ddc = self.check_shared_ddc_builds(name, text, log, warmth)
+        # M9c [15], [72]: the launcher's stage counts no tool either, across the module's barrier and its exit.
+        tools = self.check_tools_line(text, log, f'the launcher of {name} with a module reload ({config})')
         return (f'reloaded at frame {frame}: resident {before} -> {after}, builds 0, reads {reads}, imports 0, cooked mesh uploads 0, cooked blas '
                 f'builds 0, transient meshes {transient}, slots revived {revived}, frames {frames}; {loads}; the run: builds {run_builds} run, 0 state '
-                f'appends, {ddc}' + (f'; {stage}' if stage else ''))
+                f'appends, {ddc}; {tools}' + (f'; {stage}' if stage else ''))
 
     def headless_data_load(self, log, name, config):
         """M6 verification V12 (decision 35): Name's launcher in Config (a Development-Headless build, which opens the DDC
@@ -4079,6 +4742,20 @@ class Gate:
 
     # FRT.bat package's cook (AssetTool's cook verb), whose time goes into the timings (M6 decision 47).
     COOK_LINE = re.compile(r'cooked (\d+) asset\(s\) for (\S+) into .+? in ([\d.]+) s: .*?; built (\d+), hit (\d+)')
+    # Its tools counters, the line after it in the cook's text output (CookCommandlets.cpp's PrintCookResult; M9c's request R-V1).
+    COOK_TOOLS_LINE = re.compile(r'^tools: located (\d+) started (\d+) exports \d+ retries \d+ kills \d+\s*$', re.MULTILINE)
+
+    def check_cook_tools_line(self, text, log, name):
+        """M9c [15], [72] (decision 14) for FRT.bat package of a template: its own cook (Premake/tools.lua's -Run=Cook, without
+        --json) never locates or starts a tool either, as no file of a template is a `.blend`. Text is the package's output,
+        whose cook prints its tools counters as text (COOK_TOOLS_LINE): at least one such line, each with located 0 and started
+        0. Returns a detail text, or raises StepFailed."""
+        counted = [(int(line.group(1)), int(line.group(2))) for line in self.COOK_TOOLS_LINE.finditer(text)]
+        if not counted or any(pair != (0, 0) for pair in counted):
+            raise StepFailed(f'{name}: the package\'s cook printed {len(counted)} "tools: located <n> started <n> exports <n> retries <n> kills <n>" '
+                             f'line(s){" " + str(counted[:2]) if counted else ""}, not located 0 and started 0 (M9c [15]: a template has no .blend) '
+                             f'(log: {log})')
+        return 'its cook: tools: located 0 started 0'
 
     def package(self, log, name, config='Release-Default'):
         """FRT.bat package of Name in Config (Release-Default, or Release-Headless with --nightly) into package_dir: it
@@ -4093,7 +4770,8 @@ class Gate:
         texture bytes). M9a (decision 38; pieces R9b, V9): its models and meshes ship cooked - the cook converted the template's
         COOK_MODELS and COOK_MESHES on top, each with its chunk file at its loose path (Content/Chunks/<aa>/<id>.chunk, the one
         a packaged run opens), each mesh's chunks MESH_GOLDEN's bytes (no RtVertices chunk without an RHI), and no model source
-        or companion buffer is in it (check_package_models)."""
+        or companion buffer is in it (check_package_models). M9c (request R-V1): its cook located and started no tool, by the
+        cook's own "tools: located 0 started 0 ..." line (check_cook_tools_line)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -4107,10 +4785,12 @@ class Gate:
         if code != 0:
             errors = tail(log, lines=4, pattern=r'\berror\b|failed|cannot')
             raise StepFailed('; '.join(errors) if errors else f'exit code {code}')
-        cook = self.COOK_LINE.search(Path(log).read_bytes().decode('utf-8', errors='replace'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        cook = self.COOK_LINE.search(text)
         self.timings.append((f'cook of {name} for {cook.group(2) if cook else self.cook_target(config)} (FRT.bat package)',
                              f'{float(cook.group(3)):.2f} s, {cook.group(1)} asset(s), built {cook.group(4)}, hit {cook.group(5)}'
                              if cook else 'not reported (no "cooked ... asset(s)" line in the log)'))
+        tools = self.check_cook_tools_line(text, log, name)
         if not list(output.glob('*.exe')):
             raise StepFailed(f'no executable in {output}')
         # Metas never ship (design §3.2; FRT.bat package skips them), nor anything of a Local/ directory.
@@ -4137,7 +4817,7 @@ class Gate:
         textures = self.check_package_textures(output, name, cook)
         models = self.check_package_models(output, name, cook, log)
         content = self.check_headless_engine_content(output) if headless else ''
-        return '; '.join(filter(None, (str(output), materials, textures, models, content)))
+        return '; '.join(filter(None, (str(output), tools, materials, textures, models, content)))
 
     # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
     # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any
@@ -4373,6 +5053,7 @@ class Gate:
             summary = next((o for o in lines if o.get('kind') == 'summary'), None)
             if summary is None or summary.get('differed') or summary.get('failed') or not summary.get('checked'):
                 raise StepFailed(f'{name}: {json.dumps(summary or lines[:2])[:160]}')
+            self.check_tools_json(summary, f'assets build --determinism-check of {name}')   # M9c [15], [72]
             textures = ''
             if COOK_TEXTURES.get(name):
                 lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'build', '--determinism-check', '--json',
@@ -4419,6 +5100,12 @@ class Gate:
             verified = {o.get('target'): o for o in lines if o.get('kind') == 'verify'}
             if sorted(verified) != sorted(COOK_TARGETS) or any(o.get('differences') or not o.get('files') for o in verified.values()):
                 raise StepFailed(f'{name}: {json.dumps(list(verified.values()) or lines[:2])[:200]}')
+            # M9c [15], [72]: every summary of the cooks names its tools' counters, located 0 and started 0.
+            counted = [o for o in lines if 'tools' in o]
+            if not counted:
+                raise StepFailed(f'{name}: no JSON summary of cook --verify names its tools\' counters (M9c decision 41)')
+            for o in counted:
+                self.check_tools_json(o, f'assets cook --verify of {name} ({o.get("kind")} {o.get("target", "")})')
             # M8 (decisions 2, 29, 34; piece V8): each cook's assets, its textures among them for a target with a renderer, read
             # back against the DDC values they came from (CheckChunksAgainstDdc counts every cooked asset): exactly BASE_COOKED
             # plus COOK_TEXTURES for a target with a renderer, and BASE_COOKED alone for a headless one - Demo's Win64-Headless
@@ -4667,7 +5354,13 @@ class Gate:
                 self.step(f'texture contents from an empty and a warm DDC, {TEXTURE_CONTENTS_TEMPLATE} ({config})', self.texture_contents,
                           config, TEXTURE_CONTENTS_TEMPLATE, needs=[('engine', config), (TEXTURE_CONTENTS_TEMPLATE, config)])
             self.step(f'smoke on a scratch copy ({SCRATCH_CONFIG})', self.smoke_scratch, SCRATCH_CONFIG,
-                      needs=[('engine', SCRATCH_CONFIG)])
+                      needs=[('engine', SCRATCH_CONFIG)], makes=[('scratch', 'dcc')])
+            # M9c (piece V): AssetTool on that copy without Blender (V2) and the determinism check of a .blend (V3), then the copy
+            # deleted, whatever they found (kept when the smoke step failed, for a look).
+            self.step(self.DCC_WITHOUT_BLENDER_STEP, self.dcc_without_blender, needs=[('engine', SCRATCH_CONFIG), ('scratch', 'dcc')])
+            self.step(self.DCC_DETERMINISM_STEP, self.dcc_determinism, needs=[('engine', SCRATCH_CONFIG), ('scratch', 'dcc')])
+            if getattr(self, 'dcc_copy', None):
+                self.dcc_remove_copy(None)
             # M6 verification V19 and V20: the smoke test's halves that edit Blank's data run only on a copy of Blank.
             self.step(f'smoke on scratch copies of {DATA_SMOKE_TEMPLATE} ({SCRATCH_CONFIG})', self.smoke_scratch_data, SCRATCH_CONFIG,
                       needs=[('engine', SCRATCH_CONFIG)])
@@ -4691,6 +5384,9 @@ class Gate:
                       HEADLESS_CONFIG, needs=[('engine', HEADLESS_CONFIG), (HEADLESS_TEMPLATE, HEADLESS_CONFIG)])
             for name in TEMPLATES:
                 self.step(f'package {name} (Release)', self.package, name, needs=[('generate', name)], makes=[(name, 'Release')])
+            # M9c decision 42: DCC sources cooked into a package of a copy of Blank, a library kept out by its rule.
+            self.step(f'package a scratch copy of {DATA_SMOKE_TEMPLATE} with DCC sources (Release)', self.dcc_package,
+                      needs=[('engine', 'Development')])
             self.captures('Release')
             for name in TEMPLATES:
                 self.step(f'packaged smoke run, {name} (Release)', self.packaged_smoke, name, 'Release-Default', needs=[(name, 'Release')])

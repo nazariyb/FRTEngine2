@@ -324,11 +324,14 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetRawImporter(),
 		&importers::GetDocumentImporter(),
 		&importers::GetCsvTableImporter(),
+		&importers::GetPsdImporter(),
+		&importers::GetKritaImporter(),
+		&importers::GetBlenderImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 7u;
+constexpr uint32 ImporterCount = 10u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -384,9 +387,13 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 	if (Settings.Importer != nullptr)
 	{
 		record.Importer = FString(Settings.Importer->Name);
-		if (Result.Status == EImportStatus::Analyzed || Result.Status == EImportStatus::AnalyzeFailed)
+		// M9c decision 37: an ImporterUnavailable record of an importer that runs an external tool (the tool missing on this
+		// machine) is stamped too, its ToolTerm saying so, so a scan analyzes it again exactly when the tool appears. One of a
+		// row with no implementation in this build stays unstamped, analyzed again at every scan.
+		if (Result.Status == EImportStatus::Analyzed || Result.Status == EImportStatus::AnalyzeFailed
+			|| (Result.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty()))
 		{
-			record.AnalyzeStamp = MakeAnalyzeStamp(Settings.Importer->AnalyzeVersion, Settings.Settings.AnalyzeHash);
+			record.AnalyzeStamp = MakeRecordAnalyzeStamp(*Settings.Importer, Settings.Settings.AnalyzeHash);
 		}
 	}
 	record.Flags = Result.Flags;
@@ -507,8 +514,18 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	}
 
 	const bool bAnalyzed = importer->Analyze(In, Settings.Settings, Out);
-	Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
-	if (!bAnalyzed)
+	// An ImporterUnavailable the importer set is its own verdict (M9c decisions 36 and 37): the external tool it runs is
+	// missing on this machine. The record is registered, explained (its IMP010), stamped (AppendRecordUpsert), never built and
+	// never dropped, whatever Analyze returned: the file is analyzed as far as this machine can. Only an importer that runs a
+	// tool has that verdict (the cross-piece review's layering-2): any other's status - a game importer's included - is set
+	// from Analyze's result as before M9c, so no record without a tool is ImporterUnavailable with an implementation, which
+	// GetRecordBuildPlan would plan builds for and AppendRecordUpsert would leave unstamped.
+	const bool bToolMissing = Out.Status == EImportStatus::ImporterUnavailable && !GetExternalTool(*Settings.Importer).IsEmpty();
+	if (!bToolMissing)
+	{
+		Out.Status = bAnalyzed ? EImportStatus::Analyzed : EImportStatus::AnalyzeFailed;
+	}
+	if (!bAnalyzed && !bToolMissing)
 	{
 		bool bReported = false;
 		for (const SDiagnostic& diagnostic : Out.Diagnostics)
@@ -529,7 +546,7 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 		CheckTags(sub.Type, sub.Tags);
 	}
 #endif
-	return bAnalyzed;
+	return bAnalyzed || bToolMissing;
 }
 
 void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunctionRef<bool (reflect::TypeId)> Keep)
@@ -570,7 +587,13 @@ void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMountPath, TFunct
 	});
 }
 
-void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile)
+bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept
+{
+	return Result.SubEntries.empty()
+		&& (HasAnyFlags(Result.Flags, ERecordFlags::LabelsPending) || Result.Status == EImportStatus::ImporterUnavailable);
+}
+
+void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile, bool bLabelsUnknown)
 {
 	const reflect::HDataNode root = Meta.SubAssets.GetRoot();
 	if (!root.IsMap())
@@ -587,6 +610,12 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		diagnostic.FieldPath = FString::Format("SubAssets.{}.{}", Section, Entry.Key);
 		Result.Diagnostics.push_back(std::move(diagnostic));
 	};
+	// M9c (decision 30; R's observation): a result whose labels this machine does not know yet (bLabelsUnknown, AreLabelsUnknown
+	// before the Types filter) - LabelsPending, its export not made, or ImporterUnavailable, its tool missing (or its importer
+	// not in this build: AnalyzeFile) - has no sub-entry for an entry to name, which says nothing of the file: the registry
+	// keeps a pending record's parts with their remap edges, and the labels come with the export. Such an entry is no "the file
+	// has no sub-asset"; a malformed one still warns, and an unavailable result that has labels (a label index hit) checks its
+	// entries against them, also when the Types filter removed them all.
 	// A sub-asset by its label; a table row also as "row:<key>" (§3.6: a CSV row renamed in its meta, "row:New": "row:Old",
 	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*
@@ -625,7 +654,10 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			}
 			if (sub == nullptr)
 			{
-				warn(entry, "Renamed", FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
+				if (!bLabelsUnknown)
+				{
+					warn(entry, "Renamed", FString::Format("SubAssets.Renamed: the file has no sub-asset '{}'", entry.Key));
+				}
 				continue;
 			}
 			const uint64 current = sub->SubId != 0u ? sub->SubId : MakeSubId(sub->Label);
@@ -668,7 +700,10 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 			const SSubEntryDecl* sub = findSub(entry.Key);
 			if (sub == nullptr)
 			{
-				warn(entry, "Remap", FString::Format("SubAssets.Remap: the file has no sub-asset '{}'", entry.Key));
+				if (!bLabelsUnknown)
+				{
+					warn(entry, "Remap", FString::Format("SubAssets.Remap: the file has no sub-asset '{}'", entry.Key));
+				}
 				continue;
 			}
 			const FString fieldPath = FString("Remap.") + entry.Key;
@@ -711,7 +746,7 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 	{
 		for (const reflect::SDataChild& entry : overrides.GetChildren())
 		{
-			if (findSub(entry.Key) == nullptr)
+			if (findSub(entry.Key) == nullptr && !bLabelsUnknown)
 			{
 				warn(entry, "Overrides", FString::Format("SubAssets.Overrides: the file has no sub-asset '{}'", entry.Key));
 			}

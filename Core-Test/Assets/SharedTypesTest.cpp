@@ -5,6 +5,7 @@
 // answer and recomputed from the formula its header documents.
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <set>
 #include <span>
 #include <tuple>
@@ -324,7 +325,8 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 		{ "Channels", ETagType::Int64, ETagFlags::None }, { "HasAlpha", ETagType::Bool, ETagFlags::None } }));
 	EXPECT_EQ(keys(core.Model), (FKeys { { "MeshCount", ETagType::Int64, ETagFlags::None }, { "MaterialCount", ETagType::Int64, ETagFlags::None },
 		{ "ImageCount", ETagType::Int64, ETagFlags::None }, { "VertexCount", ETagType::Int64, ETagFlags::None },
-		{ "TriangleCount", ETagType::Int64, ETagFlags::None } }));
+		{ "TriangleCount", ETagType::Int64, ETagFlags::None },
+		{ "BlenderVersion", ETagType::Name, ETagFlags::None } }));   // M9c decision 35: appended, so no key's index moved
 	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
 	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions", ETagType::Name, ETagFlags::MultiValue } }));
 	EXPECT_EQ(keys(core.InputAction), (FKeys { { "ValueType", ETagType::Name, ETagFlags::None } }));
@@ -336,6 +338,7 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 
 	EXPECT_EQ(FindTagKey(core.Texture, "height"), 1u);
 	EXPECT_EQ(FindTagKey(core.Model, "TriangleCount"), 4u);
+	EXPECT_EQ(FindTagKey(core.Model, "BlenderVersion"), 5u);
 	EXPECT_FALSE(FindTagKey(core.Texture, "MeanColor").has_value());
 	EXPECT_FALSE(FindTagKey(core.Material, "Width").has_value());
 }
@@ -507,27 +510,30 @@ TEST(SharedTypesTest, ImporterClaimsMatchTheWholeLongestExtension)
 	EXPECT_EQ(FindImporter("Raw")->GetMainType("Roboto.ttf"), EAssetTypeIndex::Raw);
 }
 
-TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
+TEST(SharedTypesTest, TheDccImportersAreAvailableAndClaimTheirFiles)
 {
-	for (const FStringView name : { "Texture.Psd", "Texture.Krita", "Model.Blender" })
-	{
-		const SImporterDesc* importer = FindImporter(name);
-		ASSERT_NE(importer, nullptr) << name;
-		EXPECT_FALSE(importer->bAvailable) << name;
-	}
+	// One line per importer (M9c: the pieces that implemented them flipped them one at a time; since M9c's piece M no Core
+	// importer is unavailable, and a .blend is Model.Blender's whether or not Blender is found: decision 36).
+	ASSERT_NE(FindImporter("Texture.Psd"), nullptr);
+	ASSERT_NE(FindImporter("Texture.Krita"), nullptr);
+	ASSERT_NE(FindImporter("Model.Blender"), nullptr);
+	EXPECT_TRUE(FindImporter("Texture.Psd")->bAvailable);   // M9c piece X
+	EXPECT_TRUE(FindImporter("Texture.Krita")->bAvailable);   // M9c piece X
+	EXPECT_TRUE(FindImporter("Model.Blender")->bAvailable);   // M9c piece M
 	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->bAvailable);   // M5: CSV tables, claimed through a rule or a meta only
 	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
-	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "<none>");
-	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "<none>");
-	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "<none>");
-	EXPECT_EQ(ImporterNameForFile("Ship.blend"), "<none>");
+	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "Texture.Psd");
+	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "Texture.Krita");
+	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "Texture.Krita");
+	EXPECT_EQ(ImporterNameForFile("Ship.blend"), "Model.Blender");
 	EXPECT_EQ(ImporterNameForFile("Ammo.csv"), "<none>");
 
 	// The later importers share the settings of the ones they extend (§3.5.2).
 	EXPECT_EQ(FindImporter("Texture.Psd")->GetSettings(), FindImporter("Texture")->GetSettings());
 	EXPECT_EQ(FindImporter("Texture.Krita")->GetSettings(), FindImporter("Texture")->GetSettings());
-	EXPECT_EQ(FindImporter("Model.Blender")->GetSettings(), FindImporter("Model.Gltf")->GetSettings());
+	ASSERT_NE(FindImporter("Model.Blender")->GetSettings(), nullptr);
+	EXPECT_EQ(FindImporter("Model.Blender")->GetSettings()->TypeName, FStringView("frt.BlenderSettings"));   // M9c decision 31: derived from Model.Gltf's
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->Extensions.empty());
 	EXPECT_TRUE(FindImporter("Raw")->Extensions.empty());
 	EXPECT_TRUE(FindImporter("Raw")->bAvailable);
@@ -653,6 +659,87 @@ TEST(SharedTypesTest, AnalyzeStampIsXxh3OfTheVersionAndTheLittleEndianHash)
 	EXPECT_NE(MakeAnalyzeStamp(*version, 1u), MakeAnalyzeStamp(*version, 0u));
 	// That GUID was the Texture importer's from M3 to M7; M8's Analyze declares variants (decision 25): a new one.
 	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
+}
+
+// M9c decision 38: the stamp's tool term. ToolTerm 0 is the stamp of before M9c exactly - a fixed GUID and hash written here,
+// not an importer's (whose AnalyzeVersion a piece may move) - and so is the record stamp of an importer without an external
+// tool; a nonzero term (a tool's availability: 1 available, 2 not) hashes its eight bytes after the 24, and each differs.
+// Seen failing with the term hashed whatever its value (the 0 case moved).
+TEST(SharedTypesTest, AnAnalyzeStampWithoutAToolTermIsTheStampOfBeforeTheToolTerm)
+{
+	const std::optional<SGuid> version = SGuid::Parse("8615e3393e8f45ea9aa1ba548b0997ef");
+	ASSERT_TRUE(version.has_value());
+	const uint64 analyzeHash = 0x0123456789ABCDEFull;
+	EXPECT_EQ(MakeAnalyzeStamp(*version, analyzeHash, 0u), MakeAnalyzeStamp(*version, analyzeHash));
+	EXPECT_EQ(MakeAnalyzeStamp(*version, analyzeHash, 0u), 0x68A9C73F34B6EC88ull);   // computed once, before the tool term
+
+	uint8 bytes[32] = {};
+	for (uint32 i = 0u; i < 16u; ++i)
+	{
+		bytes[i] = version->Bytes[i];
+	}
+	for (uint32 i = 0u; i < 8u; ++i)
+	{
+		bytes[16u + i] = static_cast<uint8>(analyzeHash >> (8u * i));
+	}
+	bytes[24] = 1u;
+	EXPECT_EQ(MakeAnalyzeStamp(*version, analyzeHash, 1u), hash::Xxh3_64(bytes));
+	bytes[24] = 2u;
+	EXPECT_EQ(MakeAnalyzeStamp(*version, analyzeHash, 2u), hash::Xxh3_64(bytes));
+	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 1u), MakeAnalyzeStamp(*version, analyzeHash, 0u));
+	EXPECT_NE(MakeAnalyzeStamp(*version, analyzeHash, 2u), MakeAnalyzeStamp(*version, analyzeHash, 1u));
+
+	// The record stamp of every Core importer without an external tool (every one but Model.Blender, whose row names Blender
+	// since M9c's piece M) is the stamp without a term.
+	for (const SImporterDesc& importer : GetImporters())
+	{
+		if (GetExternalTool(importer).IsEmpty())
+		{
+			EXPECT_EQ(MakeRecordAnalyzeStamp(importer, analyzeHash), MakeAnalyzeStamp(importer.AnalyzeVersion, analyzeHash)) << importer.Name.GetData();
+		}
+	}
+}
+
+// M9c decision 31: frt.BlenderSettings derives from frt.GltfSettings, and its schema lists the three inherited fields at the
+// indices they have in Model.Gltf's schema (so a rule's or preset's field index means the same field in both), then its four
+// own, every one Analyze-relevant. Seen failing with BuildSchema reading the type's own fields only (the four alone).
+TEST(SharedTypesTest, BlenderSettingsListTheGltfFieldsFirstAtTheirIndicesThenTheirOwn)
+{
+	const SSettingsSchema* const gltf = FindImporter("Model.Gltf")->GetSettings();
+	const SSettingsSchema* const blender = FindImporter("Model.Blender")->GetSettings();
+	ASSERT_NE(gltf, nullptr);
+	ASSERT_NE(blender, nullptr);
+	EXPECT_EQ(blender->TypeName, FStringView("frt.BlenderSettings"));
+	EXPECT_EQ(blender->Name, FStringView("Model.Blender"));
+	ASSERT_EQ(gltf->Fields.size(), 3u);
+	ASSERT_EQ(blender->Fields.size(), 7u);
+	for (uint32 i = 0u; i < gltf->Fields.size(); ++i)
+	{
+		EXPECT_EQ(blender->Fields[i].Name, gltf->Fields[i].Name) << i;
+		EXPECT_EQ(blender->Fields[i].Kind, gltf->Fields[i].Kind) << i;
+		EXPECT_EQ(blender->Fields[i].Default, gltf->Fields[i].Default) << i;
+		EXPECT_EQ(FindSettingsField(*blender, gltf->Fields[i].Name), static_cast<int32>(i));
+	}
+	const std::tuple<FStringView, ETagType, FStringView> own[] = {
+		{ "Scene", ETagType::String, "" },
+		{ "Collection", ETagType::String, "" },
+		{ "ApplyModifiers", ETagType::Bool, "true" },
+		{ "IncludeHidden", ETagType::Bool, "false" },
+	};
+	for (uint32 i = 0u; i < std::size(own); ++i)
+	{
+		const SSettingsField& field = blender->Fields[3u + i];
+		EXPECT_EQ(field.Name, std::get<0>(own[i])) << i;
+		EXPECT_EQ(field.Kind, std::get<1>(own[i])) << i;
+		EXPECT_EQ(field.Default.View(), std::get<2>(own[i])) << i;
+	}
+	for (const SSettingsField& field : blender->Fields)
+	{
+		EXPECT_TRUE(field.bAnalyzeRelevant) << FString(field.Name).CStr();
+	}
+	EXPECT_TRUE(blender->bAllAnalyzeRelevant);
+	EXPECT_NE(blender, gltf) << "a schema of its own";
+	EXPECT_EQ(reflect::CTypeRegistry::Get().Get(blender->Type)->Base, gltf->Type) << "frt.GltfSettings is its reflected base";
 }
 
 
@@ -831,7 +918,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	ExpectNamesRoundTrip<ERecordScope>(false, 4u);
 	ExpectNamesRoundTrip<EProblemSource>(false, 6u);
 	ExpectNamesRoundTrip<EScanFileState>(false, 4u);
-	ExpectNamesRoundTrip<ERecordFlags>(true, 13u);   // M9a decision 10: NoBuild
+	ExpectNamesRoundTrip<ERecordFlags>(true, 15u);   // M9a decision 10: NoBuild; M9c decisions 30, 45: LabelsPending, Embedded
 	ExpectNamesRoundTrip<ETagFlags>(true, 5u);
 	ExpectNamesRoundTrip<EDepFlags>(true, 10u);
 
@@ -842,6 +929,10 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(enum_::ToString(ERecordFlags::LegacyReferences), "LegacyReferences");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::TagsPending), "TagsPending");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::NoBuild), "NoBuild");
+	EXPECT_EQ(enum_::ToString(ERecordFlags::LabelsPending), "LabelsPending");
+	EXPECT_EQ(enum_::ToString(ERecordFlags::Embedded), "Embedded");
+	EXPECT_EQ(static_cast<uint16>(ERecordFlags::LabelsPending), 1u << 13u);   // persisted: pinned
+	EXPECT_EQ(static_cast<uint16>(ERecordFlags::Embedded), 1u << 14u);
 	EXPECT_EQ(enum_::ToString(ETagFlags::CookTag), "CookTag");
 	EXPECT_EQ(enum_::ToString(EDepFlags::Unresolved), "Unresolved");
 	EXPECT_EQ(enum_::ToString(ECompare::Match), "Match");
@@ -890,5 +981,48 @@ TEST(SharedTypesTest, EveryCoreImporterHasATableRowAndTheSeamAddsATranslateStepF
 	}
 	EXPECT_TRUE(GetTranslateBuilder(game).IsEmpty()) << "withdrawn with its scope";
 	EXPECT_FALSE(FindTranslateRowForTest("Translate:Test", found));
+#endif
+}
+
+// M9c decision 51: an importer's external tool is its Core row's ExternalTool column - empty in every row but Model.Blender's
+// ("Blender", M9c piece M) - else the one the dev seam names for its test importer, for the seam's scope only; GetExternalTool is its
+// one reader, and a view of the seam's stays valid after the seam changes. Seen failing with GetExternalTool ignoring the
+// seam (the test importer answered empty), and in Debug with a replaced seam freed (the held view read the freed fill).
+TEST(SharedTypesTest, AnImportersExternalToolIsItsRowsOrTheSeamsForItsScope)
+{
+	for (const SImporterDesc& importer : GetImporters())
+	{
+		const SImporterTableRow* row = FindImporterTableRow(importer.Name);
+		ASSERT_NE(row, nullptr) << importer.Name.GetData();
+		EXPECT_EQ(GetExternalTool(importer), FStringView(row->ExternalTool)) << importer.Name.GetData();
+	}
+	EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Gltf")).IsEmpty());
+	EXPECT_EQ(GetExternalTool(*FindImporter("Model.Blender")), FStringView("Blender")) << "its row names Blender (M9c piece M)";
+	EXPECT_EQ(GetTranslateBuilder(*FindImporter("Model.Blender")), "Translate:Model.Blender") << "its one Translate step (decision 25)";
+
+#if FRT_WITH_DEV_TOOLS
+	static constexpr SImporterDesc game { "Test.ToolTranslated", {}, SGuid {}, EAssetTypeIndex::Raw, {}, true };
+	EXPECT_TRUE(GetExternalTool(game).IsEmpty());
+	{
+		const CScopedTranslateRowForTest seam("test.tooltranslated", "Translate:Test.Tool", SBuilderKeyVersion {}, "FakeTool");
+		EXPECT_EQ(GetExternalTool(game), FStringView("FakeTool")) << "the importer's name under the fold";
+		EXPECT_EQ(GetTranslateBuilder(game), "Translate:Test.Tool");
+		EXPECT_TRUE(GetExternalTool(*FindImporter("Model.Gltf")).IsEmpty()) << "the seam names one importer";
+	}
+	{
+		const CScopedTranslateRowForTest seam("Test.ToolTranslated", "Translate:Test.Tool", SBuilderKeyVersion {});
+		EXPECT_TRUE(GetExternalTool(game).IsEmpty()) << "a seam that names no tool";
+	}
+	EXPECT_TRUE(GetExternalTool(game).IsEmpty()) << "withdrawn with its scope";
+
+	// A view a reader holds (a registry worker's stamp) stays valid when the main thread changes the seam: the replaced seam
+	// is retired, never freed.
+	std::optional<CScopedTranslateRowForTest> held;
+	held.emplace("Test.ToolTranslated", "Translate:Test.Tool", SBuilderKeyVersion {}, "FakeTool");
+	const FStringView view = GetExternalTool(game);
+	held.reset();
+	held.emplace("Test.Other", "Translate:Test.Other", SBuilderKeyVersion {}, "OtherTool");
+	EXPECT_EQ(view, FStringView("FakeTool")) << "the view of a replaced seam reads what it was";
+	held.reset();
 #endif
 }

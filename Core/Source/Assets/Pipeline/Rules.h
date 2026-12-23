@@ -54,25 +54,29 @@ class HDataNode;
  *	  over the chain and always wins: a folder an exclude covers is never descended, its rule files never read.
  *	- Importer: `Scan.Raw` (any chain file) gives `Raw`; else the first matching `Match`-only rule that sets
  *	  `Importer:`; else the extension claim (FindImporterForFile). An importer in `Importers.Exclude` (any chain
- *	  file) leaves the file Unclaimed (explain names the exclusion), and so does a rule naming an importer that is
- *	  not available yet (Texture.Psd, Texture.Krita, Model.Blender until M9c). Only `Scan.Quiet`
- *	  (any chain file) marks an Unclaimed file quiet, so that it raises no RULE002 (§3.5.2: unclaimed files are
- *	  never silently dropped; bQuiet is computed for Unclaimed files only; a claimed file is never quiet).
+ *	  file) leaves the file Unclaimed (explain names the exclusion), and so does an importer with no implementation
+ *	  in this build (SImporterDesc::bAvailable false: a row a later milestone implements; ImporterUnavailable's
+ *	  build meaning). A tool this machine lacks never does: a `.blend` is Model.Blender's whether or not Blender is
+ *	  found, and its record explains itself with IMP010 (M9c decision 36: membership never depends on a tool). Only
+ *	  `Scan.Quiet` (any chain file) marks an Unclaimed file quiet, so that it raises no RULE002 (§3.5.2: unclaimed
+ *	  files are never silently dropped; bQuiet is computed for Unclaimed files only; a claimed file is never quiet).
  *	- Rules: evaluated deepest file first, inside a file in order; every matching rule contributes and, per field,
  *	  the first rule that sets it wins. A rule matches when all its selectors do: `Match` (any of its globs),
  *	  `Type` (the record's type, known after Analyze: SFileFacts) and `Label` (an authored label). `Type`/`Label`
  *	  rules may set only fields that do not change Analyze (no `Importer`, no Analyze-relevant setting: RULE001,
  *	  for a setting their preset carries when the file is bound into a scope).
  *	  Inside one rule a full-target `Targets` block beats a platform block, which beats the plain fields; the
- *	  rule's inline `Settings` beat its `Preset`. Settings apply only to files whose importer uses the same
- *	  settings table (Texture.Psd and Texture.Krita share Texture's, Model.Blender takes Model.Gltf's). Labels
+ *	  rule's inline `Settings` beat its `Preset`. Settings apply only to files whose importer's settings table is
+ *	  the rule's or derives from it (IsSettingsSchemaOf, M9c decision 31): Texture.Psd and Texture.Krita share
+ *	  Texture's, and Model.Blender's frt.BlenderSettings derives from Model.Gltf's frt.GltfSettings, so a `For:
+ *	  Model.Gltf` rule applies to a `.blend` while a field of Model.Blender's own (Scene) reaches no `.gltf`. Labels
  *	  accumulate. `Final: true` stops evaluation for that file, outer files included; the `Final` of a `Type` or
  *	  `Label` rule never stops the importer or an Analyze-relevant setting, so those never depend on Analyze.
  *	  Fields no rule sets take the C++ defaults of the importer's settings type (SImporterDesc::GetSettings).
- *	- Presets `<Importer>/<Name>` are typed by that importer's settings table; a rule's preset resolves to the
- *	  innermost definition along F's chain (a project preset with an engine preset's name replaces it in that
- *	  mount; Explain notes the shadowing). A preset a rule names must be defined in its own file or an outer one
- *	  (RULE001 when the file is bound into a scope).
+ *	- Presets `<Importer>/<Name>` are typed by that importer's settings table, and apply as a rule's settings do (a
+ *	  Model.Gltf preset to a `.blend` too); a rule's preset resolves to the innermost definition along F's chain (a
+ *	  project preset with an engine preset's name replaces it in that mount; Explain notes the shadowing). A preset a
+ *	  rule names must be defined in its own file or an outer one (RULE001 when the file is bound into a scope).
  *	- `Types.Include` / `Types.Exclude` (IsTypeIncluded) and `Validation:` severities (ApplyValidation) follow
  *	  the chain the same way; `Validation.Naming`, `Cook` and `PrimaryAssetTypes` are validated and listed, never
  *	  acted on yet. `Safety` is a mount's own (GetSafety, ReadSafetyOfRuleFile; no chain: the engine's file sets
@@ -87,6 +91,11 @@ class HDataNode;
  *	  targets, and `frt.` type names the engine does not know are RULE001. Other type names are kept (reflected
  *	  game types arrive with M5) and match nothing yet. Keys are case-sensitive (YAML); enum values, importer,
  *	  type, target and mount names compare under the portable fold and are listed in their canonical spelling.
+ *
+ * `For: <Importer>` names the table of a rule's Settings and Targets; beside `Importer:` it must be that importer's own
+ * table or one it derives from (`Importer: Model.Blender` with `For: Model.Gltf`; RULE001 otherwise), and the normalised
+ * text keeps it whenever it names another table than the importer's, a base included: the rule's settings then reach
+ * every file of a table derived from it, not only the importer's.
  *
  * Diagnostics follow the registry's convention: RULE001's Subject is the folder of the rule file (the mount root
  * for a mount's `Config/Assets.yml`, "/Engine" for the engine's), File the rule file relative to its mount's
@@ -302,9 +311,9 @@ public:
 	/**
 	 * What a file's class, importer, settings, cook rule and chunk depend on besides the rule texts, which RulesHash
 	 * alone covers: XXH3 of RulesEngineVersion (bumped when this engine's own semantics change - precedence, the
-	 * meaning of a Cook: value, IsBuiltinExcludedName's list), every ImporterTable row (name, AnalyzeVersion, extensions,
-	 * availability, main type, settings table with each field's name, kind, default, enum values, its enum entries' former
-	 * names (M6 decision 8: they decide what a rule's or a meta's text resolves to) and Analyze relevance), the targets and
+	 * meaning of a Cook: value, IsBuiltinExcludedName's list, which tables a rule's settings reach), every ImporterTable
+	 * row (name, AnalyzeVersion, extensions, availability, main type, settings table with each field's name, kind,
+	 * default, enum values, its enum entries' former names (M6 decision 8: they decide what a rule's or a meta's text resolves to) and Analyze relevance), the targets and
 	 * their platforms, and Options.Target. Never 0; fixed for the engine's lifetime.
 	 *
 	 * It goes into each snapshot file through GetRulesBasis (the snapshot header's RulesBasis, Snapshot.h): a later
@@ -461,6 +470,17 @@ struct SUnclaimedFile
  * it does not set. Reads the file; safe on any thread.
  */
 [[nodiscard]] FRT_CORE_API SSafetySwitches ReadSafetyOfRuleFile (const std::filesystem::path& Path);
+
+/**
+ * Whether a rule's or a preset's settings, typed by the settings table Rule, apply to a file whose importer's table is Record
+ * (M9c decision 31): the same table, or Record's settings type derives from Rule's through its reflected base chain
+ * (frt.BlenderSettings from frt.GltfSettings). A derived table lists its bases' fields first, at the indices they have there
+ * (BuildSchema, ImporterTable.cpp), so a field index of Rule means the same field in Record, and a field Rule lacks cannot
+ * occur. False when either is null, and for a base or an unrelated table (a Model.Blender-only field never reaches a
+ * `.gltf`). The one test of the rules engine's settings, preset and `For:` matching. Any thread (the type registry is
+ * read-only once the asset stage runs).
+ */
+[[nodiscard]] FRT_CORE_API bool IsSettingsSchemaOf (const SSettingsSchema* Record, const SSettingsSchema* Rule) noexcept;
 
 /**
  * A meta's value for a settings field normalised as ResolveFile applies it (an enum value in its canonical spelling,

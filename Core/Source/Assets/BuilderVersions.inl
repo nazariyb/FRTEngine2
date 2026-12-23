@@ -94,7 +94,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
 // list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
-FRT_BUILDER("Material", "5a9ab20718ee4c3ca51884c795d12a8e", "2d19bc1c7f5248ca",
+FRT_BUILDER("Material", "4071761ff4c247f4b35df9a7d383e002", "c9abb5e9ed71b101",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
@@ -121,12 +121,37 @@ FRT_BUILDER("Material", "5a9ab20718ee4c3ca51884c795d12a8e", "2d19bc1c7f5248ca",
 // copy layout, one chunk a mip, a band of one or the tail. The sources are the builder, the texture kernel (the decoder's
 // TU and the mip filter, the sRGB tables), the texture formats (the chunk plan, the footprints, the header's codec and the
 // variant labels, which decide a variant's space), the cooked container's writer and the decoder itself (stb_image, the
-// output-affecting third-party code, §7.3 "Versions are composite").
-FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
+// output-affecting third-party code, §7.3 "Versions are composite"). M9c (piece X, decisions 9-11, 46, 56): the PSD composite
+// reader (PsdKernel; stb's PSD path compiled out), the translated image a record with a Translate step builds from
+// (TranslatedImage.h: a Krita record's merged image, a model's embedded images in their first use's space), and the cooked
+// container's little-endian codec and type ids, which the texture header is written through (M8's carried rule). M9c's
+// cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
+// the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
+// XF2 review: `image:Panel#image:Detail`).
+FRT_BUILDER("Texture", "0b202b2cbed844f89551dbbd90adf5d2", "788085034fa37cd0",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
 	"Core/Source/Assets/Types/TextureTypes.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Assets/AssetId.cpp;"
+	"ThirdParty/Stb/stb_image.h")
+
+// The Texture.Krita importer's Translate step (M9c piece X, decisions 5-8): a `.kra` or `.ora` archive's root mergedimage.png,
+// extracted byte for byte (its CRC-32 checked) into the record's translated image `Image`, which its Texture steps decode
+// with the record's settings (DDC bucket Intermediate; the build service keys it by this row, ImporterTable's TranslateBuilder
+// column). The sources are the step (KritaTranslate.*: the importer's Analyze and its reads are KritaImporter.cpp's, in no
+// row), the zip reader, the CRC, the translated image's format and the inflate (stb_image's zlib, the output-affecting
+// third-party code, §7.3 "Versions are composite"). M9c's cross-piece fix XF2 (formats-1): the zip reader's refusals from the
+// directory alone are one check (CheckZipEntryExtractable), which Analyze's bounded prefix and whole-entry read share (no
+// extracted byte changes).
+FRT_BUILDER("Translate:Texture.Krita", "ac91fa144eac48cf8b72eccffa5b1539", "197ad0d2afa0168c",
+	"Core/Source/Assets/Pipeline/Importers/KritaTranslate.*;"
+	"Core/Source/Assets/Pipeline/ZipRead.*;"
+	"Core/Source/Hash/Crc32.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
 	"ThirdParty/Stb/stb_image.h")
 
 // The Model.Gltf importer's Translate step (M9a piece K9b, decisions 10-15, 18, 48): Assimp once per source change through
@@ -136,8 +161,10 @@ FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 // Analyze shares the file), the import and its I/O, the label and material-order functions, the JSON parse, the kernel, the
 // intermediate's codec, the URI decoding, and the output-affecting third-party code - cgltf and the whole vendored Assimp
 // tree, its contrib headers included (rapidjson parses every number Assimp reads from the JSON), so an unannounced edit of
-// either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h).
-FRT_BUILDER("Translate:Model.Gltf", "5e87af52e6f14c7c9376b805222b8563", "6f9c8e7c533db8de",
+// either moves this GUID (§7.3 "Versions are composite", as the Texture row lists stb_image.h). Since M9c (piece G, decisions
+// 26, 45-47) the translation is TranslateGltf, shared with Model.Blender's Translate, and it also writes each embedded image a
+// built material uses as a value `Image:<label>` in TranslatedImage.h's format, the intermediate being FRMI v2.
+FRT_BUILDER("Translate:Model.Gltf", "baee67d1d36c4eb3bdbe45f48c0597e1", "c3b02291eda6f774",
 	"Core/Source/Assets/Pipeline/Importers/GltfImporter.*;"
 	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
 	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
@@ -145,7 +172,34 @@ FRT_BUILDER("Translate:Model.Gltf", "5e87af52e6f14c7c9376b805222b8563", "6f9c8e7
 	"Core/Source/Assets/Pipeline/GltfParse.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
 	"Core/Source/Text/Uri.*;"
+	"ThirdParty/cgltf/**;"
+	"ThirdParty/assimp/VERSION.txt;"
+	"ThirdParty/assimp/code/**;"
+	"ThirdParty/assimp/contrib/**;"
+	"ThirdParty/assimp/include/**")
+
+// The Model.Blender importer's Translate step (M9c piece M, decisions 25-27, 56): Blender's export through IBuildContext::RunTool
+// (the Tool record of the step's key stands for Blender, its export script and the bridge, decision 23), then the same glTF
+// translation as Translate:Model.Gltf over the export in memory, into the same values - the intermediate (FRMI v2) and the
+// embedded images' `Image:<label>` - and the label table `Labels`, which the build service copies into the label index. The
+// sources are the step itself (BlenderTranslate.*: the request's settings, the export's file source and slot resolver, the label
+// table's writer), the Translate:Model.Gltf row's sources but the glTF importer's own file (the shared translation, its labels,
+// the import and its I/O, the JSON parse, the kernel, the intermediate's codec, the URI decoding, cgltf and Assimp) and the JSON
+// writer the label table's bytes go through. M9c's cross-piece fix XF2 (texture-3): a written image is embedded only when it
+// is a PNG or a JPEG.
+FRT_BUILDER("Translate:Model.Blender", "4b1dcdbb5944414bb4f7f1aecaa6533f", "9ed3a86c30478724",
+	"Core/Source/Assets/Pipeline/Importers/BlenderTranslate.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfTranslate.*;"
+	"Core/Source/Assets/Pipeline/Importers/AssimpRecordingIo.*;"
+	"Core/Source/Assets/Pipeline/Importers/GltfLabels.*;"
+	"Core/Source/Assets/Pipeline/GltfParse.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelKernel.*;"
+	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
+	"Core/Source/Assets/Pipeline/Builders/TranslatedImage.h;"
+	"Core/Source/Text/Uri.*;"
+	"Core/Source/Text/JsonWriter.*;"
 	"ThirdParty/cgltf/**;"
 	"ThirdParty/assimp/VERSION.txt;"
 	"ThirdParty/assimp/code/**;"
@@ -158,7 +212,7 @@ FRT_BUILDER("Translate:Model.Gltf", "5e87af52e6f14c7c9376b805222b8563", "6f9c8e7
 // cooked mesh format, the intermediate's codec and the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through). An edit of a runtime reader
 // (MeshTypes.*) moves this row and the Model row only.
-FRT_BUILDER("Mesh", "f2e300b6a33b4cdc965b0a7994efc6bd", "e5b4b3b90bc60e34",
+FRT_BUILDER("Mesh", "9ba3c72b665443f9b28c432bad815f32", "a1cac2b77b4568dc",
 	"Core/Source/Assets/Pipeline/Builders/MeshBuilder.*;"
 	"Core/Source/Assets/Types/MeshDerived.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
@@ -172,7 +226,7 @@ FRT_BUILDER("Mesh", "f2e300b6a33b4cdc965b0a7994efc6bd", "e5b4b3b90bc60e34",
 // are the builder, the cooked model format, the intermediate's codec, the cooked container layouts (CookedLayout's writer and
 // CookedContainer's little-endian codec and type ids, which the format writes through) and the asset ids (MakeSubId of each
 // label, written into the import table).
-FRT_BUILDER("Model", "d91645fa25444346b300e86575f7aa23", "23207666dca202b1",
+FRT_BUILDER("Model", "41227b40e0b348d3bcbbd9eeb8241b4a", "a4d9a0d7be5f736f",
 	"Core/Source/Assets/Pipeline/Builders/ModelBuilder.*;"
 	"Core/Source/Assets/Types/MeshTypes.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"

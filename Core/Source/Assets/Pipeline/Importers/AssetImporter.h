@@ -28,7 +28,9 @@
  * declared edges (glTF URIs, legacy texture paths, input actions, $asset references, a glTF model's own mesh and materials), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
  * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
- * CsvTableImporter.h).
+ * CsvTableImporter.h), Texture.Psd and Texture.Krita (M9c: `.psd`, `.kra` and `.ora`, PsdImporter.cpp and KritaImporter.cpp,
+ * with the Texture importer's record and settings through Importers/TextureImport.h), and Model.Blender (M9c: `.blend`,
+ * BlenderImporter.cpp, a Model.Gltf record whose labels come from its last export: its Analyze never starts Blender).
  *
  * A record's AnalyzeStamp is MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash, which covers
  * the Analyze-relevant settings: DataTable.Csv's four (how the file is read, which row type gathers it), and since M8 and
@@ -40,7 +42,13 @@
  * are ports of the runtime's line readers, not calls into them (those fill TArray-based structs). Nothing reads
  * or writes registry state; the owner thread commits what AppendRecordUpsert puts in a delta.
  *
- * What an importer reads: Texture a header prefix (stb_image's info functions on bytes, never a file name);
+ * What an importer reads: Texture a header prefix (stb_image's info functions on bytes, never a file name; since M9c a
+ * Photoshop file's header sections as Texture.Psd reads them); Texture.Psd its header sections block header by block header
+ * and the composite's compression field, in bounded ranges (Builders/PsdKernel.h); Texture.Krita the zip archive's directory
+ * and the merged PNG's first decoded bytes (Pipeline/ZipRead.h; the whole entry only for a paletted PNG whose palette lies
+ * past them, or a stream they do not decide); both stat the file before their first read and after their last;
+ * Model.Blender the file's first bytes (its header, Importers/BlenderHeader.h) between two stats, and the label index's record
+ * of its last export with the stats of the inputs it names (Tools/ToolLabelIndex.h);
  * Model.Gltf the JSON only (a .gltf whole, a .glb's JSON chunk alone - never its BIN chunk, never a buffer); the
  * legacy text formats whole. Importers that read the whole file (Material.Legacy, Input.Legacy, .gltf) hash it in
  * the same pass through platform::ReadFileChunksStable and return the hash in SAnalyzeResult::ContentHash, so the
@@ -69,8 +77,11 @@ struct SDocumentTimings;
  * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
  * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
  * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
- * over the view the Analyze was issued under). Every member may be null: every type included, no cache, no lookups.
- * The registry fills one per file (RunAnalyze); it outlives the call.
+ * over the view the Analyze was issued under), and (M9c) the registry's mount table. Every member may be null: every type
+ * included, no cache, no lookups, no table.
+ * The registry fills one per file (RunAnalyze); it outlives the call. Game code reads the one it is handed and passes it on by
+ * pointer (In.Context), never a copy or one of its own: the struct grows by appending within an ABI version (M9c's Mounts,
+ * §14.7), so a copy made by code built before an append would hand Core fewer bytes than Core reads.
  */
 struct SAnalyzeContext
 {
@@ -79,6 +90,11 @@ struct SAnalyzeContext
 	CTreeCache* TreeCache = nullptr;
 	const reflect::SValidateLookup* Lookup = nullptr;
 	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+	// The registry's mount table (RunAnalyze's; appended, so the members before it keep their offsets), so an Analyze that
+	// stats a file of another mount than its own - Model.Blender's check of the inputs a label index entry records (M9c
+	// decision 28) - finds it in every host, AssetTool's included, where no process-wide table (paths::SetMountTable) is
+	// installed. Immutable, and alive while the registry runs any Analyze, so every worker may read it. Null: none.
+	const CMountTable* Mounts = nullptr;
 
 	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
 };
@@ -192,7 +208,7 @@ FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
 
 // Every importer with an Analyze implementation, in ImporterTable's order (the available rows).
 [[nodiscard]] FRT_CORE_API std::span<const IAssetImporter* const> GetAssetImporters () noexcept;
-// The implementation of an ImporterTable row; null for an unavailable importer (Document, Texture.Psd, ...).
+// The implementation of an ImporterTable row; null for a row this build does not implement (bAvailable false).
 [[nodiscard]] FRT_CORE_API const IAssetImporter* FindAssetImporter (const SImporterDesc& Importer) noexcept;
 // By name under the portable fold; null when unknown or unavailable.
 [[nodiscard]] FRT_CORE_API const IAssetImporter* FindAssetImporter (FStringView Name) noexcept;
@@ -201,8 +217,11 @@ FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
  * Runs the file's importer (Settings.Importer, as the rules engine resolved it) and fills Out: Status Analyzed or
  * AnalyzeFailed (the record is kept; a failure always carries an error with code 0, or a warning when the
  * runtime still reads the file), or ImporterUnavailable for a row without an implementation; NotAnalyzed when
- * Settings has no importer (an Unclaimed or Excluded file has no record). Diagnostics without a Subject or File
- * get the file's. Returns whether Status is Analyzed. Safe on workers.
+ * Settings has no importer (an Unclaimed or Excluded file has no record). M9c (decisions 36 and 37): an importer that runs
+ * an external tool (GetExternalTool) may set ImporterUnavailable itself - its tool is missing on this machine - and that
+ * status is kept, whatever Analyze returned; any other importer's status is set from Analyze's result as above. Diagnostics
+ * without a Subject or File get the file's. Returns whether Status is Analyzed, or an external tool's ImporterUnavailable
+ * (the file is analyzed as far as this machine can). Safe on workers.
  */
 FRT_CORE_API bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Settings, SAnalyzeResult& Out);
 
@@ -233,9 +252,18 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
  *   enter the AnalyzeStamp (Rules.h).
  * A label the file has no sub-entry for, and a malformed entry, is a warning (code 0) naming the meta (MetaFile, as
- * provenance names it) with its line: the rest applies. Safe on workers.
+ * provenance names it) with its line: the rest applies. While the record's labels are unknown (bLabelsUnknown: the
+ * caller's AreLabelsUnknown, taken before RemoveSubEntries) a label it has no sub-entry for is no warning (M9c, decision
+ * 30). Safe on workers.
  */
-FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile);
+FRT_CORE_API void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, const SAssetMeta& Meta, FStringView MetaFile,
+	bool bLabelsUnknown = false);
+/**
+ * Whether Analyze left the record's labels unknown (M9c, decision 30): no sub-entry, and LabelsPending (its export not made)
+ * or ImporterUnavailable (its tool missing, or no implementation in this build). Taken before RemoveSubEntries, since a Types
+ * filter that removes every sub-entry of a result with labels (an unavailable label index hit) makes it look the same.
+ */
+[[nodiscard]] FRT_CORE_API bool AreLabelsUnknown (const SAnalyzeResult& Result) noexcept;
 
 /**
  * Appends the record of FileMountPath to Delta: an SRecordUpsert (Guid - the meta's; invalid: MakeProvisionalGuid of

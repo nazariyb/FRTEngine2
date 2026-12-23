@@ -15,6 +15,7 @@
 #include "Assets/Targets.h"
 #include "Containers/String.h"
 #include "Functional/FunctionRef.h"
+#include "Functional/UniqueFunction.h"
 
 
 namespace frt::jobs
@@ -71,6 +72,46 @@ class CWorkerPool;
  * ApplySubAssetOverrides: a Remap of the mesh or of a material Assimp does not import is found all the same) and records a
  * "Remap" input: the label, and the target's id and asset type (the registry's, never a build of the target) or none.
  *
+ * External tools (M9c decisions 16-18, 22-24, 29; §7.12). A Translate step whose importer names an external tool
+ * (GetExternalTool: Model.Blender's Blender) runs it through IBuildContext::RunTool, on its worker: the request goes to
+ * CExternalTools (Assets/Tools/ExternalTools.h; the tools are process-wide, so SBuildServiceDesc names none), every path the
+ * tool reports is mapped to a mount path once (its listed spelling, then CMountTable::ToMountPath; one in no mount is IMP012
+ * and fails the step), a pass-through image's source is left to the Translate's resolver (a Build:Path input) and every other
+ * reported input is read through ReadInputFile (a Build:File input with its stamp; a missing one an absent input), and the
+ * result is re-checked: the source, the inputs (against the tool's own stats and the stats taken before sending) and the
+ * identity of the process that answered against the one the key holds - a result that fails it is discarded and the step
+ * planned again on its worker, and a second consecutive discard fails it ("the source kept changing while the tool ran").
+ * - The step's KeyBlob holds a "Tool" record { Name, Version, Host, ScriptHash, BridgeVersion } (MakeKeyBlob): the main
+ *   thread keys it with the identity CExternalTools knows, and declines the fast path while none is known; its worker then
+ *   asks EnsureIdentity (one start, which the export reuses).
+ * - Tool steps are admitted through their tool's admission class, at most its ProcessLimit at once (CBuildScheduler's
+ *   Admission), as a builder that is not thread-safe is through the serial class, one at a time.
+ * - A tool step the scheduler cancels while its request is in flight (a soft cancel) goes on to its end and commits its
+ *   success; Quiesce aborts a request still in flight after its window (CExternalTools::AbortRunning), and that run commits
+ *   nothing. A module barrier holds the tool requests from its Gate until it ends (the scheduler's barrier hook): a request
+ *   already in flight is aborted then, and none is made meanwhile, so the barrier's drain never waits for an export. Either
+ *   hard cancel aborts again until no request is counted in flight, so one that reaches the bridge after an abort - a worker
+ *   stalled between RunTool's look at the gate and the bridge - is caught by the next.
+ * - A request that ended two processes (a crash, retried once, decision 18) fails the step and enters it in the Crashed map for
+ *   the session, its refusal naming the tool's last lines, until a Retry or a key change; BuildState does not record it, so the
+ *   next start tries once more.
+ * - Determinism (decision 24): a tool step's check asks for the tool's warm-up for its first build (SToolRequest::
+ *   bWarmUpIfFresh: a process that has served nothing exports the source once first, in the process that answers) and runs
+ *   its second in a fresh process; a change of the inputs or of the identity between the builds checks again
+ *   once, then fails without BUILD002; only a difference with equal stamps and identities is BUILD002 and appends the tool's
+ *   "<Name> <Version>" to ToolVerdicts.txt (CDerivedDataCache::AppendToolVerdict), as a -Ddc:Verify difference does; a tool
+ *   that is not deterministic, or whose identity is listed there, writes local-only records (bDeterministic false).
+ * - The label index (decision 29): each successful commit of a tool step writes the record Model.Blender's Analyze looks up
+ *   (ToolLabelIndex.h: the step's Labels value and its Build:File stamps, keyed by the source's mount path and stat), before
+ *   the translate-ready hook hears of it.
+ * - A LabelsPending record without labels (decision 30) plans nothing yet: Ensure answers Building and asks for its Translate
+ *   step at the request's priority (EnsureTranslate), and answers Failed with that step's failure once it failed - or, once
+ *   that step succeeded for the file's stat and settings as the registry holds them and for its inputs as they are on disk,
+ *   and nothing will analyze the record again (the hook was told, the registry is idle, and the record changed since or no
+ *   hook is installed), with "its export succeeded but its labels were not found by its re-analysis" (the cross-piece
+ *   review's N1: a label miss that persists). A LabelsPending record that kept the labels of an earlier export plans from
+ *   them meanwhile, and fails so too once such a miss persists. A Retry of the record exports it once more.
+ *
  * The Upstream rule (M9a decision 12). The main thread judges an Upstream input - GetUpstream's or GetIntermediate's -
  * current when the upstream step's own BuildState entry is current by the fast path's rule (recursively, memoised until the
  * next Tick or commit, a cycle never current) and records the input's hash for the named value; a step published so counts
@@ -123,7 +164,8 @@ class CWorkerPool;
  * counted, and for a check the step's result.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
- * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too), waits until no worker holds a
+ * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too, and aborts an external tool's
+ * request still in flight, which commits nothing: M9c decision 18), waits until no worker holds a
  * step any more, so every journaled step has its E line, then compacts and closes BuildState.log and BuildJournal.log;
  * after it nothing is appended.
  *
@@ -234,6 +276,54 @@ public:
 	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,
 		EBuildCheck Check = EBuildCheck::None, double TimeoutSeconds = -1.0);
 
+	// ---- Hosts: a record's Translate step on its own (M9c decisions 29 and 30) ----
+
+	/**
+	 * The Translate step of the record Record alone (scheduler key "I:<record id64>", planned as every need of it is, by the
+	 * Translate-only plan), at Priority: Building while it runs (a request still open is escalated), then Ready or Failed as
+	 * it ended, until the registry or the builder registry moves on - as of the oldest plan the run rests on (one it joined
+	 * may be older than its own) - or a Retry of the record's steps (or of the LabelsPending record itself) asks again.
+	 * Nothing else is built. Failed at once for a record whose importer has no Translate step, for an id that is no asset
+	 * record, and after Quiesce (which cancels a request still queued); Building while the registry's initial scan does not
+	 * know the id yet. Always through a step, never the main thread's fast path: a step that finds its entry current on its
+	 * worker still commits it, so the commit's work (the translate-ready hook, the label index's write) happens. The hosts'
+	 * pending-label resolver (CPendingLabels) and MakePlan's escalation of a LabelsPending record call it; called while the
+	 * scheduler resolves a step (MakePlan for a need), it calls nothing of the scheduler and answers Building (or what it
+	 * settled on), and the request is made at the next commit point outside the resolve. Main thread.
+	 */
+	[[nodiscard]] EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority);
+	/**
+	 * Hook runs each time a Translate step whose importer names an ExternalTool (GetExternalTool) commits, with its record
+	 * and Ready (it succeeded, a state hit on its worker included) or Failed - never for a cancelled run (but one that ran to
+	 * its end and succeeded, which commits: M9c decision 18) or a determinism check - on the main thread, inside whatever pump
+	 * committed it (a Tick, a blocking wait, an Ensure), after the commit's
+	 * BuildState entry is recorded. It may call the registry and this service (but SetTranslateReadyHook); a commit made while
+	 * the scheduler resolves a step runs it at the next commit point outside that. Null removes it. Main thread.
+	 */
+	void SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook);
+	/**
+	 * What the pending-label resolver (CPendingLabels) tells and asks of the record a persistent label miss is judged by (the
+	 * cross-piece review's N1; the XF3 review's label lens 1). IsLabelExportStale: whether the last Translate commit of the
+	 * asset record Record that wrote the label index is no longer the export of the file and its inputs as they are - the
+	 * file's stat or the record's AnalyzeStamp moved, an input it read was saved or removed since, or one it found missing
+	 * was created - so a re-analysis that missed its labels asks for its export again instead of being a miss that
+	 * persists; false when none is recorded (a Retry or ForgetLabelExport dropped it, or no commit wrote the index) or it is
+	 * still current. Stats the export's inputs. ForgetLabelExport: the record committed with its labels (no LabelsPending),
+	 * so that export is no longer what its plans are judged by: a later pending state at the same stat waits for a later
+	 * export. Main thread.
+	 */
+	[[nodiscard]] bool IsLabelExportStale (SAssetId64 Record) const;
+	void ForgetLabelExport (SAssetId64 Record);
+	/**
+	 * The version of the external tool whose export Record's Translate result was built from, as BuildState last recorded it
+	 * (M9c decision 41, [32]): the "Version" field of the "Tool" record (MakeKeyBlob, decision 23) in the KeyBlob of the
+	 * record's Translate step { record GUID, TranslateBuilder } - this run's commit, or the log's entry the service read at
+	 * its start. nullopt for a record the registry does not hold or a sub-entry, one whose importer names no external tool
+	 * or has no Translate step, a step never recorded, or a recorded KeyBlob without a Tool record. The cook's
+	 * CookReport.json reads it for each cooked main asset of a tool importer (Cooker.cpp). Main thread.
+	 */
+	[[nodiscard]] std::optional<FString> GetTranslateToolVersion (SAssetId64 Record) const;
+
 	// ---- Exit (decision 6) ----
 	void Quiesce ();
 	[[nodiscard]] bool IsQuiesced () const noexcept;
@@ -261,6 +351,16 @@ public:
 	 * the journal's B line - with the step; null removes it. Owner thread, while no step runs.
 	 */
 	void SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step));
+#if FRT_WITH_DEV_TOOLS
+	// Core-Test (dev only, as every M9c test seam): Quiesce's window for the running steps and tool requests to finish,
+	// Seconds instead of 60, so a test of its hard cancel (M9c decision 18) does not wait a minute. Owner thread, before
+	// Quiesce.
+	void SetQuiesceWindowForTest (double Seconds);
+	// Core-Test (dev only): how long a hard cancel (Quiesce's, a module barrier's) aborts the tool requests still counted in
+	// flight before its error says so - Seconds instead of 5; it goes on aborting until none is either way - so a test of a
+	// request that reaches the bridge late does not wait 5 s. Owner thread, while no barrier or Quiesce runs.
+	void SetToolAbortWarningForTest (double Seconds);
+#endif
 
 	struct SImpl;
 

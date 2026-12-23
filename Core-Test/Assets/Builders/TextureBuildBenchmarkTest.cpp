@@ -12,6 +12,13 @@
 // 2x the largest alone reading on CCD1 (memory-bound code runs about 1.7x slower there); the orchestrator re-derives it by
 // decision 42's rule on the merged tip (three whole Development Core-Test runs, ten runs of the test alone) and names it in
 // that commit.
+//
+// M9c (decision 35 of the orchestrator's log; piece V): DISABLED_TheDccSourcesOfTwoKBuildBesideAPng, X's third figure - the
+// Texture build of a 2048x2048 Photoshop file (DccFixtures' MakePsd: RGB 8-bit, PackBits RLE, through PsdKernel) and of a
+// 2048x2048 Krita file's merged PNG (MakeKra over MakeNoiseRgba's PNG: the record's translated image, read through
+// GetIntermediate as the build service hands it over) against the same noise as a plain 2048x2048 PNG, each the median of 5
+// passes after a warm-up, printed; the Krita file's Translate step (TranslateKritaImage: the zip reader and the CRC) is timed
+// apart. Figures only, no guard: the orchestrator measures it alone at the stage-2 gate (--gtest_also_run_disabled_tests).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -21,12 +28,16 @@
 #include <vector>
 
 #include "TestCommon.h"
+#include "../DccFixtures.h"
 #include "Assets/BenchmarkBudget.h"
 
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/Builders/TranslatedImage.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/KritaTranslate.h"
 #include "BuildConfig.h"
+#include "Hash/StableHash.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -110,13 +121,16 @@ std::vector<uint8> MakePng (uint32 Width, uint32 Height, std::span<const uint8> 
 	return png;
 }
 
-// The builder's view of a source: the bytes, and nothing else answered.
+// The builder's view of a source: the bytes, and nothing else answered. With a Translated value (M9c's Krita case, decision
+// 35), the record has a Translate step (HasTranslate) whose `Image` value GetIntermediate answers, as the build service does.
 class CBenchmarkContext final : public IBuildContext
 {
 public:
-	explicit CBenchmarkContext (std::span<const uint8> InSource) : Source(InSource)
+	explicit CBenchmarkContext (std::span<const uint8> InSource, FStringView MountPath = "/Project/Benchmark.png",
+		std::span<const uint8> InTranslated = {})
+		: Source(InSource), Translated(InTranslated)
 	{
-		Asset.MountPath = "/Project/Benchmark.png";
+		Asset.MountPath = MountPath;
 		Asset.AssetType = EAssetTypeIndex::Texture;
 	}
 
@@ -133,9 +147,14 @@ public:
 	void Report (const SDiagnostic& Diagnostic) override { ADD_FAILURE() << Diagnostic.Message.CStr(); }
 	bool IsCancelled () const override { return false; }
 	const SBuildAssetInfo& GetAsset () const override { return Asset; }
-	// M9a's appended members (AssetBuilder.h): this fake has no Translate step and no SubAssets.Remap.
-	EInputResult GetIntermediate (FStringView /*Value*/, SBlobView& Out) override
+	// M9a's appended members (AssetBuilder.h): this fake has no SubAssets.Remap, and a Translate step only with a Translated value.
+	EInputResult GetIntermediate (FStringView Value, SBlobView& Out) override
 	{
+		if (!Translated.empty() && Value == FStringView(TranslatedImageValueName))
+		{
+			Out = SBlobView { Translated, hash::HashContent(Translated) };
+			return EInputResult::Ok;
+		}
 		Out = SBlobView {};
 		return EInputResult::Missing;
 	}
@@ -146,8 +165,20 @@ public:
 		return false;
 	}
 
+	// M9c (decision 50): no tool runs here, and the record has a Translate step only with a Translated value.
+	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return !Translated.empty();
+	}
+
 private:
 	std::span<const uint8> Source;
+	std::span<const uint8> Translated;
 	SBuildAssetInfo Asset;
 	STargetView Target { "D3D12", "Win64-D3D12" };
 };
@@ -204,5 +235,84 @@ TEST(TextureBuildBenchmarkTest, BuildsDemoSizedTexturesAtAFixedRate)
 	// Development guard (decision 42): at M8's merge on d4570ab the formula (10 runs alone, 3 whole-suite runs) gave 6.1 ms/MiB
 	// (5.1 at db6dff8), so the 10 ms/MiB guard K8b set holds unchanged.
 	CheckBudget(Prefix, "DecodeMipsMsPerMiB", median / mib, SBudget { -1.0, -1.0, -1.0, 10.0 }, "ms/MiB");
+#endif
+}
+
+
+TEST(TextureBuildBenchmarkTest, DISABLED_TheDccSourcesOfTwoKBuildBesideAPng)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Texture builder is dev-only: Release builds no asset";
+#else
+	FRT_TEST_MEMORY_POOL();
+	constexpr uint32 Side = 2048u;
+	const std::vector<uint8> png = test::MakePng(Side, Side, test::MakeNoiseRgba(Side, Side, Side));
+	test::SPsdSpec psdSpec;
+	psdSpec.Width = Side;
+	psdSpec.Height = Side;
+	const std::vector<uint8> psd = test::MakePsd(psdSpec);
+	const std::vector<uint8> kra = test::MakeKra(png);
+	SResolvedSettings settings;
+	settings.Table = FindImporter("Texture")->GetSettings();
+	for (uint16 field = 0u; field < settings.Table->Fields.size(); ++field)
+	{
+		settings.Values.push_back(SSettingValue { field, settings.Table->Fields[field].Default, {} });
+	}
+	const IAssetBuilder& builder = GetTextureBuilder();
+	// The milliseconds of Passes runs of Run, after one untimed warm-up: the median, the fastest and the slowest.
+	struct STimes
+	{
+		double Median = 0.0;
+		double Min = 0.0;
+		double Max = 0.0;
+	};
+	const auto timeIt = [] (auto&& Run)
+	{
+		constexpr uint32 Passes = 5u;
+		(void)Run();
+		std::vector<double> times;
+		for (uint32 i = 0u; i < Passes; ++i)
+		{
+			const auto start = std::chrono::steady_clock::now();
+			EXPECT_TRUE(Run());
+			times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+		}
+		std::sort(times.begin(), times.end());
+		return STimes { times[times.size() / 2u], times.front(), times.back() };
+	};
+	const auto build = [&] (std::span<const uint8> Source, FStringView MountPath, std::span<const uint8> Translated)
+	{
+		CBenchmarkContext context(Source, MountPath, Translated);
+		SBuildOutputs out;
+		return builder.Build(context, settings, out) == EBuildResult::Ok;
+	};
+
+	// The Krita file's Translate step: the merged PNG extracted (CRC-checked) into the record's `Image` value.
+	std::vector<uint8> image;
+	const STimes translate = timeIt([&]
+	{
+		CBenchmarkContext context(kra, "/Project/Benchmark.kra");
+		SBuildOutputs out;
+		const bool bOk = TranslateKritaImage(context, out) == EBuildResult::Ok && out.Find(TranslatedImageValueName) != nullptr;
+		if (bOk)
+		{
+			image = out.Find(TranslatedImageValueName)->Bytes;
+		}
+		return bOk;
+	});
+	ASSERT_TRUE(ReadTranslatedImage(image).has_value());
+	const STimes pngTimes = timeIt([&] { return build(png, "/Project/Benchmark.png", {}); });
+	const STimes psdTimes = timeIt([&] { return build(psd, "/Project/Benchmark.psd", {}); });
+	const STimes kraTimes = timeIt([&] { return build(kra, "/Project/Benchmark.kra", image); });
+	const auto line = [] (const char* What, size_t Bytes, const STimes& Times)
+	{
+		std::printf("%s %s (%.1f MiB): build %.1f ms median of 5 (%.1f .. %.1f)\n", Prefix, What, static_cast<double>(Bytes) / (1024.0 * 1024.0),
+			Times.Median, Times.Min, Times.Max);
+	};
+	line("2048x2048 PNG (noise, stored deflate)", png.size(), pngTimes);
+	line("2048x2048 PSD (RGB 8-bit, PackBits RLE)", psd.size(), psdTimes);
+	line("2048x2048 Krita merged PNG (the PNG above, from its translated image)", kra.size(), kraTimes);
+	std::printf("%s the Krita file's Translate (zip directory, extraction and CRC-32 of its merged PNG): %.1f ms median of 5 (%.1f .. %.1f)\n", Prefix,
+		translate.Median, translate.Min, translate.Max);
 #endif
 }

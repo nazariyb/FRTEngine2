@@ -20,7 +20,15 @@
  * CookedSources.txt lists the cooked model's file and its companions (the glTF's .bin buffers). The cook writes a raw
  * record for each imported file of a kind still copied raw (InputActionMap and InputAction until M10). It prints each
  * failure (COOK001, COOK002, a cooked asset's errors, failed build steps as BUILD001), the build service's translated
- * count, the Assimp imports, the raw reference and record counts, and the time.
+ * count, the Assimp imports, the raw reference and record counts, and the time; the first target's figures count the
+ * label resolution before it too. Before it plans, a run whose registry holds a record of a tool importer resolves its labels
+ * (M9c decision 30, CPendingLabels::ResolveNow, through the run's service for the first target): every such record is
+ * analyzed again first - a header read and its inputs' stats, never the tool - so one adopted from the snapshot whose
+ * linked library, texture or cache changed since its export waits for its labels too (the cross-piece review's labels-2),
+ * and a record whose labels wait is exported and analyzed again, so a cook never sees a .blend without sub-entries for want
+ * of an export, nor one whose sub-entries its inputs' edits made stale; its registry reads the run's DDC for the label
+ * index. A --verify run, whose cooks keep no BuildState, resolves on a service of its own over the run's DDC, BuildState in
+ * memory, when the run's service cannot be made (its BuildState cannot be opened).
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -58,11 +66,14 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/PendingLabels.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Targets.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Types/MeshTypes.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/BlockingFileReader.h"
@@ -161,14 +172,28 @@ std::optional<std::vector<FString>> ListFiles (const std::filesystem::path& Root
 	return files;
 }
 
+/**
+ * What the run's label resolution before the cook did (M9c decision 30): its Translate runs and its Assimp imports, counted
+ * once, in the first target's summary - the cook's own counters start after it (RunCook's baseline) - as is its time, the
+ * first target's seconds starting before it. A .blend's export there is work the cook's own plan did before labels-2's
+ * re-check moved it before the plan (the XF3-rq review's Codex 3).
+ */
+struct SResolved
+{
+	uint64 Translates = 0u;
+	uint64 Imports = 0u;
+};
+
 void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Result, FStringView Target, const std::filesystem::path& Output,
-	double Seconds, bool bWriter)
+	double Seconds, bool bWriter, const SResolved& Resolved = {})
 {
 	for (const SDiagnostic& problem : Result.Problems)
 	{
 		PrintProblem(Context, problem);
 	}
-	const assets::SBuildServiceCounters& builds = Result.Builds;
+	assets::SBuildServiceCounters builds = Result.Builds;
+	builds.Translated += Resolved.Translates;
+	const uint64 imports = Result.Imports + Resolved.Imports;
 	const uint64 hits = builds.DdcHits + builds.StateHits + builds.WorkerStateHits;
 	if (Result.bSucceeded)
 	{
@@ -177,7 +202,7 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 			"loose (the .frtpak container lands in M12){}",
 			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes,
 			Result.Report.CookId, builds.Builds, hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u
-			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), builds.Translated, Result.Imports,
+			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), builds.Translated, imports,
 			Result.Report.Raw.size(), Result.RawRecords, Result.Report.Excluded.size(),
 			bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
@@ -186,14 +211,24 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 		Context.Print(FString::Format("the cook for {} failed with {} problem(s) in {:.2f} s; {} is unchanged", Target, Result.Problems.size(), Seconds,
 			ToDisplayText(FString::FromPath(Output))));
 	}
-	Context.PrintJson(CJsonObject().AddString("kind", "cook").AddString("target", Target).AddBool("succeeded", Result.bSucceeded)
+	// M9c decision 41 in the text output too: FRT.bat package runs this cook without --json (Premake/tools.lua's -Run=Cook),
+	// and verify's package step checks by this line that a template's cook located and started no tool ([15], [72]).
+	{
+		const assets::SExternalToolCounters tools = assets::CExternalTools::Get().GetCounters();
+		Context.Print(FString::Format("tools: located {} started {} exports {} retries {} kills {}", tools.Locates, tools.Starts, tools.Exports,
+			tools.Retries, tools.Kills));
+	}
+	// M9c decision 41: the "tools" counters, last ("translated" was the cook's already).
+	CJsonObject summary;
+	summary.AddString("kind", "cook").AddString("target", Target).AddBool("succeeded", Result.bSucceeded)
 		.AddString("output", FString::FromPath(Output)).AddUInt("assets", Result.Report.Assets.size()).AddUInt("problems", Result.Problems.size())
 		.AddUInt("chunkFileBytes", Result.ChunkFileBytes).AddUInt("registryBytes", Result.RegistryBytes).AddString("cookId", Result.Report.CookId)
 		.AddUInt("built", builds.Builds).AddUInt("hit", hits).AddUInt("ddcHits", builds.DdcHits).AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
-		.AddUInt("translated", builds.Translated).AddUInt("imports", Result.Imports)
+		.AddUInt("translated", builds.Translated).AddUInt("imports", imports)
 		.AddUInt("retried", Result.Retried).AddUInt("raw", Result.Report.Raw.size()).AddUInt("rawRecords", Result.RawRecords)
 		.AddUInt("excluded", Result.Report.Excluded.size())
-		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0)));
+		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0));
+	Context.PrintJson(AddToolCounters(summary));
 }
 
 // What --verify's package-side check found (M8 decisions 2 and 29): the chunks it read back and the ones that differ.
@@ -304,6 +339,38 @@ assets::SCookResult CookIntoEmptyDdc (CCommandletContext& Context, const assets:
 	return result;
 }
 
+/**
+ * A service over the run's DDC - the one the run's registry reads the label index from - whose BuildState is kept in memory:
+ * --verify's label resolution when the run's service cannot be made (the XF3-rq review's Codex 1). The registry opened that DDC
+ * already, so GetBuildService fails only when the mount's BuildState cannot be opened, and --verify's cooks keep no
+ * BuildState (each runs a service of its own), so neither does the resolution before them. Its exports' DDC values and label
+ * index entries go where the run's service would put them.
+ */
+struct SStatelessService
+{
+	std::unique_ptr<assets::CDdcChunkSource> Chunks;
+	std::unique_ptr<assets::CBuildService> Service;   // declared after Chunks: destroyed before it
+};
+
+void MakeStatelessService (CCommandletContext& Context, const assets::CAssetRegistry& Registry, assets::ETarget Target, SStatelessService& Out,
+	FString& OutError)
+{
+	assets::CDerivedDataCache* const ddc = Context.GetDdc(&OutError);
+	if (ddc == nullptr)
+	{
+		return;
+	}
+	Out.Chunks = std::make_unique<assets::CDdcChunkSource>(ddc->GetRoot());
+	assets::SBuildServiceDesc desc;
+	desc.Ddc = ddc;
+	desc.Registry = &Registry;
+	desc.Pool = &Context.GetWorkerPool();
+	desc.ChunkSource = Out.Chunks.get();
+	desc.bWriter = false;
+	desc.Target = Target;
+	Out.Service = assets::CreateBuildService(desc, &OutError);
+}
+
 std::optional<assets::SCookReport> ReadReport (const std::filesystem::path& CookDir, FString& OutError)
 {
 	const std::filesystem::path file = CookDir / "Metadata" / assets::CookReportFileName.ToPath();
@@ -346,17 +413,73 @@ int32 RunCook (CCommandletContext& Context)
 	const bool bVerify = Context.HasOption("verify");
 
 	SRegistryRun run;
-	if (const int32 result = OpenRegistry(Context, "cook", {}, run); result != ExitSuccess)
+	if (const int32 result = OpenRegistry(Context, "cook", { .bDdc = true }, run); result != ExitSuccess)
 	{
 		return result;
 	}
 	const SReleaseBuildService release { Context };
+	auto start = std::chrono::steady_clock::now();   // the first target's: its summary counts the resolution (SResolved)
+	// M9c decision 30: every record whose labels wait is exported and analyzed again before any plan, through the run's
+	// service for the first target (labels are no target's); and first every record of a tool importer is analyzed again
+	// (CPendingLabels::ResolveNow; the cross-piece review's labels-2: one adopted from the snapshot whose input changed since
+	// its export waits for its labels too, though no record was pending when the run started). A run whose registry holds no
+	// record of a tool importer makes no service for it.
+	bool bToolRecords = false;
+	SResolved resolved;
+	run.View().ForEachRecord([&] (assets::SRecordId Record)
+	{
+		if (!bToolRecords)
+		{
+			const assets::SImporterDesc* const importer = assets::FindImporter(run.View().GetImporterName(Record));
+			bToolRecords = importer != nullptr && !assets::GetExternalTool(*importer).IsEmpty();
+		}
+	});
+	if (bToolRecords)
+	{
+		FString error;
+		assets::CBuildService* service = Context.GetBuildService(*run.Registry, targets->front(), &error);
+		SStatelessService own;   // destroyed at this block's end, after the resolver
+		if (service == nullptr && bVerify)
+		{
+			// --verify's cooks run services of their own, without BuildState: when the run's cannot be made (its BuildState cannot
+			// be opened), the resolution runs on a service over the run's DDC with BuildState in memory, so no --verify cooks the
+			// labels a snapshot carried past its inputs' edits (the XF3-rq review's Codex 1).
+			FString ownError;
+			MakeStatelessService(Context, *run.Registry, targets->front(), own, ownError);
+			service = own.Service.get();
+			if (service == nullptr)
+			{
+				error.AppendFormat("; nor can a service without it be made: {}", ownError);
+			}
+		}
+		if (service == nullptr)
+		{
+			// A cook without --verify makes this very service for its first target next; a label that waits needs it.
+			return Context.Fail(ExitInternalError, FString::Format("cook: {}", error));
+		}
+		const uint64 translatedBefore = service->GetCounters().Translated;
+		const uint64 importsBefore = assets::GetModelImportsCount();
+		{
+			assets::CPendingLabels labels(*run.Registry, *service);
+			(void)labels.ResolveNow();
+		}
+		resolved.Translates = service->GetCounters().Translated - translatedBefore;
+		resolved.Imports = assets::GetModelImportsCount() - importsBefore;
+		if (bVerify)
+		{
+			Context.ReleaseBuildService();   // the verify's cooks run services of their own, each over an empty DDC
+		}
+	}
 	bool bFailed = false;
+	bool bFirst = true;
 	for (const assets::ETarget target : *targets)
 	{
 		const FStringView targetName = assets::GetTargetDesc(target).Name;
 		const std::filesystem::path output = assets::GetCookedDir(root, target);
-		const auto start = std::chrono::steady_clock::now();
+		if (!std::exchange(bFirst, false))
+		{
+			start = std::chrono::steady_clock::now();
+		}
 		const auto seconds = [&start] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
 		if (!bVerify)
 		{
@@ -372,7 +495,7 @@ int32 RunCook (CCommandletContext& Context)
 			desc.OutputDir = output;
 			desc.Options = options;
 			const assets::SCookResult result = assets::RunCook(desc);
-			PrintCookResult(Context, result, targetName, output, seconds(), service->IsWriter());
+			PrintCookResult(Context, result, targetName, output, seconds(), service->IsWriter(), std::exchange(resolved, SResolved {}));
 			bFailed = bFailed || !result.bSucceeded;
 			continue;
 		}
@@ -398,7 +521,7 @@ int32 RunCook (CCommandletContext& Context)
 		}
 		if (!first.bSucceeded || !second.bSucceeded)
 		{
-			PrintCookResult(Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false);
+			PrintCookResult(Context, first.bSucceeded ? second : first, targetName, verifyDir, seconds(), false, std::exchange(resolved, SResolved {}));
 			bFailed = true;
 			continue;
 		}
@@ -463,10 +586,13 @@ int32 RunCook (CCommandletContext& Context)
 		const CJsonObject cooks[] = {
 			CJsonObject().AddUInt("translated", first.Builds.Translated).AddUInt("imports", first.Imports),
 			CJsonObject().AddUInt("translated", second.Builds.Translated).AddUInt("imports", second.Imports) };
-		Context.PrintJson(CJsonObject().AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
+		CJsonObject summary;
+		summary.AddString("kind", "verify").AddString("target", targetName).AddUInt("files", filesA.size())
 			.AddUInt("differences", differences.size()).AddString("cookId", first.Report.CookId).AddUInt("assetsChecked", check.Assets)
 			.AddUInt("chunksChecked", check.Chunks).AddObjectArray("cooks", cooks)
-			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0)));
+			.AddUInt("milliseconds", static_cast<uint64>(seconds() * 1000.0))
+			.AddUInt("translated", first.Builds.Translated + second.Builds.Translated + std::exchange(resolved, SResolved {}).Translates);
+		Context.PrintJson(AddToolCounters(summary));
 	}
 	return bFailed ? ExitProblems : ExitSuccess;
 }

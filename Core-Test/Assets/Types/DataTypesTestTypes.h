@@ -314,6 +314,17 @@ public:
 		return false;
 	}
 
+	// M9c (decision 50): no tool runs here, and the record has no Translate step.
+	assets::EInputResult RunTool (const assets::SToolRequest& /*Request*/, assets::SToolResult& /*Out*/) override
+	{
+		return assets::EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return false;
+	}
+
 	[[nodiscard]] bool HasCode (uint32 Code) const
 	{
 		for (const SDiagnostic& diagnostic : Diagnostics)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 #include <tuple>
+#include <utility>
 
 #include "Assets/ByteStream.h"
 #include "Diagnostics/Diagnostics.h"
@@ -153,10 +154,17 @@ FString WriteCookReport (const SCookReport& InReport)
 		rawBytes += asset.RawBytes;
 		storedBytes += asset.StoredBytes;
 		fileBytes += asset.FileBytes;
-		assets.push_back(CJsonObject().AddString("id", asset.Id).AddString("guid", asset.Guid).AddString("path", asset.Path)
+		CJsonObject entry;
+		entry.AddString("id", asset.Id).AddString("guid", asset.Guid).AddString("path", asset.Path)
 			.AddString("assetType", asset.AssetType).AddString("type", asset.Type).AddUInt("chunk", asset.Chunk).AddUInt("chunks", asset.Chunks)
 			.AddUInt("rawBytes", asset.RawBytes).AddUInt("storedBytes", asset.StoredBytes).AddUInt("fileBytes", asset.FileBytes)
-			.AddString("instigator", asset.Instigator).AddString("ruleSource", asset.RuleSource));
+			.AddString("instigator", asset.Instigator).AddString("ruleSource", asset.RuleSource);
+		// Only when set (M9c decision 41): a report without a tool-built asset keeps its bytes.
+		if (!asset.ToolVersion.IsEmpty())
+		{
+			entry.AddString("toolVersion", asset.ToolVersion);
+		}
+		assets.push_back(std::move(entry));
 	}
 	std::vector<CJsonObject> raw;
 	for (const SCookReportRaw& reference : report.Raw)
@@ -243,6 +251,7 @@ bool ReadCookReport (FStringView Text, SCookReport& Out, FString* OutError)
 		asset.FileBytes = ReadNumber(node, "fileBytes");
 		asset.Instigator = ReadText(node, "instigator");
 		asset.RuleSource = ReadText(node, "ruleSource");
+		asset.ToolVersion = ReadText(node, "toolVersion");   // absent: empty
 	}
 	for (const reflect::SDataChild& child : root.FindChild("raw").GetChildren())
 	{

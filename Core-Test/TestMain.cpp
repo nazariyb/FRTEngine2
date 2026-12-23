@@ -1,16 +1,19 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "TestCommon.h"
 
 #include "Assets/Types/MaterialType.h"
 #include "Assets/Types/MeshType.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Types/TextureType.h"
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
@@ -108,6 +111,41 @@ bool frt::test::RegisterChildMode (FStringView Name, FChildMain Main)
 	return true;
 }
 
+bool frt::test::RenameWithRetry (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
+{
+	constexpr uint32 Retries = 3u;
+	std::error_code ec;
+	for (uint32 attempt = 0u; attempt <= Retries; ++attempt)
+	{
+		if (attempt > 0u)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		std::filesystem::rename(From, To, ec);
+		if (!ec)
+		{
+			return true;
+		}
+		// Only the refusal is the machine's: "Access is denied" and a sharing violation (both permission_denied). Any other
+		// error - From missing, a wrong directory, a folder over a non-empty one - is the test's, said at once as it is.
+		if (ec != std::errc::permission_denied)
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format("{} could not be renamed to {}: {}", FString::FromPath(From), FString::FromPath(To),
+					FString::FromUtf8Lossy(ec.message()));
+			}
+			return false;
+		}
+	}
+	if (OutError != nullptr)
+	{
+		*OutError = FString::Format("%TEMP% refusal: {} could not be renamed to {} after {} retries: {}", FString::FromPath(From),
+			FString::FromPath(To), Retries, FString::FromUtf8Lossy(ec.message()));
+	}
+	return false;
+}
+
 std::filesystem::path frt::test::GetTestModulePath ()
 {
 	const std::filesystem::path executable = platform::GetExecutablePath();
@@ -171,5 +209,8 @@ int main (int ArgCount, char** Args)
 	::testing::InitGoogleTest(&ArgCount, Args);
 	::testing::UnitTest::GetInstance()->listeners().Append(new CTexturePoolLeakCheck());
 	::testing::UnitTest::GetInstance()->listeners().Append(new CGeometryPoolLeakCheck());
-	return RUN_ALL_TESTS();
+	const int result = RUN_ALL_TESTS();
+	// M9c [48]: the external tools' processes stop here, on the main thread, not at Core's unload (its loader lock).
+	frt::assets::CExternalTools::Get().Shutdown();
+	return result;
 }

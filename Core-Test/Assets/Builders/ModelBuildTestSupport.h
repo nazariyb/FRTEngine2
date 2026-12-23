@@ -426,6 +426,17 @@ public:
 		return false;
 	}
 
+	// M9c (decision 50): no tool runs here; the glTF record has a Translate step, whose intermediate its steps read.
+	assets::EInputResult RunTool (const assets::SToolRequest& /*Request*/, assets::SToolResult& /*Out*/) override
+	{
+		return assets::EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return true;
+	}
+
 	FString DescribeDiagnostics () const
 	{
 		FString text;

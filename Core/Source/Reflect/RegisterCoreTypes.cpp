@@ -14,7 +14,8 @@
  * Core's reflected types (design §6.2, M5 decision 9), registered once by CEngine::StartUp (and Core-Test's main) before
  * any module registers, in this order: the builtin scalars, the custom value types, frt.DataTable, the import-facts
  * types, then the asset types (assets::RegisterCoreAssetTypes), then the importers' settings types
- * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums). M7's
+ * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums, then
+ * M9c's frt.BlenderSettings). M7's
  * frt.Material groups and frt.AlphaMode cannot come last, though M7 decision 2 asked for that so that no TypeId would move:
  * a struct registers the closure of its field types with it (CTypeRegistry::RegisterCore), so they take the TypeIds right
  * after frt.Material's own, and every Core type registered after frt.Material - frt.InputActionMap, frt.InputAction, the
@@ -48,7 +49,9 @@ struct STextureFacts
 	std::optional<bool> HasAlpha;
 };
 
-// Counts summed over the glTF file's accessors.
+// Counts summed over the glTF file's accessors. BlenderVersion (M9c decision 35, appended so no tag key's index moves): the
+// Blender version that saved a .blend ("5.1", "2.79"), from its header, a Name tag; a glTF record has none. It is an FString,
+// as SInputActionFacts' ValueType is: meta::TagAsName takes no std::optional, and a tag nobody recorded is absent anyway.
 struct SModelFacts
 {
 	std::optional<int64> MeshCount;
@@ -56,6 +59,7 @@ struct SModelFacts
 	std::optional<int64> ImageCount;
 	std::optional<int64> VertexCount;
 	std::optional<int64> TriangleCount;
+	FString BlenderVersion;
 };
 
 struct SMeshFacts
@@ -106,6 +110,7 @@ FRT_REFLECT_STRUCT(frt::reflect::core_facts::SModelFacts)
 	FRT_FIELD(ImageCount, meta::Searchable)
 	FRT_FIELD(VertexCount, meta::Searchable)
 	FRT_FIELD(TriangleCount, meta::Searchable)
+	FRT_FIELD(BlenderVersion, meta::Searchable, meta::TagAsName)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::reflect::core_facts::SMeshFacts)

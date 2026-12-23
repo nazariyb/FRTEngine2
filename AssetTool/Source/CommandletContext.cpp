@@ -1,5 +1,6 @@
 #include "Commandlet.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <span>
@@ -9,6 +10,8 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolBridge.h"
 #include "Config/Config.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
@@ -186,12 +189,11 @@ std::optional<FString> FindUnknownOption (std::span<const FString> CommandLine, 
 }
 
 
-// The run's build service and what it was made with (GetBuildService), destroyed service first.
+// The run's build service and what it was made with (GetBuildService), destroyed service first; the DDC is the context's.
 struct CCommandletContext::SBuildRun
 {
 	const assets::CAssetRegistry* Registry = nullptr;
 	assets::ETarget Target = assets::ETarget::Win64_D3D12;
-	assets::CDerivedDataCache Ddc;
 	std::unique_ptr<assets::CDdcChunkSource> ChunkSource;
 	std::unique_ptr<assets::CBuildService> Service;
 
@@ -207,6 +209,56 @@ CCommandletContext::CCommandletContext () = default;
 CCommandletContext::~CCommandletContext ()
 {
 	ReleaseBuildService();
+	// M9c (§13.1): the tools stop at exit, once no build service can ask them.
+	if (bToolsConfigured)
+	{
+		assets::CExternalTools::Get().Shutdown();
+	}
+	Ddc.reset();
+}
+
+assets::CDerivedDataCache* CCommandletContext::GetDdc (FString* OutError)
+{
+	if (Ddc)
+	{
+		return Ddc.get();
+	}
+	auto ddc = std::make_unique<assets::CDerivedDataCache>();
+	FString error;
+	if (!ddc->OpenDefault(Config, &error))
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString::Format("the derived-data cache cannot be opened: {}", error);
+		}
+		return nullptr;
+	}
+	Ddc = std::move(ddc);
+	return Ddc.get();
+}
+
+void CCommandletContext::ConfigureTools ()
+{
+	if (bToolsConfigured || Config == nullptr)
+	{
+		return;
+	}
+	bToolsConfigured = true;
+	assets::SToolSettings tools;
+	tools.BlenderExe = Config->Get("Tools", "BlenderExe", FStringView());
+	tools.BlenderProcesses = (std::max)(Config->Get("Tools", "BlenderProcesses", tools.BlenderProcesses), 1u);
+	tools.IdleExitSec = Config->Get("Tools", "ToolIdleExitSec", tools.IdleExitSec);
+	tools.TimeoutSec = Config->Get("Tools", "ToolTimeoutSec", tools.TimeoutSec);
+	assets::ValidateToolTimeSettings(tools);
+	tools.DdcRoot = assets::CDerivedDataCache::GetDefaultRoot(Config);
+	assets::CExternalTools::Get().Configure(tools);
+}
+
+CJsonObject& AddToolCounters (CJsonObject& Summary)
+{
+	const assets::SExternalToolCounters tools = assets::CExternalTools::Get().GetCounters();
+	return Summary.AddObject("tools", CJsonObject().AddUInt("located", tools.Locates)
+		.AddUInt("started", tools.Starts).AddUInt("exports", tools.Exports).AddUInt("retries", tools.Retries).AddUInt("kills", tools.Kills));
 }
 
 assets::CBuildService* CCommandletContext::GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError)
@@ -220,17 +272,18 @@ assets::CBuildService* CCommandletContext::GetBuildService (const assets::CAsset
 	run->Registry = &Registry;
 	run->Target = Target;
 	FString error;
-	if (!run->Ddc.OpenDefault(Config, &error))
+	assets::CDerivedDataCache* const ddc = GetDdc(&error);
+	if (ddc == nullptr)
 	{
 		if (OutError != nullptr)
 		{
-			*OutError = FString::Format("the derived-data cache cannot be opened: {}", error);
+			*OutError = std::move(error);
 		}
 		return nullptr;
 	}
-	run->ChunkSource = std::make_unique<assets::CDdcChunkSource>(run->Ddc.GetRoot());
+	run->ChunkSource = std::make_unique<assets::CDdcChunkSource>(ddc->GetRoot());
 	assets::SBuildServiceDesc desc;
-	desc.Ddc = &run->Ddc;
+	desc.Ddc = ddc;
 	desc.Registry = &Registry;
 	desc.Pool = WorkerPool;
 	desc.ChunkSource = run->ChunkSource.get();

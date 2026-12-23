@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 #include "Asserts.h"
@@ -27,10 +28,16 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/RecordBuildPlan.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Targets.h"
+#include "Assets/Tools/ExternalTool.h"
+#include "Assets/Tools/ExternalTools.h"
+#include "Assets/Tools/ToolLabelIndex.h"
+#include "Containers/StringMap.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
@@ -159,6 +166,107 @@ FString MakeUpstreamInputName (SAssetId64 Id, bool bTranslate, FStringView Value
 	return FString::Format("{}{}/{}", bTranslate ? "I:" : "", ToHex64(Id.Value), Value);
 }
 
+// ---------------- External tools (M9c decisions 16-18, 22-24) ----------------
+
+// The admission class of the steps that run the external tool Tool (decision 17: at most its SToolStatus::ProcessLimit at
+// once, so at most that many workers are ever blocked in it), and the one class of every builder that is not thread-safe
+// (SAssetBuilderInfo::bThreadSafe false: one step at a time).
+FString MakeToolAdmissionClass (FStringView Tool)
+{
+	return FString::Format("tool:{}", Tool);
+}
+
+constexpr FStringLiteral SerialAdmissionClass = "serial";
+
+// What a tool step's KeyBlob holds of its tool (decision 23, MakeKeyBlob): the code list's name and the identity it keys with.
+struct SToolKey
+{
+	FStringView Name;
+	const SToolIdentity* Identity = nullptr;
+};
+
+// The identity a key holds and the one a result came from are the same tool (decision 16): its version string, its script's
+// hash and its bridge's version - never where the executable was found.
+bool IsSameToolIdentity (const SToolIdentity& A, const SToolIdentity& B) noexcept
+{
+	return A.Version == B.Version && A.ScriptHash == B.ScriptHash && A.BridgeVersion == B.BridgeVersion;
+}
+
+// The tool's verdict line (decision 24): "<Name> <Version>", its whole identity string.
+FString MakeToolVerdict (FStringView Tool, const SToolIdentity& Identity)
+{
+	return FString::Format("{} {}", Tool, Identity.Version);
+}
+
+// How long a hard cancel of the tool requests (M9c decision 18: Quiesce's, a module barrier's) aborts one that is still
+// counted in flight before an error says so; it goes on aborting until none is (CBuildService::SImpl::AbortToolRequests). An
+// aborted Run returns at once, so only a request that does not end at its abort is still counted then.
+// SetToolAbortWarningForTest.
+constexpr double DefaultToolAbortWarningSeconds = 5.0;
+
+// FILETIME ticks (100 ns since 1601-01-01 UTC) of 1970-01-01 UTC: the export script's os.stat counts st_mtime_ns from there.
+constexpr int64 UnixEpochFileTime = 116444736000000000ll;
+
+// Whether a read's stamp is the stat the tool reported for the file before it read it (SToolInput: os.stat's st_size,
+// st_mtime_ns and st_ino, the low 64 bits of the file id - SFileIdentity's bytes 8 to 15, little-endian).
+bool IsReportedStat (const SBuildFileStamp& Stamp, const SToolInput& Input) noexcept
+{
+	uint64 index = 0u;
+	std::memcpy(&index, Stamp.Identity.Bytes + 8u, sizeof(index));
+	return Input.bExists && Stamp.Size == Input.Size && Stamp.LastWriteTime == Input.LastWriteTimeNs / 100 + UnixEpochFileTime
+		&& index == Input.FileIndex;
+}
+
+bool IsSameStat (const platform::SFileStat& A, const platform::SFileStat& B) noexcept
+{
+	return A.Size == B.Size && A.LastWriteTime == B.LastWriteTime && std::memcmp(A.Identity.Bytes, B.Identity.Bytes, sizeof(A.Identity.Bytes)) == 0;
+}
+
+/**
+ * The mount path of a path an external tool reported (decision 22's steps 1-3): its listed spelling (platform::
+ * GetListedSpelling: normalized, each segment as its parent's listing spells it - an 8.3 alias becomes its long name), then
+ * CMountTable::ToMountPath, the one mapper. A mount root spelled otherwise than its directories list it - an 8.3 alias in it,
+ * as a project opened through a short path has, or a %TEMP% that is one - holds no listed path, while the tool reports what
+ * it found relative to the file it opened in the root's own spelling. So a path no root holds is matched against each root's
+ * listed spelling (ListedRoots, listed once, on the first such path) and handed to ToMountPath below the root as the mount
+ * table spells it, its segments below the root as listed. nullopt: in no mount (IMP012).
+ */
+std::optional<FString> MapToolReportedPath (const CMountTable& Mounts, const std::filesystem::path& Reported, std::vector<std::filesystem::path>& ListedRoots)
+{
+	const std::filesystem::path listed = platform::GetListedSpelling(Reported);
+	if (std::optional<FString> mountPath = Mounts.ToMountPath(listed))
+	{
+		return mountPath;
+	}
+	const std::span<const SMount> mounts = Mounts.GetMounts();
+	if (ListedRoots.size() != mounts.size())
+	{
+		ListedRoots.clear();
+		for (const SMount& mount : mounts)
+		{
+			ListedRoots.push_back(platform::GetListedSpelling(mount.ContentDir));
+		}
+	}
+	const SMount* best = nullptr;
+	FString bestRelative;
+	size_t bestLength = 0u;
+	for (size_t i = 0u; i < mounts.size(); ++i)
+	{
+		std::optional<FString> relative = platform::GetRelativePath(listed, ListedRoots[i]);
+		if (relative && (best == nullptr || ListedRoots[i].native().size() > bestLength))   // the longest root, as FindContaining
+		{
+			best = &mounts[i];
+			bestRelative = std::move(*relative);
+			bestLength = ListedRoots[i].native().size();
+		}
+	}
+	if (best == nullptr)
+	{
+		return std::nullopt;
+	}
+	return Mounts.ToMountPath(bestRelative.IsEmpty() ? best->ContentDir : best->ContentDir / bestRelative.ToPath());
+}
+
 // The DDC bucket of every Translate step's values (§7.1).
 constexpr FStringLiteral IntermediateBucket = "Intermediate";
 // A discovered input "Remap" <label> (M9a decision 16): what GetSubAssetRemap answered for the label - the target's id (the zero
@@ -232,7 +340,8 @@ struct SKeyParts
 	FString TargetRhi;
 	FString TargetName;
 	FString Label;
-	FString Folder;                     // a Translate step's: its source's folder, as a mount path (see MakeKeyBlob)
+	FString Path;                       // a Translate step's: its source's mount path (see MakeKeyBlob)
+	SAssetId64 DeclaredRecord;          // a step fed by its record's Translate step: that record (see MakeKeyBlob)
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
@@ -248,6 +357,35 @@ struct SDeclaredValue
 	hash::SContentHash Hash;
 	uint64 Size = 0u;
 };
+
+/**
+ * Whether the step labelled StepLabel keys its record's Translate value ValueName (a Declared value): the values its builder
+ * reads, so early cutoff holds per value (§7.4 "keys the Translate values it reads"; M9c decision 25; the cross-piece review's
+ * texture-2). Before M9c a Translate step wrote one value; a model's now writes `Intermediate`, one `Image:<x>` per embedded
+ * image (decision 46) and, for a tool, `Labels` (decision 27), and keying every step on all of them rebuilt every mesh,
+ * material and texture of a model for one repainted image, and every embedded texture for one moved vertex.
+ * - An embedded image's Texture step (`image:<x>`) reads `Image:<x>` alone: the translated image names the space it builds
+ *   in (TranslatedImage.h), so the intermediate is none of its input.
+ * - Every other step - a model's main asset, its meshes and materials, a Krita texture and its variants (`Image`) - reads
+ *   every value but the embedded images (`Image:<...>`) and the label table (`Labels`, which no builder reads).
+ * The key is made before the builder runs, so this decides by the step. A value a builder reads past it is still checked:
+ * GetIntermediate records it as the step's Upstream input, which judges a recorded entry. Both key paths filter alike - the
+ * worker's (CStepRunner::ReadDeclared) and the main thread's (DeclaredFromEntry) - in the record's value order.
+ */
+// The Translate value most steps of a model or a table are fed by: ModelIntermediateValue (Builders/ModelIntermediate.h), the
+// CSV importer's tree (MakeKeyBlob's Declared: a step that keys it needs no record of its own in its key).
+constexpr FStringLiteral TranslateIntermediateName = "Intermediate";
+
+[[nodiscard]] bool IsDeclaredValue (FStringView StepLabel, FStringView ValueName) noexcept
+{
+	constexpr FStringView EmbeddedImageLabel = "image:";
+	constexpr FStringView ImageValuePrefix = "Image:";   // MakeImageValueName's (TranslatedImage.h): "Image" and the label
+	if (StepLabel.StartsWith(EmbeddedImageLabel))
+	{
+		return ValueName.StartsWith(ImageValuePrefix) && ValueName.RightChop(ImageValuePrefix.Len()) == StepLabel.RightChop(EmbeddedImageLabel.Len());
+	}
+	return !ValueName.StartsWith(ImageValuePrefix) && ValueName != FStringView(ToolLabelsValueName);
+}
 
 // ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
 
@@ -307,8 +445,9 @@ bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
 /**
  * The bytes of the KeyBlob's root field Name when it is a record (a nested Record's encoding: its field count, then its
  * fields), as a view into Blob; nullopt when Blob has no such record or does not parse. The one reader of a KeyBlob's
- * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47): the fast path takes a recorded
- * entry's "Settings" record with it (decision 25), and MakeKeyBlob finds where that record goes.
+ * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47), with FindKeyRecordString below for a
+ * field of the record it finds: the fast path takes a recorded entry's "Settings" record with it (decision 25), MakeKeyBlob
+ * finds where that record goes, and the cook report reads the "Tool" record's version (M9c decision 41).
  */
 std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
 {
@@ -335,6 +474,42 @@ std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> 
 			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
 		{
 			return Blob.subspan(start, reader.GetPosition() - start);
+		}
+	}
+	return std::nullopt;
+}
+
+// The text of the Str field Name in a record FindKeyBlobRecord gave (its field count, then its fields); nullopt when the
+// record has no such field or does not parse (CBuildService::GetTranslateToolVersion's "Version", M9c decision 41).
+std::optional<FString> FindKeyRecordString (std::span<const uint8> Record, FStringView Name)
+{
+	CByteReader reader(Record);
+	uint64 count = 0u;
+	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	{
+		return std::nullopt;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!reader.ReadU8(type) || !reader.ReadSized(name))
+		{
+			return std::nullopt;
+		}
+		if (type == static_cast<uint8>(EKeyFieldType::Str)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			std::span<const uint8> text;
+			if (!reader.ReadSized(text))
+			{
+				return std::nullopt;
+			}
+			return FString(FStringView(reinterpret_cast<const char*>(text.data()), static_cast<uint32>(text.size())));
+		}
+		if (!SkipKeyValue(reader, type, 1u))
+		{
+			return std::nullopt;
 		}
 	}
 	return std::nullopt;
@@ -420,25 +595,42 @@ void WriteResolvedSettings (const SResolvedSettings& Settings, CKeyWriter& Key)
  * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
  *
  * Declared (M9a decision 12; §7.4 "Declared ... StaticUpstreams"): for a step of a record with a Translate step, which keys
- * no source, the Translate step's values by output hash, as "Declared" { "Translate:<value>": { Hash, Size } }. So the
- * step's StaticKey follows the content it is fed by: the steps of two models differ in it (each its own DDC manifest, not
- * one per builder and label that every model with default settings would share, with only 4 input sets kept), and a
- * source edit that leaves the intermediate's bytes as they were leaves it as it was (early cutoff).
+ * no source, the Translate step's values it reads (IsDeclaredValue: the cross-piece review's texture-2) by output hash, as
+ * "Declared" { "Translate:<value>": { Hash, Size } }. So the step's StaticKey follows the content it is fed by, and a
+ * source edit that leaves those bytes as they were leaves it as it was (early cutoff). The steps of two models differ in
+ * it - each its own DDC manifest, not one per builder and label that every model with default settings would share, with
+ * only 4 input sets kept, each naming its own record's Translate step as the Upstream input it was judged by - through the
+ * intermediate, which names its model; a step that keys no "Intermediate" (an embedded image's Texture step, `image:<x>`,
+ * which reads its `Image:<x>` alone; a layered image's steps, whose Translate writes `Image` alone) has its record's id64
+ * in the record instead, as "Record" (Parts.DeclaredRecord; the XF3 review's plan lens 1), so the same image in two
+ * records - a kit's shared atlas, a library's material composed into each .blend that links it, a copied .kra - keeps a
+ * manifest per record rather than evicting the other's input sets from one.
  *
- * Folder (a Translate step's; S1 amendment, I9's finding B1): the mount path of its source's folder (GetMountPathParent,
- * the rule Translate resolves by). What a Translate step reads and probes is named relative to its source (a glTF's
- * buffers and images), and Model.Gltf's intermediate stores the probed textures' mount paths (decisions 13, 15), so its
- * output follows its folder. Without the folder two byte-identical sources in two folders shared one StaticKey, and the
- * DDC's manifest, which judges each recorded input by its mount path (the first folder's buffer, unchanged), served the
- * first's intermediate to the second. A path in a KeyBlob, against §7.4's "Never in a key: paths", for the reason Label
- * is in one: content of the step, not identity; the companions' content would not do, as the stored mount paths differ
- * between folders whose files are byte-identical. A mount path is the same on every machine and checkout ("/Engine",
- * "/Project" or "/Plugin.<Name>", then the on-disk spelling EnumerateDirectory gives, '/' separated: RegistryTypes.h),
- * never a disk path; a source moved to another folder translates again once.
+ * Path (a Translate step's; S1 amendment, I9's finding B1; M9c's G fix pass): the mount path of its source. What a
+ * Translate step reads and probes is named relative to its source's folder (a glTF's buffers and images), and Model.Gltf's
+ * intermediate stores the probed textures' mount paths (decisions 13, 15), so its output follows its folder; since M9c
+ * (decision 47, FRMI v2) an embedded image's slot names the model's own mount path, so it follows its file's name too.
+ * Without the folder two byte-identical sources in two folders shared one StaticKey, and the DDC's manifest, which judges
+ * each recorded input by its mount path (the first folder's buffer, unchanged), served the first's intermediate to the
+ * second; with the folder alone two byte-identical .glb files in one folder (a copy beside its original) did, and a file
+ * renamed in its folder kept the intermediate naming its old name, its materials then naming the other file's embedded
+ * images or none. A path in a KeyBlob, against §7.4's "Never in a key: paths", for the reason Label is in one: content of
+ * the step, not identity; the companions' content would not do, as the stored mount paths differ between files that are
+ * byte-identical. A mount path is the same on every machine and checkout ("/Engine", "/Project" or "/Plugin.<Name>", then
+ * the on-disk spelling EnumerateDirectory gives, '/' separated: RegistryTypes.h), never a disk path; a source renamed or
+ * moved translates again once.
+ *
+ * Tool (a Translate step whose importer names an external tool; M9c decision 23): after the settings record, "Tool" { Name,
+ * Version, Host, ScriptHash, BridgeVersion } - the code list's name, the identity's version string (decision 16), the host
+ * platform (GetTargetDesc(GetCurrentTarget()).Platform: the tool's output is not proven identical across operating systems),
+ * the export script's hash and the bridge's constant. So the key moves with the tool's version, its script or the bridge's
+ * command line, environment and protocol, and never with the executable's path, the export directory or the process count.
+ * Not in the row's GUID: the tool's version changes per machine at run time (§7.3).
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder* Builder, const SResolvedSettings& Settings,
 	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError,
-	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt, std::span<const SDeclaredValue> Declared = {})
+	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt, std::span<const SDeclaredValue> Declared = {},
+	const SToolKey* Tool = nullptr)
 {
 	CKeyWriter key;
 	bool bDiscriminators = false;
@@ -510,6 +702,16 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 		}
 	}
 	key.EndRecord();
+	if (Tool != nullptr && Tool->Identity != nullptr)
+	{
+		key.BeginRecord("Tool");
+		key.WriteStr("Name", Tool->Name);
+		key.WriteStr("Version", Tool->Identity->Version);
+		key.WriteStr("Host", GetTargetDesc(GetCurrentTarget()).Platform);
+		key.WriteHash160("ScriptHash", Tool->Identity->ScriptHash);
+		key.WriteGuid("BridgeVersion", Tool->Identity->BridgeVersion);
+		key.EndRecord();
+	}
 	if (SourceHash != nullptr)
 	{
 		key.BeginRecord("Source");
@@ -519,11 +721,17 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	}
 	if (Parts.bTranslate)
 	{
-		key.WriteStr("Folder", Parts.Folder);   // where its source's relative names resolve (above)
+		key.WriteStr("Path", Parts.Path);   // where its source's relative names resolve, and the file its output may name (above)
 	}
-	if (!Declared.empty())
+	const bool bKeysRecord = Parts.DeclaredRecord.IsValid() && std::none_of(Declared.begin(), Declared.end(),
+		[] (const SDeclaredValue& Value) { return Value.Name.View() == FStringView(TranslateIntermediateName); });
+	if (!Declared.empty() || bKeysRecord)
 	{
 		key.BeginRecord("Declared");
+		if (bKeysRecord)
+		{
+			key.WriteU64("Record", Parts.DeclaredRecord.Value);
+		}
 		for (const SDeclaredValue& value : Declared)
 		{
 			key.BeginRecord(FString::Format("Translate:{}", value.Name).View());
@@ -711,6 +919,14 @@ struct SStepPlan
 	const IAssetBuilder* Builder = nullptr;      // null for a Translate step
 	// M9a (decision 12): a Translate step's importer, whose Translate runs in place of a builder; null for a builder's step.
 	const IAssetImporter* Translator = nullptr;
+	// M9c (decisions 17, 22-24): the external tool a Translate step's importer runs (GetExternalTool), empty for every other
+	// step - a tool step's key holds the tool's identity, it is admitted through the tool's class, and RunTool answers it -
+	// and the service's count of tool requests in flight and hard-cancel gate (CBuildService::Quiesce, decision 18), and its
+	// hold of tool requests while a module barrier runs (log decision 32).
+	FString ToolName;
+	std::atomic<uint32>* ToolsInFlight = nullptr;
+	std::atomic<bool>* ToolsAborted = nullptr;
+	std::atomic<bool>* ToolsHeld = nullptr;
 	SAssetBuilderInfo BuilderInfo;               // a Translate step's: Facet None, Store, deterministic (no name: BuilderName)
 	FString BuilderName;                         // the builder's name, or the Translate step's TranslateBuilder
 	SKeyParts KeyParts;
@@ -759,6 +975,7 @@ struct SStepPlan
 	hash::SContentHash DeleteKey;
 	bool bCrashed = false;
 	std::optional<hash::SContentHash> CrashedKey;
+	FString CrashedWhy;                  // a tool step's crash this session (M9c decision 18): what its refusal says again
 	float VerifyPercent = 0.0f;
 	std::shared_ptr<const reflect::CDataTree> TransientTree;
 	uint64 Revision = 0u;
@@ -788,6 +1005,15 @@ struct SStepOutcome
 	// The stored upstream outputs this run found unreadable (GetUpstream; also in the service's CDamagedUpstreams, which any
 	// failed commit may take first): its failed request runs again for them (CommitStore, M8 decision 2).
 	std::vector<SDamagedUpstream> DamagedUpstreams;
+	// M9c, a tool step's (decisions 16, 18, 29): the identity its key holds; its request ended two processes (the session's
+	// Crashed entry, with ToolCrash's lines) or a hard cancel ended it (nothing is committed); and, once it succeeded, the
+	// label index's record and its key, written when it commits (CommitUpstreamRuns).
+	std::optional<SToolIdentity> KeyedTool;
+	bool bToolCrashed = false;
+	FString ToolCrash;
+	bool bToolAborted = false;
+	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;   // with Labels: the source's stat their key holds
 };
 
 struct SStepRun
@@ -816,9 +1042,16 @@ struct SUpstreamCommit
 	bool bVerifyMismatch = false;       // ... and the values differed (BUILD002, the last of Entry's diagnostics)
 	bool bDeterminismMismatch = false;  // a determinism check's two builds differed ("D:I:")
 	// The scheduler cancelled it (its run may have gone on to its end: Translate polls no cancel): its result is discarded,
-	// as a cancelled request's is (CommitStore), and only the Translate runs it made are counted.
+	// as a cancelled request's is (CommitStore), and only the Translate runs it made are counted - but a tool step that ran
+	// to its end and succeeded commits (M9c decision 18: its output is valid for its key, and its export cost a tool run).
 	bool bCancelled = false;
 	std::vector<FString> Diagnostics;   // the run's result's
+	// M9c, a tool step's: SStepOutcome's.
+	bool bToolCrashed = false;
+	FString ToolCrash;
+	bool bToolAborted = false;
+	std::optional<std::pair<hash::SContentHash, SToolLabelRecord>> Labels;
+	std::optional<platform::SFileStat> LabelSource;
 };
 
 /**
@@ -848,6 +1081,78 @@ private:
 
 
 // ---------------- The build context ----------------
+
+// Why RunTool's re-check discarded a result (M9c decision 22): the source or an input changed while the tool ran (the
+// determinism check's "changed while checked"), or the result came from another identity than the one the step's key holds
+// (the check's void).
+enum class EToolDiscard : uint8
+{
+	None,
+	Changed,
+	Identity,
+};
+
+// What RunTool did in a run of a step (its runner reads it after the build).
+struct SToolRun
+{
+	bool bAsked = false;                     // a request was sent and answered (Ok or not)
+	EToolDiscard Discard = EToolDiscard::None;
+	bool bCrashed = false;                   // the request ended two processes (decision 18)
+	FString CrashWhy;
+	bool bAborted = false;                   // a hard cancel ended it, or the gate refused it (Quiesce, decision 18)
+	bool bUnavailable = false;               // the tool could not start (IMP010, decision 18): the tool's failure, not the file's
+	std::optional<SToolIdentity> Identity;   // the identity of the process that answered
+};
+
+// How a run asks its tool (the determinism check, decision 24): its first build asks for the tool's warm-up
+// (SToolRequest::bWarmUpIfFresh: a process that has served nothing exports the same source once first, dropped), and its
+// second runs in a fresh process.
+struct SToolRunOptions
+{
+	bool bWarmUp = false;
+	bool bFreshProcess = false;
+};
+
+// Whether a request reached the tool (decision 18): it was sent (Run answered); the hard cancel's gate was closed (Quiesce's
+// window ended) or a Run answered Cancelled (an abort); or the step was cancelled before it was sent (a soft cancel).
+enum class ESent : uint8
+{
+	Sent,
+	Aborted,
+	Cancelled,
+};
+
+/**
+ * A tool request in flight (decision 18), counted in the service's ToolsInFlight for its scope: Quiesce's window waits for the
+ * count, and its hard cancel aborts while it is not 0. Counted before the gate is looked at, as Quiesce closes the gate before
+ * it reads the count, so a request either finds the gate closed or is counted while Quiesce aborts.
+ */
+class CToolsInFlight
+{
+public:
+	explicit CToolsInFlight (std::atomic<uint32>* InCount) noexcept
+		: Count(InCount)
+	{
+		if (Count != nullptr)
+		{
+			Count->fetch_add(1u, std::memory_order_seq_cst);
+		}
+	}
+
+	~CToolsInFlight ()
+	{
+		if (Count != nullptr)
+		{
+			Count->fetch_sub(1u, std::memory_order_seq_cst);
+		}
+	}
+
+	CToolsInFlight (const CToolsInFlight&) = delete;
+	CToolsInFlight& operator= (const CToolsInFlight&) = delete;
+
+private:
+	std::atomic<uint32>* Count;
+};
 
 /**
  * What a Build:Path input names, through View, the one resolution ResolvePath records and both currency checks repeat:
@@ -1313,6 +1618,261 @@ public:
 		return Out.IsValid();
 	}
 
+	/**
+	 * M9c decision 22 (§7.3 "External tools run only in Translate", §7.12): runs the step's external tool for its source.
+	 * - Refused - Missing, BUILD001 - outside a Translate step, and for a step whose importer names no external tool or
+	 *   another one than Request's (GetExternalTool; a game module's importer names none: tools come from Core's code list).
+	 *   The first two read neither argument: a game module's builder may hold SToolRequest and SToolResult of another layout
+	 *   (the tool types are Core's, and not pinned: M9c decision 50), so its request is refused from the plan alone; only an
+	 *   importer that names a tool - one of Core's - has its arguments read.
+	 * - Before sending: the source's stat is the one the runner took when it read the source (SourceStat), and every input
+	 *   the step's last BuildState entry recorded (its FileStamps) is statted now.
+	 * - CExternalTools::Run, with the request's Source filled (absolute), and bFreshProcess and bWarmUpIfFresh as the
+	 *   determinism check asks (decision 24: its first build sets bWarmUpIfFresh, so a process that has served nothing
+	 *   exports the source once first and drops it - the tool's own warm-up, in the process that answers - and its second
+	 *   sets bFreshProcess). Right before the Run (decision 18): no request is sent once Quiesce closed the gate (a hard
+	 *   cancel), nor for a step the scheduler cancelled meanwhile (a soft cancel: a queued tool step never reaches the tool).
+	 *   The tool's log for the request (a warm-up says so there) is an info diagnostic of the step, each of its warnings a
+	 *   warning diagnostic.
+	 * - Every path the result reports is mapped once, here: normalized, its listed spelling (platform::GetListedSpelling), then
+	 *   CMountTable::ToMountPath - below a mount root spelled with an 8.3 alias, through that root's own listed spelling
+	 *   (MapToolReportedPath). One outside every mount is IMP012 (decision 32), with its two fixes, and the step fails.
+	 * - Two input kinds: a pass-through image's source is not read here (the Translate's resolver records it as a Build:Path
+	 *   input, ResolvePath, as Model.Gltf's slot textures), and neither is a reported input at the same path; every other
+	 *   reported input is read through ReadInputFile - a Build:File discovered input with its stamp, a missing one an absent
+	 *   input, so creating it rebuilds.
+	 * - The re-check: the result is discarded (Failed, nothing reported; the runner plans the step again, and a second
+	 *   consecutive discard fails it) when the source's stat after the run differs from SourceStat, when an input's read
+	 *   stamp differs from the stat the tool reported (taken before it read the file) or from its pre-send stat, or when
+	 *   the result's identity differs from the one the step's key holds (decision 16).
+	 * - A crash (both processes, decision 18) fails with the tool's last lines, and the commit enters the step in the
+	 *   session's Crashed map; a tool that cannot start fails with IMP010 (DescribeToolUnavailable), which BuildState does
+	 *   not keep (the tool's failure, not the file's: Reconfigure or the next start tries again); a hard cancel
+	 *   (CExternalTools::AbortRunning) fails with nothing reported, and the run commits nothing.
+	 * Ok with Out filled, the mount paths set.
+	 */
+	EInputResult RunTool (const SToolRequest& Request, SToolResult& Out) override
+	{
+		if (Plan.Translator == nullptr || Plan.ToolName.IsEmpty())
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = Plan.Translator == nullptr
+				? FString::Format("the {} step asked to run an external tool: only an importer's Translate step runs one", Plan.BuilderName)
+				: FString::Format("the {} step asked to run an external tool: its importer {} names no external tool (tools come from Core's "
+					"code list)", Plan.BuilderName, Plan.ImporterName);
+			Report(diagnostic);
+			return EInputResult::Missing;
+		}
+		Out = SToolResult {};
+		if (!SStringEqualIgnoreCase()(FStringView(Request.Tool), Plan.ToolName.View()))
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Code = Build001;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("the {} step asked to run the external tool '{}': its importer {} runs '{}'", Plan.BuilderName,
+				Request.Tool, Plan.ImporterName, Plan.ToolName);
+			Report(diagnostic);
+			return EInputResult::Missing;
+		}
+		if (KeyedTool == nullptr)
+		{
+			return EInputResult::Failed;   // not keyed with a tool (no tool step runs so)
+		}
+
+		// The pre-send stats of the inputs the step's last entry recorded.
+		std::map<FString, std::optional<platform::SFileStat>> preSend;
+		if (Plan.Previous)
+		{
+			for (const SBuildFileStamp& stamp : Plan.Previous->FileStamps)
+			{
+				const std::optional<std::filesystem::path> path = Plan.Mounts != nullptr ? Plan.Mounts->FromMountPath(stamp.Name) : std::nullopt;
+				preSend[stamp.Name] = path ? platform::Stat(*path) : std::nullopt;
+			}
+		}
+
+		SToolRequest request = Request;
+		request.Source = FString::FromPath(Plan.SourcePath);
+		request.bFreshProcess = ToolOptions.bFreshProcess;
+		request.bWarmUpIfFresh = ToolOptions.bWarmUp;
+		CExternalTools& tools = CExternalTools::Get();
+		EBuildResult result = EBuildResult::Failed;
+		ESent sent = ESent::Sent;
+		{
+			// Decision 18's hard cancel: counted in flight while a request may be sent or answered, so Quiesce's window waits for
+			// it and its abort reaches it (Quiesce repeats the abort while any is counted: a Run that was not blocked yet when
+			// one came is caught by the next); and the gate, with the step's own cancel, looked at right before the Run.
+			const CToolsInFlight inFlight(Plan.ToolsInFlight);
+			sent = SendTool(tools, request, Out, result);
+			Tool.bAsked = sent == ESent::Sent;
+		}
+		if (sent == ESent::Cancelled)
+		{
+			return EInputResult::Failed;   // cancelled before it was sent: nothing reported (the run's result is discarded)
+		}
+		if (!Out.Identity.Version.IsEmpty())
+		{
+			Tool.Identity = Out.Identity;
+		}
+		if (!Out.Log.IsEmpty())
+		{
+			ReportInfo(FString::Format("{} log for {}:\n{}", Plan.ToolName, Plan.FileMountPath, Out.Log));
+		}
+		if (sent == ESent::Aborted || result == EBuildResult::Cancelled)
+		{
+			Tool.bAborted = true;   // a hard cancel: nothing reported, nothing committed
+			return EInputResult::Failed;
+		}
+		if (result != EBuildResult::Ok)
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			const SToolStatus status = tools.GetStatus(Plan.ToolName);
+			if (Out.bCrashed)
+			{
+				Tool.bCrashed = true;
+				Tool.CrashWhy = FString::Format("{} crashed while it exported {}, and so did the fresh process it was retried in: retry it (assets "
+					"build --retry, the Loaded assets window's Retry) or change its source; the tool's last lines:\n{}", Plan.ToolName,
+					Plan.FileMountPath, Out.Log);
+				diagnostic.Message = Tool.CrashWhy;
+			}
+			else if (!status.bAvailable)
+			{
+				Tool.bUnavailable = true;
+				diagnostic.Code = Imp010;
+				diagnostic.Message = DescribeToolUnavailable(status);
+			}
+			else
+			{
+				diagnostic.Message = FString::Format("{} could not export {}{}{}", Plan.ToolName, Plan.FileMountPath, Out.Log.IsEmpty() ? "" : ": ",
+					Out.Log);
+			}
+			Report(diagnostic);
+			return EInputResult::Failed;
+		}
+		for (const FString& warning : Out.Warnings)
+		{
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Warning;
+			diagnostic.Message = warning;
+			Report(diagnostic);
+		}
+
+		// Every reported path mapped once (decision 22); one outside every mount is IMP012 (decision 32).
+		bool bOutside = false;
+		std::vector<std::filesystem::path> listedRoots;   // MapToolReportedPath's, listed on its first miss
+		const auto toMountPath = [this, &bOutside, &listedRoots] (FStringView Reported) -> FString
+		{
+			std::optional<FString> mountPath = Plan.Mounts != nullptr ? MapToolReportedPath(*Plan.Mounts, Reported.ToPath(), listedRoots) : std::nullopt;
+			if (!mountPath)
+			{
+				SDiagnostic diagnostic;
+				diagnostic.Code = Imp012;
+				diagnostic.Severity = ESeverity::Error;
+				diagnostic.File = Reported;
+				diagnostic.Message = FString::Format("{} reads {}, which is in no mount: pack it into the .blend (File > External Data > Pack "
+					"Resources), or move the file into a mount", Plan.FileMountPath, Reported);
+				Report(diagnostic);
+				bOutside = true;
+				return FString();
+			}
+			return std::move(*mountPath);
+		};
+		std::vector<FString> passThrough;
+		for (SToolPassThrough& image : Out.PassThrough)
+		{
+			image.MountPath = toMountPath(image.Source.View());
+			passThrough.push_back(image.MountPath);
+		}
+		for (SToolInput& input : Out.Inputs)
+		{
+			input.MountPath = toMountPath(input.AbsolutePath.View());
+		}
+		if (bOutside)
+		{
+			return EInputResult::Failed;
+		}
+
+		// The two input kinds, and the re-check against the tool's stats and the pre-send ones.
+		bool bChanged = false;
+		for (const SToolInput& input : Out.Inputs)
+		{
+			if (std::find(passThrough.begin(), passThrough.end(), input.MountPath) != passThrough.end())
+			{
+				continue;   // a pass-through image's source: the Translate's resolver records it by path
+			}
+			std::vector<uint8> bytes;
+			const EInputResult read = ReadInputFile(input.MountPath.View(), bytes);
+			const auto stamp = std::find_if(FileStamps.begin(), FileStamps.end(), [&input] (const SBuildFileStamp& Stamp) { return Stamp.Name == input.MountPath; });
+			const auto before = preSend.find(input.MountPath);
+			if (read == EInputResult::Ok)
+			{
+				bChanged = bChanged || stamp == FileStamps.end() || !IsReportedStat(*stamp, input)
+					|| (before != preSend.end() && (!before->second || before->second->Size != stamp->Size
+						|| before->second->LastWriteTime != stamp->LastWriteTime || !HasAllIdentity(before->second->Identity, stamp->Identity)));
+			}
+			else
+			{
+				bChanged = bChanged || input.bExists || (before != preSend.end() && before->second.has_value());
+			}
+		}
+		const std::optional<platform::SFileStat> sourceAfter = platform::Stat(Plan.SourcePath);
+		bChanged = bChanged || !SourceStat || !sourceAfter || !IsSameStat(*SourceStat, *sourceAfter);
+		if (!IsSameToolIdentity(Out.Identity, *KeyedTool))
+		{
+			Tool.Discard = EToolDiscard::Identity;
+			return EInputResult::Failed;
+		}
+		if (bChanged)
+		{
+			Tool.Discard = EToolDiscard::Changed;
+			return EInputResult::Failed;
+		}
+		return EInputResult::Ok;
+	}
+
+	// One request to the tool (decision 18): not sent once Quiesce closed the hard cancel's gate, nor while a module barrier
+	// holds the tools' requests (Aborted, both: log decision 32), nor for a step the scheduler cancelled (Cancelled: a soft
+	// cancel before the request reached the tool); else Run's answer in OutResult.
+	ESent SendTool (CExternalTools& Tools, const SToolRequest& Request, SToolResult& Result, EBuildResult& OutResult)
+	{
+		if ((Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst)))
+		{
+			return ESent::Aborted;
+		}
+		if (CBuildStepContext::IsCancelled())
+		{
+			return ESent::Cancelled;
+		}
+		OutResult = Tools.Run(Request, Result);
+		return ESent::Sent;
+	}
+
+	// An info diagnostic of the step (the tool's log).
+	void ReportInfo (FString Message)
+	{
+		SDiagnostic diagnostic;
+		diagnostic.Severity = ESeverity::Info;
+		diagnostic.Message = std::move(Message);
+		Report(diagnostic);
+	}
+
+	// M9c (decision 22): what RunTool needs of the run, set by the step's runner before the build - the identity the step's
+	// key holds, the source's stat when the runner read it (equal before and after the read), how the determinism check
+	// asks - and what it did.
+	const SToolIdentity* KeyedTool = nullptr;
+	std::optional<platform::SFileStat> SourceStat;
+	SToolRunOptions ToolOptions;
+	SToolRun Tool;
+
+	// M9c decision 11: the record has a Translate step - this step is one, or is fed by one (its plan's TranslateKey).
+	bool HasTranslate () const override
+	{
+		return Plan.Translator != nullptr || !Plan.TranslateKey.IsEmpty();
+	}
+
 	// The asset Id names, for a diagnostic: its record's mount path in the plan's registry view, else its id64 in hex.
 	FString DescribeAsset (SAssetId64 Id) const
 	{
@@ -1512,18 +2072,12 @@ public:
 	SBuildStepResult Execute ()
 	{
 		Out = SStepOutcome {};
-		Out.Entry.Step = Plan.Step;
 		if (CBuildStepContext::IsCancelled())
 		{
+			Out.Entry.Step = Plan.Step;
 			return SBuildStepResult::Failure("cancelled");   // dropped before it read or journaled anything
 		}
-		if (Plan.Previous)
-		{
-			// The last good output stays unless this run replaces it.
-			Out.Entry.Key = Plan.Previous->Key;
-			Out.Entry.Locations = Plan.Previous->Locations;
-			Out.Entry.ValueNames = Plan.Previous->ValueNames;
-		}
+		ResetEntry();
 
 		// 0. A step fed by its record's Translate step keys that step's values (MakeKeyBlob's Declared), so it needs that step
 		// before anything else: the scheduler builds it first - one step for every step of the record - and this step's
@@ -1555,9 +2109,41 @@ public:
 			}
 		}
 
+		// M9c decision 22: a tool step whose result RunTool's re-check discarded is planned again here, on its worker - its
+		// source read and hashed again, its key made again (with the tool's identity of now), BuildState and the DDC judged
+		// again, the tool asked again - never published; a second consecutive discard fails it. A determinism check whose
+		// builds a change or an identity change set apart is checked again the same way, once (decision 24).
+		for (uint32 attempt = 0u;; ++attempt)
+		{
+			SBuildStepResult result = RunKeyed(declared);
+			const EToolDiscard discarded = std::exchange(Discarded, EToolDiscard::None);
+			if (discarded == EToolDiscard::None)
+			{
+				return result;
+			}
+			if (attempt >= 1u)
+			{
+				Out.bRecordFailure = false;   // not the step's failure: the next plan asks the tool again
+				return Fail(Plan.Kind == EStepKind::Check
+					? FString(discarded == EToolDiscard::Identity
+						? "the determinism check is void: the tool's identity changed between its two builds, twice; run the check again"
+						: "changed while checked: the source or an input changed between the determinism check's two builds, twice; no verdict")
+					: FString(discarded == EToolDiscard::Identity
+						? "the source kept changing while the tool ran: the tool's identity changed between the step's key and its answer, twice"
+						: "the source kept changing while the tool ran"));
+			}
+			RestartOutcome();
+		}
+	}
+
+	// The keyed part of a run (Execute's steps 1 to 6), once per plan of the step on its worker.
+	SBuildStepResult RunKeyed (std::span<const SDeclaredValue> declared)
+	{
 		// 1. The source: read whole, hashed, and stamped with the registry's stat when the file still has it. A step whose key
 		// holds no source (bKeySource: a step of a record with a Translate step) reads it only if its builder asks
-		// (CBuildContext::ReadSource, a recorded File input).
+		// (CBuildContext::ReadSource, a recorded File input). Its stat when it was read stays for RunTool's re-check (decision
+		// 22) and the label index's key (decision 29).
+		SourceStat.reset();
 		std::vector<uint8> source;
 		const hash::SContentHash* sourceHash = nullptr;
 		if (Plan.TransientTree)
@@ -1592,21 +2178,77 @@ public:
 				Out.Entry.Source.LastWriteTime = Plan.FileTime;
 				Out.Entry.Source.Identity = Plan.FileIdentity;
 			}
+			if (before && after && IsSameStat(*before, *after) && source.size() == before->Size)
+			{
+				SourceStat = *before;
+			}
 			sourceHash = &Out.Entry.Source.Hash;
 		}
 
 		// 2. Settings and the key, and the AnalyzeStamp the step is built for (M8 decision 25): for an importer with settings,
-		// the stamp of the settings resolved here; otherwise the record's as planned.
+		// the stamp of the settings resolved here; otherwise the record's as planned. A tool step (M9c) also takes the
+		// AnalyzeHash its record's Analyze sees (the label index's key, decision 29), and keys its tool's identity (decision
+		// 23): the one CExternalTools knows, else - a cold identity cache - the one a process started for its hello says
+		// (EnsureIdentity, decision 16; the export reuses that process); a tool that cannot say it fails the step with IMP010.
 		SResolvedSettings settings;
 		Out.Entry.AnalyzeStamp = Plan.AnalyzeStamp;
+		LabelAnalyzeHash.reset();
+		const bool bTool = IsToolStep();
 		if (Plan.bImporterHasSettings)
 		{
-			settings = ResolveSettings(Out.Entry.AnalyzeStamp);
+			settings = ResolveSettings(Out.Entry.AnalyzeStamp, bTool ? &LabelAnalyzeHash : nullptr);
+		}
+		else if (bTool)
+		{
+			uint64 stamp = 0u;
+			(void)ResolveSettings(stamp, &LabelAnalyzeHash);
+		}
+		std::optional<SToolKey> toolKey;
+		if (bTool)
+		{
+			CExternalTools& tools = CExternalTools::Get();
+			std::optional<SToolIdentity> identity = tools.GetStatus(Plan.ToolName).Identity;
+			if (!identity)
+			{
+				// A start for the tool's hello is a tool request too (decision 18): counted in flight, so Quiesce's window waits
+				// for it and its abort reaches it, and never made once the hard cancel's gate closed or the step was cancelled
+				// (RunTool would send nothing after it).
+				const CToolsInFlight inFlight(Plan.ToolsInFlight);
+				if (!IsToolsGateClosed() && !CBuildStepContext::IsCancelled())
+				{
+					identity = tools.EnsureIdentity(Plan.ToolName);
+				}
+				if (IsToolsGateClosed())
+				{
+					Out.bToolAborted = true;   // a hard cancel: nothing committed
+					Out.bRecordFailure = false;
+					return SBuildStepResult::Failure("cancelled: a hard cancel ended the external tool's request");
+				}
+				if (CBuildStepContext::IsCancelled())
+				{
+					Out.bRecordFailure = false;
+					return SBuildStepResult::Failure("cancelled");
+				}
+			}
+			if (!identity)
+			{
+				Out.bRecordFailure = false;   // the tool's, not the step's: the next plan asks again
+				// An available tool that could not say its identity (no scratch directory, its start ended by an abort) has no
+				// IMP010 text of its own (T-Result request C5): the host log has the reason (CExternalTools::EnsureIdentity logs it).
+				FString why = DescribeToolUnavailable(tools.GetStatus(Plan.ToolName));
+				if (why.IsEmpty())
+				{
+					why = FString::Format("{} could not report its identity (its process did not start; the log says why)", Plan.ToolName);
+				}
+				return Fail(FString::Format("{}: {}", FormatDiagnosticCode(Imp010), why));
+			}
+			Out.KeyedTool = std::move(identity);
+			toolKey = SToolKey { Plan.ToolName.View(), &*Out.KeyedTool };
 		}
 		SBuilderKeyVersion version;
 		FString keyError;
 		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(Plan.KeyParts, Plan.Builder, settings, sourceHash, source.size(), version,
-			&keyError, std::nullopt, declared);
+			&keyError, std::nullopt, declared, toolKey ? &*toolKey : nullptr);
 		if (!keyBlob)
 		{
 			return Fail(FString::Format("its key cannot be written: {}", keyError));
@@ -1621,7 +2263,12 @@ public:
 			Out.Entry.Status = EBuildStatus::Crashed;
 			Out.Entry.Diagnostics.push_back(FString::Format("build step {} crashed its process when it last ran: retry it (the Loaded assets "
 				"window's Retry, assets build --retry) or change its source", Plan.StepText));
-			return SBuildStepResult::Failure(Out.Entry.Diagnostics.back());
+			const SBuildStepResult refused = SBuildStepResult::Failure(Out.Entry.Diagnostics.back());
+			if (!Plan.CrashedWhy.IsEmpty())
+			{
+				Out.Entry.Diagnostics.push_back(Plan.CrashedWhy);   // a tool step's crash this session: the tool's last lines (M9c)
+			}
+			return refused;
 		}
 
 		if (Plan.Kind == EStepKind::Check)
@@ -1639,13 +2286,17 @@ public:
 		}
 
 		// 4. BuildState: the recorded entry is still current. A Translate step's File inputs' stamps are taken anew as they are
-		// judged (RecordsFileStamps).
+		// judged (RecordsFileStamps). A tool step's hit is one only while its stored record still gives its Labels value
+		// (TakeHitLabels); else it builds again, overwriting what of the record it finds.
 		std::vector<SBuildFileStamp> stamps;
+		bool bLabelsLost = false;
 		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey
 			&& AreInputsCurrent(Plan.Previous->Inputs, RecordsFileStamps(Plan) ? &stamps : nullptr))
 		{
 			Out.Entry.FileStamps = std::move(stamps);
-			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty())
+			bLabelsLost = Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty()
+				&& !TakeHitLabels(Plan.Previous->Key, Plan.Previous->ValueNames);
+			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty() && !bLabelsLost)
 			{
 				Out.Entry.Key = Plan.Previous->Key;
 				Out.Entry.Inputs = Plan.Previous->Inputs;
@@ -1688,7 +2339,7 @@ public:
 		{
 			return RunTransient(source, settings, "its DDC files are held: a damaged one cannot be replaced, or the loads cannot open them");
 		}
-		if (!Plan.bBypass)
+		if (!Plan.bBypass && !bLabelsLost)
 		{
 			SDdcManifestMatch match;
 			// The stamps of every input set the manifest tried, a Translate step's: kept for the matched set's files.
@@ -1700,7 +2351,9 @@ public:
 			{
 				std::vector<SDdcValueLocation> locations;
 				std::vector<FString> names;
-				if (Locate(*record, match.Key, locations, names))
+				const bool bLocated = Locate(*record, match.Key, locations, names);
+				bLabelsLost = bLocated && !TakeHitLabels(match.Key, names);
+				if (bLocated && !bLabelsLost)
 				{
 					Out.Entry.Key = match.Key;
 					Out.Entry.Inputs = std::move(match.Inputs);
@@ -1737,6 +2390,33 @@ public:
 		{
 			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
 		}
+		// M9c, a tool step's run (decisions 18, 22): a hard cancel commits nothing; a discarded result is planned again
+		// (Execute); a crash of both processes fails the step, which the commit enters in the session's Crashed map - a
+		// failure no later start keeps (a restart tries once more), so BuildState does not record it.
+		if (LastTool.bAborted)
+		{
+			Out.bToolAborted = true;
+			Out.bRecordFailure = false;
+			return SBuildStepResult::Failure("cancelled: a hard cancel ended the external tool's request");
+		}
+		if (LastTool.Discard != EToolDiscard::None)
+		{
+			Discarded = LastTool.Discard;
+			Out.bRecordFailure = false;
+			return SBuildStepResult::Failure("the external tool's result was discarded: the step is planned again");
+		}
+		if (LastTool.bCrashed)
+		{
+			Out.bToolCrashed = true;
+			Out.ToolCrash = LastTool.CrashWhy;
+			Out.bRecordFailure = false;
+		}
+		if (LastTool.bUnavailable)
+		{
+			// IMP010, a tool that could not start: the tool's failure, never the file's (decision 18), so BuildState does not keep
+			// it under the step's key - once the tool starts again (Reconfigure, the next host start) the step exports again.
+			Out.bRecordFailure = false;
+		}
 		switch (result)
 		{
 			case EBuildResult::Ok:
@@ -1763,9 +2443,15 @@ public:
 		SDdcRecord record;
 		record.Builder = Plan.BuilderName;
 		record.Version = version.Version;
-		record.bDeterministic = Plan.BuilderInfo.bDeterministic && !version.bLocalOnly;
+		// A tool step of a tool that is not deterministic, or whose identity failed a determinism check on this machine
+		// (ToolVerdicts.txt), writes local-only records (M9c decision 24): a shared store never shares them.
+		record.bDeterministic = Plan.BuilderInfo.bDeterministic && !version.bLocalOnly && !IsToolLocalOnly();
 		for (SBuildOutputValue& value : outputs.Values)
 		{
+			if (IsToolStep() && value.Name == ToolLabelsValueName)
+			{
+				FreshLabels = value.Bytes;   // the label index's record, written at commit (decision 29)
+			}
 			SDdcValue stored;
 			stored.Name = value.Name;
 			stored.Bytes = std::move(value.Bytes);
@@ -1776,7 +2462,7 @@ public:
 		// one of the expected size: it may be the damaged file the read failed on (M8 decision 2), and a same-size damaged file
 		// never matches. One that reads back with them stays for the loads of the same key (M8 XF5).
 		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
-			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
+			Plan.bBypass || bLabelsLost ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
 		{
 			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
@@ -1801,9 +2487,10 @@ public:
 
 private:
 	/**
-	 * The values of the record's Translate step, by output hash, into OutDeclared, from the summary the scheduler handed this
-	 * step: its DDC record's metadata, the values in their order (as the main thread takes them from its BuildState entry,
-	 * DeclaredFromEntry). None for a Translate step built in memory only: this step keys without them, and its builder's
+	 * The values of the record's Translate step this step reads (IsDeclaredValue: texture-2), by output hash, into OutDeclared,
+	 * from the summary the scheduler handed this step: its DDC record's metadata, the values in their order (as the main thread
+	 * takes them from its BuildState entry, DeclaredFromEntry). None for a Translate step built in memory only: this step keys
+	 * without them, and its builder's
 	 * GetIntermediate says why it cannot read the value. A record gone or damaged behind the Translate step's current entry
 	 * (M8 decision 2) is reported as GetIntermediate reports it - the Translate step is rebuilt with the repair and this
 	 * step's request runs again - and fails this run: the result returned.
@@ -1834,7 +2521,10 @@ private:
 		}
 		for (const SDdcValue& value : record->Values)
 		{
-			OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			if (IsDeclaredValue(Plan.KeyParts.Label.View(), value.Name.View()))
+			{
+				OutDeclared.push_back(SDeclaredValue { value.Name, value.RawHash, value.RawSize });
+			}
 		}
 		return std::nullopt;
 	}
@@ -1845,8 +2535,12 @@ private:
 	 * the folder's analyze filter hash): equal to the record's stamp when the registry analyzed the file with these
 	 * settings, another when the meta or the rules changed since (or change back later), so an entry never pairs a stamp
 	 * with settings it was not keyed with. 0 (unknown) when the folder's rules cannot be read or now name another importer.
+	 * OutAnalyzeHash, when given, gets the settings' own AnalyzeHash, without the folder's analyze filter hash the stamp folds
+	 * in - as the registry hands it to a tool importer's Analyze (SResolvedSettings::AnalyzeHash there): the label index's key
+	 * term (M9c decision 29; the cross-piece review's unavailable-1: the labels never depend on the Types filter or Validation,
+	 * which act on Analyze's result), which that Analyze computes alike; unset when the stamp is unknown.
 	 */
-	SResolvedSettings ResolveSettings (uint64& OutStamp) const
+	SResolvedSettings ResolveSettings (uint64& OutStamp, std::optional<uint64>* OutAnalyzeHash = nullptr) const
 	{
 		OutStamp = 0u;
 		if (Plan.Rules == nullptr)
@@ -1859,7 +2553,10 @@ private:
 		{
 			return {};
 		}
-		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does.
+		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does - a Broken or lost one's are its last good
+		// meta's while the record keeps the GUID that meta gave it (§4.6: the registry's conversion takes them from the view's
+		// METAS copy, ReadLastGoodMetaOf), never the rules' alone, so the step builds with the settings its record was analyzed
+		// with, and a tool step keys the label index as that Analyze reads it (the XF3 review's label lens 4, Codex 3).
 		SMetaParseResult meta;
 		SFileFacts facts;
 		facts.Type = Plan.RecordType;
@@ -1877,13 +2574,152 @@ private:
 				}
 			}
 		}
+		if (facts.Meta == nullptr && Plan.View && ReadLastGoodMetaOf(*Plan.View, Plan.FileMountPath.View(), meta))
+		{
+			facts.Meta = &meta.Meta;
+		}
 		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
 		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
 		{
-			OutStamp = MakeAnalyzeStamp(effective.Importer->AnalyzeVersion,
-				effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
+			OutStamp = MakeRecordAnalyzeStamp(*effective.Importer, effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
+			if (OutAnalyzeHash != nullptr)
+			{
+				*OutAnalyzeHash = effective.Settings.AnalyzeHash;
+			}
 		}
 		return std::move(effective.Settings);
+	}
+
+	// A tool step (M9c): a Translate step whose importer runs an external tool.
+	[[nodiscard]] bool IsToolStep () const noexcept
+	{
+		return Plan.Translator != nullptr && !Plan.ToolName.IsEmpty();
+	}
+
+	// Quiesce closed the hard cancel's gate (decision 18), or a module barrier holds the tools' requests (log decision 32): no
+	// tool request is made now.
+	[[nodiscard]] bool IsToolsGateClosed () const noexcept
+	{
+		return (Plan.ToolsAborted != nullptr && Plan.ToolsAborted->load(std::memory_order_seq_cst))
+			|| (Plan.ToolsHeld != nullptr && Plan.ToolsHeld->load(std::memory_order_seq_cst));
+	}
+
+	/**
+	 * Whether the tool step's records stay local-only (decision 24): its tool is not deterministic (the code list's
+	 * bDeterministic), or the identity its key holds is listed in ToolVerdicts.txt (a determinism check found it was not).
+	 */
+	[[nodiscard]] bool IsToolLocalOnly () const
+	{
+		if (!IsToolStep() || !Out.KeyedTool)
+		{
+			return false;
+		}
+		if (!CExternalTools::Get().GetStatus(Plan.ToolName).Info.bDeterministic)
+		{
+			return true;
+		}
+		const FString verdict = MakeToolVerdict(Plan.ToolName.View(), *Out.KeyedTool);
+		const std::vector<FString> verdicts = Plan.Ddc->ReadToolVerdicts();
+		return std::find(verdicts.begin(), verdicts.end(), verdict) != verdicts.end();
+	}
+
+	// A tool step that failed a determinism check or -Ddc:Verify with equal stamps and equal identities: its verdict line
+	// (decision 24), once per machine, read by every later tool step of that identity (IsToolLocalOnly).
+	void AppendToolVerdict (const SToolIdentity& Identity) const
+	{
+		FString error;
+		if (!Plan.Ddc->AppendToolVerdict(MakeToolVerdict(Plan.ToolName.View(), Identity).View(), &error))
+		{
+			log::Warning(log::Assets, "build step {}: its tool's determinism verdict could not be written: {}", Plan.StepText, error);
+		}
+	}
+
+	/**
+	 * Whether a hit of a tool step (decision 29) still gives its Labels value - read from its stored record under Key, and kept
+	 * for NoteLabels - when its record names one (ValueNames). The commit writes the label index's record from it, and a
+	 * LabelsPending record's re-analysis needs that record: a hit without it (a DDC emptied or damaged under a kept BuildState
+	 * entry) would tell the hook Ready with no labels to find, and the record would wait for them for good. So such a hit is
+	 * none: the step builds again. True for every other step, and for a tool step whose Translate writes no Labels value.
+	 */
+	[[nodiscard]] bool TakeHitLabels (const hash::SContentHash& Key, std::span<const FString> ValueNames)
+	{
+		if (!IsToolStep() || Plan.Kind != EStepKind::Store
+			|| std::none_of(ValueNames.begin(), ValueNames.end(), [] (const FString& Name) { return Name == ToolLabelsValueName; }))
+		{
+			return true;
+		}
+		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(Plan.Bucket, Key, EDdcRead::Values);
+		const SDdcValue* const value = record ? record->FindValue(ToolLabelsValueName) : nullptr;
+		if (value == nullptr)
+		{
+			log::Info(log::Assets, "build step {}: its stored Labels value is not readable from the DDC: it is built again", Plan.StepText);
+			return false;
+		}
+		FreshLabels = value->Bytes;
+		return true;
+	}
+
+	/**
+	 * A tool step that succeeded (a build, a DDC or BuildState hit) keeps the label index's record for its commit (decision
+	 * 29): keyed by the importer's AnalyzeVersion, the Translate row's version, the script hash of the identity its key holds
+	 * (the result's: RunTool checked they are one), the AnalyzeHash its record's Analyze sees, the source's mount path (where
+	 * the export resolved its relative references: labels-1) and its stat when it was read; holding the step's "Labels" value
+	 * (the build's, else its stored record's) and its Build:File inputs' stamps (a pass-through image's source is no
+	 * Build:File input). None for a step whose Translate writes no Labels value. A hit's value is the one TakeHitLabels read.
+	 */
+	void NoteLabels ()
+	{
+		if (!IsToolStep() || Plan.Kind != EStepKind::Store || !Out.KeyedTool || !LabelAnalyzeHash || !SourceStat)
+		{
+			return;
+		}
+		std::optional<std::vector<uint8>> labels = std::exchange(FreshLabels, std::nullopt);
+		if (!labels)
+		{
+			const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(Plan.Bucket, Out.Entry.Key, EDdcRead::Values);
+			const SDdcValue* const value = record ? record->FindValue(ToolLabelsValueName) : nullptr;
+			if (value == nullptr)
+			{
+				return;
+			}
+			labels = value->Bytes;
+		}
+		const SImporterDesc* const importer = FindImporter(Plan.ImporterName);
+		SBuilderKeyVersion version;
+		if (importer == nullptr || !FindTranslateKeyVersion(Plan.BuilderName, version))
+		{
+			return;
+		}
+		const hash::SContentHash key = MakeToolLabelKey(importer->AnalyzeVersion, version, Out.KeyedTool->ScriptHash, *LabelAnalyzeHash,
+			Plan.FileMountPath.View(), SourceStat->Identity, SourceStat->Size, SourceStat->LastWriteTime);
+		Out.Labels.emplace(key, SToolLabelRecord { std::move(*labels), Out.Entry.FileStamps });
+		Out.LabelSource = SourceStat;
+	}
+
+	// The outcome the run starts with: its step, and the last good output, which stays unless this run replaces it.
+	void ResetEntry ()
+	{
+		Out.Entry.Step = Plan.Step;
+		if (Plan.Previous)
+		{
+			Out.Entry.Key = Plan.Previous->Key;
+			Out.Entry.Locations = Plan.Previous->Locations;
+			Out.Entry.ValueNames = Plan.Previous->ValueNames;
+		}
+	}
+
+	// A discarded tool run's outcome goes, but the builds and journal lines it made (M9c decision 22).
+	void RestartOutcome ()
+	{
+		const uint32 builds = Out.BuildCount;
+		const uint32 journalLines = Out.JournalLines;
+		const bool bBuilt = Out.bBuilt;
+		Out = SStepOutcome {};
+		Out.BuildCount = builds;
+		Out.JournalLines = journalLines;
+		Out.bBuilt = bBuilt;
+		ResetEntry();
+		FreshLabels.reset();
 	}
 
 	bool AreInputsCurrent (std::span<const SDdcInput> Inputs, std::vector<SBuildFileStamp>* OutStamps) const
@@ -1927,9 +2763,14 @@ private:
 	 * again. Only an unsaved document's build is not: its key is the edit's, which no later start builds again.
 	 */
 	EBuildResult Build (std::span<const uint8> Source, const SResolvedSettings& Settings, SBuildOutputs& Outputs, std::vector<SDdcInput>& OutInputs,
-		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics)
+		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics, SToolRunOptions ToolOptions = {})
 	{
 		CBuildContext context(Plan, Step, Source);
+		// What RunTool needs of the run (M9c decision 22), and afterwards what it did (LastTool).
+		context.KeyedTool = Out.KeyedTool ? &*Out.KeyedTool : nullptr;
+		context.SourceStat = SourceStat;
+		context.ToolOptions = ToolOptions;
+		LastTool = SToolRun {};
 		if (CBuildStepContext::IsCancelled())
 		{
 			return EBuildResult::Cancelled;   // no B line for a build that never starts
@@ -1979,6 +2820,7 @@ private:
 		OutNeeded = std::move(context.Needed);
 		OutDiagnostics = std::move(context.Diagnostics);
 		BuildFileStamps = std::move(context.FileStamps);
+		LastTool = std::move(context.Tool);
 		return result;
 	}
 
@@ -1998,6 +2840,15 @@ private:
 		{
 			return;   // NeedInputs or a failure: nothing to compare (verification judges determinism, not availability)
 		}
+		// A tool step's rebuild follows the determinism check's rules (M9c decision 24): its source and the identity that
+		// answered are the key's (RunTool's re-check), and its inputs' stamps must be the ones the hit was judged with - a file
+		// saved since (between the judgement and the tool's stat of it) makes the comparison "changed while verified": nothing
+		// is compared, so no BUILD002 and no verdict.
+		if (IsToolStep() && BuildFileStamps != Out.Entry.FileStamps)
+		{
+			log::Info(log::Assets, "build step {}: an input changed while -Ddc:Verify rebuilt it: not compared", Plan.StepText);
+			return;
+		}
 		Out.bVerified = true;
 		bool bSame = outputs.Values.size() == stored->Values.size();
 		for (size_t i = 0u; bSame && i < outputs.Values.size(); ++i)
@@ -2009,17 +2860,40 @@ private:
 			Out.bVerifyMismatch = true;
 			Out.Entry.Diagnostics.push_back(FString::Format("BUILD002 error: build step {}: the DDC's values (key {}) differ from a fresh build "
 				"(-Ddc:Verify): the {} builder is not deterministic", Plan.StepText, Key.ToString(), Plan.BuilderName));
+			// A tool step's (M9c decision 24): the rebuild's tool answered with the identity the key holds (RunTool discards any
+			// other) for the inputs the stored record was matched with, at the stamps they were judged with (above), so the
+			// difference is the tool's: its verdict.
+			if (IsToolStep() && LastTool.Identity && Out.KeyedTool && IsSameToolIdentity(*LastTool.Identity, *Out.KeyedTool))
+			{
+				AppendToolVerdict(*LastTool.Identity);
+			}
 		}
 	}
 
+	/**
+	 * A determinism check (decision 48): two builds with the DDC bypassed, compared. A tool step's (M9c decision 24) checks
+	 * across processes: its first build follows an export in the process it runs in (one of another step, or, on a process
+	 * that has served nothing, the tool's warm-up export of the same source: SToolRequest::bWarmUpIfFresh), its second runs
+	 * in a fresh process, both carry RunTool's re-check, and the two builds' input stamps and identities must
+	 * be equal - a change is "changed while checked" and an identity change voids the check (each checked again once, then
+	 * failed without BUILD002 and without a verdict: Execute). Only a difference with equal stamps and identities is BUILD002,
+	 * and for a tool step its verdict line (ToolVerdicts.txt).
+	 */
 	SBuildStepResult RunCheck (std::span<const uint8> Source, const SResolvedSettings& Settings)
 	{
+		const bool bTool = IsToolStep();
 		SBuildOutputs first;
 		SBuildOutputs second;
 		std::vector<SDdcInput> inputs;
 		std::vector<FString> needed;
 		std::vector<SDiagnostic> diagnostics;
-		const EBuildResult a = Build(Source, Settings, first, inputs, needed, diagnostics);
+		const EBuildResult a = Build(Source, Settings, first, inputs, needed, diagnostics, SToolRunOptions { bTool, false });
+		const SToolRun firstTool = LastTool;
+		const std::vector<SBuildFileStamp> firstStamps = BuildFileStamps;
+		if (std::optional<SBuildStepResult> stopped = StopToolCheck(firstTool))
+		{
+			return std::move(*stopped);
+		}
 		if (a == EBuildResult::NeedInputs)
 		{
 			Out.bRestarted = true;
@@ -2033,10 +2907,34 @@ private:
 			}
 			return Fail(FString::Format("the {} builder failed", Plan.BuilderName));
 		}
-		const EBuildResult b = Build(Source, Settings, second, inputs, needed, diagnostics);
+		const EBuildResult b = Build(Source, Settings, second, inputs, needed, diagnostics, SToolRunOptions { false, bTool });
+		const SToolRun secondTool = LastTool;
+		if (std::optional<SBuildStepResult> stopped = StopToolCheck(secondTool))
+		{
+			return std::move(*stopped);
+		}
 		if (b != EBuildResult::Ok)
 		{
+			// Why, as the first build's failure says it: a tool step's second build runs in a fresh process (decision 24), whose
+			// timeout, crash or start failure is RunTool's diagnostic.
+			for (const SDiagnostic& diagnostic : diagnostics)
+			{
+				Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
+			}
 			return Fail(FString::Format("the {} builder failed its second build", Plan.BuilderName));
+		}
+		if (bTool)
+		{
+			if (firstStamps != BuildFileStamps)
+			{
+				Discarded = EToolDiscard::Changed;
+				return SBuildStepResult::Failure("changed while checked: an input changed between the two builds");
+			}
+			if (!firstTool.Identity || !secondTool.Identity || !IsSameToolIdentity(*firstTool.Identity, *secondTool.Identity))
+			{
+				Discarded = EToolDiscard::Identity;
+				return SBuildStepResult::Failure("the check is void: the tool's identity changed between the two builds");
+			}
 		}
 		bool bSame = first.Values.size() == second.Values.size();
 		FString differing;
@@ -2051,12 +2949,37 @@ private:
 		if (!bSame)
 		{
 			Out.bDeterminismMismatch = true;
+			if (bTool)
+			{
+				AppendToolVerdict(*firstTool.Identity);   // equal stamps, equal identities: the tool's verdict (decision 24)
+				return Fail(FString::Format("BUILD002: two builds differ (value '{}'): {} {} is not deterministic for it (in two processes, the "
+					"first after another export); its outputs stay in the local store from now on", differing, Plan.ToolName,
+					firstTool.Identity->Version));
+			}
 			return Fail(FString::Format("BUILD002: two builds differ (value '{}'): the {} builder is not deterministic", differing,
 				Plan.BuilderName));
 		}
 		Out.Entry.Status = EBuildStatus::Ok;
 		Out.bSucceeded = true;
 		return SBuildStepResult::Success();
+	}
+
+	// A tool check's build that a hard cancel ended (nothing more is built) or whose result RunTool discarded (checked again:
+	// Execute); nullopt otherwise.
+	std::optional<SBuildStepResult> StopToolCheck (const SToolRun& Tool)
+	{
+		if (Tool.bAborted)
+		{
+			Out.bToolAborted = true;
+			return SBuildStepResult::Failure("cancelled: a hard cancel ended the external tool's request");
+		}
+		if (Tool.Discard != EToolDiscard::None)
+		{
+			Discarded = Tool.Discard;
+			return SBuildStepResult::Failure(Tool.Discard == EToolDiscard::Identity ? FString("the check is void: the tool's identity changed")
+				: FString("changed while checked"));
+		}
+		return std::nullopt;
 	}
 
 	// An in-memory build (decisions 25, 46). InMemory says why, for a step that needs this one as its upstream.
@@ -2113,6 +3036,7 @@ private:
 	SBuildStepResult Succeed ()
 	{
 		Out.bSucceeded = true;
+		NoteLabels();
 		return SBuildStepResult::Success(EncodeUpstreamSummary(Plan.Bucket, Out.Entry.Key));
 	}
 
@@ -2127,6 +3051,14 @@ private:
 	SStepOutcome& Out;
 	CBuildStepContext& Step;
 	std::vector<SBuildFileStamp> BuildFileStamps;   // the last Build's File inputs' stamps (CBuildContext::FileStamps)
+	// M9c (decisions 22-24, 29): what the last Build's RunTool did; the re-check's discard that plans the step again
+	// (Execute); the source's stat when this plan's run read it; the AnalyzeHash its record's Analyze sees; and the Labels
+	// value of this run's build, for the label index.
+	SToolRun LastTool;
+	EToolDiscard Discarded = EToolDiscard::None;
+	std::optional<platform::SFileStat> SourceStat;
+	std::optional<uint64> LabelAnalyzeHash;
+	std::optional<std::vector<uint8>> FreshLabels;
 };
 
 // One live step callable in the service's count (SImpl::LiveSteps): counted when made, uncounted when destroyed. Move-only,
@@ -2319,9 +3251,123 @@ struct CBuildService::SImpl
 	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
+	// M9c decisions 29 and 30: EnsureTranslate's state of a record's Translate step - its open request, else the answer it
+	// settled on and the registry and builder registry revisions it was planned at.
+	struct STranslateRequest
+	{
+		uint64 Request = 0u;
+		bool bDecided = false;
+		bool bFailed = false;
+		uint64 RegistryRevision = 0u;
+		uint64 BuilderRevision = 0u;
+	};
+	std::map<SAssetId64, STranslateRequest> TranslateRequests;   // by record id
+	// The tool records whose last Translate commit could not write the label index (CommitUpstreamRuns): EnsureTranslate settles
+	// on Failed for them, as the hook is told (decision 29).
+	std::set<SAssetId64> LabelIndexFailed;
+	/**
+	 * The cross-piece review's N1: per tool record, what its last Translate commit that wrote the label index was made from -
+	 * the source's stat its key holds, the AnalyzeStamp the step was built for, and what the export read: the stamps of its
+	 * Build:File inputs (the label record's, which Analyze checks) and the File inputs it found missing - with the registry
+	 * revision then, and whether the translate-ready hook has been told of it (whose re-analysis a resolver asked at once).
+	 * MakePlan's AreLabelsNotFound reads it: such a record still LabelsPending when nothing more will analyze it, the export
+	 * still the one of the file and its inputs as they are (IsLabelExportCurrent), has a label miss that persists. Dropped by
+	 * a Retry of the record's Translate step, and when the resolver sees the record's labels found (ForgetLabelExport), so a
+	 * later pending state is never judged by an export whose labels were found.
+	 */
+	struct SLabelExport
+	{
+		uint64 Size = 0u;
+		int64 LastWriteTime = 0;
+		platform::SFileIdentity Identity;
+		uint64 AnalyzeStamp = 0u;
+		uint64 Revision = 0u;
+		bool bTold = false;
+		std::vector<SBuildFileStamp> Inputs;
+		std::vector<FString> Missing;
+	};
+	std::map<SAssetId64, SLabelExport> LabelExports;
+	// SetTranslateReadyHook's hook, and the commits of tool Translate steps it has not been told of yet: told at the end of
+	// CommitUpstreamRuns, never inside the scheduler's resolve (ResolveDepth), where a hook that requests a step would
+	// re-enter the scheduler.
+	TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> TranslateReadyHook;
+	std::vector<std::pair<SAssetId64, EEnsureResult>> TranslateReadyEvents;
+	// EnsureTranslate's calls made inside the resolve (MakePlan's escalation of a need resolved there), by record with the
+	// highest priority asked: made at the next commit point outside it, where calling the scheduler is safe.
+	std::vector<std::pair<SAssetId64, EBuildPriority>> DeferredTranslates;
+	uint32 ResolveDepth = 0u;   // Resolve frames on the stack (SResolveScope)
+	struct SResolveScope
+	{
+		explicit SResolveScope (uint32& InDepth) : Depth(InDepth) { ++Depth; }
+		~SResolveScope () { --Depth; }
+		SResolveScope (const SResolveScope&) = delete;
+		SResolveScope& operator= (const SResolveScope&) = delete;
+		uint32& Depth;
+	};
 	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
 	// scheduler or a worker destroys it, so a run a worker popped but has not started yet is counted too.
 	std::shared_ptr<std::atomic<uint32>> LiveSteps = std::make_shared<std::atomic<uint32>>(0u);
+	// M9c decision 18: the tool requests RunTool has sent and not had answered yet, and the hard cancel's gate - once Quiesce
+	// closes it after its window, no request is sent, and one in flight is aborted (CExternalTools::AbortRunning).
+	std::atomic<uint32> ToolsInFlight { 0u };
+	std::atomic<bool> bToolsAborted { false };
+	// Log decision 32 (R's note to T2 and S): a module barrier holds the tool requests from its Gate until it ends
+	// (OnModuleBarrier, through the scheduler's barrier hook), so a step a worker starts between the barrier's AbortRunning
+	// and the pool's drain sends nothing, and a request already counted in flight is aborted at the Gate.
+	std::atomic<bool> bToolsHeld { false };
+
+	/**
+	 * The scheduler's barrier hook (log decision 32): at a module barrier's Gate the tool requests are held - RunTool and the
+	 * hello start of a cold identity (EnsureIdentity) look at the hold right before they ask the tool, and refuse as at
+	 * Quiesce's hard cancel, so the run commits nothing and runs again in the new epoch - and every request already counted in
+	 * flight is aborted until none is (AbortToolRequests); at its AfterUnload the hold ends. So the barrier's own AbortRunning
+	 * and the pool's drain meet no export, whenever a worker picks up a tool step. Main thread.
+	 */
+	void OnModuleBarrier (platform::EModuleReleasePhase Phase)
+	{
+		if (Phase == platform::EModuleReleasePhase::AfterUnload)
+		{
+			bToolsHeld.store(false, std::memory_order_seq_cst);
+			return;
+		}
+		bToolsHeld.store(true, std::memory_order_seq_cst);
+		AbortToolRequests("the module barrier's abort", [] { std::this_thread::sleep_for(std::chrono::milliseconds(5)); });
+	}
+
+	/**
+	 * Decision 18's hard cancel of the tool requests counted in flight, once their gate is closed (Quiesce's after its window,
+	 * a module barrier's at its Gate): CExternalTools::AbortRunning, again after each Pump (Quiesce's pumps commit meanwhile)
+	 * until no request is counted. An abort ends only the Runs blocked in the bridge when it comes, so a request counted but not
+	 * there yet - between RunTool's look at the gate and the bridge's own abort epoch, however long a stalled worker takes from
+	 * one to the other - is caught by a later one; a deadline would let such a request begin its export after the last abort,
+	 * and the drain or the wait that follows would wait for it, up to ToolTimeoutSec. An aborted Run returns at once, so this
+	 * only lasts for a request that does not end at its abort - which the drain or the wait after it would wait for as long -
+	 * and an error says so once ToolAbortWarningSeconds have passed. Main thread.
+	 */
+	template <typename FPump>
+	void AbortToolRequests (FStringView What, FPump&& Pump)
+	{
+		const auto warnAt = std::chrono::steady_clock::now()
+			+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(ToolAbortWarningSeconds));
+		bool bWarned = false;
+		while (ToolsInFlight.load(std::memory_order_seq_cst) != 0u)
+		{
+			CExternalTools::Get().AbortRunning();
+			Pump();
+			if (const uint32 left = ToolsInFlight.load(std::memory_order_seq_cst); left != 0u && !bWarned && std::chrono::steady_clock::now() >= warnAt)
+			{
+				log::Error(log::Assets, "build service: {} external tool request(s) still running {:.1f} s after {}; aborting them again until they end", left,
+					ToolAbortWarningSeconds, What);
+				bWarned = true;
+			}
+		}
+	}
+	// AbortToolRequests' error, after this long; SetToolAbortWarningForTest.
+	double ToolAbortWarningSeconds = DefaultToolAbortWarningSeconds;
+	// Quiesce's window for the running steps (and the tool requests in flight) to finish and commit; SetQuiesceWindowForTest.
+	double QuiesceWindowSeconds = 60.0;
+	// A tool step's crash this session (decision 18), by step text beside its Crashed entry: what its refusal says again.
+	std::map<FString, FString> CrashedWhy;
 
 	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
 
@@ -2362,7 +3408,77 @@ struct CBuildService::SImpl
 		bool bNoBuild = false;
 	};
 
-	SPlanResult MakePlan (SAssetId64 Id, EStepKind Kind)
+	/**
+	 * Whether Export (LabelExports' entry of the asset record Owner) is still the export of the file as it is: made for the
+	 * file's stat as the registry holds it and the record's AnalyzeStamp, and every input it read unchanged since - each
+	 * Build:File input's stamp the disk's stat now (the label index's "verify locally", as the tool importer's Analyze checks
+	 * it: an input in no mount is a change) and each input it found missing still no regular file. An input saved or created
+	 * since the export makes its labels the old inputs': a re-analysis that missed them is no persistent miss (the XF3 review's
+	 * label lens 1: the input's edit raced the re-analysis, or made a labelled record pending again), and an export again
+	 * gives them. Stats each input: called only once the cheap tests of a persistent miss hold (AreLabelsNotFound, the
+	 * resolver's Exported entry). Main thread.
+	 */
+	[[nodiscard]] bool IsLabelExportCurrent (const CRegistryView& View, SRecordId Owner, const SAssetData& OwnerData, const SLabelExport& Export) const
+	{
+		const std::optional<uint32> fileRow = View.FindFileExact(OwnerData.MountPath.View());
+		SFileData file;
+		if (!fileRow || !View.GetFile(*fileRow, file) || file.Size != Export.Size || file.MTime != Export.LastWriteTime
+			|| !HasAllIdentity(file.Identity, Export.Identity) || GetTables(View).Assets.AnalyzeStamp[Owner.Value] != Export.AnalyzeStamp)
+		{
+			return false;
+		}
+		const CMountTable& mounts = Desc.Registry->GetMounts();
+		for (const SBuildFileStamp& stamp : Export.Inputs)
+		{
+			const std::optional<std::filesystem::path> path = mounts.FromMountPath(stamp.Name);
+			const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
+			if (!now || now->bDirectory || now->Size != stamp.Size || now->LastWriteTime != stamp.LastWriteTime
+				|| !HasAllIdentity(now->Identity, stamp.Identity))
+			{
+				return false;
+			}
+		}
+		for (const FString& missing : Export.Missing)
+		{
+			const std::optional<std::filesystem::path> path = mounts.FromMountPath(missing);
+			const std::optional<platform::SFileStat> now = path ? platform::Stat(*path) : std::nullopt;
+			if (!path || (now && !now->bDirectory))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * The cross-piece review's N1: whether the LabelsPending record Owner has a label miss that persists - its last Translate
+	 * commit wrote the label index for the file and its inputs as they are now (LabelExports, IsLabelExportCurrent), and
+	 * nothing will analyze it again: the hook was told of that commit (a resolver asked its re-analysis then), the registry
+	 * is idle (every analysis asked is committed) and the record changed since the commit (that re-analysis landed) - or no
+	 * hook is installed to ask one (AssetTool's cook and build after their resolution, which analyzed it again already). An
+	 * export of another stat, settings or inputs, or one whose re-analysis has not committed yet, is no such miss.
+	 */
+	[[nodiscard]] bool AreLabelsNotFound (const CRegistryView& View, SRecordId Owner, const SAssetData& OwnerData) const
+	{
+		const auto exported = LabelExports.find(OwnerData.Id64);
+		if (exported == LabelExports.end() || !exported->second.bTold || !Desc.Registry->IsIdle()
+			|| (OwnerData.Revision <= exported->second.Revision && TranslateReadyHook))
+		{
+			return false;
+		}
+		return IsLabelExportCurrent(View, Owner, OwnerData, exported->second);
+	}
+
+	/**
+	 * The plan of the (sub)asset Id's step. Escalation (M9c decision 30): the priority of the request the plan is made for -
+	 * Ensure's, a determinism check's, the need's the scheduler resolves - with which a LabelsPending record that has no
+	 * labels yet (GetRecordBuildPlan's bNotYet: its plan waits, Building) asks for its Translate step (EnsureTranslate: the
+	 * export its labels wait for, raised from the hosts' Background to the request's priority, so a blocking load or a first
+	 * BuildWorld does not wait behind the warm pass); once that Translate step failed for the record's current revision, the
+	 * plan fails with its message (an IMP012, a crash) instead of waiting. nullopt (a judgement, a Retry, HasBuild) asks for
+	 * nothing.
+	 */
+	SPlanResult MakePlan (SAssetId64 Id, EStepKind Kind, std::optional<EBuildPriority> Escalation = std::nullopt)
 	{
 		SPlanResult result;
 		const CRegistryView& view = Desc.Registry->Live();
@@ -2388,42 +3504,45 @@ struct CBuildService::SImpl
 			result.Failure = FString::Format("{} has no asset record", data.MountPath);
 			return result;
 		}
-		const FStringView importerName = view.GetImporterName(owner);
-		const SImporterDesc* const importer = FindImporter(importerName);
-		if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
+		// The importer's builds, over its record as Analyze described it (M9c decision 37: the one plan of a record).
+		SRecordBuildPlan recordPlan;
+		const bool bPlanned = GetRecordBuildPlan(view, owner, ownerData, recordPlan);
+		if ((bPlanned || recordPlan.bNotYet) && Escalation && HasAnyFlags(ownerData.Flags, ERecordFlags::LabelsPending)
+			&& AreLabelsNotFound(view, owner, ownerData))
 		{
-			result.Failure = FString::Format("{}: its importer '{}' is not available in this build, so it is never built", data.MountPath,
-				importerName);
-			result.bNoBuild = true;
+			// The cross-piece review's N1: its export succeeded for the file and its inputs as they are, and its re-analysis did
+			// not find the labels (a label index key the reader computes otherwise, a record evicted in between). Without labels,
+			// waiting would wait for good (and plan the Translate again at every registry commit); with the labels it kept from
+			// an earlier export (the XF3 review's Codex 4), those may name what the file no longer holds, and AssetTool would
+			// build them as if current. Either way the plan fails, saying so, until the file, its inputs or its settings change,
+			// or a Retry exports it again.
+			result.Failure = FString::Format("{}: its export succeeded but its labels were not found by its re-analysis", data.MountPath);
 			return result;
 		}
-
-		// The importer's builds, over its record as Analyze described it.
-		SAnalyzeResult analysis;
-		analysis.Type = ownerData.Type;
-		analysis.AssetType = ownerData.AssetType;
-		analysis.Status = EImportStatus::Analyzed;
-		analysis.Flags = ownerData.Flags;
-		reflect::TypeId rowType = reflect::InvalidTypeId;
-		view.ForEachSubEntry(owner, [&] (SRecordId Sub)
+		if (!bPlanned)
 		{
-			SAssetData sub;
-			if (view.GetRecord(Sub, sub))
+			result.Failure = FString::Format("{}: {}", data.MountPath, recordPlan.Failure);
+			result.bNoBuild = recordPlan.bNoBuild;
+			result.bNotYet = recordPlan.bNotYet;
+			if (recordPlan.bNotYet && Escalation)
 			{
-				SSubEntryDecl decl;
-				decl.Label = sub.Name;
-				decl.SubId = sub.Id.SubId;
-				decl.Type = sub.Type;
-				decl.Flags = sub.Flags;
-				if (rowType == reflect::InvalidTypeId)
+				// Decision 30: the labels wait for the record's Translate step - asked for at the request's priority (inside the
+				// scheduler's resolve EnsureTranslate defers the call to the next commit point, S0-8) - until it fails.
+				const SAssetId64 recordId = ownerData.Id64;
+				const FString mountPath = FString(data.MountPath);
+				if (EnsureTranslate(recordId, *Escalation) == EEnsureResult::Failed)
 				{
-					rowType = sub.Type;
+					const auto failure = UpstreamFailures.find(MakeTranslateKey(recordId));
+					result.bNotYet = false;
+					result.Failure = FString::Format("{}: its labels waited for its Translate step, which failed{}{}", mountPath,
+						failure != UpstreamFailures.end() ? ": " : "", failure != UpstreamFailures.end() ? failure->second.View() : FStringView());
 				}
-				analysis.SubEntries.push_back(std::move(decl));
 			}
-		});
-		std::vector<SBuildRequest> builds;
-		GetImporterBuilds(*importer, analysis, builds);
+			return result;
+		}
+		const SImporterDesc* const importer = recordPlan.Importer;
+		const reflect::TypeId rowType = recordPlan.Analysis.SubEntries.empty() ? reflect::InvalidTypeId : recordPlan.Analysis.SubEntries.front().Type;
+		const std::vector<SBuildRequest>& builds = recordPlan.Builds;
 		const SBuildRequest* request = nullptr;
 		for (const SBuildRequest& build : builds)
 		{
@@ -2509,6 +3628,10 @@ struct CBuildService::SImpl
 		if (data.Id.SubId != 0u)
 		{
 			parts.Label = data.Name;
+		}
+		if (!plan.TranslateKey.IsEmpty())
+		{
+			parts.DeclaredRecord = ownerData.Id64;   // keyed when it keys no intermediate (MakeKeyBlob's Declared)
 		}
 		if (ownerData.AssetType == EAssetTypeIndex::DataAsset || ownerData.AssetType == EAssetTypeIndex::DataTable)
 		{
@@ -2611,6 +3734,10 @@ struct CBuildService::SImpl
 		plan.Translator = implementation;
 		plan.BuilderName = translateBuilder;
 		plan.Bucket = IntermediateBucket;
+		plan.ToolName = FString(GetExternalTool(*importer));   // M9c decision 51: the one reader of the tool column
+		plan.ToolsInFlight = &ToolsInFlight;
+		plan.ToolsAborted = &bToolsAborted;
+		plan.ToolsHeld = &bToolsHeld;
 		const SSettingsSchema* const settingsSchema = importer->GetSettings();
 		plan.bImporterHasSettings = settingsSchema != nullptr;
 		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
@@ -2640,7 +3767,7 @@ struct CBuildService::SImpl
 		parts.bTranslate = true;
 		parts.Origin = EBuilderOrigin::Core;
 		parts.Facet = ETargetFacet::None;   // a Translate step's outputs never depend on the cook target (§7.13)
-		parts.Folder = FString(GetMountPathParent(data.MountPath));   // the folder its relative names resolve in (MakeKeyBlob)
+		parts.Path = data.MountPath;   // its relative names resolve in its folder, and its output may name the file (MakeKeyBlob)
 
 		plan.Step.Asset = data.Id.Guid.ToString();
 		plan.Step.Builder = translateBuilder;
@@ -2673,6 +3800,10 @@ struct CBuildService::SImpl
 		{
 			plan.bCrashed = true;
 			plan.CrashedKey = crashed->second;
+			if (const auto why = CrashedWhy.find(plan.StepText); why != CrashedWhy.end())
+			{
+				plan.CrashedWhy = why->second;
+			}
 		}
 		if (const auto state = Translates.find(RecordId); state != Translates.end())
 		{
@@ -2859,9 +3990,10 @@ struct CBuildService::SImpl
 		return std::nullopt;
 	}
 
-	// A Translate step's values by output hash from its BuildState entry, in the order its worker reads them from its DDC
-	// record (CStepRunner::ReadDeclared: Locations follow the record's values); false when the entry names none.
-	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, std::vector<SDeclaredValue>& Out)
+	// The values of a Translate step that the step labelled StepLabel reads (IsDeclaredValue: texture-2), by output hash from
+	// the Translate step's BuildState entry, in the order its worker reads them from its DDC record (CStepRunner::ReadDeclared:
+	// Locations follow the record's values); false when the entry names none (a step that reads none of them keys none).
+	static bool DeclaredFromEntry (const SBuildStateEntry& Entry, FStringView StepLabel, std::vector<SDeclaredValue>& Out)
 	{
 		if (Entry.ValueNames.empty() || Entry.ValueNames.size() != Entry.Locations.size())
 		{
@@ -2869,7 +4001,10 @@ struct CBuildService::SImpl
 		}
 		for (size_t i = 0u; i < Entry.ValueNames.size(); ++i)
 		{
-			Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			if (IsDeclaredValue(StepLabel, Entry.ValueNames[i].View()))
+			{
+				Out.push_back(SDeclaredValue { Entry.ValueNames[i], Entry.Locations[i].RawHash, Entry.Locations[i].RawSize });
+			}
 		}
 		return true;
 	}
@@ -2926,15 +4061,29 @@ struct CBuildService::SImpl
 		if (IsFedByTranslate(Plan))
 		{
 			const SBuildStateEntry* const translate = JudgeUpstream(SUpstreamInputName { Plan.RecordId, true, FStringView() }, Depth + 1u);
-			if (translate == nullptr || !DeclaredFromEntry(*translate, declared))
+			if (translate == nullptr || !DeclaredFromEntry(*translate, Plan.KeyParts.Label.View(), declared))
 			{
 				return false;
 			}
 			OutUpstreams.push_back(Plan.TranslateKey);
 		}
+		// A tool step's key holds its tool's identity (M9c decision 23): the one CExternalTools knows, never a start on the main
+		// thread - with none known (a cold identity cache) the fast path declines, and the step's worker asks for it
+		// (EnsureIdentity, decision 16).
+		std::optional<SToolIdentity> toolIdentity;
+		std::optional<SToolKey> toolKey;
+		if (Plan.Translator != nullptr && !Plan.ToolName.IsEmpty())
+		{
+			toolIdentity = CExternalTools::Get().GetStatus(Plan.ToolName).Identity;
+			if (!toolIdentity)
+			{
+				return false;
+			}
+			toolKey = SToolKey { Plan.ToolName.View(), &*toolIdentity };
+		}
 		SBuilderKeyVersion version;
 		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(Plan.KeyParts, Plan.Builder, SResolvedSettings {},
-			sourceHash ? &*sourceHash : nullptr, Plan.FileSize, version, nullptr, recordedSettings, declared);
+			sourceHash ? &*sourceHash : nullptr, Plan.FileSize, version, nullptr, recordedSettings, declared, toolKey ? &*toolKey : nullptr);
 		return keyBlob && MakeStaticKey(*keyBlob) == Plan.Previous->StaticKey
 			&& AreInputsCurrentOnMainThread(Plan, *Plan.Previous, Depth, OutUpstreams);
 	}
@@ -3046,6 +4195,10 @@ struct CBuildService::SImpl
 
 	std::optional<SBuildStep> Resolve (FStringView Key)
 	{
+		// Inside the scheduler (its Request or HandleNeed): CommitUpstreamRuns tells the translate-ready hook nothing here, and
+		// EnsureTranslate - MakePlan's escalation of a LabelsPending record (M9c decision 30) - calls nothing of the scheduler
+		// (ResolveDepth); both act at the next commit point outside.
+		const SResolveScope resolving(ResolveDepth);
 		std::shared_ptr<SStepRun> run;
 		if (const auto pending = Pending.find(FString(Key)); pending != Pending.end())
 		{
@@ -3058,7 +4211,9 @@ struct CBuildService::SImpl
 			// the entry its last run recorded - a finished run of the key this need no longer takes (older than its plan, the
 			// scheduler's Stamps) may have its commit still queued, which goes into Entries first.
 			CommitUpstreamRuns();
-			SPlanResult plan = MakePlan(*id, EStepKind::Store);
+			// A LabelsPending record's labels wait for its Translate step (decision 30): asked for at the priority of the step
+			// that needs this one, and made at the next commit point outside the resolve (EnsureTranslate defers it).
+			SPlanResult plan = MakePlan(*id, EStepKind::Store, Scheduler->GetResolvePriority());
 			if (!plan.Run)
 			{
 				return std::nullopt;
@@ -3152,6 +4307,7 @@ struct CBuildService::SImpl
 		SBuildStep step;
 		step.Key = Key;
 		step.Stamp = run->Plan.Stamp;
+		step.Admission = MakeAdmission(run->Plan);
 		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
 		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
 		// points at the service's journal and hook and the registry's rules). A step resolved only as an upstream hands each
@@ -3183,6 +4339,11 @@ struct CBuildService::SImpl
 				commit.bDeterminismMismatch = out.bDeterminismMismatch;
 				commit.bCancelled = CBuildStepContext::IsCancelled();
 				commit.Diagnostics = result.Diagnostics;
+				commit.bToolCrashed = out.bToolCrashed;
+				commit.ToolCrash = out.ToolCrash;
+				commit.bToolAborted = out.bToolAborted;
+				commit.Labels = out.Labels;
+				commit.LabelSource = out.LabelSource;
 				plan.UpstreamCommits->Add(std::move(commit));
 			}
 			return result;
@@ -3215,7 +4376,12 @@ struct CBuildService::SImpl
 			{
 				Counters.Translated += commit.BuildCount;
 			}
-			if (commit.bCancelled)
+			// M9c decision 18. A hard cancel ended its tool's request: nothing is committed (the journal has its E line). A tool
+			// step the scheduler cancelled while its request was in flight (a soft cancel: superseded, no longer needed) went
+			// on to its end, and its success commits as any run's: its output is valid for its key, and killing the tool would
+			// have cost a restart for nothing. Only a tool step's: any other cancelled run's result stays discarded, as before.
+			const bool bToolStep = plan.Translator != nullptr && !plan.ToolName.IsEmpty() && plan.Kind == EStepKind::Store;
+			if (commit.bToolAborted || (commit.bCancelled && !(bToolStep && commit.bSucceeded)))
 			{
 				continue;
 			}
@@ -3242,6 +4408,60 @@ struct CBuildService::SImpl
 				}
 				continue;
 			}
+			// M9c decisions 29 and 30: the commit of a tool's Translate step is the translate-ready hook's (told below). A success
+			// writes the label index's record first (decision 29; whoever asked for the step: a load, a build, a cook, the
+			// resolver), so the re-analysis the hook asks for finds it; a state hit writes it again (self-healing after a GC).
+			// A label index that cannot be written (a full disk, a held file) leaves the re-analysis nothing to find: the commit is
+			// then the hook's Failed, and EnsureTranslate's (LabelIndexFailed), with why - so a load waiting for the labels fails
+			// with the cause instead of waiting for good - and a Retry, or the next stat, asks again.
+			FString labelFailure;
+			if (plan.Translator != nullptr && RunsExternalTool(plan))
+			{
+				if (commit.bSucceeded && commit.Labels)
+				{
+					FString error;
+					if (!WriteToolLabels(*Desc.Ddc, commit.Labels->first, commit.Labels->second, &error))
+					{
+						labelFailure = FString::Format("the label index of {} could not be written: {}", plan.FileMountPath, error);
+						log::Warning(log::Assets, "build step {}: {}", plan.StepText, labelFailure);
+					}
+				}
+				if (labelFailure.IsEmpty())
+				{
+					LabelIndexFailed.erase(plan.RecordId);
+				}
+				else
+				{
+					LabelIndexFailed.insert(plan.RecordId);
+				}
+				if (commit.bSucceeded && commit.Labels && commit.LabelSource && labelFailure.IsEmpty())
+				{
+					SLabelExport exported { commit.LabelSource->Size, commit.LabelSource->LastWriteTime, commit.LabelSource->Identity,
+						commit.Entry.AnalyzeStamp, Desc.Registry->GetRevision(), false, commit.Labels->second.Inputs, {} };
+					for (const SDdcInput& input : commit.Entry.Inputs)
+					{
+						if (input.Kind == "File" && !input.Hash.IsValid() && input.Size == 0u)
+						{
+							exported.Missing.push_back(input.Name);   // recorded missing (IsInputCurrentOnWorker's test)
+						}
+					}
+					LabelExports[plan.RecordId] = std::move(exported);
+				}
+				else
+				{
+					LabelExports.erase(plan.RecordId);
+				}
+				TranslateReadyEvents.emplace_back(plan.RecordId, commit.bSucceeded && labelFailure.IsEmpty() ? EEnsureResult::Ready : EEnsureResult::Failed);
+			}
+			// Decision 18: a tool step whose request ended two processes is refused for the session, under its key, naming the
+			// tool's last lines (its refusal says them again), until a Retry or a key change - the Crashed map's, which the
+			// journal fills at start-up with the steps that crashed the process; this one's B line has its E, so the next start
+			// tries once more.
+			if (commit.bToolCrashed)
+			{
+				Crashed[plan.StepText] = commit.Entry.StaticKey.IsValid() ? std::optional<hash::SContentHash>(commit.Entry.StaticKey) : std::nullopt;
+				CrashedWhy[plan.StepText] = commit.ToolCrash;
+			}
 			// A Translate run that committed since a plan took the record's Retry: how it ended is what a plan now would find
 			// (ETranslateRetry).
 			if (plan.Translator != nullptr)
@@ -3259,6 +4479,10 @@ struct CBuildService::SImpl
 				log::Error(log::Assets, "{}", commit.Entry.Diagnostics.empty() ? FString("BUILD002") : commit.Entry.Diagnostics.back());
 			}
 			// (A repair it ran was taken from its state when Resolve planned it: nothing to end here.)
+			if (commit.bCrashRefused)
+			{
+				++Counters.CrashedRefusals;   // a crashed Translate step refused (a tool's crash this session included), as CommitStore counts
+			}
 			if (commit.bTransient || commit.bCrashRefused)
 			{
 				// In memory only (never in BuildState, decision 46), or refused (the journal holds the crash).
@@ -3270,7 +4494,14 @@ struct CBuildService::SImpl
 			}
 			if (commit.bSucceeded)
 			{
-				UpstreamFailures.erase(plan.SchedulerKey);
+				if (labelFailure.IsEmpty())
+				{
+					UpstreamFailures.erase(plan.SchedulerKey);
+				}
+				else
+				{
+					UpstreamFailures[plan.SchedulerKey] = labelFailure;   // what a plan waiting for the labels fails with (MakePlan)
+				}
 				if (!commit.bStateHit || previous == nullptr || !(commit.Entry.Source == previous->Source)
 					|| commit.Entry.AnalyzeStamp != previous->AnalyzeStamp || plan.bRecordKeyBlob || commit.Entry.FileStamps != previous->FileStamps)
 				{
@@ -3280,6 +4511,7 @@ struct CBuildService::SImpl
 				if (commit.Entry.Status == EBuildStatus::Ok)
 				{
 					Crashed.erase(plan.StepText);
+					CrashedWhy.erase(plan.StepText);
 				}
 				continue;
 			}
@@ -3304,6 +4536,200 @@ struct CBuildService::SImpl
 				AppendState(entry);
 				run.bEntryCommitted = true;
 			}
+		}
+		if (ResolveDepth == 0u)
+		{
+			TellTranslateReady();
+			MakeDeferredTranslates();
+		}
+	}
+
+	// Whether Plan's importer names an ExternalTool (GetExternalTool; M9c decision 51).
+	[[nodiscard]] static bool RunsExternalTool (const SStepPlan& Plan)
+	{
+		const SImporterDesc* const importer = FindImporter(Plan.ImporterName);
+		return importer != nullptr && !GetExternalTool(*importer).IsEmpty();
+	}
+
+	/**
+	 * The admission class of Plan's step (M9c decision 17; CBuildScheduler's Admission): a tool step - a Translate step, or its
+	 * determinism check, whose importer runs an external tool - is admitted through its tool's class, at most its process
+	 * limit at once (SToolStatus::ProcessLimit: 1 in the editor and every game dev host, [Tools] BlenderProcesses in AssetTool),
+	 * so at most that many workers ever block in the tool and its bridge never queues; a builder that is not thread-safe
+	 * (SAssetBuilderInfo::bThreadSafe false) through the serial class, one step at a time; any other step through none.
+	 */
+	[[nodiscard]] static SBuildAdmission MakeAdmission (const SStepPlan& Plan)
+	{
+		if (Plan.Translator != nullptr && !Plan.ToolName.IsEmpty())
+		{
+			return SBuildAdmission { MakeToolAdmissionClass(Plan.ToolName.View()),
+				(std::max)(CExternalTools::Get().GetStatus(Plan.ToolName).ProcessLimit, 1u) };
+		}
+		if (Plan.Builder != nullptr && !Plan.BuilderInfo.bThreadSafe)
+		{
+			return SBuildAdmission { FString(SerialAdmissionClass), 1u };
+		}
+		return SBuildAdmission {};
+	}
+
+	// The translate-ready hook told of the commits CommitUpstreamRuns queued, in their order (a hook whose calls commit more is
+	// safe: each round takes what is queued).
+	void TellTranslateReady ()
+	{
+		while (!TranslateReadyEvents.empty())
+		{
+			const std::vector<std::pair<SAssetId64, EEnsureResult>> events = std::exchange(TranslateReadyEvents, {});
+			for (const auto& [record, result] : events)
+			{
+				if (TranslateReadyHook)
+				{
+					TranslateReadyHook(record, result);
+				}
+				if (const auto exported = LabelExports.find(record); exported != LabelExports.end() && result == EEnsureResult::Ready)
+				{
+					exported->second.bTold = true;   // the re-analysis a resolver asks is queued now (AreLabelsNotFound)
+				}
+			}
+		}
+	}
+
+	// The EnsureTranslate calls made inside the resolve, made now (CommitUpstreamRuns outside it), in the order first asked.
+	void MakeDeferredTranslates ()
+	{
+		while (!DeferredTranslates.empty())
+		{
+			const std::vector<std::pair<SAssetId64, EBuildPriority>> deferred = std::exchange(DeferredTranslates, {});
+			for (const auto& [record, priority] : deferred)
+			{
+				(void)EnsureTranslate(record, priority);
+			}
+		}
+	}
+
+	/**
+	 * CBuildService::EnsureTranslate (M9c decisions 29 and 30): the record's Translate step requested by its key, so the
+	 * resolver plans it as it plans every need of it (Resolve's "I:" branch: the Translate-only plan, what the record's state
+	 * arms, a commit of its own), and its run commits through CommitUpstreamRuns. The answer it settles on is kept for the
+	 * revisions it was planned at. Inside the resolve (ResolveDepth: MakePlan's escalation of a need the scheduler resolves)
+	 * it calls nothing of the scheduler: it answers what it settled on while that holds, else Building, and the request or
+	 * its escalation is made at the next commit point outside (MakeDeferredTranslates).
+	 */
+	EEnsureResult EnsureTranslate (SAssetId64 Record, EBuildPriority Priority)
+	{
+		frt_assert(Desc.Pool->IsOwnerThread());
+		CommitUpstreamRuns();
+		STranslateRequest& request = TranslateRequests[Record];
+		const uint64 registryRevision = Desc.Registry->GetRevision();
+		const uint64 builderRevision = CBuilderRegistry::Get().GetRevision();
+		const bool bSettled = request.Request == 0u && request.bDecided && request.RegistryRevision == registryRevision
+			&& request.BuilderRevision == builderRevision;
+		if (ResolveDepth > 0u && !bSettled)
+		{
+			const auto deferred = std::find_if(DeferredTranslates.begin(), DeferredTranslates.end(),
+				[Record] (const std::pair<SAssetId64, EBuildPriority>& Asked) { return Asked.first == Record; });
+			if (deferred == DeferredTranslates.end())
+			{
+				DeferredTranslates.emplace_back(Record, Priority);
+			}
+			else if (Priority < deferred->second)
+			{
+				deferred->second = Priority;
+			}
+			return EEnsureResult::Building;
+		}
+		if (request.Request != 0u)
+		{
+			Scheduler->Escalate(request.Request, Priority);
+			return EEnsureResult::Building;
+		}
+		if (bSettled)
+		{
+			return request.bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
+		}
+		const auto decide = [&request, registryRevision, builderRevision] (bool bFailed)
+		{
+			request.bDecided = true;
+			request.bFailed = bFailed;
+			request.RegistryRevision = registryRevision;
+			request.BuilderRevision = builderRevision;
+			return bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
+		};
+		request.bDecided = false;
+		const SPlanResult plan = MakeTranslatePlan(Record);
+		if (!plan.Run)
+		{
+			return plan.bNotYet ? EEnsureResult::Building : decide(true);
+		}
+		if (bQuiesced)
+		{
+			return decide(true);
+		}
+		const uint64 stamp = plan.Run->Plan.Stamp;
+		request.Request = Scheduler->Request(MakeTranslateKey(Record).View(), Priority,
+			[this, Record, stamp, builderRevision] (const SBuildOutcome& Outcome)
+			{
+				CommitUpstreamRuns();
+				STranslateRequest& done = TranslateRequests[Record];
+				done.Request = 0u;
+				done.bDecided = Outcome.Outcome != EBuildOutcome::Cancelled;   // cancelled: asked again at the next call
+				done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded || LabelIndexFailed.contains(Record);
+				// Decided as of the oldest plan it rests on, as MarkCommitted decides a requested step: the request may have joined
+				// a run planned at an older revision (a step's need started it before the source was saved), whose outcome's
+				// stamp says so - then the next call plans again.
+				done.RegistryRevision = OlderRevision(stamp, Outcome.Stamp);
+				done.BuilderRevision = builderRevision;
+			}, stamp);
+		return EEnsureResult::Building;
+	}
+
+	/**
+	 * A Retry's part for the record RecordId's Translate step, its BuildState step StepText (M9a decision 12: no one retries it
+	 * by its own id): a crash refusal it holds is cleared (the journal's Retry line), a failure it recorded builds again at its
+	 * next plan (ETranslateRetry), and the answer EnsureTranslate settled on is asked again (M9c).
+	 */
+	void RetryTranslate (SAssetId64 RecordId, FStringView StepText)
+	{
+		CrashedWhy.erase(FString(StepText));   // a tool step's crash this session (M9c decision 18) ends with its Retry
+		if (const auto crashed = Crashed.find(FString(StepText)); crashed != Crashed.end())
+		{
+			Crashed.erase(crashed);
+			if (bLogsOpen)
+			{
+				FString error;
+				if (const std::optional<SBuildStepId> step = SBuildStepId::Parse(StepText); step && Journal.Retry(*step, &error))
+				{
+					++Counters.JournalAppends;
+				}
+			}
+		}
+		Translates[RecordId].Retry = ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		if (const auto ensured = TranslateRequests.find(RecordId); ensured != TranslateRequests.end())
+		{
+			ensured->second.bDecided = false;
+		}
+		// N1's judgement of the last export goes too (the XF3 review's label lens 1 and Codex 5): the next plan of the record
+		// asks for its Translate step again instead of failing on what that export left, so a Retry exports it once more.
+		LabelExports.erase(RecordId);
+	}
+
+	/**
+	 * The Retry of Id when it has no plan of its own (CBuildService::Retry): a record whose labels wait for its tool's export
+	 * (M9c decision 30: LabelsPending, no sub-entries, so GetRecordBuildPlan answers bNotYet - or its Translate's failure)
+	 * retries its Translate step, which is what ran. Nothing for any other id.
+	 */
+	void RetryLabelsPendingTranslate (SAssetId64 Id)
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		const std::optional<SRecordId> record = view.Find(Id);
+		SAssetData data;
+		if (!record || !view.GetRecord(*record, data) || data.Id.SubId != 0u || !HasAnyFlags(data.Flags, ERecordFlags::LabelsPending))
+		{
+			return;
+		}
+		if (const SPlanResult plan = MakeTranslatePlan(Id); plan.Run)
+		{
+			RetryTranslate(Id, plan.Run->Plan.StepText.View());
+			InvalidateJudgements();
 		}
 	}
 
@@ -3837,6 +5263,11 @@ struct CBuildService::SImpl
 			return;
 		}
 		state.bRetry = false;   // a run planned with it failed: answered
+		// O-MC-1's fix A (M9c decision 52): decision 36's rebuild distrusts the stored output a read failed on - its entry's
+		// Key, which ReportReadFailure (or a repair of the asset as an upstream) armed the repair with. Taken before EndRepair
+		// ends the repair.
+		const bool bRepairing = run->Plan.bBypass || state.bBypass;
+		const hash::SContentHash distrusted = run->Plan.bBypass ? run->Plan.DeleteKey : state.DeleteKey;
 		EndRepair(state, *run);
 		++Counters.Failed;
 		FString why;
@@ -3864,6 +5295,16 @@ struct CBuildService::SImpl
 				failure != UpstreamFailures.end() ? ": " : "", failure != UpstreamFailures.end() ? failure->second.View() : FStringView());
 			why = FString::Format("{}\n{}", DescribeDiagnostic(diagnostic), why);
 		}
+		// O-MC-1's fix A, its first change (M9c decision 52): any other step this one needed that failed (the scheduler's "its
+		// input 'K' failed", a `base:`'s "A:" step) says why, from the failure it ended with as an upstream - so a load's
+		// LOAD001 names the real cause, not only the key.
+		for (const auto& [key, failure] : UpstreamFailures)
+		{
+			if (key != run->Plan.TranslateKey && why.Contains(FString::Format("its input '{}' failed", key).View()))
+			{
+				why = JoinLines(std::span<const FString>(&why, 1u), std::span<const FString>(&failure, 1u));
+			}
+		}
 		if (why.IsEmpty())
 		{
 			why = FString::Format("build step {} failed", run->Plan.StepText);
@@ -3881,7 +5322,15 @@ struct CBuildService::SImpl
 			&& out.Entry.FileStamps == run->Plan.Previous->FileStamps;
 		// The newest good output recorded for the step (FindLastGood), taken before this failure is recorded: what the failure
 		// keeps beside it, and what stays in service.
-		const SBuildStateEntry* const found = FindLastGood(run->Plan);
+		// O-MC-1's fix A (M9c decision 52; it narrows decision 54 for this one case): a builder's failure after a read failure on
+		// its output keeps no last good output when that output is the one the read failed on - it is neither published again
+		// (the loader would read the same location and fail again, "failed to read again after a rebuild") nor recorded beside
+		// the failure: the asset ends Failed, naming the real cause.
+		const SBuildStateEntry* found = FindLastGood(run->Plan);
+		if (found != nullptr && bRepairing && distrusted.IsValid() && found->Key == distrusted)
+		{
+			found = nullptr;
+		}
 		const std::optional<SBuildStateEntry> lastGood = found != nullptr ? std::optional<SBuildStateEntry>(*found) : std::nullopt;
 		if (out.bCrashRefused)
 		{
@@ -4189,10 +5638,12 @@ struct CBuildService::SImpl
 				break;
 		}
 
-		SPlanResult plan = MakePlan(Id, EStepKind::Store);
+		SPlanResult plan = MakePlan(Id, EStepKind::Store, Priority);
 		if (plan.bNotYet)
 		{
-			return EEnsureResult::Building;   // asked again once the scan knows it (decision 52)
+			// Asked again once the scan knows it (decision 52), or - a LabelsPending record (M9c decision 30) - once its labels
+			// arrived (its Translate step, asked for by MakePlan, and its re-analysis).
+			return EEnsureResult::Building;
 		}
 		if (!plan.Run)
 		{
@@ -4309,7 +5760,7 @@ struct CBuildService::SImpl
 			check.Failure = "the build service has quiesced";
 			return EEnsureResult::Failed;
 		}
-		SPlanResult plan = MakePlan(Id, EStepKind::Check);
+		SPlanResult plan = MakePlan(Id, EStepKind::Check, Priority);
 		if (plan.bNotYet)
 		{
 			return EEnsureResult::Building;
@@ -4411,6 +5862,8 @@ CBuildService::~CBuildService ()
 	if (Impl)
 	{
 		frt_assert(Impl->Desc.Pool->IsOwnerThread());
+		Impl->TranslateReadyHook = nullptr;   // nobody is told of the last commits: the service is going
+		Impl->DeferredTranslates.clear();     // and nothing is requested: the commit round below runs with no scheduler
 		// Every open request is cancelled and the scheduler goes, dropping its callbacks unrun and the callables of steps
 		// no worker holds. A run a worker holds - popped and about to start, or going on until its next IsCancelled - keeps
 		// its callable until the worker lets go of it, and the service waits for every one, however long it takes: its plan
@@ -4462,6 +5915,15 @@ void CBuildService::Retry (SAssetId64 Id)
 		SImpl::SPlanResult plan = Impl->MakePlan(Id, EStepKind::Store);
 		if (!plan.Run)
 		{
+			// M9c decision 30: a record whose labels wait for its tool's export has no step of its own yet - its Translate step
+			// is what ran and failed, and what the Retry asks again. The failure an Ensure settled on for it (that Translate's,
+			// through MakePlan) goes too: the next Ensure plans again, and so asks for the Translate step anew.
+			Impl->RetryLabelsPendingTranslate(Id);
+			state.Failure.Clear();
+			if (state.Status != SImpl::EAssetStatus::Building)
+			{
+				state.Status = SImpl::EAssetStatus::Unknown;
+			}
 			return;
 		}
 		state.StepText = plan.Run->Plan.StepText;
@@ -4487,19 +5949,7 @@ void CBuildService::Retry (SAssetId64 Id)
 	if (plan.Run && !plan.Run->Plan.TranslateKey.IsEmpty())
 	{
 		const SStepPlan& p = plan.Run->Plan;
-		if (const auto crashed = Impl->Crashed.find(p.TranslateStepText); crashed != Impl->Crashed.end())
-		{
-			Impl->Crashed.erase(crashed);
-			if (Impl->bLogsOpen)
-			{
-				FString error;
-				if (const std::optional<SBuildStepId> step = SBuildStepId::Parse(p.TranslateStepText); step && Impl->Journal.Retry(*step, &error))
-				{
-					++Impl->Counters.JournalAppends;
-				}
-			}
-		}
-		Impl->Translates[p.RecordId].Retry = SImpl::ETranslateRetry::Armed;   // whatever it was: a new Retry asks anew
+		Impl->RetryTranslate(p.RecordId, p.TranslateStepText);
 		Impl->PlanFailedSiblingsAnew(p.RecordId, Id);
 	}
 	Impl->InvalidateJudgements();
@@ -4570,6 +6020,12 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 			(void)Impl->Desc.Ddc->DeleteValueFileIfDamaged(location);
 		}
 		Impl->Published.erase(published);
+		// O-MC-1's fix A (M9c decision 52): what the read failed on is no longer served, whatever the rebuild ends with - a
+		// failed rebuild publishes nothing in its place.
+		if (Impl->Desc.ChunkSource != nullptr)
+		{
+			Impl->Desc.ChunkSource->Forget(Id);
+		}
 	}
 	state.bBypass = true;
 	if (const auto entry = Impl->Entries.find(state.StepText); entry != Impl->Entries.end() && entry->second.Key.IsValid())
@@ -4648,6 +6104,62 @@ bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds
 	}, TimeoutSeconds);
 }
 
+EEnsureResult CBuildService::EnsureTranslate (SAssetId64 Record, EBuildPriority Priority)
+{
+	return Impl->EnsureTranslate(Record, Priority);
+}
+
+void CBuildService::SetTranslateReadyHook (TUniqueFunction<void (SAssetId64 Record, EEnsureResult Result)> Hook)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	Impl->TranslateReadyHook = std::move(Hook);
+}
+
+bool CBuildService::IsLabelExportStale (SAssetId64 Record) const
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	const auto exported = Impl->LabelExports.find(Record);
+	if (exported == Impl->LabelExports.end())
+	{
+		return false;
+	}
+	const CRegistryView& view = Impl->Desc.Registry->Live();
+	const std::optional<SRecordId> record = view.Find(Record);
+	SAssetData data;
+	return !record || !view.GetRecord(*record, data) || !Impl->IsLabelExportCurrent(view, *record, data, exported->second);
+}
+
+void CBuildService::ForgetLabelExport (SAssetId64 Record)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	Impl->LabelExports.erase(Record);
+}
+
+std::optional<FString> CBuildService::GetTranslateToolVersion (SAssetId64 Record) const
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	const CRegistryView& view = Impl->Desc.Registry->Live();
+	const std::optional<SRecordId> record = view.Find(Record);
+	SAssetData data;
+	if (!record || !view.GetRecord(*record, data) || data.Id.SubId != 0u)
+	{
+		return std::nullopt;
+	}
+	const SImporterDesc* const importer = FindImporter(view.GetImporterName(*record));
+	const FString translateBuilder = importer != nullptr ? GetTranslateBuilder(*importer) : FString();
+	if (importer == nullptr || GetExternalTool(*importer).IsEmpty() || translateBuilder.IsEmpty())
+	{
+		return std::nullopt;
+	}
+	const auto entry = Impl->Entries.find(SBuildStepId { data.Id.Guid.ToString(), translateBuilder, FString(), FString() }.ToString());
+	if (entry == Impl->Entries.end())
+	{
+		return std::nullopt;
+	}
+	const std::optional<std::span<const uint8>> tool = FindKeyBlobRecord(entry->second.KeyBlob, "Tool");
+	return tool ? FindKeyRecordString(*tool, "Version") : std::nullopt;
+}
+
 EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)
 {
 	EEnsureResult result = Ensure(Id, Priority, Check);
@@ -4704,6 +6216,19 @@ void CBuildService::Quiesce ()
 			cancel.push_back(check.Request);
 		}
 	}
+	// EnsureTranslate's requests (M9c decisions 29 and 30): a queued Translate step is cancelled like every queued step, and a
+	// running one finishes and commits - else the wait below would admit the hosts' pending exports one after another.
+	for (const auto& [record, translate] : Impl->TranslateRequests)
+	{
+		if (translate.Request != 0u)
+		{
+			const std::optional<EBuildStepState> stepState = Impl->Scheduler->FindStepState(MakeTranslateKey(record).View());
+			if (!stepState || *stepState != EBuildStepState::Running)
+			{
+				cancel.push_back(translate.Request);
+			}
+		}
+	}
 	for (const uint64 request : cancel)
 	{
 		(void)Impl->Scheduler->Cancel(request);
@@ -4712,8 +6237,39 @@ void CBuildService::Quiesce ()
 	{
 		transient.PendingTree.reset();
 	}
-	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last.
-	(void)PumpUntil([this] () { return Impl->Scheduler->GetStats().Running == 0u; }, 60.0);
+	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last. So does a tool
+	// step whose request is in flight (M9c decision 18): one the cancels above let go of - a soft cancel - goes on to its end
+	// and commits, though the scheduler no longer counts it, so the window waits for its request too.
+	const auto deadline = std::chrono::steady_clock::now()
+		+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(Impl->QuiesceWindowSeconds));
+	(void)PumpUntil([this] () { return Impl->Scheduler->GetStats().Running == 0u && Impl->ToolsInFlight.load() == 0u; }, Impl->QuiesceWindowSeconds);
+	while (Impl->ToolsInFlight.load() != 0u && std::chrono::steady_clock::now() < deadline)
+	{
+		Impl->Desc.Pool->PumpCompletions();
+		Impl->Scheduler->Tick();
+		Impl->CommitUpstreamRuns();
+		(void)Impl->Desc.Pool->WaitForCompletions(0.05);
+	}
+	// Decision 18's hard cancel, after the window: no tool request is sent from here on, and one still in flight is aborted
+	// (CExternalTools::AbortRunning kills the processes serving a request, with no retry): its Run returns Cancelled, RunTool
+	// answers Failed with nothing reported, and the run commits nothing - so an export never holds an exit or a module reload
+	// for its ToolTimeoutSec, and WaitForLiveSteps below never waits on one. The gate closes first: a request RunTool (or a
+	// start for a hello, EnsureIdentity) was about to make is refused, or is counted in flight here. An abort ends only the Runs
+	// blocked when it comes, so it is repeated until no request is counted (AbortToolRequests): one counted but not yet blocked
+	// in its Run (between RunTool's gate and the bridge) is caught by a later one, however late it gets there.
+	Impl->bToolsAborted.store(true);
+	if (Impl->ToolsInFlight.load() != 0u)
+	{
+		log::Warning(log::Assets, "build service: {} external tool request(s) still running after the {:.0f} s exit window: aborted",
+			Impl->ToolsInFlight.load(), Impl->QuiesceWindowSeconds);
+		Impl->AbortToolRequests("their abort", [this]
+		{
+			Impl->Desc.Pool->PumpCompletions();
+			Impl->Scheduler->Tick();
+			Impl->CommitUpstreamRuns();
+			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
+		});
+	}
 	Impl->Scheduler->Tick();
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
 	Impl->Scheduler->CancelAll();
@@ -4823,6 +6379,18 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& 
 	Impl->ReadSourceHook.store(Hook, std::memory_order_release);
 }
 
+#if FRT_WITH_DEV_TOOLS
+void CBuildService::SetQuiesceWindowForTest (double Seconds)
+{
+	Impl->QuiesceWindowSeconds = Seconds;
+}
+
+void CBuildService::SetToolAbortWarningForTest (double Seconds)
+{
+	Impl->ToolAbortWarningSeconds = Seconds;
+}
+#endif
+
 
 namespace
 {
@@ -4880,6 +6448,7 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 	schedulerDesc.MaxInFlight = Desc.MaxInFlight;
 	schedulerDesc.CommitOrder = Desc.CommitOrder;
 	impl->Scheduler = std::make_unique<CBuildScheduler>(*Desc.Pool, [self] (FStringView Key) { return self->Resolve(Key); }, schedulerDesc);
+	impl->Scheduler->SetModuleBarrierHook([self] (platform::EModuleReleasePhase Phase) { self->OnModuleBarrier(Phase); });
 
 	// BuildState and the crash journal: the owner's are opened for appending, anyone else's read once (decision 36).
 	if (!Desc.StateRoot.empty())

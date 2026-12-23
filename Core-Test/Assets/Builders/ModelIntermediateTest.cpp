@@ -1,13 +1,17 @@
 // A model's intermediate (Assets/Pipeline/Builders/ModelIntermediate.h; AssetManager-Design §7.1; M9a decision 13; piece
-// S0b). Invariants:
+// S0b; FRMI v2, M9c decision 47, piece G). Invariants:
 // - an intermediate round-trips: the settings echo, every vertex and index bit for bit (its vertex bytes are the
 //   graphics::SVertex records themselves, the cooked Vertices chunk's bytes), the sections, and per material its label,
-//   glTF index, factors and slots' mount paths (the URIs ConvertMaterial read are not stored);
+//   glTF index, factors and slots' mount paths and labels (the URIs ConvertMaterial read are not stored);
+// - FRMI v2 is v1 with one label after each slot's mount path: an intermediate whose labels are all empty is its v1 bytes
+//   but for the version word and a zero u32 after each slot's path, and the reader refuses v1 (its entries are keyed by an
+//   older Translate:Model.Gltf GUID and never read);
 // - a reader refuses each malformed field once, naming it, and keeps nothing half read; the writer refuses what the reader
 //   would and writes nothing.
 // A dev pipeline codec, but pure and compiled everywhere: every case runs in every configuration.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <vector>
@@ -27,6 +31,12 @@ void Poke (std::vector<uint8>& Bytes, uint64 Offset, uint64 Value, uint32 Size)
 	{
 		Bytes[static_cast<size_t>(Offset) + i] = static_cast<uint8>(Value >> (8u * i));
 	}
+}
+
+// A u32 at Offset.
+void PokeVector (std::vector<uint8>& Bytes, uint64 Offset, uint32 Value)
+{
+	Poke(Bytes, Offset, Value, 4u);
 }
 
 std::vector<graphics::SVertex> MakeVertices (uint32 Count)
@@ -64,6 +74,8 @@ SModelMaterial MakeMaterial (FStringView Label, uint32 GltfIndex)
 	material.Ior = 1.33f;
 	material.Transmission = 0.1f;
 	material.SlotMountPaths[0] = "/Project/Models/Duck/DuckCM.png";
+	material.SlotMountPaths[1] = "/Project/Models/Duck/Duck.glb";   // an embedded image: the model and its entry (FRMI v2)
+	material.SlotLabels[1] = "image:Шкірка";
 	material.SlotMountPaths[2] = "/Project/Models/Duck/Ä mr.png";
 	material.SlotUris[0] = "DuckCM.png";          // ConvertMaterial's: not stored
 	material.SlotDecodedUris[2] = "Ä mr.png";
@@ -135,6 +147,9 @@ TEST(ModelIntermediateTest, AnIntermediateRoundTripsEveryStoredFieldBitForBit)
 	}
 	EXPECT_EQ(read.Materials[1].GltfIndex, NoGltfMaterial);
 	EXPECT_EQ(read.Materials[0].SlotMountPaths[2], "/Project/Models/Duck/Ä mr.png");
+	EXPECT_EQ(read.Materials[0].SlotMountPaths[1], "/Project/Models/Duck/Duck.glb");
+	EXPECT_EQ(read.Materials[0].SlotLabels[1], "image:Шкірка");
+	EXPECT_TRUE(read.Materials[0].SlotLabels[0].IsEmpty()) << "a file's main asset";
 
 	// IsStoredEqual compares every stored field: a factor's last bit, a mount path, the label.
 	SModelMaterial other = source.Materials[0];
@@ -142,6 +157,9 @@ TEST(ModelIntermediateTest, AnIntermediateRoundTripsEveryStoredFieldBitForBit)
 	EXPECT_FALSE(other.IsStoredEqual(source.Materials[0]));
 	other = source.Materials[0];
 	other.SlotMountPaths[4] = "/Project/x.png";
+	EXPECT_FALSE(other.IsStoredEqual(source.Materials[0]));
+	other = source.Materials[0];
+	other.SlotLabels[1] = "image:Інша";
 	EXPECT_FALSE(other.IsStoredEqual(source.Materials[0]));
 	other = source.Materials[0];
 	other.SlotUris[1] = "unstored.png";
@@ -167,6 +185,13 @@ TEST(ModelIntermediateTest, AReaderRefusesEachMalformedFieldOnceNamingIt)
 	const uint64 label0 = material0 + 4u;   // "material:blinn3-fx": 18 bytes, padded to 20
 	const uint64 factors0 = label0 + 20u;   // GltfIndex, then the factors
 	const uint64 alpha0 = factors0 + 4u + 16u + 8u + 12u + 4u;
+	// Slot 1's label (FRMI v2): its length field, found by its text ("image:Шкірка", 18 bytes, padded to 20).
+	const FString label = "image:Шкірка";
+	const auto found = std::search(good.begin(), good.end(), label.View().AsBytes().begin(), label.View().AsBytes().end());
+	ASSERT_NE(found, good.end());
+	const uint64 labelLength = static_cast<uint64>(found - good.begin()) - 4u;
+	const uint64 labelBytes = label.Len();
+	ASSERT_EQ(ReadCookedLe(good, labelLength, 4u), labelBytes);
 	struct SCase
 	{
 		const char* Name;
@@ -177,7 +202,7 @@ TEST(ModelIntermediateTest, AReaderRefusesEachMalformedFieldOnceNamingIt)
 	};
 	const SCase cases[] = {
 		{ "magic", 0u, 'X', 1u, "'FRMI'" },
-		{ "version", 4u, 2u, 4u, "intermediate version 2" },
+		{ "version", 4u, 3u, 4u, "intermediate version 3, this build reads 2" },
 		{ "vertex count (the streams then misalign)", 8u, 10u, 4u, "" },
 		{ "index count", 12u, 0x7FFFFFFFu, 4u, "too few for" },
 		{ "section count (the materials then misalign)", 16u, 3u, 4u, "" },
@@ -195,6 +220,9 @@ TEST(ModelIntermediateTest, AReaderRefusesEachMalformedFieldOnceNamingIt)
 		{ "a double-sided flag", alpha0 + 1u, 2u, 1u, "double-sided flag 2" },
 		{ "a material's reserved bytes", alpha0 + 2u, 1u, 2u, "reserved bytes are out of range" },
 		{ "a slot's mount path", alpha0 + 4u + 16u + 4u, 'x', 1u, "no mount path" },
+		{ "a slot label's length", labelLength, 1000u, 4u, "material 0's slot 1 label does not fit" },
+		{ "a slot label's padding", labelLength + 4u + labelBytes, 1u, 1u, "material 0's slot 1 label" },
+		{ "a slot label", labelLength + 4u, 'x', 1u, "no image: label of a file" },
 	};
 	for (const SCase& malformed : cases)
 	{
@@ -253,4 +281,71 @@ TEST(ModelIntermediateTest, TheWriterRefusesWhatTheReaderWouldAndWritesNothing)
 	source = SIntermediate {};
 	source.Settings.Hierarchy = static_cast<EModelHierarchy>(5);
 	refused(source, "settings echo");
+	source = SIntermediate {};
+	source.Materials[0].SlotLabels[3] = "image:Нічия";   // a label of no file
+	refused(source, "no image: label of a file");
+	source = SIntermediate {};
+	source.Materials[0].SlotLabels[0] = "variant:Srgb";   // a label of no embedded image
+	refused(source, "no image: label of a file");
+}
+
+TEST(ModelIntermediateTest, V2IsV1WithAnEmptyLabelAfterEachSlotAndTheReaderRefusesV1)
+{
+	// Decision 47: an intermediate with no labels, its v1 form built by hand (the version word 1, no label field), is the v2
+	// bytes minus a zero u32 after each slot's mount path; the reader refuses that v1 form by its version.
+	SIntermediate source;
+	for (SModelMaterial& material : source.Materials)
+	{
+		for (FString& label : material.SlotLabels)
+		{
+			label.Clear();
+		}
+	}
+	const std::vector<uint8> v2 = source.Write();
+	std::vector<uint8> v1(v2.begin(), v2.begin() + static_cast<ptrdiff_t>(ModelIntermediateHeaderBytes));
+	PokeVector(v1, 4u, 1u);
+	// Walk v2's materials as the reader does, copying all but each slot's label field.
+	uint64 at = ModelIntermediateHeaderBytes + source.Vertices.size() * 72u + source.Indices.size() * 4u
+		+ source.Sections.size() * ModelIntermediateSectionBytes;
+	v1.insert(v1.end(), v2.begin() + static_cast<ptrdiff_t>(ModelIntermediateHeaderBytes), v2.begin() + static_cast<ptrdiff_t>(at));
+	const auto text = [&] (bool bKeep)
+	{
+		const uint64 length = ReadCookedLe(v2, at, 4u);
+		const uint64 end = at + 4u + length + (4u - length % 4u) % 4u;
+		if (bKeep)
+		{
+			v1.insert(v1.end(), v2.begin() + static_cast<ptrdiff_t>(at), v2.begin() + static_cast<ptrdiff_t>(end));
+		}
+		else
+		{
+			EXPECT_EQ(length, 0u) << "an empty label is one zero u32";
+		}
+		at = end;
+	};
+	for (size_t m = 0u; m < source.Materials.size(); ++m)
+	{
+		text(true);   // the material's label
+		constexpr uint64 fixed = 4u + 16u + 8u + 12u + 4u + 4u + 16u;   // GltfIndex, the factors, the alpha block
+		v1.insert(v1.end(), v2.begin() + static_cast<ptrdiff_t>(at), v2.begin() + static_cast<ptrdiff_t>(at + fixed));
+		at += fixed;
+		for (uint32 slot = 0u; slot < ModelMaterialSlotCount; ++slot)
+		{
+			text(true);    // the mount path
+			text(false);   // the label
+		}
+	}
+	EXPECT_EQ(at, v2.size());
+	EXPECT_EQ(v1.size() + 4u * ModelMaterialSlotCount * source.Materials.size(), v2.size());
+	SModelIntermediate read;
+	FString error;
+	EXPECT_FALSE(ReadModelIntermediate(v1, read, error));
+	EXPECT_TRUE(error.Contains("intermediate version 1, this build reads 2")) << error.CStr();
+	EXPECT_TRUE(read.Materials.empty());
+	// The v2 bytes read as the source.
+	ASSERT_TRUE(ReadModelIntermediate(v2, read, error)) << error.CStr();
+	ASSERT_EQ(read.Materials.size(), source.Materials.size());
+	for (size_t m = 0u; m < source.Materials.size(); ++m)
+	{
+		EXPECT_TRUE(read.Materials[m].IsStoredEqual(source.Materials[m])) << m;
+	}
 }

@@ -4,7 +4,8 @@
 // and labels follow the precedence of §3.5.2/§3.5.4 (deepest folder file first, first set wins per field, Final,
 // presets resolved innermost-first, Targets blocks, Type/Label selectors that never touch Analyze); scoping keeps
 // project, plugin and engine rules apart; a malformed file keeps the last good rules; Types, Validation, RULE002
-// and Rules.cache behave as documented.
+// and Rules.cache behave as documented; and (M9c decision 31) a rule's or a preset's settings reach every file whose
+// settings table is theirs or derives from it, never the other way.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -66,6 +67,35 @@ FRT_DECLARE_TYPE(rulestypes::SPartlySettings, "RulesTest.PartlySettings");
 FRT_REFLECT_STRUCT(rulestypes::SPartlySettings, meta::ImporterSettings)
 	FRT_FIELD(Mode, meta::AnalyzeRelevant)
 	FRT_FIELD(Lod)
+FRT_REFLECT_END()
+
+// Settings types two levels deep (M9c decision 31's derived matching): Leaf derives from Mid, which derives from Base.
+namespace rulestypes
+{
+struct SBaseSettings
+{
+	frt::FString Shape;
+};
+struct SMidSettings : SBaseSettings
+{
+	frt::FString Colour;
+};
+struct SLeafSettings : SMidSettings
+{
+	frt::FString Finish;
+};
+}
+FRT_DECLARE_TYPE(rulestypes::SBaseSettings, "RulesTest.BaseSettings");
+FRT_DECLARE_TYPE(rulestypes::SMidSettings, "RulesTest.MidSettings");
+FRT_DECLARE_TYPE(rulestypes::SLeafSettings, "RulesTest.LeafSettings");
+FRT_REFLECT_STRUCT(rulestypes::SBaseSettings, meta::ImporterSettings)
+	FRT_FIELD(Shape, meta::AnalyzeRelevant)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SMidSettings, meta::ImporterSettings, meta::Base<rulestypes::SBaseSettings>())
+	FRT_FIELD(Colour, meta::AnalyzeRelevant)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SLeafSettings, meta::ImporterSettings, meta::Base<rulestypes::SMidSettings>())
+	FRT_FIELD(Finish, meta::AnalyzeRelevant)
 FRT_REFLECT_END()
 
 using namespace frt;
@@ -414,6 +444,33 @@ TEST(RulesParse, UnavailableImportersAreNoErrorAndEnumValuesFoldToTheirSpelling)
 	EXPECT_EQ(FindEntry(*file, "Rule", 1u)->Text, "{ Match: [ \"*.blend\" ], Importer: Model.Blender, Cook: Auto }");
 }
 
+TEST(RulesParse, ForMayNameABaseOfTheImportersSettingsAndTheTextKeepsIt)
+{
+	// M9c decision 31: Model.Blender's frt.BlenderSettings derives from Model.Gltf's frt.GltfSettings, so `For: Model.Gltf`
+	// beside `Importer: Model.Blender` is valid - and is kept in the normalised text, since the rule's settings then reach a
+	// .gltf too (another table than the importer's): the two rules hash apart. The other way round is RULE001, and so is a
+	// Model.Blender field under For: Model.Gltf.
+	std::vector<SDiagnostic> diagnostics;
+	const auto based = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, For: Model.Gltf, Settings: { ScaleFactor: 2 } }\n",
+		diagnostics);
+	ASSERT_NE(based, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_EQ(FindEntry(*based, "Rule")->Text, "{ Match: [ \"*.blend\" ], For: Model.Gltf, Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
+	const auto own = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.blend\", Importer: Model.Blender, Settings: { ScaleFactor: 2 } }\n", diagnostics);
+	ASSERT_NE(own, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_EQ(FindEntry(*own, "Rule")->Text, "{ Match: [ \"*.blend\" ], Importer: Model.Blender, Settings: { ScaleFactor: 2 } }");
+	EXPECT_NE(based->GetRulesHash(), own->GetRulesHash());
+	const auto shared = Parse("FormatVersion: 1\nRules:\n  - { Match: \"*.psd\", Importer: Texture.Psd, For: Texture, Settings: { MaxSize: 64 } }\n",
+		diagnostics);
+	ASSERT_NE(shared, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_EQ(FindEntry(*shared, "Rule")->Text, "{ Match: [ \"*.psd\" ], Importer: Texture.Psd, Settings: { MaxSize: 64 } }")
+		<< "the importer's own table needs no For:";
+
+	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    Importer: Model.Gltf\n    For: Model.Blender\n"), 5u,
+		"For: Model.Blender does not share the settings of the rule's Importer: Model.Gltf"));
+	EXPECT_TRUE(HasError(ParseErrors("FormatVersion: 1\nRules:\n  - Match: \"*.gltf\"\n    For: Model.Gltf\n    Settings: { Scene: Main }\n"), 5u,
+		"unknown Model.Gltf setting 'Scene'"));
+}
+
 
 // ---------------- Evaluation ----------------
 
@@ -506,7 +563,8 @@ TEST(RulesEngine, MembershipFollowsIncludeExcludeRawQuietAndTheImporterClaims)
 	const auto quietGltf = fixture.Enter(root, "/Project/Quiet", FStringView("FormatVersion: 1\nScan: { Quiet: [ \"*.gltf\" ] }\n"));
 	EXPECT_EQ(engine.Classify(*quietGltf, "/Project/Quiet/Fox.gltf"), (SFileVerdict { EFileClass::Unclaimed, true })) << "unless Scan.Quiet lists it";
 	EXPECT_NE(engine.Explain(*root, "/Project/Models/Fox.gltf").Settings.Class, EFileClass::Asset);
-	EXPECT_EQ(verdict("/Project/Models/Fox.blend"), (SFileVerdict { EFileClass::Unclaimed, false })) << "Model.Blender is not available in M3";
+	EXPECT_EQ(verdict("/Project/Models/Fox.blend"), (SFileVerdict { EFileClass::Asset, false }))
+		<< "a rule's Importer: Model.Blender, available since M9c: a tool this machine lacks never leaves a file Unclaimed (decision 36)";
 	EXPECT_EQ(verdict("/Project/Thumbs.db"), std::nullopt) << "built-in excludes";
 	EXPECT_EQ(verdict("/Project/README.md"), (SFileVerdict { EFileClass::Unclaimed, true })) << "the engine's Quiet is every mount's fallback";
 
@@ -1440,6 +1498,165 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'")) << diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Texture;
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0") << "refused: the default stands";
+}
+
+TEST(RulesEngine, IsSettingsSchemaOfMatchesATableAndEveryTableDerivedFromIt)
+{
+	// M9c decision 31: the one test of settings, preset and For: matching. Core's tables: Texture.Psd shares Texture's table
+	// (one schema), frt.BlenderSettings derives from frt.GltfSettings, nothing else derives. A chain of test types two levels
+	// deep matches every level below; a base never matches its derived table; another schema object of the same type is
+	// that table.
+	const SSettingsSchema* const texture = FindImporter("Texture")->GetSettings();
+	const SSettingsSchema* const psd = FindImporter("Texture.Psd")->GetSettings();
+	const SSettingsSchema* const gltf = FindImporter("Model.Gltf")->GetSettings();
+	const SSettingsSchema* const blender = FindImporter("Model.Blender")->GetSettings();
+	const SSettingsSchema* const csv = FindImporter("DataTable.Csv")->GetSettings();
+	ASSERT_TRUE(texture != nullptr && psd != nullptr && gltf != nullptr && blender != nullptr && csv != nullptr);
+	EXPECT_TRUE(IsSettingsSchemaOf(gltf, gltf));
+	EXPECT_TRUE(IsSettingsSchemaOf(blender, blender));
+	EXPECT_TRUE(IsSettingsSchemaOf(psd, texture));
+	EXPECT_TRUE(IsSettingsSchemaOf(blender, gltf)) << "a .blend takes a Model.Gltf rule";
+	EXPECT_FALSE(IsSettingsSchemaOf(gltf, blender)) << "a .gltf never takes a Model.Blender rule";
+	EXPECT_FALSE(IsSettingsSchemaOf(texture, gltf));
+	EXPECT_FALSE(IsSettingsSchemaOf(blender, texture));
+	EXPECT_FALSE(IsSettingsSchemaOf(csv, gltf));
+	EXPECT_FALSE(IsSettingsSchemaOf(nullptr, gltf));
+	EXPECT_FALSE(IsSettingsSchemaOf(gltf, nullptr));
+	EXPECT_FALSE(IsSettingsSchemaOf(nullptr, nullptr));
+	const SSettingsSchema gltfCopy = *gltf;
+	EXPECT_TRUE(IsSettingsSchemaOf(&gltfCopy, gltf));
+	EXPECT_TRUE(IsSettingsSchemaOf(blender, &gltfCopy));
+
+	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SBaseSettings>(), test::TypeDescOf<rulestypes::SMidSettings>(),
+		test::TypeDescOf<rulestypes::SLeafSettings>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const auto schemaOf = [] (FStringView TypeName)
+	{
+		SSettingsSchema schema;
+		schema.TypeName = TypeName;
+		schema.Type = reflect::CTypeRegistry::Get().Find(TypeName).Type;
+		return schema;
+	};
+	const SSettingsSchema base = schemaOf("RulesTest.BaseSettings");
+	const SSettingsSchema mid = schemaOf("RulesTest.MidSettings");
+	const SSettingsSchema leaf = schemaOf("RulesTest.LeafSettings");
+	ASSERT_TRUE(base.Type != reflect::InvalidTypeId && mid.Type != reflect::InvalidTypeId && leaf.Type != reflect::InvalidTypeId);
+	EXPECT_TRUE(IsSettingsSchemaOf(&leaf, &mid));
+	EXPECT_TRUE(IsSettingsSchemaOf(&leaf, &base)) << "every level of the chain";
+	EXPECT_TRUE(IsSettingsSchemaOf(&mid, &base));
+	EXPECT_FALSE(IsSettingsSchemaOf(&base, &mid));
+	EXPECT_FALSE(IsSettingsSchemaOf(&base, &leaf));
+	EXPECT_FALSE(IsSettingsSchemaOf(&mid, &leaf));
+	EXPECT_FALSE(IsSettingsSchemaOf(&leaf, gltf));
+	EXPECT_FALSE(IsSettingsSchemaOf(blender, &base));
+}
+
+namespace
+{
+constexpr FStringLiteral BlendLikeImporterName = "RulesTest.BlendLike";
+constexpr FStringLiteral BlendLikeExtensions[] = { ".blendlike" };
+constexpr FStringLiteral BlenderSettingsType = "frt.BlenderSettings";
+
+// A game importer of the test's own on Model.Blender's settings table (frt.BlenderSettings, derived from frt.GltfSettings):
+// the engine-level proof that derived matching follows a file's settings table, whatever importer uses it. It was written
+// while Model.Blender had no implementation (its `.blend` stayed Unclaimed until M9c's piece M); a real `.blend` takes the same
+// rules and presets in BlenderImporterTest's settings case.
+class CBlendLikeImporter final : public IAssetImporter
+{
+public:
+	CBlendLikeImporter ()
+	{
+		Desc.Name = BlendLikeImporterName;
+		Desc.Extensions = BlendLikeExtensions;
+		Desc.AnalyzeVersion = SGuid::Parse("6e2b8d4f1a3c4e5f9b7d2c4a6e8f0b1d").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Model;
+		Desc.SettingsType = BlenderSettingsType;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override { return true; }
+
+private:
+	SImporterDesc Desc {};
+};
+
+// CBlendLikeImporter registered as a game importer of Types' module, withdrawn on every exit (declare it after Types).
+struct SScopedBlendLikeImporter
+{
+	explicit SScopedBlendLikeImporter (const test::CScopedTestTypes& Types)
+	{
+		bRegistered = RegisterGameImporter(Importer, Types.GetContext());
+	}
+
+	~SScopedBlendLikeImporter ()
+	{
+		(void)UnregisterGameImporter(Importer);
+	}
+
+	SScopedBlendLikeImporter (const SScopedBlendLikeImporter&) = delete;
+	SScopedBlendLikeImporter& operator= (const SScopedBlendLikeImporter&) = delete;
+
+	CBlendLikeImporter Importer;
+	bool bRegistered = false;
+};
+}
+
+TEST(RulesEngine, AModelGltfRuleAndPresetReachADerivedTableButAModelBlenderOneNeverReachesAGltf)
+{
+	// M9c decision 31 through the engine: on a file of Model.Blender's table (a .blendlike, see CBlendLikeImporter) a `For:
+	// Model.Gltf` rule and a `Model.Gltf/<Name>` preset set the inherited fields at their indices, and Model.Blender's own
+	// rule and preset set the rest; on a .gltf only the Model.Gltf ones apply. First rule that sets a field wins, as for any
+	// table: ScaleFactor is the Model.Gltf preset's (rule 2), not the Model.Blender preset's (rule 4).
+	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SPartlySettings>() };
+	const SScopedBlendLikeImporter importer(types);   // after types: withdrawn before the module goes
+	ASSERT_TRUE(importer.bRegistered);
+	SEngineFixture fixture("DerivedTables");          // after the importer: its engine ends first
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\n"
+		"Presets:\n"
+		"  Model.Gltf/Hero: { ScaleFactor: 2, Tangents: Import }\n"
+		"  Model.Blender/Main: { Scene: Main, ScaleFactor: 3 }\n"
+		"Rules:\n"                                                                                     // 5
+		"  - { Match: \"Props/**\", For: Model.Gltf, Settings: { Hierarchy: Preserve } }\n"           // 6
+		"  - { Match: \"Props/**\", Preset: Model.Gltf/Hero }\n"                                      // 7
+		"  - { Match: \"Props/**\", For: Model.Blender, Settings: { Collection: Export, ApplyModifiers: false } }\n"
+		"  - { Match: \"Props/**\", Preset: Model.Blender/Main }\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+
+	const SEffectiveFileSettings blend = engine.ResolveFile(*project, "/Project/Props/Ship.blendlike", {}, true);
+	ASSERT_NE(blend.Importer, nullptr);
+	EXPECT_EQ(FStringView(blend.Importer->Name), FStringView(BlendLikeImporterName));
+	EXPECT_EQ(blend.Settings.Table, FindImporter("Model.Blender")->GetSettings());
+	EXPECT_EQ(FindSetting(blend, "Hierarchy"), "Preserve") << "a For: Model.Gltf rule";
+	EXPECT_EQ(FindSetting(blend, "ScaleFactor"), "2") << "a Model.Gltf preset, the first rule that sets it";
+	EXPECT_EQ(FindSetting(blend, "Tangents"), "Import");
+	EXPECT_EQ(FindSetting(blend, "Collection"), "Export");
+	EXPECT_EQ(FindSetting(blend, "ApplyModifiers"), "false");
+	EXPECT_EQ(FindSetting(blend, "Scene"), "Main");
+	EXPECT_EQ(FindSetting(blend, "IncludeHidden"), "false") << "no rule sets it: the default";
+	const SProvenance* hierarchy = FindProvenance(blend, "Hierarchy");
+	ASSERT_NE(hierarchy, nullptr);
+	EXPECT_EQ(hierarchy->Line, 6u);
+	const SProvenance* scale = FindProvenance(blend, "ScaleFactor");
+	ASSERT_NE(scale, nullptr);
+	EXPECT_EQ(scale->Line, 7u);
+
+	const SEffectiveFileSettings gltf = engine.ResolveFile(*project, "/Project/Props/Ship.gltf", {}, true);
+	ASSERT_NE(gltf.Importer, nullptr);
+	EXPECT_EQ(gltf.Settings.Table, FindImporter("Model.Gltf")->GetSettings());
+	EXPECT_EQ(gltf.Settings.Values.size(), 3u);
+	EXPECT_EQ(FindSetting(gltf, "Hierarchy"), "Preserve");
+	EXPECT_EQ(FindSetting(gltf, "ScaleFactor"), "2") << "never the Model.Blender preset's 3";
+	EXPECT_EQ(FindSetting(gltf, "Tangents"), "Import");
+	EXPECT_EQ(FindSetting(gltf, "Scene"), "") << "no such field in Model.Gltf's table";
+
+	// Only Model.Blender's rules: a .gltf keeps every default.
+	const auto own = fixture.Enter(project, "/Project/Own", FStringView("FormatVersion: 1\nRules:\n"
+		"  - { Match: \"*\", For: Model.Blender, Settings: { ScaleFactor: 5, Scene: Other } }\n  - { Match: \"*\", Preset: Model.Blender/Main }\n"));
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.gltf"), "ScaleFactor"), "1");
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.blendlike"), "ScaleFactor"), "5");
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*own, "/Project/Own/A.blendlike"), "Scene"), "Other");
 }
 
 TEST(RulesEngine, LoadsOfTheMountFilesAreSerialised)

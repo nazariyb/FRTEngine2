@@ -14,7 +14,9 @@
 // - a slot's mount path resolves by the variant-first rule: the variant of the slot's space when its record has one (the
 //   spaces the GPU scene claims in, MigrateTextures.h's MaterialTextureSlots, and TextureVariantLabel's labels), else the
 //   main asset; occlusion, claimed in no space, asks only for the main asset; a path no record answers is no texture and
-//   no error, and both probes are asked (recorded Build:Path inputs); an empty slot asks nothing;
+//   no error, and both probes are asked (recorded Build:Path inputs); an empty slot asks nothing; a slot with a label (FRMI
+//   v2, M9c decision 47: an embedded image) asks for that sub-asset of its file alone and imports it (the model's own entry:
+//   a zero GUID);
 // - a document whose `base:` names the sub-asset reads its Header by the sub-asset's id and overrides it per leaf (a group
 //   leaf it states, a null texture), keeping every other leaf decided; a `base:` naming a `mesh:`, `image:` or `variant:`
 //   entry is BUILD001 "not a material" at `base`, asking nothing; one naming a sub-asset by its native id (`sub: $<hex>`,
@@ -202,6 +204,17 @@ public:
 		Out = SAssetId {};
 		OutAssetType = EAssetTypeIndex::Invalid;
 		return false;
+	}
+
+	// M9c (decision 50): no tool runs here; the glTF record has a Translate step, whose intermediate its steps read.
+	EInputResult RunTool (const SToolRequest& /*Request*/, SToolResult& /*Out*/) override
+	{
+		return EInputResult::Missing;
+	}
+
+	bool HasTranslate () const override
+	{
+		return true;
 	}
 
 	// A texture record (Label empty: the main asset; else a sub-asset label) that ResolvePath answers.
@@ -688,6 +701,55 @@ TEST(MaterialFromModelTest, ASlotTakesTheVariantOfTheSpaceTheSceneClaimsItInElse
 	}
 }
 
+TEST(MaterialFromModelTest, ALabelledSlotNamesThatSubAssetOfItsFileAloneAndAnUnlabelledOneKeepsTheVariantFirstRule)
+{
+	// M9c decision 47 (FRMI v2): a slot whose intermediate holds a label - an embedded image, its model's own `image:<label>`
+	// entry - is ResolvePath(MountPath, Label) alone, never a variant probe or the file's main asset, and writes
+	// `{ $asset, sub: image:<label>, path }`: the import is that sub-asset (the model's own, so a zero GUID), even where a
+	// variant or the main asset would answer; an unlabelled slot keeps the variant-first rule; a label no record answers is no
+	// texture and no error.
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	constexpr FStringLiteral imageLabel = "image:Шкіра";
+	constexpr uint32 baseColor = static_cast<uint32>(EModelMaterialSlot::BaseColor);
+	constexpr uint32 normal = static_cast<uint32>(EModelMaterialSlot::Normal);
+	constexpr uint32 emissive = static_cast<uint32>(EModelMaterialSlot::Emissive);
+	SModelMaterial body = BodyMaterial();
+	body.SlotMountPaths[baseColor] = FString(ModelPath);
+	body.SlotLabels[baseColor] = FString(imageLabel);
+	body.SlotMountPaths[emissive] = FString(ModelPath);
+	body.SlotLabels[emissive] = "image:Немає";   // no record answers it
+	const SModelMaterial materials[] = { body };
+	const std::unique_ptr<CModelBuildContext> context = MakeSubAssetContext(BodyLabel, materials);
+	AddMainTextures(*context);
+	context->AddTexture(ModelPath, ModelGuid, imageLabel);
+	context->AddTexture(ModelPath, ModelGuid, "variant:Srgb");   // a variant probe would take this
+	context->AddTexture(ModelPath, ModelGuid);                   // and the main asset this
+	context->AddTexture(TexturePaths[normal], TextureGuids[normal], "variant:Normal");
+	const std::optional<std::vector<uint8>> header = Build(*context);
+	ASSERT_TRUE(header.has_value()) << context->Describe().CStr();
+	EXPECT_TRUE(context->Diagnostics.empty()) << context->Describe().CStr();
+	const SDecoded decoded = Decode(*header, Guid(ModelGuid));
+	EXPECT_EQ(DecodedTexture(decoded.Data, baseColor), MakeAssetId64(SAssetId { Guid(ModelGuid), MakeSubId(imageLabel) }));
+	EXPECT_FALSE(DecodedTexture(decoded.Data, emissive).IsValid()) << "a label no record answers is no texture";
+	EXPECT_EQ(DecodedTexture(decoded.Data, normal), TextureId(normal, "variant:Normal")) << "an unlabelled slot: its space's variant";
+	const auto import = std::find(decoded.Imports.begin(), decoded.Imports.end(), SCookedImport { SGuid {}, MakeSubId(imageLabel) });
+	EXPECT_NE(import, decoded.Imports.end()) << "the model's own image entry: a zero GUID";
+	// The labelled slots asked for their label alone; nothing of the model's file else.
+	std::vector<std::pair<FString, FString>> asked;
+	for (const auto& [path, label] : context->PathsAsked)
+	{
+		if (path.View() == FStringView(ModelPath))
+		{
+			asked.emplace_back(path, label);
+		}
+	}
+	std::sort(asked.begin(), asked.end());
+	EXPECT_EQ(asked, (std::vector<std::pair<FString, FString>> { { FString(ModelPath), FString("image:Немає") },
+		{ FString(ModelPath), FString(imageLabel) } }));
+	EXPECT_NE(std::find(context->PathsAsked.begin(), context->PathsAsked.end(), std::pair<FString, FString>(FString(TexturePaths[normal]),
+		FString("variant:Normal"))), context->PathsAsked.end());
+}
+
 TEST(MaterialFromModelTest, ADocumentWhoseBaseIsTheSubAssetOverridesItPerLeafAndKeepsEveryOtherLeafDecided)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
@@ -753,7 +815,7 @@ TEST(MaterialFromModelTest, ABaseNamingAMeshAnImageOrAVariantIsBuild001NotAMater
 TEST(MaterialFromModelTest, ABaseNamingASubAssetByItsNativeIdIsBuild001AskingForTheLabelAndAsksForNothing)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	// Asked for, an `image:` entry (no build in M9a) would fail in the scheduler with no code and no field path, and a
+	// Asked for, an external `image:` entry (no build) would fail in the scheduler with no code and no field path, and a
 	// `mesh:` entry would build the model's mesh first: the builder cannot tell a native id's kind, so it refuses every one,
 	// a material's own id among them (the label is the way to name it).
 	for (const uint64 id : { uint64 { 0xffu }, MakeSubId(BodyLabel), MakeSubId("mesh:#flat"), MakeSubId("image:Колір") })

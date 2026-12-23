@@ -12,6 +12,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetType.h"
+#include "Assets/Tools/ExternalTools.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Config/Config.h"
 #include "Jobs/WorkerPool.h"
@@ -59,6 +60,22 @@ SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Con
 
 namespace frt
 {
+namespace
+{
+/**
+ * The barrier's drain (§6.7 step 3): queued work dropped, running work waited for. In dev builds the exports of external
+ * tools still running end first (M9c decision 18's hard cancel, CExternalTools::AbortRunning): a tool step blocks its worker
+ * for the export's duration, up to ToolTimeoutSec, which would hold the module reload; it ends unretried and commits nothing.
+ */
+void AbortToolsAndDrain (jobs::CWorkerPool& Pool)
+{
+#if FRT_WITH_DEV_TOOLS
+	assets::CExternalTools::Get().AbortRunning();
+#endif
+	Pool.CancelAllAndDrain();
+}
+}
+
 struct CGameModule::SReleasedType
 {
 	reflect::TypeId Type = reflect::InvalidTypeId;
@@ -401,7 +418,7 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	if (!bBarrierInUnload && Pool != nullptr)
 	{
 		platform::SModuleReleaseSteps steps;
-		steps.DrainPool = [this] { Pool->CancelAllAndDrain(); };
+		steps.DrainPool = [this] { AbortToolsAndDrain(*Pool); };
 		platform::RunModuleRelease(platform::SModuleImage {}, steps);
 		Pool->BumpEpoch();
 		bReleasedSinceLoad = true;
@@ -513,7 +530,7 @@ void CGameModule::Unload ()
 		{
 			// All of it, because Core code (builders, decoders, Analyze) calls the module's code through descriptors:
 			// queued work dropped, running work waited for, every completion discarded, a new epoch started.
-			steps.DrainPool = [this] { Pool->CancelAllAndDrain(); };
+			steps.DrainPool = [this] { AbortToolsAndDrain(*Pool); };
 		}
 		steps.Unload = [module] { platform::UnloadModule(module); };
 		platform::RunModuleRelease(image, steps);
