@@ -935,10 +935,14 @@ int32 RunCookedQuery (CCommandletContext& Context, FStringView Text, const asset
 		{
 			return fail();
 		}
+		// The type is the registry's to say, not the catalog's: Find there is the loader's, and walks what each asset loads from.
+		const assets::CRegistryView& records = run.Registry->Live();
 		for (const assets::SAssetId64 id : ids)
 		{
+			assets::SAssetData data;
+			(void)records.GetRecord(*records.Find(id), data);
 			SCookedResult& result = results.emplace_back();
-			result.Table = assets::FindCatalogTypeTable(view, cooked.Catalog->Find(id)->Type);
+			result.Table = assets::FindCatalogTypeTable(view, data.Type);
 			result.Row = *assets::FindCatalogRow(*result.Table, id.Value);
 			result.Id = FString::Format("{:016x}", id.Value);
 			cooked.Catalog->GetDebugName(id, result.Path);
