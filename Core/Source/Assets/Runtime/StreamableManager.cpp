@@ -12,6 +12,7 @@
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Runtime/LoadPipeline.h"
+#include "Assets/Runtime/Transients.h"
 #include "BuildConfig.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Jobs/WorkerPool.h"
@@ -2241,8 +2242,10 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	RemoveActive(Slot.Index);
 	Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Failed, version });
 	++Totals.FailedTotal;
-	// Once per failed load, with its instigator chain (§8.9); silent after that until the asset changes.
-	log::Error(log::Assets, "{} {}: {}", FormatDiagnosticCode(Load.FailCode), InstigatorChain(Slot), Load.FailText);
+	// Once per failed load, with its instigator chain (§8.9); silent after that until the asset changes. No path names a
+	// transient, so its line names the code that registered it.
+	log::Error(log::Assets, "{} {}: {}", FormatDiagnosticCode(Load.FailCode), Load.bTransient ? DescribeTransient(*this, Slot) : InstigatorChain(Slot),
+		Load.FailText);
 }
 
 
