@@ -214,6 +214,7 @@ TEST(CatalogQueryTest, ComparisonsAreTheSharedRules)
 		{ "type:CatalogTest.Gear Armor in (2, 9)", { "Boots", "Hood" } },
 		// NaN fails every comparison but !=.
 		{ "type:CatalogTest.Gear Weight<1000", { "Boots", "Gloves", "Helm", "Hood" } },
+		{ "type:CatalogTest.Gear Weight<=1000", { "Boots", "Gloves", "Helm", "Hood" } },
 		{ "type:CatalogTest.Gear Weight>=-1000", { "Boots", "Gloves", "Helm", "Hood" } },
 		{ "type:CatalogTest.Gear Weight!=1.5", { "Cloak", "Gloves", "Helm", "Hood" } },
 		{ "type:CatalogTest.Gear Weight in (1.5, 3)", { "Boots", "Gloves" } },
