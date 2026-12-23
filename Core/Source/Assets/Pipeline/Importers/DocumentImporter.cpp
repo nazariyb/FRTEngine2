@@ -110,8 +110,15 @@ void CheckInputBindings (const reflect::CDataTree& Tree, const SAnalyzeInput& In
 			{
 				report(ESeverity::Error, issues.Error);
 			}
-			for (const FString& ignored : issues.Ignored)
+			if (!issues.Ignored.empty())
 			{
+				// In one: validate shows one problem of a code at a field.
+				FString ignored;
+				for (const FString& option : issues.Ignored)
+				{
+					ignored += ignored.IsEmpty() ? FStringView() : FStringView("; ");
+					ignored += option;
+				}
 				report(ESeverity::Warning, ignored);
 			}
 		}

@@ -5,8 +5,9 @@
 // - a document has one canonical text: actions by name, an entry's fields in declared order, references with their hints;
 //   the fly camera's documents (FlyInputFiles.h) are theirs already;
 // - maps are found by their actions' names and assets, actions by their kind;
-// - a binding that does not parse is an error at its own line and column (DATA007), an empty one too however it is written, an option that counts for nothing a
-//   warning there; actions written as a list, which no build takes, are DATA009; an entry without an action is DATA001;
+// - a binding that does not parse is an error at its own line and column (DATA007), an empty one too however it is written; the
+//   options of one that count for nothing are one warning there, which validate shows whole; actions written as a list, which no
+//   build takes, are DATA009; an entry without an action is DATA001;
 // - validate reports every KindOverride (Input.ActionKinds, DATA010), whether it differs from its action's kind or repeats
 //   it, also when a run is limited to the path of the action or of the map, and none for a map without one;
 // - the build key of an asset whose asset type has a document type of its own holds that type's schema: another field order
@@ -261,6 +262,21 @@ TEST(InputDocumentsTest, ActionsWrittenAsAListAreAnErrorAsNoBuildTakesThem)
 	const FString why = project.Build(project.IdOf("/Project/Input/List.frt"));
 	EXPECT_TRUE(why.Contains("expected a keyed map, found a sequence")) << why.CStr();
 #endif
+}
+
+// `validate` shows one problem of a code at a field, so two warnings at one binding would show one after the other.
+TEST(InputDocumentsTest, ABindingsIgnoredOptionsAreOneWarningThatNamesThemAll)
+{
+	test::CInputPipeline project("Зайві параметри");
+	project.Write("Input/Fire.frt", "$type: frt.InputAction\n$version: 2\nKind: Button\n", "1b0c2d3e4f5a46b7889900aabbccdd01");
+	project.Write("Input/Map.frt", "$type: frt.InputActionMap\n$version: 2\nActions:\n  Fire:\n"
+		"    Action: { $asset: 1b0c2d3e4f5a46b7889900aabbccdd01 }\n    Bindings: [ Key W turbo=1 foo=2 ]\n", "1b0c2d3e4f5a46b7889900aabbccdd02");
+	project.Scan();
+	const std::vector<SDiagnostic> problems = project.ValidateFor(Data007);
+	ASSERT_EQ(problems.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(problems[0].FieldPath, "Actions.Fire.Bindings.0");
+	EXPECT_TRUE(problems[0].Message.View().Contains("'turbo'") && problems[0].Message.View().Contains("'foo'")) << problems[0].Message.CStr();
 }
 
 TEST(InputDocumentsTest, AnEntryWithoutAnActionIsData001)
