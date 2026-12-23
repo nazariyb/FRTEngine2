@@ -27,6 +27,8 @@ class IReflectedAccess;
  *   budget, the soft cache, evictions, admission waits, the serial LoadNow count and SyncLoadsInGameplay with the first
  *   location of each such load;
  * - the load sets that hold slots, with their slots' resident bytes;
+ * - the open requests: who made each, its set, priority and state, and for a bundle request (LoadPrimary and the like) its
+ *   primary assets, its bundles, and the assets those made of it, each with the bundle and the primary asset it came by;
  * - a virtualized list of every live slot (debug name, asset type and reflected type, state, the three counts, the bytes
  *   its pools charge, ContentVersion, first requester), filtered and sorted, of which only the visible rows are formatted;
  * - ExplainResidency of the selected slot, Retry on a Failed one (IBuildProvider::Retry, decision 54, then a request
@@ -90,6 +92,30 @@ struct SLoadedAssetSet
 	uint64 ResidentBytes = 0u;  // its slots' CPU charges (the CpuData column, every slot's since M9a decision 23: CLoadSet::GetResidentBytes)
 };
 
+// An open request of the manager, as the window lists it.
+struct SLoadedAssetRequest
+{
+	uint64 Sequence = 0u;            // its place in issue order
+	FString Requester;               // "file:line"
+	FString Set;                     // the load set that holds it; empty for a handle's
+	FString State;                   // "complete", "complete with failures", "loading (40%)", "held by admission control", ...
+	assets::ELoadPriority Priority = assets::ELoadPriority::Normal;
+	std::vector<FString> Roots;      // a bundle request's primary assets ("Weapon:Rifle"), or its query; empty for a plain one
+	std::vector<FString> Bundles;    // the bundles it asks for
+	uint32 Assets = 0u;              // its entries
+	uint32 Leaving = 0u;             // what a change of its bundles keeps until the new assets have loaded
+};
+
+// One asset of a request.
+struct SLoadedAssetRequestEntry
+{
+	assets::HAsset Slot;             // invalid while the request waits to look it up, and for one that has none
+	FString Name;                    // the catalog's debug name, or what it was asked for as
+	FString Origin;                  // "bundle UI of Weapon:Rifle", "the primary asset Weapon:Rifle"; empty for a plain request's
+	assets::EAssetState State = assets::EAssetState::Registered;
+	bool bLeaving = false;
+};
+
 // Another slot the selected payload names (M9a, piece V9): a model's mesh and materials (by the payload's handles: a transient's
 // slot no id lookup finds), a material's textures (by id) - what the window draws as a button that selects it. Slot is invalid
 // when no live slot has it (a texture never claimed, a handle's slot that went).
@@ -150,6 +176,11 @@ public:
 	// figure from M9b decision 9).
 	[[nodiscard]] const assets::SStreamingStats& GetStats () const noexcept;
 	[[nodiscard]] std::span<const SLoadedAssetSet> GetSets () const noexcept;
+	// The requests that were open at the last Refresh, in issue order; one is formatted when it is asked for. One that was
+	// released since is an empty record (Sequence 0) with no entries. Index < GetRequestCount().
+	[[nodiscard]] uint32 GetRequestCount () const noexcept;
+	[[nodiscard]] SLoadedAssetRequest DescribeRequest (uint32 Index) const;
+	[[nodiscard]] std::vector<SLoadedAssetRequestEntry> DescribeRequestEntries (uint32 Index) const;
 	// The "file:line" of each synchronous load counted outside a loading phase, sorted.
 	[[nodiscard]] std::span<const FString> GetSyncLoadLocations () const noexcept;
 	// Live slots in the manager's table, and how many of them the filter lets through.
