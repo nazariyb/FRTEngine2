@@ -648,27 +648,23 @@ private:
 				alias = CAssetTypeRegistry::Get().Get(EAssetTypeIndex::DataTable).PrimaryAlias;   // table:Ammo
 				primaryName = Text;
 			}
-			uint32 primary = InvalidRow;
-			const uint32 count = FindPrimaryRows(Tables, alias, primaryName, primary);
-			if (count > 1u)
+			// By its name now or one it had before, as every other text reference resolves.
+			const SPrimaryNameMatch match = ResolvePrimaryName(Tables, alias, primaryName);
+			const uint32 primary = match.Row;
+			if (match.LiveCount > 1u)
 			{
-				return Fail(Column, FString::Format("{}:{} names {} assets called {}:{} (NAME001): rename one", What, Text, count, alias, primaryName));
+				return Fail(Column, FString::Format("{}:{} names {} assets called {}:{} (NAME001): rename one", What, Text, match.LiveCount, alias, primaryName));
 			}
-			if (count == 1u)
+			if (primary != InvalidRow)
 			{
 				if (rowKey.IsEmpty())
 				{
 					OutValue = primary;
 					return true;
 				}
-				uint32 sub = FindTableRow(Tables, primary, rowKey);
-				if (sub == InvalidRow && !rowKey.Contains(':'))
-				{
-					// The key a row had before a rename with a `$id` pin (§4.3): the pinned row whose pin is that key's id, as
-					// the registry's name targets and the validators' FindRow follow it.
-					const uint32 pinned = FindSubEntryRow(Tables, primary, MakeRowId(rowKey));
-					sub = pinned != InvalidRow && !Tables.Names.Get(Tables.SubEntries.Key[pinned]).Contains(':') ? pinned : InvalidRow;
-				}
+				// Its key now, or the key it had before a rename with a `$id` pin (§4.3).
+				bool bFormerKey = false;
+				const uint32 sub = FindTableRowRedirected(Tables, primary, rowKey, bFormerKey);
 				if (sub == InvalidRow)
 				{
 					return Fail(Column, FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));

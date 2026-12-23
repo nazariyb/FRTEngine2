@@ -297,6 +297,41 @@ TEST_F(QueryEngineTest, GraphTermsFollowResolvedEdges)
 	EXPECT_EQ(Query(View(), byId), List({ "/Project/Materials/M_Rock.frtmat.yml" }));
 }
 
+TEST_F(QueryEngineTest, ANameAnAssetHadBeforeStillFindsItInAQuery)
+{
+	const reflect::TypeId table = reflect::core_types::Get().DataTable;
+	const reflect::TypeId unknown = reflect::core_types::Get().Unknown;
+	SRegistryDelta delta;
+	const auto add = [&delta] (FStringView Path, reflect::TypeId Type) -> SRecordUpsert&
+	{
+		delta.FileUpserts.push_back(MakeFile(Path, 10u));
+		return delta.RecordUpserts.emplace_back(MakeRecord(Path, Type, "Document"));
+	};
+	SRecordUpsert& loot = add("/Project/Data/Loot.frt", table);
+	loot.FormerNames = { "Drops", "Spoils", "Coins" };
+	// Renamed from Coin, whose id it keeps.
+	loot.SubEntries.push_back(SSubEntryDecl { "Gold", MakeRowId("Coin"), unknown, ERecordFlags::None, {} });
+	loot.SubEntries.push_back(SSubEntryDecl { "Gem", MakeRowId("Gem"), unknown, ERecordFlags::None, {} });
+	add("/Project/Data/Coins.frt", table).SubEntries.push_back(SSubEntryDecl { "Penny", MakeRowId("Penny"), unknown, ERecordFlags::None, {} });
+	add("/Project/Data/Chest.frt", table).FormerNames = { "Spoils" };
+	add("/Project/Data/ByTable.txt", reflect::core_types::Get().Raw).Edges = { PathEdge("/Project/Data/Loot.frt", EDepFlags::Hard) };
+	SEdgeDecl row;
+	row.Target = SAssetId { MakeProvisionalGuid("/Project/Data/Loot.frt"), MakeRowId("Coin") };
+	row.Flags = EDepFlags::Hard | EDepFlags::Row;
+	add("/Project/Data/ByRow.txt", reflect::core_types::Get().Raw).Edges = { row };
+	Store.Commit(std::move(delta));
+
+	const std::vector<FString> users = List({ "/Project/Data/ByRow.txt", "/Project/Data/ByTable.txt" });
+	EXPECT_EQ(Query(View(), "ref:DataTable:Loot"), users);
+	EXPECT_EQ(Query(View(), "ref:DataTable:drops"), users) << "a name its meta lists";
+	EXPECT_EQ(Query(View(), "table:Drops"), List({ "/Project/Data/Loot.frt#Gem", "/Project/Data/Loot.frt#Gold" }));
+	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Gold"), List({ "/Project/Data/ByRow.txt" }));
+	EXPECT_EQ(Query(View(), "ref:DataTable:Drops#Coin"), List({ "/Project/Data/ByRow.txt" })) << "the key the row had";
+	EXPECT_EQ(Query(View(), "table:Coins"), List({ "/Project/Data/Coins.frt#Penny" })) << "the asset called that now comes first";
+	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Spoils").Message.IsEmpty()) << "two assets had it: neither is found (NAME003)";
+	EXPECT_FALSE(QueryError(View(), "ref:DataTable:Drops#Silver").Message.IsEmpty());
+}
+
 TEST_F(QueryEngineTest, PrimaryNameIsWhatThePrimaryDirectoryCallsTheAsset)
 {
 	SRegistryDelta delta;
