@@ -2294,6 +2294,7 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 		std::vector<assets::SAssetId64> work { data.Id64 };
 		std::set<uint64> seen { data.Id64.Value };
 		std::vector<FString> expansion;
+		size_t direct = 0u;                 // the expansion begins with the asset's own members
 		for (size_t i = 0u; i < work.size(); ++i)
 		{
 			(void)catalog.ForEachBundleMember(work[i], bundle, [&] (assets::SAssetId64 Id)
@@ -2304,12 +2305,12 @@ int32 DumpBundles (CCommandletContext& Context, FStringView Asset)
 					work.push_back(Id);
 				}
 			});
+			direct = i == 0u ? expansion.size() : direct;
 		}
 		Context.Print(FString::Format("  {}: {} member(s), {} asset(s) in all", bundle, members.size(), expansion.size()));
 		for (size_t i = 0u; i < expansion.size(); ++i)
 		{
-			const bool bDirect = std::find(members.begin(), members.end(), expansion[i]) != members.end();
-			Context.Print(FString::Format("    {}{}", ToDisplayText(expansion[i]), bDirect ? "" : "  (through a member's own bundle)"));
+			Context.Print(FString::Format("    {}{}", ToDisplayText(expansion[i]), i < direct ? "" : "  (through a member's own bundle)"));
 		}
 		for (const FString& member : omitted)
 		{
