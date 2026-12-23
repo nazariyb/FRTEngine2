@@ -1082,6 +1082,49 @@ TEST(StreamableTransientBarrier, AnImportFreedWhileTheTypeWasGoneIsMadeAgainFrom
 	}
 }
 
+// An asset removed while its module was away, its slot still there and held by a transient alone: the transient does not turn
+// Ready over what can never load again. It stays Unbound, the one LOAD001 says why, and it lets the slot go. With the asset
+// back at a later load both come back.
+TEST(StreamableTransientBarrier, ATransientOverAnAssetRemovedDuringTheReloadStaysUnbound)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId type = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	const SAssetId64 id = TestId(1u);
+	world.AddAsset(id, test::STestAssetTypes::BlobIndex, { "file" }, EChunkCodec::None, type);
+	CStreamableHandle file = world.Get().Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::High);
+	ASSERT_TRUE(file.WaitUntilComplete(10.0));
+	const HAsset fileSlot = file.GetSlot();
+	const STransientImport imports[] = { { SAssetId { TestGuid(1u), 0u }, fileSlot } };
+	const CStreamableHandle model = Register(world, 1u, test::STestAssetTypes::ModelIndex, ModelText("model", { TestGuid(1u) }), imports,
+		ETransientPublish::Now, type);
+	const HAsset slot = model.GetSlot();
+	file.Release();
+	world.Pump();
+	test::CLogCapture capture;
+
+	types.Release();
+	ASSERT_EQ(world.StateOf(fileSlot), EAssetState::Unbound);
+	world.Catalog.Remove(id);
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	world.Engine().OnModuleLoaded();
+	(void)world.Get().PumpUntil([&] { return world.StateOf(slot) == EAssetState::Ready; }, 0.2);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	EXPECT_FALSE(world.Table.IsLive(fileSlot));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	EXPECT_EQ(CountLines(capture, "an asset it refers to is gone after the module load"), 1u);
+
+	world.AddAsset(id, test::STestAssetTypes::BlobIndex, { "file" }, EChunkCodec::None, type);
+	world.Engine().OnModuleLoaded();
+	EXPECT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Ready; }));
+	const HAsset made = world.Table.Find(id);
+	EXPECT_EQ(world.StateOf(made), EAssetState::Ready);
+	EXPECT_EQ(world.CountOf(made, ESlotCount::Private), 1u);
+}
+
 // A Pump registration identical to a held slot that is Unbound - the module's types are registered again, its load not yet
 // announced - brings the slot back and shares it: it loads as any Pump one does, one decode and one Finalize for both
 // handles, and the announcement starts nothing more.

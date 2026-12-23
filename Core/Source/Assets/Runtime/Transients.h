@@ -34,7 +34,9 @@ CStreamableHandle RegisterTransientSlot (CStreamableManager::SImpl& Impl, const 
  * Why an Unbound transient whose types are bound again still cannot load from the registration it keeps; null when it can:
  * its chunk, a cooked container of its reflected type, was written for another schema than the type has now (nothing can
  * migrate it: it has no document), or an import is gone and the catalog cannot give it again (another transient, an asset
- * that was removed). A chunk that is no such container is left to its decoder.
+ * that was removed, its slot freed or Unbound like this one). An import that is there but cannot load for another reason -
+ * its own type is not back - does not keep the transient from loading, as it keeps no asset with a file from it. A chunk that
+ * is no such container is left to its decoder.
  */
 [[nodiscard]] const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HAsset Slot, const SSlotLoad& Load);
 

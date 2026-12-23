@@ -195,7 +195,13 @@ const char* WhyTransientCannotRestart (const CStreamableManager::SImpl& Impl, HA
 	}
 	for (size_t i = 0u; i < Load.Deps.size(); ++i)
 	{
-		if (!Impl.Table.IsLive(Load.Deps[i]) && !Impl.Table.IsLive(Impl.Table.Find(Load.DepIds[i])) && !Impl.Catalog.Find(Load.DepIds[i]).has_value())
+		const HAsset byId = Impl.Table.Find(Load.DepIds[i]);
+		const HAsset dep = Impl.Table.IsLive(Load.Deps[i]) ? Load.Deps[i] : byId;
+		const SSlotLoad* const import = Impl.LoadOf(dep);
+		// An import with a file whose slot is Unbound itself comes back only when the catalog still has it; one no id lookup
+		// finds is another transient, which has its own registration.
+		const bool bUnboundFile = import != nullptr && dep == byId && Impl.Table.GetState(dep) == EAssetState::Unbound;
+		if (bUnboundFile ? !Impl.MatchesCatalog(dep, *import) : !Impl.Table.IsLive(dep) && !Impl.Catalog.Find(Load.DepIds[i]).has_value())
 		{
 			return "an asset it refers to is gone after the module load";
 		}
