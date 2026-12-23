@@ -169,7 +169,9 @@ public:
 	/**
 	 * An asset made at run time (§8.14): Payload - a value of a reflected DataAsset type, or a graphics::SMaterial - as a slot
 	 * of its own, Ready on return, which lives while something holds it. Payload is moved from and what the slot serves never
-	 * changes afterwards. Nothing else compiles (TransientEncoder.h); geometry is registered through SRenderModel::FromMesh.
+	 * changes afterwards. A type that is not reflected does not compile, nor does geometry, which SRenderModel::FromMesh
+	 * registers. A reflected type of another role (a table's row, a plain struct) does, since only its own .cpp says its role
+	 * (TransientEncoder.h): the call refuses it, with one error that names the type and Where, and an empty handle.
 	 *
 	 * Identity names the content, not the call: Generator says what made it, ParamsHash is a hash of everything the payload
 	 * depends on. The same identity with equal content gives the slot that is still held, and this payload is dropped;
