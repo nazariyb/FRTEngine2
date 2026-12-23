@@ -1951,9 +1951,21 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		Initial.LoadMs = Milliseconds;
 		for (const SSnapshotFileReport& report : SnapshotReports)
 		{
+			// One line for what a file could not give (a section of an older version, a damaged one, a type whose fields
+			// changed) and one for its journal: they are why this start gathers records again. Silent when all was used.
+			const FString name = FString::FromPath(report.Path.filename());
 			if (report.State == ESnapshotFileState::Rejected || report.State == ESnapshotFileState::Unreadable)
 			{
-				log::Info(LogCategory, "{} not used: {}", FString::FromPath(report.Path.filename()), report.Message);
+				log::Info(LogCategory, "{} not used: {}", name, report.Message);
+			}
+			else if (report.State == ESnapshotFileState::Loaded && !report.Message.IsEmpty())
+			{
+				log::Info(LogCategory, "{} is loaded in part, {}; what is missing is gathered again", name, report.Message);
+			}
+			if (!report.JournalMessage.IsEmpty())
+			{
+				log::Info(LogCategory, "{}: its journal is {}, {}; what is missing is gathered again", name, report.bJournalUsed ? "used in part" : "not used",
+					report.JournalMessage);
 			}
 		}
 		CountLoadReGathers(SnapshotReports);

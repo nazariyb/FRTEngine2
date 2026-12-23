@@ -17,11 +17,13 @@
 #include "../Rules/RulesTestUtils.h"
 #include "../Snapshot/SnapshotTestUtils.h"
 #include "AssetRegistryTestAccess.h"
+#include "Log/LogCapture.h"
 #include "TestCommon.h"
 #include "TestProcess.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/MountPaths.h"
 #include "Jobs/WorkerPool.h"
 
 using namespace frt;
@@ -246,6 +248,70 @@ TEST_F(SnapshotTest, AnAssetsSectionOfTheLayoutBeforeAndAJournalOfTheVersionBefo
 	EXPECT_TRUE(result.Files[0].Message.View().Contains("ASSETS")) << result.Files[0].Message.CStr();
 	EXPECT_EQ(loaded.Live().GetRecordCount(), 0u) << "every record is gathered again";
 	EXPECT_EQ(loaded.Live().GetFileCount(), store.Live().GetFileCount()) << "the files keep their stats and hashes";
+}
+
+/**
+ * A start that cannot use a section of the snapshot, or its journal, says so in one line each, with what it does about it:
+ * the time the records are gathered again is otherwise unexplained. The next start, from what this one wrote, says nothing.
+ */
+TEST(RowTypeTest, AStartFromASnapshotAndAJournalOfAnOlderVersionSaysOnceWhatItGathersAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Старий знімок");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Parts/Star.frt", "$type: ManagerTest.Part\nWeight: 3\n");
+	tree.WriteProjectContent("Weapons/Rifle.frt", "$type: ManagerTest.Weapon\nIcon: /Project/Parts/Star.frt\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	// The lines of a start about the snapshot file, and how many files it analyzed.
+	const auto start = [&] (uint64 ExpectedAnalyzed)
+	{
+		test::CLogCapture capture;
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+		desc.Pool = &pool;
+		desc.bWriter = true;
+		CAssetRegistry registry(std::move(desc));
+		registry.Start();
+		EXPECT_TRUE(registry.WaitUntilSettled(60.0));
+		EXPECT_EQ(registry.GetCounters().Analyzed, ExpectedAnalyzed);
+		registry.ShutDown();
+		std::vector<FString> lines;
+		for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+		{
+			if (entry.Text.StartsWith("AssetRegistry.snapshot"))
+			{
+				EXPECT_EQ(entry.Level, log::ELevel::Info);
+				lines.push_back(entry.Text);
+			}
+		}
+		return lines;
+	};
+	EXPECT_EQ(start(2u), std::vector<FString>()) << "a cold start has nothing to say";
+	EXPECT_EQ(start(0u), std::vector<FString>()) << "a warm one neither";
+
+	const std::filesystem::path path = GetRegistrySnapshotPath(tree.Tree.ProjectDir());
+	std::vector<uint8> bytes = ReadBytes(path);
+	const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
+		if (static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u)) == ESnapshotSection::Deps)
+		{
+			binary::WriteLittleEndianAt(bytes, entry + 4u, 5u, 4u);
+		}
+	}
+	WriteBytes(path, bytes);
+	const std::filesystem::path journalPath = GetJournalPath(path);
+	std::vector<uint8> journal = ReadBytes(journalPath);
+	ASSERT_GE(journal.size(), 12u) << "the writer leaves a journal behind its snapshot";
+	binary::WriteLittleEndianAt(journal, 8u, JournalFormatVersion - 1u, 4u);
+	WriteBytes(journalPath, journal);
+	EXPECT_EQ(start(1u), (std::vector<FString> { "AssetRegistry.snapshot is loaded in part, dropped: DEPS; what is missing is gathered again",
+		"AssetRegistry.snapshot: its journal is not used, journal format 7 (this build reads 8); what is missing is gathered again" }));
+	EXPECT_EQ(start(0u), std::vector<FString>()) << "said once";
 }
 
 TEST(RowTypeTest, TheCatalogFindsARenamedRowByTheKeyItHadUnlessAnotherRowHasItNow)
