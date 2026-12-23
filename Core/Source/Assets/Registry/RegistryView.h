@@ -78,9 +78,20 @@ struct SDependencyView
 	bool bAmbiguous = false;
 	bool bCompanion = false;            // the target is a companion file (no record, To invalid, not Unresolved)
 	bool bGuidTarget = false;           // declared by id (TargetId as declared), else by TargetPath
-	bool bRedirected = false;           // resolved through an alias or a FormerPath (REF006, is:redirected; M4)
+	bool bRedirected = false;           // resolved through an alias, a former path, name or row key (REF006, is:redirected; M4)
 	bool bNameTarget = false;           // M5: declared by name (TargetPath holds it; ETargetKind::Name)
 	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the type the field's reference names
+};
+
+// A bundle member of a primary record (§10.3, CRegistryView::ForEachBundleMember). The views point into the view's pools.
+struct SBundleMemberView
+{
+	FStringView Bundle;
+	FStringView FieldPath;
+	SRecordId To;                       // what it names now (a row: the row's sub-entry, or its table once the row is gone);
+	                                    // invalid while it names no record, or a sub-asset its file does not have
+	SAssetId TargetId;                  // the id it was declared by, or its record's for a path that resolves; else invalid
+	FStringView TargetPath;             // the path or name the source wrote; an id's hint
 };
 
 // A METAS entry (M4). Its bytes are compressed with others' (RegistryTables.h SMetaBlock): ReadMetaCopyBytes reads them.
@@ -188,11 +199,15 @@ public:
 	/**
 	 * The primary directory (§10.1-§10.2, decision 18; M5): the asset record named Alias:Name - its alias the asset
 	 * type's PrimaryAlias (`DataTable`, `InputMap`) or its reflected type's (`meta::Primary("Weapon")`), its name the
-	 * producer's PrimaryName or else the file's stem - with both compared under the portable fold. nullopt for none, and
-	 * for a duplicate name (NAME001: neither resolves by name until one is renamed). FormerNames are followed from M10.
+	 * producer's PrimaryName or else the file's stem (GetPrimaryName) - with both compared under the portable fold. When no
+	 * record has the name, the one record that had it before (its FormerNames, the id ledger): ResolvePrimaryName's rule.
+	 * nullopt for none, for a duplicate name (NAME001: neither resolves by name until one is renamed) and for a former name
+	 * that several records claim (NAME003).
 	 */
 	[[nodiscard]] std::optional<SRecordId> FindPrimary (FStringView Alias, FStringView Name) const;
-	// "Alias:Name" (FindPrimary) or "Alias:Name#Row" (FindPrimary, then FindRow), the §4.4 text forms.
+	// The same; OutNotice: REF006 (info) when the hit came through a former name, cleared otherwise.
+	[[nodiscard]] std::optional<SRecordId> FindPrimary (FStringView Alias, FStringView Name, SDiagnostic* OutNotice) const;
+	// "Alias:Name" (FindPrimary) or "Alias:Name#Row" (FindPrimary, then FindRowRedirected), the §4.4 text forms.
 	[[nodiscard]] std::optional<SRecordId> FindPrimaryText (FStringView Text) const;
 	/**
 	 * A row of a table record (a sub-entry whose label holds no ':', §3.6): by its key, byte for byte (another case is
@@ -203,6 +218,9 @@ public:
 	[[nodiscard]] std::optional<SRecordId> FindRow (const SAssetId& Table, uint64 RowId) const;
 	[[nodiscard]] std::optional<SRecordId> FindRow (SRecordId Table, FStringView RowKey) const;
 	[[nodiscard]] std::optional<SRecordId> FindRow (SRecordId Table, uint64 RowId) const;
+	// FindRow by key, and when no row has the key the row that had it before its rename (its `$id` pin is the key's id;
+	// bOutRedirected): the rule a row key resolves by everywhere (FindTableRowRedirected).
+	[[nodiscard]] std::optional<SRecordId> FindRowRedirected (SRecordId Table, FStringView RowKey, bool* bOutRedirected = nullptr) const;
 	/**
 	 * How many records (assets or sub-entries) reference a table row (§5.2's per-table RowId -> referrer count): each
 	 * record or sub-entry with a resolved live edge to the row - a Row edge, or a name target "DataTable:T#Row" - counts
@@ -211,6 +229,8 @@ public:
 	[[nodiscard]] uint32 GetRowReferrerCount (SRecordId Row) const noexcept;
 	[[nodiscard]] uint32 GetRowReferrerCount (SRecordId Table, uint64 RowId) const noexcept;
 	bool GetRecord (SRecordId Record, SAssetData& Out) const;
+	// A table's row type, whether or not it has rows; InvalidTypeId for any other record and for a type this process lacks.
+	[[nodiscard]] reflect::TypeId GetRowType (SRecordId Table) const noexcept;
 	// The record's sub-entries (an asset record's), in the order its producer declared them.
 	void ForEachSubEntry (SRecordId Record, TFunctionRef<void (SRecordId)> Visit) const;
 	// The asset record a sub-entry belongs to (the record itself for an asset record).
@@ -242,6 +262,24 @@ public:
 	// An asset record's aliases (the ids that resolve to it, RegistryDelta.h) and former paths, as stored.
 	void ForEachAlias (SRecordId Record, TFunctionRef<void (const SAssetId& Alias)> Visit) const;
 	void ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const;
+	/**
+	 * Every id the alias index redirects now, one call per entry: the records' aliases (ForEachAlias) and the id ledgers'
+	 * (SRegistryDelta::IdLedgers: only while Safety.IdLedger is on). Find says what each resolves to; an id with several
+	 * entries comes once per entry.
+	 */
+	void ForEachRetiredId (TFunctionRef<void (const SAssetId& Id)> Visit) const;
+	/**
+	 * The names a primary asset had before (SFormerNameTable): its meta's FormerNames first, then those only the id ledger
+	 * keeps (while Safety.IdLedger is on), each once and none equal to its current name under the fold; bResolves: whether
+	 * Alias:Name finds this record by it now (ResolvePrimaryName). Nothing for a record without a primary alias.
+	 */
+	void ForEachFormerName (SRecordId Record, TFunctionRef<void (FStringView Name, EFormerNameSource Source, bool bResolves)> Visit) const;
+	/**
+	 * The bundle members of a primary record (§10.3), in the order of its edges: the declaring field, its bundle in the
+	 * spelling of the type's first declaration, and what it names, resolved as its edge is. One per distinct (bundle,
+	 * target); a table's members are its rows'. Members of members are not followed.
+	 */
+	void ForEachBundleMember (SRecordId Record, TFunctionRef<void (const SBundleMemberView&)> Visit) const;
 
 	// ---- Identity state (§5.3 METAS, TOMBSTONES; M4) ----
 	// The last Ok meta bytes kept for a GUID, verified against Hash; SourcePath points into the view's pools.
@@ -333,14 +371,15 @@ public:
 	/**
 	 * One section per mount (by MountId): folders, rule files and files sorted by mount path under the
 	 * portable fold, then bytes. Per file: class, size and - when it has a record - importer, type, flags,
-	 * cook rule, chunk, labels, AnalyzeStamp and import status, then its sub-entries (by label), tags (by key
-	 * name; doubles in shortest round-trip form), edges (by target path, TargetSub, flags, field path; "redirected"
-	 * when resolved through an alias or a former path), aliases and former paths (only a record that has any, M4)
-	 * and companions; then the mount's diagnostics by (code, subject, message). Meta copies and tombstones never. Never mtime, identity, hashes,
-	 * revisions, record ids, page layout, the volume's case rule or absolute paths: equal content dumps
-	 * identically, fresh or warm, on any machine. A diagnostic's message is printed only for coded
-	 * diagnostics (code 0 messages may hold absolute paths). Paths and subjects are shown with ToDisplayText
-	 * (a WTF-8 surrogate as U+FFFD), so the dump is UTF-8 text; the stored spellings stay as they are.
+	 * cook rule, chunk, a table's row type, labels, AnalyzeStamp and import status, then its sub-entries (by label), tags (by
+	 * key name; doubles in shortest round-trip form), edges (by target path, TargetSub, flags, field path; "redirected"
+	 * when resolved through an alias, a former path, name or row key; a bundle member's bundle names), aliases, former paths
+	 * and former names (only a record that has any, M4) and companions; then the mount's diagnostics by (code, subject,
+	 * message). Meta copies and tombstones never. Never mtime, identity, hashes, revisions, record ids, page layout, the
+	 * volume's case rule or absolute paths: equal content dumps identically, fresh or warm, on any machine. A
+	 * diagnostic's message is printed only for coded diagnostics (code 0 messages may hold absolute paths). Paths and
+	 * subjects are shown with ToDisplayText (a WTF-8 surrogate as U+FFFD), so the dump is UTF-8 text; the stored
+	 * spellings stay as they are.
 	 *
 	 * Mounts: the mounts to dump (every mount when empty, then also the problems of no mount, "unmounted"); the
 	 * golden dumps of the engine and of a template each take their own mounts, so an engine edit never touches a
@@ -393,6 +432,7 @@ private:
 	[[nodiscard]] std::optional<SRecordId> FindCanonical (const SAssetId& Id) const;
 	[[nodiscard]] std::optional<SRecordId> FindInRecord (uint32 Row, std::optional<FStringView> Label) const;
 	[[nodiscard]] SDependencyView MakeDependencyView (uint32 Source, uint32 EdgeRef) const;
+	void ReadTarget (const STargetRow& Target, SDependencyView& Out) const;
 	[[nodiscard]] std::vector<uint32> GetRootRows (std::span<const SRecordId> Roots) const;
 	void ListFiles (std::span<const SRecordId> Roots, std::span<const uint32> Rows, std::vector<SRecordId>& Out) const;
 

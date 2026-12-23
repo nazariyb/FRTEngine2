@@ -355,9 +355,29 @@ public:
 	 */
 	bool WaitForInitialScan (double TimeoutSeconds = -1.0);
 	/**
+	 * Whether every record is as complete as it will be: the initial scan is done, nothing the registry was asked for or owes
+	 * itself is left (IsIdle), and no record waits for the main-thread step of its computed tags (ERecordFlags::TagsPending, of
+	 * types no worker may construct), which follows its commit in slices. The scans count because a record found stale while it
+	 * waits - what its validators read has changed since - is completed by the next scan of its folder, not by its step. What
+	 * reads tags of the whole registry (a cook, a runtime query's view) needs this, not only the initial scan.
+	 */
+	[[nodiscard]] bool AreRecordsSettled () const noexcept;
+	/**
+	 * WaitForInitialScan, then the wait until the registry is idle, whose main-thread steps run here in longer slices than a
+	 * frame's (SettleSliceMs), so that thousands of records cost their own time and not a commit per millisecond. True when
+	 * every record is complete (AreRecordsSettled). False on a timeout, an incomplete scan, or a record still TagsPending with
+	 * nothing left to run (its type went while it waited): OutPending receives their paths, sorted, for the caller's error. A
+	 * wait that was not over at once is one line in the log. Before Start, after Quiesce and after ShutDown it waits for nothing.
+	 */
+	bool WaitUntilSettled (double TimeoutSeconds = -1.0, std::vector<FString>* OutPending = nullptr);
+	// The main assets whose computed tags are not in (TagsPending), by path, sorted: what a wait that ended says by name. None
+	// while the snapshots load (the store is a worker's until then).
+	[[nodiscard]] std::vector<FString> GetPendingRecords () const;
+	/**
 	 * What the hosts call before their first BuildWorld (§5.4 policies: game code never sees "unknown"): waits for the
 	 * initial scan when it is not complete (and can still complete: not after Quiesce), with a progress line while it
-	 * waits, then logs `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms
+	 * waits, then for the records' computed tags (WaitUntilSettled; one still pending is an error in the log, by its path),
+	 * then logs `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms
 	 * (analyzed <a>, hashed <h>)`. Returns the time it waited, in milliseconds.
 	 */
 	double WaitBeforeBuildWorld ();
