@@ -84,8 +84,9 @@ void Compare (const char* Name, const CRegistryView& Registry, const SCatalogVie
 	}
 	EXPECT_GT(records.size(), 0u) << Name;
 	EXPECT_EQ(bRows ? rows.size() : ids.size(), records.size()) << Name;
+	const double times = runtimeMs / engineMs;
 	Report(FString::Format("{}Ms", FStringView(Name)).CStr(), runtimeMs, "ms",
-		FString::Format("[{} hits; the query engine {:.4f} ms: {:.2f}x]", records.size(), engineMs, runtimeMs / engineMs).CStr());
+		FString::Format("[{} hits; the query engine {:.4f} ms: {:.2f}x]", records.size(), engineMs, times).CStr());
 }
 }
 
