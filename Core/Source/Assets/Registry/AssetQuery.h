@@ -9,6 +9,7 @@
 
 #include "Core.h"
 #include "CoreTypes.h"
+#include "Enum.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetRef.h"
 #include "Assets/Registry/RegistryTypes.h"
@@ -87,9 +88,17 @@ concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
 	|| (std::same_as<M, FString> && std::convertible_to<const V&, FStringView>)
 	|| (TIsAssetRef<M>::value && std::same_as<V, M>);
 
-// What CAssetManager::GetTag reads a field of type M into: M itself, or an asset reference's id.
+/**
+ * What CAssetManager::GetTag reads a field of type M into: M itself, or an asset reference's id. M is a type a reflected
+ * field with one value can have, so CTagReadable's looser cases are out:
+ * - a flag enum: its key holds a value for each flag that is set, and one of them is not the field;
+ * - an enum without FRT_DECLARE_ENUM_REFLECTION and FRT_DECLARE_TYPE, and long double: no reflected field is of these types,
+ *   only a transient member, which has no key.
+ */
 template <typename M, typename V>
-concept CTagReadableAs = CTagReadable<M> && std::same_as<V, std::conditional_t<TIsAssetRef<M>::value, SAssetId64, M>>;
+concept CTagReadableAs = (std::integral<M> || std::same_as<M, float> || std::same_as<M, double> || std::same_as<M, FString>
+		|| (enum_::ReflectedEnum<M> && reflect::TTypeTraits<M>::bDefined && !flags::IsFlagEnum<M>) || TIsAssetRef<M>::value)
+	&& std::same_as<V, std::conditional_t<TIsAssetRef<M>::value, SAssetId64, M>>;
 
 // TRecord names the record type a member pointer of B's is read through: void (B itself) or a type derived from B.
 template <typename TRecord, typename B>

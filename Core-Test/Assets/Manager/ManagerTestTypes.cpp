@@ -61,6 +61,7 @@ FRT_REFLECT_STRUCT(frt::test::manager::SWeapon, meta::Primary("TestWeapon"),
 	FRT_FIELD(DisplayName, meta::CookTag)
 	FRT_FIELD(Maker, meta::CookTag, meta::TagAsName)
 	FRT_FIELD(Traits, meta::CookTag, meta::TagAsName)
+	FRT_FIELD(Slots, meta::CookTag)
 	FRT_FIELD(Price)
 	FRT_FIELD(Frame, meta::CookTag)
 	FRT_FIELD(Icon, meta::Bundle("UI"))

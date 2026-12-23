@@ -89,9 +89,9 @@ public:
 	/**
 	 * The cooked tag of the reflected field Field of asset Id, without loading it: `GetTag(Id, &SWeapon::Damage, Out)`, or
 	 * `GetTag<SWeapon>(Id, &SItem::Price, Out)` for a field of a base. Out is the field's own type - a bool, a number, a
-	 * reflected enum, an FString - or an SAssetId64 for an asset reference. A field that holds many values, and any other
-	 * type, does not compile. False, Out untouched: Id's type is not the record type or derived from it, the asset has no
-	 * value for the field, or the cook does not ship it (COOK004, said once).
+	 * reflected enum, an FString - or an SAssetId64 for an asset reference. A field that holds many values (an array, a set
+	 * of flags), and any other type, does not compile. False, Out untouched: Id's type is not the record type or derived from
+	 * it, the asset has no value for the field, or the cook does not ship it (COOK004, said once).
 	 */
 	template <typename TRecord = void, typename B, typename M, typename TOut>
 		requires typed_query::CTagReadableAs<M, TOut> && typed_query::CRecordOf<TRecord, B>

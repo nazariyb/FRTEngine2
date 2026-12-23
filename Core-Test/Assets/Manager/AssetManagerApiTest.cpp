@@ -21,6 +21,7 @@
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -35,6 +36,8 @@ using test::manager::SWeapon;
 namespace
 {
 // ---- What compiles ----
+
+enum class EUnreflected : uint8 { A };
 
 template <typename TRecord, typename M, typename TOut>
 concept CanGetTag = requires (const CAssetManager& Manager, M Field, TOut& Out) { Manager.GetTag<TRecord>(SAssetId64 {}, Field, Out); };
@@ -52,6 +55,10 @@ static_assert(!CanGetTag<void, int32 SWeapon::*, float>, "the field's own type")
 static_assert(!CanGetTag<void, TAssetRef<SPart> SWeapon::*, TAssetRef<SPart>>, "a reference reads as an id: nothing loads here");
 static_assert(!CanGetTag<void, TArray<FString> SWeapon::*, TArray<FString>>, "a multi-value field");
 static_assert(!CanGetTag<void, TArray<FString> SWeapon::*, FString>, "a multi-value field");
+static_assert(!CanGetTag<void, test::manager::EWeaponSlot SWeapon::*, test::manager::EWeaponSlot>, "a set of flags: a multi-value field");
+static_assert(CanGetTag<void, int8 SWeapon::*, int8> && CanGetTag<void, uint64 SWeapon::*, uint64>, "every integer");
+static_assert(!CanGetTag<void, EUnreflected SWeapon::*, EUnreflected>, "no reflected field is of an enum that is not reflected");
+static_assert(!CanGetTag<void, long double SWeapon::*, long double>, "nor a long double");
 static_assert(!CanGetTag<void, TSoftRowRef<SAmmoRow> SWeapon::*, SRowKey>, "a row reference");
 static_assert(!CanGetTag<void, test::manager::SSkin SWeapon::*, test::manager::SSkin>, "a struct");
 static_assert(!CanGetTag<SCharacter, int32 SWeapon::*, int32>, "a record type the field is not of");
@@ -222,6 +229,30 @@ TEST(AssetManagerApiTest, AQueryOrATagReadThatIsNotBuiltYetAnswersNothingAndOneE
 	EXPECT_EQ(damage, 7) << "untouched";
 	EXPECT_EQ(CountErrors(capture, "not built yet"), 3u);
 	EXPECT_EQ(CountErrors(capture, "ManagerTest.Weapon.Damage"), 1u) << "the field's key and its type, by the member pointer";
+}
+
+// The fields GetTag does not compile for are the ones whose keys hold many values, and no others of the weapon's cooked ones.
+TEST(AssetManagerApiTest, TheFieldsGetTagRefusesAreTheMultiValueKeys)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::manager::CManagerTestTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	std::vector<FString> many;
+	uint32 cooked = 0u;
+	for (const reflect::STagKeyInfo& key : reflect::CTypeRegistry::Get().Get(types.Weapon)->TagKeys)
+	{
+		if (HasAnyFlags(key.Flags, ETagFlags::CookTag))
+		{
+			++cooked;
+			if (HasAnyFlags(key.Flags, ETagFlags::MultiValue))
+			{
+				many.emplace_back(key.Name);
+			}
+		}
+	}
+	std::sort(many.begin(), many.end());
+	EXPECT_EQ(many, (std::vector<FString> { "Slots", "Traits" }));
+	EXPECT_GE(cooked, 10u);
 }
 
 TEST(AssetManagerApiTest, ATransientThatIsNotBuiltYetIsAnEmptyHandleAndOneError)

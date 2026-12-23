@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Enum.h"
 #include "Assets/AssetRef.h"
 #include "Containers/Array.h"
 #include "Containers/String.h"
@@ -11,9 +12,9 @@
  * The reflected types of the asset manager's tests (primary assets, bundles, runtime queries, tag reads):
  *
  * - ManagerTest.Weapon, primary ("TestWeapon"): one cooked key (meta::CookTag) of each kind a runtime query and
- *   CAssetManager::GetTag read - a bool, an int, a float, a double, an enum, two texts (a String and a Name), an asset
- *   reference and a multi-value key; Price, which is searchable but not cooked; two computed keys, "DPS" cooked and
- *   "Rating" not. Its soft references are in the bundles "UI" (Icon, and the skin's Reticle) and "World" (Mesh, Skin, Owner,
+ *   CAssetManager::GetTag read - a bool, an int, a float, a double, an enum, two texts (a String and a Name) and an asset
+ *   reference - and two multi-value ones, which only a query reads: Traits, an array of names, and Slots, a set of flags;
+ *   Price, which is searchable but not cooked; two computed keys, "DPS" cooked and "Rating" not. Its soft references are in the bundles "UI" (Icon, and the skin's Reticle) and "World" (Mesh, Skin, Owner,
  *   Ammo), or in none (Manual); Frame is a hard reference.
  * - Its Skin, a nested struct in "World": Decal and Stickers (an array) inherit that name, Reticle names "UI" itself.
  * - ManagerTest.Character, primary ("TestCharacter"): Sidearm, in "World", refers back to a weapon as Weapon::Owner refers to
@@ -27,6 +28,9 @@
 namespace frt::test::manager
 {
 enum class EFireMode : uint8 { Single, Burst, Auto };
+
+enum class EWeaponSlot : uint8 { Scope = 1u << 0u, Grip = 1u << 1u, Barrel = 1u << 2u };
+FRT_DECLARE_FLAG_ENUM(EWeaponSlot)
 
 struct SPart
 {
@@ -65,6 +69,7 @@ struct SWeapon
 	FString DisplayName;
 	FString Maker;
 	TArray<FString> Traits;
+	EWeaponSlot Slots {};
 	int32 Price = 100;
 	assets::TAssetRef<SPart> Frame;
 	assets::TSoftAssetRef<SPart> Icon;
@@ -110,8 +115,13 @@ FRT_DECLARE_ENUM_REFLECTION(frt::test::manager::EFireMode,
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Single),
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Burst),
 	FRT_ENUM_ENTRY(frt::test::manager::EFireMode, Auto));
+FRT_DECLARE_ENUM_REFLECTION(frt::test::manager::EWeaponSlot,
+	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Scope),
+	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Grip),
+	FRT_ENUM_ENTRY(frt::test::manager::EWeaponSlot, Barrel));
 
 FRT_DECLARE_TYPE(frt::test::manager::EFireMode, "ManagerTest.FireMode");
+FRT_DECLARE_TYPE(frt::test::manager::EWeaponSlot, "ManagerTest.WeaponSlot");
 FRT_DECLARE_TYPE(frt::test::manager::SPart, "ManagerTest.Part");
 FRT_DECLARE_TYPE(frt::test::manager::SAmmoRow, "ManagerTest.AmmoRow");
 FRT_DECLARE_TYPE(frt::test::manager::SLootRow, "ManagerTest.LootRow");
