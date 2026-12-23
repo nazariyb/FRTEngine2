@@ -46,7 +46,7 @@ FRT_BUILDER("Raw", "1a7836e7f6ba482d8a8e977699b268cb", "37ecf248ed04e2a9",
 // (CookedContainer's data chunk and import table over CookedLayout's writer), the YAML parser and the text decoding, the
 // upgraders and the tree edit, the tree <-> cooked walkers with their per-kind encoders, scalar conversions, reference
 // reader and custom value types, the defaults tree (the C++ defaults layer) and the asset ids.
-FRT_BUILDER("DataAsset", "274249b35e054466912dbea64f7d0a93", "5ade8c84171605a3",
+FRT_BUILDER("DataAsset", "6c1a84dbca3146a8b3562ed5eba2f3ab", "6950adf1728df271",
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
 	"Core/Source/Assets/Types/CookedContainer.*;"
@@ -67,7 +67,7 @@ FRT_BUILDER("DataAsset", "274249b35e054466912dbea64f7d0a93", "5ade8c84171605a3",
 // frt.DataTable tables (M6 piece H6): the table payload of §11.3 and §8.13, from a `.frt` document or from the tree a CSV's
 // Translate step wrote (the Translate:DataTable.Csv row). The DataAsset builder's sources (it shares the reading and cooking)
 // and the table builder; the tree's binary form is DataTree.cpp's. The file's row renames come through the build service.
-FRT_BUILDER("DataTable", "015bc8b32b934b12bf4921ba3d8c2572", "fcfbaa96c8e54c95",
+FRT_BUILDER("DataTable", "1a38804c713d4eba88dc311530db3f9b", "b5b89ff5cafa8913",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Types/CookedLayout.*;"
@@ -91,7 +91,7 @@ FRT_BUILDER("DataTable", "015bc8b32b934b12bf4921ba3d8c2572", "fcfbaa96c8e54c95",
 // this row, ImporterTable's TranslateBuilder column), which the DataTable builder cooks. The sources are the importer
 // (Translate and the column mapping; Analyze shares the file), the CSV codec, the decoding of a UTF-16 file, and the tree
 // with its binary form.
-FRT_BUILDER("Translate:DataTable.Csv", "ceb1a0b652af436394e2544dc95d12dc", "a75c44999be891b8",
+FRT_BUILDER("Translate:DataTable.Csv", "8a31294e71ad49019e7740776316f085", "d5b3aefffe7230a0",
 	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
 	"Core/Source/Reflect/Csv.cpp;"
 	"Core/Source/Reflect/DataTree.cpp;"
@@ -107,7 +107,7 @@ FRT_BUILDER("Translate:DataTable.Csv", "ceb1a0b652af436394e2544dc95d12dc", "a75c
 // input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built. A model's
 // `material:` sub-assets are built from the model's intermediate (M9a piece B9, decisions 17 and 48): its codec joins the
 // list (the cooked mesh formats, MeshTypes.*, do not: an edit of a runtime reader moves the Mesh and Model rows only).
-FRT_BUILDER("Material", "d625fa230a8e4cb3878121ee0e686675", "37527ac800048fc9",
+FRT_BUILDER("Material", "21ab136fc4794a64927fe4a936cd5b9e", "9556cf2594a83967",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/ModelIntermediate.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
@@ -142,7 +142,7 @@ FRT_BUILDER("Material", "d625fa230a8e4cb3878121ee0e686675", "37527ac800048fc9",
 // cross-piece fix XF2 (texture-1): the asset ids, whose MakeSubId finds the step's label in a mount path where the file and
 // the label may both hold '#' (`image:#0`, `image:Albedo#2`); and a renamed image's label from the first "#image:" (the
 // XF2 review: `image:Panel#image:Detail`).
-FRT_BUILDER("Texture", "787b8509ff9a463ca66abbab20dbd8d1", "0399c0e3770dafe8",
+FRT_BUILDER("Texture", "be9af95b73a34e3bb11b71e90bddc0a9", "62fe7520bb369221",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Pipeline/Builders/PsdKernel.*;"
