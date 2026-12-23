@@ -451,7 +451,7 @@ void CStreamableManager::SImpl::RefreshCodeTypeClosure (HAsset Slot, const SSlot
 	Table.SetCodeTypeClosure(Slot, closure);
 }
 
-HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started)
+HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, SIssueOrder Key, std::vector<HAsset>& Started)
 {
 	HAsset slot = Id.IsValid() ? Table.Find(Id) : HAsset {};
 	const bool bByPath = !Id.IsValid() && !Path.IsEmpty();
@@ -471,7 +471,8 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	};
 	if (Table.IsLive(slot))
 	{
-		// The Failed slot an earlier request made: asking again stays silent until the asset changes.
+		// The slot an earlier request made, or an earlier entry of this one: asking again stays silent until the asset changes. It
+		// keeps its place in the issue order, which is before the owner's when it is a dependency.
 		Table.AddRef(slot, ESlotCount::InFlight);
 		Request.Pins.push_back(slot);
 		Request.bPinsHeld = true;
@@ -507,7 +508,7 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	Table.AddRef(slot, ESlotCount::InFlight);
 	Request.Pins.push_back(slot);
 	Request.bPinsHeld = true;
-	load.OrderKey = SIssueOrder { Request.Sequence, 0u };
+	load.OrderKey = Key;
 	load.IssueFrame = Request.IssueFrame;
 	load.Priority = Request.Priority;
 	StartLoad(slot, Request.Priority);
@@ -758,19 +759,13 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			const std::optional<SCatalogEntry> entry = Catalog.Find(Id);
 			if (!entry.has_value())
 			{
-				// A hard dependency the catalog yields but cannot describe: fails as unknown, the owner finalizes past it.
-				slot = CreateUnknownSlot(Id, {}, Request, Started);
+				// A hard dependency the catalog yields but cannot describe: fails as unknown, the owner finalizes past it. A leaf,
+				// keyed where post-order leaves it in this walk's entry.
+				slot = CreateUnknownSlot(Id, {}, Request, SIssueOrder { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ }, Started);
 				visited.emplace(Id.Value, slot);
-				if (SSlotLoad* load = LoadOf(slot))
+				if (SSlotLoad* load = LoadOf(slot); load != nullptr && Instigator.IsValid() && !load->Instigator.IsValid())
 				{
-					if (Instigator.IsValid() && !load->Instigator.IsValid())
-					{
-						load->Instigator = Instigator;
-					}
-					// A leaf, keyed where post-order leaves it in this walk's entry: CreateUnknownSlot's own key, the request's first
-					// one, tied with entry 0's first load whatever this walk's entry (the review of the cross-piece fix XF1,
-					// ordering 3).
-					load->OrderKey = SIssueOrder { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
+					load->Instigator = Instigator;
 				}
 				return slot;
 			}

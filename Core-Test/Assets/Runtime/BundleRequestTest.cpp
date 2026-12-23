@@ -1381,6 +1381,38 @@ TEST(BundleRequest, AnUnknownIdFailsAfterTheLoadsAskedForBeforeIt)
 	EXPECT_EQ(order, (std::vector<uint32> { 1u, 2u, 99u, 3u }));
 }
 
+// The unknown id is what the first asset needs, and is asked for by itself after it: it keeps the place the first asset's walk
+// gave it, before its owner. Behind it, neither could be finalized in issue order, ever.
+TEST(BundleRequest, AnUnknownDependencyAskedForAgainStaysAheadOfItsOwner)
+{
+	for (const bool bFirstToo : { false, true })
+	{
+		CBundleWorld world;
+		world.AddModel(4u, { 99u });
+		world.World.Engine().SetDeterministic(true, 0u);
+		std::vector<SAssetId64> ids { TestId(4u), TestId(99u) };
+		if (bFirstToo)
+		{
+			ids.insert(ids.begin(), TestId(99u));
+		}
+		CStreamableHandle handle = world.World.Get().Request(ids);
+		CStreamableHandle later = world.World.Get().Request(std::vector<SAssetId64> { TestId(4u) });
+		std::vector<uint32> order;
+		for (uint32 frame = 0u; frame < 5u; ++frame)
+		{
+			world.World.Pump();
+			for (const SStreamableChange& change : world.World.Get().GetChanges())
+			{
+				order.push_back(NumberOf(change.Id));
+			}
+		}
+		EXPECT_TRUE(handle.IsComplete()) << bFirstToo;
+		EXPECT_TRUE(later.IsComplete()) << bFirstToo;
+		EXPECT_EQ(order, (std::vector<uint32> { 99u, 4u })) << bFirstToo;
+		EXPECT_EQ(world.StateOf(4u), EAssetState::Ready);
+	}
+}
+
 // ---------------- Synchronous loads ----------------
 
 // A wait on something unfinished, outside a loading phase: one synchronous load, reported where the request was made. A wait

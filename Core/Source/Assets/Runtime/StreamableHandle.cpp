@@ -232,14 +232,9 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 		}
 		else
 		{
-			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9).
-			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, started);
-			if (SSlotLoad* const load = LoadOf(slot); load != nullptr && load->OrderKey == SIssueOrder { Request.Sequence, 0u })
-			{
-				// Made now, keyed at the request's first key: its own entry's, where it is the only load (a tie with entry 0's
-				// first load otherwise, its LOAD001 published ahead of loads issued before it).
-				load->OrderKey = SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u };
-			}
+			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9). One made now is
+			// keyed as its entry's only load, so its LOAD001 is published after the loads asked for before it.
+			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, SIssueOrder { Request.Sequence, static_cast<uint64>(i) << 32u }, started);
 		}
 		if (entry.bRefHeld && entry.Slot != slot)
 		{
